@@ -37,6 +37,10 @@ public:
     ID3D11DeviceContext4 *context() const { return context_; } // borrowed
     IBc250DxvkDevice *engine() const { return session_.engine(); } // borrowed
     IBc250DxvkDevice4 *engine4() const { return engine4_; } // borrowed
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+    // BD-593: the shader-with-interfaces entry of the engine; null with an engine below ABI 1.11. Borrowed.
+    IBc250DxvkDevice8 *engine8() const { return engine8_; }
+#endif
     // policy_flags: the adapter's resolved BC250_HOST_POLICY_* for the hosted instance.
     HRESULT initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 luid,
         PFN_vkGetInstanceProcAddr get, const BC250_DXVK_ENGINE_FUNCS &funcs,
@@ -133,6 +137,9 @@ private:
     HostedInstance instance_;
     EngineSession session_;
     IBc250DxvkDevice4 *engine4_=nullptr;
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+    IBc250DxvkDevice8 *engine8_=nullptr;
+#endif
     EngineOfferPath offer_path_{};
 #if BC250_DXVK_ENGINE_ABI_MINOR>=8
     EngineMemoryLog memory_log_;

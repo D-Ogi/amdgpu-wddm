@@ -97,6 +97,17 @@ POLICY = {
     'pfnCreateShaderResourceView': ('out_of_memory', 'PFND3D11DDI_CREATESHADERRESOURCEVIEW'),
     'pfnCreateUnorderedAccessView': ('out_of_memory', 'PFND3D11DDI_CREATEUNORDEREDACCESSVIEW'),
     'pfnOpenResource': ('open_resource', 'PFND3D10DDI_OPENRESOURCE'),
+    # BD-593: the six SetShaderWithIfaces entries. One page serves all six: "The driver can pass
+    # E_OUTOFMEMORY (if the driver runs out of memory) or D3DDDIERR_DEVICEREMOVED (if the device is
+    # removed) in a call to the pfnSetErrorCb function. The Direct3D runtime determines that any
+    # other errors are critical." The same page adds that removal also makes the runtime drop the
+    # shader handle without a DestroyShader call, so removal is not the way to refuse one call.
+    'pfnVsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
+    'pfnGsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
+    'pfnPsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
+    'pfnHsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
+    'pfnDsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
+    'pfnCsSetShaderWithIfaces': ('out_of_memory', 'PFND3D11DDI_SETSHADER_WITH_IFACES'),
     # "the driver can pass E_OUTOFMEMORY, D3DDDIERR_DEVICEREMOVED, or DXGI_DDI_ERR_UNSUPPORTED": a
     # resource request this driver cannot serve fails that one call instead of ending the device.
     'pfnCreateResource': ('unsupported', 'PFND3D11DDI_CREATERESOURCE'),

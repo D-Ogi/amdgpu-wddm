@@ -80,19 +80,6 @@ void APIENTRY counter(D3D10DDI_HDEVICE h,D3D10DDI_QUERY query,D3D10DDI_COUNTER_T
             DdiErrorClass::check_unsupported);
     }
 }
-template<auto Bind> void APIENTRY shader_ifaces(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader,
-    UINT count,const UINT *,const D3D11DDIARG_POINTERDATA *) {
-    if(count) {
-        auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
-        if(storage && storage->owner) {
-            RuntimeDomain::Scope scope(storage->owner->runtime().domain);
-            report_ddi_error(*storage->owner,D3DDDIERR_DEVICEREMOVED);
-        }
-        return;
-    }
-    static const auto table=make_render_device_table();
-    (table.*Bind)(h,shader);
-}
 void APIENTRY relocate(D3D10DDI_HDEVICE h,D3D11_1DDI_DEVICEFUNCS *destination) {
     auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
     if (!storage || !storage->owner) return;
@@ -137,14 +124,8 @@ D3D11_1DDI_DEVICEFUNCS make_render_device_table() {
     table.pfnCheckDirectFlipSupport=direct_flip;
     table.pfnCheckCounter=counter;
     table.pfnCheckDeferredContextHandleSizes=deferred_sizes;
-    // Written out one entry at a time, not through a token paste: a pasted entry name is invisible to
-    // the DDI error-policy gate, which reads these assignments to find each entry's implementation.
-    table.pfnVsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnVsSetShader>;
-    table.pfnPsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnPsSetShader>;
-    table.pfnGsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnGsSetShader>;
-    table.pfnHsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnHsSetShader>;
-    table.pfnDsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnDsSetShader>;
-    table.pfnCsSetShaderWithIfaces=shader_ifaces<&D3D11_1DDI_DEVICEFUNCS::pfnCsSetShader>;
+    // BD-593: the six SetShaderWithIfaces entries are installed by install_shader_ddi, next to the
+    // SetShader entries they extend (ddi-shader.cpp).
 #define UNEXPECTED(field) static constexpr char name_##field[]=#field; table.field=Unexpected<decltype(table.field),name_##field>::call
     UNEXPECTED(pfnCommandListExecute);
     UNEXPECTED(pfnCalcDeferredContextHandleSize);
