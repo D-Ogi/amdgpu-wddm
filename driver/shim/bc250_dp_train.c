@@ -255,7 +255,7 @@ uint32_t Bc250DpSinkMaxPixelClock(const uint8_t caps[16],const uint8_t *port,uns
 }
 typedef char extCapAddress[BC250_DP_EXT_CAP_DPCD==DP_DP13_DPCD_REV?1:-1];
 typedef char dprxFeatAddress[BC250_DP_DPRX_FEATURE_DPCD==DP_DPRX_FEATURE_ENUMERATION_LIST?1:-1];
-typedef char dprxFeatContOffset[(BC250_DP_DPRX_FEATURE_DPCD+4u)==DP_DPRX_FEATURE_ENUMERATION_LIST_CONT_1?1:-1];
+typedef char dprxFeatContAddress[BC250_DP_DPRX_FEATURE_CONT1_DPCD==DP_DPRX_FEATURE_ENUMERATION_LIST_CONT_1?1:-1];
 typedef char dscSupportAddress[BC250_DP_DSC_SUPPORT_DPCD==DP_DSC_SUPPORT?1:-1];
 typedef char fecCapAddress[BC250_DP_FEC_CAP_DPCD==DP_FEC_CAPABILITY?1:-1];
 typedef char pconPostFrlAddress[BC250_DP_PCON_POST_FRL_DPCD==DP_PCON_HDMI_POST_FRL_STATUS?1:-1];
@@ -265,12 +265,23 @@ int Bc250DpExtCapsPresent(const uint8_t caps[16])
 {
     return caps && (caps[DP_TRAINING_AUX_RD_INTERVAL]&DP_EXTENDED_RECEIVER_CAP_FIELD_PRESENT)!=0;
 }
+int Bc250DpExtCapsValid(const uint8_t caps[16],const uint8_t *extCaps)
+{
+    return caps && extCaps && extCaps[DP_DPCD_REV]>=caps[DP_DPCD_REV];
+}
+static const uint8_t *effectiveCaps(const uint8_t caps[16],const uint8_t *extCaps)
+{
+    return Bc250DpExtCapsValid(caps,extCaps)?extCaps:caps;
+}
+int Bc250DpRevAtLeast13(const uint8_t caps[16],const uint8_t *extCaps)
+{
+    if(!caps) return 0;
+    return effectiveCaps(caps,extCaps)[DP_DPCD_REV]>=DP_DPCD_REV_13;
+}
 int Bc250DpRevAtLeast14(const uint8_t caps[16],const uint8_t *extCaps)
 {
-    unsigned rev;
     if(!caps) return 0;
-    rev=extCaps && extCaps[DP_DPCD_REV]>=caps[DP_DPCD_REV]?extCaps[DP_DPCD_REV]:caps[DP_DPCD_REV];
-    return rev>=DP_DPCD_REV_14;
+    return effectiveCaps(caps,extCaps)[DP_DPCD_REV]>=DP_DPCD_REV_14;
 }
 static unsigned pconFrlGbpsFromCap(uint8_t byte2)
 {
@@ -295,28 +306,41 @@ static unsigned pconFrlGbpsFromTrained(uint8_t postFrl)
     if(bw&DP_PCON_FRL_TRAINED_BW_9GBPS)  return 9u;
     return 0u;
 }
+static int isDp14HdmiPconPort(const uint8_t caps[16],const uint8_t *port,unsigned downstreamType)
+{
+    if(!caps || !port || downstreamType!=BC250_DP_DOWNSTREAM_HDMI) return 0;
+    if(caps[DP_DPCD_REV]<DP_DPCD_REV_14) return 0;
+    if(!(caps[DP_DOWNSTREAMPORT_PRESENT]&DP_DWN_STRM_PORT_PRESENT)) return 0;
+    if(!(caps[DP_DOWNSTREAMPORT_PRESENT]&DP_DETAILED_CAP_INFO_AVAILABLE)) return 0;
+    return (port[0]&DP_DS_PORT_TYPE_MASK)==DP_DS_PORT_TYPE_HDMI;
+}
 unsigned Bc250DpPconMaxFrlGbps(const uint8_t caps[16],const uint8_t *port,unsigned downstreamType)
 {
-    if(!caps || !port || downstreamType!=BC250_DP_DOWNSTREAM_HDMI) return 0u;
-    if(!(caps[DP_DOWNSTREAMPORT_PRESENT]&DP_DETAILED_CAP_INFO_AVAILABLE)) return 0u;
+    if(!isDp14HdmiPconPort(caps,port,downstreamType)) return 0u;
     return pconFrlGbpsFromCap(port[2]);
 }
-void Bc250DpDecodeExtCaps(const uint8_t caps[16],const uint8_t *extCaps,const uint8_t *featureBytes,
+void Bc250DpDecodeExtCaps(const uint8_t caps[16],const uint8_t *extCaps,
+    unsigned hasFeat0,uint8_t feat0,unsigned hasFeatCont1,uint8_t featCont1,
     unsigned hasDscByte,uint8_t dscByte,unsigned hasFecByte,uint8_t fecByte,
     const uint8_t *port,unsigned downstreamType,
     unsigned hasPconStatus,uint8_t postFrlStatus,uint8_t txLinkStatus,BC250_DP_EXT_CAPS *out)
 {
     const uint8_t *eff;
+    int extValid;
     if(!out) return;
     memset(out,0,sizeof(*out));
     if(!caps) return;
-    eff=extCaps?extCaps:caps;
-    out->ExtCapsRead=extCaps!=0;
+    extValid=Bc250DpExtCapsValid(caps,extCaps);
+    eff=extValid?extCaps:caps;
+    out->ExtCapsRead=(unsigned)(extValid!=0);
     out->IgnoreMsaTiming=(eff[DP_DOWN_STREAM_PORT_COUNT]&DP_MSA_TIMING_PAR_IGNORED)!=0;
-    if(featureBytes) {
+    if(hasFeat0) {
         out->FeatureRead=1u;
-        out->VscSdpColorimetry=(featureBytes[0]&DP_VSC_SDP_EXT_FOR_COLORIMETRY_SUPPORTED)!=0;
-        out->AdaptiveSyncSdp=(featureBytes[4]&DP_ADAPTIVE_SYNC_SDP_SUPPORTED)!=0;
+        out->VscSdpColorimetry=(feat0&DP_VSC_SDP_EXT_FOR_COLORIMETRY_SUPPORTED)!=0;
+    }
+    if(hasFeatCont1) {
+        out->FeatureCont1Read=1u;
+        out->AdaptiveSyncSdp=(featCont1&DP_ADAPTIVE_SYNC_SDP_SUPPORTED)!=0;
     }
     if(hasDscByte) {
         out->DscDecompression=(dscByte&DP_DSC_DECOMPRESSION_IS_SUPPORTED)!=0;
@@ -324,8 +348,7 @@ void Bc250DpDecodeExtCaps(const uint8_t caps[16],const uint8_t *extCaps,const ui
     }
     if(hasFecByte)
         out->FecCapable=(fecByte&DP_FEC_CAPABLE)!=0;
-    if(port && downstreamType==BC250_DP_DOWNSTREAM_HDMI &&
-       (eff[DP_DOWNSTREAMPORT_PRESENT]&DP_DETAILED_CAP_INFO_AVAILABLE)) {
+    if(isDp14HdmiPconPort(eff,port,downstreamType)) {
         out->PconMaxFrlGbps=pconFrlGbpsFromCap(port[2]);
         out->PconSourceCtlMode=(port[2]&DP_PCON_SOURCE_CTL_MODE)!=0;
         out->PconYCbCr420PassThrough=(port[3]&DP_DS_HDMI_YCBCR420_PASS_THROUGH)!=0;

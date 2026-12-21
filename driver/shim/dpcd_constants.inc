@@ -30,6 +30,8 @@
 
 # define DP_DPCD_REV_12                     0x12
 
+# define DP_DPCD_REV_13                     0x13
+
 # define DP_DPCD_REV_14                     0x14
 
 #define DP_MAX_LINK_RATE                    0x001

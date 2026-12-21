@@ -103,16 +103,16 @@ typedef struct BC250_DCN_CAPS {
     unsigned Primary64;        // enum BC250_DCN_PRIMARY: a primary of 8 bytes a pixel
     unsigned SetTimings;       // enum BC250_DCN_SET_TIMINGS: WDDM 2.2 SetTimingsFromVidPn trio
     unsigned ScaledPlane0;     // enum BC250_DCN_SCALED_PLANE0: single-plane scaled MPO3
-    // Per-IP hardware resource facts imported from Linux dcn*_resource.c.
+    // Per-IP hardware resource facts (imported from Linux dcn*_resource.c, plus conservative driver ceilings).
     unsigned DscCount;         // res_cap num_dsc (0 on DCN 2.01; 3..6 on DCN 2.0/2.1/3.x+)
     unsigned HpoFrlCount;      // res_cap num_hpo_frl (0 on DCN 2.x/3.01; 1 on DCN 3.0/3.1+)
     unsigned HpoDpLinkCount;   // res_cap num_hpo_dp_link_encoder (0 on DCN <=3.0; 2..4 on 3.1+)
     unsigned ColorArch;        // enum BC250_DCN_COLOR_ARCH
     unsigned DrrArch;          // enum BC250_DCN_DRR_ARCH
-    unsigned MaxWireBpc;       // maximum wire component depth (10 on DCN 2.01+)
-    unsigned SupportsYCbCr420; // OPP FMT420 + DP VSC / HDMI 4:2:0 path
-    unsigned SupportsDpFec;    // DP 1.4 Forward Error Correction encoder
-    unsigned SupportsPconFrl;  // autonomous DP->HDMI 2.1 PCON protocol (uncompressed if DscCount == 0)
+    unsigned MaxWireBpc;       // conservative driver wire bpc cap (10 on DCN 2.01; HW max_hdmi_deep_color is 12)
+    unsigned SupportsYCbCr420; // OPP FMT420 + DP VSC / HDMI 4:2:0 path (dcn201_resource.c)
+    unsigned SupportsDpFec;    // DP 1.4 Forward Error Correction encoder (dcn201_resource.c)
+    unsigned SupportsPconFrl;  // DP 1.4 autonomous PCON FRL protocol capability (uncompressed when DscCount == 0; not set in Linux dcn201_resource.c)
     // Per-IP promotion gates (enum BC250_DCN_FEATURE_STATE): start NONE until hardware-verified.
     unsigned Hdr10;            // 10-bit wire + VSC/DRM SDP + ARGB10 HDR10 scan-out
     unsigned HdrFp16;          // FP16 scRGB scan-out (also requires Primary64)

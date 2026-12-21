@@ -248,19 +248,21 @@ static unsigned long DecodeFrlGbps(unsigned char RateCode)
 }
 
 // Parses the shared Sink Capability Data Structure payload of HDMI Forum VSDB (payload after 3-byte OUI)
-// and HF-SCDB (CTA extended tag 0x79, payload after 1-byte extended tag). Scds[0] is Version (hf_scds[4] in Linux).
+// and HF-SCDB (CTA extended tag 0x79, payload after 1-byte ext tag + 2 reserved bytes per HDMI 2.1 Table 10-7
+// and Linux drm_edid.c drm_parse_hdmi_forum_scds). Scds[0] is Version (hf_scds[4] in Linux).
+// First valid block wins so duplicate blocks cannot mix fields across different lengths.
 static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsigned long ScdsLen)
 {
     unsigned char frl;
-    if (ScdsLen < 4ul) return;
+    if (ScdsLen < 4ul || Info->HasHfVsdb) return;
     Info->HasHfVsdb = 1;
     Info->HfVersion = Scds[0];
     if (Scds[1]) Info->HfMaxTmdsClockKhz = (unsigned long)Scds[1] * 5000ul;
     if (Scds[2] & 0x80u) {
         Info->HfScdcPresent = 1;
         if (Scds[2] & 0x40u) Info->HfScdcReadRequest = 1;
+        if (Scds[2] & 0x08u) Info->HfLte340Scramble = 1;
     }
-    if (Scds[2] & 0x08u) Info->HfLte340Scramble = 1;
     frl = (unsigned char)((Scds[3] >> 4) & 0x0Fu);
     Info->HfMaxFrlRate = frl;
     Info->HfMaxFrlGbps = DecodeFrlGbps(frl);
@@ -270,6 +272,7 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
         unsigned long vmax = 0ul;
         if (ScdsLen >= 7ul)
             vmax = (((unsigned long)(Scds[5] >> 6) & 0x03ul) << 8) | (unsigned long)Scds[6];
+        // HDMI 2.1 VRRmax == 0 (up to active video format / range max) is deferred to the VRR wave.
         if (vmin > 0ul && vmax > vmin) {
             Info->HfVrrMinHz = vmin;
             Info->HfVrrMaxHz = vmax;
@@ -283,6 +286,11 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
         else if (Scds[7] & 0x01u) Info->HfDscMaxBpc = 10u;
         else Info->HfDscMaxBpc = 8u;
     }
+}
+
+static int ValidCtaVic(unsigned long Vic)
+{
+    return Vic >= 1ul && Vic <= 219ul && Vic != 128ul;
 }
 
 static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
@@ -311,7 +319,10 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
             } else if (tag == 2) {                      // video: short video descriptors
                 for (k = 0; k < len; k++) {
                     unsigned long svd = p[k];
-                    AddVic(Info, (svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd);     // bit 7 = native for 1-64
+                    unsigned long vic = (svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd; // bit 7 = native for 1-64
+                    if (Info->CtaVicCount < BC250_EDID_MAX_CTA_VICS)
+                        Info->CtaVics[Info->CtaVicCount++] = (unsigned char)(ValidCtaVic(vic) ? vic : 0ul);
+                    AddVic(Info, vic);
                 }
             } else if (tag == 3 && len >= 5 && p[0] == 0x03 && p[1] == 0x0C && p[2] == 0x00) {
                 // HDMI 1.4b 8.3.2: HDMI VSDB includes OUI and physical address.
@@ -340,9 +351,9 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
                 unsigned char ext = p[0];
                 if (ext == 0x05u && len >= 3ul) {                           // Colorimetry Data Block
                     Info->HasColorimetry = 1;
-                    Info->ColorimetryFlags = p[1];
-                    Info->ColorimetryExt = p[2];
-                } else if (ext == 0x06u && len >= 3ul) {                    // HDR Static Metadata Data Block
+                    Info->ColorimetryFlags |= p[1];
+                    Info->ColorimetryExt |= p[2];
+                } else if (ext == 0x06u && len >= 3ul && !Info->HasHdrStatic) { // HDR Static Metadata Data Block
                     Info->HasHdrStatic = 1;
                     Info->HdrEotf = p[1];
                     Info->HdrStaticDescriptors = p[2];
@@ -352,8 +363,13 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
                 } else if (ext == 0x0Eu && len >= 2ul) {                    // YCbCr 4:2:0 Video Data Block
                     for (k = 1; k < len && Info->YCbCr420OnlyCount < BC250_EDID_MAX_Y420_VICS; k++) {
                         unsigned long svd = p[k];
-                        unsigned char vic = (unsigned char)((svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd);
-                        if (vic != 0u) Info->YCbCr420OnlyVics[Info->YCbCr420OnlyCount++] = vic;
+                        unsigned long vic = (svd >= 129 && svd <= 192) ? (svd & 0x7Fu) : svd;
+                        unsigned long j;
+                        int dup = 0;
+                        if (!ValidCtaVic(vic)) continue;
+                        for (j = 0; j < Info->YCbCr420OnlyCount; j++)
+                            if (Info->YCbCr420OnlyVics[j] == (unsigned char)vic) { dup = 1; break; }
+                        if (!dup) Info->YCbCr420OnlyVics[Info->YCbCr420OnlyCount++] = (unsigned char)vic;
                     }
                 } else if (ext == 0x0Fu) {                                  // YCbCr 4:2:0 Capability Map Data Block
                     Info->HasYCbCr420CapMap = 1;
@@ -363,9 +379,10 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
                         for (k = 1; k < len && (k - 1ul) < 8ul; k++)
                             Info->YCbCr420CapMapMask |= ((unsigned long long)p[k]) << ((k - 1ul) * 8ul);
                     }
-                } else if (ext == 0x79u && len >= 5ul) {                    // HDMI Forum SCDB (CTA-861-G)
+                } else if (ext == 0x79u && len >= 7ul) {                    // HDMI Forum SCDB (HDMI 2.1 Table 10-7)
                     Info->Hdmi = 1;
-                    ParseHfScds(Info, p + 1, len - 1ul);
+                    // p[0]=0x79, p[1..2]=reserved (0x00), p[3..]=SCDS (identical layout to HF-VSDB after OUI).
+                    ParseHfScds(Info, p + 3, len - 3ul);
                 }
             }
             i += 1 + len;
@@ -434,10 +451,16 @@ unsigned long Bc250EdidParse(const unsigned char* Bytes, unsigned long Length, B
     return Info->Reason;
 }
 
+static int EdidUsable(const BC250_EDID_INFO* Info)
+{
+    return Info != 0 && (Info->Reason == BC250_EDID_OK || Info->Reason == BC250_EDID_EXTENSION_DROPPED);
+}
+
 int Bc250EdidSupportsHdr10(const BC250_EDID_INFO* Info)
 {
-    if (!Info || !Info->HasHdrStatic || !Info->HasColorimetry) return 0;
+    if (!EdidUsable(Info) || !Info->HasHdrStatic || !Info->HasColorimetry) return 0;
     if (!(Info->HdrEotf & BC250_EDID_HDR_EOTF_PQ)) return 0;
+    if (!(Info->HdrStaticDescriptors & BC250_EDID_HDR_SM_TYPE1)) return 0;
     if (!(Info->ColorimetryFlags & (BC250_EDID_COLOR_BT2020_RGB | BC250_EDID_COLOR_BT2020_YCC))) return 0;
     return 1;
 }
@@ -447,7 +470,7 @@ int Bc250EdidVrrRange(const BC250_EDID_INFO* Info, unsigned long* MinHz, unsigne
     unsigned long lo = 0ul, hi = 0ul;
     if (MinHz) *MinHz = 0ul;
     if (MaxHz) *MaxHz = 0ul;
-    if (!Info) return 0;
+    if (!EdidUsable(Info)) return 0;
     if (Info->HasFreeSync && Info->FreeSyncMinHz > 0ul && Info->FreeSyncMaxHz > Info->FreeSyncMinHz) {
         lo = Info->FreeSyncMinHz;
         hi = Info->FreeSyncMaxHz;
