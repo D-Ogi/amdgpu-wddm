@@ -1,6 +1,7 @@
 // PROVENANCE: AMD DC (MIT), Linux 7d0a66e4; exact DCN201 hooks in pipe_*.inc.
 #include "bc250_dcn201_pipe.h"
 #include "bc250_atom_types.h"
+#include "../kmd/regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "dml201/reference/pipe/clk_mask.h"
 #include <stdarg.h>
@@ -46,7 +47,39 @@ struct dc_state { struct { struct pipe_ctx pipe_ctx[1]; } res_ctx; };
 struct resource_pool { uint32_t pipe_count;struct dccg* dccg; };
 struct dc { struct resource_pool* res_pool;struct { bool disable_stutter,force_chroma_subsampling_1tap; } debug; };
 struct dc_context { struct dc* dc; };
-struct output_pixel_processor { struct dc_context* ctx; };
+enum clamping_range {
+    CLAMPING_FULL_RANGE = 0,
+    CLAMPING_LIMITED_RANGE_8BPC,
+    CLAMPING_LIMITED_RANGE_10BPC,
+    CLAMPING_LIMITED_RANGE_12BPC,
+    CLAMPING_LIMITED_RANGE_PROGRAMMABLE
+};
+struct clamping_and_pixel_encoding_params {
+    enum dc_pixel_encoding pixel_encoding;
+    enum clamping_range clamping_level;
+    enum dc_color_depth c_depth;
+};
+struct bit_depth_reduction_params {
+    struct {
+        uint32_t TRUNCATE_ENABLED:1;
+        uint32_t TRUNCATE_DEPTH:2;
+        uint32_t TRUNCATE_MODE:1;
+        uint32_t SPATIAL_DITHER_ENABLED:1;
+        uint32_t SPATIAL_DITHER_DEPTH:2;
+        uint32_t SPATIAL_DITHER_MODE:2;
+        uint32_t RGB_RANDOM:1;
+        uint32_t FRAME_RANDOM:1;
+        uint32_t HIGHPASS_RANDOM:1;
+        uint32_t FRAME_MODULATION_ENABLED:1;
+        uint32_t FRAME_MODULATION_DEPTH:2;
+        uint32_t TEMPORAL_LEVEL:1;
+        uint32_t FRC25:2;
+        uint32_t FRC50:2;
+        uint32_t FRC75:2;
+    } flags;
+    uint32_t r_seed_value, g_seed_value, b_seed_value;
+};
+struct output_pixel_processor { struct dc_context* ctx; enum dc_dynamic_expansion dyn_expansion; };
 struct dcn10_opp { struct output_pixel_processor base;struct access* a; };
 #define dcn20_opp dcn10_opp
 #define TO_DCN10_OPP(p) ((struct dcn10_opp*)(p))
@@ -151,6 +184,7 @@ static void waitReg(struct access* a,uint32_t reg,uint32_t mask,unsigned want,un
 #define REG_UPDATE_3(r,f,v,g,w,h,x) fields(CTX,REG(r),0,3,PAIR(r,f,v),PAIR(r,g,w),PAIR(r,h,x))
 #define REG_UPDATE_4(r,f,v,g,w,h,x,j,y) fields(CTX,REG(r),0,4,PAIR(r,f,v),PAIR(r,g,w),PAIR(r,h,x),PAIR(r,j,y))
 #define REG_UPDATE_6(r,f,v,g,w,h,x,j,y,k,z,l,u) fields(CTX,REG(r),0,6,PAIR(r,f,v),PAIR(r,g,w),PAIR(r,h,x),PAIR(r,j,y),PAIR(r,k,z),PAIR(r,l,u))
+#define REG_UPDATE_7(r,f,v,g,w,h,x,j,y,k,z,l,u,m,q) fields(CTX,REG(r),0,7,PAIR(r,f,v),PAIR(r,g,w),PAIR(r,h,x),PAIR(r,j,y),PAIR(r,k,z),PAIR(r,l,u),PAIR(r,m,q))
 #define REG_SET(r,init,f,v) fields(CTX,REG(r),1,1,PAIR(r,f,v))
 #define REG_SET_2(r,init,f,v,g,w) fields(CTX,REG(r),1,2,PAIR(r,f,v),PAIR(r,g,w))
 #define REG_SET_3(r,init,f,v,g,w,h,x) fields(CTX,REG(r),1,3,PAIR(r,f,v),PAIR(r,g,w),PAIR(r,h,x))
@@ -472,50 +506,127 @@ long Bc250Dcn201GroupProgramBlanked(BC250_DISP_IO* io,const BC250_DML201_GROUP_P
     return a.status;
 }
 
-static void outputPattern(struct access* a,unsigned width,unsigned height,int blank)
+static void outputPattern(struct access* a,unsigned width,unsigned height,int blank,unsigned wireBpc)
 {
     struct dcn10_opp opp;struct tg_color black={0};struct dc dc;struct dc_context ctx;
     memset(&opp,0,sizeof(opp));memset(&dc,0,sizeof(dc));ctx.dc=&dc;opp.base.ctx=&ctx;opp.a=a;
     opp2_set_disp_pattern_generator(&opp.base,blank?CONTROLLER_DP_TEST_PATTERN_SOLID_COLOR:CONTROLLER_DP_TEST_PATTERN_VIDEOMODE,
-        CONTROLLER_DP_COLOR_SPACE_RGB,COLOR_DEPTH_888,&black,(int)width,(int)height,0);
+        CONTROLLER_DP_COLOR_SPACE_RGB,(wireBpc==10u)?COLOR_DEPTH_101010:COLOR_DEPTH_888,&black,(int)width,(int)height,0);
 }
-static void outputProgram(struct access* a,const BC250_DML201_PLAN* p)
+static void outputProgram(struct access* a,const BC250_DML201_PLAN* p,unsigned wireBpc,unsigned linkMode)
 {
     struct dcn201_mpc mpc;struct mpc_dwb_flow_control flow;
     struct dcn10_opp opp;struct dc dc;struct dc_context ctx;
+    struct bit_depth_reduction_params bdr;
+    struct clamping_and_pixel_encoding_params clamp;
+    enum dc_color_depth depth=(wireBpc==10u)?COLOR_DEPTH_101010:COLOR_DEPTH_888;
+    enum signal_type signal=linkMode==0u?SIGNAL_TYPE_DISPLAY_PORT:
+        (linkMode==2u?SIGNAL_TYPE_DVI_SINGLE_LINK:SIGNAL_TYPE_HDMI_TYPE_A);
     memset(&mpc,0,sizeof(mpc));mpc.a=a;
-    // dcn20_enable_stream_timing: one progressive RGB8 OPP, no border/ODM.
+    // dcn20_enable_stream_timing: one progressive RGB 8/10 bpc OPP, no border/ODM.
     flow.flow_ctrl_mode=0;flow.flow_ctrl_cnt0=0x80;
     flow.flow_ctrl_cnt1=p->Destination.htotal-p->Destination.hactive;
     mpc201_set_out_rate_control(&mpc.base,0,true,false,&flow);
     memset(&opp,0,sizeof(opp));memset(&dc,0,sizeof(dc));ctx.dc=&dc;opp.base.ctx=&ctx;opp.a=a;
+    opp.base.dyn_expansion=(linkMode==2u)?DYN_EXPANSION_DISABLE:DYN_EXPANSION_AUTO;
     opp1_pipe_clock_control(&opp.base,true);
     opp2_program_left_edge_extra_pixel(&opp.base,PIXEL_ENCODING_RGB,true);
-    outputPattern(a,p->Destination.hactive,p->Destination.vactive,1);
+    opp1_set_dyn_expansion(&opp.base,COLOR_SPACE_SRGB,depth,signal);
+    memset(&bdr,0,sizeof(bdr));memset(&clamp,0,sizeof(clamp));
+    bdr.flags.TRUNCATE_ENABLED=1u;
+    bdr.flags.TRUNCATE_DEPTH=(wireBpc==10u)?2u:1u; // dc_resource.c: 1=TRUN8, 2=TRUN10
+    bdr.flags.TRUNCATE_MODE=(wireBpc==10u)?1u:0u;  // dc_resource.c: round for TRUN10
+    clamp.pixel_encoding=PIXEL_ENCODING_RGB;
+    clamp.clamping_level=CLAMPING_FULL_RANGE;
+    clamp.c_depth=depth;
+    opp1_program_fmt(&opp.base,&bdr,&clamp);
+    outputPattern(a,p->Destination.hactive,p->Destination.vactive,1,wireBpc);
 }
-long Bc250Dcn201OutputProgram(BC250_DISP_IO* io,const BC250_DML201_PLAN* p)
+long Bc250Dcn201OutputProgramEx(BC250_DISP_IO* io,const BC250_DML201_PLAN* p,unsigned wireBpc,unsigned linkMode)
 {
     struct access a;uint32_t ctl;
     if(!initialize(&a,io) || !p || p->Valid!=1 || p->Assertions || !p->Destination.hactive ||
        !p->Destination.vactive || p->Destination.hactive>=p->Destination.htotal ||
-       p->Destination.htotal>16384 || p->Destination.vactive>8192)return BC250_DISP_STATUS_INVALID;
-    a.validate=1;outputProgram(&a,p);a.validate=0;if(a.status<0)return a.status;
+       p->Destination.htotal>16384 || p->Destination.vactive>8192 ||
+       (wireBpc!=8u && wireBpc!=10u) || (linkMode!=0u && linkMode!=2u && linkMode!=3u) ||
+       (wireBpc==10u && linkMode==2u))return BC250_DISP_STATUS_INVALID;
+    a.validate=1;outputProgram(&a,p,wireBpc,linkMode);a.validate=0;if(a.status<0)return a.status;
     ctl=readReg(&a,REG(DCHUBP_CNTL));if(a.status<0)return a.status;
     if(!Bc250DispGet(ctl,MASK(DCHUBP_CNTL,HUBP_BLANK_EN)) ||
        !Bc250DispGet(ctl,MASK(DCHUBP_CNTL,HUBP_TTU_DISABLE)) ||
        !Bc250DispGet(ctl,MASK(DCHUBP_CNTL,HUBP_NO_OUTSTANDING_REQ)))return BC250_DISP_STATUS_BUSY;
-    outputProgram(&a,p);return a.status;
+    outputProgram(&a,p,wireBpc,linkMode);return a.status;
 }
-long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned width,unsigned height,int blank)
+long Bc250Dcn201OutputProgram(BC250_DISP_IO* io,const BC250_DML201_PLAN* p)
+{
+    return Bc250Dcn201OutputProgramEx(io,p,8u,0u);
+}
+long Bc250Dcn201OutputBlankEx(BC250_DISP_IO* io,unsigned width,unsigned height,int blank,unsigned wireBpc)
 {
     struct access a;uint32_t control;
-    if(!initialize(&a,io) || !width || width>8192 || !height || height>8192 || (blank!=0 && blank!=1))
+    if(!initialize(&a,io) || !width || width>8192 || !height || height>8192 ||
+       (blank!=0 && blank!=1) || (wireBpc!=8u && wireBpc!=10u))
         return BC250_DISP_STATUS_INVALID;
-    a.validate=1;outputPattern(&a,width,height,blank);a.validate=0;if(a.status<0)return a.status;
-    outputPattern(&a,width,height,blank);
+    a.validate=1;outputPattern(&a,width,height,blank,wireBpc);a.validate=0;if(a.status<0)return a.status;
+    outputPattern(&a,width,height,blank,wireBpc);
     waitReg(&a,REG(DPG_STATUS),MASK(DPG_STATUS,DPG_DOUBLE_BUFFER_PENDING),0,10,5000);
     control=readReg(&a,REG(DPG_CONTROL));if(a.status<0)return a.status;
     if(Bc250DispGet(control,MASK(DPG_CONTROL,DPG_EN))!=(unsigned)blank)return BC250_DISP_STATUS_MISMATCH;
+    return a.status;
+}
+long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned width,unsigned height,int blank)
+{
+    return Bc250Dcn201OutputBlankEx(io,width,height,blank,8u);
+}
+#define CM_SAME(r0,r1,f) typedef char Bc250CmSame_##r0##_##f[(r0##__##f##_MASK==r1##__##f##_MASK && \
+    r0##__##f##__SHIFT==r1##__##f##__SHIFT)?1:-1]
+CM_SAME(CM0_CM_CONTROL,CM1_CM_CONTROL,CM_BYPASS);
+CM_SAME(CM0_CM_ICSC_CONTROL,CM1_CM_ICSC_CONTROL,CM_ICSC_MODE);
+CM_SAME(CM0_CM_DGAM_CONTROL,CM1_CM_DGAM_CONTROL,CM_DGAM_LUT_MODE);
+CM_SAME(CM0_CM_GAMUT_REMAP_CONTROL,CM1_CM_GAMUT_REMAP_CONTROL,CM_GAMUT_REMAP_MODE);
+CM_SAME(CM0_CM_SHAPER_CONTROL,CM1_CM_SHAPER_CONTROL,CM_SHAPER_LUT_MODE);
+CM_SAME(CM0_CM_3DLUT_MODE,CM1_CM_3DLUT_MODE,CM_3DLUT_MODE);
+CM_SAME(CM0_CM_BLNDGAM_CONTROL,CM1_CM_BLNDGAM_CONTROL,CM_BLNDGAM_LUT_MODE);
+CM_SAME(MPCC_OGAM0_MPCC_OGAM_MODE,MPCC_OGAM1_MPCC_OGAM_MODE,MPCC_OGAM_MODE);
+#undef CM_SAME
+long Bc250Dcn201ColorBypass(BC250_DISP_IO* io,unsigned pipe)
+{
+    struct access a;
+    static const uint32_t cmRegs[2][8]={
+        { BC250_REG_DMU_CM0_CM_CONTROL, BC250_REG_DMU_CM0_CM_ICSC_CONTROL,
+          BC250_REG_DMU_CM0_CM_DGAM_CONTROL, BC250_REG_DMU_CM0_CM_GAMUT_REMAP_CONTROL,
+          BC250_REG_DMU_CM0_CM_SHAPER_CONTROL, BC250_REG_DMU_CM0_CM_3DLUT_MODE,
+          BC250_REG_DMU_CM0_CM_BLNDGAM_CONTROL, BC250_REG_DMU_MPCC_OGAM0_MPCC_OGAM_MODE },
+        { BC250_REG_DMU_CM1_CM_CONTROL, BC250_REG_DMU_CM1_CM_ICSC_CONTROL,
+          BC250_REG_DMU_CM1_CM_DGAM_CONTROL, BC250_REG_DMU_CM1_CM_GAMUT_REMAP_CONTROL,
+          BC250_REG_DMU_CM1_CM_SHAPER_CONTROL, BC250_REG_DMU_CM1_CM_3DLUT_MODE,
+          BC250_REG_DMU_CM1_CM_BLNDGAM_CONTROL, BC250_REG_DMU_MPCC_OGAM1_MPCC_OGAM_MODE }
+    };
+    if(!initialize(&a,io) || pipe>1u)return BC250_DISP_STATUS_INVALID;
+    // Mirrors dcn20_dpp_cm.c / dcn20_mpc.c bypass: CM_BYPASS=1 plus all LUT/matrix modes=0.
+    fields(&a,cmRegs[pipe][0],0,1,(uint32_t)CM0_CM_CONTROL__CM_BYPASS_MASK,1u);
+    fields(&a,cmRegs[pipe][1],1,1,(uint32_t)CM0_CM_ICSC_CONTROL__CM_ICSC_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][2],0,1,(uint32_t)CM0_CM_DGAM_CONTROL__CM_DGAM_LUT_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][3],1,1,(uint32_t)CM0_CM_GAMUT_REMAP_CONTROL__CM_GAMUT_REMAP_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][4],0,1,(uint32_t)CM0_CM_SHAPER_CONTROL__CM_SHAPER_LUT_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][5],0,1,(uint32_t)CM0_CM_3DLUT_MODE__CM_3DLUT_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][6],0,1,(uint32_t)CM0_CM_BLNDGAM_CONTROL__CM_BLNDGAM_LUT_MODE_MASK,0u);
+    fields(&a,cmRegs[pipe][7],1,1,(uint32_t)MPCC_OGAM0_MPCC_OGAM_MODE__MPCC_OGAM_MODE_MASK,0u);
+    return a.status;
+}
+long Bc250Dcn201PhyPllDeepColor(BC250_DISP_IO* io,unsigned linkMode,unsigned wireBpc)
+{
+    struct access a;
+    uint32_t dcVal;
+    if(!initialize(&a,io) || (wireBpc!=8u && wireBpc!=10u) ||
+       (linkMode!=0u && linkMode!=2u && linkMode!=3u) ||
+       (wireBpc==10u && linkMode==2u))return BC250_DISP_STATUS_INVALID;
+    // Mirrors dce112_program_pixel_clk_resync (dce_clock_source.c:793-837):
+    // 1 = 5:4 deep color ratio for HDMI 10 bpc, 0 = 1:1 otherwise; double-rate = 0.
+    dcVal=(linkMode==3u && wireBpc==10u)?1u:0u;
+    fields(&a,BC250_REG_DMU_PHYPLLA_PIXCLK_RESYNC_CNTL,0,2,
+        (uint32_t)PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_DCCG_DEEP_COLOR_CNTL_MASK,dcVal,
+        (uint32_t)PHYPLLA_PIXCLK_RESYNC_CNTL__PHYPLLA_PIXCLK_DOUBLE_RATE_ENABLE_MASK,0u);
     return a.status;
 }
 long Bc250Dcn201Route(BC250_DISP_IO* io,unsigned mode,int connect)

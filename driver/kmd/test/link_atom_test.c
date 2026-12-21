@@ -285,4 +285,53 @@ static void reference_clock(void)
     before=gets;CHECK(Bc250LinkAtomReferenceClock(&image,NULL)==BC250_ATOM_ARGUMENT);CHECK(gets==before);
     khz=99;CHECK(Bc250LinkAtomReferenceClock(NULL,&khz)==BC250_ATOM_ARGUMENT);CHECK(khz==0);
 }
-int main(void) {scope_contract();validation();marshaling();failures_test();boundaries();reference_clock();printf("link ATOM: %u checks, %u failures\n",checks,failures);return failures?1:0;}
+static void deep_color_10bpc(void)
+{
+    struct set_pixel_clock_parameter_v1_7 c={0};
+    struct dig_encoder_stream_setup_parameters_v1_5 e={0};
+    unsigned before;
+    ready();
+    // HDMI symbol clock helper: 1:1 at 8 bpc, 5:4 at 10 bpc up to 240 MHz pixel clock (300 MHz TMDS).
+    CHECK(Bc250LinkAtomHdmiSymbolClock(148500u,8u)==148500u);
+    CHECK(Bc250LinkAtomHdmiSymbolClock(148500u,10u)==185625u);
+    CHECK(Bc250LinkAtomHdmiSymbolClock(240000u,10u)==300000u);
+    CHECK(Bc250LinkAtomHdmiSymbolClock(240001u,10u)==0u);
+    CHECK(Bc250LinkAtomHdmiSymbolClock(148500u,12u)==0u);
+    // ClockBpc HDMI 10 bpc: pixclk_100hz = 148500 * 25 / 2 = 1856250, deep_color_ratio = 0
+    // (mirrors Linux dce112_program_pix_clk; PHYPLLA_PIXCLK_RESYNC_CNTL sets 5:4 directly).
+    c.pixclk_100hz=1856250u;c.pll_id=ATOM_COMBOPHY_PLL0;c.encoderobjid=0x1e;
+    c.encoder_mode=BC250_LINK_HDMI;c.miscinfo=PIXEL_CLOCK_V7_MISC_REF_DIV_SRC_XTALIN;
+    c.deep_color_ratio=PIXEL_CLOCK_V7_DEEPCOLOR_RATIO_DIS;
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_HDMI,148500u,10u)==BC250_ATOM_OK);
+    CHECK(selected==12 && captured_size==sizeof(c) && !memcmp(captured,&c,sizeof(c)));
+    c.pixclk_100hz=3000000u;
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_HDMI,240000u,10u)==BC250_ATOM_OK);
+    CHECK(captured_size==sizeof(c) && !memcmp(captured,&c,sizeof(c)));
+    // ClockBpc DP 10 bpc: DP DTO stays 1:1 with deep_color_ratio = 0, ceiling 864 MHz (HBR3 x4).
+    memset(&c,0,sizeof(c));
+    c.pixclk_100hz=5940000u;c.pll_id=ATOM_DP_DTO;c.encoderobjid=0x1e;c.encoder_mode=BC250_LINK_DP;
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_DP,594000u,10u)==BC250_ATOM_OK);
+    CHECK(captured_size==sizeof(c) && !memcmp(captured,&c,sizeof(c)));
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_DP,864000u,10u)==BC250_ATOM_OK);
+    // StreamBpc HDMI 10 bpc: pclk_10khz = (14850 * 30) / 24 = 18562, PANEL_10BIT_PER_COLOR (3).
+    e.action=ATOM_ENCODER_CMD_STREAM_SETUP;e.digmode=BC250_LINK_HDMI;e.lanenum=4;
+    e.pclk_10khz=18562u;e.bitpercolor=PANEL_10BIT_PER_COLOR;e.dplinkrate_270mhz=0;
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_HDMI,148500u,4u,0u,10u)==BC250_ATOM_OK);
+    CHECK(selected==4 && captured_size==sizeof(e) && !memcmp(captured,&e,sizeof(e)));
+    // StreamBpc DP 10 bpc: pclk_10khz stays 1:1 (59400), PANEL_10BIT_PER_COLOR (3).
+    e.digmode=BC250_LINK_DP;e.pclk_10khz=59400u;e.dplinkrate_270mhz=30;
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_DP,594000u,4u,30u,10u)==BC250_ATOM_OK);
+    CHECK(captured_size==sizeof(e) && !memcmp(captured,&e,sizeof(e)));
+    // Refusals before execution: DVI 10 bpc, HDMI > 240 MHz @ 10 bpc, DP > 864 MHz @ 10 bpc, invalid bpc.
+    before=runs;
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_DVI,148500u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_HDMI,240001u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_DP,864001u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomClockBpc(&link,BC250_LINK_HDMI,148500u,12u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_DVI,148500u,4u,0u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_HDMI,240001u,4u,0u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_DP,864001u,4u,30u,10u)==BC250_ATOM_ARGUMENT);
+    CHECK(Bc250LinkAtomStreamBpc(&link,BC250_LINK_HDMI,148500u,4u,0u,12u)==BC250_ATOM_ARGUMENT);
+    CHECK(runs==before);
+}
+int main(void) {scope_contract();validation();marshaling();failures_test();boundaries();reference_clock();deep_color_10bpc();printf("link ATOM: %u checks, %u failures\n",checks,failures);return failures?1:0;}

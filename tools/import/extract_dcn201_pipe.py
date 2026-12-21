@@ -44,7 +44,9 @@ GROUPS = {
     'pipe_encoder.inc':('enc20.c',['enc2_get_fifo_cal_average_level']),
     'pipe_did.inc':('clkdce.c',['dentist_get_divider_from_did']),
     'pipe_mpc201.inc':('mpc201.c',['mpc201_set_out_rate_control']),
-    'pipe_opp1.inc':('opp10.c',['opp1_pipe_clock_control']),
+    'pipe_opp1.inc':('opp10.c',['opp1_set_truncation','opp1_set_spatial_dither','opp1_program_bit_depth_reduction',
+        'opp1_set_pixel_encoding','opp1_set_clamping','opp1_set_dyn_expansion',
+        'opp1_program_clamping_and_pixel_encoding','opp1_program_fmt','opp1_pipe_clock_control']),
     'pipe_opp2.inc':('opp20.c',['opp2_get_left_edge_extra_pixel_count','opp2_program_left_edge_extra_pixel',
         'opp2_dpg_set_blank_color','opp2_set_disp_pattern_generator']),
     'pipe_route.inc':('link10.c',['get_frontend_source','dcn10_link_encoder_setup','dcn10_link_encoder_connect_dig_be_to_fe']),
@@ -76,7 +78,7 @@ def generate():
     for src,kind,names in [
         ('hw_shared.h','enum',['test_pattern_dyn_range','test_pattern_mode','test_pattern_color_format',
             'controller_dp_test_pattern','controller_dp_color_space']),
-        ('dc_hw_types.h','enum',['dc_color_depth','dc_pixel_encoding']),
+        ('dc_hw_types.h','enum',['dc_color_depth','dc_pixel_encoding','dc_color_space','dc_dynamic_expansion']),
         ('dc_hw_types.h','struct',['tg_color']),('signal_types.h','enum',['signal_type']),
         ('grph_object_id.h','enum',['engine_id'])]:
         layouts += [declaration((REF/src).read_text(),kind,name) for name in names]

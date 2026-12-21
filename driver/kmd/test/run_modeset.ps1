@@ -56,7 +56,8 @@ $tests = [ordered]@{
     'dp_phy_test'     = @('../shim/bc250_dp_phy.c', 'display_io.c')
     'sink_test'       = @('../shim/bc250_sink.c', '../shim/bc250_dp_train.c', 'edid.c')
     'optc_test'       = @('../shim/bc250_optc.c', 'display_io.c')
-    'dp_stream_test'  = @('../shim/bc250_dp_stream.c', '../shim/bc250_hdr_packet.c', '../shim/bc250_optc.c', 'display_io.c')
+    'dp_stream_test'       = @('../shim/bc250_dp_stream.c', '../shim/bc250_hdr_packet.c', '../shim/bc250_optc.c', 'display_io.c')
+    'dcn201_pipe_hdr_test' = @('../shim/bc250_dcn201_pipe.c', 'display_io.c')
     'dcn_scale_test' = @('dcn_scale.c', '../shim/bc250_scaler_buffer.c', '../shim/bc250_scaler_filter.c', 'display_io.c', 'edid.c')
     'dcn_plane_test' = @('dcn_plane.c', 'dcn_scale.c', '../shim/bc250_scaler_buffer.c', '../shim/bc250_scaler_filter.c', 'display_io.c', 'edid.c', '../shim/bc250_dml201.c')
     'mode_admit_test' = @('../shim/bc250_dml201.c', '../shim/bc250_optc.c', '../shim/bc250_dp_train.c', 'display_io.c', 'edid.c')
@@ -64,6 +65,7 @@ $tests = [ordered]@{
 # BD-139: the display plan builds as run_dml201.ps1 builds it, with its imported headers and strict floating point.
 # BD-223: dcn_plane_test runs the scaled plane through the same plan.
 $extra = @{
+    'dcn201_pipe_hdr_test' = @("/I$repo\driver\shim\dml201")
     'mode_admit_test' = @('/fp:precise', "/I$repo\driver\shim\dml201")
     'dcn_plane_test'  = @('/fp:precise', "/I$repo\driver\shim\dml201")
     'modeset_stop_test' = @("/I$Out")
