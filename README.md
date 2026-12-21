@@ -61,7 +61,7 @@ Details: [DDI coverage](docs/status/README.md), [HLK certification](docs/testing
 - Register addresses come from AMD's MIT-licensed code, never from hand calculation
   (`tools/regcalc`, [addressing](docs/02-register-addressing.md)).
 - [Contributing](CONTRIBUTING.md) and the [writing standard](docs/style.md).
-- [NAGI-TKF](https://github.com/D-Ogi/nagi-tkf): our binary tensor-hypergraph format for multilinear algebra and verifiable engineering knowledge ([examples/nagi-tkf-discoveries.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/nagi-tkf-discoveries.ntkf)).
+- [NAGI-TKF](https://github.com/D-Ogi/nagi-tkf): external cumulative epistemic memory for AI and binary tensor-hypergraph containers ([nagi-tkf-discoveries.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/nagi-tkf-discoveries.ntkf), [amdgpu-wddm-facts.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/amdgpu-wddm-facts.ntkf)).
 
 ## Build
 
@@ -101,7 +101,7 @@ Blank lines add about 66,000 more, and the documentation about 90,000. <sub>Krop
 | [D-Ogi/dxvk](https://github.com/D-Ogi/dxvk) | DXVK as the Direct3D 11 engine of the driver |
 | [D-Ogi/vkd3d-proton](https://github.com/D-Ogi/vkd3d-proton) | vkd3d-proton as the Direct3D 12 engine of the driver |
 | [D-Ogi/dxil-spirv](https://github.com/D-Ogi/dxil-spirv), [D-Ogi/dxbc-spirv](https://github.com/D-Ogi/dxbc-spirv) | The shader compilers that the two engines pin |
-| [D-Ogi/nagi-tkf](https://github.com/D-Ogi/nagi-tkf) | Binary tensor-hypergraph knowledge format and self-verifying `.ntkf` container ([examples/nagi-tkf-discoveries.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/nagi-tkf-discoveries.ntkf)) |
+| [D-Ogi/nagi-tkf](https://github.com/D-Ogi/nagi-tkf) | External cumulative epistemic memory and self-verifying `.ntkf` containers ([nagi-tkf-discoveries.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/nagi-tkf-discoveries.ntkf), [amdgpu-wddm-facts.ntkf](https://github.com/D-Ogi/nagi-tkf/blob/main/examples/amdgpu-wddm-facts.ntkf)) |
 
 The branch and the commit of each file of a release are in `tools/release/release-sources.json`.
 
