@@ -100,10 +100,18 @@ typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULO
 #include "display_modes.h"
 #include "dcn_translate.h"
 #include "display_rotation.h"
+#ifndef FALSE
+#define FALSE 0
+#endif
 static void ConnectorLinkGetLimits(BC250_DEVICE* d, ULONG* pixelLimit, ULONG* rateLimit)
 { (void)d; if (pixelLimit) *pixelLimit = 0; if (rateLimit) *rateLimit = 0; }
-static int Bc250SinkTargetSupports10Bit(const BC250_SINK* s, const BC250_TARGET_TIMING* t, unsigned long pl, unsigned long rl)
-{ (void)s; (void)t; (void)pl; (void)rl; return 0; }
+static void ConnectorLinkGetPconLimits(BC250_DEVICE* d, ULONG* frlLimit, BOOLEAN* frlBlocked)
+{ (void)d; if (frlLimit) *frlLimit = 0; if (frlBlocked) *frlBlocked = FALSE; }
+static int Bc250PconCapable(const BC250_SINK* s) { (void)s; return 0; }
+static int Bc250SinkSupportsHdr10Ex(const BC250_SINK* s, int pcon) { (void)s; (void)pcon; return 0; }
+static int Bc250SinkTargetSupports10BitEx(const BC250_SINK* s, const BC250_TARGET_TIMING* t,
+    unsigned long pl, unsigned long rl, int pcon, int hdr10, unsigned frlLim, int frlBlk)
+{ (void)s; (void)t; (void)pl; (void)rl; (void)pcon; (void)hdr10; (void)frlLim; (void)frlBlk; return 0; }
 unsigned long Bc250TargetRefreshMilliHz(const BC250_TARGET_TIMING* t)
 {
     ULONGLONG denom;

@@ -11,6 +11,7 @@
 #include "../dcn_caps.h"
 #include "../hdr10_policy.h"
 #include "../vrr_policy.h"
+#include "../pcon_policy.h"
 #include "../regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "../flip_state.h"
@@ -26,6 +27,7 @@
 /* BD-177: BC250_LOG_TEXT, so the refusal line is proved to fit the ring instead of assuming it. */
 #include "../bc250kmd_escape.h"
 #include "../../shim/bc250_dp_train.h"
+#include "../../shim/bc250_dp_pcon.h"
 #include "../../shim/bc250_dp_phy.h"
 #include "../../shim/bc250_dp_stream.h"
 #include "../../shim/dpcd_constants.inc"
@@ -576,7 +578,7 @@ long Bc250AuxOpenForDetection(BC250_AUX_SESSION* a,BC250_DISP_IO* io)
 long Bc250AuxClose(BC250_AUX_SESSION* a)
 { long s;if(!a->Open)return 0;s=io_step(a->Io,"aux-close");if(persistent_aux_fail)s=STATUS_IO_DEVICE_ERROR;a->CleanupStatus=s;if(!s) {a->Open=0;aux_open=0;}return s; }
 long Bc250AuxDpcdRead(BC250_AUX_SESSION* a,unsigned long address,unsigned char* data,unsigned long length)
-{ CHECK(aux_open && address && length);memset(data,0,length);if(address==DP_LINK_BW_SET && length==2){data[0]=(unsigned char)inherited_rate;data[1]=(unsigned char)inherited_lanes;}return io_step(a->Io,"aux-read"); }
+{ CHECK(aux_open && address && length);memset(data,0,length);if(address==DP_LINK_BW_SET && length==2){data[0]=(unsigned char)inherited_rate;data[1]=(unsigned char)inherited_lanes;}else if(address==DP_LANE0_1_STATUS && length>=3){data[0]=0x77u;data[1]=0x77u;data[2]=DP_INTERLANE_ALIGN_DONE;}return io_step(a->Io,"aux-read"); }
 long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* a,int enable)
 { CHECK(a && aux_open); ++dp_msa_ignore_writes; dp_msa_ignore_last=enable?1:0; return 0; }
 long Bc250AuxTransfer(BC250_AUX_SESSION* a,unsigned long action,unsigned long address,unsigned char* data,unsigned long length,unsigned long* got)
@@ -642,9 +644,45 @@ int Bc250HdmiStreamMute(BC250_HDMI_LINK* h,int mute)
 { CHECK(!mute && tx_enabled && !plane_blank && (!output_black || !link.RecoveryVisible));return step(h->Io.Context,"hdmi-unmute")?1:0; }
 /* Wave D1c stubs for 10 bpc / HDR10 paths (exercised by dedicated hdr10_policy_test & dcn201_pipe_hdr_test). */
 int Bc250EdidSupportsHdr10(const BC250_EDID_INFO* info)
-{ return info && info->HasHdrStatic && (info->HdrEotf & BC250_EDID_HDR_EOTF_PQ) && (info->HdrStaticDescriptors & BC250_EDID_HDR_SM_TYPE1) && info->HasColorimetry && (info->ColorimetryFlags & BC250_EDID_COLOR_BT2020_RGB); }
+{ return info && info->HasHdrStatic && (info->HdrEotf & BC250_EDID_HDR_EOTF_PQ) && (info->HdrStaticDescriptors & BC250_EDID_HDR_SM_TYPE1) && info->HasColorimetry && (info->ColorimetryFlags & (BC250_EDID_COLOR_BT2020_RGB | BC250_EDID_COLOR_BT2020_YCC)); }
+unsigned long Bc250EdidTargetListUnclamped(const BC250_EDID_INFO* info, unsigned long clockLimit,
+    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity)
+{ unsigned long i, n = 0; if (!info || !out || !clockLimit) return 0; for (i = 0; i < info->TargetCount && n < capacity; ++i) { if (info->Targets[i].PixelClockKhz <= clockLimit && info->Targets[i].HActive <= maxWidth && info->Targets[i].VActive <= maxHeight) out[n++] = info->Targets[i]; } return n; }
+int Bc250EdidTimingAllowsYCbCr420(const BC250_EDID_INFO* info, const BC250_TARGET_TIMING* t)
+{ (void)t; return info && info->HasYCbCr420CapMap && (info->YCbCr420CapMapAll || info->YCbCr420CapMapMask != 0ull); }
+uint32_t Bc250DpMaxPixelClockBpc(const uint8_t caps[16], unsigned bpc)
+{ return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
 uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t* port,unsigned bpc,unsigned* type,uint32_t* conv)
 { (void)port;if(type)*type=0;if(conv)*conv=0;return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
+/* Wave D3 PCON protocol stubs (protocol state machine exercised in dp_pcon_test.c). */
+static unsigned pcon_neg_calls, pcon_cc_calls, pcon_reset_calls, pcon_check_calls;
+static unsigned pcon_cc_last;
+static enum BC250_DP_PCON_STATUS pcon_neg_status = BC250_DP_PCON_OK;
+static enum BC250_DP_PCON_STATUS pcon_check_status = BC250_DP_PCON_OK;
+static unsigned pcon_trained_gbps = 0u;
+enum BC250_DP_PCON_STATUS Bc250DpPconNegotiate(const BC250_DP_PCON_IO* io, const BC250_PCON_PLAN* plan, BC250_DP_PCON_RESULT* out)
+{
+    CHECK(io && io->Current && plan && out && aux_open);
+    memset(out, 0, sizeof(*out));
+    ++pcon_neg_calls;
+    if (plan->Mode != BC250_PCON_MODE_FRL) return BC250_DP_PCON_OK;
+    out->TouchedConfig = plan->SourceCtl ? 1u : 0u;
+    out->Status = (unsigned)pcon_neg_status;
+    if (pcon_neg_status == BC250_DP_PCON_OK) {
+        out->LinkMode = 1u;
+        out->TrainedFrlGbps = pcon_trained_gbps ? pcon_trained_gbps : plan->MaxFrlGbps;
+    } else if (pcon_neg_status == BC250_DP_PCON_FRL_INSUFFICIENT) {
+        out->LinkMode = 1u;
+        out->TrainedFrlGbps = pcon_trained_gbps;
+    }
+    return pcon_neg_status;
+}
+enum BC250_DP_PCON_STATUS Bc250DpPconSetColorConv(const BC250_DP_PCON_IO* io, unsigned colorConv)
+{ CHECK(io && aux_open); ++pcon_cc_calls; pcon_cc_last = colorConv; return BC250_DP_PCON_OK; }
+enum BC250_DP_PCON_STATUS Bc250DpPconReset(const BC250_DP_PCON_IO* io, int resetFrl, int resetCc)
+{ CHECK(io && aux_open && (resetFrl || resetCc)); ++pcon_reset_calls; if (resetCc) pcon_cc_last = BC250_PCON_COLOR_CONV_NONE; return BC250_DP_PCON_OK; }
+enum BC250_DP_PCON_STATUS Bc250DpPconCheckActive(const BC250_DP_PCON_IO* io, unsigned minFrl, unsigned* outTrained)
+{ CHECK(io && aux_open && minFrl >= 9u); ++pcon_check_calls; if (outTrained) *outTrained = pcon_trained_gbps ? pcon_trained_gbps : minFrl; return pcon_check_status; }
 unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
 { return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
@@ -2537,6 +2575,170 @@ static void vrr_lifecycle(void)
 #endif
 }
 
+static void pcon_lifecycle(void)
+{
+    BC250_PATH_RESULT r;
+    BC250_TARGET_TIMING t4k60 = { 594000ul, 3840ul, 560ul, 176ul, 88ul, 2160ul, 90ul, 8ul, 10ul, 0x1Eu };
+
+    reset(BC250_SINK_DP);
+    device.RuntimeFramebufferLength = 15360ull * 2160u;
+    pcon_neg_calls = pcon_cc_calls = pcon_reset_calls = pcon_check_calls = 0u;
+    pcon_cc_last = 0u; pcon_neg_status = BC250_DP_PCON_OK; pcon_check_status = BC250_DP_PCON_OK; pcon_trained_gbps = 0u;
+
+    snapshot.Sink.Dpcd[0] = 0x14u; snapshot.Sink.Dpcd[1] = 0x1Eu; snapshot.Sink.Dpcd[2] = 0x84u;
+    snapshot.Sink.Dpcd[5] = 0x09u; snapshot.Sink.DownstreamRead = 1u;
+    snapshot.Sink.DownstreamType = BC250_DP_DOWNSTREAM_HDMI;
+    snapshot.Sink.DownstreamPort[0] = 0x03u; snapshot.Sink.DownstreamPort[1] = 240u;
+    snapshot.Sink.DownstreamPort[2] = 0x39u; /* 10bpc + 48G FRL + SourceCtl */
+    snapshot.Sink.DownstreamPort[3] = 0xD4u;
+    snapshot.Sink.DownstreamKhz = 600000ul;
+    snapshot.Sink.MaxPixelClockKhz = 1080000ul;
+    snapshot.Sink.ExtCaps.VscSdpColorimetry = 1u;
+    snapshot.Sink.ExtCaps.PconMaxFrlGbps = 48u;
+    snapshot.Sink.ExtCaps.PconSourceCtlMode = 1u;
+    snapshot.Sink.ExtCaps.PconYCbCr444To420Conv = 1u;
+    snapshot.Sink.ExtCaps.PconRgbToYCbCrBt2020 = 1u;
+    snapshot.Sink.Info.Reason = BC250_EDID_OK;
+    snapshot.Sink.Info.Hdmi = 1; snapshot.Sink.Info.HdmiDc30bit = 1;
+    snapshot.Sink.Info.HasHfVsdb = 1; snapshot.Sink.Info.HfMaxTmdsClockKhz = 600000ul;
+    snapshot.Sink.Info.HfMaxFrlRate = 6u; snapshot.Sink.Info.HfMaxFrlGbps = 48ul;
+    snapshot.Sink.Info.HfYCbCr420Dc = BC250_EDID_HF_DC_420_10BPC;
+    snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB | BC250_EDID_COLOR_BT2020_YCC;
+    snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+    snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    snapshot.Sink.TargetCount = 2ul;
+    snapshot.Sink.Targets[1] = t4k60;
+
+    /* Baseline 1080p SDR TMDS commit first (fits TMDS -> 0 FRL calls in both flavours). */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &snapshot.Sink.Targets[0], 1920, 1080,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(pcon_neg_calls == 0u && link.ActivePconFrlGbps == 0u);
+
+#if !defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    /* Release flavour: Bc250DcnCapsPcon() == 0 -> zero PCON calls, 10-bit HDR10 refused cleanly. */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_NOT_SUPPORTED);
+    CHECK(pcon_neg_calls == 0u && pcon_cc_calls == 0u && pcon_reset_calls == 0u);
+#else
+    BC250_LINK_HANDOFF h;
+    ULONG frlLim = 0u;
+    BOOLEAN frlBlk = FALSE;
+    /* Lab flavour: 4K@60 10-bit HDR10 negotiates FRL (24G..48G -> 48G), short-HPD checks PCON, disable resets. */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(pcon_neg_calls == 1u && link.ActivePconFrlGbps == 48u && link.UsedPconFrl);
+    /* Short-HPD healthy -> STATUS_SUCCESS; PCON drop -> STATUS_RETRY. */
+    pcon_check_status = BC250_DP_PCON_OK;
+    CHECK(ConnectorLinkCheck(&device, &snapshot.Sink, 7u) == STATUS_SUCCESS);
+    CHECK(pcon_check_calls == 1u);
+    pcon_check_status = BC250_DP_PCON_ACTIVE_TIMEOUT;
+    CHECK(ConnectorLinkCheck(&device, &snapshot.Sink, 7u) == STATUS_RETRY);
+    CHECK(pcon_check_calls == 2u);
+    pcon_check_status = BC250_DP_PCON_OK;
+
+    /* Suspend disarms PCON FRL cleanly. */
+    CHECK(ConnectorLinkSuspend(&device) == STATUS_SUCCESS);
+    CHECK(pcon_reset_calls == 1u && !link.UsedPconFrl && link.ActivePconFrlGbps == 0u);
+    CHECK(ConnectorLinkResume(&device, 7u) == STATUS_SUCCESS);
+    CHECK(pcon_neg_calls == 2u && link.ActivePconFrlGbps == 48u);
+
+    /* Handoff from 10-bit HDR10 downgrades cleanly to 8-bit SDR (TMDS for 4K@60 8bpc <= 600 MHz). */
+    CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
+    balanced();
+    CHECK(link.Current.WireBpc == 8u && !link.Current.Hdr10 && link.ActivePconFrlGbps == 0u);
+
+    /* FRL negotiation failure lowers PconFrlLimitGbps below MinFrl (24G -> 18G) and rolls back cleanly! */
+    pcon_neg_status = BC250_DP_PCON_ACTIVE_TIMEOUT;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) != STATUS_SUCCESS);
+    balanced();
+    ConnectorLinkGetPconLimits(&device, &frlLim, &frlBlk);
+    CHECK(frlLim == 18u && !frlBlk);
+    /* Subsequent attempt is refused at PlanWire without calling PCON negotiate again. */
+    pcon_neg_status = BC250_DP_PCON_OK;
+    {
+        unsigned beforeNeg = pcon_neg_calls;
+        CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+            D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_NOT_SUPPORTED);
+        CHECK(pcon_neg_calls == beforeNeg);
+    }
+    CHECK(ConnectorLinkDisable(&device, 7u) == STATUS_SUCCESS);
+    balanced();
+
+    /* BLOCKER #1 regression: hotplug/unplug advances generation (7 -> 8) before ConnectorLinkDisable(8);
+     * ConnectorLinkDisarmPconLocked MUST NOT send PCON AUX reset to the replacement/unplugged sink! */
+    reset(BC250_SINK_DP);
+    device.RuntimeFramebufferLength = 15360ull * 2160u;
+    pcon_neg_calls = pcon_cc_calls = pcon_reset_calls = pcon_check_calls = 0u;
+    pcon_neg_status = BC250_DP_PCON_OK; pcon_trained_gbps = 0u;
+    snapshot.Sink.Dpcd[0] = 0x14u; snapshot.Sink.Dpcd[1] = 0x1Eu; snapshot.Sink.Dpcd[2] = 0x84u;
+    snapshot.Sink.Dpcd[5] = 0x09u; snapshot.Sink.DownstreamRead = 1u;
+    snapshot.Sink.DownstreamType = BC250_DP_DOWNSTREAM_HDMI;
+    snapshot.Sink.DownstreamPort[0] = 0x03u; snapshot.Sink.DownstreamPort[1] = 240u;
+    snapshot.Sink.DownstreamPort[2] = 0x39u; snapshot.Sink.DownstreamPort[3] = 0xD4u;
+    snapshot.Sink.DownstreamKhz = 600000ul; snapshot.Sink.MaxPixelClockKhz = 1080000ul;
+    snapshot.Sink.ExtCaps.VscSdpColorimetry = 1u; snapshot.Sink.ExtCaps.PconMaxFrlGbps = 48u;
+    snapshot.Sink.ExtCaps.PconSourceCtlMode = 1u; snapshot.Sink.ExtCaps.PconYCbCr444To420Conv = 1u;
+    snapshot.Sink.ExtCaps.PconRgbToYCbCrBt709 = 1u; snapshot.Sink.ExtCaps.PconRgbToYCbCrBt2020 = 1u;
+    snapshot.Sink.Info.Reason = BC250_EDID_OK; snapshot.Sink.Info.Hdmi = 1; snapshot.Sink.Info.HdmiDc30bit = 1;
+    snapshot.Sink.Info.HasHfVsdb = 1; snapshot.Sink.Info.HfMaxTmdsClockKhz = 600000ul;
+    snapshot.Sink.Info.HfMaxFrlRate = 6u; snapshot.Sink.Info.HfMaxFrlGbps = 48ul;
+    snapshot.Sink.Info.HfYCbCr420Dc = BC250_EDID_HF_DC_420_10BPC;
+    snapshot.Sink.Info.HasColorimetry = 1; snapshot.Sink.Info.ColorimetryFlags = BC250_EDID_COLOR_BT2020_RGB | BC250_EDID_COLOR_BT2020_YCC;
+    snapshot.Sink.Info.HasHdrStatic = 1; snapshot.Sink.Info.HdrEotf = BC250_EDID_HDR_EOTF_PQ;
+    snapshot.Sink.Info.HdrStaticDescriptors = BC250_EDID_HDR_SM_TYPE1;
+    snapshot.Sink.TargetCount = 2ul; snapshot.Sink.Targets[1] = t4k60;
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE | BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(link.UsedPconFrl && link.PconGeneration == 7u && pcon_reset_calls == 0u);
+    observed_generation = 8u; /* Sink A unplugged, Sink B plugged at generation 8 */
+    CHECK(ConnectorLinkDisable(&device, 8u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(pcon_reset_calls == 0u && !link.UsedPconFrl && link.ActivePconFrlGbps == 0u && link.PconGeneration == 0u);
+
+    /* BLOCKER #2 regression: active 8-bit SDR PCON 4:2:0 mode MUST downgrade to RGB 4:4:4 (1080p) on Handoff
+     * and clear 0x3051/0x3052 (UsedPconColorConv == FALSE, pcon_cc_last == NONE), never short-circuiting as unchanged! */
+    reset(BC250_SINK_DP);
+    device.RuntimeFramebufferLength = 15360ull * 2160u;
+    pcon_neg_calls = pcon_cc_calls = pcon_reset_calls = pcon_check_calls = 0u;
+    pcon_cc_last = 0u; pcon_neg_status = BC250_DP_PCON_OK; pcon_trained_gbps = 0u;
+    snapshot.Sink.Dpcd[0] = 0x14u; snapshot.Sink.Dpcd[1] = 0x1Eu; snapshot.Sink.Dpcd[2] = 0x84u;
+    snapshot.Sink.Dpcd[5] = 0x09u; snapshot.Sink.DownstreamRead = 1u;
+    snapshot.Sink.DownstreamType = BC250_DP_DOWNSTREAM_HDMI;
+    snapshot.Sink.DownstreamPort[0] = 0x03u; snapshot.Sink.DownstreamPort[1] = 136u; /* 340 MHz TMDS */
+    snapshot.Sink.DownstreamPort[2] = 0x39u; snapshot.Sink.DownstreamPort[3] = 0xD4u;
+    snapshot.Sink.DownstreamKhz = 340000ul; snapshot.Sink.MaxPixelClockKhz = 1080000ul;
+    snapshot.Sink.ExtCaps.PconMaxFrlGbps = 48u; snapshot.Sink.ExtCaps.PconSourceCtlMode = 1u;
+    snapshot.Sink.ExtCaps.PconYCbCr444To420Conv = 1u; snapshot.Sink.ExtCaps.PconRgbToYCbCrBt709 = 1u;
+    snapshot.Sink.Info.Reason = BC250_EDID_OK; snapshot.Sink.Info.Hdmi = 1;
+    snapshot.Sink.Info.HasHfVsdb = 1; snapshot.Sink.Info.HfMaxTmdsClockKhz = 340000ul;
+    snapshot.Sink.Info.HfMaxFrlRate = 6u; snapshot.Sink.Info.HfMaxFrlGbps = 48ul;
+    snapshot.Sink.Info.HasYCbCr420CapMap = 1; snapshot.Sink.Info.YCbCr420CapMapAll = 1;
+    snapshot.Sink.TargetCount = 2ul; snapshot.Sink.Targets[1] = t4k60;
+    link.PconFrlBlocked = TRUE; /* force 4K@60 8-bit into TMDS + BT709_420 */
+    CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
+        D3DKMDT_VPPS_IDENTITY, BC250_PATH_ACTIVE, &r) == STATUS_SUCCESS);
+    balanced();
+    CHECK(link.UsedPconColorConv && pcon_cc_last == BC250_PCON_COLOR_CONV_BT709_420);
+    CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
+    balanced();
+    CHECK(!link.UsedPconColorConv && pcon_cc_last == BC250_PCON_COLOR_CONV_NONE && link.Current.Timing.HActive == 1920ul);
+
+    /* MUST-FIX #5 regression: monotonic PconFrlLimitGbps never raises an already-lower ceiling. */
+    link.PconFrlBlocked = FALSE;
+    link.PconFrlLimitGbps = 0u;
+    PconLowerCeilingLocked(&link, 32u, 18u);
+    CHECK(link.PconFrlLimitGbps == 18u && !link.PconFrlBlocked);
+    PconLowerCeilingLocked(&link, 32u, 24u);
+    CHECK(link.PconFrlLimitGbps == 18u && !link.PconFrlBlocked); /* stayed at 18G, did not jump up to 24G */
+    PconLowerCeilingLocked(&link, 9u, 0u);
+    CHECK(link.PconFrlBlocked && link.PconFrlLimitGbps == 0u);
+#endif
+}
+
 int main(void)
 {
     end_failure_propagation();
@@ -2578,6 +2780,7 @@ int main(void)
     s4_inactive_dp_stream_blank();
     hdr10_lifecycle();
     vrr_lifecycle();
+    pcon_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

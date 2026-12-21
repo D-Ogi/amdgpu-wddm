@@ -14613,21 +14613,24 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
-    if ((Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) ||
-         Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId))) && ConnectorIsEnabled(device)) {
-        BC250_CONNECTOR_SNAPSHOT* snap = ConnectorSnapshotAcquire(device);
-        if (snap != NULL) {
-            if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) && Bc250SinkSupportsHdr10(&snap->Sink)) {
-                pArgs->MonitorLinkInfo.Capabilities.HighColorSpace = 1;
-                pArgs->MonitorLinkInfo.Capabilities.WideColorSpace = 1;
+    {
+        const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(device->PciId);
+        if ((Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps)) && ConnectorIsEnabled(device)) {
+            BC250_CONNECTOR_SNAPSHOT* snap = ConnectorSnapshotAcquire(device);
+            if (snap != NULL) {
+                const int pconAdmitted = Bc250DcnCapsPcon(dcnCaps) ? 1 : 0;
+                if (Bc250DcnCapsHdr10(dcnCaps) && Bc250SinkSupportsHdr10Ex(&snap->Sink, pconAdmitted)) {
+                    pArgs->MonitorLinkInfo.Capabilities.HighColorSpace = 1;
+                    pArgs->MonitorLinkInfo.Capabilities.WideColorSpace = 1;
+                }
+                if (Bc250DcnCapsVrr(dcnCaps) &&
+                    device->WddmLevel >= BC250_WDDM_LEVEL_2_9 &&
+                    Bc250SinkSupportsVrr(&snap->Sink, NULL, NULL, NULL)) {
+                    pArgs->MonitorLinkInfo.Capabilities.VariableRefresh = 1;
+                }
             }
-            if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
-                device->WddmLevel >= BC250_WDDM_LEVEL_2_9 &&
-                Bc250SinkSupportsVrr(&snap->Sink, NULL, NULL, NULL)) {
-                pArgs->MonitorLinkInfo.Capabilities.VariableRefresh = 1;
-            }
+            ConnectorSnapshotRelease(snap);
         }
-        ConnectorSnapshotRelease(snap);
     }
     return STATUS_SUCCESS;
 }

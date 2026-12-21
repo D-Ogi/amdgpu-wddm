@@ -194,6 +194,12 @@ const char* Bc250EdidReasonText(unsigned long Reason);
 // clock limits. An unknown (zero) link limit admits no targets. No CVT guesses.
 unsigned long Bc250EdidTargetList(const BC250_EDID_INFO* Info, unsigned long ClockLimitKhz,
     unsigned long MaxWidth, unsigned long MaxHeight, BC250_TARGET_TIMING* Out, unsigned long Capacity);
+// EDID-derived timings bounded only by ClockLimitKhz (bypasses the HDMI 1.4 VSDB MaxTmdsClockKhz clamp
+// when an admitted HDMI 2.1 FRL link carries modes above the legacy TMDS ceiling).
+unsigned long Bc250EdidTargetListUnclamped(const BC250_EDID_INFO* Info, unsigned long ClockLimitKhz,
+    unsigned long MaxWidth, unsigned long MaxHeight, BC250_TARGET_TIMING* Out, unsigned long Capacity);
+// Nonzero when Timing matches a CTA-861 VIC that Info advertises as YCbCr 4:2:0-capable (ext 0x0E or 0x0F).
+int Bc250EdidTimingAllowsYCbCr420(const BC250_EDID_INFO* Info, const BC250_TARGET_TIMING* Timing);
 
 // ---- the desktop source modes ------------------------------------------------------------------------------------
 //

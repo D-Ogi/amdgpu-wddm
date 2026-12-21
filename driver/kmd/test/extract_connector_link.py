@@ -37,10 +37,10 @@ def main():
     types = data[data.index("#define LINK_TAG"):data.index("static ULONGLONG LinkNow")]
     names = (
         "LinkNow LinkOwned Begin End ClockSessionEnter ClockSessionLeave LinkStep SaveFailure RetainFailure PreviousTargetRecord RetainRecovery LogTarget LogFailure TargetRecord AtomAllowed AtomRead AtomWrite AtomNow LinkDelay LinkRead LinkWrite LinkStall DpInfoRead DpInfoWrite DpInfoStall HdmiInfoOwned HdmiInfoRead HdmiInfoWrite HdmiInfoDelay DpInfoUpdateLocked DpVrrPacketUpdateLocked HdmiVrrPacketUpdateLocked HdmiVrrStopActiveSlotsLocked ClearDeviceVrrState ConnectorLinkDisarmVrrLocked Protocol SignalFor LinkCaps LowerRate LinkSettingsValid PlanDisplay PlanWire Plan LogPlanRefusal PlanClasses CloseAux LogOpenDiagnostic ConnectorLinkLogOpen OpenResult OpenContext TimingMatchesInherited InheritedTarget ConnectorLinkPrepare "
-        "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable "
-        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
+        "TrainRead TrainWrite TrainEnable TrainPattern TrainDrive TrainDisable PconCurrent PconRead PconWrite PconDelay PconIoInit PconLowerCeilingLocked ConnectorLinkDisarmPconLocked "
+        "CursorPipe HardwareTxActive HardwareOutputActive DisableOwned ConnectorLinkDisable ConnectorLinkCheck TrainingResult MeasureDto Apply ConnectorLinkCommitResult ConnectorLinkCommit "
         "ConnectorLinkCurrentSignal ConnectorLinkNeedsPowerOn ConnectorLinkSuspend ConnectorLinkResume ConnectorLinkResumeChanged "
-        "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState"
+        "HandoffTarget ConnectorLinkHandoff ConnectorLinkRelease ConnectorLinkGetLimits ConnectorLinkGetPconLimits ConnectorLinkUpdateHdrMeta ConnectorLinkUpdateVrrState"
     ).split()
     chunks = []
     for name in names:

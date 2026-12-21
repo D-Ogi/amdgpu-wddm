@@ -90,6 +90,33 @@ static __inline int Bc250SinkSupportsVrr(const BC250_SINK* Sink,
             lo = Sink->Info.MinVHz;
             hi = Sink->Info.MaxVHz;
             proto = BC250_VRR_PROTO_DP;
+        } else if (Sink->DownstreamRead &&
+                   Sink->DownstreamType == BC250_DP_DOWNSTREAM_HDMI &&
+                   (Sink->DownstreamPort[0] & 0x07u) == 0x03u &&
+                   Sink->ExtCaps.PconMaxFrlGbps > 0u &&
+                   Sink->ExtCaps.AdaptiveSyncSdp &&
+                   Sink->Info.HasHfVsdb && Sink->Info.HfVrrMinHz > 0ul) {
+            // DP 1.4 -> HDMI 2.1 PCON translates DP Adaptive-Sync SDP + MSA-ignore into HDMI VTEM.
+            if (Sink->Info.HfVrrMaxHz >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ) {
+                lo = Sink->Info.HfVrrMinHz;
+                hi = Sink->Info.HfVrrMaxHz;
+                proto = BC250_VRR_PROTO_DP;
+            } else if (Sink->Info.HfVrrModeBound) {
+                unsigned long boundHi = 0ul;
+                if (Sink->Info.HasRange && Sink->Info.MaxVHz >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ)
+                    boundHi = Sink->Info.MaxVHz;
+                else {
+                    unsigned long tgtHi = Bc250VrrMaxTargetRefreshHz(Sink);
+                    if (tgtHi >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ)
+                        boundHi = tgtHi;
+                }
+                if (boundHi == 0ul) return 0;
+                lo = Sink->Info.HfVrrMinHz;
+                hi = boundHi;
+                proto = BC250_VRR_PROTO_DP;
+            } else {
+                return 0;
+            }
         } else {
             return 0;
         }
@@ -186,8 +213,14 @@ static __inline int Bc250VrrComputeRange(const BC250_SINK* Sink,
     minHwUhz = (num + denom - 1ULL) / denom;
 
     effMaxUhz = (uint64_t)sinkMaxHz * 1000000ULL;
-    if (Sink->Kind == BC250_SINK_HDMI && proto == BC250_VRR_PROTO_HDMI_VTEM && Sink->Info.HfVrrModeBound) {
-        // HDMI 2.1 VRRmax == 0: ceiling is the active video timing's nominal refresh (or EDID MaxVHz if lower).
+    if (Sink->Info.HfVrrModeBound &&
+        ((Sink->Kind == BC250_SINK_HDMI && proto == BC250_VRR_PROTO_HDMI_VTEM) ||
+         (Sink->Kind == BC250_SINK_DP && proto == BC250_VRR_PROTO_DP &&
+          !Sink->Info.HasFreeSync &&
+          !(Sink->Info.HasRange && Sink->Info.ContinuousFrequency && Sink->Info.RangeLimitsOnly &&
+            Sink->Info.MinVHz > 0ul && Sink->Info.MaxVHz >= Sink->Info.MinVHz + BC250_VRR_MIN_RANGE_HZ)))) {
+        // HDMI 2.1 VRRmax == 0 (native HDMI or DP->HDMI 2.1 PCON): ceiling is active timing nominal refresh
+        // (or EDID MaxVHz if lower), preserving fractional rates like 59.94/119.88 Hz without truncation.
         effMaxUhz = nomUhz;
         if (Sink->Info.HasRange && Sink->Info.MaxVHz > 0ul &&
             (uint64_t)Sink->Info.MaxVHz * 1000000ULL < effMaxUhz)

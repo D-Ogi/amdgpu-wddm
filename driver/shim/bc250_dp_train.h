@@ -104,6 +104,9 @@ typedef struct BC250_DP_EXT_CAPS {
     unsigned PconYCbCr420PassThrough;  // DPCD 0x083 bit 2
     unsigned PconYCbCr444To422Conv;    // DPCD 0x083 bit 3
     unsigned PconYCbCr444To420Conv;    // DPCD 0x083 bit 4
+    unsigned PconRgbToYCbCrBt601;      // DPCD 0x083 bit 5
+    unsigned PconRgbToYCbCrBt709;      // DPCD 0x083 bit 6
+    unsigned PconRgbToYCbCrBt2020;     // DPCD 0x083 bit 7
     unsigned PconStatusRead;
     unsigned PconLinkFrl;              // DPCD 0x3036 bit 0 (1 = FRL, 0 = TMDS)
     unsigned PconTrainedFrlGbps;       // 0, 9, 18, 24, 32, 40 or 48 Gbps from DPCD 0x3036[6:1]
