@@ -8,10 +8,20 @@ The sections below are the integration record in the order it was built. Earlier
 
 The design carries the existing G0 entry-scope semantics, including nested device entries and migration between runtime threads. It avoids binding a device to its creation thread. Tests prove denial without a callback call for an unentered device, a sibling device and a worker thread. They also prove nesting, exception unwinding, exact forwarding of the callback return value and a subsequent runtime entry on another thread.
 
+The scope also holds the floating-point control state of the calling application. On the outermost entry of a
+thread it masks the six SSE exceptions in `MXCSR`, and its destructor gives the caller's value back on every exit
+path. It keeps the rounding mode, `FTZ` and `DAZ`, and it changes nothing when the caller masks all six already.
+A caller that unmasks them makes the driver raise a hardware exception in the caller's process: the 32-bit
+conformance harness did so, and the `float` to `unsigned` sequence of a 32-bit build then stopped the test
+process with `STATUS_FLOAT_MULTIPLE_FAULTS`. The x64 calling convention makes `MXCSR[6:15]` nonvolatile and names
+a C++ destructor as the way to restore it while the stack unwinds. The 32-bit documentation states no such rule,
+so the driver cannot expect a 32-bit caller to mask them.
+
 Build/run from the workspace:
 
 ```powershell
 & .\bc250-win\tools\build\test-umd-domain.ps1
+& .\bc250-win\tools\build\test-umd-domain.ps1 -Arch x86
 ```
 
 Current source basis for integration: Mesa UMD revision `71f2e28c1b14f60ecbe11e543279bc76ea0c1237`, hosted contract version 5, and WDK 10.0.26100.0. The existing `State.h` defines `SUPPORT_D3D11 0`, and `CreateDevice` accepts D3D10/10.1 interfaces only. FL11 needs an actual D3D11 table, feature/capability negotiation and mapped DXVK operations. A change of the support macro alone is not sufficient. Shader DDI input is a token stream plus DDI signatures. Thus a COM boundary must account for DXBC container construction, or expose an engine shader entry that accepts these inputs.
