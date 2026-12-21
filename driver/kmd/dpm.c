@@ -93,6 +93,7 @@
 // fallback for a tick without samples. SDMA0 (the paging node) is sampled as well, for the telemetry only.
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"
+#include "bc250_board_envelope.h"
 #include "state_kernel.h"
 #include "log_rate.h"               // BD-127: the compute set's transition line, which a client could make hot
 #include "dpm_curve_mark.h"         // BD-343: the curve's pending mark over starts with and without output
@@ -288,7 +289,10 @@ static void DpmLogTune(const char* What, const struct bc250_dpm_tune* T, ULONG S
         // threshold read the raw sensor, which is not what the zone's numbers were chosen for (0.7.213 review).
         GuardLog("dpm: %s zone: %lu steps, %lu ticks, %lu idle holds, slope %s", What, Snap->ZoneSteps,
                  Snap->ZoneTicks, Snap->ZoneIdleHolds, Snap->ZoneLeadOk ? "measured" : "none");
-    } else
+    } else if (Snap->SsOn)
+        GuardLog("dpm: %s zone: lead off (DpmThermalZone 0); state-space manifold and rate shedding stay active",
+                 What);
+    else
         GuardLog("dpm: %s zone: off (DpmThermalZone 0): the hot cap at %d mC is the only thermal rule, no raise "
                  "from %d mC", What, (int)BC250_DPM_HOT_MC, bc250_dpm_warm_mc(T));
     if (T->power_cap_w)
@@ -313,8 +317,10 @@ static void DpmTakeTune(BC250_DPM_STATE* S)
     KeReleaseSpinLock(&S->SnapLock, irql);
     if (serial == S->TuneTaken || serial == S->TuneRefused) return;
     error = bc250_dpm_set_tune(&S->Gov, &tune);
-    if (error == BC250_DPM_TUNE_OK) S->TuneTaken = serial;
-    else {
+    if (error == BC250_DPM_TUNE_OK) {
+        S->TuneTaken = serial;
+        if (S->SsOn) bc250_dpm_ss_sync_config(&S->Ss, &S->Gov);
+    } else {
         S->TuneRefused = serial;
         GuardLog("dpm: tune serial %lu refused by the governor (error %d), running serial %lu", serial, (int)error,
                  S->TuneTaken);
@@ -620,6 +626,9 @@ static void DpmPublish(BC250_DEVICE* Device, BC250_DPM_STATE* S, const DPM_TICK*
     snap.PowerCapMHz = bc250_dpm_level_mhz(g->power_cap_level);
     snap.PowerSteps = g->power_steps;
     snap.PowerReleases = g->power_releases;
+    snap.SsOn = S->SsOn;
+    snap.SsAlphaQ10 = S->SsOn ? (LONG)S->Ss.last_alpha_q10 : 0;
+    snap.SsTeffGpuMc = S->SsOn ? (LONG)S->Ss.last_teff_gpu_mc : 0;
     InterlockedExchange(&S->PowerCapActiveW, (Running && governing) ? (LONG)snap.PowerCapW : 0);
     if (Running && governing && g->power_active) snap.Flags |= BC250_DPM_FLAG_POWER_CAP;
     if (T != NULL) {
@@ -803,6 +812,7 @@ static BOOLEAN DpmApplyEx(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T,
     status = SmuSetPoint(&Device->Smu, bc250_dpm_level_mhz(Level), mv, &report);
     if (NT_SUCCESS(status) && report.ready) {
         bc250_dpm_commit(&S->Gov, Level);
+        if (S->SsOn) bc250_dpm_ss_set_level(&S->Ss, Level);
         bc250_dpm_recall_confirm(&S->Gov, Level, serial);
         S->ErrorsInRow = 0;
         T->ObservedMHz = report.observed_mhz;
@@ -832,6 +842,11 @@ static BOOLEAN DpmApplyEx(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T,
         // which is what the branch below would have done. A clamped idle target (the cap holds the part lower
         // than the point) is the cap's own request and takes that branch.
         bc250_dpm_idle_refused(&S->Gov);
+        if (S->SsOn) {
+            bc250_dpm_ss_idle_leave(&S->Ss);
+            bc250_dpm_ss_sync_config(&S->Ss, &S->Gov);
+            S->Gov.idle_exits = S->Ss.idle_exits;
+        }
         GuardLog("dpm: idle point refused: %lu MHz 0x%08X (clock %d, %u/%u msgs, read %u MHz VID %u), idle now "
                  "%lu MHz, refusals %lu (%s)", bc250_dpm_level_mhz(Level), status, report.status,
                  report.messages_completed, report.messages_attempted, report.observed_mhz, report.observed_vid,
@@ -853,6 +868,14 @@ static BOOLEAN DpmApplyEx(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T,
                  report.messages_completed, report.messages_attempted, report.observed_mhz, report.observed_vid,
                  bc250_dpm_level_mhz(BC250_DPM_FLOOR_LEVEL), Why);
         bc250_dpm_subfloor_refused(&S->Gov);
+        if (S->SsOn) {
+            S->Ss.subfloor_refused = S->Gov.subfloor_ok ? 0 : 1;
+            if (S->Ss.thermal_cap < BC250_DPM_FLOOR_LEVEL) S->Ss.thermal_cap = BC250_DPM_FLOOR_LEVEL;
+            if (S->Ss.power_cap_level < BC250_DPM_FLOOR_LEVEL) S->Ss.power_cap_level = BC250_DPM_FLOOR_LEVEL;
+            bc250_dpm_ss_idle_leave(&S->Ss);
+            S->Gov.idle = S->Ss.idle;
+            S->Gov.idle_exits = S->Ss.idle_exits;
+        }
         InterlockedExchange(&S->Resync, 1);
         (void)DpmApplyEx(Device, S, T, BC250_DPM_FLOOR_LEVEL, "sub-floor refused", FALSE, 0);
         return FALSE;       // the hardware is not at Level; the floor apply above reported its own result
@@ -864,6 +887,11 @@ static BOOLEAN DpmApplyEx(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T,
         // in, and the SMU give-up counter is untouched. Each point is refused at most once per start, so this
         // line comes at most once per point.
         ULONG top = bc250_dpm_oc_refused(&S->Gov, Level);
+        if (S->SsOn) {
+            S->Ss.max_level = S->Gov.max_level;
+            if (S->Ss.thermal_cap > S->Ss.max_level) S->Ss.thermal_cap = S->Ss.max_level;
+            if (S->Ss.power_cap_level > S->Ss.max_level) S->Ss.power_cap_level = S->Ss.max_level;
+        }
         GuardLog("dpm: overclock point %lu MHz refused 0x%08X (clock %d, %u/%u msgs, read %u MHz VID %u), top %lu MHz",
                  bc250_dpm_level_mhz(Level), status, report.status, report.messages_completed,
                  report.messages_attempted, report.observed_mhz, report.observed_vid, bc250_dpm_level_mhz(top));
@@ -913,6 +941,7 @@ static void DpmGiveUp(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
     KeReleaseSpinLock(&S->SnapLock, irql);
     if (curveCancelled) GuardLog("dpm: the curve trial ends with the give-up; the stored curve is back");
     (void)DpmApply(Device, S, T, BC250_DPM_FLOOR_LEVEL, "giving up");
+    if (S->SsOn) bc250_dpm_ss_reset_cpu_cap(&S->Ss);
     S->GaveUp = TRUE;
     S->WideUv = FALSE;
     InterlockedExchange(&Device->Smu.WideUv, 0);
@@ -945,6 +974,7 @@ static void DpmResyncLevel(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T
         // the clock to the floor at the first readback after a curve change.
         if (level >= 0 && vid == DpmLevelVid(S, (ULONG)level)) {
             S->Gov.level = (ULONG)level;
+            if (S->SsOn) bc250_dpm_ss_set_level(&S->Ss, S->Gov.level);
             return;
         }
     }
@@ -1106,21 +1136,111 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
         in.compute_contexts = (unsigned int)InterlockedCompareExchange(&S->ComputeContexts, 0, 0);
         in.curve_serial = curveSerial;     // BD-228: the recall counts only under the curve it was confirmed with
         RtlZeroMemory(&metrics, sizeof(metrics));
-        in.power_valid = SmuMetricsFill(Device, &metrics) ? 1 : 0;
-        in.socket_power_mw = in.power_valid ? metrics.SocketPowerMw : 0u;
-        in.socket_power_avg_mw = in.power_valid ? metrics.SocketPowerAvgMw : 0u;
-        S->Gov.stable = InterlockedCompareExchange(&S->Stable, 0, 0) != 0;
-        DpmTakeTune(S);
         {
-            // BD-281: one line per rate step, the event a lab arm reads in the guard log. At most one a second, and
-            // only while the die rises at 1.5 C/s or more above 80 C, so it cannot crowd the ring.
-            ULONG rateSteps = S->Gov.rate_steps;
-            target = bc250_dpm_step(&S->Gov, &in);
-            if (S->Gov.rate_steps != rateSteps)
-                GuardLog("dpm: rate step %lu: %ld mC rising %d mC/s, cap %lu -> %lu MHz, clock %lu MHz",
-                         (ULONG)S->Gov.rate_steps, T->TemperatureMc, S->Gov.rate_last_mc_per_s,
-                         bc250_dpm_level_mhz(S->Gov.rate_cap_from), bc250_dpm_level_mhz(S->Gov.thermal_cap),
-                         bc250_dpm_level_mhz(S->Gov.level));
+            ULONG cpuC0 = 0;
+            BOOLEAN cpuC0Valid = FALSE;
+            BOOLEAN powerFresh = SmuMetricsFillEx(Device, &metrics, &cpuC0, &cpuC0Valid);
+            in.power_valid = powerFresh ? 1 : 0;
+            in.socket_power_mw = powerFresh ? metrics.SocketPowerMw : 0u;
+            in.socket_power_avg_mw = powerFresh ? metrics.SocketPowerAvgMw : 0u;
+            S->Gov.stable = InterlockedCompareExchange(&S->Stable, 0, 0) != 0;
+            DpmTakeTune(S);
+            if (S->SsOn) {
+                struct bc250_dpm_ss_input ssIn;
+                struct bc250_dpm_ss_output ssOut;
+                ULONG rateSteps = S->Ss.rate_steps;
+                RtlZeroMemory(&ssIn, sizeof(ssIn));
+                RtlZeroMemory(&ssOut, sizeof(ssOut));
+                ssIn.busy_permille = in.busy_permille;
+                ssIn.tctl_mc = in.temperature_mc;
+                ssIn.tctl_valid = in.temperature_valid ? 1 : 0;
+                ssIn.tgfx_valid = (powerFresh && metrics.GfxTemperatureCc >= 1000u) ? 1 : 0;
+                ssIn.tgfx_mc = ssIn.tgfx_valid ? (int)(metrics.GfxTemperatureCc * 10u) : in.temperature_mc;
+                ssIn.p_socket_mw = powerFresh
+                    ? (metrics.SocketPowerMw >= metrics.SocketPowerAvgMw ? metrics.SocketPowerMw : metrics.SocketPowerAvgMw)
+                    : 0u;
+                ssIn.p_gfx_mw = powerFresh ? metrics.GfxPowerMw : 0u;
+                ssIn.p_cpu_mw = powerFresh ? metrics.SocPowerMw : 0u;
+                ssIn.power_valid = powerFresh ? 1 : 0;
+                ssIn.cpu_c0_permille = cpuC0;
+                ssIn.cpu_c0_valid = cpuC0Valid ? 1 : 0;
+                ssIn.cpu_ready = InterlockedCompareExchange(&Device->Cpu.JointReady, 0, 0) ? 1 : 0;
+                ssIn.cpu_base_mhz = (ULONG)InterlockedCompareExchange(&Device->Cpu.JointBaseMHz, 0, 0);
+                ssIn.joint_enabled = S->JointOn ? 1 : 0;
+                ssIn.dt_ms = in.dt_ms;
+                ssIn.ring_busy = in.ring_busy;
+                ssIn.sdma_permille = in.sdma_permille;
+                ssIn.compute_contexts = in.compute_contexts;
+                ssIn.curve_serial = in.curve_serial;
+                S->Ss.stable = S->Gov.stable;
+                S->Ss.level = S->Gov.level;
+                S->Ss.subfloor_refused = S->Gov.subfloor_ok ? 0 : 1;
+                bc250_dpm_ss_step(&S->Ss, &ssIn, &ssOut);
+                target = ssOut.target_gpu_level;
+                /* Mirror state-space outputs onto S->Gov so RUN_DPM ABI 1..4 and telemetry stay unified. */
+                S->Gov.throttle = (enum bc250_dpm_throttle)ssOut.throttle;
+                S->Gov.thermal_cap = S->Ss.thermal_cap;
+                S->Gov.power_cap_level = S->Ss.power_cap_level;
+                S->Gov.want = S->Ss.last_want;
+                S->Gov.avg_permille = S->Ss.gpu_busy_slow;
+                S->Gov.idle = S->Ss.idle;
+                S->Gov.idle_entries = S->Ss.idle_entries;
+                S->Gov.idle_exits = S->Ss.idle_exits;
+                S->Gov.idle_fast_exits = S->Ss.idle_fast_exits;
+                S->Gov.idle_slow_exits = S->Ss.idle_slow_exits;
+                S->Gov.idle_total_ms = S->Ss.idle_total_ms;
+                S->Gov.compute_set = S->Ss.compute_set;
+                S->Gov.compute_entries = S->Ss.compute_entries;
+                S->Gov.compute_ticks = S->Ss.compute_ticks;
+                S->Gov.thermal_events = S->Ss.thermal_events;
+                S->Gov.power_active = (S->Ss.power_cap_level < S->Ss.max_level) ? 1 : 0;
+                S->Gov.power_steps = S->Ss.power_events;
+                S->Gov.power_releases = S->Ss.power_releases;
+                S->Gov.zone_steps = S->Ss.zone_steps;
+                S->Gov.zone_ticks = S->Ss.zone_ticks;
+                S->Gov.floor_ticks = S->Ss.floor_ticks;
+                S->Gov.rate_steps = S->Ss.rate_steps;
+                S->Gov.rate_levels = S->Ss.rate_levels;
+                S->Gov.rate_last_mc_per_s = S->Ss.rate_last_mc_per_s;
+                S->Gov.rate_cap_from = S->Ss.rate_cap_from;
+                S->Gov.sustain_used = 0;
+                S->Gov.ramp_fast_used = 0;
+                S->Gov.recall_used = 0;
+                if (S->Ss.rate_steps != rateSteps)
+                    GuardLog("dpm: ss rate step %lu: %ld mC rising %d mC/s, alpha %d, cap %lu -> %lu MHz",
+                             (ULONG)S->Ss.rate_steps, T->TemperatureMc, S->Ss.rate_last_mc_per_s,
+                             ssOut.alpha_gpu_q10, bc250_dpm_level_mhz(S->Ss.rate_cap_from),
+                             bc250_dpm_level_mhz(S->Ss.thermal_cap));
+                if (S->JointOn) {
+                    ULONG before = S->Joint.cap_mhz;
+                    ULONG want = ssOut.target_cpu_cap_mhz;
+                    S->Joint.cap_mhz = want;
+                    S->Joint.reason = (enum bc250_joint_reason)ssOut.joint_reason;
+                    if (want != before) {
+                        if (before == 0u && want != 0u) { S->Joint.engages++; S->Joint.steps_down++; }
+                        else if (want == 0u) S->Joint.releases++;
+                        else if (want < before) S->Joint.steps_down++;
+                        else S->Joint.steps_up++;
+                    }
+                    DpmJointPublishWant(Device, want, want != before ? TRUE : FALSE);
+                    if (want != before) {
+                        GuardLog("dpm: ss joint CPU cap %lu -> %lu MHz (%s): alpha %d, teff %d mC",
+                                 before, want,
+                                 S->Joint.reason < BC250_JOINT_REASON_COUNT ? g_JointReason[S->Joint.reason] : "?",
+                                 ssOut.alpha_gpu_q10, ssOut.teff_gpu_mc);
+                    }
+                }
+            } else {
+                // BD-281: one line per rate step, the event a lab arm reads in the guard log. At most one a second, and
+                // only while the die rises at 1.5 C/s or more above 80 C, so it cannot crowd the ring.
+                ULONG rateSteps = S->Gov.rate_steps;
+                target = bc250_dpm_step(&S->Gov, &in);
+                if (S->Gov.rate_steps != rateSteps)
+                    GuardLog("dpm: rate step %lu: %ld mC rising %d mC/s, cap %lu -> %lu MHz, clock %lu MHz",
+                             (ULONG)S->Gov.rate_steps, T->TemperatureMc, S->Gov.rate_last_mc_per_s,
+                             bc250_dpm_level_mhz(S->Gov.rate_cap_from), bc250_dpm_level_mhz(S->Gov.thermal_cap),
+                             bc250_dpm_level_mhz(S->Gov.level));
+            }
         }
         // One line per change of the set, and one at the first governing tick: a line per tick would be 40 a
         // second. A client that opens and closes a context per operation makes the CHANGE itself that fast, so
@@ -1147,7 +1267,7 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
         // BD-228: a release or a step up of its CPU cap ends the recall, because the CPU may now take more of the
         // package power than it had while the GPU held the recalled level. A raise this tick's step already chose
         // by the recall falls back to the ramp before it reaches the hardware.
-        if (S->JointOn) {
+        if (!S->SsOn && S->JointOn) {
             ULONG cap = S->Joint.cap_mhz;
             DpmJointTick(Device, S, &in);
             if (bc250_joint_relaxed(cap, S->Joint.cap_mhz)) target = bc250_dpm_recall_revoke(&S->Gov, target);
@@ -1270,6 +1390,8 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
         DpmLogRecallLine("telemetry", &snap);
         DpmLogSustainLine("telemetry", &snap);
         DpmLogJointLine("telemetry", &snap);
+        if (snap.SsOn)
+            GuardLog("dpm: telemetry ss: alpha %ld/1024 teff %ld mC", snap.SsAlphaQ10, snap.SsTeffGpuMc);
         // BD-281: the rate rule's and the high-clock zone's counters, only in a block after a change. This thread owns
         // S->Gov (DpmTick runs under TickLock), so the counters are read without the snapshot.
         if (S->Gov.rate_steps != T->BurstRateSteps || S->Gov.high_steps != T->BurstHighSteps ||
@@ -1758,6 +1880,7 @@ void DpmStart(BC250_DEVICE* Device)
     KeClearEvent(&s->StopEvent);
     s->Generation = Device->StartHealth.Generation;
     s->JointOn = FALSE;                 // DpmConfigureJoint below, in a start that governs
+    s->SsOn = FALSE;
     s->WideUv = FALSE;
     InterlockedExchange(&Device->Smu.WideUv, 0);
     InterlockedExchange(&s->PowerCapActiveW, 0);
@@ -1826,6 +1949,17 @@ void DpmStart(BC250_DEVICE* Device)
     DpmConfigureIdle(s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigureCurve(Device, s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigureJoint(s, d->mode == BC250_DPM_MODE_DPM && r.smu_online);
+    {
+        BOOLEAN boardOk = bc250_board_supported((unsigned)InterlockedCompareExchange(
+            &Device->BoardMemoryProviderId, 0, 0)) ? TRUE : FALSE;
+        ULONG govMode = GuardDpmGovernorMode();
+        s->SsOn = (d->mode == BC250_DPM_MODE_DPM && r.smu_online && boardOk && govMode == 1u) ? TRUE : FALSE;
+        bc250_dpm_ss_init(&s->Ss, d->max_level);
+        bc250_dpm_ss_sync_config(&s->Ss, &s->Gov);
+        if (govMode != 0u || s->SsOn)
+            GuardLog("dpm: governor mode DpmGovernorMode %lu (board %u) -> %s", govMode, boardOk ? 1u : 0u,
+                     s->SsOn ? "state-space-q10" : "scalar");
+    }
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
     GuardLog("dpm: DpmMode %lu%s DpmMaxMHz %lu%s -> %s, ceiling %lu MHz, reason %lu%s%s", r.mode,
              r.mode_present ? "" : " (absent)", r.max_mhz, r.max_present ? "" : " (absent)",
@@ -1882,6 +2016,7 @@ StateRefused:
     d->mark_pending = d->confirmed = 0;
     s->Confirmed = FALSE;
     s->JointOn = FALSE;
+    s->SsOn = FALSE;
     s->WideUv = FALSE;
     InterlockedExchange(&Device->Smu.WideUv, 0);
     InterlockedExchange(&s->PowerCapActiveW, 0);
@@ -1941,7 +2076,13 @@ void DpmStop(BC250_DEVICE* Device)
     if (Governing(s) && s->Gov.level != BC250_DPM_FLOOR_LEVEL &&
         DpmApply(Device, s, &tick, BC250_DPM_FLOOR_LEVEL, "stop"))
         DpmCurveApplied(s, serial);      // the floor apply carried the stored curve's own voltage
-    bc250_dpm_idle_leave(&s->Gov);      // the thread is joined; the clock is not at the idle point any more
+    if (s->SsOn) {
+        bc250_dpm_ss_pause(&s->Ss);
+        s->Gov.idle = 0;
+        s->Gov.idle_exits = s->Ss.idle_exits;
+    } else {
+        bc250_dpm_idle_leave(&s->Gov);      // the thread is joined; the clock is not at the idle point any more
+    }
     DpmJointEnd(Device, s, "stop");     // cpu.c's stop, which runs first, has taken the cap out of the chip
     // "Not above the floor" ends a start cleanly, the same reading the session marker itself uses
     // (bc250_dpm_session_step): since 0.7.205 the thermal cap can leave the governor at 800 or 900 MHz, and a
@@ -2011,7 +2152,13 @@ void DpmPause(BC250_DEVICE* Device, POWER_ACTION Action)
         DpmCurveApplied(s, serial);      // the floor apply carried the stored curve's own voltage
     // The thread holds TickLock, so Gov is ours here. Leaving the idle state means the governor after the resume
     // measures a whole quiet window again instead of asking for the point at its first tick.
-    bc250_dpm_idle_leave(&s->Gov);
+    if (s->SsOn) {
+        bc250_dpm_ss_pause(&s->Ss);
+        s->Gov.idle = 0;
+        s->Gov.idle_exits = s->Ss.idle_exits;
+    } else {
+        bc250_dpm_idle_leave(&s->Gov);
+    }
     // The joint arm starts again from no cap after the resume; CpuPause, which runs first, took it out of the chip.
     DpmJointEnd(Device, s, "power down");
     // BD-228: the paused ticks do not run the governor, so nothing would age the recalled level across a transition
@@ -2181,6 +2328,8 @@ void DpmLogSummary(BC250_DEVICE* Device)
     DpmLogRecallLine("summary", &snap);
     DpmLogSustainLine("summary", &snap);
     DpmLogJointLine("summary", &snap);
+    if (snap.SsOn)
+        GuardLog("dpm: summary ss: alpha %ld/1024 teff %ld mC", snap.SsAlphaQ10, snap.SsTeffGpuMc);
     HwmonLogLine(Device, "summary");
     SmuMetricsLogLine(Device, "summary");
     FanLogLine(Device, "summary");

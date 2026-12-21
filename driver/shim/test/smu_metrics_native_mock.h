@@ -165,4 +165,5 @@ void SmuMetricsStart(BC250_DEVICE *Device);
 void SmuMetricsStop(BC250_DEVICE *Device);
 void SmuMetricsSample(BC250_DEVICE *Device);
 BOOLEAN SmuMetricsFill(BC250_DEVICE *Device, BC250_DPM_METRICS *Out);
+BOOLEAN SmuMetricsFillEx(BC250_DEVICE *Device, BC250_DPM_METRICS *Out, ULONG *CpuC0Permille, BOOLEAN *CpuC0Valid);
 void SmuMetricsLogLine(BC250_DEVICE *Device, _In_z_ const char *What);

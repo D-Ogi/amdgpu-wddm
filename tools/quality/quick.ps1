@@ -514,6 +514,7 @@ Check 'escape-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_es
 Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_escape_admission.ps1" -Root $Workspace -Out "$Out\escape-admission-admit-fence" -Mutation admit-fence }
  Check 'ih-consume' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ih_consume.ps1" -Root $Workspace -Out "$Out\ih-consume" }
  Check 'dpm' { & pwsh -NoProfile -File "$repo\driver\shim\test\run_dpm.ps1" -Out "$Out\dpm" -Kits "$Kits" }
+ Check 'dpm-ss' { & pwsh -NoProfile -File "$repo\driver\shim\test\run_dpm_ss.ps1" -Out "$Out\dpm-ss" -Kits "$Kits" }
  # BD-329: the sustained raise and its landing guard, each with a negative control.
  Check 'dpm-no-sustain' { & pwsh -NoProfile -File "$repo\driver\shim\test\run_dpm.ps1" -Out "$Out\dpm-no-sustain" -Kits "$Kits" -NoSustain -ExpectFailure }
  Check 'dpm-no-sustain-guard' { & pwsh -NoProfile -File "$repo\driver\shim\test\run_dpm.ps1" -Out "$Out\dpm-no-sustain-guard" -Kits "$Kits" -NoSustainGuard -ExpectFailure }

@@ -414,6 +414,33 @@ ULONG GuardSystemSizes64K(void)
     return g_SystemSizes64K;
 }
 
+// Opt-in coupled pure-integer state-space DPM/CPU governor (DpmGovernorMode REG_DWORD under Parameters,
+// read only in DriverEntry, both flavours, absent = 0). Only value 1 enables bc250_dpm_ss on positively
+// identified BC-250 boards; any other value keeps the existing scalar governor (bc250_dpm). Kept outside
+// the state catalog so administrators can A/B test without changing CatalogId.
+static ULONG g_DpmGovernorMode;
+
+void GuardReadDpmGovernorMode(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    ULONG value = 0;
+
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"DpmGovernorMode", &value);
+        ZwClose(key);
+    }
+    g_DpmGovernorMode = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
+    GuardLog("dpm: setting DpmGovernorMode %lu (Parameters, read only, value %lu, 0x%08X)",
+             g_DpmGovernorMode, value, status);
+}
+
+ULONG GuardDpmGovernorMode(void)
+{
+    return g_DpmGovernorMode;
+}
+
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
 // BD-235 lab experiment, lab flavour only, not a catalog setting: the paging ring's start pointer.
 // The seed is PagingRingStartBytes (REG_QWORD) with PagingRingStartNonce (REG_QWORD, nonzero), both in the driver's

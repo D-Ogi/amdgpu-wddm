@@ -59,6 +59,7 @@ struct table {
 struct layout_checks {
 	SAME(half_size, sizeof(struct half) == BC250_SMU_METRICS_HALF);
 	SAME(table_size, sizeof(struct table) == BC250_SMU_METRICS_BYTES);
+	SAME(c0, offsetof(struct half, c0_residency) == BC250_SMU_METRICS_OFF_C0);
 	SAME(gfxclk, offsetof(struct half, gfx_mhz) == BC250_SMU_METRICS_OFF_GFXCLK);
 	SAME(gfx_temp, offsetof(struct half, gfx_cc) == BC250_SMU_METRICS_OFF_GFX_TEMP);
 	SAME(voltage, offsetof(struct half, mv) == BC250_SMU_METRICS_OFF_VOLTAGE);
@@ -509,7 +510,7 @@ static void eight_core(void)
 		 * counters, the average half except its socket power) changes nothing it publishes. */
 		for (k = 0; k < sizeof(raw); k++) {
 			struct bc250_smu_metrics n;
-			int published = 0;
+			int published = (k >= BC250_SMU_METRICS_8C_OFF_C0 && k < BC250_SMU_METRICS_8C_OFF_C0 + 16u);
 			for (i = 0; i < sizeof(offsets) / sizeof(offsets[0]); i++)
 				if (k >= offsets[i] && k < offsets[i] + widths[i])
 					published = 1;
@@ -909,6 +910,47 @@ static void reader(void)
 	CHECK(bc250_smu_metrics_record(&r, now, 0xFE, NULL, 0) == 1 && !r.has_last && !bc250_smu_metrics_fresh(&r, now));
 }
 
+static void c0_residency(void)
+{
+	struct table s;
+	struct table8 t8;
+	struct bc250_smu_metrics m;
+	unsigned char raw[COPY];
+	unsigned int i;
+
+	/* Stock 6-core mean C0Residency: (0+20+40+60+80+100)/6 = 50% -> 500 permille. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++) s.current.c0_residency[i] = (unsigned short)(i * 20u);
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_valid == 1 && m.cpu_c0_permille == 500u);
+
+	/* 8-core mean C0Residency: good_table8 fills all 8 cores with 40% -> 400 permille. */
+	good_table8(&t8);
+	eight_copy(raw, &t8);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), EIGHT, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_valid == 1 && m.cpu_c0_permille == 400u);
+
+	/* Partial out-of-range / poisoned cores are skipped without failing the table. */
+	good_table(&s);
+	s.current.c0_residency[0] = 60u;
+	s.current.c0_residency[1] = 80u;
+	s.current.c0_residency[2] = 0xFFFFu;
+	s.current.c0_residency[3] = 101u;
+	s.current.c0_residency[4] = 40u;
+	s.current.c0_residency[5] = 60u;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_valid == 1 && m.cpu_c0_permille == 600u);
+
+	/* All cores poisoned: cpu_c0_valid == 0, cpu_c0_permille == 0, table still accepted. */
+	good_table(&s);
+	for (i = 0; i < 6u; i++) s.current.c0_residency[i] = 0xFFFFu;
+	stock_copy(raw, &s);
+	CHECK(bc250_smu_metrics_parse(raw, sizeof(raw), STOCK, &m) == BC250_SMU_METRICS_PARSE_OK);
+	CHECK(m.cpu_c0_valid == 0 && m.cpu_c0_permille == 0u);
+}
+
 int main(void)
 {
 	layout();
@@ -917,6 +959,7 @@ int main(void)
 	decode();
 	plausibility();
 	eight_core();
+	c0_residency();
 	detect();
 	latch();
 	reader();

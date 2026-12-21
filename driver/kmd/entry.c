@@ -95,6 +95,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     GuardReadDesktopDxvk(DriverObject);            // BD-223: read only, taken by WddmStart (MPO desktop gate)
     GuardReadLargePagesSmallCarveout(DriverObject); // read only, taken by WddmStart (the VRAM segment layout)
     GuardReadSystemPages64K(DriverObject);         // read only, taken by WddmStart (64 KiB host page switches)
+    GuardReadDpmGovernorMode(DriverObject);        // read only, taken by DpmStart (coupled Q10 state-space governor)
     // BD-167: the flavour line is also the marker tools/quality/flavour_gate.py finds in the SYS.
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     GuardLog("kmd: BD-167 flavour lab (raw diagnostic escapes, test signing + LabDiagnostics)");

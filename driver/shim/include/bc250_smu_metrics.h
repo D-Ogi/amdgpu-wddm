@@ -40,6 +40,7 @@
 /* SmuMetrics_t, byte offsets. SmuMetricsTable_t is 116 bytes; Average follows Current. */
 #define BC250_SMU_METRICS_HALF 116u             /* sizeof(SmuMetricsTable_t) */
 #define BC250_SMU_METRICS_BYTES 244u            /* sizeof(SmuMetrics_t) */
+#define BC250_SMU_METRICS_OFF_C0 56u            /* uint16 C0Residency[6], percentage per core */
 #define BC250_SMU_METRICS_OFF_GFXCLK 68u        /* uint16 GfxclkFrequency, MHz */
 #define BC250_SMU_METRICS_OFF_GFX_TEMP 70u      /* uint16 GfxTemperature, centi-Celsius (amdgpu: edge) */
 #define BC250_SMU_METRICS_OFF_VOLTAGE 80u       /* uint32 Voltage[2], mV: [0] VDDCR_VDD, [1] VDDCR_GFX */
@@ -157,6 +158,8 @@ struct bc250_smu_metrics {
 	unsigned int gfx_cc, soc_cc;    /* Current.GfxTemperature and SocTemperature, centi-Celsius */
 	unsigned int throttler;         /* Current.ThrottlerStatus */
 	unsigned int clock_lost;        /* 1: the clock field held a C0Residency entry (stock table, 8 cores); gfx_mhz is 0 */
+	unsigned int cpu_c0_permille;   /* mean of valid Current.C0Residency[0..N-1] * 10, clamped 0..1000 */
+	unsigned int cpu_c0_valid;      /* 1 when at least one C0Residency entry was within 0..100 */
 };
 
 /* The reader. The governor thread alone touches it; the miniport copies what it publishes. */
