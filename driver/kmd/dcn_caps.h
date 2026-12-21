@@ -90,6 +90,8 @@ enum BC250_DCN_DRR_ARCH {
 #define BC250_DCN_HDR10_ANY_WITNESS       1
 #define BC250_DCN_VRR_ANY_PROVEN          0
 #define BC250_DCN_VRR_ANY_WITNESS         1
+#define BC250_DCN_DSC_ANY_PROVEN          0
+#define BC250_DCN_DSC_ANY_WITNESS         0
 
 typedef struct BC250_DCN_CAPS {
     unsigned Version;          // enum BC250_DCN_VERSION
@@ -109,6 +111,10 @@ typedef struct BC250_DCN_CAPS {
     unsigned ScaledPlane0;     // enum BC250_DCN_SCALED_PLANE0: single-plane scaled MPO3
     // Per-IP hardware resource facts (imported from Linux dcn*_resource.c, plus conservative driver ceilings).
     unsigned DscCount;         // res_cap num_dsc (0 on DCN 2.01; 3..6 on DCN 2.0/2.1/3.x+)
+    unsigned DscMaxSliceWidth; // max slice width in pixels (0 when DscCount == 0; 5184 on DCN 2.0+)
+    unsigned DscLineBufBitDepth; // line buffer bit depth (0 when DscCount == 0; 13 on DCN 2.0+)
+    unsigned DscMaxThroughputMps; // single-engine peak throughput in MP/s (0 when DscCount == 0; 1200 on DCN 2.0+)
+    unsigned DscSlicesPerEngineMask; // bitmask of supported slice counts per engine (0 when DscCount == 0; bit n for n slices)
     unsigned HpoFrlCount;      // res_cap num_hpo_frl (0 on DCN 2.x/3.01; 1 on DCN 3.0/3.1+)
     unsigned HpoDpLinkCount;   // res_cap num_hpo_dp_link_encoder (0 on DCN <=3.0; 2..4 on 3.1+)
     unsigned ColorArch;        // enum BC250_DCN_COLOR_ARCH
@@ -147,7 +153,7 @@ static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
     BC250_DCN_SET_TIMINGS_PROVEN,
     BC250_DCN_SCALED_PLANE0_PROVEN,
-    0u, 0u, 0u,
+    0u, 0u, 0u, 0u, 0u, 0u, 0u,
     BC250_DCN_COLOR_DCN2, BC250_DCN_DRR_OPTC2,
     10u, 1u, 1u, 1u,
     BC250_DCN_FEAT_WITNESS, BC250_DCN_FEAT_NONE,

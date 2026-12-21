@@ -329,10 +329,20 @@ static void ParseHfScds(BC250_EDID_INFO* Info, const unsigned char* Scds, unsign
     if (ScdsLen >= 8ul && (Scds[7] & 0x80u)) {
         Info->HfDsc1p2 = 1;
         Info->HfDscNative420 = (Scds[7] & 0x40u) ? 1 : 0;
+        Info->HfDscAllBpp = (Scds[7] & 0x10u) ? 1 : 0;
         if (Scds[7] & 0x04u) Info->HfDscMaxBpc = 16u;
         else if (Scds[7] & 0x02u) Info->HfDscMaxBpc = 12u;
         else if (Scds[7] & 0x01u) Info->HfDscMaxBpc = 10u;
         else Info->HfDscMaxBpc = 8u;
+        if (ScdsLen >= 9ul) {
+            unsigned char dscFrl = (unsigned char)((Scds[8] >> 4) & 0x0Fu);
+            Info->HfDscMaxFrlRate = dscFrl;
+            Info->HfDscMaxFrlGbps = DecodeFrlGbps(dscFrl);
+            Info->HfDscMaxSlices = (unsigned char)(Scds[8] & 0x0Fu);
+        }
+        if (ScdsLen >= 10ul) {
+            Info->HfDscTotalChunkBytes = ((unsigned long)(Scds[9] & 0x3Fu) + 1ul) * 1024ul;
+        }
     }
 }
 

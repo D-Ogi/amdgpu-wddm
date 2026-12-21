@@ -85,6 +85,7 @@ uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t Caps[16], const uint8_t *Port
 #define BC250_DP_DPRX_FEATURE_DPCD       0x2210u
 #define BC250_DP_DPRX_FEATURE_CONT1_DPCD 0x2214u
 #define BC250_DP_DSC_SUPPORT_DPCD        0x060u
+#define BC250_DP_DSC_BRANCH_DPCD         0x0A0u
 #define BC250_DP_FEC_CAP_DPCD            0x090u
 #define BC250_DP_PCON_POST_FRL_DPCD      0x3036u
 #define BC250_DP_PCON_TX_STATUS_DPCD     0x303Bu

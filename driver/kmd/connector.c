@@ -1000,6 +1000,11 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     snapshot->Sink.DownstreamRead = Device->Modeset.DownstreamRead;
     RtlCopyMemory(snapshot->Sink.ExtDpcd, Device->Modeset.ExtDpcd, sizeof(snapshot->Sink.ExtDpcd));
     snapshot->Sink.ExtCaps = Device->Modeset.ExtCaps;
+    RtlCopyMemory(snapshot->Sink.DscDpcd, Device->Modeset.DscDpcd, sizeof(snapshot->Sink.DscDpcd));
+    RtlCopyMemory(snapshot->Sink.DscBranchDpcd, Device->Modeset.DscBranchDpcd, sizeof(snapshot->Sink.DscBranchDpcd));
+    snapshot->Sink.DscDpcdRead = Device->Modeset.DscDpcdRead ? 1u : 0u;
+    snapshot->Sink.DscBranchRead = Device->Modeset.DscBranchRead ? 1u : 0u;
+    snapshot->Sink.DscCaps = Device->Modeset.DscCaps;
     {
         // GitHub #45 review: a DP sink is its link's limit under the limit of an active converter behind it, the
         // same as in sink discovery (bc250_sink.c).

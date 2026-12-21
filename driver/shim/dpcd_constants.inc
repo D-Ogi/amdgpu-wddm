@@ -146,6 +146,164 @@
 
 # define DP_DSC_PASSTHROUGH_IS_SUPPORTED    (1 << 1)
 
+# define DP_DSC_DYNAMIC_PPS_UPDATE_SUPPORT_COMP_TO_COMP    (1 << 2)
+
+# define DP_DSC_DYNAMIC_PPS_UPDATE_SUPPORT_UNCOMP_TO_COMP  (1 << 3)
+
+#define DP_DSC_REV                          0x061
+
+# define DP_DSC_MAJOR_MASK                  (0xf << 0)
+
+# define DP_DSC_MINOR_MASK                  (0xf << 4)
+
+# define DP_DSC_MAJOR_SHIFT                 0
+
+# define DP_DSC_MINOR_SHIFT                 4
+
+#define DP_DSC_RC_BUF_BLK_SIZE              0x062
+
+# define DP_DSC_RC_BUF_BLK_SIZE_1           0x0
+
+# define DP_DSC_RC_BUF_BLK_SIZE_4           0x1
+
+# define DP_DSC_RC_BUF_BLK_SIZE_16          0x2
+
+# define DP_DSC_RC_BUF_BLK_SIZE_64          0x3
+
+#define DP_DSC_RC_BUF_SIZE                  0x063
+
+#define DP_DSC_SLICE_CAP_1                  0x064
+
+# define DP_DSC_1_PER_DP_DSC_SINK           (1 << 0)
+
+# define DP_DSC_2_PER_DP_DSC_SINK           (1 << 1)
+
+# define DP_DSC_4_PER_DP_DSC_SINK           (1 << 3)
+
+# define DP_DSC_6_PER_DP_DSC_SINK           (1 << 4)
+
+# define DP_DSC_8_PER_DP_DSC_SINK           (1 << 5)
+
+# define DP_DSC_10_PER_DP_DSC_SINK          (1 << 6)
+
+# define DP_DSC_12_PER_DP_DSC_SINK          (1 << 7)
+
+#define DP_DSC_LINE_BUF_BIT_DEPTH           0x065
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_MASK     (0xf << 0)
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_8        0x8
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_9        0x0
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_10       0x1
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_11       0x2
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_12       0x3
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_13       0x4
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_14       0x5
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_15       0x6
+
+# define DP_DSC_LINE_BUF_BIT_DEPTH_16       0x7
+
+#define DP_DSC_BLK_PREDICTION_SUPPORT       0x066
+
+# define DP_DSC_BLK_PREDICTION_IS_SUPPORTED (1 << 0)
+
+# define DP_DSC_RGB_COLOR_CONV_BYPASS_SUPPORT (1 << 1)
+
+#define DP_DSC_MAX_BITS_PER_PIXEL_LOW       0x067   /* eDP 1.4 */
+
+#define DP_DSC_MAX_BITS_PER_PIXEL_HI        0x068   /* eDP 1.4 */
+
+# define DP_DSC_MAX_BITS_PER_PIXEL_HI_MASK  (0x3 << 0)
+
+#define DP_DSC_DEC_COLOR_FORMAT_CAP         0x069
+
+# define DP_DSC_RGB                         (1 << 0)
+
+# define DP_DSC_YCbCr444                    (1 << 1)
+
+# define DP_DSC_YCbCr422_Simple             (1 << 2)
+
+# define DP_DSC_YCbCr422_Native             (1 << 3)
+
+# define DP_DSC_YCbCr420_Native             (1 << 4)
+
+#define DP_DSC_DEC_COLOR_DEPTH_CAP          0x06A
+
+# define DP_DSC_8_BPC                       (1 << 1)
+
+# define DP_DSC_10_BPC                      (1 << 2)
+
+# define DP_DSC_12_BPC                      (1 << 3)
+
+#define DP_DSC_PEAK_THROUGHPUT              0x06B
+
+# define DP_DSC_THROUGHPUT_MODE_0_MASK      (0xf << 0)
+
+# define DP_DSC_THROUGHPUT_MODE_0_SHIFT     0
+
+# define DP_DSC_THROUGHPUT_MODE_1_MASK      (0xf << 4)
+
+# define DP_DSC_THROUGHPUT_MODE_1_SHIFT     4
+
+#define DP_DSC_MAX_SLICE_WIDTH              0x06C
+
+#define DP_DSC_MIN_SLICE_WIDTH_VALUE        2560
+
+#define DP_DSC_SLICE_WIDTH_MULTIPLIER       320
+
+#define DP_DSC_SLICE_CAP_2                  0x06D
+
+# define DP_DSC_16_PER_DP_DSC_SINK          (1 << 0)
+
+# define DP_DSC_20_PER_DP_DSC_SINK          (1 << 1)
+
+# define DP_DSC_24_PER_DP_DSC_SINK          (1 << 2)
+
+#define DP_DSC_BITS_PER_PIXEL_INC           0x06F
+
+# define DP_DSC_BITS_PER_PIXEL_1_16         0x0
+
+# define DP_DSC_BITS_PER_PIXEL_1_8          0x1
+
+# define DP_DSC_BITS_PER_PIXEL_1_4          0x2
+
+# define DP_DSC_BITS_PER_PIXEL_1_2          0x3
+
+# define DP_DSC_BITS_PER_PIXEL_1_1          0x4
+
+# define DP_DSC_BITS_PER_PIXEL_MASK         0x7
+
+#define DP_DSC_BRANCH_OVERALL_THROUGHPUT_0  0x0a0   /* DP 1.4a SCR */
+
+#define DP_DSC_BRANCH_OVERALL_THROUGHPUT_1  0x0a1
+
+#define DP_DSC_BRANCH_MAX_LINE_WIDTH        0x0a2
+
+#define DP_DSC_RECEIVER_CAP_SIZE        0x10 /* DSC Capabilities 0x60 through 0x6F */
+
+#define DP_FEC_CONFIGURATION		    0x120    /* 1.4 */
+
+# define DP_FEC_READY			    (1 << 0)
+
+#define DP_DSC_ENABLE                       0x160   /* DP 1.4 */
+
+# define DP_DECOMPRESSION_EN                (1 << 0)
+
+# define DP_DSC_PASSTHROUGH_EN		    (1 << 1)
+
+#define DP_DSC_CONFIGURATION				0x161	/* DP 2.0 */
+
+#define DP_SDP_PPS			0x10 /* DP 1.4 */
+
+#define DP_SDP_PPS_HEADER_PAYLOAD_BYTES_MINUS_1 0x7F
+
 # define DP_PCON_MAX_FRL_BW                 (7 << 2)
 
 # define DP_PCON_MAX_0GBPS                  (0 << 2)

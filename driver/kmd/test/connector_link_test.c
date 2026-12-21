@@ -12,6 +12,7 @@
 #include "../hdr10_policy.h"
 #include "../vrr_policy.h"
 #include "../pcon_policy.h"
+#include "../dsc_policy.h"
 #include "../regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "../flip_state.h"
@@ -28,6 +29,7 @@
 #include "../bc250kmd_escape.h"
 #include "../../shim/bc250_dp_train.h"
 #include "../../shim/bc250_dp_pcon.h"
+#include "../../shim/bc250_dp_dsc.h"
 #include "../../shim/bc250_dp_phy.h"
 #include "../../shim/bc250_dp_stream.h"
 #include "../../shim/dpcd_constants.inc"
@@ -654,6 +656,8 @@ uint32_t Bc250DpMaxPixelClockBpc(const uint8_t caps[16], unsigned bpc)
 { return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
 uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t* port,unsigned bpc,unsigned* type,uint32_t* conv)
 { (void)port;if(type)*type=0;if(conv)*conv=0;return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
+int Bc250DpExtCapsValid(const uint8_t base[16],const uint8_t ext[16])
+{ return base && ext && (base[14]&0x80u) && ext[0]>=0x13u && ext[1]!=0u && (ext[2]&0x1Fu)!=0u; }
 /* Wave D3 PCON protocol stubs (protocol state machine exercised in dp_pcon_test.c). */
 static unsigned pcon_neg_calls, pcon_cc_calls, pcon_reset_calls, pcon_check_calls;
 static unsigned pcon_cc_last;
@@ -680,9 +684,18 @@ enum BC250_DP_PCON_STATUS Bc250DpPconNegotiate(const BC250_DP_PCON_IO* io, const
 enum BC250_DP_PCON_STATUS Bc250DpPconSetColorConv(const BC250_DP_PCON_IO* io, unsigned colorConv)
 { CHECK(io && aux_open); ++pcon_cc_calls; pcon_cc_last = colorConv; return BC250_DP_PCON_OK; }
 enum BC250_DP_PCON_STATUS Bc250DpPconReset(const BC250_DP_PCON_IO* io, int resetFrl, int resetCc)
-{ CHECK(io && aux_open && (resetFrl || resetCc)); ++pcon_reset_calls; if (resetCc) pcon_cc_last = BC250_PCON_COLOR_CONV_NONE; return BC250_DP_PCON_OK; }
+{ CHECK(io && aux_open && (resetFrl || resetCc)); ++pcon_reset_calls; if (resetCc) pcon_cc_last = BC250_PCON_COLOR_CONV_NONE; if(event_count<1024)events[event_count++]="pcon-reset"; return BC250_DP_PCON_OK; }
 enum BC250_DP_PCON_STATUS Bc250DpPconCheckActive(const BC250_DP_PCON_IO* io, unsigned minFrl, unsigned* outTrained)
 { CHECK(io && aux_open && minFrl >= 9u); ++pcon_check_calls; if (outTrained) *outTrained = pcon_trained_gbps ? pcon_trained_gbps : minFrl; return pcon_check_status; }
+/* Wave D4a DSC protocol stub (protocol state machine exercised in dp_dsc_test.c). */
+static unsigned dsc_rx_enable_calls, dsc_rx_enable_last, dsc_rx_fail_write;
+enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsigned rxMode)
+{
+    CHECK(io && aux_open); ++dsc_rx_enable_calls; dsc_rx_enable_last = rxMode;
+    if(event_count<1024)events[event_count++]="dsc-rx";
+    if(dsc_rx_fail_write && io->Write) { uint8_t z = 0u; (void)io->Write(io->Context, 0x160u, &z, 1u); return BC250_DP_DSC_IO_ERROR; }
+    return BC250_DP_DSC_OK;
+}
 unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
 { return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
@@ -2739,6 +2752,116 @@ static void pcon_lifecycle(void)
 #endif
 }
 
+static void dsc_lifecycle(void)
+{
+    LINK_MODE m;
+    /* Wave D4a: DSC disarm lifecycle and fail-closed Apply guard (DCN 2.01 has DscCount == 0). */
+    reset(BC250_SINK_DP);
+    dsc_rx_enable_calls = 0u; dsc_rx_enable_last = 0xFFu;
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    CHECK(dsc_rx_enable_calls == 0u && !link.UsedDsc && link.DscGeneration == 0u);
+
+    /* Fail-closed Apply guard: non-NONE DscPlan is rejected before touching OTG or pipe. */
+    memset(&m, 0, sizeof(m));
+    m.DscPlan.Mode = BC250_DSC_PLAN_DP_SST;
+    {
+        unsigned beforePipe = pipe_programs;
+        CHECK(Apply(&link, &m, snapshot.Sink.Dpcd, NULL, FALSE) == STATUS_NOT_SUPPORTED);
+        CHECK(pipe_programs == beforePipe && link.Step == BC250_LINK_DSC && link.Failure.Status == STATUS_NOT_SUPPORTED);
+    }
+
+    /* Active DSC generation matching current generation -> Disable disarms RX cleanly (0x160 = 0). */
+    link.UsedDsc = TRUE;
+    link.DscGeneration = observed_generation;
+    CHECK(ConnectorLinkDisable(&device, observed_generation) == STATUS_SUCCESS);
+    balanced();
+    CHECK(dsc_rx_enable_calls == 1u && dsc_rx_enable_last == BC250_DP_DSC_RX_DISABLE);
+    CHECK(!link.UsedDsc && link.DscGeneration == 0u);
+
+    /* Stale DSC generation (hotplug/unplug advanced generation) -> Disable clears state without writing new sink. */
+    reset(BC250_SINK_DP);
+    dsc_rx_enable_calls = 0u; dsc_rx_enable_last = 0xFFu;
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    link.UsedDsc = TRUE;
+    link.DscGeneration = 7u;
+    observed_generation = 8u;
+    CHECK(ConnectorLinkDisable(&device, 8u) == STATUS_SUCCESS);
+    balanced();
+    CHECK(dsc_rx_enable_calls == 0u && !link.UsedDsc && link.DscGeneration == 0u);
+
+    /* Suspend disarms active DSC cleanly BEFORE PCON FRL when generation is current. */
+    reset(BC250_SINK_DP);
+    dsc_rx_enable_calls = 0u; dsc_rx_enable_last = 0xFFu; dsc_rx_fail_write = 0u;
+    pcon_reset_calls = 0u;
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    link.UsedDsc = TRUE;
+    link.DscGeneration = observed_generation;
+    link.UsedPconFrl = TRUE;
+    link.PconGeneration = observed_generation;
+    event_count = 0u;
+    CHECK(ConnectorLinkSuspend(&device) == STATUS_SUCCESS);
+    balanced();
+    CHECK(dsc_rx_enable_calls == 1u && dsc_rx_enable_last == BC250_DP_DSC_RX_DISABLE);
+    CHECK(pcon_reset_calls == 1u && !link.UsedDsc && link.DscGeneration == 0u && !link.UsedPconFrl);
+    {
+        unsigned i, dscIdx = 1024u, pconIdx = 1024u;
+        for(i = 0u; i < event_count; ++i) {
+            if(!strcmp(events[i], "dsc-rx") && dscIdx == 1024u) dscIdx = i;
+            if(!strcmp(events[i], "pcon-reset") && pconIdx == 1024u) pconIdx = i;
+        }
+        CHECK(dscIdx < pconIdx && pconIdx < 1024u);
+    }
+
+    /* Best-effort DSC disarm on AUX write failure preserves prior link.Failure / link.Step. */
+    reset(BC250_SINK_DP);
+    dsc_rx_enable_calls = 0u; dsc_rx_fail_write = 1u;
+    CHECK(commit() == STATUS_SUCCESS);
+    balanced();
+    link.UsedDsc = TRUE;
+    link.DscGeneration = observed_generation;
+    link.Step = BC250_LINK_PIPE;
+    link.Failure.Status = STATUS_DEVICE_DATA_ERROR;
+    persistent_aux_fail = 1u;
+    Begin(&link, observed_generation, TRUE);
+    ConnectorLinkDisarmDscLocked(&link);
+    End(&link);
+    persistent_aux_fail = 0u; dsc_rx_fail_write = 0u;
+    CHECK(!link.UsedDsc && link.DscGeneration == 0u);
+    CHECK(link.Step == BC250_LINK_PIPE && link.Failure.Status == STATUS_DEVICE_DATA_ERROR);
+
+    /* Direct DP SST Handoff with UsedDsc == TRUE on a DSC-only timing (> 8-bit uncompressed link cap)
+     * falls back to the uncompressed 1920x1080 target instead of recommitting the DSC-only timing. */
+    {
+        BC250_LINK_HANDOFF h;
+        reset(BC250_SINK_DP);
+        dsc_rx_enable_calls = 0u; dsc_rx_enable_last = 0xFFu;
+        CHECK(commit() == STATUS_SUCCESS);
+        balanced();
+        link.UsedDsc = TRUE;
+        link.DscGeneration = observed_generation;
+        link.Current.Timing.HActive = 3840ul;
+        link.Current.Timing.VActive = 2160ul;
+        link.Current.Timing.PixelClockKhz = 1276000ul;
+        CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_SUCCESS);
+        balanced();
+        CHECK(h.Width == 1920ul && h.Height == 1080ul && !link.UsedDsc && dsc_rx_enable_calls == 1u);
+
+        /* When no uncompressed target fits 8-bit link capacity, Handoff refuses cleanly with NO_TARGET. */
+        reset(BC250_SINK_DP);
+        CHECK(commit() == STATUS_SUCCESS);
+        balanced();
+        link.UsedDsc = TRUE;
+        link.DscGeneration = observed_generation;
+        link.Current.Timing.PixelClockKhz = 1276000ul;
+        snapshot.Sink.Targets[0].PixelClockKhz = 1276000ul;
+        CHECK(ConnectorLinkHandoff(&device, &h) == STATUS_NOT_SUPPORTED);
+        CHECK(h.Action == BC250_LINK_HANDOFF_NO_TARGET);
+    }
+}
+
 int main(void)
 {
     end_failure_propagation();
@@ -2781,6 +2904,7 @@ int main(void)
     hdr10_lifecycle();
     vrr_lifecycle();
     pcon_lifecycle();
+    dsc_lifecycle();
     printf("connector transaction: %u checks, %u failures (software boundary model)\n",checks,failures);
     return failures?1:0;
 }

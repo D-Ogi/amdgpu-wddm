@@ -52,13 +52,16 @@ $tests = [ordered]@{
     'vrr_policy_test' = @('edid.c', '../shim/bc250_vrr_packet.c')
     'pcon_policy_test' = @('edid.c', '../shim/bc250_dp_train.c', '../shim/bc250_link_atom.c', '../shim/bc250_atom.c', '../shim/bc250_atom_image.c', '../shim/bc250_atom_preflight.c', '../shim/bc250_hdr_packet.c', '../shim/bc250_vrr_packet.c')
     'dp_pcon_test'    = @('../shim/bc250_dp_pcon.c', '../shim/bc250_dp_train.c', 'edid.c')
+    'dp_dsc_test'     = @('../shim/bc250_dp_dsc.c', 'edid.c')
+    'dsc_pps_test'    = @('../shim/bc250_dsc_pps.c')
+    'dsc_policy_test' = @('../shim/bc250_dp_dsc.c', '../shim/bc250_dsc_pps.c', '../shim/bc250_dp_train.c', 'edid.c')
     'edid_test'       = @('edid.c')
     'dpaux_test'      = @('dpaux.c', 'display_io.c', 'edid.c')
     'ddc_test'        = @('../shim/bc250_ddc.c', '../shim/bc250_dual_mode.c', 'display_io.c', 'edid.c')
     'hpd_test'        = @('../shim/bc250_hpd.c', 'display_io.c')
     'dp_train_test'   = @('../shim/bc250_dp_train.c')
     'dp_phy_test'     = @('../shim/bc250_dp_phy.c', 'display_io.c')
-    'sink_test'       = @('../shim/bc250_sink.c', '../shim/bc250_dp_train.c', 'edid.c')
+    'sink_test'       = @('../shim/bc250_sink.c', '../shim/bc250_dp_train.c', '../shim/bc250_dp_dsc.c', 'edid.c')
     'optc_test'       = @('../shim/bc250_optc.c', 'display_io.c')
     'dp_stream_test'       = @('../shim/bc250_dp_stream.c', '../shim/bc250_hdr_packet.c', '../shim/bc250_optc.c', 'display_io.c')
     'dcn201_pipe_hdr_test' = @('../shim/bc250_dcn201_pipe.c', 'display_io.c')
@@ -111,6 +114,8 @@ if ($LASTEXITCODE -ne 0) { throw 'connector extracts are stale' }
 if ($LASTEXITCODE -ne 0) { throw 'OPTC extracts are stale' }
 & python (Join-Path $repo 'tools\import\extract_dp_stream.py') --check
 if ($LASTEXITCODE -ne 0) { throw 'DP stream extracts are stale' }
+& python (Join-Path $repo 'tools\import\extract_dsc.py') --check
+if ($LASTEXITCODE -ne 0) { throw 'DSC QP table extracts are stale' }
 foreach ($t in $tests.Keys) {
     $tobj = Join-Path $obj $t
     New-Item -ItemType Directory -Force $tobj | Out-Null
@@ -149,6 +154,18 @@ $hdrSources = @((Join-Path $here 'hdr10_policy_test.c')) + @($tests['hdr10_polic
 if ($LASTEXITCODE -ne 0) { throw 'Host build of hdr10_policy_test (lab) failed' }
 & "$Out\hdr10_policy_test_lab.exe"
 if ($LASTEXITCODE -ne 0) { $failed += 'hdr10_policy_test_lab' }
+$dscLabObj = Join-Path $obj 'dsc_policy_test_lab'
+New-Item -ItemType Directory -Force $dscLabObj | Out-Null
+Remove-Item "$dscLabObj\*.obj" -Force -ErrorAction SilentlyContinue
+$dscSources = @((Join-Path $here 'dsc_policy_test.c')) + @($tests['dsc_policy_test'] | ForEach-Object { Join-Path $kmd $_ })
+& $cl /nologo /TC /W4 /WX /O2 /MT /DAMDGPU_WDDM_LAB_FLAVOUR `
+    "/I$kmd" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" `
+    "/I$sdk\Include\$KitVersion\ucrt" "/Fo$dscLabObj\" "/Fe$Out\dsc_policy_test_lab.exe" `
+    @dscSources `
+    /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$sdklib\ucrt\x64" "/LIBPATH:$sdklib\um\x64"
+if ($LASTEXITCODE -ne 0) { throw 'Host build of dsc_policy_test (lab) failed' }
+& "$Out\dsc_policy_test_lab.exe"
+if ($LASTEXITCODE -ne 0) { $failed += 'dsc_policy_test_lab' }
 if ($failed.Count) { Write-Host "modeset host tests failed: $($failed -join ', ')"; exit 1 }
 Write-Host 'modeset host tests passed'
 exit 0

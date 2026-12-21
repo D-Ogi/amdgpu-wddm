@@ -277,12 +277,18 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
     if (!m->DownstreamRead) RtlZeroMemory(m->DownstreamPort, sizeof(m->DownstreamPort));
     RtlZeroMemory(m->ExtDpcd, sizeof(m->ExtDpcd));
     RtlZeroMemory(&m->ExtCaps, sizeof(m->ExtCaps));
+    RtlZeroMemory(m->DscDpcd, sizeof(m->DscDpcd));
+    RtlZeroMemory(m->DscBranchDpcd, sizeof(m->DscBranchDpcd));
+    m->DscDpcdRead = FALSE;
+    m->DscBranchRead = FALSE;
+    RtlZeroMemory(&m->DscCaps, sizeof(m->DscCaps));
     status = Bc250AuxReadEdid(&aux, m->Edid, sizeof(m->Edid), &length);
     // Read optional DP 1.3/1.4 extended capabilities AFTER EDID (so slow/deferring optional DPCD registers
     // can never starve EDID) and only when a DCN feature that uses them is enabled for this flavour.
     {
         const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
-        if (m->DpcdValid && (Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps) || Bc250DcnCapsPcon(dcnCaps))) {
+        if (m->DpcdValid && (Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps) ||
+                             Bc250DcnCapsPcon(dcnCaps) || Bc250DcnCapsDsc(dcnCaps))) {
         unsigned extRead = 0u, feat0Read = 0u, feat1Read = 0u, dscRead = 0u, fecRead = 0u, pconRead = 0u;
         unsigned char feat0 = 0u, feat1 = 0u, dscByte = 0u, fecByte = 0u, postFrl = 0u, txStat = 0u;
         unsigned dsType = BC250_DP_DOWNSTREAM_NONE;
@@ -298,7 +304,19 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
             feat1Read = Bc250AuxDpcdRead(&aux, BC250_DP_DPRX_FEATURE_CONT1_DPCD, &feat1, 1) >= 0;
         }
         if (Bc250DpRevAtLeast14(m->Dpcd, extRead ? m->ExtDpcd : NULL)) {
-            dscRead = Bc250AuxDpcdRead(&aux, BC250_DP_DSC_SUPPORT_DPCD, &dscByte, 1) >= 0;
+            m->DscDpcdRead = Bc250AuxDpcdRead(&aux, BC250_DP_DSC_SUPPORT_DPCD, m->DscDpcd, sizeof(m->DscDpcd)) >= 0;
+            if (m->DscDpcdRead) {
+                dscRead = 1u;
+                dscByte = m->DscDpcd[0];
+                if (m->DownstreamRead && (dscByte & 0x03u)) {
+                    m->DscBranchRead = Bc250AuxDpcdRead(&aux, BC250_DP_DSC_BRANCH_DPCD,
+                        m->DscBranchDpcd, sizeof(m->DscBranchDpcd)) >= 0;
+                    if (!m->DscBranchRead) RtlZeroMemory(m->DscBranchDpcd, sizeof(m->DscBranchDpcd));
+                }
+                (void)Bc250DpDscParseDpcd(m->DscDpcd, m->DscBranchRead ? m->DscBranchDpcd : NULL, &m->DscCaps);
+            } else {
+                RtlZeroMemory(m->DscDpcd, sizeof(m->DscDpcd));
+            }
             fecRead = Bc250AuxDpcdRead(&aux, BC250_DP_FEC_CAP_DPCD, &fecByte, 1) >= 0;
         }
         if (m->DownstreamRead && Bc250DpPconMaxFrlGbps(effCaps, m->DownstreamPort, dsType) > 0u) {
@@ -386,6 +404,7 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
     m->AuxStatus = STATUS_NOT_SUPPORTED;
     m->EdidReason = BC250_EDID_SHORT;
     m->EdidValid = m->DescriptorServed = m->DpcdValid = m->DownstreamRead = FALSE;
+    m->DscDpcdRead = m->DscBranchRead = FALSE;
     m->PipeChanged = m->Suspended = FALSE;
     m->EdidLength = 0;
     RtlZeroMemory(m->Edid, sizeof(m->Edid));
@@ -393,6 +412,9 @@ void ModesetStart(_Inout_ BC250_DEVICE* Device)
     RtlZeroMemory(m->DownstreamPort, sizeof(m->DownstreamPort));
     RtlZeroMemory(m->ExtDpcd, sizeof(m->ExtDpcd));
     RtlZeroMemory(&m->ExtCaps, sizeof(m->ExtCaps));
+    RtlZeroMemory(m->DscDpcd, sizeof(m->DscDpcd));
+    RtlZeroMemory(m->DscBranchDpcd, sizeof(m->DscBranchDpcd));
+    RtlZeroMemory(&m->DscCaps, sizeof(m->DscCaps));
     RtlZeroMemory(&m->Info, sizeof(m->Info));
     RtlZeroMemory(&m->Adapter, sizeof(m->Adapter));
     m->Adapter.status = STATUS_NOT_SUPPORTED;
