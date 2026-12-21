@@ -90,6 +90,33 @@ static __inline int Bc250SinkSupportsVrr(const BC250_SINK* Sink,
             lo = Sink->Info.MinVHz;
             hi = Sink->Info.MaxVHz;
             proto = BC250_VRR_PROTO_DP;
+        } else if (Sink->DownstreamRead &&
+                   Sink->DownstreamType == BC250_DP_DOWNSTREAM_HDMI &&
+                   (Sink->DownstreamPort[0] & 0x07u) == 0x03u &&
+                   Sink->ExtCaps.PconMaxFrlGbps > 0u &&
+                   Sink->ExtCaps.AdaptiveSyncSdp &&
+                   Sink->Info.HasHfVsdb && Sink->Info.HfVrrMinHz > 0ul) {
+            // DP 1.4 -> HDMI 2.1 PCON translates DP Adaptive-Sync SDP + MSA-ignore into HDMI VTEM.
+            if (Sink->Info.HfVrrMaxHz >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ) {
+                lo = Sink->Info.HfVrrMinHz;
+                hi = Sink->Info.HfVrrMaxHz;
+                proto = BC250_VRR_PROTO_DP;
+            } else if (Sink->Info.HfVrrModeBound) {
+                unsigned long boundHi = 0ul;
+                if (Sink->Info.HasRange && Sink->Info.MaxVHz >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ)
+                    boundHi = Sink->Info.MaxVHz;
+                else {
+                    unsigned long tgtHi = Bc250VrrMaxTargetRefreshHz(Sink);
+                    if (tgtHi >= Sink->Info.HfVrrMinHz + BC250_VRR_MIN_RANGE_HZ)
+                        boundHi = tgtHi;
+                }
+                if (boundHi == 0ul) return 0;
+                lo = Sink->Info.HfVrrMinHz;
+                hi = boundHi;
+                proto = BC250_VRR_PROTO_DP;
+            } else {
+                return 0;
+            }
         } else {
             return 0;
         }

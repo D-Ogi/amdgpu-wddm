@@ -126,13 +126,14 @@ static void AddTarget(BC250_EDID_INFO* info, const BC250_TARGET_TIMING* t)
     if (info->TargetCount<BC250_EDID_MAX_MODES) info->Targets[info->TargetCount++]=*t;
 }
 
-unsigned long Bc250EdidTargetList(const BC250_EDID_INFO* info, unsigned long clockLimit,
-    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity)
+static unsigned long TargetListFiltered(const BC250_EDID_INFO* info, unsigned long clockLimit,
+    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity,
+    int clampTmds)
 {
     unsigned long i,n=0;
     if (!info || !out || !clockLimit ||
         (info->Reason!=BC250_EDID_OK && info->Reason!=BC250_EDID_EXTENSION_DROPPED)) return 0;
-    if (info->Hdmi && info->MaxTmdsClockKhz && info->MaxTmdsClockKhz<clockLimit)
+    if (clampTmds && info->Hdmi && info->MaxTmdsClockKhz && info->MaxTmdsClockKhz<clockLimit)
         clockLimit=info->MaxTmdsClockKhz;
     for (i=0;i<info->TargetCount && i<BC250_EDID_MAX_MODES && n<capacity;++i) {
         const BC250_TARGET_TIMING* t=&info->Targets[i];
@@ -140,6 +141,18 @@ unsigned long Bc250EdidTargetList(const BC250_EDID_INFO* info, unsigned long clo
             t->HActive<=maxWidth && t->VActive<=maxHeight) out[n++]=*t;
     }
     return n;
+}
+
+unsigned long Bc250EdidTargetList(const BC250_EDID_INFO* info, unsigned long clockLimit,
+    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity)
+{
+    return TargetListFiltered(info, clockLimit, maxWidth, maxHeight, out, capacity, 1);
+}
+
+unsigned long Bc250EdidTargetListUnclamped(const BC250_EDID_INFO* info, unsigned long clockLimit,
+    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity)
+{
+    return TargetListFiltered(info, clockLimit, maxWidth, maxHeight, out, capacity, 0);
 }
 
 static unsigned long RefreshMilliHz(const BC250_EDID_TIMING* t)
@@ -238,16 +251,38 @@ static const unsigned short g_Vic[][4] = {
     { 93, 3840, 2160, 24 }, { 94, 3840, 2160, 25 }, { 95, 3840, 2160, 30 }, { 96, 3840, 2160, 50 },
     { 97, 3840, 2160, 60 } };
 
+static const struct { unsigned long Vic; BC250_TARGET_TIMING Timing; } g_CtaTargetModes[] = {
+#include "../shim/cta_target_modes.inc"
+};
+
 static void AddVic(BC250_EDID_INFO* Info, unsigned long Vic)
 {
-    static const struct { unsigned long Vic; BC250_TARGET_TIMING Timing; } targets[] = {
-#include "../shim/cta_target_modes.inc"
-    };
     unsigned long i;
-    for (i=0;i<sizeof(targets)/sizeof(targets[0]);++i)
-        if (targets[i].Vic==Vic) { AddTarget(Info,&targets[i].Timing);break; }
+    for (i=0;i<sizeof(g_CtaTargetModes)/sizeof(g_CtaTargetModes[0]);++i)
+        if (g_CtaTargetModes[i].Vic==Vic) { AddTarget(Info,&g_CtaTargetModes[i].Timing);break; }
     for (i = 0; i < sizeof(g_Vic) / sizeof(g_Vic[0]); i++)
         if (g_Vic[i][0] == Vic) { AddMode(Info, g_Vic[i][1], g_Vic[i][2], g_Vic[i][3], BC250_MODE_SRC_VIC); return; }
+}
+
+int Bc250EdidTimingAllowsYCbCr420(const BC250_EDID_INFO* Info, const BC250_TARGET_TIMING* Timing)
+{
+    unsigned long i, vic = 0ul;
+    if (!Info || !Timing || !Bc250TargetTimingValid(Timing)) return 0;
+    if (Info->Reason != BC250_EDID_OK && Info->Reason != BC250_EDID_EXTENSION_DROPPED) return 0;
+    for (i = 0; i < sizeof(g_CtaTargetModes) / sizeof(g_CtaTargetModes[0]); ++i) {
+        if (SameSignal(Timing, &g_CtaTargetModes[i].Timing)) { vic = g_CtaTargetModes[i].Vic; break; }
+    }
+    if (!vic) return 0;
+    for (i = 0; i < Info->YCbCr420OnlyCount && i < BC250_EDID_MAX_Y420_VICS; ++i) {
+        if ((unsigned long)Info->YCbCr420OnlyVics[i] == vic) return 1;
+    }
+    if (!Info->HasYCbCr420CapMap) return 0;
+    for (i = 0; i < Info->CtaVicCount && i < BC250_EDID_MAX_CTA_VICS; ++i) {
+        if ((unsigned long)Info->CtaVics[i] != vic) continue;
+        if (Info->YCbCr420CapMapAll) return 1;
+        if (i < 64ul && ((Info->YCbCr420CapMapMask >> i) & 1ull) != 0ull) return 1;
+    }
+    return 0;
 }
 
 static unsigned long DecodeFrlGbps(unsigned char RateCode)

@@ -394,6 +394,9 @@ void Bc250DpDecodeExtCaps(const uint8_t caps[16],const uint8_t *extCaps,
         out->PconYCbCr420PassThrough=(port[3]&DP_DS_HDMI_YCBCR420_PASS_THROUGH)!=0;
         out->PconYCbCr444To422Conv=(port[3]&DP_DS_HDMI_YCBCR444_TO_422_CONV)!=0;
         out->PconYCbCr444To420Conv=(port[3]&DP_DS_HDMI_YCBCR444_TO_420_CONV)!=0;
+        out->PconRgbToYCbCrBt601=(port[3]&DP_DS_HDMI_BT601_RGB_YCBCR_CONV)!=0;
+        out->PconRgbToYCbCrBt709=(port[3]&DP_DS_HDMI_BT709_RGB_YCBCR_CONV)!=0;
+        out->PconRgbToYCbCrBt2020=(port[3]&DP_DS_HDMI_BT2020_RGB_YCBCR_CONV)!=0;
         if(hasPconStatus && out->PconMaxFrlGbps>0u) {
             out->PconStatusRead=1u;
             out->PconLinkFrl=(postFrlStatus&DP_PCON_HDMI_LINK_MODE)==DP_PCON_HDMI_MODE_FRL;

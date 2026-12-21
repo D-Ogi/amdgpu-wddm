@@ -1539,10 +1539,15 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
 {
     D3DKMDT_HVIDPNTARGETMODESET handle = NULL;
     const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
-    ULONG i, offered = 0, pixelLimit = 0, rateLimit = 0;
+    ULONG i, offered = 0, pixelLimit = 0, rateLimit = 0, pconFrlLimit = 0;
+    BOOLEAN pconFrlBlocked = FALSE;
+    const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
+    const int pconAdmitted = Bc250DcnCapsPcon(dcnCaps) && Bc250PconCapable(&Snapshot->Sink);
+    const int hdr10Sink = Bc250DcnCapsHdr10(dcnCaps) && Bc250SinkSupportsHdr10Ex(&Snapshot->Sink, pconAdmitted);
     NTSTATUS status = VidPn->pfnCreateNewTargetModeSet(VidPnHandle, BC250_CHILD_UID, &handle, &set);
     if (!NT_SUCCESS(status)) return status;
     ConnectorLinkGetLimits(Device, &pixelLimit, &rateLimit);
+    if (pconAdmitted) ConnectorLinkGetPconLimits(Device, &pconFrlLimit, &pconFrlBlocked);
     for (i = 0; i < Snapshot->Sink.TargetCount && NT_SUCCESS(status); ++i) {
         D3DKMDT_VIDPN_TARGET_MODE* mode = NULL;
         if (!(Eligible & (1ull << i))) continue;
@@ -1553,8 +1558,9 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
         mode->WireFormatAndPreference.Value = 0;
         mode->WireFormatAndPreference.Preference = i ? D3DKMDT_MP_NOTPREFERRED : D3DKMDT_MP_PREFERRED;
         mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
-        if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) &&
-            Bc250SinkTargetSupports10Bit(&Snapshot->Sink, &Snapshot->Sink.Targets[i], pixelLimit, rateLimit)) {
+        if (Bc250DcnCapsHdr10(dcnCaps) &&
+            Bc250SinkTargetSupports10BitEx(&Snapshot->Sink, &Snapshot->Sink.Targets[i],
+                pixelLimit, rateLimit, pconAdmitted, hdr10Sink, pconFrlLimit, pconFrlBlocked ? 1 : 0)) {
             mode->WireFormatAndPreference.Rgb |= D3DKMDT_BITS_PER_COMPONENT_10;
         }
         if (VidPnIsV2 && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId))) {

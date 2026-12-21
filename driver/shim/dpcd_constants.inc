@@ -170,6 +170,12 @@
 
 # define DP_DS_HDMI_YCBCR444_TO_420_CONV    (1 << 4)
 
+# define DP_DS_HDMI_BT601_RGB_YCBCR_CONV    (1 << 5)
+
+# define DP_DS_HDMI_BT709_RGB_YCBCR_CONV    (1 << 6)
+
+# define DP_DS_HDMI_BT2020_RGB_YCBCR_CONV   (1 << 7)
+
 #define DP_FEC_CAPABILITY		    0x090    /* 1.4 */
 
 # define DP_FEC_CAPABLE			    (1 << 0)
@@ -183,6 +189,54 @@
 #define DP_DPRX_FEATURE_ENUMERATION_LIST_CONT_1         0x2214 /* 2.0 E11 */
 
 # define DP_ADAPTIVE_SYNC_SDP_SUPPORTED    (1 << 0)
+
+#define DP_PCON_HDMI_LINK_CONFIG_1             0x305A
+
+# define DP_PCON_ENABLE_MAX_FRL_BW             (7 << 0)
+
+# define DP_PCON_ENABLE_MAX_BW_0GBPS	       0
+
+# define DP_PCON_ENABLE_MAX_BW_9GBPS	       1
+
+# define DP_PCON_ENABLE_MAX_BW_18GBPS	       2
+
+# define DP_PCON_ENABLE_MAX_BW_24GBPS	       3
+
+# define DP_PCON_ENABLE_MAX_BW_32GBPS	       4
+
+# define DP_PCON_ENABLE_MAX_BW_40GBPS	       5
+
+# define DP_PCON_ENABLE_MAX_BW_48GBPS	       6
+
+# define DP_PCON_ENABLE_SOURCE_CTL_MODE       (1 << 3)
+
+# define DP_PCON_ENABLE_CONCURRENT_LINK       (1 << 4)
+
+# define DP_PCON_ENABLE_SEQUENTIAL_LINK       (0 << 4)
+
+# define DP_PCON_ENABLE_LINK_FRL_MODE         (1 << 5)
+
+# define DP_PCON_ENABLE_HPD_READY	      (1 << 6)
+
+# define DP_PCON_ENABLE_HDMI_LINK             (1 << 7)
+
+#define DP_PCON_HDMI_LINK_CONFIG_2            0x305B
+
+# define DP_PCON_FRL_BW_MASK_9GBPS            (1 << 0)
+
+# define DP_PCON_FRL_BW_MASK_18GBPS           (1 << 1)
+
+# define DP_PCON_FRL_BW_MASK_24GBPS           (1 << 2)
+
+# define DP_PCON_FRL_BW_MASK_32GBPS           (1 << 3)
+
+# define DP_PCON_FRL_BW_MASK_40GBPS           (1 << 4)
+
+# define DP_PCON_FRL_BW_MASK_48GBPS           (1 << 5)
+
+# define DP_PCON_FRL_LINK_TRAIN_EXTENDED      (1 << 6)
+
+# define DP_PCON_FRL_LINK_TRAIN_NORMAL        (0 << 6)
 
 #define DP_PCON_HDMI_POST_FRL_STATUS          0x3036
 
@@ -211,3 +265,27 @@
 # define DP_PCON_HDMI_TX_LINK_ACTIVE          (1 << 0)
 
 # define DP_PCON_FRL_READY		      (1 << 1)
+
+#define DP_PCON_HDMI_ERROR_STATUS_LN0          0x3037
+
+#define DP_PCON_HDMI_ERROR_STATUS_LN1          0x3038
+
+#define DP_PCON_HDMI_ERROR_STATUS_LN2          0x3039
+
+#define DP_PCON_HDMI_ERROR_STATUS_LN3          0x303A
+
+# define DP_PCON_HDMI_ERROR_COUNT_MASK         (0x7 << 0)
+
+#define DP_PROTOCOL_CONVERTER_CONTROL_1		0x3051 /* DP 1.3 */
+
+# define DP_CONVERSION_TO_YCBCR420_ENABLE	(1 << 0) /* DP 1.3 */
+
+#define DP_PROTOCOL_CONVERTER_CONTROL_2		0x3052 /* DP 1.3 */
+
+# define DP_CONVERSION_RGB_YCBCR_MASK	       (7 << 4)
+
+# define DP_CONVERSION_BT601_RGB_YCBCR_ENABLE  (1 << 4)
+
+# define DP_CONVERSION_BT709_RGB_YCBCR_ENABLE  (1 << 5)
+
+# define DP_CONVERSION_BT2020_RGB_YCBCR_ENABLE (1 << 6)

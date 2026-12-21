@@ -139,6 +139,8 @@ void ConnectorPrimeVrrStateCache(struct _BC250_DEVICE* Device, ULONG State, ULON
 NTSTATUS ConnectorLinkPrepare(struct _BC250_DEVICE* Device, BC250_SINK* Sink, ULONG Generation);
 // Query active link pixel clock and DP rate ceilings (0 = no ceiling).
 void ConnectorLinkGetLimits(struct _BC250_DEVICE* Device, ULONG* PixelLimitKhz, ULONG* RateLimit);
+// Query active PCON FRL ceiling (0 = no ceiling) and whether FRL has been blocked on this attachment.
+void ConnectorLinkGetPconLimits(struct _BC250_DEVICE* Device, ULONG* FrlLimitGbps, BOOLEAN* FrlBlocked);
 // Live HDR10 metadata packet update on an active HDR10 link. PASSIVE_LEVEL, Connector.Operation held.
 NTSTATUS ConnectorLinkUpdateHdrMeta(struct _BC250_DEVICE* Device, ULONG Generation,
     BOOLEAN HasData, const BC250_HDR10_METADATA* Meta);

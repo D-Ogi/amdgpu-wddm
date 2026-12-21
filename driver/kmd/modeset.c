@@ -280,7 +280,9 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
     status = Bc250AuxReadEdid(&aux, m->Edid, sizeof(m->Edid), &length);
     // Read optional DP 1.3/1.4 extended capabilities AFTER EDID (so slow/deferring optional DPCD registers
     // can never starve EDID) and only when a DCN feature that uses them is enabled for this flavour.
-    if (m->DpcdValid && Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId))) {
+    {
+        const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
+        if (m->DpcdValid && (Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps) || Bc250DcnCapsPcon(dcnCaps))) {
         unsigned extRead = 0u, feat0Read = 0u, feat1Read = 0u, dscRead = 0u, fecRead = 0u, pconRead = 0u;
         unsigned char feat0 = 0u, feat1 = 0u, dscByte = 0u, fecByte = 0u, postFrl = 0u, txStat = 0u;
         unsigned dsType = BC250_DP_DOWNSTREAM_NONE;
@@ -307,6 +309,7 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
         Bc250DpDecodeExtCaps(m->Dpcd, extRead ? m->ExtDpcd : NULL,
             feat0Read, feat0, feat1Read, feat1, dscRead, dscByte, fecRead, fecByte,
             m->DownstreamRead ? m->DownstreamPort : NULL, dsType, pconRead, postFrl, txStat, &m->ExtCaps);
+        }
     }
     close = Bc250AuxClose(&aux);
     m->AuxStatus = status < 0 ? status : close;
