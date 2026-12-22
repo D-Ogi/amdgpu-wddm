@@ -28,8 +28,13 @@ form that `list` prints:
 An access passes when one rule holds all of its bytes, so a rule with one place permits one byte: a register is
 `read BAR5+0x100-BAR5+0x103`. A mapping counts with its whole length, and one that failed counts too. Stalls, sleeps,
 unmaps, the memory ranges themselves and a mapping that is older than the recording need no rule. A recording that lost
-records, or that misses an older mapping, never passes."""
+records, or that can miss an older mapping, never passes.
+
+`summary --image` takes the names of the functions from the PDB in the directory of the image. It starts the
+llvm-symbolizer of the newest toolchain/llvm-<version> in the workspace (BC250_ROOT, or the directory that holds the
+repository), else the one on the PATH."""
 import argparse
+import os
 import re
 import struct
 import subprocess
@@ -168,7 +173,7 @@ def text(step):
 
 def holes(header):
     """What a recording does not have, as text."""
-    return f"{header.lost} records lost, {header.maps_lost} older mappings missing"
+    return f"{header.lost} records lost, {header.maps_lost} mappings without a place"
 
 
 def compare(a, b, reads=False):
@@ -257,18 +262,30 @@ def check(recording, rules, closed=False):
     return lines
 
 
+def symbolizer():
+    """The newest llvm-symbolizer of the workspace, else the name of the one on the PATH."""
+    workspace = Path(os.environ.get("BC250_ROOT") or Path(__file__).resolve().parents[2].parent)
+    return max(workspace.glob("toolchain/llvm-[0-9]*/bin/llvm-symbolizer.exe"), default="llvm-symbolizer",
+               key=lambda tool: [int(number) for number in re.findall(r"\d+", tool.parents[1].name)])
+
+
 def functions(image, sites):
-    """The function of each place, from the PDB next to the image. Without the tool or the PDB: no names."""
-    tool = next(iter(sorted(Path(__file__).resolve().parents[2].parent.glob("toolchain/llvm-*/bin/llvm-symbolizer.exe"))),
-                None) or "llvm-symbolizer"
-    try:
-        out = subprocess.run([str(tool), f"--obj={image}", "--relative-address", "--output-style=LLVM", "--functions",
-                              "--no-inlines"], input="\n".join(f"0x{s:X}" for s in sites) + "\n", text=True,
-                             capture_output=True, check=True, timeout=60).stdout
-    except (OSError, subprocess.SubprocessError):
+    """The function of each place, from the PDB in the directory of the image. No name at all: a line on stderr says why."""
+    if not sites:
         return {}
+    out, reason = "", f"{image} and its PDB have none for these places"
+    try:
+        done = subprocess.run([str(symbolizer()), f"--obj={image}", "--relative-address", "--output-style=LLVM",
+                               "--functions", "--no-inlines"], input="\n".join(f"0x{s:X}" for s in sites) + "\n",
+                              text=True, capture_output=True, timeout=60)
+        out, reason = done.stdout, (done.stderr.strip().splitlines() or [reason])[0]
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = str(error)
     blocks = [b.strip().splitlines() for b in out.strip().split("\n\n")]
-    return {s: b[0] for s, b in zip(sites, blocks) if b and b[0] != "??"}
+    names = {s: b[0] for s, b in zip(sites, blocks) if b and b[0] != "??"}
+    if not names:
+        print(f"access_record.py: no names of functions: {reason}", file=sys.stderr)
+    return names
 
 
 def summary(recording, image=None):
@@ -301,7 +318,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     p = commands.add_parser("summary")
     p.add_argument("file")
-    p.add_argument("--image", help="the driver image with its PDB, for the names of the functions")
+    p.add_argument("--image", help="the driver image, for the names of the functions; its PDB is beside it")
     commands.add_parser("list").add_argument("file")
     p = commands.add_parser("compare")
     p.add_argument("a")

@@ -2,12 +2,15 @@
 """Tests of access_record.py. Each rule of the reader has a recording that keeps it and one that breaks it."""
 import contextlib
 import io
+import os
 import re
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import access_record as ar  # noqa: E402
@@ -59,6 +62,10 @@ class Case(unittest.TestCase):
         path = Path(self.directory.name) / f"{self.count}.bin"
         path.write_bytes(content.bytes() if isinstance(content, File) else content)
         return ar.Recording(path)
+
+    def path(self, content):
+        self.load(content)
+        return str(Path(self.directory.name) / f"{self.count}.bin")
 
     def rules(self, *lines):
         return ar.Rules(lines)
@@ -224,7 +231,7 @@ class Check(Case):
                         File().add("bus-data", 0xD, 1, 1), File().add("physical-copy", 0x1000, 8), File(lost=1),
                         File(maps_lost=1)):
             self.assertTrue(ar.check(self.load(content), None))
-        self.assertIn("1 older mapping", ar.check(self.load(File(maps_lost=1)), None)[0])
+        self.assertIn("1 mappings without a place", ar.check(self.load(File(maps_lost=1)), None)[0])
 
     def test_a_rule_can_name_each_place_that_a_recording_prints(self):
         content = (File().map(size=0x40).read(4, width=1).add("physical-copy", 0x9FC00000, 1).add("port-read", 0x72, 1, 1)
@@ -295,10 +302,6 @@ class Check(Case):
 
 
 class CommandLine(Case):
-    def path(self, content):
-        self.load(content)
-        return str(Path(self.directory.name) / f"{self.count}.bin")
-
     def test_exit_codes(self):
         a, b = self.path(File().map().write(4, 1)), self.path(File().map().write(4, 2))
         empty = self.path(File("add", ranges=[]))
@@ -328,6 +331,61 @@ class CommandLine(Case):
                 self.assertEqual(ar.main(words), 2, words)
             self.assertEqual((out.getvalue(), error.getvalue().count("\n")), ("", 1), words)
             self.assertIn(reason, error.getvalue())
+
+
+class Names(Case):
+    """The functions that `summary --image` prints. The tool is a stand-in: its path and its answer count here."""
+
+    def ask(self, answer, call=lambda: ar.functions("driver.sys", [0x1000, 0x2000]), root=""):
+        """What `call` returns and prints, stderr, and the path of the tool that it started."""
+        out, error, tools = io.StringIO(), io.StringIO(), []
+
+        def run(command, **more):
+            tools.append(command[0])
+            self.assertEqual((command[1], more["input"]), ("--obj=driver.sys", "0x1000\n0x2000\n"))
+            if isinstance(answer, Exception):
+                raise answer
+            return subprocess.CompletedProcess(command, 0, *(answer if isinstance(answer, tuple) else (answer, "")))
+
+        with mock.patch.dict(os.environ, {"BC250_ROOT": str(root)}), mock.patch.object(ar.subprocess, "run", run), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
+            result = call()
+        return result, out.getvalue(), error.getvalue(), tools
+
+    def test_the_newest_tool_of_the_workspace_and_then_the_path(self):
+        root = Path(self.directory.name) / "workspace"
+        self.assertEqual(self.ask("", root=root)[3], ["llvm-symbolizer"])
+        for name in ("llvm-9.0.1-win64", "llvm-23.1.10-win64", "llvm-23.1.4-win64", "llvm-mingw-20261020-ucrt-x86_64"):
+            tool = root / "toolchain" / name / "bin" / "llvm-symbolizer.exe"
+            tool.parent.mkdir(parents=True)
+            tool.touch()
+        newest = [str(root / "toolchain" / "llvm-23.1.10-win64" / "bin" / "llvm-symbolizer.exe")]
+        self.assertEqual(self.ask("", root=root)[3], newest)
+        with mock.patch.object(ar, "__file__", str(root / "repository" / "tools" / "trace" / "access_record.py")):
+            self.assertEqual(self.ask("")[3], [str(Path(newest[0]).resolve())])     # no BC250_ROOT: beside the repository
+
+    def test_a_place_without_a_name(self):
+        names, _, error, _ = self.ask("Bc250StartDevice\npnp.c:10:0\n\n??\n??:0:0\n\n")
+        self.assertEqual((names, error), ({0x1000: "Bc250StartDevice"}, ""))
+        self.assertEqual(self.ask("", lambda: ar.functions("driver.sys", [])), ({}, "", "", []))     # nothing to ask
+
+    def test_no_names_at_all_is_one_line_on_stderr(self):
+        nothing = "driver.sys and its PDB have none"
+        for answer, reason in ((FileNotFoundError(2, "not found"), "not found"), ("", nothing),
+                               (subprocess.TimeoutExpired("llvm-symbolizer", 60), "timed out"),
+                               ("??\n??:0:0\n\n??\n??:0:0\n\n", nothing), (("", "no PDB\nno PDB\n"), "no PDB")):
+            names, _, error, _ = self.ask(answer)
+            self.assertEqual((names, error.count("\n")), ({}, 1), answer)
+            self.assertIn("no names of functions: ", error)
+            self.assertIn(reason, error)
+
+    def test_summary_prints_the_names(self):
+        path = self.path(File().map().read(4, site=0x1000).write(8, site=0x2000))
+        code, out, _, _ = self.ask("Bc250StartDevice\npnp.c:10:0\n\n??\n??:0:0\n\n",
+                                   lambda: ar.main(["summary", path, "--image", "driver.sys"]))
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"read32 BAR5\+0x4 .* from Bc250StartDevice\n")
+        self.assertRegex(out, r"write32 BAR5\+0x8 .* from \+0x2000\n")
 
 
 if __name__ == "__main__":
