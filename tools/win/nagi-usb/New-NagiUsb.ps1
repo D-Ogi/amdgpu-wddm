@@ -318,12 +318,7 @@ function New-UsbDiskOps {
         }
         GetPartition    = { param([int]$n, [int]$pn) Get-Partition -DiskNumber $n -PartitionNumber $pn -ErrorAction Stop }
         SetDriveLetter  = { param([int]$n, [int]$pn, [string]$letter) Set-Partition -DiskNumber $n -PartitionNumber $pn -NewDriveLetter $letter -ErrorAction Stop }
-        FreeDriveLetter = {
-            foreach ($c in [char[]](68..90)) {
-                if (-not (Test-Path -LiteralPath ('{0}:\' -f $c))) { return [string]$c }
-            }
-            return ''
-        }
+        GetUsedDriveLetters = { [Environment]::GetLogicalDrives() }
         FormatVolume    = {
             param($partition, [string]$label)
             Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel $label -Force -Confirm:$false -ErrorAction Stop
@@ -356,6 +351,36 @@ function Get-PartitionDriveLetter($Partition) {
     if ($text.Length -lt 1) { return '' }
     if (-not [char]::IsLetter($text[0])) { return '' }
     return ([string]$text[0]).ToUpperInvariant()
+}
+
+# The first drive letter from D that no volume uses. Test-Path is not the test: it is false for a card reader
+# with no card, a DVD drive with no disc and a locked BitLocker volume, and Set-Partition then refuses that
+# letter because the access path is already in use. Windows lists each of those letters as a logical drive.
+function Select-FreeDriveLetter([string[]]$UsedLetters) {
+    $used = @{}
+    foreach ($entry in @($UsedLetters)) {
+        $text = [string]$entry
+        if ($text.Length -lt 1 -or -not [char]::IsLetter($text[0])) { continue }
+        $used[([string]$text[0]).ToUpperInvariant()] = $true
+    }
+    foreach ($c in [char[]](68..90)) {
+        $letter = ([string]$c).ToUpperInvariant()
+        if (-not $used.ContainsKey($letter)) { return $letter }
+    }
+    return ''
+}
+
+# Reads the partition style of the disk until it is MBR, or until the time is up. The storage provider can
+# report the state from before the last change, so one read is not enough to refuse a stick.
+function Wait-DiskPartitionStyle([hashtable]$Ops, [int]$DiskNumber, [int]$TimeoutMs) {
+    $waited = 0
+    while ($true) {
+        $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+        if ($style -eq 'MBR') { return $style }
+        if ($waited -ge $TimeoutMs) { return $style }
+        & $Ops.Wait 500 | Out-Null
+        $waited += 500
+    }
 }
 
 function Wait-PartitionDriveLetter([hashtable]$Ops, [int]$DiskNumber, [int]$PartitionNumber, [int]$TimeoutMs) {
@@ -394,16 +419,25 @@ function Initialize-NagiUsbTarget([hashtable]$Ops, [int]$DiskNumber, $Plan) {
     }
 
     $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+    $initNote = ''
     if ($style -eq 'RAW' -or $style -eq 'UNKNOWN') {
-        & $Ops.InitializeDisk $DiskNumber | Out-Null
+        try {
+            & $Ops.InitializeDisk $DiskNumber | Out-Null
+        } catch {
+            # A removable stick answers "The disk has already been initialized" while Get-Disk still reports
+            # RAW, because that read was stale. The partition style read-back below decides, not this answer.
+            $initNote = Format-BuildError $_
+            Write-Host "Initialize-Disk did not run on Disk $DiskNumber ($initNote). Reading the partition style again."
+        }
     } elseif ($style -ne 'MBR') {
         & $Ops.SetDiskStyle $DiskNumber | Out-Null
     }
 
-    $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+    $style = Wait-DiskPartitionStyle $Ops $DiskNumber 5000
     if ($style -ne 'MBR') {
         $message = "Disk $DiskNumber keeps partition style $style after the erase. It does not take an MBR partition table."
         if ($clearNote) { $message += " Clear-Disk reported: $clearNote" }
+        if ($initNote) { $message += " Initialize-Disk reported: $initNote" }
         throw $message
     }
     $leftOver = @(& $Ops.GetPartitions $DiskNumber).Count
@@ -419,7 +453,7 @@ function Initialize-NagiUsbTarget([hashtable]$Ops, [int]$DiskNumber, $Plan) {
 
     $letter = Wait-PartitionDriveLetter $Ops $DiskNumber $partNumber 15000
     if (-not $letter) {
-        $free = [string](& $Ops.FreeDriveLetter)
+        $free = Select-FreeDriveLetter (@(& $Ops.GetUsedDriveLetters) | ForEach-Object { [string]$_ })
         if (-not $free) { throw 'No free drive letter is left for the new USB volume.' }
         & $Ops.SetDriveLetter $DiskNumber $partNumber $free | Out-Null
         $letter = Wait-PartitionDriveLetter $Ops $DiskNumber $partNumber 5000

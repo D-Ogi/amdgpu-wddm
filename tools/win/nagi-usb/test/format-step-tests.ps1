@@ -30,7 +30,12 @@ function Check([bool]$Condition, [string]$Name) {
 # Style   : the partition style Get-Disk reports now.
 # Parts   : how many partitions Get-Partition reports now.
 # ClearStyle / ClearParts : what Clear-Disk leaves behind. A removable stick does not promise RAW.
+# InitializeError / InitializeStyle : the error Initialize-Disk gives, and the partition style the disk shows
+#           after it. A removable stick answers "already initialized" while Get-Disk still reports RAW: the
+#           first read was stale, and the next read gives MBR.
 # LetterDelayReads : how many read-backs of the new partition report no drive letter. 99 means never.
+# UsedDrives : what GetLogicalDrives reports. A card reader with no card is in this list, and Test-Path is
+#           false for it, which is why the free letter comes from this list and not from Test-Path.
 function New-FakeStick([hashtable]$Options) {
     $m = @{
         Number = 2
@@ -40,12 +45,13 @@ function New-FakeStick([hashtable]$Options) {
         ClearParts = 0
         ClearError = ''
         InitializeError = ''
+        InitializeStyle = ''
         SetStyleError = ''
         FormatError = ''
         NewPartitionError = ''
         Letter = 'E'
         LetterDelayReads = 0
-        FreeLetter = 'F'
+        UsedDrives = @('C:\', 'D:\', 'E:\')
         AssignedLetter = ''
         Reads = 0
         Calls = (New-Object System.Collections.Generic.List[string])
@@ -80,7 +86,10 @@ function New-FakeDiskOps([hashtable]$M) {
         InitializeDisk = {
             param([int]$n)
             $M.Calls.Add('InitializeDisk')
-            if ($M.InitializeError) { throw $M.InitializeError }
+            if ($M.InitializeError) {
+                if ($M.InitializeStyle) { $M.Style = $M.InitializeStyle }
+                throw $M.InitializeError
+            }
             if ($M.Style -ne 'RAW') { throw 'The disk has already been initialized.' }
             $M.Style = 'MBR'
         }.GetNewClosure()
@@ -126,9 +135,9 @@ function New-FakeDiskOps([hashtable]$M) {
             $M.AssignedLetter = $letter
         }.GetNewClosure()
 
-        FreeDriveLetter = {
-            $M.Calls.Add('FreeDriveLetter')
-            return $M.FreeLetter
+        GetUsedDriveLetters = {
+            $M.Calls.Add('GetUsedDriveLetters')
+            return @($M.UsedDrives)
         }.GetNewClosure()
 
         FormatVolume = {
@@ -187,8 +196,10 @@ function Invoke-Build([hashtable]$M, [string]$Name) {
     $exit = -1
     $escaped = ''
     try {
+        # Every stream, because the builder reports the state of the disk with Write-Host and the log file the
+        # host writes holds that console output.
         $output = @(& $CliScript -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir $KitDir `
-            -WinPeExe $script:FakeWinPe -ConfirmErase -JsonOut $jsonPath -TestHooks $hooks 2>&1 |
+            -WinPeExe $script:FakeWinPe -ConfirmErase -JsonOut $jsonPath -TestHooks $hooks *>&1 |
             ForEach-Object { [string]$_ })
         $exit = $LASTEXITCODE
     } catch {
@@ -252,6 +263,13 @@ $r = Invoke-Build $m 'clear-refused'
 Check ($r.Json.FailedStep -eq 'copy-iso') '1f Clear-Disk refused: the format step finishes through partition removal'
 Check (($m.Calls -join ',').Contains('RemovePartition')) '1f Clear-Disk refused: the partitions are removed one by one'
 
+# 1g. Initialize-Disk answers "already initialized" although Get-Disk reported RAW: the first read was stale.
+# The next read of the partition style gives MBR, so the stick is ready and the build goes on.
+$m = New-FakeStick @{ Style = 'RAW'; Parts = 0; InitializeError = 'The disk has already been initialized.'; InitializeStyle = 'MBR' }
+$r = Invoke-Build $m 'init-stale-read'
+Check ($r.Json.FailedStep -eq 'copy-iso') '1g stale RAW read: the format step finishes after Initialize-Disk refuses'
+Check ($r.Output.Contains('already been initialized')) '1g stale RAW read: the answer of Initialize-Disk is kept in the output'
+
 # ---- 2. The drive letter of the new partition -----------------------------------------------------------------
 
 # 2a. Windows gives the letter only on a later read-back.
@@ -264,6 +282,20 @@ $m = New-FakeStick @{ LetterDelayReads = 99 }
 $r = Invoke-Build $m 'letter-never'
 Check (($m.Calls -join ',').Contains('SetDriveLetter:F')) '2b no drive letter: a free letter is assigned'
 Check ($r.Json.UsbRoot -eq 'F:\') '2b no drive letter: the assigned letter becomes the volume root'
+
+# 2c. A drive letter with no media: the card reader at E: is a logical drive, and Test-Path for it is false.
+# The free letter must come after it.
+$m = New-FakeStick @{ LetterDelayReads = 99; UsedDrives = @('C:\', 'D:\', 'E:\') }
+$r = Invoke-Build $m 'letter-empty-reader'
+Check (($m.Calls -join ',').Contains('SetDriveLetter:F')) '2c drive with no media: its letter is not taken for the stick'
+Check ($r.Json.UsbRoot -eq 'F:\') '2c drive with no media: the volume root is the first letter that is really free'
+
+# 2d. Every letter from D to Z is in use: the builder says so instead of assigning a letter that is taken.
+$m = New-FakeStick @{ LetterDelayReads = 99; UsedDrives = @([char[]](67..90) | ForEach-Object { "$($_):\" }) }
+$r = Invoke-Build $m 'letter-none-free'
+Check ($r.Json.RefusalCode -eq 'step-format') '2d no free letter: the refusal names the format step'
+Check (([string]$r.Json.Error).Contains('free drive letter')) '2d no free letter: the error says that no letter is left'
+Check (-not ($m.Calls -join ',').Contains('SetDriveLetter')) '2d no free letter: no letter is assigned'
 
 # ---- 3. Every write-phase failure is reported with its step ---------------------------------------------------
 
@@ -283,6 +315,14 @@ $m = New-FakeStick @{ Style = 'GPT'; Parts = 0; ClearStyle = 'GPT'; ClearParts =
 $r = Invoke-Build $m 'style-fails'
 Check ($r.Json.RefusalCode -eq 'step-format') '3b partition style failure: the refusal code names the format step'
 Check (([string]$r.Json.Error).Contains('write protected')) '3b partition style failure: the error text is kept'
+
+# 3b2. Initialize-Disk refuses and the partition style stays RAW: the stick really does not take MBR, and the
+# refusal keeps both the message about the style and the answer of Initialize-Disk.
+$m = New-FakeStick @{ Style = 'RAW'; Parts = 0; InitializeError = 'The media is write protected.' }
+$r = Invoke-Build $m 'init-stays-raw'
+Check ($r.Json.RefusalCode -eq 'step-format') '3b2 Initialize-Disk refused and RAW stays: the refusal names the format step'
+Check (([string]$r.Json.Error).Contains('keeps partition style RAW')) '3b2 Initialize-Disk refused and RAW stays: the style message is kept'
+Check (([string]$r.Json.Error).Contains('write protected')) '3b2 Initialize-Disk refused and RAW stays: the answer of Initialize-Disk is kept'
 
 # 3c. The copy step, reached with a healthy stick.
 $m = New-FakeStick

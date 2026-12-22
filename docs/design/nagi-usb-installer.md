@@ -51,13 +51,21 @@ The builder therefore reads the disk again after each change, and acts on the st
 2. Erase each partition that is still there.
 3. Set the partition style to MBR.
    Use `Initialize-Disk` on a RAW disk, and `Set-Disk -PartitionStyle MBR` on a disk that is already initialized.
-4. Read the partition style again.
-   Stop the build when the style is not MBR.
+   A removable stick can answer `Initialize-Disk` with "The disk has already been initialized" although the disk
+   was read as RAW, because that read was stale.
+   Keep the answer and continue at step 4, which decides.
+4. Read the partition style again, for up to 5 seconds, because the storage provider can report the state from
+   before the change.
+   Stop the build when the style is still not MBR, and give the answers of `Clear-Disk` and `Initialize-Disk`
+   with the refusal.
 5. Create the FAT32 partition and format it.
 6. Read the partition again until Windows reports its drive letter.
    The mount manager gives the letter after `New-Partition` returns, so the object that `New-Partition` returns
    frequently has no letter.
    Assign a free letter when no letter comes.
+   The free letter is the first letter from D that is not in the list of logical drives.
+   A card reader with no card, an optical drive with no disc and a locked BitLocker volume each keep their
+   letter while `Test-Path` for it is false, and `Set-Partition` then refuses that letter.
 7. Make sure that the root directory of the new volume is available.
 
 ## Failure reports and the build log
