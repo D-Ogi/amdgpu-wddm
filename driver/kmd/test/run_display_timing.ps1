@@ -60,7 +60,9 @@ $commitMutations=@{
     AudioOnFailure=@('if (NT_SUCCESS(status) && (Paths->Flags & BC250_PATH_POWER_ONLY) != 0)','if ((Paths->Flags & BC250_PATH_POWER_ONLY) != 0)')
     # The entry of the path commit: a call for a target that the board does not have, and a result with no owner
     # of the connector route.
-    PathAdmitsAnyTarget=@('else if (Paths->TargetId != BC250_CHILD_UID || Paths->WireFormat != 0 ||','else if (Paths->WireFormat != 0 ||')
+    # The wire test of 2026-12-21 became the decode call on the lines below this one, so the anchor is the target
+    # conjunct alone. Dropping it leaves the decode as the first conjunct of the same condition.
+    PathAdmitsAnyTarget=@('else if (Paths->TargetId != BC250_CHILD_UID ||','else if (')
     OwnerAlwaysStatic=@("        Result->Owner = BC250_PATH_OWNER_CONNECTOR;",'')
 }
 if($CommitMutation){
