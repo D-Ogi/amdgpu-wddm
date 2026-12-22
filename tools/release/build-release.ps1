@@ -879,17 +879,14 @@ $r.text
 if ($r.code -ne 0) { throw 'bc250kmd_cli.exe lacks a form of cli-commands.json, or the CLI and the control DLL come from different builds' }
 . (Join-Path $PSScriptRoot 'state-package.ps1')
 Test-DriverStatePackage -Package $pkg -CatalogSource (Join-Path $repo 'driver\state\amdgpu-state.bin')
-# No fix lost its comment on the way into this release (test-marker-guard.ps1). A train merge or a rebase can drop
-# a fix together with the host tests that covered it, and then nothing else here notices.
+# The marker guard and the both-lines gate. Both read this repository and the commits that the source pins name,
+# and no byte of the package, so a package round runs them at its start as well (BD-603, ReleasePreflight.psm1).
+# These calls stay, so a direct build of this script still fails closed.
 $pwshExe = (Get-Process -Id $PID).Path
-$r = Invoke-Headless -File $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-marker-guard.ps1'), '-Repo', $repo, '-Out', (Join-Path $Out 'marker-guard')) -TimeoutSeconds 600
-$r.text
-if ($r.code -ne 0) { throw 'marker guard: a fix named in a source revision has no comment in this release (see above)' }
-# BD-204: a fix marker on one RADV WDDM line of this package and not on the other (marker_guard.py lines,
-# winsys-lines.json), read from the Mesa commits that this package's sources pin.
-$r = Invoke-Headless -File $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-winsys-lines.ps1'), '-Sources', $sourcesPath, '-Root', $Root, '-Out', (Join-Path $Out 'winsys-lines')) -TimeoutSeconds 300
-$r.text
-if ($r.code -ne 0) { throw 'both lines: a fix marker is on one RADV WDDM line of this package and not on the other (see above)' }
+$markerFailures = @(Get-MarkerGuardFailures -Repo $repo -GateOut (Join-Path $Out 'marker-guard') -Pwsh $pwshExe)
+if ($markerFailures.Count) { throw ($markerFailures -join "`n") }
+$bothLinesFailures = @(Get-BothLinesFailures -Sources $sourcesPath -Root $Root -GateOut (Join-Path $Out 'winsys-lines') -Pwsh $pwshExe)
+if ($bothLinesFailures.Count) { throw ($bothLinesFailures -join "`n") }
 # The packaged INF's own settings against the defaults table this package carries (BD-091, tools\quality\inf_gates.py):
 # every immutable default the INF writes is the generated released value; runtime overrides belong to the shared
 # state generation and survive through the installer transaction. The packaged INF, not the repository's: it re-stamps

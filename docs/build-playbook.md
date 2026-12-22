@@ -183,10 +183,10 @@ logs. If an earlier package round occupies the destination, use the reported
 `-SetAside <round-name>` procedure to preserve it before retrying.
 
 The round starts with the checks whose inputs are already in place: the release
-notes of this version, the flavour gate on the source pins of each flavour, and
-the image identity of an `-EfiKitDir` stage against the file that its row pins.
-One message names every failure of all three. Fix them together, then run the
-round again.
+notes of this version, the marker guard, the flavour gate on the source pins of
+each flavour, the both-lines gate of each flavour, and the image identity of an
+`-EfiKitDir` stage against the file that its row pins. One message names every
+failure of all of them. Fix them together, then run the round again.
 
 For changes limited to release notes in an existing gated package, use
 `-RepackNotes -From $set.Out`. This preserves component bytes and runs the repack

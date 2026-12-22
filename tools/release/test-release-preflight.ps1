@@ -1,7 +1,7 @@
 #Requires -Version 7.0
-# Host test of ReleasePreflight.psm1 (BD-603, BD-565): the three checks that a package round used to meet minutes
-# into a flavour step, each one its own function, every failure of a check reported (not only the first), and the
-# call sites in build-release-set.ps1 and build-release.ps1.
+# Host test of ReleasePreflight.psm1 (BD-603, BD-565): the checks that a package round used to meet minutes into a
+# flavour step, each one its own function, every failure of a check reported (not only the first), and the call
+# sites in build-release-set.ps1 and build-release.ps1.
 #   pwsh -File tools\release\test-release-preflight.ps1 -Out <dir>      (the 'release-preflight' gate of quick.ps1)
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
@@ -132,23 +132,82 @@ Assert ($message.Contains('3 check(s)') -and $message.Contains('the package roun
 foreach ($line in 'no release notes for X', 'FAIL: a', 'efi: no') { Assert ($message.Contains($line)) "the one message names '$line'" }
 
 # ---------------------------------------------------------------------------------------------------------------
-# 5. The call sites. The package round runs all three before the setup window and every flavour step, -Register runs
+# 5. The two gates that read only this repository and the commits its source pins name: the marker guard and the
+# both-lines gate (BD-603; package round 5 of tester.39v10 stopped in both flavours 13 minutes in, at the marker
+# guard). A stub runner stands in for the host script, so this judges the call and the lines it reports; the guards
+# themselves have marker_guard.py and its own tests.
+$runner = Join-Path $base 'stub-gate.ps1'
+New-File $runner @'
+param([string]$Repo, [string]$Sources, [string]$Root, [string]$Out)
+$spec = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'stub-gate.json') -Raw | ConvertFrom-Json
+@{ repo = $Repo; sources = $Sources; root = $Root; out = $Out } | ConvertTo-Json |
+    Set-Content -LiteralPath (Join-Path $PSScriptRoot 'stub-gate-argv.json')
+foreach ($l in $spec.lines) { $l }
+exit $spec.code
+'@
+function Set-Gate([int]$Code, [string[]]$Lines) {
+    New-File (Join-Path $base 'stub-gate.json') (@{ code = $Code; lines = @($Lines) } | ConvertTo-Json -Depth 4)
+}
+Set-Gate 0 @('marker guard: head HEAD in <repo>', 'PASS: marker guard, no GONE anchor')
+$gateOk = @(Get-GateRunnerFailures -Runner $runner -Arguments @('-Repo', $base, '-Out', (Join-Path $base 'gate-out')) -What 'marker guard')
+Assert ($gateOk.Count -eq 0) "a gate that passes leaves no failure: $($gateOk -join '; ')"
+$sent = Get-Content -LiteralPath (Join-Path $base 'stub-gate-argv.json') -Raw | ConvertFrom-Json
+Assert ($sent.repo -eq $base -and $sent.out -eq (Join-Path $base 'gate-out')) 'the runner is given its arguments'
+# A dropped fix comment: the round must stop, and the failure must name the id and its file.
+Set-Gate 1 @('marker guard: head HEAD in <repo>',
+             '  anchors in head 4120; GONE 1, REWORDED 0, CHANGED 0',
+             '  GONE     BD-071   driver/kmd/dcn_surface.c: 2 in tester.39v9, 1 in head',
+             'marker guard: a fix lost its comment (GONE above)')
+$gone = @(Get-GateRunnerFailures -Runner $runner -Arguments @('-Repo', $base, '-Out', (Join-Path $base 'gate-out')) -What 'marker guard')
+Assert ($gone.Count -eq 1) "the GONE line, not the whole log: $($gone.Count)"
+Assert ($gone[0].Contains('marker guard:') -and $gone[0].Contains('BD-071') -and $gone[0].Contains('dcn_surface.c')) 'the failure names the gate, the id and the file'
+Set-Gate 1 @('both lines: mesa-wddm; hosted 46464220, system 735969fe',
+             '  FAIL     BD-072 is on hosted (radv_pipeline.c) and not on system: port the fix, or add an entry',
+             '  STALE    accept entry BD-070 no longer matches a difference')
+$lines = @(Get-GateRunnerFailures -Runner $runner -Arguments @('-Root', $base, '-Out', (Join-Path $base 'gate-out2')) -What 'both lines')
+Assert ($lines.Count -eq 2) "every FAIL and STALE line: $($lines.Count)"
+Assert (@($lines | Where-Object { $_.StartsWith('both lines: ') }).Count -eq 2) 'every line names its gate'
+$noRunner = @(Get-GateRunnerFailures -Runner (Join-Path $base 'absent.ps1') -What 'marker guard')
+Assert ($noRunner.Count -eq 1 -and $noRunner[0].Contains('absent.ps1')) 'a runner that is not there is a failure, not an exception'
+# The two named checks run the real host scripts of this directory.
+$moduleText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Raw
+foreach ($pair in @(@('Get-MarkerGuardFailures', 'test-marker-guard.ps1'), @('Get-BothLinesFailures', 'test-winsys-lines.ps1'))) {
+    $at = $moduleText.IndexOf("function $($pair[0])")
+    Assert ($at -gt 0) "the module defines $($pair[0])"
+    Assert ($moduleText.IndexOf($pair[1], $at) -gt $at) "$($pair[0]) runs $($pair[1])"
+    Assert (Test-Path -LiteralPath (Join-Path $PSScriptRoot $pair[1])) "$($pair[1]) is in this directory"
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+# 6. The call sites. The package round runs every check before the setup window and every flavour step, -Register runs
 # the source flavour gate before it writes the rows (BD-565), and build-release.ps1 still fails closed on its own.
 $setText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release-set.ps1') -Raw
 $roundAt = $setText.IndexOf('Get-ReleaseNotesFailures')
 Assert ($roundAt -gt 0) 'build-release-set.ps1 checks the release notes of the round'
-foreach ($call in 'Get-SourceFlavourFailures', 'Get-EfiStageFailures', 'Format-PreflightFailures') {
+foreach ($call in 'Get-SourceFlavourFailures', 'Get-EfiStageFailures', 'Get-MarkerGuardFailures', 'Get-BothLinesFailures', 'Format-PreflightFailures') {
     Assert ($setText.IndexOf($call) -gt 0) "build-release-set.ps1 calls $call"
 }
-foreach ($later in 'check_source_versions.py', 'third_party_doc.py', 'amdgpu_wddm_setup\build.ps1', 'build-release.ps1') {
+# The steps of a flavour, each by the line that starts it.
+$steps = @("amdgpu_wddm_setup\build.ps1') -Out `$setup", "build-release.ps1') @packageArgs")
+foreach ($later in @('check_source_versions.py', 'third_party_doc.py') + $steps) {
     Assert ($setText.IndexOf($later, $roundAt) -gt $roundAt) "the round checks the notes before $later"
+}
+# A GONE marker stops the round before the setup window and the package of the first flavour.
+$stopAt = $setText.IndexOf('if ($preflight.Count)')
+foreach ($call in 'Get-MarkerGuardFailures', 'Get-BothLinesFailures') {
+    $callAt = $setText.IndexOf($call)
+    Assert ($callAt -gt $roundAt -and $callAt -lt $stopAt) "the round runs $call before it stops on the failures it found"
+}
+foreach ($step in $steps) {
+    Assert ($setText.IndexOf($step, $roundAt) -gt $stopAt) "the round stops on a finding before $step"
 }
 $registerAt = $setText.IndexOf('register --rows $rowsFile')
 Assert ($registerAt -gt 0) 'build-release-set.ps1 registers the rows'
 $registerGate = $setText.LastIndexOf('Get-SourceFlavourFailures', $registerAt)
 Assert ($registerGate -gt 0 -and $registerGate -lt $registerAt) '-Register runs the source flavour gate before it registers'
 $releaseText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
-foreach ($call in 'Get-ReleaseNotesFailures', 'Get-SourceFlavourFailures', 'Get-EfiStageFailures') {
+foreach ($call in 'Get-ReleaseNotesFailures', 'Get-SourceFlavourFailures', 'Get-EfiStageFailures',
+                  'Get-MarkerGuardFailures', 'Get-BothLinesFailures') {
     Assert ($releaseText.IndexOf($call) -gt 0) "build-release.ps1 calls $call, one implementation of each check"
 }
 Assert (-not $releaseText.Contains("lack the section '## ")) 'build-release.ps1 holds no second copy of the notes rules'

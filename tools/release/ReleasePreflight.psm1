@@ -9,6 +9,8 @@
 #   Get-SourceFlavourFailures -Repo <repository> -Root <workspace> -Manifest <release-sources.json>
 #                             -Flavour release|lab -Selection <file> -GateOut <dir> [-Python <python.exe>]
 #   Get-EfiStageFailures      -KitDir <-EfiKitDir> -PinnedStage <the file the efi-stage row pins> [-Python <exe>]
+#   Get-MarkerGuardFailures   -Repo <repository> -GateOut <dir> [-Pwsh <pwsh.exe>]
+#   Get-BothLinesFailures     -Sources <flavour selection> -Root <workspace> -GateOut <dir> [-Pwsh <pwsh.exe>]
 #   Format-PreflightFailures  <failures> <what>
 #
 # Each check returns the lines of what it found, @() when there is nothing, and throws nothing: a caller collects
@@ -103,6 +105,51 @@ function Get-EfiStageFailures([string]$KitDir, [string]$PinnedStage, [string]$Py
     return @()
 }
 
+# A release gate that is a host script of this directory: it prints its own findings and exits non-zero when it has
+# one. The two below read this repository and the commits that the source pins name, and no package byte, so a
+# package round can run them at its start (round 5 of tester.39v10 stopped at the marker guard in both flavours,
+# 13 minutes in). Returns the finding lines of the runner, each named by its gate.
+function Get-GateRunnerFailures {
+    param(
+        [Parameter(Mandatory)][string]$Runner,
+        [string[]]$Arguments = @(),
+        [Parameter(Mandatory)][string]$What,
+        [int]$TimeoutSeconds = 600,
+        [string]$Pwsh
+    )
+    if (-not $Pwsh) { $Pwsh = (Get-Process -Id $PID).Path }
+    if (-not (Test-Path -LiteralPath $Runner -PathType Leaf)) { return @("${What}: no runner at $Runner") }
+    try {
+        $run = Invoke-Headless -File $Pwsh -Arguments (@('-NoProfile', '-File', $Runner) + $Arguments) -TimeoutSeconds $TimeoutSeconds
+    } catch { return @("${What}: $($_.Exception.Message)") }
+    $all = @($run.text -split "`r?`n")
+    if ($run.code -ne 0) {
+        # GONE (marker guard), FAIL and STALE (both lines) are the findings; the rest of the log is the gate's own
+        # header and its accepted entries. Without a finding line the last lines of the log go in, so that a gate
+        # which fails for another reason still says why.
+        $named = @($all | Where-Object { $_ -match '^\s*(GONE|FAIL|STALE|ERROR)\b' })
+        if (-not $named.Count) { $named = @($all | Where-Object { $_.Trim() } | Select-Object -Last 3) }
+        return @($named | ForEach-Object { "${What}: $($_.Trim())" })
+    }
+    Write-Host (($all | Where-Object { $_.Trim() }) -join "`n")
+    return @()
+}
+
+# No fix lost its comment on the way into this release (test-marker-guard.ps1). A train merge or a rebase can drop a
+# fix together with the host tests that covered it, and then nothing else notices.
+function Get-MarkerGuardFailures([string]$Repo, [string]$GateOut, [string]$Pwsh) {
+    return Get-GateRunnerFailures -Runner (Join-Path $PSScriptRoot 'test-marker-guard.ps1') `
+        -Arguments @('-Repo', $Repo, '-Out', $GateOut) -What 'marker guard' -TimeoutSeconds 600 -Pwsh $Pwsh
+}
+
+# BD-204: a fix marker on one RADV WDDM line of this release and not on the other (test-winsys-lines.ps1), read from
+# the Mesa commits that the rows of -Sources pin.
+function Get-BothLinesFailures([string]$Sources, [string]$Root, [string]$GateOut, [string]$Pwsh) {
+    return Get-GateRunnerFailures -Runner (Join-Path $PSScriptRoot 'test-winsys-lines.ps1') `
+        -Arguments @('-Sources', $Sources, '-Root', $Root, '-Out', $GateOut) -What 'both lines' `
+        -TimeoutSeconds 300 -Pwsh $Pwsh
+}
+
 function Format-PreflightFailures($Failures, [string]$What) {
     $lines = @(@($Failures) | ForEach-Object { "  $_" })
     return "$(@($Failures).Count) check(s) of $What failed, and a later step would refuse each of them:`n" +
@@ -110,4 +157,4 @@ function Format-PreflightFailures($Failures, [string]$What) {
 }
 
 Export-ModuleMember -Function Get-ReleaseNotesFailures, Get-SourceFlavourFailures, Get-EfiStageFailures,
-    Format-PreflightFailures
+    Get-GateRunnerFailures, Get-MarkerGuardFailures, Get-BothLinesFailures, Format-PreflightFailures

@@ -65,10 +65,11 @@
 #    <Out>\rounds\<name>\ instead, with the SHA-256 of each file before and after in set-aside.json (BD-272).
 #    Then it asks the size guard, before the work ledger gate and every other step. It asks again before the setup
 #    window and the package of each flavour; an answer stays good for 10 minutes (BD-382).
-#    After the ledger gate, and still before any flavour step, it runs the three checks that build-release.ps1 used
-#    to meet minutes into a step, and names every failure of all three in one message (BD-603,
-#    ReleasePreflight.psm1): the release notes of this version, the flavour gate on the source pins of each flavour,
-#    and the PE image identity of an -EfiKitDir stage against the file that the efi-stage row pins.
+#    After the ledger gate, and still before any flavour step, it runs the checks that build-release.ps1 used to
+#    meet minutes into a step, and names every failure of all of them in one message (BD-603,
+#    ReleasePreflight.psm1): the release notes of this version, the marker guard, the flavour gate on the source
+#    pins of each flavour, the both-lines gate of each flavour, and the PE image identity of an -EfiKitDir stage
+#    against the file that the efi-stage row pins.
 #    The tree must be clean and pushed, and its release-sources.json must hold every row of <Out> unchanged. For each
 #    flavour it builds the setup window, sets the router inputs of the quality gates and runs build-release.ps1 with
 #    -BuildRecords <Out>\artifacts (the release flavour also writes the submission CAB). <Out>\package\<flavour> holds
@@ -623,24 +624,37 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         }
         "$(Get-Utc) work ledger: exit $ledgerExit$(if ($ledgerExit) { ', debt reason given' })"
     }
-    # The three checks that a flavour step used to meet minutes in, all of them here and in one message (BD-603;
-    # round 1 of tester.39v10 lost about 20 minutes to the first two): the release notes of this version
-    # (build-release.ps1 threw for them after the gates, the provenance run and the rebuild check), the flavour gate
-    # on the source pins of each flavour (BD-565; a declaration that the registered pins no longer match), and the
+    # The checks that a flavour step used to meet minutes in, all of them here and in one message (BD-603; round 1
+    # of tester.39v10 lost about 20 minutes to the first two, and round 5 stopped in both flavours 13 minutes in, at
+    # the marker guard): the release notes of this version (build-release.ps1 threw for them after the gates, the
+    # provenance run and the rebuild check), the marker guard, the flavour gate on the source pins of each flavour
+    # (BD-565; a declaration that the registered pins no longer match), the both-lines gate of each flavour, and the
     # PE image identity of an -EfiKitDir stage against the file that the efi-stage row pins (build-release.ps1
     # compared them only after the package copy). Each one still refuses in build-release.ps1 itself: one
-    # implementation, in ReleasePreflight.psm1. The work ledger above stays first: it answers in seconds, and the
-    # flavour gate reads every pinned PE of both flavours.
+    # implementation, in ReleasePreflight.psm1. The work ledger above stays first: it answers in seconds, and these
+    # read every pinned PE of both flavours, this repository and the Mesa lines of the release.
     Import-Module (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Force
     $preflight = [Collections.Generic.List[string]]::new()
     foreach ($line in @(Get-ReleaseNotesFailures -NotesDir (Join-Path $repo 'docs\testing\release-notes') -Version $setVersion)) {
         $preflight.Add($line)
     }
+    foreach ($line in @(Get-MarkerGuardFailures -Repo $repo -GateOut (Join-Path $From 'preflight\marker-guard') -Pwsh $shell)) {
+        $preflight.Add($line)
+    }
     foreach ($pkgFlavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
+        $selection = Join-Path $From "preflight\selected-sources-$pkgFlavour.json"
         foreach ($line in @(Get-SourceFlavourFailures -Repo $repo -Root $Root -Manifest (Join-Path $PSScriptRoot 'release-sources.json') `
-                    -Flavour $pkgFlavour -Selection (Join-Path $From "preflight\selected-sources-$pkgFlavour.json") `
+                    -Flavour $pkgFlavour -Selection $selection `
                     -GateOut (Join-Path $From "preflight\flavour-gate-sources-$pkgFlavour") -Python $python)) {
             $preflight.Add($line)
+        }
+        # The both-lines gate reads the Mesa commits that the rows of one flavour pin, as build-release.ps1 runs it
+        # per flavour. Without a selection (the step above refused it) there is nothing for it to read.
+        if (Test-Path -LiteralPath $selection) {
+            foreach ($line in @(Get-BothLinesFailures -Sources $selection -Root $Root `
+                        -GateOut (Join-Path $From "preflight\winsys-lines-$pkgFlavour") -Pwsh $shell)) {
+                $preflight.Add("$line ($pkgFlavour)")
+            }
         }
     }
     if ($EfiKitDir) {
