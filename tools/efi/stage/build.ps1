@@ -266,6 +266,26 @@ else {
             Write-Host "FAIL ACPICA did not read the TPM _DSM and BCHO of ar-stubs-tpm.aml:`n$($result.Log)"; $code = 1
         } else { Write-Host "ACPICA loaded ar-stubs-tpm.aml: Method (_DSM, 4, Serialized) with the PPI UUID and Name (BCHO), $($result.Lines.Count) lines of ASL" }
     } else { Write-Host 'FAIL the tests wrote no ar-stubs-tpm.aml'; $code = 1 }
+    # The S3 table loads beside the stub table of the same plan (AFN7 alone), and ACPICA reads its sleep package
+    # and the two methods that the stock _PTS and _WAK call.
+    if ((Test-Path (Join-Path $tables 'ar-s3.aml')) -and (Test-Path (Join-Path $tables 'ar-stubs-s3.aml'))) {
+        $result = Read-InNamespace 'ar-s3.aml' @('DSDT.aml', 'SSDT2.aml', 'ar-idle.aml', 'ar-stubs-s3.aml')
+        $text = $result.Lines -join "`n"
+        # The disassembler puts its own comment after the package opening, so the match skips to the brace.
+        if (-not (Test-Loaded $result) -or
+            $text -notmatch '(?s)Name \(_S3, Package \(0x04\)[^{]*\{\s*0x03,\s*Zero,\s*Zero,\s*Zero\s*\}' -or
+            $text -notmatch 'Method \(APTS, 1, NotSerialized\)' -or $text -notmatch 'Method \(AWAK, 1, NotSerialized\)') {
+            Write-Host "FAIL ACPICA did not read the sleep package and the two methods of ar-s3.aml:`n$($result.Log)"; $code = 1
+        } else { Write-Host "ACPICA loaded ar-s3.aml: Name (_S3, Package (0x04)) with sleep type 0x03, APTS and AWAK, $($result.Lines.Count) lines of ASL" }
+        # The whole set that acpi.s3=1 installs: no method of the DSDT is without a definition, and no name of the
+        # set is defined twice.
+        $result = Read-InNamespace 'DSDT.aml' @('SSDT2.aml', 'ar-idle.aml', 'ar-stubs-s3.aml', 'ar-s3.aml')
+        $unknown = @($result.Lines | Where-Object { $_ -match 'Unknown method' })
+        if ($result.Exit -ne 0 -or $result.Lines.Count -eq 0 -or $unknown.Count -ne 0 -or $result.Log -match 'AE_ALREADY_EXISTS') {
+            Write-Host "FAIL the DSDT with the S3 table set:`n$($result.Log)`n$($unknown -join "`n")"; $code = 1
+        } else { Write-Host 'ACPICA read the DSDT with the S3 table set: no method without a definition and no name defined twice' }
+    } else { Write-Host 'FAIL the tests wrote no ar-s3.aml and ar-stubs-s3.aml'; $code = 1 }
+
     # With the stubs in the namespace, the DSDT has no method without a definition.
     $result = Read-InNamespace 'DSDT.aml' @('SSDT2.aml', 'ar-idle.aml', 'ar-stubs.aml')
     $unknown = @($result.Lines | Where-Object { $_ -match 'Unknown method' })

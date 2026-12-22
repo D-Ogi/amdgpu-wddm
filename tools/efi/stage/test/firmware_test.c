@@ -1174,6 +1174,20 @@ static void test_acpi(const char *acpi_dir, const char *fixtures)
 	CHECK(run_stage("unlock=0 sb=0 acpi=0", &reset) == EFI_SUCCESS && fw.installs == 0 && fw.uninstalls == 0);
 	CHECK(said("acpi: off by the load option"));
 
+	/* The S3 sleep state is off until a load option asks for it, and then the firmware gets a third table. */
+	if (!new_firmware(acpi_dir)) return;
+	add_file(NEXT, fixtures, "signed.efi");
+	CHECK(run_stage("unlock=0 sb=0", &reset) == EFI_SUCCESS && fw.installs == 2 && !has_table("S3SLEEP"));
+	CHECK(said("the S3 sleep state: off by the load option"));
+	if (!new_firmware(acpi_dir)) return;
+	add_file(NEXT, fixtures, "signed.efi");
+	CHECK(run_stage("unlock=0 sb=0 acpi.s3=1", &reset) == EFI_SUCCESS && fw.installs == 3 && fw.uninstalls == 1);
+	CHECK(has_table("CPUIDLE") && has_table("AMLSTUB") && has_table("S3SLEEP"));
+	CHECK(said("idle states: table of") && said("method stubs: table of") && said("the S3 sleep state: table of"));
+	CHECK(fw.pool_live == 0);
+	/* With the S3 table the stub table holds AFN7 alone, so no name gets two definitions. */
+	CHECK(said("method APTS is called and not defined") == 0 && said("method AFN7 is called and not defined"));
+
 	/* Another PCI function: not a BC-250, and nothing is installed. */
 	if (!new_firmware(acpi_dir)) return;
 	add_file(NEXT, fixtures, "signed.efi");

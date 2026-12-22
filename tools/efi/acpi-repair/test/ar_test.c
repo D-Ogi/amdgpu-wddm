@@ -786,12 +786,129 @@ static void test_foreign(void)
 	CHECK(ar_idle_text(AR_IDLE_COUNT) != NULL && ar_stubs_text(AR_STUBS_COUNT) != NULL && ar_stub_name(AR_STUBS) != NULL);
 }
 
+/* The third repair: the S3 sleep state and the two sleep methods that serve it. */
+static void test_s3(const char *dir, const char *out_dir)
+{
+	static struct ar_input in;
+	static struct ar_plan plan;
+	static unsigned char changed[32768];
+	static const char *const watch[3] = { "_S3_", "APTS", "AWAK" };
+	static struct efl_aml_scan scan;
+	unsigned char table[256], extra[256];
+	struct efl_amlw w;
+	struct stock s;
+	size_t bytes, mark;
+	unsigned k;
+
+	if (!load_stock(dir, &s)) {
+		printf("SKIP acpi-repair, the S3 sleep state: no stock tables in %s\n", dir ? dir : "(no directory given)");
+		free_stock(&s);
+		return;
+	}
+
+	/* The load option is off, which is its default: nothing changes, and the stub table keeps all three names. */
+	stock_input(&s, &in);
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_OFF && plan.s3_stub_mask == 0 && plan.stub_mask == 7u);
+	CHECK(ar_build_s3(&plan, table, sizeof(table)) == 0);
+
+	/* The stock tables with the stock core set: the repair runs, and it takes the two sleep methods out of the
+	 * stub mask, so each name keeps exactly one definition. */
+	in.want_s3 = 1;
+	ar_plan_make(&in, &plan);
+	CHECK(in.cpus == AR_S3_CPUS_STOCK);
+	CHECK(plan.s3 == AR_S3_REPAIR);
+	CHECK(plan.s3_stub_mask == AR_S3_STUB_MASK && plan.stub_mask == (1u << 2));
+	CHECK(plan.stubs == AR_STUBS_REPAIR);		/* AFN7 is not a sleep method: the stub table keeps it */
+
+	bytes = ar_build_s3(&plan, table, sizeof(table));
+	/* The header, then Name (\_S3, Package (4) {3, 0, 0, 0}) in 13 bytes, then two empty methods of 7 bytes. */
+	CHECK(bytes == 36u + 13u + 2u * 7u);
+	CHECK(ar_table_sound(table, bytes) && ar_check_s3(&plan, table, bytes) == 1);
+	CHECK(!memcmp(table + 10, "BC250 S3SLEEP ", 14));
+	CHECK(!memcmp(table + 36, "\x08_S3_\x12\x07\x04\x0a\x03\x00\x00\x00", 13));
+	CHECK(!memcmp(table + 49, "\x14\x06" "APTS" "\x01" "\x14\x06" "AWAK" "\x01", 14));
+	CHECK(ar_build_s3(&plan, table, 40) == 0);			/* no room */
+	/* The stub table of the same plan now holds AFN7 alone, so the two tables define no name twice. */
+	CHECK(ar_build_stubs(&plan, extra, sizeof(extra)) == 36u + 7u);
+	CHECK(!memcmp(extra + 36, "\x14\x06" "AFN7" "\x01", 7));
+	CHECK(ar_check_stubs(&plan, extra, 36u + 7u) == 1);
+	save(out_dir, "ar-stubs-s3.aml", extra, 36u + 7u);
+
+	/* No table of the firmware defines a name of the built table. */
+	for (k = 0; k <= in.ssdts; k++) {
+		const struct ar_table *t = k == 0 ? &in.dsdt : &in.ssdt[k - 1u];
+		CHECK(efl_aml_scan_watch(t->bytes, t->length, watch, 3, &scan) == 1);
+		CHECK(scan.watched[0] == 0 && scan.watched[1] == 0 && scan.watched[2] == 0);
+	}
+	bytes = ar_build_s3(&plan, table, sizeof(table));
+	save(out_dir, "ar-s3.aml", table, bytes);
+
+	/* 16 logical processors: after S3 the firmware starts six cores, and Windows cannot take a processor
+	 * offline, so the state is left out. */
+	for (k = 12; k < 16; k++) {
+		in.cpu[k].uid = k + 1u;
+		in.cpu[k].apic_id = 16u + (k - 12u);
+	}
+	in.cpus = AR_S3_CPUS_UNLOCKED;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_CORES_UNLOCKED && plan.s3_stub_mask == 0 && plan.stub_mask == 7u);
+	CHECK(ar_build_s3(&plan, table, sizeof(table)) == 0);
+
+	/* A count that is neither the stock set nor the unlocked set: the fail-open rule of the stage. */
+	in.cpus = 13;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_CORES_UNKNOWN && plan.s3_stub_mask == 0 && plan.stub_mask == 7u);
+
+	/* Without the stub repair the two sleep methods get no definition, so _PTS would abort on the way in. */
+	stock_input(&s, &in);
+	in.want_s3 = 1;
+	in.want_stubs = 0;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.stubs == AR_STUBS_OFF && plan.s3 == AR_S3_NEEDS_STUBS);
+	CHECK(ar_build_s3(&plan, table, sizeof(table)) == 0);
+
+	/* A table that defines _S3 already: the firmware offers the state itself. */
+	stock_input(&s, &in);
+	in.want_s3 = 1;
+	efl_amlw_init(&w, extra, sizeof(extra));
+	efl_amlw_table_begin(&w, "SSDT", 2, "OTHER", "SLEEP", 1, "BCST", 1);
+	efl_amlw_name(&w, "_S3_");
+	mark = efl_amlw_package_begin(&w, 4);
+	for (k = 0; k < 4u; k++) efl_amlw_integer(&w, 0);
+	efl_amlw_end(&w, mark);
+	in.ssdt[in.ssdts].bytes = extra;
+	in.ssdt[in.ssdts].length = efl_amlw_table_end(&w);
+	in.ssdts++;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_ALREADY_PRESENT && plan.s3_stub_mask == 0 && plan.stub_mask == 7u);
+
+	/* A DSDT of another firmware: the repair identified nothing, so it builds nothing. */
+	stock_input(&s, &in);
+	in.want_s3 = 1;
+	memcpy(changed, s.dsdt, s.dsdt_bytes);
+	changed[10] = 'X';
+	fix_checksum(changed, s.dsdt_bytes);
+	in.dsdt.bytes = changed;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_NOT_STOCK_DSDT);
+
+	/* No tables at all: a name collision cannot be excluded. */
+	memset(&in, 0, sizeof(in));
+	in.want_s3 = in.want_stubs = 1;
+	ar_plan_make(&in, &plan);
+	CHECK(plan.s3 == AR_S3_TABLES_INCOMPLETE);
+	CHECK(ar_s3_text(AR_S3_REPAIR) != NULL && ar_s3_text(AR_S3_COUNT) != NULL);
+	free_stock(&s);
+}
+
 unsigned ar_tests(const char *evidence_dir, const char *dump_dir, const char *out_dir, unsigned *check_count)
 {
 	test_foreign();
 	test_stock(evidence_dir, "the tables stored as evidence", NULL);
 	test_stock(dump_dir, "the dump of unit A", out_dir);
 	test_variants(evidence_dir, out_dir);
+	test_s3(evidence_dir, out_dir);
 	*check_count = checks;
 	return failures;
 }

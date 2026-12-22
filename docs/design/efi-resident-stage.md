@@ -118,6 +118,7 @@ An option is `name=value`. An option that no module understands is counted on th
 | `key=0` | 1 | no key window before the unlock |
 | `acpi.idle=0` | 1 | no idle state table |
 | `acpi.stubs=0` | 1 | no method stub table |
+| `acpi.s3=1` | 0 | install the S3 sleep state table |
 | `sb.mode=audit`, `sb.mode=enforce` | `audit` | report each verdict, or refuse an image that is not allowed |
 | `sb.windows=1`, `sb.windows=off` | 0 | the operating system reads a Secure Boot state from this stage (see "The reported mode: sb.windows"). `1` needs `sb.mode=enforce`, and the stage ignores it in every other mode. `off` is the state "Secure Boot is off" on a firmware that has Secure Boot on |
 | `acpi.apply=0` | 1 | the ACPI module builds and checks its tables, and installs and removes none |
@@ -184,17 +185,33 @@ The stock firmware has two defects in its ACPI tables. Both are facts.
 - The DSDT calls the methods `APTS`, `AWAK` and `AFN7`, and no table defines them (M972). Each call aborts its
   caller with `AE_NOT_FOUND`. The callers are the sleep and wake paths and three brightness methods.
 
+The stock DSDT also has no `_S3` object, so Windows offers no suspend to RAM. That is not a defect of the
+firmware: the board was built without the state. The module can add the state, and it does so only when the load
+option `acpi.s3=1` asks for it.
+
 The firmware has no P-state objects, and this module adds none. See "What the module leaves out".
 
 ### What the module installs
 
-The module installs at most two tables through `EFI_ACPI_TABLE_PROTOCOL`. The firmware copies each table into its
-own ACPI memory and adds it to the root tables.
+The module installs at most three tables through `EFI_ACPI_TABLE_PROTOCOL`. The firmware copies each table into
+its own ACPI memory and adds it to the root tables.
 
 | Table | OEM ID, OEM table ID | Content |
 |---|---|---|
 | Idle states | `BC250`, `CPUIDLE` | one scope for each enabled processor, on the `Processor` object that the DSDT declares, with `_CST` and `_CSD` |
-| Method stubs | `BC250`, `AMLSTUB` | an empty method with one argument for each of the three names that has no definition |
+| Method stubs | `BC250`, `AMLSTUB` | an empty method with one argument for each of the names that has no definition |
+| S3 sleep state | `BC250`, `S3SLEEP` | `Name (\_S3, Package (4) {3, 0, 0, 0})`, with an empty `APTS` and an empty `AWAK`. Only with `acpi.s3=1` |
+
+The S3 table owns the state and the two methods that the stock `_PTS` and `_WAK` call for it. The stub table then
+holds `AFN7` alone, so no name of the set gets a second definition. The module installs the S3 table only when
+these four conditions hold at run time:
+
+| Condition | Why |
+|---|---|
+| The DSDT has the header of the stock DSDT | the repair acts only on what it identified |
+| No table of the firmware defines `_S3` | a second definition of the name stops the load of the table |
+| The logical processor count is 12 | after the state the firmware starts the stock core set. Windows cannot take a processor offline, so a count past that set would come back with processors that no longer run |
+| The stub repair found `APTS` and `AWAK` called and without a definition | without the two methods `_PTS` aborts on the way into the state |
 
 After the idle table is in the root tables, the module removes the stock CPU table. It finds the key of that
 table through `EFI_ACPI_SDT_PROTOCOL`. When that protocol is not there, the stock table stays and still fails to
@@ -209,10 +226,12 @@ load, which is the state without this module.
 | The `_CSD` object of a processor after the stock scopes | built: `{ 6, 0, position / 2, 0xFE, 2, 0 }`. The module builds it only when each stock scope obeys the same rule. The two processors of the pair must also have neighbour APIC IDs in the MADT at run time |
 | The target of a scope | the `Processor` object of the DSDT whose processor ID is the processor UID of the MADT entry, read at run time |
 | The names of the stubs | M972. A stub is built only for a name that the DSDT in RAM contains and that no table in RAM defines |
+| The sleep type of `_S3` | the stock DSDT writes the state number as the sleep type in each sleep package that it has: `_S4` is `{4, 0, 0, 0}` and `_S5` is `{5, 0, 0, 0}`. So the table writes 3. The FADT of this board gives no `PM1b_CNT` block, so the second element stays 0 |
 | The argument count of a stub | the call sites of the DSDT in RAM. AML does not encode the count of a call. A name gets a stub with one argument only when one `ArgN` or `LocalN` operand follows the name at each place. That is the form of each call in the stock DSDT (M972). The count is not a measured fact |
 
-No number in an installed table is a number of this project. A processor that the rule does not cover gets no
-scope, and the console says how many were left out.
+No number in an installed idle table or stub table is a number of this project. A processor that the rule does
+not cover gets no scope, and the console says how many were left out. The sleep type of `_S3` is the one
+exception, and the row above gives the rule of the firmware's own packages that it follows.
 
 ### The identification
 

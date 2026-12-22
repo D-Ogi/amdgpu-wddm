@@ -74,6 +74,23 @@ static const char *const stubs_text[AR_STUBS_COUNT] = {
 	"the ACPI tables cannot be read whole, so a name collision cannot be excluded: left alone",
 };
 
+static const char *const s3_text[AR_S3_COUNT] = {
+	"repair",
+	"off by the load option",
+	"the DSDT does not have the header of the stock DSDT: left alone",
+	"a table defines _S3: the firmware offers the state itself",
+	"the sleep methods get no definition, so _PTS would abort: left alone",
+	"left out: 16 logical processors",
+	"left out: the logical processor count is neither 12 nor 16",
+	"the ACPI tables cannot be read whole, so a name collision cannot be excluded: left alone",
+};
+
+/* The sleep state package: its name segment, its element count (ACPI 6.5 section 7.4.2.1), and the sleep type of
+ * the state. The stock DSDT writes the state number as the sleep type in each package that it has. */
+#define S3_NAME			"_S3_"
+#define S3_PACKAGE_ELEMENTS	4u
+#define S3_SLEEP_TYPE		3u
+
 const char *ar_idle_text(enum ar_idle state)
 {
 	return (unsigned)state < AR_IDLE_COUNT ? idle_text[state] : "?";
@@ -82,6 +99,11 @@ const char *ar_idle_text(enum ar_idle state)
 const char *ar_stubs_text(enum ar_stubs state)
 {
 	return (unsigned)state < AR_STUBS_COUNT ? stubs_text[state] : "?";
+}
+
+const char *ar_s3_text(enum ar_s3 state)
+{
+	return (unsigned)state < AR_S3_COUNT ? s3_text[state] : "?";
 }
 
 const char *ar_stub_name(unsigned index)
@@ -358,6 +380,41 @@ static void plan_stubs(const struct ar_input *in, struct ar_plan *plan)
 	plan->stubs = plan->stub_mask ? AR_STUBS_REPAIR : AR_STUBS_NOTHING_MISSING;
 }
 
+/* The sleep state and the two methods that serve it are one table, so no event of the state can arrive at a name
+ * that nothing defines. The plan asks for it only when it identified the stock DSDT, when no table of the firmware
+ * defines the state, when the logical processor count is the stock set, and when the stub repair found both sleep
+ * methods called and without a definition. */
+static void plan_s3(const struct ar_input *in, struct ar_plan *plan)
+{
+	static struct efl_aml_scan scan;
+	static const char *const s3_watch[1] = { S3_NAME };
+	unsigned i, defined = 0;
+
+	if (!in->want_s3) { plan->s3 = AR_S3_OFF; return; }
+	if (!tables_whole(in)) { plan->s3 = AR_S3_TABLES_INCOMPLETE; return; }
+	if (!header_is(&in->dsdt, "DSDT", dsdt_oem_id, dsdt_oem_table_id)) { plan->s3 = AR_S3_NOT_STOCK_DSDT; return; }
+	for (i = 0; i <= in->ssdts; i++) {
+		const struct ar_table *t = i == 0 ? &in->dsdt : &in->ssdt[i - 1u];
+		if (!efl_aml_scan_watch(t->bytes, t->length, s3_watch, 1, &scan)) {
+			plan->s3 = AR_S3_TABLES_INCOMPLETE;
+			return;
+		}
+		defined += scan.watched[0];
+	}
+	if (defined != 0) { plan->s3 = AR_S3_ALREADY_PRESENT; return; }
+	/* After the state comes back the firmware starts the stock core set. Windows cannot take a processor
+	 * offline, so a count past that set would come back with processors that no longer run. */
+	if (in->cpus == AR_S3_CPUS_UNLOCKED) { plan->s3 = AR_S3_CORES_UNLOCKED; return; }
+	if (in->cpus != AR_S3_CPUS_STOCK) { plan->s3 = AR_S3_CORES_UNKNOWN; return; }
+	if (plan->stubs != AR_STUBS_REPAIR || (plan->stub_mask & AR_S3_STUB_MASK) != AR_S3_STUB_MASK) {
+		plan->s3 = AR_S3_NEEDS_STUBS;
+		return;
+	}
+	plan->s3_stub_mask = AR_S3_STUB_MASK;
+	plan->stub_mask &= ~AR_S3_STUB_MASK;
+	plan->s3 = AR_S3_REPAIR;
+}
+
 void ar_plan_make(const struct ar_input *in, struct ar_plan *plan)
 {
 	memset(plan, 0, sizeof(*plan));
@@ -366,6 +423,8 @@ void ar_plan_make(const struct ar_input *in, struct ar_plan *plan)
 	plan_idle(in, plan);
 	if (plan->idle != AR_IDLE_REPAIR) plan->targets = plan->copied = plan->derived = plan->left_out = 0;
 	plan_stubs(in, plan);
+	/* After plan_stubs: the S3 repair takes two names out of its mask, so each name keeps one definition. */
+	plan_s3(in, plan);
 }
 
 /* ---- the builder ----------------------------------------------------------------------------------- */
@@ -632,5 +691,50 @@ int ar_check_stubs(const struct ar_plan *plan, const unsigned char *table, size_
 	if (scan.malformed || scan.objects) return 0;
 	for (s = 0; s < AR_STUBS; s++)
 		if (scan.watched[s] != ((plan->stub_mask >> s) & 1u)) return 0;
+	return 1;
+}
+
+size_t ar_build_s3(const struct ar_plan *plan, unsigned char *out, size_t capacity)
+{
+	struct efl_amlw w;
+	size_t mark;
+	unsigned s;
+	if (plan->s3 != AR_S3_REPAIR) return 0;
+	efl_amlw_init(&w, out, capacity);
+	efl_amlw_table_begin(&w, "SSDT", 2, AR_OEM_ID, AR_S3_TABLE_ID, 1, "BCST", 1);
+	/* Name (\_S3, Package (4) {3, 0, 0, 0}): the SLP_TYP value that PM1a_CNT takes, then the value for PM1b_CNT,
+	 * then the two elements that ACPI 6.5 section 7.4.2.1 reserves. The name goes at the root of the table, which
+	 * is the root of the namespace, so it is the \_S3 that the OS looks up.
+	 *
+	 * The value is not a number from outside: the stock DSDT of this board writes the state number as the sleep
+	 * type in each package that it has (_S4 is {4, 0, 0, 0} and _S5 is {5, 0, 0, 0}). The FADT of this board
+	 * gives no PM1b block, so the second element stays 0. */
+	efl_amlw_name(&w, S3_NAME);
+	mark = efl_amlw_package_begin(&w, S3_PACKAGE_ELEMENTS);
+	efl_amlw_integer(&w, S3_SLEEP_TYPE);
+	for (s = 1; s < S3_PACKAGE_ELEMENTS; s++) efl_amlw_integer(&w, 0);
+	efl_amlw_end(&w, mark);
+	/* The methods that the stock _PTS and _WAK call on the way into the state and on the way back. The bodies are
+	 * empty: the southbridge registers of a real save and restore are not facts of this repository yet, and the
+	 * repository rule forbids a write to a register of unknown meaning. */
+	for (s = 0; s < AR_STUBS; s++)
+		if (plan->s3_stub_mask & (1u << s)) efl_amlw_empty_method(&w, stub_names[s], STUB_ARGUMENTS);
+	return efl_amlw_table_end(&w);
+}
+
+int ar_check_s3(const struct ar_plan *plan, const unsigned char *table, size_t bytes)
+{
+	static struct efl_aml_scan scan;
+	static const char *const s3_watch[1] = { S3_NAME };
+	unsigned s;
+	if (plan->s3 != AR_S3_REPAIR || !ar_table_sound(table, bytes)) return 0;
+	/* The state: one definition, at the root of the table, so the scan opens no scope for it. */
+	if (!efl_aml_scan_watch(table, bytes, s3_watch, 1, &scan)) return 0;
+	if (scan.malformed || scan.objects || scan.watched[0] != 1u) return 0;
+	/* The methods: exactly the names that the plan took out of the stub mask, and no other. */
+	if (!efl_aml_scan_watch(table, bytes, stub_names, AR_STUBS, &scan)) return 0;
+	if (scan.malformed || scan.objects) return 0;
+	for (s = 0; s < AR_STUBS; s++)
+		if (scan.watched[s] != ((plan->s3_stub_mask >> s) & 1u)) return 0;
 	return 1;
 }

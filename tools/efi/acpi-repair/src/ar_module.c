@@ -157,6 +157,9 @@ static void ar_module_run(struct stage *stage)
 	size_t bytes;
 	int want_idle = stage_option_flag(&stage->options, "acpi.idle", 1);
 	int want_stubs = stage_option_flag(&stage->options, "acpi.stubs", 1);
+	/* The S3 sleep state is off until an operator asks for it. The stock tables have no _S3, so no operating
+	 * system has entered the state on this board, and the resume path of the firmware is not measured. */
+	int want_s3 = stage_option_flag(&stage->options, "acpi.s3", 0);
 	/* When pre-OS TPM produced a handoff range, publish the MSFT0101 ACPI device by default so Windows
 	 * binds tpm.sys even without UEFI LoadOptions (e.g. MBR USB or copied {bootmgr} entries). Explicit
 	 * acpi.ssdt.dev=0 / acpi.ssdt.tpm=0 load options still override. */
@@ -179,6 +182,7 @@ static void ar_module_run(struct stage *stage)
 	}
 	input.want_idle = want_idle;
 	input.want_stubs = want_stubs;
+	input.want_s3 = want_s3;
 	input.want_device = want_device;
 	input.want_hid_msft = want_hid_msft;
 	ar_plan_make(&input, &plan);
@@ -208,7 +212,9 @@ static void ar_module_run(struct stage *stage)
 	}
 	stage_sayf(stage, AR_NAME, "idle states: %s", ar_idle_text(plan.idle));
 	stage_sayf(stage, AR_NAME, "method stubs: %s", ar_stubs_text(plan.stubs));
-	if (plan.idle != AR_IDLE_REPAIR && plan.stubs != AR_STUBS_REPAIR && !plan.device) return;
+	stage_sayf(stage, AR_NAME, "the S3 sleep state: %s", ar_s3_text(plan.s3));
+	if (plan.idle != AR_IDLE_REPAIR && plan.stubs != AR_STUBS_REPAIR && plan.s3 != AR_S3_REPAIR && !plan.device)
+		return;
 	if (!apply) stage_say(stage, AR_NAME, "acpi.apply=0: the tables are built and checked, and none is installed or removed");
 
 	buffer = stage_alloc(stage, AR_TABLE_MAX_BYTES);
@@ -232,7 +238,9 @@ static void ar_module_run(struct stage *stage)
 		else if (install(stage, installer, buffer, bytes, "idle states", AR_IDLE_TABLE_ID))
 			remove_stock(stage, installer, stock_header);
 	}
-	if (plan.stubs == AR_STUBS_REPAIR || plan.device) {
+	/* The stub table is installed only when it holds a method. With the stock DSDT the S3 repair takes two of the
+	 * three names and AFN7 stays, so the guard holds for a DSDT that misses the two sleep methods alone. */
+	if ((plan.stubs == AR_STUBS_REPAIR && plan.stub_mask != 0) || plan.device) {
 		unsigned s;
 		for (s = 0; s < AR_STUBS; s++)
 			if (plan.stub_mask & (1u << s))
@@ -248,6 +256,20 @@ static void ar_module_run(struct stage *stage)
 			stage_sayf(stage, AR_NAME, "method stubs: a table of %u bytes passed its check", (unsigned)bytes);
 		else
 			(void)install(stage, installer, buffer, bytes, "method stubs", AR_STUB_TABLE_ID);
+	}
+	if (plan.s3 == AR_S3_REPAIR) {
+		unsigned s;
+		for (s = 0; s < AR_STUBS; s++)
+			if (plan.s3_stub_mask & (1u << s))
+				stage_sayf(stage, AR_NAME, "method %s serves the sleep state: an empty method in its table",
+					   ar_stub_name(s));
+		bytes = ar_build_s3(&plan, buffer, AR_TABLE_MAX_BYTES);
+		if (bytes == 0 || !ar_check_s3(&plan, buffer, bytes))
+			stage_say(stage, AR_NAME, "the S3 sleep state: the built table failed its own check: not installed");
+		else if (!apply)
+			stage_sayf(stage, AR_NAME, "the S3 sleep state: a table of %u bytes passed its check", (unsigned)bytes);
+		else
+			(void)install(stage, installer, buffer, bytes, "the S3 sleep state", AR_S3_TABLE_ID);
 	}
 	if (plan.device && plan.crb_base != 0) {
 		bytes = ar_build_tpm2(&plan, buffer, AR_TABLE_MAX_BYTES);
