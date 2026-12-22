@@ -93,11 +93,11 @@
     {
       "defect": "BD-212",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "fa4fadf739f1a2626f2507d4c925e2def1c99048",
+      "commit": "e17035e9768440565ead0eb4ff5b51c44cea39e2",
       "rows": [
         "vulkan-icd"
       ],
-      "note": "system line: radv/wddm2: keep the progress fence of a queue that goes with unretired work (BD-212)"
+      "note": "system rows, unified Mesa line (t39-mesa-unify-main-branch): the hosted rule that fa4fadf73 copied to the old system line. A queue whose work did not retire keeps its progress fence with the device (radv_wddm2_queue_release; deferred destruction v2, e17035e97684)"
     },
     {
       "defect": "BD-312",
@@ -126,11 +126,11 @@
     {
       "defect": "BD-315",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "d43c47d51f9d47b2c230301d07ad7b351436c5f1",
+      "commit": "72100150d946ade6bbdb47a79f5ffdcf5e2150c1",
       "rows": [
         "vulkan-icd"
       ],
-      "note": "system line: util/u_queue: set exit_mutex_destroyed while exit_mutex is held"
+      "note": "system rows, unified Mesa line (t39-mesa-unify-main-branch): the same patch, util/u_queue: set exit_mutex_destroyed while exit_mutex is held"
     },
     {
       "defect": "BD-315",
@@ -295,12 +295,12 @@
     {
       "defect": "BD-200",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "a55f1b50aaab900bea8c509997192ce506002db1",
+      "commit": "671a9e7c11d809ed8826ba1e5a0e9a60c5dca2b6",
       "rows": [
         "system-x64-rel",
         "system-x64-lab"
       ],
-      "note": "Fix A system: radv/wddm2: count the AssumeNotInUse destroys the host took (BD-200)"
+      "note": "Fix A system, unified Mesa line (t39-mesa-unify-main-branch): the hosted commit of the same fix, radv/wddm2: count the AssumeNotInUse destroys the host took (BD-200)"
     },
     {
       "defect": "BD-200",
@@ -317,12 +317,12 @@
     {
       "defect": "BD-200",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "90ab0352cd31e5730ef89c3f0d40e35ff29f6ae9",
+      "commit": "671a9e7c11d809ed8826ba1e5a0e9a60c5dca2b6",
       "rows": [
         "wow64-x86-rel",
         "wow64-x86-lab"
       ],
-      "note": "Fix A wow64: radv/wddm2: count the AssumeNotInUse destroys the host took (BD-200)"
+      "note": "Fix A wow64, unified Mesa line (t39-mesa-unify-main-branch): the hosted commit of the same patch, radv/wddm2: count the AssumeNotInUse destroys the host took (BD-200)"
     },
     {
       "defect": "BD-200",
