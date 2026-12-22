@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "tester.39v10",
   "version": "0.7.216.122-tester.39v10",
-  "note": "tester.39v10 release over tester.39v9 (0.7.216.121-tester.39v9): the shell entry masks the SSE exceptions, and on 32-bit x86 also the x87 exceptions, and gives the caller its floating-point state back (BD-592); RADV computes the scissor extent with integers (BD-592); the D3D11 path serves shader model 5.0 class linkage (BD-593: dxbc-spirv extended declaration length, shell interface slots, dxvk binding mask and instance count, engine ABI 1.11); the inline CS execution of dxvk destroys each command once when a command throws (BD-596); D3D12 engine ABI 1.16 (inline submission timeline retirement fusion); the KMD host gates of the display merges and their static findings (BD-594); the display, VRR, SMU and DPM work on main since tester.39v9; and the state catalog change, which the KMD, router, control and state worker rows compile. 29 rows move: kmd, d3d11, d3d12, router, control, state-worker and efi-stage rows to amdgpu-wddm 0ad910e956d6, engine12 rows to vkd3d-proton 876e760150fd, hosted, system and WoW64 RADV rows to mesa-amdgpu-wddm e8607edadf0c (one Mesa line for the three RADV configurations, unified at 0ab02c83aba), dxvk rows to dxvk f4dcfc715e50. The other 37 rows keep their tester.39v9 commits, reused from set-39v9 with a new version stamp where the row takes {version}.",
+  "note": "tester.39v10 release over tester.39v9 (0.7.216.121-tester.39v9): the shell entry masks the SSE exceptions, and on 32-bit x86 also the x87 exceptions, and gives the caller its floating-point state back (BD-592); RADV computes the scissor extent with integers (BD-592); the D3D11 path serves shader model 5.0 class linkage (BD-593: dxbc-spirv extended declaration length, shell interface slots, dxvk binding mask and instance count, engine ABI 1.11); the inline CS execution of dxvk destroys each command once when a command throws (BD-596); D3D12 engine ABI 1.16 (inline submission timeline retirement fusion); the KMD host gates of the display merges and their static findings (BD-594); the display, VRR, SMU and DPM work on main since tester.39v9; and the state catalog change, which the KMD, router, control and state worker rows compile. 37 rows move: kmd, d3d11, d3d12, router, control, state-worker and efi-stage rows to amdgpu-wddm 0ad910e956d6, engine12 rows to vkd3d-proton 876e760150fd, hosted, system and WoW64 RADV rows to mesa-amdgpu-wddm e8607edadf0c (one Mesa line for the three RADV configurations, unified at 0ab02c83aba), dxvk rows to dxvk f24e49d1fa5a. The other 29 rows keep their tester.39v9 commits, reused from set-39v9 with a new version stamp where the row takes {version}.",
   "recipe_repository": "amdgpu-wddm",
   "recipe_commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
   "repositories": {
@@ -40,7 +40,7 @@
       },
       "base": "b54b940277ae8148d2a3caaba9b2bd08e37caf68",
       "upstream": {
-        "commit": "83247ae03db742faee609d31619a86dcdbfe0a3e",
+        "commit": "104cf5c72298db77b12e86bb5159b1b6c077c1dc",
         "url": "https://github.com/doitsujin/dxvk.git",
         "fork_identities": [
           "6542335+D-Ogi@users.noreply.github.com",
@@ -3133,7 +3133,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "dxvk",
-      "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add",
+      "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -3233,7 +3233,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "dxvk",
-      "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add",
+      "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -3333,7 +3333,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "dxvk",
-      "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add",
+      "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -3434,7 +3434,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "dxvk",
-      "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add",
+      "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8",
       "tree": "clone",
       "recipe": "tools/build/build-dxvk.ps1",
       "args": [
@@ -3535,7 +3535,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -3559,7 +3559,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add"
+          "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8"
         }
       },
       "compiler": "clang-cl",
@@ -3580,7 +3580,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -3604,7 +3604,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add"
+          "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8"
         }
       },
       "compiler": "clang-cl",
@@ -3625,7 +3625,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -3649,7 +3649,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add"
+          "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8"
         }
       },
       "compiler": "clang-cl",
@@ -3670,7 +3670,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "amdgpu-wddm",
-      "commit": "bc865533dbb671a5a13d8f472ada90934611d3c0",
+      "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
       "tree": "shared",
       "recipe": "tools/build/build-umd-dxvk.ps1",
       "args": [
@@ -3694,7 +3694,7 @@
       "inputs": {
         "dxvk": {
           "repo": "dxvk",
-          "commit": "f4dcfc715e50fafa40242e92395b003cd34d2add"
+          "commit": "f24e49d1fa5a0e3b6c9068d3506302305eafd0e8"
         }
       },
       "compiler": "clang-cl",
