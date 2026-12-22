@@ -101,8 +101,8 @@ Things marked TBD are filled in from the first diagnostic run (E01). Community k
   [`design/fan.md`](archive/design/fan.md). `HwmonBasePort` admits exactly three values: `0x0A20` (the default, also
   selected by 0), `0x0A00` and `0x0A10`, the three windows the DSDT declares on this board. Every other value
   is refused before a port is touched, because this reader writes three latch bytes to read one register, and
-  a mistyped base such as `0x0CF8` (the PCI configuration address port) or `0x0CD0` (the FCH power-management
-  index pair) would take those writes.
+  a mistyped base such as `0x0CF8` (the PCI configuration address port) or `0x0CD6` (the FCH power-management
+  index pair `0x0CD6`/`0x0CD7`, which the stock DSDT declares) would take those writes.
 - The case fan control (Part B of [`design/fan.md`](archive/design/fan.md), 2026-10-06). The driver takes fan
   index 1 from the BIOS curve while it runs and gives it back to the chip's automatic mode on every exit path.
   The BIOS "Fan Setting" stays unchanged. The driver writes three EC registers and no other: the configuration
