@@ -188,7 +188,9 @@ $mutations = [ordered]@{
         why = 'an immediate request is accepted without programming its requested surface in the call' }
     # The call stays and its answer is dropped: without a call the host mock is an unused function, and clang -Werror
     # refuses the build instead of running the mutant.
-    'shape-not-a-change' = @{ find = ' || !DcnPlaneShapeIs(device, shape);'; with = ' || (DcnPlaneShapeIs(device, shape), FALSE);'
+    # The blank-pending conjunct of 2026-12-21 put this one on a line of its own, so the text does not carry the
+    # disjunction operator of the line before it any more.
+    'shape-not-a-change' = @{ find = '!DcnPlaneShapeIs(device, shape);'; with = '(DcnPlaneShapeIs(device, shape), FALSE);'
         why = 'a flip to the same address in another pipe shape (BD-223) writes nothing' }
     'null-drops-shape' = @{ find = 'DcnPlaneShapeCurrent(device, &kept)) shape = &kept;'
         with = 'DcnPlaneShapeCurrent(device, &kept)) shape = NULL;'
