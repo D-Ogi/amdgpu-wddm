@@ -9,10 +9,14 @@
 #ifndef BC250_ASIC_IP_H
 #define BC250_ASIC_IP_H
 
-/* amdgpu's IP_VERSION(maj, min, rev) packing (amdgpu.h). */
-#define BC250_IP_VERSION(maj, min, rev) (((unsigned)(maj) << 16) | ((unsigned)(min) << 8) | (unsigned)(rev))
-#define BC250_IP_MAJOR(v) (((v) >> 16) & 0xFFu)
-#define BC250_IP_MINOR(v) (((v) >> 8) & 0xFFu)
+/* The version of a block as one number, in amdgpu's packing (IP_VERSION_FULL, amdgpu_ip.h of Linux 7.3). */
+#define BC250_IP_VERSION_FULL(maj, min, rev, variant, subrev) \
+    (((unsigned)(maj) << 24) | ((unsigned)(min) << 16) | ((unsigned)(rev) << 8) | \
+     ((unsigned)(variant) << 4) | (unsigned)(subrev))
+#define BC250_IP_VERSION(maj, min, rev) BC250_IP_VERSION_FULL(maj, min, rev, 0, 0)
+#define BC250_IP_MAJOR(v)    (((v) >> 24) & 0xFFu)
+#define BC250_IP_MINOR(v)    (((v) >> 16) & 0xFFu)
+#define BC250_IP_REVISION(v) (((v) >> 8) & 0xFFu)
 
 /* The capability bits that a measurement on one device adds to amdgpu's list (queue_reset_caps.h). */
 #define BC250_QRESET_CAP_COMPUTE  0x1u /* gfx_v10_0_reset_kcq: KIQ UNMAP_QUEUES RESET_QUEUES, MQD, MAP_QUEUES */

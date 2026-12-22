@@ -77,7 +77,8 @@ static int test_caps(void)
     const unsigned gc1013 = BC250_IP_VERSION(10, 1, 3), sdma501 = BC250_IP_VERSION(5, 0, 1);
     BC250_ASIC_IP ip;
 
-    CHECK(BC250_IP_VERSION(10, 1, 3) == 0x0A0103u && BC250_IP_MAJOR(gc1013) == 10u && BC250_IP_MINOR(gc1013) == 1u);
+    CHECK(BC250_IP_VERSION(10, 1, 3) == 0x0A010300u && BC250_IP_MAJOR(gc1013) == 10u && BC250_IP_MINOR(gc1013) == 1u);
+    CHECK(BC250_IP_REVISION(gc1013) == 3u && BC250_IP_VERSION_FULL(4, 4, 3, 5, 6) == 0x04040356u);
     /* amdgpu: GC 10 has both KIQ resets; SDMA 5.0.1 is not in sdma_v5_0.c's list at any firmware. */
     CHECK(Bc250QueueResetUpstreamCaps(gc1013, sdma501, 999u) == (BC250_QRESET_CAP_COMPUTE | BC250_QRESET_CAP_GFX));
     /* The firmware gates of sdma_v5_0.c and sdma_v5_2.c, both sides of each threshold. */

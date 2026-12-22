@@ -20,6 +20,7 @@
 // Zero is therefore what dxgkrnl itself holds for a driver that gives no answer, and it is the value of a field this
 // driver has no honest source for. The contract names no other "not available" value.
 #pragma once
+#include "asic_ip.h"                        // BC250_IP_MAJOR and its two neighbours
 
 #define BC250_PERF_NAME_CHARS 32u           // DXGK_MAX_GPUVERSION_NAME_LENGTH (d3dkmdt.h:2073), checked in perf_data.c
 #define BC250_PERF_HZ_PER_MHZ 1000000ull
@@ -179,11 +180,11 @@ static __inline void Bc250PerfArchitecture(unsigned GcVersion, unsigned short Ou
     Out[at++] = 'G';
     Out[at++] = 'C';
     Out[at++] = ' ';
-    at = Bc250PerfPutDecimal(Out, at, (GcVersion >> 16) & 0xFFu);
+    at = Bc250PerfPutDecimal(Out, at, BC250_IP_MAJOR(GcVersion));
     Out[at++] = '.';
-    at = Bc250PerfPutDecimal(Out, at, (GcVersion >> 8) & 0xFFu);
+    at = Bc250PerfPutDecimal(Out, at, BC250_IP_MINOR(GcVersion));
     Out[at++] = '.';
-    (void)Bc250PerfPutDecimal(Out, at, GcVersion & 0xFFu);
+    (void)Bc250PerfPutDecimal(Out, at, BC250_IP_REVISION(GcVersion));
 }
 
 // A terminated copy of at most BC250_PERF_NAME_CHARS - 1 characters; the rest of the array is zero. NULL gives an
