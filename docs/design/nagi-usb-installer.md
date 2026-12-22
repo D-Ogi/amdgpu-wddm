@@ -38,6 +38,48 @@ The builder inspects `sources\install.wim`, `sources\install.esd`, or `sources\i
 - `install.wim` over 4 GiB: split with native `dism /Split-Image` into 3800 MB `.swm` chunks.
 - `install.esd` over 4 GiB: export with `dism /Export-Image` to a temporary `.wim` file and split into 3800 MB `.swm` chunks.
 
+## How the builder prepares the stick
+
+A removable stick can start in any state: RAW, MBR or GPT, with partitions or without them.
+`Clear-Disk` erases the partition information, but it does not promise a partition style on removable media.
+`Initialize-Disk` accepts a RAW disk only, and some USB drives cannot be initialized at all.
+The builder therefore reads the disk again after each change, and acts on the state that it finds:
+
+1. Read the partition style and the partitions.
+   Run `Clear-Disk` when the disk is not RAW, or when it holds a partition.
+   A stick that refuses `Clear-Disk` continues at step 2.
+2. Erase each partition that is still there.
+3. Set the partition style to MBR.
+   Use `Initialize-Disk` on a RAW disk, and `Set-Disk -PartitionStyle MBR` on a disk that is already initialized.
+4. Read the partition style again.
+   Stop the build when the style is not MBR.
+5. Create the FAT32 partition and format it.
+6. Read the partition again until Windows reports its drive letter.
+   The mount manager gives the letter after `New-Partition` returns, so the object that `New-Partition` returns
+   frequently has no letter.
+   Assign a free letter when no letter comes.
+7. Make sure that the root directory of the new volume is available.
+
+## Failure reports and the build log
+
+Each step of the write phase has an id: `verify`, `format`, `copy-iso`, `split-image`, `stage-efi` and
+`stage-driver`.
+The builder writes the id of the step that runs now in its progress line.
+When a step stops with an error, the builder reports the refusal code `step-<id>`, the field `FailedStep` and the
+text of the error.
+No failure of the write phase goes to the caller as `unknown`.
+
+After each build, the host writes the full builder output to `%ProgramData%\amdgpu-wddm\nagi-usb-build.log`.
+Nagi Setup and the elevated worker of the Control App use the same path.
+The log holds the step ids, the exit code, the refusal code, the partition style and the partition count of the
+target disk, the drive letter of the new volume, the messages of the storage cmdlets, and the file name of the
+ISO image.
+The log holds no account name, no computer name, no profile path, no disk serial number and no disk unique id.
+The host erases them, because a tester sends this file to the project.
+
+The failure page of Nagi Setup gives the name of the step that did not complete, and the path of the log file.
+The page tells the user to examine the USB connection only for a refusal about the stick itself.
+
 ## USB boot layout and pre-flight checks
 
 Before erasing the USB stick, the host builder inspects the ISO and the EFI kit.
