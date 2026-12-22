@@ -251,11 +251,11 @@ static void TestKernel(void)
     Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); propertyBytes = 0u;
     Refused(NULL, STATUS_NOT_SUPPORTED, L"HardwareIdFormat");
     Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); poolFails = TRUE;
-    Refused(NULL, STATUS_INSUFFICIENT_RESOURCES, L"HardwareIds"); CHECK(!queries);
+    Refused(NULL, STATUS_INSUFFICIENT_RESOURCES, L"ExAllocatePool2"); CHECK(!queries);
     Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); irql = 2;
-    Refused(NULL, STATUS_INVALID_DEVICE_STATE, L"HardwareIds"); CHECK(!queries && !allocations);
+    Refused(NULL, STATUS_INVALID_DEVICE_STATE, L"DeviceAdmit"); CHECK(!queries && !allocations);
     Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00");
-    CHECK(DeviceAdmit(NULL, &row, &refusal) == STATUS_INVALID_DEVICE_STATE && !row && !queries);
+    CHECK(DeviceAdmit(NULL, &row, &refusal) == STATUS_INVALID_DEVICE_STATE && !row && !queries && !wcscmp(refusal, L"DeviceAdmit"));
 }
 
 int main(void)

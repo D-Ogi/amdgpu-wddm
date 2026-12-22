@@ -19,10 +19,12 @@ NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PRO
     NTSTATUS status;
 
     *Row = NULL;
-    *Refusal = L"HardwareIds";
+    *Refusal = L"DeviceAdmit";
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !PhysicalDeviceObject) return STATUS_INVALID_DEVICE_STATE;
+    *Refusal = L"ExAllocatePool2";
     ids = (WCHAR*)ExAllocatePool2(POOL_FLAG_PAGED, ADMISSION_ID_CHARACTERS * sizeof(WCHAR), BC250_TAG);
     if (!ids) return STATUS_INSUFFICIENT_RESOURCES;
+    *Refusal = L"HardwareIds";
     status = IoGetDevicePropertyData(PhysicalDeviceObject, &DEVPKEY_Device_HardwareIds, LOCALE_NEUTRAL, 0,
                                      ADMISSION_ID_CHARACTERS * sizeof(WCHAR), ids, &bytes, &type);
     if (NT_SUCCESS(status) && (type != DEVPROP_TYPE_STRING_LIST || bytes > ADMISSION_ID_CHARACTERS * sizeof(WCHAR)))
