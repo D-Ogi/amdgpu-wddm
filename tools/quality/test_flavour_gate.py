@@ -613,18 +613,23 @@ class ReleaseFlavour(unittest.TestCase):
         cab = text.index("if ($SubmissionCab) {")
         manifest = text.index("[IO.File]::WriteAllText((Join-Path $pkg 'manifest.json')")
         archive = text.index("Compress-Archive -Path $pkgRoot")
-        self.assertEqual(text.count("'tools\\quality\\flavour_gate.py'"), 2,
-                         "one path to the gate in Invoke-FlavourGate and one in the source-pin run")
+        self.assertEqual(text.count("'tools\\quality\\flavour_gate.py'"), 1,
+                         "one path to the gate in Invoke-FlavourGate; the source-pin run is in ReleasePreflight.psm1")
         runs = [i for i in range(len(text)) if text.startswith("Invoke-FlavourGate ", i)]
         self.assertEqual(len(runs), 2, "two runs of the gate")
         self.assertLess(runs[0], cab)
         self.assertTrue(manifest < runs[1] < archive)
         self.assertIn("'--negative-control', '%s'" % NEGATIVE, text)
         self.assertIn("'--manifest'", text)
-        # And on the source pins, between the flavour selection and everything the build copies.
-        selection = text.index("'release_flavour.py'")
-        pins = text.index("'--sources', $sourcesPath, '--root', $Root")
-        self.assertTrue(selection < pins < runs[0])
+        # And on the source pins, before everything the build copies. That run has one implementation
+        # (ReleasePreflight.psm1): build-release-set.ps1 calls it at the start of a package round and before it
+        # registers the rows of a set, so a stale declaration stops the registration and not the package.
+        self.assertLess(text.index("Get-SourceFlavourFailures"), runs[0])
+        module = (REPO / "tools" / "release" / "ReleasePreflight.psm1").read_text(encoding="utf-8")
+        self.assertLess(module.index("'release_flavour.py'"), module.index("'tools\\quality\\flavour_gate.py'"))
+        self.assertIn("'--sources', $Selection, '--root', $Root", module)
+        self.assertIn("Get-SourceFlavourFailures",
+                      (REPO / "tools" / "release" / "build-release-set.ps1").read_text(encoding="utf-8"))
 
     def selection(self, umd=pe(*LOG, "DXVK_HUD"), source="build/amdgpu_wddm_d3d11.dll"):
         """A flavour selection of two rows, the KMD and the D3D11 shell, with the files they pin under self.dir."""

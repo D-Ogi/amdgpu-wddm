@@ -138,14 +138,12 @@ try {
 if ($bad.Count) { $bad | ForEach-Object { "  $_" }; throw "the old package is not intact ($($bad.Count) problems)" }
 "old package $name intact: $($oldFiles.Count) files, zip $(Get-Hash $oldZip)"
 
-# 2. The new notes, by the rules of build-release.ps1.
+# 2. The new notes, by the one set of rules that build-release.ps1 and the package round also read
+# (ReleasePreflight.psm1).
+Import-Module (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Force
 $notes = Join-Path $NotesDir "$version.md"
-if (-not (Test-Path -LiteralPath $notes)) { throw "no release notes for ${version}: $notes" }
-$notesText = Get-Content -LiteralPath $notes -Raw
-foreach ($h in 'New', 'Fixed', 'Known issues', 'Settings affected') {
-    if ($notesText -notmatch ('(?m)^## ' + [regex]::Escape($h) + '\s*$')) { throw "release notes $notes lack the section '## $h'" }
-}
-if ($notesText -match 'setup\\amdgpu_wddm_setup\.exe') { throw "release notes $notes still name setup\amdgpu_wddm_setup.exe" }
+$notesFailures = @(Get-ReleaseNotesFailures -NotesDir $NotesDir -Version $version)
+if ($notesFailures.Count) { throw ($notesFailures -join "`n") }
 $swap = [ordered]@{ 'RELEASE-NOTES.md' = $notes }
 foreach ($t in Get-ChildItem -LiteralPath $NotesDir -File -Filter "$version.*.md") {
     $lang = $t.Name.Substring($version.Length + 1) -replace '\.md$', ''

@@ -1977,7 +1977,7 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         # Ensure the EFI kit staging block never clobbers $name (package folder name).
         block = src[i_stage:i_comp]
         self.assertNotRegex(block, r"foreach\s*\(\s*\$name\b")
-        self.assertIn("Get-PeImageHash $existingStage $pythonExe", block)
+        self.assertIn("Get-EfiStageFailures -KitDir $EfiKitDir -PinnedStage $existingStage", block)
 
     def test_build_release_and_set_reject_unsigned_tampered_multi_cip_and_malformed_kits(self):
         build_release = HERE / "build-release.ps1"
