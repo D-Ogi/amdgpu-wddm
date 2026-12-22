@@ -1145,10 +1145,17 @@
   },
   {
    "name": "BC250_BVH_BUILD",
-   "where": "mesa-wddm src/vulkan/runtime/vk_acceleration_structure.c (the old system line only)",
+   "where": "mesa-wddm src/vulkan/runtime/vk_acceleration_structure.c (one Mesa line, 701f7696 and later)",
    "does": "BD-102 diagnostic: another acceleration structure builder",
    "lab": {
-    "none": "Since tester.39v10 the three RADV configurations come from one Mesa line (e8607eda), and that line has no lookup of BC250_BVH_BUILD: the switch was on the old system line only. Until it is ported to the one line, no file holds it in either flavour. When the port lands, this entry goes back to lab.every with vulkan_radeon.dll."
+    "every": [
+     "d3d11/amdgpu_wddm_radv.dll",
+     "d3d12/amdgpu_wddm_radv.dll",
+     "wow64/d3d11/amdgpu_wddm_radv.dll",
+     "wow64/d3d12/amdgpu_wddm_radv.dll",
+     "vulkan_radeon.dll"
+    ],
+    "note": "The one Mesa line has read BC250_BVH_BUILD through BC250_OS_OPTION since 701f7696 (port of the old system line switch), so every lab build of that line holds it: the hosted, system and WoW64 configurations. desktop/amdgpu_wddm_radv.dll (desktop line) does not hold it in either flavour: its build line has no lookup of it. That is by build line, not by flavour."
    }
   },
   {
