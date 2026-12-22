@@ -575,6 +575,11 @@ Check 'access-record-maps-control' { & pwsh -NoProfile -File "$repo\driver\kmd\t
 Check 'access-record-begin-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-begin-control" -Mutation begin }
 Check 'access-record-unmap-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-unmap-control" -Mutation unmap }
 Check 'access-record-borrow-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-borrow-control" -Mutation borrow }
+Check 'access-record-count-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-count-control" -Mutation count }
+Check 'access-record-place-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-place-control" -Mutation place }
+Check 'access-record-gone-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-gone-control" -Mutation gone }
+Check 'access-record-early-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-early-control" -Mutation early }
+Check 'access-record-foreign-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-foreign-control" -Mutation foreign }
 Check 'adapter-owner-admission-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-admission-control" -Mutation admission }
  Check 'adapter-owner-cleanup-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-cleanup-control" -Mutation cleanup }
  Check 'adapter-owner-quarantine-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-quarantine-control" -Mutation poison }

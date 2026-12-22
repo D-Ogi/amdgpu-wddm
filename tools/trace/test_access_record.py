@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of access_record.py. Each rule of the reader has a recording that keeps it and one that breaks it."""
+import contextlib
+import io
 import re
 import struct
 import sys
@@ -116,6 +118,17 @@ class Places(Case):
         r = self.load(File().map().read(4).add("unmap", CPU, 0x80000).map(0xFE600000, 0x1000).read(4))
         self.assertEqual([a.place for a in r.accesses if a.kind == "read"], ["BAR5+0x4", "BAR2+0x4"])
 
+    def test_a_range_counts_one_time(self):
+        # The driver can ask Windows for its resources more than one time in one entry.
+        r = self.load(File(ranges=AMD + AMD).map().read(4))
+        self.assertEqual((r.accesses[-1].place, r.ranges), ("BAR5+0x4", self.load(File()).ranges))
+
+    def test_the_type_the_bus_the_slot_and_the_offset_of_bus_data_are_apart(self):
+        r = self.load(File().add("bus-data", 0x0D0000, 1, 1).add("bus-data", 1 << 32 | 0x900000, 28)
+                      .add("bus-data", 1 << 32 | 0x90, 28).add("bus-data", 4 << 48 | 0xFFFF << 32 | 2 << 16 | 0x10, 1, 4))
+        self.assertEqual([a.place for a in r.accesses if a.kind == "bus-data"],
+                         ["0:0:0xD+0x0", "0:1:0x90+0x0", "0:1:0x0+0x90", "4:65535:0x2+0x10"])
+
     def test_the_configuration_space_and_the_rom_differ(self):
         r = self.load(File().add("config-read", 0x10, 5, 4).add("config-read", 1 << 32 | 0x10, 64))
         self.assertEqual([a.place for a in r.accesses if a.kind == "config-read"], ["0x10", "1:0x10"])
@@ -211,6 +224,20 @@ class Check(Case):
                         File().add("bus-data", 0xD, 1, 1), File().add("physical-copy", 0x1000, 8), File(lost=1),
                         File(maps_lost=1)):
             self.assertTrue(ar.check(self.load(content), None))
+        self.assertIn("1 older mapping", ar.check(self.load(File(maps_lost=1)), None)[0])
+
+    def test_a_rule_can_name_each_place_that_a_recording_prints(self):
+        content = (File().map(size=0x40).read(4, width=1).add("physical-copy", 0x9FC00000, 1).add("port-read", 0x72, 1, 1)
+                   .add("config-read", 0x10, 5, 1).add("config-read", 1 << 32 | 0x10, 5, 1)
+                   .add("bus-data", 1 << 32 | 0x100000, 1, 1).add("bus-data", 1 << 32 | 0x10, 1, 1).add("bus-data", 0x10, 1, 1))
+        found = [a for a in self.load(content).accesses if a.kind in ar.RULED and a.kind != "map"]
+        self.assertEqual(len(found), 8)
+        for a in found:
+            for b in found:
+                self.assertEqual(self.rules(f"{a.kind} {b.place}").allow(a), a is b, (a.place, b.place))
+        self.assertTrue(self.rules("bus-data 0x0:1:16+0x0-0:0x1:0x10+3").allow(found[5]))   # the form of a number is free
+        self.assertFalse(self.rules("bus-data 0:1:0x10:0x0").allow(found[5]))
+        self.assertFalse(self.rules("read BAR5:0x4").allow(found[0]))
 
     def test_only_what_the_list_allows(self):
         rules = self.rules("# the list", "map BAR5+0x0-BAR5+0x7FFFF", "read BAR5+0x100-BAR5+0x1FF",
@@ -261,9 +288,10 @@ class Check(Case):
 
     def test_a_wrong_rule_is_refused(self):
         for line in ("read", "peek 0x10", "stall 0", "unmap BAR5+0x0", "map-bytes BAR5+0x0", "range 0x0",
-                     "read BAR5+0x20-BAR5+0x10", "read BAR5+0x0-BAR0+0x10", "read zero"):
-            with self.assertRaises(ValueError, msg=line):
-                self.rules(line)
+                     "read BAR5+0x20-BAR5+0x10", "read BAR5+0x0-BAR0+0x10", "read zero", "read BAR5+", "read ?0x10",
+                     "bus-data 0:0:0xD+0x0-0:1:0xD+0x3", "bus-data 0::0xD+0x0", "config-read 1:0x10-0x13"):
+            with self.assertRaisesRegex(ValueError, "^rule 2: " + re.escape(line) + "$", msg=line):
+                self.rules("read 0x0", line)
 
 
 class CommandLine(Case):
@@ -285,6 +313,21 @@ class CommandLine(Case):
         self.assertEqual(ar.main(["check", empty, "--none", "--closed"]), 0)
         self.assertEqual(ar.main(["summary", a]), 0)
         self.assertEqual(ar.main(["list", a]), 0)
+
+    def test_a_file_that_cannot_be_read_ends_with_one_line(self):
+        good = self.path(File().map().write(4, 1))
+        damaged, rules = Path(self.directory.name) / "damaged.bin", Path(self.directory.name) / "wrong.txt"
+        damaged.write_bytes(Path(good).read_bytes()[:-1])
+        rules.write_text("peek 0x10\n", encoding="utf-8")
+        for words, reason in ((["summary", str(damaged)], "damaged.bin"), (["list", str(damaged)], "damaged.bin"),
+                              (["compare", good, str(damaged)], "damaged.bin"), (["check", str(damaged), "--none"], "damaged.bin"),
+                              (["summary", good + ".missing"], "missing"), (["check", good, "--allow", str(rules)], "peek 0x10"),
+                              (["check", good, "--allow", str(rules) + ".missing"], "missing")):
+            out, error = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(error):
+                self.assertEqual(ar.main(words), 2, words)
+            self.assertEqual((out.getvalue(), error.getvalue().count("\n")), ("", 1), words)
+            self.assertIn(reason, error.getvalue())
 
 
 if __name__ == "__main__":

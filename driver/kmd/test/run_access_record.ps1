@@ -11,8 +11,13 @@
 #   begin    a recording takes the mappings over, and records the new ones a moment later
 #   unmap    an unmap is recorded before the lock, so a recording can begin with a mapping that is gone
 #   borrow   an access of an interrupt or a DPC has the number of the thread below it
+#   count    the value of a read has as many bytes as Windows says, and not at most the length of the buffer
+#   place    the slot and the offset of a bus data read are one number
+#   gone     an unmap of an address that is not in the table takes one off the count of the mappings without a place
+#   early    a copy of physical memory is recorded before Windows made it
+#   foreign  a start for another device object changes the interface of the adapter that runs
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','owner','maps','begin','unmap','borrow')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','owner','maps','begin','unmap','borrow','count','place','gone','early','foreign')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -30,7 +35,12 @@ switch($Mutation) {
     'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
     'begin'   {$source=Edit $source "    InterlockedExchange(&g_Access.On, 1);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedExchange(&g_Access.On, 1);`n"}
     'unmap'   {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n    AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);`n" "    AccessAdd(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress());`n    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n"}
-    'borrow'  {$source=Edit $source 'Irql > DISPATCH_LEVEL || KeIsExecutingDpc() ? 0 : HandleToULong(PsGetCurrentThreadId())' 'HandleToULong(PsGetCurrentThreadId())'}
+    'borrow'  {$source=Edit $source "Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())`n                         ? 0 : HandleToULong(PsGetCurrentThreadId())" 'HandleToULong(PsGetCurrentThreadId())'}
+    'count'   {$source=Edit $source 'min(Came, Bytes)' 'Came'}
+    'place'   {$source=Edit $source '(ULONGLONG)min(Slot, 0xFFFFu) << 16 | min(Offset, 0xFFFFu)' '(Slot + Offset)'}
+    'gone'    {$source=Edit $source 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;' 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0; else if (g_Access.MapsLost != 0) g_Access.MapsLost--;'}
+    'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return status;`n" "    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
+    'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"

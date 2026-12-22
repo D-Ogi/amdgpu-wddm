@@ -17,7 +17,7 @@ typedef LONG NTSTATUS;
 typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 typedef UCHAR KIRQL;
 typedef CHAR KPROCESSOR_MODE;
-typedef enum { Cmos = 0 } BUS_DATA_TYPE;
+typedef enum { Cmos = 0, PCIConfiguration = 4 } BUS_DATA_TYPE;
 #pragma warning(disable:4201)           /* the unnamed union of the kernel's own type */
 typedef struct { union { PVOID VirtualAddress; PHYSICAL_ADDRESS PhysicalAddress; }; } MM_COPY_ADDRESS;
 typedef void* PDEVICE_OBJECT;
@@ -65,19 +65,20 @@ static UCHAR ports[256];
 static ULONG config[64];
 static volatile LONG* recorded;         /* the recorder's count of records, to see the order of record and access */
 static LONG recordedAtStore;            /* the count when the last store went out */
-static LONG recordedAtLoad;
+static LONG recordedAtLoad;             /* the count when the last read came back */
 static unsigned storesTotal;
 static volatile LONG clockGate;         /* 1: a caller of the performance counter waits in it */
 static volatile LONG clockWaits;
 
-static UCHAR READ_REGISTER_UCHAR(volatile UCHAR* r) { recordedAtLoad = recorded ? *recorded : 0; return *r; }
-static ULONG READ_REGISTER_ULONG(volatile ULONG* r) { recordedAtLoad = recorded ? *recorded : 0; return *r; }
-static ULONG64 READ_REGISTER_ULONG64(volatile ULONG64* r) { recordedAtLoad = recorded ? *recorded : 0; return *r; }
+static void Loaded(void) { recordedAtLoad = recorded ? *recorded : 0; }
+static UCHAR READ_REGISTER_UCHAR(volatile UCHAR* r) { Loaded(); return *r; }
+static ULONG READ_REGISTER_ULONG(volatile ULONG* r) { Loaded(); return *r; }
+static ULONG64 READ_REGISTER_ULONG64(volatile ULONG64* r) { Loaded(); return *r; }
 static void Stored(void) { storesTotal++; recordedAtStore = recorded ? *recorded : 0; }
 static void WRITE_REGISTER_UCHAR(volatile UCHAR* r, UCHAR v) { Stored(); *r = v; }
 static void WRITE_REGISTER_ULONG(volatile ULONG* r, ULONG v) { Stored(); *r = v; }
 static void WRITE_REGISTER_ULONG64(volatile ULONG64* r, ULONG64 v) { Stored(); *r = v; }
-static UCHAR READ_PORT_UCHAR(PUCHAR p) { return ports[(ULONG_PTR)p & 0xFF]; }
+static UCHAR READ_PORT_UCHAR(PUCHAR p) { Loaded(); return ports[(ULONG_PTR)p & 0xFF]; }
 static void WRITE_PORT_UCHAR(PUCHAR p, UCHAR v) { Stored(); ports[(ULONG_PTR)p & 0xFF] = v; }
 static BOOL mapFails;
 static unsigned stalls, sleeps, copies;
@@ -87,14 +88,18 @@ static PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS p, SIZE_T bytes, ULONG protect)
     return mapFails ? NULL : (PVOID)((UCHAR*)registers + (p.QuadPart & 0xFF));
 }
 static void MmUnmapIoSpace(PVOID base, SIZE_T bytes) { (void)base; (void)bytes; }
+#define ALL 0xFFFFFFFFu
+static ULONG busCount = ALL;            /* the count that the next bus data read answers with, ALL: its length */
 static ULONG HalGetBusDataByOffset(BUS_DATA_TYPE type, ULONG bus, ULONG slot, PVOID buffer, ULONG offset, ULONG length)
 {
     (void)type; (void)bus; (void)offset;
-    memset(buffer, 0x50 + (int)slot, length);
-    return length;
+    Loaded();
+    memset(buffer, 0x50 + (int)slot, min(busCount, length));
+    return busCount == ALL ? length : busCount;
 }
+static NTSTATUS copyAnswer;
 static NTSTATUS MmCopyMemory(PVOID target, MM_COPY_ADDRESS source, SIZE_T bytes, ULONG flags, PSIZE_T copied)
-{ (void)target; (void)source; (void)flags; copies++; *copied = bytes; return STATUS_SUCCESS; }
+{ (void)target; (void)source; (void)flags; Loaded(); copies++; *copied = NT_SUCCESS(copyAnswer) ? bytes : 0; return copyAnswer; }
 static void KeStallExecutionProcessor(ULONG us) { (void)us; stalls++; }
 static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode, BOOLEAN alertable, PLARGE_INTEGER interval)
 { (void)mode; (void)alertable; (void)interval; sleeps++; Sleep(clockGate ? 0 : 1); return STATUS_SUCCESS; }
@@ -149,7 +154,9 @@ static LARGE_INTEGER CounterRead(LARGE_INTEGER* frequency)
 static UCHAR irqlNow;
 static BOOL dpcNow;
 #define KeGetCurrentIrql() irqlNow
-#define KeIsExecutingDpc() dpcNow
+static unsigned dpcAskedBelow;          /* Microsoft gives DISPATCH_LEVEL for KeIsExecutingDpc */
+static BOOL DpcNow(void) { if (irqlNow != DISPATCH_LEVEL) dpcAskedBelow++; return dpcNow; }
+#define KeIsExecutingDpc() DpcNow()
 #define KeGetCurrentProcessorNumberEx(p) GetCurrentProcessorNumber()
 #define KeInitializeSpinLock(l) (*(l) = 0)
 static void LockTake(KSPIN_LOCK* l, KIRQL* old) { *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) YieldProcessor(); }
@@ -194,6 +201,9 @@ typedef void (*BODY)(void);
 static BODY addBody, startBody, stopBody, removeBody;
 static NTSTATUS addAnswer, startAnswer;
 static PDXGKRNL_INTERFACE given;        /* what the start got */
+typedef struct { PDEVICE_OBJECT PhysicalDeviceObject; } BC250_DEVICE;
+static BC250_DEVICE adapter = {(PDEVICE_OBJECT)1}, foreign = {(PDEVICE_OBJECT)2};
+static int AdapterOwnerIs(void* identity) { return identity == adapter.PhysicalDeviceObject; }
 static NTSTATUS Bc250AddDevice(const PDEVICE_OBJECT o, PVOID* c) { (void)o; *c = NULL; if (addBody) addBody(); return addAnswer; }
 static NTSTATUS Bc250StartDevice(const PVOID c, PDXGK_START_INFO i, PDXGKRNL_INTERFACE d, PULONG s, PULONG n)
 { (void)c; (void)i; *s = *n = 0; given = d; if (startBody) startBody(); return startAnswer; }
@@ -212,8 +222,13 @@ static volatile ULONG* mapped;
 static CM_RESOURCE_LIST resources;
 static NTSTATUS APIENTRY RealInformation(HANDLE h, PDXGK_DEVICE_INFO i) { (void)h; i->TranslatedResourceList = &resources; return STATUS_SUCCESS; }
 static NTSTATUS readAnswer;             /* a failed read leaves the buffer of the caller as it was */
+static ULONG readCount = ALL;           /* and a good one can be short */
 static NTSTATUS APIENTRY RealRead(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
-{ (void)h; (void)t; *n = 0; if (readAnswer == STATUS_SUCCESS) { memcpy(b, (UCHAR*)config + o, l); *n = l; } return readAnswer; }
+{
+    (void)h; (void)t; *n = 0; Loaded();
+    if (readAnswer == STATUS_SUCCESS) { *n = min(readCount, l); memcpy(b, (UCHAR*)config + o, *n); }
+    return readAnswer;
+}
 static NTSTATUS APIENTRY RealWrite(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
 { (void)h; (void)t; Stored(); memcpy((UCHAR*)config + o, b, l); *n = l; return STATUS_SUCCESS; }
 
@@ -223,6 +238,9 @@ static void MapBar5(void)
     p.QuadPart = (LONGLONG)BAR5;
     mapped = (volatile ULONG*)MmMapIoSpaceEx(p, 0x80000, 0);
 }
+/* The record of a write is there before the store, and the one of a read comes after the read came back. */
+#define STORE_CHECK() CHECK(recorded == NULL || recordedAtStore == *recorded)
+#define LOAD_CHECK() CHECK(recorded == NULL || recordedAtLoad + 1 == *recorded)
 static void EveryForm(void)
 {
     LARGE_INTEGER interval;
@@ -234,28 +252,40 @@ static void EveryForm(void)
 
     CHECK(NT_SUCCESS(given->DxgkCbGetDeviceInformation(given->DeviceHandle, &info)));
     CHECK(NT_SUCCESS(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, &value, 0x10, 4, &count)) && value == config[4]);
+    LOAD_CHECK();
     CHECK(NT_SUCCESS(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, block, 0, 32, &count)) && count == 32);
+    LOAD_CHECK();
     value = 0x12345678;
     CHECK(NT_SUCCESS(given->DxgkCbWriteDeviceSpace(given->DeviceHandle, 0, &value, 0x20, 4, &count)) && config[8] == value);
+    STORE_CHECK();
     MapBar5();
     CHECK(mapped != NULL);
     registers[2] = 0xCAFE0002; registers[4] = 0xCAFE0004; registers[5] = 0xCAFE0005;
     CHECK(READ_REGISTER_ULONG(&mapped[2]) == 0xCAFE0002);
+    LOAD_CHECK();
     CHECK(READ_REGISTER_ULONG64((volatile ULONG64*)&mapped[4]) == 0xCAFE0005CAFE0004ull);
+    LOAD_CHECK();
     CHECK(READ_REGISTER_UCHAR((volatile UCHAR*)&mapped[2]) == 0x02);
+    LOAD_CHECK();
     WRITE_REGISTER_ULONG(&mapped[3], 0xBEEF0003);
-    CHECK(recorded == NULL || recordedAtStore == *recorded);        /* the record of a write is there before the store */
+    STORE_CHECK();
     CHECK(registers[3] == 0xBEEF0003);
     WRITE_REGISTER_ULONG64((volatile ULONG64*)&mapped[6], 0x1111222233334444ull);
+    STORE_CHECK();
     CHECK(registers[6] == 0x33334444 && registers[7] == 0x11112222);
     WRITE_REGISTER_UCHAR((volatile UCHAR*)&mapped[3], 0x77);
+    STORE_CHECK();
     CHECK(registers[3] == 0xBEEF0077);
     WRITE_PORT_UCHAR((PUCHAR)(ULONG_PTR)0x2E, 0x87);
+    STORE_CHECK();
     CHECK(ports[0x2E] == 0x87 && READ_PORT_UCHAR((PUCHAR)(ULONG_PTR)0x2E) == 0x87);
+    LOAD_CHECK();
     block[0] = 0;
     CHECK(HalGetBusDataByOffset(Cmos, 0, 0x0D, block, 0, 1) == 1 && block[0] == 0x5D);
+    LOAD_CHECK();
     source.PhysicalAddress.QuadPart = 0x9FC00000;
     CHECK(NT_SUCCESS(MmCopyMemory(block, source, 16, MM_COPY_MEMORY_PHYSICAL, &copied)) && copied == 16);
+    LOAD_CHECK();
     source.VirtualAddress = block;
     CHECK(NT_SUCCESS(MmCopyMemory(block, source, 8, MM_COPY_MEMORY_VIRTUAL, &copied)) && copied == 8);
     KeStallExecutionProcessor(50);
@@ -264,6 +294,8 @@ static void EveryForm(void)
 }
 static void FailedReads(void)
 {
+    MM_COPY_ADDRESS source;
+    SIZE_T copied = 1;
     ULONG value = 0x55AA, count = 1;
     UCHAR block[32] = {0};
 
@@ -272,6 +304,28 @@ static void FailedReads(void)
     CHECK(value == 0x55AA && count == 0);
     CHECK(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, block, 0x20, 32, &count) == STATUS_UNSUCCESSFUL);
     readAnswer = STATUS_SUCCESS;
+    value = 0xEEEEEEEE; config[4] = 0xFE80000C; readCount = 2;
+    CHECK(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, &value, 0x10, 4, &count) == STATUS_SUCCESS);
+    CHECK(value == 0xEEEE000C && count == 2);
+    readCount = ALL;
+    source.PhysicalAddress.QuadPart = 0x9FC00000; copyAnswer = STATUS_UNSUCCESSFUL;
+    CHECK(MmCopyMemory(block, source, 16, MM_COPY_MEMORY_PHYSICAL, &copied) == STATUS_UNSUCCESSFUL && copied == 0);
+    copyAnswer = STATUS_SUCCESS;
+}
+/* The count that Windows answers with is not the length of the buffer: 0xEE is memory behind it, or old content. */
+static ULONG BusRead(BUS_DATA_TYPE type, ULONG bus, ULONG slot, ULONG offset, ULONG length, ULONG count)
+{
+    UCHAR block[32];
+    ULONG answer;
+    memset(block, 0xEE, sizeof(block));
+    busCount = count; answer = HalGetBusDataByOffset(type, bus, slot, block, offset, length); busCount = ALL;
+    return answer;
+}
+static void BusReads(void)
+{
+    CHECK(BusRead(Cmos, 1, 0x90, 0, 28, ALL) == 28 && BusRead(Cmos, 1, 0, 0x90, 28, ALL) == 28);
+    CHECK(BusRead(Cmos, 0, 0x0D, 0, 1, 8) == 8 && BusRead(Cmos, 0, 0x0D, 0, 4, 2) == 2 && BusRead(Cmos, 0, 0x0D, 0, 4, 0) == 0);
+    CHECK(BusRead(PCIConfiguration, 0x12345, 2, 0x10, 4, ALL) == 4);
 }
 static void ReadOne(void) { (void)READ_REGISTER_ULONG(&mapped[2]); }
 static void Unmap(void) { ReadOne(); MmUnmapIoSpace((PVOID)mapped, 0x80000); }
@@ -283,7 +337,7 @@ static DXGKRNL_INTERFACE interfaceOfWindows;
 static ULONG sources, children;
 static PVOID context;
 static NTSTATUS Add(void) { return AccessAddDevice((PDEVICE_OBJECT)1, &context); }
-static NTSTATUS Start(void) { return AccessStartDevice(NULL, NULL, &interfaceOfWindows, &sources, &children); }
+static NTSTATUS Start(void) { return AccessStartDevice(&adapter, NULL, &interfaceOfWindows, &sources, &children); }
 
 static const BC250_ACCESS_RECORD* Record(unsigned file, unsigned index)
 {
@@ -349,7 +403,7 @@ static void EachForm(void)
     CHECK(IS(0, 13, BC250_ACCESS_WRITE, 1, base + 12, 0x77)); at++;
     CHECK(IS(0, 14, BC250_ACCESS_PORT_WRITE, 1, 0x2E, 0x87)); at++;
     CHECK(IS(0, 15, BC250_ACCESS_PORT_READ, 1, 0x2E, 0x87)); at++;
-    CHECK(IS(0, 16, BC250_ACCESS_BUS_DATA, 1, 0x0D, 0x5D)); at++;
+    CHECK(IS(0, 16, BC250_ACCESS_BUS_DATA, 1, 0x0D0000, 0x5D)); at++;
     CHECK(IS(0, 17, BC250_ACCESS_PHYSICAL_COPY, 0, 0x9FC00000, 16)); at++;     /* the copy from a CPU address is no access */
     CHECK(IS(0, 18, BC250_ACCESS_STALL, 0, 0, 50)); at++;
     CHECK(IS(0, 19, BC250_ACCESS_SLEEP, 0, 0, (ULONGLONG)-10000ll)); at++;
@@ -365,15 +419,42 @@ static void EachForm(void)
     CHECK(Record(0, 8)->Site != Record(0, 11)->Site);
 }
 
-/* A read of the configuration space that failed keeps its extent, and never the old content of the buffer. */
+/* A read that failed or came short keeps its extent, and never the old content of the buffer. */
 static void ReadsThatFail(void)
 {
     ForgetFiles();
     startBody = FailedReads;
     CHECK(Start() == STATUS_SUCCESS);
-    startBody = NULL;
-    CHECK(fileCount == 1 && files[0].Head.Records == 2);
+    CHECK(fileCount == 1 && files[0].Head.Records == 4);
     CHECK(IS(0, 0, BC250_ACCESS_CONFIG_READ, 4, 0x10, 0) && IS(0, 1, BC250_ACCESS_CONFIG_READ, 0, 0x20, 32));
+    CHECK(IS(0, 2, BC250_ACCESS_CONFIG_READ, 4, 0x10, 0x000C) && IS(0, 3, BC250_ACCESS_PHYSICAL_COPY, 0, 0x9FC00000, 16));
+
+    ForgetFiles();
+    startBody = BusReads;
+    CHECK(Start() == STATUS_SUCCESS);
+    startBody = NULL;
+    CHECK(fileCount == 1 && files[0].Head.Records == 6);
+    /* The bus, the slot and the offset are apart: the first two reads are the two ways to the extended CMOS. */
+    CHECK(IS(0, 0, BC250_ACCESS_BUS_DATA, 0, 0x100900000ull, 28) && IS(0, 1, BC250_ACCESS_BUS_DATA, 0, 0x100000090ull, 28));
+    CHECK(IS(0, 2, BC250_ACCESS_BUS_DATA, 1, 0x0D0000, 0x5D) && IS(0, 3, BC250_ACCESS_BUS_DATA, 4, 0x0D0000, 0x5D5D));
+    CHECK(IS(0, 4, BC250_ACCESS_BUS_DATA, 4, 0x0D0000, 0));
+    CHECK(IS(0, 5, BC250_ACCESS_BUS_DATA, 4, 0x0004FFFF00020010ull, 0x52525252));   /* a bus number that does not fit */
+}
+
+/* A start for a device object that is not the adapter of this driver ends with a refusal in pnp.c. The interface of the
+ * adapter that runs stays as it was. */
+static void ForeignStart(void)
+{
+    PDXGKRNL_INTERFACE own;
+    DXGKRNL_INTERFACE other = interfaceOfWindows;
+    ULONG value = 0, count = 0;
+    other.DxgkCbReadDeviceSpace = NULL; other.Last = NULL;
+    startBody = NULL;
+    CHECK(Start() == STATUS_SUCCESS); own = given;
+    CHECK(AccessStartDevice(&foreign, NULL, &other, &sources, &children) == STATUS_SUCCESS && given == &other);
+    CHECK(AccessStartDevice(NULL, NULL, &other, &sources, &children) == STATUS_SUCCESS && given == &other);
+    CHECK(own != &interfaceOfWindows && own->Last == (void*)7 && g_Access.ReadSpace == RealRead);
+    CHECK(own->DxgkCbReadDeviceSpace(own->DeviceHandle, 0, &value, 0x10, 4, &count) == STATUS_SUCCESS && value == config[4]);
 }
 
 /* An interrupt and a DPC run on the thread that they find. Its number is then not in the record, and the IRQL is. */
@@ -452,6 +533,33 @@ static void Failures(void)
     fileAnswer = (NTSTATUS)0xC000007FL; startBody = NULL;
     CHECK(Start() == STATUS_SUCCESS && strstr(lastLog, "0xC000007F") != NULL);
     fileAnswer = STATUS_SUCCESS;
+}
+
+/* More mappings than the table holds. The count in the header has the older ones that a recording cannot name, and only
+ * these: a mapping that comes inside of it has its own records. The count stays until the driver is loaded again: an
+ * unmap of an address without a place can be the second one of another mapping. */
+enum { MANY = BC250_ACCESS_MAPS + 2 };
+static void MapOne(unsigned i) { PHYSICAL_ADDRESS p; p.QuadPart = (LONGLONG)(BAR5 + i); CHECK(MmMapIoSpaceEx(p, 1, 0) != NULL); }
+static void UnmapOne(unsigned i) { MmUnmapIoSpace((UCHAR*)registers + i, 1); }
+static void MapMany(void) { unsigned i; for (i = 0; i < MANY; i++) MapOne(i); }
+static void UnmapLast(void) { UnmapOne(MANY - 1); }
+static void MappingsBeyondTheTable(void)
+{
+    unsigned i;
+    ForgetFiles();
+    startBody = NULL; CHECK(Start() == STATUS_SUCCESS && files[0].Head.Records == 0 && files[0].Head.MapsLost == 0);
+    startBody = MapMany; CHECK(Start() == STATUS_SUCCESS);
+    CHECK(files[1].Head.Records == 2 * MANY && files[1].Head.MapsLost == 0);
+    startBody = UnmapLast; CHECK(Start() == STATUS_SUCCESS);
+    CHECK(files[2].Head.Records == 2 * BC250_ACCESS_MAPS + 1 && files[2].Head.MapsLost == 2);
+    startBody = NULL; CHECK(Start() == STATUS_SUCCESS && files[3].Head.MapsLost == 2);
+    UnmapOne(0); UnmapOne(0); UnmapOne(0);          /* two unmaps too many, and one mapping without a place still lives */
+    CHECK(Start() == STATUS_SUCCESS && files[4].Head.Records == 2 * (BC250_ACCESS_MAPS - 1) && files[4].Head.MapsLost == 2);
+    for (i = 1; i < MANY - 1; i++) UnmapOne(i);
+    CHECK(Start() == STATUS_SUCCESS && files[5].Head.Records == 0 && files[5].Head.MapsLost == 2);
+    MapOne(3); CHECK(Start() == STATUS_SUCCESS && files[6].Head.Records == 2 && files[6].Head.MapsLost == 2);
+    UnmapOne(3);
+    g_Access.MapsLost = 0;                          /* the next load of the driver */
 }
 
 static void TooMany(void) { ULONG i; for (i = 0; i < BC250_ACCESS_CAPACITY + 1000; i++) (void)READ_REGISTER_ULONG(&mapped[i & 7]); }
@@ -588,12 +696,15 @@ int main(void)
     WithoutThread();
     LiveMappings();
     ReadsThatFail();
+    ForeignStart();
     Nested();
     Failures();
+    MappingsBeyondTheTable();
     Full();
     Threads();
     MappingsAtTheBegin();
     StuckWriter();
+    CHECK(dpcAskedBelow == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

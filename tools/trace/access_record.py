@@ -8,6 +8,8 @@
   access_record.py check FILE --none               are there no accesses at all?
   access_record.py check ... --closed              and is no mapping left at the end?
 
+Exit 2: a wrong argument, or a file that is not there, is damaged, or has a wrong rule. The reason is on stderr.
+
 An address in a memory range of the device prints as BAR0, BAR2 or BAR5 plus an offset, when the device has the three
 ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical.
 
@@ -17,15 +19,18 @@ sleeps, counts as one read. The place in the code, the time and the processor do
 only with --reads. The number and the order of the accesses of interrupts, DPCs and code at device IRQL depend on the
 time, so only the set of their kinds and places is compared, without their values.
 
-The list of `check` has one rule for each line, `#` starts a comment:
-  read|write|map|physical-copy  <place>[-<last place>]     a place is BAR5+0x1234 or a physical address
-  config-read|config-write  <offset>[-<last offset>]
-  port-read|port-write|bus-data  <number>[-<last number>]
+The list of `check` has one rule for each line, `<kind> <place>[-<last place>]`, and `#` starts a comment. A place has the
+form that `list` prints:
+  read, write, map, physical-copy     BAR5+0x1234 or a physical address
+  config-read, config-write           the offset, and 1:0x10 for the offset 0x10 in the space 1 (DXGK_WHICHSPACE_ROM)
+  port-read, port-write               the port
+  bus-data                            <bus data type>:<bus>:<slot>+<offset>
 An access passes when one rule holds all of its bytes, so a rule with one place permits one byte: a register is
 `read BAR5+0x100-BAR5+0x103`. A mapping counts with its whole length, and one that failed counts too. Stalls, sleeps,
 unmaps, the memory ranges themselves and a mapping that is older than the recording need no rule. A recording that lost
-records never passes."""
+records, or that misses an older mapping, never passes."""
 import argparse
+import re
 import struct
 import subprocess
 import sys
@@ -67,7 +72,7 @@ class Recording:
         self.mappings = []                      # the same for the ones of this entry, in their order
         self.open = []                          # the same for the mappings that are left at the end
         raw = [RECORD.unpack_from(data, HEADER.size + i * RECORD.size) for i in range(count)]
-        memory = [(r[7], r[8]) for r in raw if KINDS.get(r[1]) == "range"]
+        memory = list(OrderedDict.fromkeys((r[7], r[8]) for r in raw if KINDS.get(r[1]) == "range"))
         for number, (physical, size) in enumerate(memory):
             name = AMD_RANGES[number] if len(memory) == len(AMD_RANGES) else f"RANGE{number}"
             self.ranges.append((physical, size, name))
@@ -94,6 +99,8 @@ class Recording:
                 place = self.place(value)
                 value = 0 if address else 1     # 1: the mapping failed
             elif name == "map-bytes":
+                # Also an error when records are lost: the driver takes the two places in the buffer under one lock, so
+                # the length is lost with its mapping, and never the mapping alone.
                 if (thread, address) not in started:
                     raise ValueError(f"{self.path}: record {index} gives the length of an unknown mapping")
                 physical = started.pop((thread, address))
@@ -112,9 +119,12 @@ class Recording:
                     place = "?" + place         # a mapping that the recorder did not see
             elif name in ("physical-copy", "range"):
                 place = self.place(address) if name == "physical-copy" else place
-            elif name in ("config-read", "config-write", "bus-data"):
+            elif name in ("config-read", "config-write"):
                 space, offset = address >> 32, address & 0xFFFFFFFF
                 place = f"0x{offset:X}" if space == 0 else f"{space}:0x{offset:X}"
+            elif name == "bus-data":
+                bus_type, bus, slot, offset = (address >> shift & 0xFFFF for shift in (48, 32, 16, 0))
+                place = f"{bus_type}:{bus}:0x{slot:X}+0x{offset:X}"
             elif name in WAITS:
                 place = "-"
             if not (older and name in ("map", "map-bytes")):
@@ -156,12 +166,17 @@ def text(step):
     return f"{kind}{width * 8 if width else ''} {place}" + ("" if value is None else f" = 0x{value:X}")
 
 
+def holes(header):
+    """What a recording does not have, as text."""
+    return f"{header.lost} records lost, {header.maps_lost} older mappings missing"
+
+
 def compare(a, b, reads=False):
     """The differences as lines of text; none means that the sequences are equal."""
     lines = []
     for r in (a, b):
         if r.header.lost or r.header.maps_lost:
-            lines.append(f"{r.path}: {r.header.lost} records and {r.header.maps_lost} mappings are lost")
+            lines.append(f"{r.path}: {holes(r.header)}")
     if a.header.entry != b.header.entry or a.header.status != b.header.status:
         lines.append(f"entry {a.header.entry} 0x{a.header.status:08X} against {b.header.entry} 0x{b.header.status:08X}")
     before = [Counter((r.place(start), size) for start, size in r.older) for r in (a, b)]
@@ -191,9 +206,12 @@ def compare(a, b, reads=False):
 
 
 def parse_place(word):
-    """(space, number): the name of the range or an empty name, and the offset or the address."""
-    name, plus, offset = word.partition("+")
-    return (name, int(offset, 0)) if plus else ("", int(word, 0))
+    """(space, number). The number is the last one of the place, and the space is all that stands before it, with each
+    of its numbers in one form: 1:0x10 and 0x1:16 are the same place."""
+    *space, number = re.split("([:+])", word)
+    if "" in space:
+        raise ValueError(word)
+    return [int(part, 0) if part[:1].isdigit() else part for part in space], int(number, 0)
 
 
 class Rules:
@@ -203,17 +221,19 @@ class Rules:
             words = line.split("#")[0].split()
             if not words:
                 continue
-            if len(words) != 2 or words[0] not in RULED:
+            try:
+                kind, places = words
+                first, dash, last = places.partition("-")
+                low = parse_place(first)
+                high = parse_place(last) if dash else low
+            except ValueError:
+                kind = None                     # not two words, or not a place
+            if kind not in RULED or low[0] != high[0] or low[1] > high[1]:
                 raise ValueError(f"rule {number}: {line.strip()}")
-            first, _, last = words[1].partition("-")
-            low = parse_place(first)
-            high = parse_place(last) if last else low
-            if low[0] != high[0] or low[1] > high[1]:
-                raise ValueError(f"rule {number}: {line.strip()}")
-            self.rules.append((words[0], low, high))
+            self.rules.append((kind, low, high))
 
     def allow(self, access):
-        if access.place.startswith("?") or ":" in access.place:
+        if access.place.startswith("?"):
             return False
         space, first = parse_place(access.place)
         kind, size = extent(access)
@@ -225,7 +245,7 @@ def check(recording, rules, closed=False):
     """The accesses that no rule allows, as lines of text. `rules` None: no access at all is allowed. `closed`: a
     mapping that is left at the end is a line too."""
     h = recording.header
-    lines = [f"{h.lost} records and {h.maps_lost} mappings are lost"] if h.lost or h.maps_lost else []
+    lines = [holes(h)] if h.lost or h.maps_lost else []
     for a in recording.accesses:
         if rules is None and a.kind in ("range",) + WAITS:
             continue
@@ -253,8 +273,7 @@ def functions(image, sites):
 
 def summary(recording, image=None):
     h = recording.header
-    yield (f"{h.entry}: status 0x{h.status:08X}, {h.records} records, {h.lost} lost, {h.maps_lost} mappings lost, "
-           f"driver 0x{h.driver:X}")
+    yield f"{h.entry}: status 0x{h.status:08X}, {h.records} records, {holes(h)}, driver 0x{h.driver:X}"
     for physical, size, name in recording.ranges:
         yield f"range {name}: 0x{physical:X}, 0x{size:X} bytes"
     for title, mappings in (("mapped before:", recording.older), ("mapping", recording.mappings),
@@ -294,7 +313,16 @@ def main(argv=None):
     p.add_argument("--none", action="store_true", help="no access at all")
     p.add_argument("--closed", action="store_true", help="and no mapping is left at the end")
     args = parser.parse_args(argv)
+    if args.command == "check" and bool(args.allow) == args.none:
+        parser.error("check needs --allow or --none")
+    try:
+        return run(args)
+    except (OSError, ValueError) as error:
+        print(f"access_record.py: {error}", file=sys.stderr)
+        return 2
 
+
+def run(args):
     if args.command == "compare":
         lines = compare(Recording(args.a), Recording(args.b), args.reads)
         print("\n".join(lines) if lines else "the accesses are the same")
@@ -308,8 +336,6 @@ def main(argv=None):
             print(f"{a.index} {a.time} us thread {a.thread} irql {a.irql} +0x{a.site:X} "
                   + text((a.kind, a.width, a.place, a.value)))
         return 0
-    if bool(args.allow) == args.none:
-        parser.error("check needs --allow or --none")
     rules = None if args.none else Rules(Path(args.allow).read_text(encoding="utf-8").splitlines())
     lines = check(recording, rules, args.closed)
     print("\n".join(lines[:50]) if lines else f"{recording.header.entry}: every access is allowed")

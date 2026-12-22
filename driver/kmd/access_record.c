@@ -18,6 +18,7 @@
 #include <intrin.h>
 #include <ntstrsafe.h>
 #include "access_record.h"
+#include "adapter_owner.h"
 
 #pragma intrinsic(_ReturnAddress)
 extern const UCHAR __ImageBase[];
@@ -33,8 +34,9 @@ static struct {
     volatile LONG Lost;
     LONGLONG Begin, Counter, Frequency; // system time and performance counter at the begin
     ACCESS_MAP Map[BC250_ACCESS_MAPS];  // the mappings that live now, also while no recording is open
+    ULONG MapsLost;                     // the ones that found no place in Map, since the load of the driver
+    ULONG MapsMissing;                  // MapsLost at the begin of the recording
     KSPIN_LOCK MapLock;                 // Map, MapsLost and the moment in which a recording takes them over
-    ULONG MapsLost;
     DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with three calls of ours.
                                         // One copy: the driver has one adapter at a time (adapter_owner.h)
     DXGKCB_GET_DEVICE_INFORMATION GetInformation;
@@ -54,7 +56,9 @@ static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, con
     now = KeQueryPerformanceCounter(NULL);
     record = &g_Access.Records[at];
     // An interrupt and a DPC borrow the thread that they find on their processor: its number would say nothing.
-    record->Thread = Irql > DISPATCH_LEVEL || KeIsExecutingDpc() ? 0 : HandleToULong(PsGetCurrentThreadId());
+    // Microsoft documents KeIsExecutingDpc for DISPATCH_LEVEL.
+    record->Thread = Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())
+                         ? 0 : HandleToULong(PsGetCurrentThreadId());
     record->Kind = Kind;
     record->Width = Width <= 8 ? (UCHAR)Width : 0;
     record->Irql = Irql;
@@ -79,12 +83,13 @@ static void AccessAdd(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Valu
     AccessAddAt(Kind, Width, Address, Value, Caller, KeGetCurrentIrql());
 }
 
-// The value of an access of any length: up to eight bytes as a number, a longer one as its byte count.
-static ULONGLONG ValueOf(_In_reads_bytes_(Bytes) const void* Data, ULONG Bytes)
+// The value of an access to a space: of its Bytes, the ones that Came, as a number. An access of more than eight bytes
+// has its byte count here, also when it failed: the reader needs the extent of each one.
+static ULONGLONG ValueOf(_In_reads_bytes_(Bytes) const void* Data, ULONG Bytes, ULONG Came)
 {
     ULONGLONG value = 0;
     if (Bytes > sizeof(value)) return Bytes;
-    RtlCopyMemory(&value, Data, Bytes);
+    RtlCopyMemory(&value, Data, min(Came, Bytes));
     return value;
 }
 
@@ -165,28 +170,31 @@ DECLSPEC_NOINLINE void AccessUnmap(PVOID Base, SIZE_T Bytes)
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);
     AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);
-    for (i = 0; i < BC250_ACCESS_MAPS; i++) {
-        if (g_Access.Map[i].Base == (ULONG_PTR)Base) { g_Access.Map[i].Base = 0; break; }
-    }
+    for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != (ULONG_PTR)Base; i++) { }
+    // An address that is not in the table takes nothing off MapsLost. It can be one of the mappings without a place, and
+    // it can be a second unmap, and a recording must not say that it is complete when a mapping can be missing.
+    if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;
     KeReleaseSpinLock(&g_Access.MapLock, irql);
     (MmUnmapIoSpace)(Base, Bytes);
 }
 
 #pragma warning(push)
-#pragma warning(disable:4996)           // the CMOS read of board_memory_detect.c, its only caller
+#pragma warning(disable:4996)           // ntddk.h: "Obsolete except for BusDataType==Cmos", and the driver reads the CMOS
 DECLSPEC_NOINLINE ULONG AccessBusData(BUS_DATA_TYPE Type, ULONG Bus, ULONG Slot, PVOID Buffer, ULONG Offset, ULONG Length)
 {
     ULONG count = (HalGetBusDataByOffset)(Type, Bus, Slot, Buffer, Offset, Length);
-    AccessAdd(BC250_ACCESS_BUS_DATA, count, (ULONGLONG)Type << 32 | (Slot + Offset), count ? ValueOf(Buffer, count) : 0,
-              _ReturnAddress());
+    ULONGLONG place = (ULONGLONG)Type << 48 | (ULONGLONG)min(Bus, 0xFFFFu) << 32 |
+                      (ULONGLONG)min(Slot, 0xFFFFu) << 16 | min(Offset, 0xFFFFu);
+    AccessAdd(BC250_ACCESS_BUS_DATA, Length, place, ValueOf(Buffer, Length, count), _ReturnAddress());
     return count;
 }
 #pragma warning(pop)
 DECLSPEC_NOINLINE NTSTATUS AccessPhysicalCopy(PVOID Target, MM_COPY_ADDRESS Source, SIZE_T Bytes, ULONG Flags, PSIZE_T Copied)
 {
+    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);
     if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)
         AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());
-    return (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);
+    return status;
 }
 DECLSPEC_NOINLINE void AccessStall(ULONG Microseconds)
 {
@@ -203,14 +211,13 @@ DECLSPEC_NOINLINE NTSTATUS AccessSleep(KPROCESSOR_MODE Mode, BOOLEAN Alertable, 
 static NTSTATUS APIENTRY SpaceRead(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Read)
 {
     NTSTATUS status = g_Access.ReadSpace(Device, Type, Buffer, Offset, Length, Read);
-    // A long read that failed has its byte count too: the reader needs the extent of each access.
     AccessAdd(BC250_ACCESS_CONFIG_READ, Length, (ULONGLONG)Type << 32 | Offset,
-              NT_SUCCESS(status) || Length > sizeof(ULONGLONG) ? ValueOf(Buffer, Length) : 0, _ReturnAddress());
+              ValueOf(Buffer, Length, NT_SUCCESS(status) ? *Read : 0), _ReturnAddress());
     return status;
 }
 static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Written)
 {
-    AccessAdd(BC250_ACCESS_CONFIG_WRITE, Length, (ULONGLONG)Type << 32 | Offset, ValueOf(Buffer, Length),
+    AccessAdd(BC250_ACCESS_CONFIG_WRITE, Length, (ULONGLONG)Type << 32 | Offset, ValueOf(Buffer, Length, Length),
               _ReturnAddress());
     return g_Access.WriteSpace(Device, Type, Buffer, Offset, Length, Written);
 }
@@ -269,6 +276,7 @@ static BOOLEAN RecordingBegin(void)
         Put(BC250_ACCESS_MAP, 0, g_Access.Map[i].Base, g_Access.Map[i].Physical, __ImageBase, irql);
         Put(BC250_ACCESS_MAP_BYTES, 0, g_Access.Map[i].Base, g_Access.Map[i].Bytes, __ImageBase, irql);
     }
+    g_Access.MapsMissing = g_Access.MapsLost;
     InterlockedExchange(&g_Access.On, 1);
     KeReleaseSpinLock(&g_Access.MapLock, irql);
     return TRUE;
@@ -290,7 +298,7 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     header.RecordBytes = sizeof(BC250_ACCESS_RECORD);
     header.Records = min((ULONG)g_Access.Next, BC250_ACCESS_CAPACITY);
     header.Lost = (ULONG)g_Access.Lost;
-    header.MapsLost = g_Access.MapsLost;
+    header.MapsLost = g_Access.MapsMissing;
     header.Status = (ULONG)Status;
     header.DriverVersion = BC250_KMD_VERSION;
     header.Begin = (ULONGLONG)g_Access.Begin;
@@ -323,10 +331,13 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
                            _In_ PDXGKRNL_INTERFACE DxgkInterface, _Out_ PULONG NumberOfVideoPresentSources,
                            _Out_ PULONG NumberOfChildren)
 {
+    const BC250_DEVICE* device = (const BC250_DEVICE*)MiniportDeviceContext;
     NTSTATUS status;
     BOOLEAN opened;
 
-    if (g_LabAccessRecord) {
+    // Only for the adapter that owns this image. pnp.c refuses the start of any other device object, and the copy that
+    // the running adapter has must not change under it.
+    if (g_LabAccessRecord && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)) {
         RtlZeroMemory(&g_Access.Given, sizeof(g_Access.Given));
         RtlCopyMemory(&g_Access.Given, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(g_Access.Given)));
         g_Access.GetInformation = g_Access.Given.DxgkCbGetDeviceInformation;

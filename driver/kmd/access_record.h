@@ -27,21 +27,25 @@
 #define BC250_ACCESS_PORT_WRITE 4u          /* the I/O port, the value written */
 #define BC250_ACCESS_CONFIG_READ 5u         /* the space (DXGK_WHICHSPACE_*) << 32 | offset, the value (Width 0: bytes) */
 #define BC250_ACCESS_CONFIG_WRITE 6u        /* the same */
-#define BC250_ACCESS_BUS_DATA 7u            /* HalGetBusDataByOffset: the bus data type << 32 | slot + offset, the value */
+#define BC250_ACCESS_BUS_DATA 7u            /* HalGetBusDataByOffset: the bus data type << 48 | bus << 32 | slot << 16 | */
+                                            /* offset, the value. 0xFFFF is a number that does not fit */
 #define BC250_ACCESS_MAP 8u                 /* the CPU address (0 = the mapping failed), the physical address. Site 0: the */
                                             /* mapping is older than the recording */
 #define BC250_ACCESS_MAP_BYTES 9u           /* the CPU address, the length: always the next record of that thread */
 #define BC250_ACCESS_UNMAP 10u              /* the CPU address, the length */
 #define BC250_ACCESS_STALL 11u              /* 0, microseconds of KeStallExecutionProcessor */
 #define BC250_ACCESS_SLEEP 12u              /* 0, the interval of KeDelayExecutionThread in 100 ns units */
-#define BC250_ACCESS_PHYSICAL_COPY 13u      /* MmCopyMemory: the physical address, the length */
-#define BC250_ACCESS_RANGE 14u              /* the physical address of a memory range of the device, its length */
+#define BC250_ACCESS_PHYSICAL_COPY 13u      /* MmCopyMemory: the physical address, the length that the driver asked for, */
+                                            /* also when Windows refuses the copy or ends it early */
+#define BC250_ACCESS_RANGE 14u              /* the physical address of a memory range of the device, its length. All of */
+                                            /* them come again each time that the driver asks Windows for its resources */
 
 typedef struct _BC250_ACCESS_RECORD {
     unsigned Thread;                        /* 0 = an interrupt, a DPC, or a thread at device IRQL */
     unsigned char Kind;
-    unsigned char Width;                    /* bytes of the access; 0 = more than 8, and Value is the byte count */
-    unsigned char Irql;
+    unsigned char Width;                    /* bytes of a read or a write. 0 = more than 8, and Value is the byte count. */
+                                            /* Always 0 for the kinds from BC250_ACCESS_MAP on: they have no width */
+    unsigned char Irql;                     /* of the code that made the access */
     unsigned char Processor;
     unsigned Time;                          /* microseconds from the begin of the recording */
     unsigned Site;                          /* the return address of the access, from the start of the driver image */
@@ -53,7 +57,9 @@ typedef struct _BC250_ACCESS_HEADER {
     unsigned Magic, Version;
     unsigned RecordBytes, Records;
     unsigned Lost;                          /* accesses after the buffer was full: the recording is not complete */
-    unsigned MapsLost;                      /* mappings beyond BC250_ACCESS_MAPS: some addresses have no range */
+    unsigned MapsLost;                      /* mappings from before the recording that found no place among the */
+                                            /* BC250_ACCESS_MAPS, since the load of the driver. Not 0: a mapping that */
+                                            /* still lives can be missing here, and its addresses then have no range */
     unsigned Status;                        /* the NTSTATUS that the entry returned */
     unsigned DriverVersion;
     unsigned long long Begin;               /* system time, 100 ns units since 1601 (UTC) */
