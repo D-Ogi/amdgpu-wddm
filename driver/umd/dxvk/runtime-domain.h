@@ -11,6 +11,18 @@
 #define BC250_UMD_SSE_CONTROL 0
 #endif
 
+// The x87 control word is guarded on 32-bit x86 only. There a caller's `_controlfp_s` unmasks the
+// x87 exceptions together with the SSE ones, and the 32-bit build converts between a 64-bit integer
+// and a floating-point type through x87 (fild, fistp, fisttp), where a truncating store of a value
+// with a fraction raises the precision exception. On x64 `_controlfp_s` changes only MXCSR, the
+// calling convention makes the x87 control word nonvolatile, and the compiler emits no x87 for
+// ordinary code, so the scope leaves it alone and the code of an x64 entry does not change.
+#if defined(_M_IX86) || defined(__i386__)
+#define BC250_UMD_X87_CONTROL 1
+#else
+#define BC250_UMD_X87_CONTROL 0
+#endif
+
 #if defined(_MSC_VER)
 #define BC250_UMD_NOINLINE __declspec(noinline)
 #else
@@ -49,22 +61,40 @@ public:
         explicit Scope(const RuntimeDomain &domain) noexcept
             : previous_(current_) {
             current_ = &domain;
-#if BC250_UMD_SSE_CONTROL
-            // Mask the six SSE exceptions on the outermost entry of this thread. A caller that
-            // unmasks them makes the driver raise a hardware exception in the caller's process:
-            // the float to unsigned sequence of a 32-bit build subtracts 2^31 and raises the
-            // precision exception, and a 32-bit conformance test stopped there. The x64 calling
-            // convention makes MXCSR[6:15] nonvolatile, states that no unwind descriptor covers
-            // it, and names a destructor as the way to put it back. The status bits (MXCSR[0:5])
-            // are the volatile part, so the entry starts with them clear and the exit gives the
-            // caller its own back. The rounding mode, FTZ and DAZ are not touched. A caller that
-            // masks all six already (the default state of a process) needs no change at all, and
-            // then this adds one read of MXCSR and no write.
+#if BC250_UMD_SSE_CONTROL || BC250_UMD_X87_CONTROL
             if (previous_ == nullptr) {
+#endif
+#if BC250_UMD_X87_CONTROL
+                // Mask the six x87 exceptions as well, for the same reason and on the same entry.
+                // The read is fnstcw, a no-wait form. A caller can enter with an exception flag
+                // set and its mask clear: the flag is then armed, and the first *waiting* x87
+                // instruction after it takes the exception. Measured on this host: after an fldcw
+                // that unmasks the precision exception with PE set, fnstcw and fnstsw read the
+                // state without a fault and fwait ends the process with
+                // STATUS_FLOAT_INEXACT_RESULT. A waiting read here would therefore report the
+                // caller's own exception from inside the driver.
+                if ((x87_control_word() & kX87AllMasks) != kX87AllMasks) {
+                    mask_x87_exceptions();
+                }
+#endif
+#if BC250_UMD_SSE_CONTROL
+                // Mask the six SSE exceptions on the outermost entry of this thread. A caller
+                // that unmasks them makes the driver raise a hardware exception in the caller's
+                // process: the float to unsigned sequence of a 32-bit build subtracts 2^31 and
+                // raises the precision exception, and a 32-bit conformance test stopped there.
+                // The x64 calling convention makes MXCSR[6:15] nonvolatile, states that no unwind
+                // descriptor covers it, and names a destructor as the way to put it back. The
+                // status bits (MXCSR[0:5]) are the volatile part, so the entry starts with them
+                // clear and the exit gives the caller its own back. The rounding mode, FTZ and
+                // DAZ are not touched. A caller that masks all six already (the default state of
+                // a process) needs no change at all, and then this adds one read of MXCSR and no
+                // write.
                 const std::uint32_t csr = _mm_getcsr();
                 if ((csr & kMxcsrAllMasks) != kMxcsrAllMasks) {
                     mask_exceptions(csr);
                 }
+#endif
+#if BC250_UMD_SSE_CONTROL || BC250_UMD_X87_CONTROL
             }
 #endif
         }
@@ -72,6 +102,13 @@ public:
 #if BC250_UMD_SSE_CONTROL
             if (restore_mxcsr_) {
                 restore_control();
+            }
+#endif
+#if BC250_UMD_X87_CONTROL
+            // Last of the two, because fldenv arms the caller's own exception again and the first
+            // waiting x87 instruction after it must be the caller's, not one of ours.
+            if (restore_x87_) {
+                restore_x87_environment();
             }
 #endif
             current_ = previous_;
@@ -99,6 +136,50 @@ public:
 
         std::uint32_t saved_mxcsr_ = 0u;
         bool restore_mxcsr_ = false;
+#endif
+#if BC250_UMD_X87_CONTROL
+        static constexpr std::uint16_t kX87AllMasks = 0x003Fu; // IM, DM, ZM, OM, UM, PM
+
+        // Inline assembly, because clang-cl and cl have no intrinsic for these instructions and
+        // _control87 is a call into the C runtime, which the entry of a DDI call must not make.
+        // The reader is one instruction with a memory operand and the compiler keeps it inline.
+        static std::uint16_t x87_control_word() noexcept {
+            std::uint16_t control_word;
+            __asm { fnstcw control_word }
+            return control_word;
+        }
+        // fnstenv saves the environment and then masks all six exceptions, in one no-wait
+        // instruction, and fnclex clears the caller's status flags, so that neither the driver nor
+        // the library code it calls reads them as its own. The precision and rounding control
+        // fields are part of the saved image and the entry leaves them as they are. fldenv puts
+        // the caller's control word, status word and tag word back exactly, which is the only way
+        // to give a status word back, and it drops what the driver raised. Both writes are out of
+        // line, for the reason above the MXCSR helpers.
+        BC250_UMD_NOINLINE void mask_x87_exceptions() noexcept {
+            restore_x87_ = true;
+            void *image = saved_x87_env_;
+            __asm {
+                mov eax, image
+                fnstenv [eax]
+                fnclex
+            }
+        }
+        BC250_UMD_NOINLINE void restore_x87_environment() noexcept {
+            void *image = saved_x87_env_;
+            __asm {
+                mov eax, image
+                fldenv [eax]
+            }
+        }
+
+        // The 28-byte image that fnstenv writes in 32-bit protected mode: control word, status
+        // word, tag word and the instruction and data pointers. Seven 32-bit words, not a byte
+        // array, so that the image is 4-byte aligned without an alignment specifier. It has no
+        // initializer on purpose, because the common path never writes it and 28 bytes of zeroes
+        // at every entry is the cost this guard is built to avoid. restore_x87_ says whether it
+        // holds anything.
+        std::uint32_t saved_x87_env_[7];
+        bool restore_x87_ = false;
 #endif
         const RuntimeDomain *previous_;
     };

@@ -1,6 +1,7 @@
 # Build and run the UMD runtime-domain unit control; no lab access.
 # -Arch x86 builds and runs it as a 32-bit program (BD-592: the MXCSR guard of RuntimeDomain::Scope
-# protects the WoW64 shell, where a 32-bit caller may unmask the SSE exceptions).
+# protects the WoW64 shell, where a 32-bit caller may unmask the SSE exceptions; the x87 half of the
+# guard, and the checks of it, are built for x86 only).
 # -Compiler clang-cl (the default) builds with clang-cl of LLVM 23.1.4 (umd-compiler.ps1), with the flags of the
 # shells. -Compiler msvc builds with cl.exe and needs a concrete -MsvcReason (compiler policy). The script writes
 # compiler.json into -OutputDir and prints the compiler path and version.
