@@ -468,6 +468,7 @@ usb.step.copy-iso|src|-|Copying Windows 11 files
 usb.step.split-image|src|-|Preparing the Windows install image
 usb.step.stage-efi|src|-|Adding Nagi startup and security files
 usb.step.stage-driver|src|-|Adding the Nagi graphics driver package
+usb.step.unknown|src|-|an unnamed step
 usb.done.title|src|-|Your Nagi Windows 11 USB is ready
 usb.done.body|src|-|Safely remove the USB drive when you are ready, then install Windows 11 on your ASRock BC-250:
 usb.done.steps.title|src|-|Next steps on your BC-250
@@ -477,6 +478,10 @@ usb.done.step3|src|-|3. Choose your internal drive and Windows 11 edition on scr
 usb.done.another|src|-|Create another USB
 usb.failed.title|src|-|Could not create the USB drive
 usb.failed.hint|src|-|Check the USB drive connection and try again.
+usb.failed.hint.log|src|-|Please send the log file named below with your report.
+usb.failed.details.title|src|-|What happened
+usb.failed.step|src|-|Step that did not finish: {0}
+usb.failed.log|src|-|Log file: {0}
 usb.copy.direct|src|-|direct copy
 usb.copy.split-wim|src|-|split image
 usb.copy.split-esd|src|-|export and split image
@@ -501,6 +506,14 @@ usb.refuse.iso-no-supported-edition|src|-|The ISO has no supported Windows 11 24
 usb.refuse.iso-image-invalid|src|-|The Windows 11 ISO does not contain a readable Windows install image.
 usb.refuse.temp-space|src|-|Not enough free space in the temporary folder to prepare the Windows install image.
 usb.refuse.winpe-missing|src|-|The USB deployment helper is missing from this release package.
+usb.refuse.step-verify|src|-|Setup could not check the USB drive before erasing it. The log file names what went wrong.
+usb.refuse.step-format|src|-|The USB drive could not be erased and formatted. The log file names what went wrong.
+usb.refuse.step-copy-iso|src|-|The Windows 11 files could not be copied to the USB drive. The log file names what went wrong.
+usb.refuse.step-split-image|src|-|The Windows install image could not be prepared for the USB drive. The log file names what went wrong.
+usb.refuse.step-stage-efi|src|-|The Nagi startup and security files could not be written to the USB drive. The log file names what went wrong.
+usb.refuse.step-stage-driver|src|-|The Nagi graphics driver package could not be copied to the USB drive. The log file names what went wrong.
+usb.refuse.confirm-required|src|-|The erase was not confirmed. Tick the confirmation box and try again.
+usb.refuse.admin-required|src|-|Creating a USB drive needs administrator rights. Start Nagi Setup again and accept the Windows permission request.
 usb.refuse.url-empty|src|-|Paste a direct Microsoft Windows 11 ISO download link first.
 usb.refuse.url-invalid|src|-|This link is not a valid web address. Copy the full 64-bit download link from the Microsoft page.
 usb.refuse.url-not-https|src|-|Only secure HTTPS links from Microsoft are allowed.

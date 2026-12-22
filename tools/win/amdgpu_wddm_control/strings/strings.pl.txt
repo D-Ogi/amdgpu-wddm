@@ -1587,4 +1587,13 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|Obraz ISO nie zawiera obsługiwa
 usb.refuse.iso-image-invalid|mt|31f8eb04|Obraz ISO Windows 11 nie zawiera czytelnego obrazu instalacji Windows.
 usb.refuse.temp-space|mt|5699a3ba|Za mało wolnego miejsca w folderze tymczasowym do podziału obrazu instalacji Windows.
 usb.refuse.winpe-missing|mt|d0d10e1d|W tej instalacji brakuje narzędzia wdrażania WinPE.
+usb.refuse.step-verify|mt|49eef219|Instalator nie mógł sprawdzić dysku USB przed wymazaniem. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.step-format|mt|22f6047b|Nie udało się wymazać i sformatować dysku USB. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.step-copy-iso|mt|f0c9437b|Nie udało się skopiować plików Windows 11 na dysk USB. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.step-split-image|mt|acc6b25c|Nie udało się przygotować obrazu instalacyjnego Windows dla dysku USB. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.step-stage-efi|mt|de4ca8ff|Nie udało się zapisać plików startowych i zabezpieczeń Nagi na dysku USB. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.step-stage-driver|mt|a6c26b27|Nie udało się skopiować pakietu sterownika grafiki Nagi na dysk USB. Plik dziennika podaje, co poszło nie tak.
+usb.refuse.confirm-required|mt|1eced465|Wymazanie nie zostało potwierdzone. Zaznacz pole potwierdzenia i spróbuj ponownie.
+usb.refuse.admin-required|mt|fe7dfa35|Utworzenie dysku USB wymaga uprawnień administratora. Zgódź się na prośbę Windows o uprawnienia i spróbuj ponownie.
+usb.failed.log|mt|61e536a4|Plik dziennika: {0}
 usb.busy.close-blocked|mt|9fdba96e|Operacja na dysku USB jest w toku. Poczekaj na jej zakończenie przed zamknięciem okna.

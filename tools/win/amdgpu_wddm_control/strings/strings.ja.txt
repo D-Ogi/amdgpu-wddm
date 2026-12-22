@@ -1585,4 +1585,13 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|ISO に対応している Window
 usb.refuse.iso-image-invalid|mt|31f8eb04|Windows 11 ISO に読み取り可能な Windows インストールイメージが含まれていません。
 usb.refuse.temp-space|mt|5699a3ba|Windows インストールイメージを分割するための一時フォルダーの空き容量が不足しています。
 usb.refuse.winpe-missing|mt|d0d10e1d|このインストールに WinPE 展開ツールが見つかりません。
+usb.refuse.step-verify|mt|49eef219|USB ドライブを消去する前の確認ができませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-format|mt|22f6047b|USB ドライブを消去してフォーマットできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-copy-iso|mt|f0c9437b|Windows 11 のファイルを USB ドライブにコピーできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-split-image|mt|acc6b25c|Windows のインストールイメージを USB ドライブ用に準備できませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-stage-efi|mt|de4ca8ff|Nagi の起動ファイルとセキュリティファイルを USB ドライブに書き込めませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-stage-driver|mt|a6c26b27|Nagi グラフィックスドライバーのパッケージを USB ドライブにコピーできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.confirm-required|mt|1eced465|消去が確認されていません。確認のチェックボックスを選んでからもう一度お試しください。
+usb.refuse.admin-required|mt|fe7dfa35|USB ドライブの作成には管理者権限が必要です。Windows の許可の要求を承認してからもう一度お試しください。
+usb.failed.log|mt|61e536a4|ログファイル: {0}
 usb.busy.close-blocked|mt|9fdba96e|USB 処理を実行中です。完了するまでこのウィンドウを閉じないでください。

@@ -326,10 +326,13 @@ namespace AmdgpuWddmControl
                     bool parsedOk;
                     string refusalCode;
                     _statusLabel.ForeColor = Theme.Warn;
-                    if (NagiUsbControl.TryParseBuildOutJson(outJson, out parsedOk, out refusalCode) && !string.IsNullOrWhiteSpace(refusalCode))
-                        _statusLabel.Text = Strings.T("usb.preflight.blocked", NagiUsbControl.FormatRefusalText(refusalCode));
-                    else
-                        _statusLabel.Text = Strings.T("usb.failed");
+                    // The refusal code of a write step names the step in plain words, and the log file the
+                    // elevated worker wrote carries the error text a tester sends on.
+                    string text = NagiUsbControl.TryParseBuildOutJson(outJson, out parsedOk, out refusalCode) &&
+                                  !string.IsNullOrWhiteSpace(refusalCode)
+                        ? Strings.T("usb.preflight.blocked", NagiUsbControl.FormatRefusalText(refusalCode))
+                        : Strings.T("usb.failed");
+                    _statusLabel.Text = text + "\n" + Strings.T("usb.failed.log", NagiUsbHost.ResolveBuildLogPath());
                 }
                 UpdateBuildEnabled();
             }, TaskScheduler.FromCurrentSynchronizationContext());
