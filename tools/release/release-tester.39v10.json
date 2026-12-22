@@ -2,7 +2,7 @@
   "schema": 1,
   "release": "tester.39v10",
   "version": "0.7.216.122-tester.39v10",
-  "note": "tester.39v10 release over tester.39v9 (0.7.216.121-tester.39v9): the shell entry masks the SSE exceptions, and on 32-bit x86 also the x87 exceptions, and gives the caller its floating-point state back (BD-592); RADV computes the scissor extent with integers (BD-592); the D3D11 path serves shader model 5.0 class linkage (BD-593: dxbc-spirv extended declaration length, shell interface slots, dxvk binding mask and instance count, engine ABI 1.11); the inline CS execution of dxvk destroys each command once when a command throws (BD-596); D3D12 engine ABI 1.16 (inline submission timeline retirement fusion) and its engine host test (BD-598); the KMD host gates of the display merges and their static findings (BD-594); the display, VRR, SMU and DPM work on main since tester.39v9; and the state catalog change, which the KMD, router, control and state worker rows compile. 36 rows move: kmd, d3d11, d3d12, router, control and state-worker rows to amdgpu-wddm 0ad910e956d6, engine12 rows to vkd3d-proton edc5fc2b7b5c, hosted, system and WoW64 RADV rows to mesa-amdgpu-wddm 701f7696a88c (one Mesa line for the three RADV configurations, unified at 0ab02c83aba), dxvk rows to dxvk f24e49d1fa5a. The other 30 rows keep their tester.39v9 commits, reused from set-39v9 with a new version stamp where the row takes {version}.",
+  "note": "tester.39v10 release over tester.39v9 (0.7.216.121-tester.39v9): the shell entry masks the SSE exceptions, and on 32-bit x86 also the x87 exceptions, and gives the caller its floating-point state back (BD-592); RADV computes the scissor extent with integers (BD-592); the D3D11 path serves shader model 5.0 class linkage (BD-593: dxbc-spirv extended declaration length, shell interface slots, dxvk binding mask and instance count, engine ABI 1.11); the inline CS execution of dxvk destroys each command once when a command throws (BD-596); D3D12 engine ABI 1.16 (inline submission timeline retirement fusion) and its engine host test (BD-598); the KMD host gates of the display merges and their static findings (BD-594); the display, VRR, SMU and DPM work on main since tester.39v9; and the state catalog change, which the KMD, router, control and state worker rows compile. 36 rows move: kmd, d3d11, d3d12, router, control and state-worker rows to amdgpu-wddm 0ad910e956d6, engine12 rows to vkd3d-proton edc5fc2b7b5c, hosted, system and WoW64 RADV rows to mesa-amdgpu-wddm ba70f69dac90 (one Mesa line for the three RADV configurations, unified at 0ab02c83aba; ba70f69dac90 keeps the immediate submit mode on WDDM2, without which no D3D12 device could be created, BD-606), dxvk rows to dxvk f24e49d1fa5a. The other 30 rows keep their tester.39v9 commits, reused from set-39v9 with a new version stamp where the row takes {version}.",
   "recipe_repository": "amdgpu-wddm",
   "recipe_commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
   "repositories": {
@@ -2893,7 +2893,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+          "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
           "paths": [
             "src/util/bc250_host_bootstrap.h",
             "src/amd/vulkan/radv_bc250_history.h"
@@ -2960,7 +2960,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+          "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
           "paths": [
             "src/util/bc250_host_bootstrap.h",
             "src/amd/vulkan/radv_bc250_history.h"
@@ -3027,7 +3027,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+          "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
           "paths": [
             "src/util/bc250_host_bootstrap.h",
             "src/amd/vulkan/radv_bc250_history.h"
@@ -3094,7 +3094,7 @@
       "inputs": {
         "mesa": {
           "repo": "mesa-amdgpu-wddm",
-          "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+          "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
           "paths": [
             "src/util/bc250_host_bootstrap.h",
             "src/amd/vulkan/radv_bc250_history.h"
@@ -3715,7 +3715,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -3827,7 +3827,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -3909,7 +3909,7 @@
       "flavour": "release",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "9d8168c994752cd5c6fda8ae485022849c751e7d",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -3973,7 +3973,7 @@
       "flavour": "release",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "5dea8835db0f53f81a4c6af0e483d5ab7449220f",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -4177,7 +4177,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -4305,7 +4305,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "7def507b03541117ce0f48482f3f4022263ad763",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -4388,7 +4388,7 @@
       "flavour": "lab",
       "arch": "x86",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "9d8168c994752cd5c6fda8ae485022849c751e7d",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
@@ -4453,7 +4453,7 @@
       "flavour": "lab",
       "arch": "x64",
       "repo": "mesa-amdgpu-wddm",
-      "commit": "701f7696a88c334c41681a1103ba048085638a4b",
+      "commit": "ba70f69dac90fb746323ef04ab5467458d201b3d",
       "base": "5dea8835db0f53f81a4c6af0e483d5ab7449220f",
       "recipe": "tools/build/build-mesa.ps1",
       "args": [
