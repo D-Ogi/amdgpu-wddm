@@ -233,9 +233,11 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     // The S3 work: the system action of the way down and the verdict in one line. A resume from sleep and a resume
     // from hibernation take the same five steps, and a log must still say which one it was, because what the
     // firmware does before this point differs. The action comes from the way down, not from this IRP.
-    GuardLog("power: resume: system action %lu (%s), witness verdict %lu (%s), way down %s",
+    // The widest printing of the format must fit the 159 characters of a log line (guardlog_width.py counts a %s
+    // as 32), so the way down is one %s with its words in the argument.
+    GuardLog("power: resume: action %lu (%s), witness %lu (%s), %s",
         (ULONG)Device->RetainedDownAction,Bc250PowerActionText((unsigned)Device->RetainedDownAction),
-        verdict,Bc250PowerWitnessText(verdict),unsaved ? "unsaved" : "saved");
+        verdict,Bc250PowerWitnessText(verdict),unsaved ? "way down unsaved" : "way down saved");
     if (verdict!=BC250_POWER_WITNESS_LOST && unsaved) {
         GuardLog("power: unsaved way down (failed steps 0x%02lX) and no proof of power loss: FAILED",
             Device->RetainedDownFailed);

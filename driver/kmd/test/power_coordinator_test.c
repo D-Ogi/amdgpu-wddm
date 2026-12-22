@@ -312,24 +312,24 @@ int main(void){BC250_DEVICE d;
  CHECK(d.PowerWitnessArmed&&witnessReg==BC250_POWER_WITNESS_PATTERN);
  resetTrace();resetLog();witnessReg=0;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
- CHECK(oneLineHas("system action 2 (sleep)","witness verdict 1 (power lost)"));
+ CHECK(oneLineHas("action 2 (sleep)","witness 1 (power lost)"));
  // A hibernation whose power was kept: action 3, verdict 2. The same line, with the other two words.
  setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;witnessReg=0;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,(POWER_ACTION)BC250_POWER_ACTION_HIBERNATE)==0);
  resetTrace();resetLog();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
- CHECK(oneLineHas("system action 3 (hibernate)","witness verdict 2 (power kept)"));
+ CHECK(oneLineHas("action 3 (hibernate)","witness 2 (power kept)"));
  // A way down with no witness register at all: the line still names the action, and the verdict is "no proof".
  setup(&d);
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,(POWER_ACTION)BC250_POWER_ACTION_SLEEP)==0&&!d.PowerWitnessArmed);
  resetTrace();resetLog();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
- CHECK(oneLineHas("system action 2 (sleep)","witness verdict 0 (no proof)"));
+ CHECK(oneLineHas("action 2 (sleep)","witness 0 (no proof)"));
  // A D1 without a sleep action: the action is named as neither of the two.
  setup(&d);
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD1,0)==0&&d.RetainedPowerPhase==2);
  resetTrace();resetLog();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
- CHECK(oneLineHas("system action 0 (another action)","witness verdict 0 (no proof)"));
+ CHECK(oneLineHas("action 0 (another action)","witness 0 (no proof)"));
  printf("Power coordinator: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }
