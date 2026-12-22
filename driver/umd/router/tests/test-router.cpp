@@ -4764,8 +4764,28 @@ static bool LatchAfterExit(const char *scenario)
     return ok;
 }
 
+// One scenario of the session at a time (BD-605). The router in a dwm.exe scenario writes the desktop-route record,
+// and that record is one named section of the session (BC250_DESKTOP_ROUTE_NAME). Two runs of this program at once,
+// such as the package gates of the release and the lab flavour, count each other's decisions, and a scenario that
+// expects no record finds one. The parent takes the turn before it starts a child and gives it back when the child
+// is gone: the section lives as long as the process that made it. A child has 60 s, so a turn that does not come in
+// ten minutes is a run that hangs, and the scenario fails with the exit code NoTurn.
+static const DWORD NoTurn = 97, TurnWaitMs = 600000;
+struct ScenarioTurn {
+    HANDLE mutex;
+    bool held;
+    explicit ScenarioTurn(HANDLE m) : mutex(m), held(false)
+    {
+        // WAIT_ABANDONED: the run that had the turn was stopped. The turn is ours.
+        const DWORD got = mutex ? WaitForSingleObject(mutex, TurnWaitMs) : WAIT_FAILED;
+        held = got == WAIT_OBJECT_0 || got == WAIT_ABANDONED;
+    }
+    ~ScenarioTurn() { if (held) ReleaseMutex(mutex); }
+};
+
 static int RunAll(const std::wstring &out)
 {
+    const HANDLE turns = CreateMutexW(nullptr, FALSE, L"Local\\bc250-test-router-scenario");
     const std::wstring hex = L"100002a5f";
     const std::vector<Scenario> scenarios = {
         {"policy", nullptr, {}}, {"identity", nullptr, {}},
@@ -4887,12 +4907,16 @@ static int RunAll(const std::wstring &out)
         std::vector<wchar_t> cmdline(cmd.begin(), cmd.end());
         cmdline.push_back(0);
         DWORD code = 99;
-        if (CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                           block.data(), nullptr, &si, &pi)) {
-            if (WaitForSingleObject(pi.hProcess, 60000) != WAIT_OBJECT_0) { TerminateProcess(pi.hProcess, 98); WaitForSingleObject(pi.hProcess, 5000); }
-            GetExitCodeProcess(pi.hProcess, &code);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
+        {
+            const ScenarioTurn turn(turns);
+            if (!turn.held) code = NoTurn;
+            else if (CreateProcessW(exe.c_str(), cmdline.data(), nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+                                    block.data(), nullptr, &si, &pi)) {
+                if (WaitForSingleObject(pi.hProcess, 60000) != WAIT_OBJECT_0) { TerminateProcess(pi.hProcess, 98); WaitForSingleObject(pi.hProcess, 5000); }
+                GetExitCodeProcess(pi.hProcess, &code);
+                CloseHandle(pi.hProcess);
+                CloseHandle(pi.hThread);
+            }
         }
         CloseHandle(o);
         CloseHandle(e);
@@ -4910,6 +4934,7 @@ static int RunAll(const std::wstring &out)
     }
     printf("%d scenarios, %d failed\n", (int)scenarios.size(), failed);
     if (summary) { fprintf(summary, "%d scenarios, %d failed\n", (int)scenarios.size(), failed); fclose(summary); }
+    if (turns) CloseHandle(turns);
     return failed ? 1 : 0;
 }
 

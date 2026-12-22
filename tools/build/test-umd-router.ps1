@@ -73,6 +73,9 @@
 # export, adapter-only CreateDevice failure observer latch, package-relative resolution in relocated\, LogonUI desktop
 # gate under DwmUseDxvk=1, and real-binary end-to-end stack-dwm-dxvk-real).
 #
+# BD-605: runs of this gate in one session take turns for each scenario, because the desktop-route record is one named
+# section of the session. Two package flavours at once need about twice the time of one run here.
+#
 #   pwsh tools\build\test-umd-router.ps1 -HostedUmd <bc250d3d_zink.dll> -CpuUmd <bc250d3d.dll> -AppPackage <dir>
 #        [-Build <build-umd-router.ps1 output>] [-OutputDir <dir>]
 param(
