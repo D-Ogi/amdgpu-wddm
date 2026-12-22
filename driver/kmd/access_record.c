@@ -196,8 +196,9 @@ DECLSPEC_NOINLINE NTSTATUS AccessSleep(KPROCESSOR_MODE Mode, BOOLEAN Alertable, 
 static NTSTATUS APIENTRY SpaceRead(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Read)
 {
     NTSTATUS status = g_Access.ReadSpace(Device, Type, Buffer, Offset, Length, Read);
+    // A long read that failed has its byte count too: the reader needs the extent of each access.
     AccessAdd(BC250_ACCESS_CONFIG_READ, Length, (ULONGLONG)Type << 32 | Offset,
-              NT_SUCCESS(status) ? ValueOf(Buffer, Length) : 0, _ReturnAddress());
+              NT_SUCCESS(status) || Length > sizeof(ULONGLONG) ? ValueOf(Buffer, Length) : 0, _ReturnAddress());
     return status;
 }
 static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Written)

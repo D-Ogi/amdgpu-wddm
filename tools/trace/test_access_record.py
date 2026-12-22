@@ -81,6 +81,14 @@ class Format(Case):
             with self.assertRaises(ValueError):
                 self.load(bad)
 
+    def test_a_mapping_and_its_length_belong_together(self):
+        for bad in (File().add("map", CPU, BAR5), File().add("map-bytes", CPU, 4), File().map().add("map-bytes", CPU, 4),
+                    File().add("map", CPU, BAR5).add("map-bytes", CPU, 4, thread=8),
+                    File().add("map", 0, BAR5).add("map-bytes", CPU, 4)):
+            with self.assertRaises(ValueError):
+                self.load(bad)
+        self.load(File(lost=1).add("map", CPU, BAR5))       # the buffer was full between the two
+
     def test_an_unknown_kind_is_refused(self):
         content = File()
         content.rows.append(ar.RECORD.pack(1, 99, 4, 0, 0, 0, 0, 0, 0))
@@ -176,8 +184,8 @@ class Check(Case):
             self.assertTrue(ar.check(self.load(content), None))
 
     def test_only_what_the_list_allows(self):
-        rules = self.rules("# the list", "map BAR5+0x0", "read BAR5+0x100-BAR5+0x1FF", "read BAR5+0x300  # one",
-                           "config-read 0x0-0x3F", "")
+        rules = self.rules("# the list", "map BAR5+0x0-BAR5+0x7FFFF", "read BAR5+0x100-BAR5+0x1FF",
+                           "read BAR5+0x300-BAR5+0x303  # one register", "config-read 0x0-0x3F", "")
         good = File().map().read(0x100).read(0x1FC).read(0x300).add("config-read", 0x3C, 1, 4).add("stall", 0, 1)
         self.assertEqual(ar.check(self.load(good), rules), [])
         for bad in (File().map().write(0x100), File().map().read(0xFC), File().map().read(0x1FC, width=8),
@@ -186,8 +194,37 @@ class Check(Case):
                     File().map().add("config-read", 0x40, 1, 4), File().read(0x100), File(lost=2)):
             self.assertTrue(ar.check(self.load(bad), rules), bad.rows[-1])
 
+    def test_each_byte_of_an_access_needs_its_rule(self):
+        rules = self.rules("config-read 0x8", "config-read 0x2C-0x2F", "map BAR5+0x58184-BAR5+0x58187",
+                           "read BAR5+0x58184-BAR5+0x58187", "physical-copy 0x9FC00000-0x9FC0000F")
+
+        def register(size=4, start=0x58184):
+            return File().map(BAR5 + start, size)
+        for good in (File().add("config-read", 0x8, 4, 1).add("config-read", 0x2C, 1, 4), register().read(0),
+                     File().add("physical-copy", 0x9FC00000, 16), register(0)):
+            self.assertEqual(ar.check(self.load(good), rules), [], good.rows[-1])
+        for bad in (File().add("config-read", 0x8, 4, 4), File().add("config-read", 0x2C, 64),
+                    File().add("config-read", 0x2C, 1, 8), register(0x1000), register(4, 0x58188), register(5),
+                    register(4, 0x58180), register().read(0, width=8), File().add("physical-copy", 0x9FC00000, 17)):
+            self.assertTrue(ar.check(self.load(bad), rules), bad.rows[-1])
+
+    def test_a_mapping_that_failed_needs_its_rule_too(self):
+        rules = self.rules("map BAR5+0x100-BAR5+0x103")
+        self.assertEqual(ar.check(self.load(File().map(BAR5 + 0x100, 4, cpu=0)), rules), [])
+        for start, size in ((0x104, 4), (0x100, 8)):
+            self.assertTrue(ar.check(self.load(File().map(BAR5 + start, size, cpu=0)), rules))
+
+    def test_a_mapping_that_stays_is_found_on_request(self):
+        rules = self.rules("map BAR5+0x0-BAR5+0x7FFFF")
+        stays, gone = self.load(File().map()), self.load(File().map().add("unmap", CPU, 0x80000))
+        self.assertEqual((stays.open, gone.open), ([(BAR5, 0x80000)], []))
+        self.assertEqual(ar.check(stays, rules), [])
+        self.assertTrue(ar.check(stays, rules, closed=True))
+        self.assertEqual(ar.check(gone, rules, closed=True), [])
+
     def test_a_wrong_rule_is_refused(self):
-        for line in ("read", "peek 0x10", "stall 0", "read BAR5+0x20-BAR5+0x10", "read BAR5+0x0-BAR0+0x10", "read zero"):
+        for line in ("read", "peek 0x10", "stall 0", "unmap BAR5+0x0", "map-bytes BAR5+0x0", "range 0x0",
+                     "read BAR5+0x20-BAR5+0x10", "read BAR5+0x0-BAR0+0x10", "read zero"):
             with self.assertRaises(ValueError, msg=line):
                 self.rules(line)
 
@@ -201,12 +238,14 @@ class CommandLine(Case):
         a, b = self.path(File().map().write(4, 1)), self.path(File().map().write(4, 2))
         empty = self.path(File("add", ranges=[]))
         rules = Path(self.directory.name) / "list.txt"
-        rules.write_text("map BAR5+0x0\nwrite BAR5+0x4\n", encoding="utf-8")
+        rules.write_text("map BAR5+0x0-BAR5+0x7FFFF\nwrite BAR5+0x4-BAR5+0x7\n", encoding="utf-8")
         self.assertEqual(ar.main(["compare", a, a]), 0)
         self.assertEqual(ar.main(["compare", a, b]), 1)
         self.assertEqual(ar.main(["check", empty, "--none"]), 0)
         self.assertEqual(ar.main(["check", a, "--none"]), 1)
         self.assertEqual(ar.main(["check", a, "--allow", str(rules)]), 0)
+        self.assertEqual(ar.main(["check", a, "--allow", str(rules), "--closed"]), 1)
+        self.assertEqual(ar.main(["check", empty, "--none", "--closed"]), 0)
         self.assertEqual(ar.main(["summary", a]), 0)
         self.assertEqual(ar.main(["list", a]), 0)
 

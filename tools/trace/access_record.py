@@ -6,6 +6,7 @@
   access_record.py compare A B [--reads]           is the sequence of accesses the same? exit 0 yes, 1 no
   access_record.py check FILE --allow LIST         is every access in the list? exit 0 yes, 1 no
   access_record.py check FILE --none               are there no accesses at all?
+  access_record.py check ... --closed              and is no mapping left at the end?
 
 An address in a memory range of the device prints as BAR0, BAR2 or BAR5 plus an offset, when the device has the three
 ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical.
@@ -15,10 +16,12 @@ not the same in two runs. A run of equal reads of one address (a poll), with its
 The place in the code, the time and the processor do not count. The values of reads count only with --reads.
 
 The list of `check` has one rule for each line, `#` starts a comment:
-  read|write|map  <place>[-<last place>]     a place is BAR5+0x1234 or a physical address
+  read|write|map|physical-copy  <place>[-<last place>]     a place is BAR5+0x1234 or a physical address
   config-read|config-write  <offset>[-<last offset>]
   port-read|port-write|bus-data  <number>[-<last number>]
-Stalls, sleeps, unmaps and the memory ranges themselves need no rule. A recording that lost records never passes."""
+An access passes when one rule holds all of its bytes, so a rule with one place permits one byte: a register is
+`read BAR5+0x100-BAR5+0x103`. A mapping counts with its whole length, and one that failed counts too. Stalls, sleeps,
+unmaps and the memory ranges themselves need no rule. A recording that lost records never passes."""
 import argparse
 import struct
 import subprocess
@@ -33,7 +36,8 @@ RECORD = struct.Struct("<I 4B 2I 2Q")
 KINDS = {1: "read", 2: "write", 3: "port-read", 4: "port-write", 5: "config-read", 6: "config-write", 7: "bus-data",
          8: "map", 9: "map-bytes", 10: "unmap", 11: "stall", 12: "sleep", 13: "physical-copy", 14: "range"}
 WAITS = ("stall", "sleep")
-FREE = ("stall", "sleep", "unmap", "map-bytes", "range")        # no rule needed in a list of `check`
+FREE = ("stall", "sleep", "unmap", "map", "range")      # need no rule. The second record of a mapping has its length
+RULED = ("read", "write", "map", "physical-copy", "config-read", "config-write", "port-read", "port-write", "bus-data")
 AMD_RANGES = ("BAR0", "BAR2", "BAR5")
 READS = ("read", "port-read", "config-read", "bus-data")
 
@@ -57,6 +61,7 @@ class Recording:
         self.header = Header(count, lost, maps_lost, status, driver, begin, entry.split(b"\0")[0].decode("ascii"))
         self.ranges = []                        # (physical, bytes, name)
         self.mappings = []                      # (physical, bytes) in the order of the recording
+        self.open = []                          # the same for the mappings that are left at the end
         raw = [RECORD.unpack_from(data, HEADER.size + i * RECORD.size) for i in range(count)]
         memory = [(r[7], r[8]) for r in raw if KINDS.get(r[1]) == "range"]
         for number, (physical, size) in enumerate(memory):
@@ -71,7 +76,8 @@ class Recording:
         return f"0x{physical:X}"
 
     def _resolve(self, raw):
-        live = {}                               # CPU address -> [physical, bytes]
+        live = {}                               # CPU address -> (physical, bytes)
+        started = {}                            # (thread, CPU address) -> physical: a mapping without its length yet
         accesses = []
         for index, (thread, kind, width, irql, processor, time, site, address, value) in enumerate(raw):
             name = KINDS.get(kind)
@@ -79,19 +85,17 @@ class Recording:
                 raise ValueError(f"{self.path}: record {index} has the unknown kind {kind}")
             place = f"0x{address:X}"
             if name == "map":
-                if address:
-                    live[address] = [value, 0]
+                started[thread, address] = value
                 place = self.place(value)
                 value = 0 if address else 1     # 1: the mapping failed
             elif name == "map-bytes":
+                if (thread, address) not in started:
+                    raise ValueError(f"{self.path}: record {index} gives the length of an unknown mapping")
+                physical = started.pop((thread, address))
+                place = self.place(physical)
                 if address:
-                    if address not in live:
-                        raise ValueError(f"{self.path}: record {index} gives the length of an unknown mapping")
-                    live[address][1] = value
-                    self.mappings.append(tuple(live[address]))
-                    place = self.place(live[address][0])
-                else:
-                    place = "-"
+                    live[address] = (physical, value)
+                    self.mappings.append(live[address])
             elif name == "unmap":
                 place = self.place(live.pop(address)[0]) if address in live else "?" + place
             elif name in ("read", "write"):
@@ -109,7 +113,16 @@ class Recording:
             elif name in WAITS:
                 place = "-"
             accesses.append(Access(index, thread, name, width, irql, processor, time, site, place, value))
+        if started and not self.header.lost:
+            raise ValueError(f"{self.path}: a mapping has no length")
+        self.open = list(live.values())
         return accesses
+
+
+def extent(access):
+    """(the kind of its rule, the bytes that it touches). An access without a width has its byte count in the value."""
+    kind = "map" if access.kind == "map-bytes" else access.kind
+    return kind, max(1, access.width or access.value)
 
 
 def sequences(recording, reads):
@@ -170,7 +183,7 @@ class Rules:
             words = line.split("#")[0].split()
             if not words:
                 continue
-            if len(words) != 2 or words[0] not in KINDS.values() or words[0] in FREE:
+            if len(words) != 2 or words[0] not in RULED:
                 raise ValueError(f"rule {number}: {line.strip()}")
             first, _, last = words[1].partition("-")
             low = parse_place(first)
@@ -182,14 +195,15 @@ class Rules:
     def allow(self, access):
         if access.place.startswith("?") or ":" in access.place:
             return False
-        space, number = parse_place(access.place)
-        last = number + max(access.width, 1) - 1
-        return any(kind == access.kind and low[0] == space and low[1] <= number and
-                   (last <= high[1] or number == low[1] == high[1]) for kind, low, high in self.rules)
+        space, first = parse_place(access.place)
+        kind, size = extent(access)
+        return any(rule == kind and low[0] == space and low[1] <= first and first + size - 1 <= high[1]
+                   for rule, low, high in self.rules)
 
 
-def check(recording, rules):
-    """The accesses that no rule allows, as lines of text. `rules` None: no access at all is allowed."""
+def check(recording, rules, closed=False):
+    """The accesses that no rule allows, as lines of text. `rules` None: no access at all is allowed. `closed`: a
+    mapping that is left at the end is a line too."""
     h = recording.header
     lines = [f"{h.lost} records and {h.maps_lost} mappings are lost"] if h.lost or h.maps_lost else []
     for a in recording.accesses:
@@ -198,6 +212,8 @@ def check(recording, rules):
         if rules is not None and (a.kind in FREE or rules.allow(a)):
             continue
         lines.append(f"record {a.index}: {text((a.kind, a.width, a.place, a.value))}")
+    if closed:
+        lines += [f"still mapped at the end: {recording.place(start)}, 0x{size:X} bytes" for start, size in recording.open]
     return lines
 
 
@@ -221,12 +237,13 @@ def summary(recording, image=None):
            f"driver 0x{h.driver:X}")
     for physical, size, name in recording.ranges:
         yield f"range {name}: 0x{physical:X}, 0x{size:X} bytes"
-    for physical, size in recording.mappings:
-        yield f"mapping {recording.place(physical)}, 0x{size:X} bytes"
+    for title, mappings in (("mapping", recording.mappings), ("still mapped at the end:", recording.open)):
+        for physical, size in mappings:
+            yield f"{title} {recording.place(physical)}, 0x{size:X} bytes"
     counts, places = OrderedDict(), OrderedDict()
     for a in recording.accesses:
         counts[a.kind] = counts.get(a.kind, 0) + 1
-        if a.kind not in FREE + ("map",):
+        if a.kind not in FREE + ("map-bytes",):
             row = places.setdefault((a.kind, a.width, a.place), [0, a.value, a.value, set()])
             row[0] += 1
             row[2] = a.value
@@ -254,6 +271,7 @@ def main(argv=None):
     p.add_argument("file")
     p.add_argument("--allow", help="the file with the rules")
     p.add_argument("--none", action="store_true", help="no access at all")
+    p.add_argument("--closed", action="store_true", help="and no mapping is left at the end")
     args = parser.parse_args(argv)
 
     if args.command == "compare":
@@ -272,7 +290,7 @@ def main(argv=None):
     if bool(args.allow) == args.none:
         parser.error("check needs --allow or --none")
     rules = None if args.none else Rules(Path(args.allow).read_text(encoding="utf-8").splitlines())
-    lines = check(recording, rules)
+    lines = check(recording, rules, args.closed)
     print("\n".join(lines[:50]) if lines else f"{recording.header.entry}: every access is allowed")
     if len(lines) > 50:
         print(f"... {len(lines)} lines")

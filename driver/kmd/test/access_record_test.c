@@ -209,8 +209,9 @@ static const ULONGLONG BAR5 = 0xFE800000ull;
 static volatile ULONG* mapped;
 static CM_RESOURCE_LIST resources;
 static NTSTATUS APIENTRY RealInformation(HANDLE h, PDXGK_DEVICE_INFO i) { (void)h; i->TranslatedResourceList = &resources; return STATUS_SUCCESS; }
+static NTSTATUS readAnswer;             /* a failed read leaves the buffer of the caller as it was */
 static NTSTATUS APIENTRY RealRead(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
-{ (void)h; (void)t; memcpy(b, (UCHAR*)config + o, l); *n = l; return STATUS_SUCCESS; }
+{ (void)h; (void)t; *n = 0; if (readAnswer == STATUS_SUCCESS) { memcpy(b, (UCHAR*)config + o, l); *n = l; } return readAnswer; }
 static NTSTATUS APIENTRY RealWrite(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
 { (void)h; (void)t; Stored(); memcpy((UCHAR*)config + o, b, l); *n = l; return STATUS_SUCCESS; }
 
@@ -258,6 +259,17 @@ static void EveryForm(void)
     KeStallExecutionProcessor(50);
     interval.QuadPart = -10000;
     CHECK(NT_SUCCESS(KeDelayExecutionThread(KernelMode, FALSE, &interval)));
+}
+static void FailedReads(void)
+{
+    ULONG value = 0x55AA, count = 1;
+    UCHAR block[32] = {0};
+
+    readAnswer = STATUS_UNSUCCESSFUL;
+    CHECK(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, &value, 0x10, 4, &count) == STATUS_UNSUCCESSFUL);
+    CHECK(value == 0x55AA && count == 0);
+    CHECK(given->DxgkCbReadDeviceSpace(given->DeviceHandle, 0, block, 0x20, 32, &count) == STATUS_UNSUCCESSFUL);
+    readAnswer = STATUS_SUCCESS;
 }
 static void ReadOne(void) { (void)READ_REGISTER_ULONG(&mapped[2]); }
 static void Unmap(void) { ReadOne(); MmUnmapIoSpace((PVOID)mapped, 0x80000); }
@@ -349,6 +361,17 @@ static void EachForm(void)
     }
     /* Two accesses of one function have two places. */
     CHECK(Record(0, 8)->Site != Record(0, 11)->Site);
+}
+
+/* A read of the configuration space that failed keeps its extent, and never the old content of the buffer. */
+static void ReadsThatFail(void)
+{
+    ForgetFiles();
+    startBody = FailedReads;
+    CHECK(Start() == STATUS_SUCCESS);
+    startBody = NULL;
+    CHECK(fileCount == 1 && files[0].Head.Records == 2);
+    CHECK(IS(0, 0, BC250_ACCESS_CONFIG_READ, 4, 0x10, 0) && IS(0, 1, BC250_ACCESS_CONFIG_READ, 0, 0x20, 32));
 }
 
 /* The mapping of the start is in the recording of the stop, and gone after its unmap. */
@@ -499,6 +522,7 @@ int main(void)
     RefusedAdd();
     EachForm();
     LiveMappings();
+    ReadsThatFail();
     Nested();
     Failures();
     Full();
