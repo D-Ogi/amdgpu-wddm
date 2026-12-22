@@ -2,6 +2,7 @@
 #include "display_start.h"     /* BD-341: the display-start state */
 #include <string.h>
 #include <stdlib.h>
+#include <stdarg.h>
 #include "power_phase.h"
 #include "power_loss.h"
 typedef int NTSTATUS,BOOLEAN,DEVICE_POWER_STATE,POWER_ACTION;
@@ -46,8 +47,42 @@ static LONG InterlockedExchange(volatile LONG*p,LONG x){LONG old=*p;*p=x;return 
 static LONG InterlockedIncrement(volatile LONG*p){return ++*p;}
 static void*ExAllocatePool2(int f,size_t n,int t){(void)f;(void)t;return allocFail?NULL:malloc(n);}
 static void ExFreePoolWithTag(void*p,int t){(void)t;free(p);}
-/* A function, not an empty macro: the arguments are evaluated, as in the driver (a parameter used only in a log line is used). */
-static void GuardLog(const char*f,...){(void)f;}
+/* A function, not an empty macro: the arguments are evaluated, as in the driver (a parameter used only in a log line is used).
+ * The text is kept, so a test can read what the driver would write. One line of the log is one line of logText. */
+static char logText[8192];
+static void GuardLog(const char*f,...)
+{
+    va_list a;
+    size_t room,n=strlen(logText);
+    int wrote;
+    room=sizeof(logText)-n;
+    if (room<2) return;
+    va_start(a,f);
+    wrote=vsnprintf(logText+n,room-1,f,a);
+    va_end(a);
+    if (wrote<0) return;
+    n+=(size_t)wrote<room-1?(size_t)wrote:room-2;
+    logText[n]='\n';
+    logText[n+1]=0;
+}
+static void resetLog(void){logText[0]=0;}
+/* 1 when one line of the log holds both texts: the requirement that they are named together. */
+static int oneLineHas(const char*a,const char*b)
+{
+    const char*p=logText;
+    while (*p) {
+        const char*end=strchr(p,'\n');
+        size_t n=end?(size_t)(end-p):strlen(p);
+        char line[512];
+        if (n>=sizeof(line)) n=sizeof(line)-1;
+        memcpy(line,p,n);
+        line[n]=0;
+        if (strstr(line,a)&&strstr(line,b)) return 1;
+        if (!end) break;
+        p=end+1;
+    }
+    return 0;
+}
 static void StartHealthClose(BC250_DEVICE*d){(void)d;(void)note('H');}
 static void SmuOwnerStop(int*s){(void)s;(void)note('S');}
 static NTSTATUS WddmSuspendRetained(BC250_DEVICE*d){(void)d;return note('W');}
@@ -268,5 +303,33 @@ int main(void){BC250_DEVICE d;
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==0&&d.RetainedPowerPhase==2);resetTrace();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
  CHECK(!strcmp(trace,"scdvbtpigwh")&&strchr(trace,'o')==NULL);
+ // The S3 work, row 12: one log line of the resume names the system power action and the witness verdict
+ // together, so a log of a sleep reads apart from a log of a hibernation. The action comes from the way down
+ // (RetainedDownAction), because the action of the D0 IRP is not authoritative.
+ // A sleep whose power went: action 2, verdict 1.
+ setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,(POWER_ACTION)BC250_POWER_ACTION_SLEEP)==0&&d.RetainedPowerPhase==2);
+ CHECK(d.PowerWitnessArmed&&witnessReg==BC250_POWER_WITNESS_PATTERN);
+ resetTrace();resetLog();witnessReg=0;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
+ CHECK(oneLineHas("system action 2 (sleep)","witness verdict 1 (power lost)"));
+ // A hibernation whose power was kept: action 3, verdict 2. The same line, with the other two words.
+ setup(&d);d.PowerWitness=BC250_POWER_WITNESS_GC_SCRATCH_REG1;witnessReg=0;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,(POWER_ACTION)BC250_POWER_ACTION_HIBERNATE)==0);
+ resetTrace();resetLog();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
+ CHECK(oneLineHas("system action 3 (hibernate)","witness verdict 2 (power kept)"));
+ // A way down with no witness register at all: the line still names the action, and the verdict is "no proof".
+ setup(&d);
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,(POWER_ACTION)BC250_POWER_ACTION_SLEEP)==0&&!d.PowerWitnessArmed);
+ resetTrace();resetLog();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
+ CHECK(oneLineHas("system action 2 (sleep)","witness verdict 0 (no proof)"));
+ // A D1 without a sleep action: the action is named as neither of the two.
+ setup(&d);
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD1,0)==0&&d.RetainedPowerPhase==2);
+ resetTrace();resetLog();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
+ CHECK(oneLineHas("system action 0 (another action)","witness verdict 0 (no proof)"));
  printf("Power coordinator: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -156,6 +156,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     NTSTATUS status=STATUS_INVALID_DEVICE_STATE;
     LONG phase;
     BOOLEAN unsaved;
+    ULONG verdict=BC250_POWER_WITNESS_UNPROVEN;
     if (!Device || KeGetCurrentIrql()!=PASSIVE_LEVEL || !Device->Started || !Device->FullWddm)
         return STATUS_INVALID_DEVICE_STATE;
     if (State<PowerDeviceD0 || State>PowerDeviceD3) return STATUS_INVALID_PARAMETER;
@@ -228,7 +229,14 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     // BD-188 D-2: the witness first, before the SMU starts and before any restore step.
     // After an unsaved way down only "power lost" allows the restore: each block then takes its power-on software
     // state, and the normal restore below runs with the normal failure rule. Kept or no proof: FAILED, as before.
-    if (PowerWitnessTake(Device,unsaved)!=BC250_POWER_WITNESS_LOST && unsaved) {
+    verdict=PowerWitnessTake(Device,unsaved);
+    // The S3 work: the system action of the way down and the verdict in one line. A resume from sleep and a resume
+    // from hibernation take the same five steps, and a log must still say which one it was, because what the
+    // firmware does before this point differs. The action comes from the way down, not from this IRP.
+    GuardLog("power: resume: system action %lu (%s), witness verdict %lu (%s), way down %s",
+        (ULONG)Device->RetainedDownAction,Bc250PowerActionText((unsigned)Device->RetainedDownAction),
+        verdict,Bc250PowerWitnessText(verdict),unsaved ? "unsaved" : "saved");
+    if (verdict!=BC250_POWER_WITNESS_LOST && unsaved) {
         GuardLog("power: unsaved way down (failed steps 0x%02lX) and no proof of power loss: FAILED",
             Device->RetainedDownFailed);
         status=STATUS_DEVICE_HARDWARE_ERROR;
