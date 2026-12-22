@@ -87,6 +87,8 @@ namespace AmdgpuWddmControl
                 if (!req.DryRun && !Program.IsElevated())
                 {
                     Console.WriteLine("administrator rights are required for --nagi-usb build");
+                    // The window reads the out file, so it must name this refusal and not fall back to "unknown".
+                    WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"admin-required\"}");
                     return Program.NotElevated;
                 }
                 if (!req.DryRun && !req.ConfirmErase)
@@ -120,7 +122,10 @@ namespace AmdgpuWddmControl
                 };
                 var res = NagiUsbHost.RunBuild(buildReq, null, CancellationToken.None);
                 if (string.IsNullOrEmpty(req.OutFile)) Console.WriteLine(res.Output ?? "");
-                else if (!File.Exists(req.OutFile)) WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"unknown\"}");
+                // The builder writes this file itself for each of its own results. A missing file means the
+                // script could not run at all, and then the host's own code says more than "unknown".
+                else if (!File.Exists(req.OutFile))
+                    WriteOut(req.OutFile, "{\"Ok\":false,\"RefusalCode\":\"" + NagiUsbControl.SafeRefusalCode(res.RefusalCode) + "\"}");
                 return res.ExitCode;
             }
             return 2;

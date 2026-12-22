@@ -187,6 +187,17 @@ namespace AmdgpuWddmControl
         }
 
         // SHOULD-FIX-4: Localized plain-word refusal mapping (no raw English technical internals in UI).
+        // A refusal code that is safe to put in the JSON the elevated worker gives back to the window: our own
+        // codes are lower-case words with hyphens, and anything else becomes "unknown".
+        public static string SafeRefusalCode(string refusalCode)
+        {
+            if (string.IsNullOrWhiteSpace(refusalCode)) return "unknown";
+            string code = refusalCode.Trim();
+            foreach (char c in code)
+                if (!(c >= 'a' && c <= 'z') && c != '-') return "unknown";
+            return code;
+        }
+
         public static string FormatRefusalText(string refusalCode)
         {
             if (!string.IsNullOrWhiteSpace(refusalCode))

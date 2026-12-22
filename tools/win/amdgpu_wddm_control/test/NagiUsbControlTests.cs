@@ -131,5 +131,32 @@ static partial class UnitTests
         Check(usbTexts.Count >= 54 * Strings.Languages.Length, "nagi-usb: all 6 languages have all usb.* strings (" + usbTexts.Count + ")");
         var noInt = PlainWords.Findings(usbTexts).ToList();
         Equal(0, noInt.Count, "nagi-usb: all usb.* strings pass PlainWords G-NOINT (" + string.Join("; ", noInt) + ")");
+
+        // 7. BD-604: each refusal the builder and this worker can report has a text in each language, so that
+        // none of them reaches the window as the unknown-refusal sentence.
+        string[] reportedCodes =
+        {
+            "step-verify", "step-format", "step-copy-iso", "step-split-image", "step-stage-efi",
+            "step-stage-driver", "admin-required", "confirm-required", "winpe-missing"
+        };
+        string savedForCodes = Strings.Language;
+        try
+        {
+            foreach (var lang in Strings.Languages)
+            {
+                Strings.Language = lang;
+                foreach (var code in reportedCodes)
+                    Check(Strings.Has("usb.refuse." + code), "nagi-usb: " + lang + " names the refusal " + code);
+            }
+        }
+        finally { Strings.Language = savedForCodes; }
+
+        // 8. BD-604: the worker puts a refusal code in the JSON the window reads, so only our own code shape
+        // goes through, and an empty or strange value becomes the unknown code.
+        Equal("step-format", NagiUsbControl.SafeRefusalCode("step-format"), "nagi-usb: SafeRefusalCode keeps our own code");
+        Equal("unknown", NagiUsbControl.SafeRefusalCode(null), "nagi-usb: SafeRefusalCode of nothing is unknown");
+        Equal("unknown", NagiUsbControl.SafeRefusalCode("  "), "nagi-usb: SafeRefusalCode of blank text is unknown");
+        Equal("unknown", NagiUsbControl.SafeRefusalCode("step\"format"), "nagi-usb: SafeRefusalCode refuses a quote");
+        Equal("unknown", NagiUsbControl.SafeRefusalCode("Step-Format"), "nagi-usb: SafeRefusalCode refuses capital letters");
     }
 }
