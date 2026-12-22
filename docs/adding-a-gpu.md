@@ -6,6 +6,11 @@ Board-specific logic stays behind positive board identification for custom-firmw
 Do not place board addresses, carveout assumptions, or clock tables inside shared WDDM, GFX, or DCN paths.
 Unknown PCI devices and unknown boards fail closed with zero per-IP or board capabilities.
 
+A device with block versions that the driver does not have is a new family.
+[ADR 0022](adr/0022-more-gpu-families-in-one-driver.md) gives the design for it.
+It uses the complete AMD block files in a library of their own, admission in three steps, and one inventory object for each adapter.
+The tables below describe the present code.
+
 ## Architecture boundaries
 
 Keep these two layers separate in every change:

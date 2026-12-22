@@ -1,6 +1,6 @@
 # ADR 0021: separate board policy, chip mechanisms and adapter state
 
-Status: Accepted, 2026-10-10.
+Status: Accepted, 2026-10-10. Amended by [ADR 0022](0022-more-gpu-families-in-one-driver.md), 2026-12-22: the rules for the block files of a new family.
 
 This decision defines internal boundaries for future AMD GPU support.
 It adds no PCI ID and makes no claim of support for a second chip or concurrent adapters.
@@ -62,7 +62,8 @@ Use immutable chip descriptions with runtime state under each adapter.
 Derive topology and memory geometry from authoritative runtime sources where available.
 Keep those values separate from templates, firmware versions and enabled CU masks.
 
-Use the existing amdgpu shim and versioned blocks for graphics, SDMA, memory/VM, PSP, SMU and display.
+For Cyan Skillfish, use the existing amdgpu shim and versioned blocks for graphics, SDMA, memory/VM, PSP, SMU and display.
+A new family may compile unmodified MIT block files of AMD in an isolated library, under its own decision record.
 Retain explicit initialization dependencies and per-instance completion state for failure unwind, stop, suspend and resume.
 Unsupported reset operations return an explicit unsupported result.
 An architecture label such as `gfx10` is not enough to select all registers and firmware.
@@ -70,6 +71,9 @@ An architecture label such as `gfx10` is not enough to select all registers and 
 Initially describe only the existing Cyan Skillfish implementation.
 Preserve `SOC15_REG_OFFSET`, original register headers and upstream revision records.
 Do not introduce guessed descriptors for untested chips or a general Linux compatibility layer.
+Unmodified MIT block files of AMD may stand on a closed list of services.
+Each service has an owner, a stated IRQL, a stated wait and a test.
+A missing service stops with its name. It never reports a success.
 
 ### Adapter ownership is explicit
 
