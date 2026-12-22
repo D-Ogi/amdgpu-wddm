@@ -13,9 +13,11 @@ KMD = '#include "bc250kmd.h"\n'
 
 class Rules(unittest.TestCase):
     def found(self, **files):
-        tree = {af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);"}
-        tree.update({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()})
-        return af.check(tree)
+        return self.found_in({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()})
+
+    def found_in(self, files):
+        return af.check({af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);",
+                         "driver/kmd/bc250kmd.h": '#include "access_hook.h"\n', **files})
 
     def test_a_recorded_function_behind_the_hook_is_accepted(self):
         self.assertEqual(self.found(a_c=KMD + "x = READ_REGISTER_ULONG(&d->Mmio[4]);"), [])
@@ -44,12 +46,34 @@ class Rules(unittest.TestCase):
     def test_a_source_without_the_hook_is_refused(self):
         self.assertTrue(self.found(a_c='#include "smu.h"\nKeStallExecutionProcessor(1);'))
         self.assertEqual(self.found(a_c='#include "smu.h"\n// KeStallExecutionProcessor\n'), [])
+        self.assertTrue(self.found(a_c="KeStallExecutionProcessor(1);\n" + KMD))
+        self.assertTrue(self.found(a_c="/*\n" + KMD + "*/\nKeStallExecutionProcessor(1);"))
 
     def test_a_header_before_the_hook_is_refused(self):
         header = "static void w(void) { KeStallExecutionProcessor(10); }"
         self.assertEqual(self.found(tmds_h=header, a_c=KMD + '#include "tmds.h"\n'), [])
         self.assertTrue(self.found(tmds_h=header, a_c='#include "tmds.h"\n' + KMD))
         self.assertTrue(self.found(tmds_h=header, a_c='#include "tmds.h"\n'))
+        self.assertTrue(self.found(tmds_h=header, a_c='#include <sub/tmds.h>\n' + KMD))
+
+    def test_a_header_behind_other_headers_is_found(self):
+        chain = {"tmds_h": "KeStallExecutionProcessor(10);", "timing_h": '#include "tmds.h"\n#include "mode.h"\n',
+                 "mode_h": '#include "timing.h"\n'}                                 # the two include each other
+        self.assertEqual(self.found(**chain, a_c=KMD + '#include "mode.h"\n'), [])
+        found = self.found(**chain, a_c='#include "ntddk.h"\n#include "mode.h"\n' + KMD)
+        self.assertEqual(len(found), 1)
+        self.assertIn("driver/kmd/a.c:2: order, driver/kmd/tmds.h", found[0])
+        self.assertTrue(self.found(**chain, bc250kmd_h='#include "mode.h"\n#include "access_hook.h"\n', a_c=KMD))
+
+    def test_a_header_can_bring_the_hook(self):
+        for timing in (KMD + "KeStallExecutionProcessor(10);", '#include "mode.h"\nKeStallExecutionProcessor(10);'):
+            self.assertEqual(self.found(timing_h=timing, mode_h=KMD, a_c='#include "timing.h"\n'), [])
+
+    def test_two_headers_with_one_name_count_both(self):
+        use, plain = "KeStallExecutionProcessor(1);", "/* nothing */"
+        for first, second, refused in ((KMD, plain, True), (KMD, KMD, False), (KMD, use, True), (plain, plain, True)):
+            files = {"driver/kmd/part.h": first, "driver/shim/x/part.h": second, "driver/kmd/a.c": '#include "part.h"\n' + use}
+            self.assertEqual(bool(self.found_in(files)), refused, (first, second))
 
     def test_the_register_file_is_not_read_through_its_pointer(self):
         for text in ("x = d->Mmio[4];", "d->Mmio[4] = x;", "x = c->Device->Mmio [n];", "x = (d->Mmio[4]);"):

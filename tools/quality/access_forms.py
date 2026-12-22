@@ -7,8 +7,8 @@ goes past it:
   form     a function that touches the hardware and is not in access_hook.h
   bypass   a recorded function without its argument list, as in `(READ_REGISTER_ULONG)(p)` or `f = MmUnmapIoSpace`:
            the macro of access_hook.h does not replace it
-  hook     a source that uses a recorded function without bc250kmd.h or access_hook.h
-  order    a source that includes a header with a recorded function before the hook
+  order    a recorded function that the compiler reads before access_hook.h: in the source itself, or in a file that
+           comes with an #include, through any number of other files
   pointer  an access to the register file through the pointer itself, as in `Device->Mmio[n] = v`
 
 It reads the text of the production sources, all conditional branches; comments and strings do not count. A copy to
@@ -20,7 +20,6 @@ from pathlib import Path
 
 HOOK = "driver/kmd/access_hook.h"
 RECORDER = "driver/kmd/access_record.c"
-HOOK_HEADERS = ("bc250kmd.h", "access_hook.h")
 ROOTS = ("driver/kmd", "driver/shim", "driver/common", "driver/state", "driver/amdgpu-import", "third_party/linux-amdgpu",
          "third_party/libdrm")          # the directories that driver/kmd/build.ps1 compiles or includes
 PARTS = (".h", ".inc")                  # a file that another one includes
@@ -33,7 +32,7 @@ FAMILIES = re.compile(
     r"KeDelayExecutionThread")
 LEX = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
 
-INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*"([^"]+)"', re.M)
+INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 POINTER = re.compile(r"&?[ \t]*(?:\b\w+(?:->|\.))+Mmio[ \t]*\[")
 CALL = re.compile(r"\s*\(")
 
@@ -41,6 +40,10 @@ CALL = re.compile(r"\s*\(")
 def code(text):
     """The text without comments, strings and characters. Every line keeps its number."""
     return LEX.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+
+
+def name_of(path):
+    return path.rsplit("/", 1)[-1]
 
 
 def recorded(hook):
@@ -61,12 +64,38 @@ def check(files):
     """`files`: path -> text. Returns the findings as lines of text."""
     names = recorded(files[HOOK])
     word = re.compile(rf"\b(?:{'|'.join(sorted(names))}|{FAMILIES.pattern})\b")
-    # The large register headers of AMD have none of these words. Only a file that has one is read without its comments.
-    text = {path: code(body) if word.search(body) or "Mmio" in body else ""
+    # Only a file with one of these words or with an #include is read without its comments. The large register headers of
+    # AMD have neither.
+    text = {path: code(body) if word.search(body) or "Mmio" in body or INCLUDE.search(body) else ""
             for path, body in files.items() if path not in (HOOK, RECORDER)}
     words = {path: list(word.finditer(body)) for path, body in text.items()}
-    users = {path for path, hits in words.items() if any(m[0] in names for m in hits)}
-    headers = {path.rsplit("/", 1)[-1] for path in users if path.endswith(PARTS)}
+    # What the compiler reads in each file, in the order of the text: the name of an included file, and None for a
+    # recorded function. An #include inside of a comment is not in `text`.
+    steps = {path: sorted([(m.start(), name_of(m[1])) for m in INCLUDE.finditer(files[path])
+                           if body[m.start():m.end()].strip()]
+                          + [(m.start(), None) for m in words[path] if m[0] in names], key=lambda step: step[0])
+             for path, body in text.items()}
+    parts = {}                              # the name of a file -> the files that have it, in different directories
+    for path in text:
+        parts.setdefault(name_of(path), []).append(path)
+
+    def first(name, seen):
+        """What comes first behind an #include: HOOK, the path of a file that uses a recorded function, or None. Each
+        file counts one time, like behind an include guard."""
+        if name == name_of(HOOK):
+            return HOOK
+        # This gate does not know which of two files with one name the compiler takes. So it reads each of them as the
+        # only one, a use counts in any of them, and the hook only when all of them have it.
+        before, answers = set(seen), []
+        for path in parts.get(name, ()):
+            if path not in before:
+                read = before | {path}
+                inside = (path if inner is None else first(inner, read) for _, inner in steps[path])
+                answers.append(next(filter(None, inside), None))
+                seen.update(read)
+        used = [answer for answer in answers if answer not in (None, HOOK)]
+        return used[0] if used else HOOK if answers and None not in answers else None
+
     found = []
     for path, body in text.items():
         def line(offset):
@@ -81,13 +110,15 @@ def check(files):
                 found.append(f"{line(m.start())}: pointer {m[0].strip()} reads or writes the register file directly")
         if not path.endswith(".c"):
             continue
-        includes = [(m.start(), m[1].rsplit("/", 1)[-1]) for m in INCLUDE.finditer(files[path])]
-        hook = next((at for at, name in includes if name in HOOK_HEADERS), None)
-        if path in users and hook is None:
-            found.append(f"{path}: hook missing, include access_hook.h")
-        for at, name in includes:
-            if name in headers and name not in HOOK_HEADERS and (hook is None or at < hook):
-                found.append(f"{line(at)}: order, {name} uses a recorded function and comes before the hook")
+        seen = {path}
+        for at, name in steps[path]:
+            user = path if name is None else first(name, seen)
+            if user == HOOK:
+                break
+            if user:
+                found.append(f"{line(at)}: order, {user} uses a recorded function before {HOOK}")
+            if user == path:
+                break                       # one line for the uses of the source itself
     return found
 
 
