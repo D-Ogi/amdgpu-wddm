@@ -120,7 +120,9 @@ static void GuardStage(unsigned stage){(void)stage;}
 // Only the BD-195 power transition cases enable the connector; they count its commits and choose the answer.
 static NTSTATUS ConnectorVidPn(BC250_DEVICE* d,void* h,const void* e,BOOLEAN commit,BOOLEAN* supported,
     ULONG pathFlags,BC250_PATH_RESULT* result)
-{(void)d;(void)h;(void)e;(void)supported;(void)pathFlags;if(!testConnectorEnabled || !commit){UnexpectedConnector();return STATUS_NOT_SUPPORTED;}
+{(void)d;(void)h;(void)e;(void)supported;if(!testConnectorEnabled || !commit){UnexpectedConnector();return STATUS_NOT_SUPPORTED;}
+    /* The wire bit depth and HDR10 state the commit decoded travel to the link in these flags. */
+    testConnectorCommitFlags=pathFlags;
     testConnectorCommits++;connectorCommitDepth=healthDepth;
     if(result){RtlZeroMemory(result,sizeof(*result));result->Owner=BC250_PATH_OWNER_CONNECTOR;
         result->Status=testConnectorCommitStatus;

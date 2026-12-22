@@ -13,7 +13,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $env:TEMP="$Root\scratch\tmp"; $env:TMP=$env:TEMP
 & python "$PSScriptRoot\generate_dcn_observe_test.py" --source $Source --out "$Out\dcn_observe_actual.c"
 if($LASTEXITCODE -ne 0){throw 'Source extraction failed'}
-& $cl /nologo /TC /std:c11 /W4 /WX /O2 /MT -fuse-ld=lld "/I$repo\driver\kmd" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/Fo$Out\" "/Fe$Out\dcn_observe_test.exe" "$Out\dcn_observe_actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
+& $cl /nologo /TC /std:c11 /W4 /WX /O2 /MT -fuse-ld=lld "/I$repo\driver\kmd" "/I$PSScriptRoot" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/Fo$Out\" "/Fe$Out\dcn_observe_test.exe" "$Out\dcn_observe_actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
 if($LASTEXITCODE -ne 0){throw 'Host build failed'}
 & "$Out\dcn_observe_test.exe"
 exit $LASTEXITCODE

@@ -72,6 +72,10 @@ static void BoardMemoryProbeRequest(BC250_DEVICE*d,BC250_ESCAPE_BOARD_MEMORY_PRO
 /* These separate diagnostics share the dispatcher prefix, but an observer request must never call them. */
 static void BoardProviderCaps(BC250_DEVICE*d,void*p,ULONG n,ULONG f){(void)d;(void)p;(void)n;(void)f;others++;}
 static void WaveEscape(BC250_DEVICE*d,BC250_ESCAPE_WAVES*p,ULONG f){(void)d;(void)p;(void)f;others++;}
+/* The typed CEC surface (escape 40) shares the dispatcher prefix as well. Its handler lives in
+   connector_link.c, which this gate does not extract; the shared stand-in keeps its contract and
+   records the call, so a request of this gate that lands there is seen. */
+#include "escape_cec_stub.h"
 /* TIMING_SOURCE */
 /* ACTUAL_SOURCE */
 static void Prepare(BC250_ESCAPE_DCN_OBSERVE*o)
@@ -163,6 +167,17 @@ int main(void)
         CHECK(Bc250Escape(&d,&he)==STATUS_ACCESS_DENIED);CHECK(hipUploads==1 && reads==0);
         he.PrivateDriverDataSize=7;
         CHECK(Bc250Escape(&d,&he)==STATUS_INVALID_PARAMETER);CHECK(hipUploads==1 && reads==0);
+    }
+    /* No request of this gate belongs to the CEC surface, so none may land in its handler. A CEC packet of
+       its own does land there, which keeps that check honest: the route exists and the gate stays off it. */
+    CHECK(TestCec.Calls==0);
+    {
+        BC250_ESCAPE_CEC c={0};DXGKARG_ESCAPE ce={&c,sizeof(c),{8},0};
+        c.Magic=BC250_ESCAPE_MAGIC;c.Command=BC250_ESCAPE_RUN_CEC;c.AbiVersion=BC250_CEC_ABI;
+        reads=0;others=0;d.RetainedPowerPhase=0;
+        CHECK(Bc250Escape(&d,&ce)==STATUS_SUCCESS && TestCec.Calls==1 && !reads && !others);
+        CHECK(TestCec.Device==&d && TestCec.Data==&c);
+        TestCecReset();
     }
     printf("DCN observer: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -1,4 +1,4 @@
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn,
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn,[switch]$Lab,
     [ValidateSet('','HealthIgnoresPowerOff','HealthIgnoresConnector','AudioOnFailure','PathAdmitsAnyTarget','OwnerAlwaysStatic')][string]$CommitMutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -137,7 +137,11 @@ $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-O
 $sdk=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp\c'
 $libs=Join-Path $Root 'toolchain\nuget\microsoft.windows.sdk.cpp.x64\c'
 $cl=Join-Path $msvc.FullName 'bin\Hostx64\x64\cl.exe'
-& $cl /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\kmd" "/I$repo\driver\kmd\test" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/Fo$Out\" "/Fe$Out\timing_test.exe" "$Out\test.c" "$repo\driver\kmd\dcn_scale.c" "$repo\driver\shim\bc250_scaler_buffer.c" "$repo\driver\shim\bc250_scaler_filter.c" "$repo\driver\kmd\display_io.c" "$repo\driver\kmd\edid.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
+$flavour=@()
+# The display IP row admits HDR10 as a witness state, which only the lab flavour takes. The wire decode
+# and the 10 bpc commit have no admitted path without it, so that flavour has its own pass.
+if($Lab){$flavour=@('/DAMDGPU_WDDM_LAB_FLAVOUR=1')}
+& $cl /nologo /TC /W4 /WX /O2 /MT @flavour "/I$repo\driver\kmd" "/I$repo\driver\kmd\test" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/Fo$Out\" "/Fe$Out\timing_test.exe" "$Out\test.c" "$repo\driver\kmd\dcn_scale.c" "$repo\driver\shim\bc250_scaler_buffer.c" "$repo\driver\shim\bc250_scaler_filter.c" "$repo\driver\kmd\display_io.c" "$repo\driver\kmd\edid.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
 if($LASTEXITCODE -ne 0){throw 'host build failed'}
 . "$PSScriptRoot\host_native.ps1"
 Exit-NativeTest "$Out\timing_test.exe"
