@@ -165,6 +165,53 @@ static void TestTable(void)
     }
 }
 
+/* The driver takes the first row that matches. So of two rows that can take the same function the first one is the
+ * narrower one: it has each condition of the other row and at least one more. Any other order hides a board. */
+static int InOrder(const BC250_DEVICE_PROFILE* rows, unsigned count)
+{
+    unsigned i, j;
+    for (i = 0; i < count; i++) for (j = i + 1; j < count; j++) {
+        const BC250_DEVICE_PROFILE* first = &rows[i];
+        const BC250_DEVICE_PROFILE* other = &rows[j];
+        const unsigned both = first->MatchFlags & other->MatchFlags;
+        if (first->PciVendor != other->PciVendor || first->PciDevice != other->PciDevice) continue;
+        if ((both & BC250_MATCH_SUBSYSTEM) != 0u && first->Subsystem != other->Subsystem) continue;
+        if ((both & BC250_MATCH_REVISION) != 0u && first->Revision != other->Revision) continue;
+        if (both != other->MatchFlags || first->MatchFlags == other->MatchFlags) return 0;
+    }
+    return 1;
+}
+static BC250_DEVICE_PROFILE Row(USHORT device, unsigned flags, unsigned subsystem, unsigned revision)
+{
+    BC250_DEVICE_PROFILE row = { 0x1002u, 0u, "a row" };
+    row.PciDevice = device; row.MatchFlags = flags; row.Subsystem = subsystem; row.Revision = revision;
+    return row;
+}
+static int Pair(BC250_DEVICE_PROFILE first, BC250_DEVICE_PROFILE second)
+{
+    BC250_DEVICE_PROFILE rows[2];
+    rows[0] = first; rows[1] = second;
+    return InOrder(rows, 2u);
+}
+static void TestOrder(void)
+{
+    const BC250_DEVICE_PROFILE every = Row(0x15BFu, 0u, 0u, 0u);
+    const BC250_DEVICE_PROFILE subsystem = Row(0x15BFu, BC250_MATCH_SUBSYSTEM, 0x381217AAu, 0u);
+    const BC250_DEVICE_PROFILE revision = Row(0x15BFu, BC250_MATCH_REVISION, 0u, 4u);
+    const BC250_DEVICE_PROFILE board = Row(0x15BFu, BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 4u);
+
+    CHECK(InOrder(g_Bc250DeviceProfiles, sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0])));
+    CHECK(Pair(board, subsystem) && Pair(board, revision) && Pair(board, every) && Pair(subsystem, every) && Pair(revision, every));
+    CHECK(!Pair(subsystem, board)); CHECK(!Pair(revision, board)); CHECK(!Pair(every, board));
+    CHECK(!Pair(every, subsystem)); CHECK(!Pair(every, revision));
+    /* Both of these rows take a board with the subsystem of the one and the revision of the other: no order is right. */
+    CHECK(!Pair(subsystem, revision)); CHECK(!Pair(revision, subsystem));
+    CHECK(!Pair(board, board)); CHECK(!Pair(every, every));
+    /* Rows without a common function stand in any order. */
+    CHECK(Pair(subsystem, Row(0x15BFu, BC250_MATCH_SUBSYSTEM, 0x381317AAu, 0u)));
+    CHECK(Pair(revision, Row(0x15BFu, BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 5u)));
+    CHECK(Pair(every, Row(0x15C8u, BC250_MATCH_REVISION, 0u, 4u)) && Pair(every, Row(0x15C8u, 0u, 0u, 0u)));
+}
 static void Refused(const WCHAR* first, NTSTATUS status, PCWSTR step)
 {
     const BC250_DEVICE_PROFILE* row = g_Bc250DeviceProfiles;
@@ -216,6 +263,7 @@ int main(void)
     TestParse();
     TestDecision();
     TestTable();
+    TestOrder();
     TestKernel();
     printf("device_admission_test: %u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

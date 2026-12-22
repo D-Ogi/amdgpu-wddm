@@ -21,7 +21,7 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 }
 switch($Mutation) {
     'row'       {$admission=Edit $admission 'return BC250_ADMISSION_NO_ROW;' '{ *row = rows; return BC250_ADMISSION_ADMITTED; }'}
-    'board'     {$profiles=Edit $profiles '(rows[i].MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u' '(rows[i].MatchFlags & 0u) != 0u'}
+    'board'     {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u' '(row->MatchFlags & 0u) != 0u'}
     'procedure' {$admission=Edit $admission 'if (Bc250StartProcedureOf(found) == BC250_PROCEDURE_NONE) return BC250_ADMISSION_NO_PROCEDURE;' ''}
     'ending'    {$admission=Edit $admission 'if (at >= characters || text[at] != 0) return 0;' ''}
 }

@@ -558,6 +558,12 @@ Check 'device-admission-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd
 Check 'device-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-board-control" -Mutation board }
 Check 'device-admission-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-procedure-control" -Mutation procedure }
 Check 'device-admission-ending-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-ending-control" -Mutation ending }
+Check 'start-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission" }
+Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }
+Check 'start-admission-length-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-length-control" -Mutation length }
+Check 'start-admission-list-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-list-control" -Mutation list }
+Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
+Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
 Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }
 Check 'access-record-reader' { $env:TEMP=(New-Item -ItemType Directory -Force "$Out\access-record-reader").FullName; $env:TMP=$env:TEMP; & python -B -m unittest discover -s "$repo\tools\trace" -p 'test_access_record.py' }
 Check 'access-record' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record" }
@@ -1001,6 +1007,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # the start before it.
   @{n='start-record-no-cold-reserve-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoColdReserveCheck');Fails=$true}
   @{n='start-record-no-identity-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoIdentityCheck');Fails=$true}
+  @{n='start-record-no-resource-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoResourceCheck');Fails=$true}
  @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
   @{n='start-record-no-start-output';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoStartOutput');Fails=$true}
   # WDDM 2.6: the start record in memory and the AddDevice record, which DxgkDdiCollectDiagnosticInfo reads.

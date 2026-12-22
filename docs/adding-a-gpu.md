@@ -44,7 +44,9 @@ Read [docs/01-evidence-rules.md](01-evidence-rules.md) and [CLAUDE.md](../CLAUDE
 
 - Add the PCI device row to `driver/kmd/device_profile.h` with `BC250_PLATFORM_GENERIC_AMD` (or the matching platform kind) and exact IP versions. Keep `BC250_CU_UNLOCK_NONE` unless the part requires a tested CU unlocker.
 - When the row is for one board only, set `MatchFlags`, `Subsystem`, and `Revision` in it. Then no other board of the same chip starts.
+- The driver takes the first row that matches. Of two rows that can match the same function, put the narrower one first. It must have each condition of the other row and at least one more. The host test of the device admission checks this order.
 - A row alone does not start a device. `Bc250StartProcedureOf` (`driver/kmd/device_profile.h`) must have a start procedure for the block versions of the row. Until then `AddDevice` refuses the device with the step `StartProcedure`.
+- `StartDevice` checks the function again before the first mapping. With `EnableMmio` = 1, as the INF sets it, Windows must give a memory range with the length of the register BAR. Then the vendor, the device, the revision, and the subsystem that the function itself gives must match the row.
 - Add the matching row in `driver/kmd/asic_ip.h`. Keep `MeasuredCaps` and `QueueResetMeasuredCaps` (`device_profile.h`) in sync at `0u` until queue reset passes on that exact PCI ID.
 - Map the PCI `DeviceId` in `Bc250DcnCapsForPci` (`driver/kmd/dcn_caps.h`). If the part adds a new display IP version, add its `BC250_DCN_VERSION` value and `BC250_DCN_CAPS` row from upstream Linux `dc/resource/` sources.
 - Keep every unmeasured display capability (`Nv12`, `Primary32`, `Primary64`, `SetTimings`, `ScaledPlane0`) at `NONE` or `WITNESS` until real hardware tests pass.
@@ -68,6 +70,7 @@ Every pull request that adds or edits board or per-IP tables must pass the relev
 ```powershell
 pwsh driver\kmd\test\run_device_profile.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-profile
 pwsh driver\kmd\test\run_device_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-admission
+pwsh driver\kmd\test\run_start_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-start-admission
 pwsh driver\kmd\test\run_board_identity.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-identity
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider-mut -Mutation admission

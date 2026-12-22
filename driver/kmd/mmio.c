@@ -41,38 +41,51 @@ static BOOLEAN InTable(_In_reads_(Count) const unsigned long* Table, ULONG Count
     return FALSE;
 }
 
+// Did Windows give this device a memory range that can be the register BAR? It has the length of BAR5, and it is below
+// 4 GiB because BAR5 has 32 bits. Address is where it must begin, 0 for any place. WDM gives exactly one full
+// descriptor (Microsoft, CM_RESOURCE_LIST). Another number is not a list that this driver knows, and a second
+// descriptor would not be at List[1], because each one has its own length.
+static BOOLEAN HasRegisterRange(_In_ const BC250_DEVICE* Device, ULONG Address)
+{
+    const CM_RESOURCE_LIST* list = Device->DeviceInfo.TranslatedResourceList;
+    ULONG i;
+
+    if (list == NULL || list->Count != 1) return FALSE;
+    for (i = 0; i < list->List[0].PartialResourceList.Count; i++)
+    {
+        const CM_PARTIAL_RESOURCE_DESCRIPTOR* d = &list->List[0].PartialResourceList.PartialDescriptors[i];
+        if (d->Type == CmResourceTypeMemory && d->u.Memory.Length == BC250_BAR5_LENGTH &&
+            d->u.Memory.Start.HighPart == 0 && d->u.Memory.Start.LowPart != 0 &&
+            (Address == 0 || d->u.Memory.Start.LowPart == Address)) return TRUE;
+    }
+    return FALSE;
+}
+
+// ADR 0022: the resources from Windows, before any access to the function. A device without the register range is not
+// one of our table, whatever its hardware ID says. With a closed gate the driver maps no register and needs none.
+NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device)
+{
+    if (GuardReadSetting(L"EnableMmio", 0) != 1 || HasRegisterRange(Device, 0)) return STATUS_SUCCESS;
+    GuardLog("start: Windows gave no register range of 0x%X bytes, refused before any access", BC250_BAR5_LENGTH);
+    return STATUS_DEVICE_CONFIGURATION_ERROR;
+}
+
 // The register BAR is identified twice, independently: by what PCI config space says BAR5 holds, and by a
 // memory resource of the expected length at that very address in the list PnP translated for us. If the two
 // do not agree, nothing is mapped.
 static NTSTATUS FindRegisterBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start)
 {
     ULONG bar = 0, read = 0;
-    PCM_RESOURCE_LIST list = Device->DeviceInfo.TranslatedResourceList;
     NTSTATUS status;
-    ULONG i, j;
 
     Start->QuadPart = 0;
     status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &bar,
                                                 PCI_BAR0_OFFSET + 4 * BC250_BAR5_INDEX, sizeof(bar), &read);
     if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
     if ((bar & 1) != 0 || (bar & ~0xFul) == 0) return STATUS_DEVICE_CONFIGURATION_ERROR;   // I/O space or empty
-    if (list == NULL) return STATUS_DEVICE_CONFIGURATION_ERROR;
-
-    for (i = 0; i < list->Count; i++)
-    {
-        PCM_PARTIAL_RESOURCE_LIST partial = &list->List[i].PartialResourceList;     // one full descriptor on PCI
-        for (j = 0; j < partial->Count; j++)
-        {
-            PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[j];
-            if (d->Type == CmResourceTypeMemory && d->u.Memory.Length == BC250_BAR5_LENGTH &&
-                d->u.Memory.Start.HighPart == 0 && d->u.Memory.Start.LowPart == (bar & ~0xFul))
-            {
-                *Start = d->u.Memory.Start;
-                return STATUS_SUCCESS;
-            }
-        }
-    }
-    return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (!HasRegisterRange(Device, bar & ~0xFul)) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    Start->LowPart = bar & ~0xFul;
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)

@@ -243,6 +243,7 @@ $script:StartRecordStatusNames = @{
     'C000000E' = 'STATUS_NO_SUCH_DEVICE'
     'C0000022' = 'STATUS_ACCESS_DENIED'
     'C000009A' = 'STATUS_INSUFFICIENT_RESOURCES'
+    'C000009C' = 'STATUS_DEVICE_DATA_ERROR'
     'C00000A3' = 'STATUS_DEVICE_NOT_READY'
     'C0000182' = 'STATUS_DEVICE_CONFIGURATION_ERROR'
     'C0000184' = 'STATUS_INVALID_DEVICE_STATE'
@@ -254,6 +255,8 @@ $script:StartRecordStatusNames = @{
 # What a step means to somebody who does not read our sources. A step without a line here prints its name alone.
 $script:StartRecordStepWords = @{
     'DxgkCbGetDeviceInformation'    = 'Windows would not describe the graphics device to the driver'
+    'DeviceResources'               = 'Windows did not give the graphics device the memory range that this driver needs'
+    'DeviceIdentity'                = 'the graphics device is not the one that this driver was installed for'
     'AcquirePostDisplayOwnership'   = 'Windows would not hand the firmware display over to the driver'
     'PostDisplayGeometry'           = 'the firmware handed over no display: no screen size and no framebuffer address'
     'DisplayMapFramebuffer'         = 'the driver could not map the firmware framebuffer'

@@ -103,32 +103,53 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
 
 static void NoteInterruptResource(_Inout_ BC250_DEVICE* Device);
 
+// One field of the PCI configuration header, at most four bytes. A read that gives fewer is a failure, and *Value is 0.
+static NTSTATUS PnpReadConfig(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Bytes, _Out_ ULONG* Value)
+{
+    ULONG value = 0, read = 0;
+    NTSTATUS status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &value,
+                                                         Offset, Bytes, &read);
+    if (NT_SUCCESS(status) && read != Bytes) status = STATUS_DEVICE_DATA_ERROR;
+    *Value = NT_SUCCESS(status) ? value : 0;
+    return status;
+}
+
 // The PCI id as configuration dword 0 holds it (vendor low, device high), for the per-IP decisions: the queue resets
 // (asic_ip.h) and the capability row (gpu_capabilities.h, BD-332) of wddm.c, and the power-loss witness of power.c
 // (BD-188 D-2). Before WddmStart, which reads PciId.
 //
-// The row was chosen at AddDevice from the text of Windows. The function itself must agree: a read that fails, or one
-// that gives another chip, means that the function behind this device object is not the one that was admitted. The
-// start then ends here, with nothing mapped.
+// The row was chosen at AddDevice from the text of Windows. The function itself must agree with the whole row: a read
+// that fails, or one that gives another chip or another board, means that the function behind this device object is
+// not the one that was admitted. The start then ends here, with nothing mapped.
 static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
 {
-    ULONG pci = 0, bytes = 0;
-    NTSTATUS read = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
-                                                       sizeof(pci), &bytes);
-    Device->PciId = NT_SUCCESS(read) && bytes == sizeof(pci) ? pci : 0;
-    if (Device->PciId != ((ULONG)Device->Profile->PciVendor | (ULONG)Device->Profile->PciDevice << 16)) {
-        GuardLog("start: PCI %04lX:%04lX (read 0x%08X) is not the admitted %04X:%04X, refused before any mapping",
-                 Device->PciId & 0xFFFFu, Device->PciId >> 16, read, (UINT)Device->Profile->PciVendor,
-                 (UINT)Device->Profile->PciDevice);
-        return NT_SUCCESS(read) ? STATUS_DEVICE_CONFIGURATION_ERROR : read;
+    BC250_PCI_IDENTITY id;
+    ULONG revision = 0, subsystem = 0;
+    NTSTATUS status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, VendorID), sizeof(ULONG), &Device->PciId);
+
+    // The rest of the header only of a chip that is the right one.
+    if (Device->PciId == ((ULONG)Device->Profile->PciVendor | (ULONG)Device->Profile->PciDevice << 16)) {
+        status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, RevisionID), sizeof(UCHAR), &revision);
+        if (NT_SUCCESS(status))
+            status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.SubVendorID), sizeof(ULONG), &subsystem);
+    }
+    id.Vendor = Device->PciId & 0xFFFFu;
+    id.Device = Device->PciId >> 16;
+    id.Subsystem = subsystem;
+    id.Revision = revision;
+    if (!NT_SUCCESS(status) || !Bc250DeviceProfileTakes(Device->Profile, &id)) {
+        GuardLog("start: PCI %04X:%04X subsystem %08X revision %02X (read 0x%08X) does not match %s, "
+                 "refused before any mapping", id.Vendor, id.Device, id.Subsystem, id.Revision, status,
+                 Device->Profile->ChipName);
+        return NT_SUCCESS(status) ? STATUS_DEVICE_CONFIGURATION_ERROR : status;
     }
     (void)Ps5PlatformBind(Device);
     Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN != 0ul ? Device->Profile->DefaultDpAudioN
                                                                    : BC250_DPAUDIO_AUD_N_DEFAULT;
     Device->PowerWitness = Bc250PowerWitnessOfDevice(Device->PciId);
     Device->PowerWitnessArmed = FALSE;
-    GuardLog("start: PCI %04lX:%04lX profile %s p=%lu d=%lu cu=%lu b=%lu w=%lu",
-             Device->PciId & 0xFFFFu, Device->PciId >> 16, Device->Profile->ChipName,
+    GuardLog("start: PCI %04X:%04X subsystem %08X revision %02X", id.Vendor, id.Device, id.Subsystem, id.Revision);
+    GuardLog("start: profile %s p=%lu d=%lu cu=%lu b=%lu w=%lu", Device->Profile->ChipName,
              (ULONG)Device->Profile->PlatformKind, (ULONG)Device->Profile->DisplayRoute,
              (ULONG)Device->Profile->CuUnlockPolicy, (ULONG)Device->Profile->BudgetPolicy, Device->PowerWitness);
     return STATUS_SUCCESS;
@@ -213,18 +234,21 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // compiled at the newest layout: copy what was given, not what we could hold.
     RtlZeroMemory(&device->Dxgk, sizeof(device->Dxgk));
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
-    // Read PCI identity before WddmLevelStart so the display IP row can cap the WDDM level when its SetTimings
-    // state is NONE.
-    GuardStartStep(L"DeviceIdentity");
-    status = PnpReadIdentity(device);
-    if (!NT_SUCCESS(status)) goto failed;
-    // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it.
-    WddmLevelStart(device);
-
+    // The rest of the admission (ADR 0022): the resources from Windows first, because they need no access, and then
+    // the identity of the function itself.
     GuardStartStep(L"DxgkCbGetDeviceInformation");
     status = device->Dxgk.DxgkCbGetDeviceInformation(device->Dxgk.DeviceHandle, &device->DeviceInfo);
     if (!NT_SUCCESS(status)) goto failed;
     GuardStage(StageStartDeviceInfo);
+    GuardStartStep(L"DeviceResources");
+    status = MmioCheckResources(device);
+    if (!NT_SUCCESS(status)) goto failed;
+    GuardStartStep(L"DeviceIdentity");
+    status = PnpReadIdentity(device);
+    if (!NT_SUCCESS(status)) goto failed;
+    // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it. It
+    // needs the PCI identity, because the display IP row caps the WDDM level when its SetTimings state is NONE.
+    WddmLevelStart(device);
     BoardMemoryIdentityCapture(device);
     BoardProviderBind(device);
 

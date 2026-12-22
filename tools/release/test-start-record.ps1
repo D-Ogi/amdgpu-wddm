@@ -77,6 +77,13 @@ try {
         Detail = 'timing 0xC00000BB post 800x600 pitch 3328 otg0 ctl 00000000 otg1 ctl 00000001'
         Log = [string[]]@('start failed 0xC00000BB')
     }
+    # A function that did not answer with its identity: the start ended before the first access to a register.
+    New-Fixture 'identity' @{
+        Result = 'failed'; Step = 'DeviceIdentity'; SubStep = '-'; TimeUtc = '2026-12-22T20:00:00.000Z'
+        Status = [int]-1073741668                  # 0xC000009C STATUS_DEVICE_DATA_ERROR
+        Stage = [int]91; UnconfirmedStarts = [int]1; Version = [int]0x000700D8
+        Log = [string[]]@('start: PCI 0000:0000 subsystem 00000000 revision 00 (read 0xC000009C) does not match Cyan Skillfish, refused before any mapping')
+    }
     # The driver writes an attempt record at the top of a start, before any step runs, so it names no step: its
     # Step is "-" and its Stage is 30 (StageStartEnter). Nothing else can stand there.
     New-Fixture 'inside' @{
@@ -128,6 +135,11 @@ try {
     Check ($t -match 'FAILED in DisplayPrepareInheritedTiming') 'the timing step is named'
     Check ($t -match 'detail: timing 0xC00000BB post 800x600 pitch 3328 otg0 ctl 00000000 otg1 ctl 00000001$') 'and its registers end the line'
     Check (-not ((Format-StartRecord (Read-Fixture 'failure')) -match 'detail:')) 'a failure without Detail prints no empty detail'
+
+    '1c. a device that is not the admitted one: the step in words and the status by name'
+    $t = Format-StartRecord (Read-Fixture 'identity')
+    Check ($t -match 'FAILED in DeviceIdentity: the graphics device is not the one that this driver was installed for') 'the identity step says what it means'
+    Check ($t -match '0xC000009C \(STATUS_DEVICE_DATA_ERROR\)') 'and the status has its name'
 
     '2. a sub-step inside WddmStart, and the attempt record that names no step at all'
     $t = Format-StartRecord (Read-Fixture 'substep')

@@ -173,18 +173,24 @@ static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileLookup(
     return 0;
 }
 
-/* The first row whose vendor, device and conditions all hold for this function, or NULL. */
+/* 1 when the vendor, the device and the conditions of the row all hold for this function. */
+static __inline int Bc250DeviceProfileTakes(const BC250_DEVICE_PROFILE* row, const BC250_PCI_IDENTITY* id)
+{
+    if ((unsigned)row->PciVendor != id->Vendor || (unsigned)row->PciDevice != id->Device) return 0;
+    if ((row->MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u && row->Subsystem != id->Subsystem) return 0;
+    if ((row->MatchFlags & BC250_MATCH_REVISION) != 0u && row->Revision != id->Revision) return 0;
+    return 1;
+}
+
+/* The first row that takes this function, or NULL. Of two rows that can take the same function the narrower one stands
+ * first, else it is never the answer (device_admission_test.c checks the table). */
 static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileMatch(
     const BC250_DEVICE_PROFILE* rows, unsigned count, const BC250_PCI_IDENTITY* id)
 {
     unsigned i;
     if (!rows || !id) return 0;
-    for (i = 0; i < count; i++) {
-        if ((unsigned)rows[i].PciVendor != id->Vendor || (unsigned)rows[i].PciDevice != id->Device) continue;
-        if ((rows[i].MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u && rows[i].Subsystem != id->Subsystem) continue;
-        if ((rows[i].MatchFlags & BC250_MATCH_REVISION) != 0u && rows[i].Revision != id->Revision) continue;
-        return &rows[i];
-    }
+    for (i = 0; i < count; i++)
+        if (Bc250DeviceProfileTakes(&rows[i], id)) return &rows[i];
     return 0;
 }
 

@@ -1007,6 +1007,7 @@ _IRQL_requires_(PASSIVE_LEVEL) void HangDetectorPause(void);
 _IRQL_requires_(PASSIVE_LEVEL) void HangDetectorResume(void);
 
 // mmio.c
+NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device);   // before the first access to the function
 NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device);
 void MmioStop(_Inout_ BC250_DEVICE* Device);
 NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);

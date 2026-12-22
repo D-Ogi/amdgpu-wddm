@@ -33,13 +33,16 @@
 #                      object of the image, so the black box gives it a start that is not its own: must fail.
 #   -NoIdentityCheck   ADR 0022: the start goes on when the function is not the admitted one, so BAR5 of an unknown
 #                      card is mapped and written: the identity cases must fail.
+#   -NoResourceCheck   ADR 0022: the start goes on when Windows gave other resources than the driver knows, so it reads
+#                      a function that it does not know: the resource cases must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
       [switch]$GateOnKeepLog,[switch]$NoAttemptRecord,[switch]$RecordBeforeCleanup,[switch]$RecordAtAnyIrql,
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
-      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck)
+      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck,
+      [switch]$NoResourceCheck)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -137,6 +140,11 @@ if ($NoIdentityCheck) {
     $check='status = PnpReadIdentity(device);'
     if (!$pnp.Contains($check)) { throw 'pnp.c has no identity check to drop' }
     $pnp=$pnp.Replace($check,'(void)PnpReadIdentity(device); status=STATUS_SUCCESS; /* negative control */')
+}
+if ($NoResourceCheck) {
+    $check='status = MmioCheckResources(device);'
+    if (!$pnp.Contains($check)) { throw 'pnp.c has no resource check to drop' }
+    $pnp=$pnp.Replace($check,'(void)MmioCheckResources(device); status=STATUS_SUCCESS; /* negative control */')
 }
 if ($NoStartOutput) {
     $output='StartHealthOutput(device,device->DisplayStart,ConnectorChildConnected(device));'
