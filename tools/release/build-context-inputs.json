@@ -10643,6 +10643,40 @@
         }
       ],
       "workspace_from_kits": true
+    },
+    {
+      "recipe": "tools/build/build-umd-dxvk.ps1",
+      "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
+      "bindings": {
+        "tools/build/build-umd-dxvk.ps1": "f8b211d9b7bbeede7715fb67d03c67f48e58e030",
+        "tools/build": "57ef60ba84da74b583cae941edb62eafd6fa4710",
+        "tools/quality": "c8c07e14a3d4e80339c43cfbe17cebf7b8687dc2",
+        "tools/release/installer": "f2e31328e3a2755204caf98c0bbaa14e8fc39872",
+        "tools/firmware": "c0c6e66c0b944e1b33d65d0e26d8398ea813e699"
+      },
+      "inputs": [
+        {
+          "path": "{root}/toolchain/llvm-23.1.4-win64",
+          "required": true,
+          "parameter": "ClangToolchain"
+        },
+        {
+          "path": "{root}/toolchain/nuget",
+          "required": true,
+          "parameter": "Kits",
+          "children": [
+            "microsoft.windows.sdk.cpp",
+            "microsoft.windows.sdk.cpp.x64",
+            "microsoft.windows.sdk.cpp.x86",
+            "microsoft.windows.wdk.x64"
+          ]
+        },
+        {
+          "path": "{root}/ref/ddi-display",
+          "required": true
+        }
+      ],
+      "workspace_from_kits": false
     }
   ]
 }
