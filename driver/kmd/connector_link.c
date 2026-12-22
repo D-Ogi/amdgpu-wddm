@@ -612,18 +612,22 @@ static void ClearDeviceVrrState(BC250_DEVICE* Device)
     RtlZeroMemory(&Device->CommittedVrrTiming,sizeof(Device->CommittedVrrTiming));
     ConnectorResetVrrStateCache(Device);
 }
-// Device is required: the hardware half below reads Device->Mmio with no guard, and all three callers hold a
-// device they have already dereferenced. The link, c, is optional, because a disarm can come before one exists.
+// Device and the link c are both required. The hardware half below reads Device->Mmio and the fields of c with no
+// guard, and each of the three callers holds a device it has already dereferenced and a link whose UsedVrr it has
+// already read. The asserts state that contract: the kernel build defines no DBG, so they leave no code in either
+// flavour, and the host harness maps NT_ASSERT to its own CHECK, which makes the contract a test result.
 static void ConnectorLinkDisarmVrrLocked(CONNECTOR_LINK* c,BC250_DEVICE* Device,BOOLEAN HardwareAccess)
 {
     ULONG vt=0u;
     NT_ASSERT(Device);
+    NT_ASSERT(c);
     if(Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
         vt=Device->CommittedVrrTiming.VActive+Device->CommittedVrrTiming.VBlank;
-    else if(c && c->Current.Valid)
+    else if(c->Current.Valid)
         vt=c->Current.Timing.VActive+c->Current.Timing.VBlank;
     ClearDeviceVrrState(Device);
-    if(!c || !c->UsedVrr)return;
+    // UsedVrr stays a question about the state of the link: a link that armed no VRR has nothing to disarm.
+    if(!c->UsedVrr)return;
     if(HardwareAccess && Device->Mmio && Device->DcnWriteEnabled) {
         if(c->UsedDpVrrPackets) {
             (void)DpVrrPacketUpdateLocked(c,0,NULL,0u,0u);
