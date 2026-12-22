@@ -17,6 +17,18 @@ process with `STATUS_FLOAT_MULTIPLE_FAULTS`. The x64 calling convention makes `M
 a C++ destructor as the way to restore it while the stack unwinds. The 32-bit documentation states no such rule,
 so the driver cannot expect a 32-bit caller to mask them.
 
+On 32-bit x86 the scope masks the six x87 exceptions as well. A 32-bit caller that calls `_controlfp_s` unmasks
+the x87 control word together with `MXCSR`, and a 32-bit build converts between a 64-bit integer and a
+floating-point type through x87, where a truncating store of a value with a fraction raises the precision
+exception. The entry reads the control word with the no-wait form `fnstcw`, because a caller can arrive with an
+exception flag set and its mask clear, and the first waiting x87 instruction after that takes the exception. One
+`fnstenv` then saves the whole environment and masks the six exceptions, and `fnclex` clears the caller's status
+flags, so that neither the driver nor the library code it calls reads them as its own. The exit loads the saved
+image with `fldenv`, which is the only way to give a status word back: the caller's control word, its status word
+and its tag word come back unchanged, and the flags the driver raised stay inside. The precision and rounding
+control fields are never changed. On x64 none of this is built, because `_controlfp_s` there changes only
+`MXCSR`.
+
 Build/run from the workspace:
 
 ```powershell
