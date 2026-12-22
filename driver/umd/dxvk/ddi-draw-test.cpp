@@ -438,23 +438,35 @@ int main() {
     if(capabilityErrors!=1 || capabilityStatus!=D3DDDIERR_DEVICEREMOVED || owner.runtime().domain.entered())fail(__LINE__);
     if(table.pfnRecycleCreateDeferredContext(h,nullptr)!=E_NOTIMPL ||
         table.pfnCalcPrivateDeferredContextSize(h,nullptr)!=0)fail(__LINE__);
-    table.pfnVsSetShaderWithIfaces(h,{},1,nullptr,nullptr);
-    // Shader interfaces are not implemented, and SetShaderWithIfaces may report only device removal:
-    // E_NOTIMPL here used to cost the device twice over (BD-071).
-    if(capabilityErrors!=2 || capabilityStatus!=D3DDDIERR_DEVICEREMOVED)fail(__LINE__);
+    // BD-593: a SetShaderWithIfaces with interfaces that this driver cannot serve reports
+    // E_OUTOFMEMORY, the per-call refusal its page allows, and never a device removal, which would
+    // make the runtime drop the shader handle without a DestroyShader. There is no engine behind this
+    // owner, so every count below reaches that refusal. Reporting removal for any count above zero
+    // was the defect: it ended the device in the HLK WGF11 Interfaces test.
+    for (const UINT ifaceCount : {1u,2u,64u}) {
+        const unsigned before=capabilityErrors;
+        table.pfnVsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        table.pfnPsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        table.pfnGsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        table.pfnHsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        table.pfnDsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        table.pfnCsSetShaderWithIfaces(h,{},ifaceCount,nullptr,nullptr);
+        if(capabilityErrors!=before+6 || capabilityStatus!=E_OUTOFMEMORY)fail(__LINE__);
+    }
+    // A count of zero is the plain SetShader of the stage, which fails in the lost-context path.
     table.pfnVsSetShaderWithIfaces(h,{},0,nullptr,nullptr);
-    if(capabilityErrors!=3 || capabilityStatus!=D3DDDIERR_DEVICEREMOVED)fail(__LINE__); // absent engine
+    if(capabilityErrors!=20 || capabilityStatus!=D3DDDIERR_DEVICEREMOVED)fail(__LINE__); // absent engine
     D3D10DDI_COUNTER_TYPE ct{};UINT activeCounters=99,nameLength=99,unitLength=99,descriptionLength=99;
     table.pfnCheckCounter(h,static_cast<D3D10DDI_QUERY>(0x40000000),&ct,&activeCounters,
         nullptr,&nameLength,nullptr,&unitLength,nullptr,&descriptionLength);
-    if(capabilityErrors!=4 || capabilityStatus!=E_INVALIDARG || activeCounters || nameLength || unitLength || descriptionLength)fail(__LINE__);
+    if(capabilityErrors!=21 || capabilityStatus!=E_INVALIDARG || activeCounters || nameLength || unitLength || descriptionLength)fail(__LINE__);
     // A runtime-defined (well-known) counter is a different answer: this driver supports none, which
     // is what DXGI_DDI_ERR_UNSUPPORTED says. E_INVALIDARG belongs to a device-dependent identifier
     // outside the advertised range (BD-071 review, handling-errors.md AllowWKCheckCounterErrors).
     activeCounters=99;nameLength=99;unitLength=99;descriptionLength=99;
     table.pfnCheckCounter(h,D3D10DDI_QUERY_EVENT,&ct,&activeCounters,
         nullptr,&nameLength,nullptr,&unitLength,nullptr,&descriptionLength);
-    if(capabilityErrors!=5 || capabilityStatus!=DXGI_DDI_ERR_UNSUPPORTED || activeCounters ||
+    if(capabilityErrors!=22 || capabilityStatus!=DXGI_DDI_ERR_UNSUPPORTED || activeCounters ||
         nameLength || unitLength || descriptionLength)fail(__LINE__);
     owner.runtime().UMCallbacks.pfnSetErrorCb=error;
     if(!table.pfnCheckCounterInfo)fail(__LINE__);

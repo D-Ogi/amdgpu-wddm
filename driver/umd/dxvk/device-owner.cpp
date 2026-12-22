@@ -113,6 +113,12 @@ HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 lui
             offer_path_.engine=engine5;
         offer_path_.query=reinterpret_cast<PFN_bc250GetMemoryAllocation>(get(VK_NULL_HANDLE,kMemoryAllocationQueryName));
         offer_path_.device=session_.device();
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+        // BD-593: optional. An engine below ABI 1.11 has no IBc250DxvkDevice8, and a SetShaderWithIfaces entry
+        // with interfaces then has nothing to call: it refuses the call per its page instead of removing the
+        // device (ddi-shader.cpp).
+        session_.engine()->QueryInterface(__uuidof(IBc250DxvkDevice8),reinterpret_cast<void **>(&engine8_));
+#endif
 #if BC250_DXVK_ENGINE_ABI_MINOR>=8
         // BD-373: optional. An engine below ABI 1.8 has no IBc250DxvkDevice6, and its resources are not logged; a
         // process without the provider's log (no memory for it) logs nothing either.
@@ -413,6 +419,9 @@ HRESULT DeviceOwner::close() {
     surface_vk_={}; surface_memory_={};
     if (context_) { context_->Release(); context_=nullptr; }
     if (device_) { device_->Release(); device_=nullptr; }
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+    if (engine8_) { engine8_->Release(); engine8_=nullptr; }
+#endif
     if (engine4_) { engine4_->Release(); engine4_=nullptr; }
 #if BC250_DXVK_ENGINE_ABI_MINOR>=8
     // BD-373: out of the process log's reporters before the engine's final Release (IBc250DxvkDevice6).

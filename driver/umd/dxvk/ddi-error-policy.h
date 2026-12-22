@@ -139,6 +139,18 @@ constexpr HRESULT ddi_open_resource_status(HRESULT raw) {
     if (status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY) return status;
     return D3DDDIERR_APPLICATIONERROR;
 }
+// BD-593: the status of a VsSetShaderWithIfaces and its five siblings. PFND3D11DDI_SETSHADER_WITH_IFACES
+// (windows-driver-docs-ddi, remarks) allows E_OUTOFMEMORY and D3DDDIERR_DEVICEREMOVED: "The driver can pass
+// E_OUTOFMEMORY (if the driver runs out of memory) or D3DDDIERR_DEVICEREMOVED (if the device is removed) in a
+// call to the pfnSetErrorCb function. The Direct3D runtime determines that any other errors are critical."
+// Removal also makes the runtime drop the shader handle without DestroyShader, so it is not a per-call refusal.
+// As with CreateResource (BD-330), a request this driver cannot serve is therefore E_OUTOFMEMORY: an engine
+// without the entry, or more interface slots than it keeps, is no lost device. A lost device stays removal.
+constexpr HRESULT ddi_set_shader_ifaces_status(HRESULT raw) {
+    const HRESULT status=ddi_device_status(raw);
+    if (status==D3DDDIERR_DEVICEREMOVED || status==E_OUTOFMEMORY) return status;
+    return E_OUTOFMEMORY;
+}
 // BD-283: whether a reported status is a failure, or an ordinary answer that the entry's page names. A Map with
 // D3D10_DDI_MAP_FLAG_DONOTWAIT on a resource the GPU still uses, and a GetData of a query that has not finished,
 // answer DXGI_DDI_ERR_WASSTILLDRAWING through pfnSetErrorCb: the runtime gives it to the caller, which tries again,

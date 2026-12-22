@@ -101,12 +101,16 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader) {
         if (s && s->object) { s->object->Release(); s->object=nullptr; }
     });
 }
-template<typename Shader,ShaderStage stage>
-void APIENTRY bind(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader) {
+// The class is a parameter because the SetShaderWithIfaces entries share this body for a call without
+// interfaces, and their page allows one status more than the SetShader page (ddi-error-policy.h).
+// Device removal, the one status this body reports, is allowed by both.
+template<typename Shader,ShaderStage stage,DdiErrorClass policy=DdiErrorClass::removed_only>
+void APIENTRY bind_stage(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         auto *s=static_cast<DdiShader *>(shader.pDrvPrivate);
         if (s && s->stage!=stage) {
-            report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return;
+            report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED,policy);
+            return;
         }
         auto *object=s ? static_cast<Shader *>(s->object) : nullptr;
         if constexpr(stage==ShaderStage::vertex) context.VSSetShader(object,nullptr,0);
@@ -115,7 +119,64 @@ void APIENTRY bind(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader) {
         if constexpr(stage==ShaderStage::compute) context.CSSetShader(object,nullptr,0);
         if constexpr(stage==ShaderStage::hull) context.HSSetShader(object,nullptr,0);
         if constexpr(stage==ShaderStage::domain) context.DSSetShader(object,nullptr,0);
-    });
+    },policy);
+}
+// PFND3D11DDI_SETSHADER_WITH_IFACES: the shader of the stage together with the interfaces the runtime assigns.
+// The WDK header's parameter order is (NumClassInstances, const UINT *, const D3D11DDIARG_POINTERDATA *), so the
+// UINT array is pIfaces, the function table identifiers, and the structure array is pPointerData. The entry's
+// reference page names the two in the other order; the header wins.
+//
+// The runtime has already resolved the class instances into pPointerData, and it never gives the driver the IFCE
+// chunk of the shader, so there is nothing here to build an ID3D11ClassInstance from and nothing to look up. The
+// engine takes the resolved values as they are (ABI 1.11, IBc250DxvkDevice8), because the constant buffer the
+// shader reads them from sits above the API slot count, where no XSSetConstantBuffers of this shell reaches.
+//
+// handling-errors.md and the entry's page allow E_OUTOFMEMORY and D3DDDIERR_DEVICEREMOVED here. A request this
+// driver cannot serve is the first (BD-330): an engine without the entry, or a count above what it keeps, is not
+// a lost device, and reporting removal for it was BD-593.
+template<typename Shader,ShaderStage stage>
+void APIENTRY bind_ifaces(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader,UINT count,const UINT *ifaces,
+    const D3D11DDIARG_POINTERDATA *pointerData) {
+    // No interfaces: the entry is the plain SetShader of the stage, which is all the runtime asks for.
+    if (!count) { bind_stage<Shader,stage,DdiErrorClass::out_of_memory>(h,shader); return; }
+    auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+    if (!storage || !storage->owner) return;
+    auto &owner=*storage->owner;
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+    IBc250DxvkDevice8 *const engine=owner.engine8();
+    const bool servable=engine && ifaces && pointerData && count<=engine->GetMaxIfaceSlots();
+#else
+    constexpr bool servable=false;
+#endif
+    // A request this driver cannot serve in any state of the device is refused before the context is
+    // read: a lost context would otherwise hide it behind a device removal that the runtime answers by
+    // dropping the shader handle.
+    if (!servable) {
+        RuntimeDomain::Scope scope(owner.runtime().domain);
+        report_ddi_error(owner,E_OUTOFMEMORY,DdiErrorClass::out_of_memory);
+        return;
+    }
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+    enter_context(h,[&](ID3D11DeviceContext4 &) {
+        auto *s=static_cast<DdiShader *>(shader.pDrvPrivate);
+        if (s && s->stage!=stage) {
+            report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::out_of_memory); return;
+        }
+        // One field at a time: D3D11DDIARG_POINTERDATA is a bit field, and the engine packs the same values in
+        // another order (bc250_dxvk_engine.h). A copy of the bits would be wrong.
+        std::vector<BC250_DXVK_POINTER_DATA> data(count);
+        for (UINT i=0;i<count;++i) {
+            data[i].CbOffset=pointerData[i].uCBOffset;
+            data[i].CbId=pointerData[i].uCBID;
+            data[i].BaseSampler=pointerData[i].uBaseSamp;
+            data[i].BaseTexture=pointerData[i].uBaseTex;
+        }
+        auto *object=s ? static_cast<Shader *>(s->object) : nullptr;
+        const HRESULT hr=engine->SetShaderWithIfaces(__uuidof(Shader),object,count,ifaces,data.data());
+        if (FAILED(hr))
+            report_ddi_error(owner,ddi_set_shader_ifaces_status(hr),DdiErrorClass::out_of_memory);
+    },DdiErrorClass::out_of_memory);
+#endif
 }
 }
 void install_shader_ddi(D3D11_1DDI_DEVICEFUNCS &table) {
@@ -129,12 +190,18 @@ void install_shader_ddi(D3D11_1DDI_DEVICEFUNCS &table) {
     table.pfnCreateHullShader=create<ID3D11HullShader,ShaderStage::hull,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>;
     table.pfnCreateDomainShader=create<ID3D11DomainShader,ShaderStage::domain,D3D11_1DDIARG_TESSELLATION_IO_SIGNATURES>;
     table.pfnCalcPrivateTessellationShaderSize=tessellation_size;
-    table.pfnCsSetShader=bind<ID3D11ComputeShader,ShaderStage::compute>;
-    table.pfnHsSetShader=bind<ID3D11HullShader,ShaderStage::hull>;
-    table.pfnDsSetShader=bind<ID3D11DomainShader,ShaderStage::domain>;
+    table.pfnCsSetShader=bind_stage<ID3D11ComputeShader,ShaderStage::compute>;
+    table.pfnHsSetShader=bind_stage<ID3D11HullShader,ShaderStage::hull>;
+    table.pfnDsSetShader=bind_stage<ID3D11DomainShader,ShaderStage::domain>;
     table.pfnDestroyShader=destroy;
-    table.pfnVsSetShader=bind<ID3D11VertexShader,ShaderStage::vertex>;
-    table.pfnGsSetShader=bind<ID3D11GeometryShader,ShaderStage::geometry>;
-    table.pfnPsSetShader=bind<ID3D11PixelShader,ShaderStage::pixel>;
+    table.pfnVsSetShader=bind_stage<ID3D11VertexShader,ShaderStage::vertex>;
+    table.pfnGsSetShader=bind_stage<ID3D11GeometryShader,ShaderStage::geometry>;
+    table.pfnPsSetShader=bind_stage<ID3D11PixelShader,ShaderStage::pixel>;
+    table.pfnVsSetShaderWithIfaces=bind_ifaces<ID3D11VertexShader,ShaderStage::vertex>;
+    table.pfnGsSetShaderWithIfaces=bind_ifaces<ID3D11GeometryShader,ShaderStage::geometry>;
+    table.pfnPsSetShaderWithIfaces=bind_ifaces<ID3D11PixelShader,ShaderStage::pixel>;
+    table.pfnHsSetShaderWithIfaces=bind_ifaces<ID3D11HullShader,ShaderStage::hull>;
+    table.pfnDsSetShaderWithIfaces=bind_ifaces<ID3D11DomainShader,ShaderStage::domain>;
+    table.pfnCsSetShaderWithIfaces=bind_ifaces<ID3D11ComputeShader,ShaderStage::compute>;
 }
 }
