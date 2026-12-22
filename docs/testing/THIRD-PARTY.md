@@ -30,7 +30,7 @@ and NOTICE in the package root).
 | `tools\hip\rocm\amdhip64_7.dll`, `tools\hip\rocm\libhipblaslt.dll`, `tools\hip\rocm\attach-rocm-venv.ps1`, `tools\hip\rocm\rocm-files.ps1`, `tools\hip\rocm\payload.json` | amdgpu-wddm `c434348f41daa358e896483116b486b5bbf9e271` (`compute/hip`, `tools/release/installer`: the AMD ABI face, hipBLASLt front and venv attach step), experimental |
 | `control\amdgpu_wddm_control.exe` | amdgpu-wddm `0ad910e956d690c07bdc807793fe6e44fb3f60f0` (`tools/win/amdgpu_wddm_control`) |
 | `control\nagi-usb\nagi-winpe.exe` | amdgpu-wddm `0ad910e956d690c07bdc807793fe6e44fb3f60f0` (`tools/win/nagi-usb/winpe`) |
-| `efi\bc250-stage.efi` | amdgpu-wddm `0ad910e956d690c07bdc807793fe6e44fb3f60f0` (`tools/efi/stage`). Also links the libtpms and OpenSSL code of the next table |
+| `efi\bc250-stage.efi` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`tools/efi/stage`). Also links the libtpms and OpenSSL code of the next table |
 | `tpm\driver\tpmserv.sys`, `tpm\driver\tpmserv.inf` | amdgpu-wddm `dbbb37b03a43edaa27828de64b65c0058e1716e2` (`driver/tpm/filter`) |
 | `tpm\tpmcored.exe` | amdgpu-wddm `a34d1463256fe54fe4c97973bb79af4e827accaf` (`driver/tpm/core`). Also links the libtpms and OpenSSL code of the next table |
 | `tools\start-confirm.ps1`, `tools\start-confirm-core.ps1`, `tools\dwm-session.ps1`, `tools\release-witness.ps1`, `control\nagi-usb\*.ps1`, `control\nagi-usb\*.cs`, `control\nagi-usb\*.cmd`, `installer\*`, `*.cmd`, `cert\amdgpu-wddm-release.cer`, `kmd\bc250kmd.cat`, `tpm\driver\tpmserv.cat` | amdgpu-wddm (this release) |

@@ -3568,10 +3568,10 @@
       "component": "efi-stage",
       "path": "payload/efi/bc250-stage.efi",
       "source": "scratch/t39/release/set-39v10/artifacts/release/efi-stage/bc250-stage.efi",
-      "sha256": "B351B51FE104049DA62FB754E88FE89216BF0218905AD12B5B8827AEF18A1222",
+      "sha256": "83693102DD6FCB3E3C151C2639D5E9E8A3EE24CDDA0272798A9BEFF4DBA21740",
       "built_from": {
         "repo": "amdgpu-wddm",
-        "commit": "0ad910e956d690c07bdc807793fe6e44fb3f60f0",
+        "commit": "dbbb37b03a43edaa27828de64b65c0058e1716e2",
         "recipe": "tools/efi/stage/build.ps1",
         "args": [
           "-Out",
