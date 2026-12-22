@@ -169,6 +169,17 @@ both flavours. It reads them from a merged copy of the file it would write
 (`tools/quality/flavour_gate.json`) does not cover refuses the registration
 here. Fix the declaration or the pin, then run the step again.
 
+Before the package round, make a short test of the registered user-mode files on the lab unit. No host gate
+creates a device on the hardware, and a package round takes approximately one hour. A driver that cannot create
+a D3D12 device passed all the host gates one time.
+
+1. Put the registered DLLs and the D3D11 deployment records in the place of the installed ones. Keep the originals.
+2. Create one device and draw or compute with it, for each API: D3D12 (x64), D3D11 (x64 and x86) and Vulkan (x64
+   and x86).
+3. Make sure that each test process loaded the new file, by its hash.
+4. Make sure that the system log has no GPU fault.
+5. Put the originals back before you install the package.
+
 Run the separate package entry point with the UMD source and build directories
 required by its quality gates:
 
