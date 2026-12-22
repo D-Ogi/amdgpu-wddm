@@ -88,9 +88,33 @@ static NTSTATUS FindRegisterBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRES
     return STATUS_SUCCESS;
 }
 
+// A part of a memory resource of the adapter, uncached. dxgkrnl maps it and not the driver (Microsoft,
+// DxgkDdiStartDevice: "Map memory resources into system space by calling the DxgkCbMapMemory function"). *Registers is
+// NULL after a failure. PASSIVE_LEVEL, for the unmap too (dispmprt.h).
+NTSTATUS MmioMap(_In_ const BC250_DEVICE* Device, PHYSICAL_ADDRESS Address, ULONG Bytes, _Out_ volatile ULONG** Registers)
+{
+    PVOID map = NULL;
+    NTSTATUS status = Device->Dxgk.DxgkCbMapMemory(Device->Dxgk.DeviceHandle, Address, Bytes, FALSE, FALSE,
+                                                   MmNonCached, &map);
+
+    if (!NT_SUCCESS(status)) GuardLog("mmio: 0x%X bytes at 0x%llX not mapped (0x%08X)", Bytes, (ULONGLONG)Address.QuadPart, status);
+    *Registers = NT_SUCCESS(status) ? (volatile ULONG*)map : NULL;
+    return status;
+}
+
+// After a failure the mapping can still be there: the contract of dxgkrnl does not say it, and the log names it.
+NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registers)
+{
+    NTSTATUS status = Device->Dxgk.DxgkCbUnmapMemory(Device->Dxgk.DeviceHandle, (PVOID)Registers);
+
+    if (!NT_SUCCESS(status)) GuardLog("mmio: the unmap failed (0x%08X), a mapping can stay", status);
+    return status;
+}
+
 NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
 {
     PHYSICAL_ADDRESS start;
+    volatile ULONG* registers;
     NTSTATUS status;
 
     Device->Mmio = NULL;
@@ -169,12 +193,8 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
         GuardLog("mmio: register BAR not identified (0x%08X), staying without MMIO", status);
         return STATUS_SUCCESS;          // the display does not depend on it
     }
-    Device->Mmio = (volatile ULONG*)MmMapIoSpaceEx(start, BC250_BAR5_LENGTH, PAGE_READWRITE | PAGE_NOCACHE);
-    if (Device->Mmio == NULL)
-    {
-        GuardLog("mmio: mapping failed");
-        return STATUS_SUCCESS;
-    }
+    if (!NT_SUCCESS(MmioMap(Device, start, BC250_BAR5_LENGTH, &registers))) return STATUS_SUCCESS;
+    Device->Mmio = registers;
     Device->MmioPhysical = start;
     Device->MmioWriteEnabled = (GuardReadSetting(L"EnableMmioWrite", 0) == 1);
     Device->MmioGartEnabled = (GuardReadSetting(L"EnableGart", 0) == 1);
@@ -197,7 +217,9 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
 void MmioStop(_Inout_ BC250_DEVICE* Device)
 {
     SmuOwnerStop(&Device->Smu); // close/join telemetry before the mapping disappears
-    if (Device->Mmio != NULL) MmUnmapIoSpace((PVOID)Device->Mmio, BC250_BAR5_LENGTH);
+    // A stop goes on after a refused unmap, and the driver forgets the address on purpose: without it no function of this
+    // file reaches a register. A mapping that stays has no user then, and the next start makes its own.
+    if (Device->Mmio != NULL) (void)MmioUnmap(Device, Device->Mmio);
     Device->Mmio = NULL;
     Device->MmioWriteEnabled = FALSE;
     Device->MmioGartEnabled = FALSE;

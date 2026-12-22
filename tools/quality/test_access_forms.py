@@ -8,16 +8,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import access_forms as af  # noqa: E402
 
 HOOK = '#define READ_REGISTER_ULONG(Register) AccessReadUlong(Register)\n#define KeStallExecutionProcessor(Us) S(Us)\n'
+RECORDER = "(READ_REGISTER_USHORT)(p);\ng_Access.Given.DxgkCbMapMemory = MemoryMap;\n"
 KMD = '#include "bc250kmd.h"\n'
 ENTRY = "NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT D, P R)\n{\n    NTSTATUS s;\n#ifdef LAB\n    AccessRecordInit();\n#endif\n    s = G(D);\n}\n"
 
 
 class Rules(unittest.TestCase):
-    def found(self, **files):
-        return self.found_in({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()})
+    def found(self, recorder=RECORDER, **files):
+        return self.found_in({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()}, recorder)
 
-    def found_in(self, files):
-        return af.check({af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);", af.ENTRY: ENTRY,
+    def found_in(self, files, recorder=RECORDER):
+        return af.check({af.HOOK: HOOK, af.RECORDER: recorder, af.ENTRY: ENTRY,
                          "driver/kmd/bc250kmd.h": '#include "access_hook.h"\n', **files})
 
     def test_a_recorded_function_behind_the_hook_is_accepted(self):
@@ -26,9 +27,19 @@ class Rules(unittest.TestCase):
 
     def test_a_form_outside_of_the_list_is_refused(self):
         for form in ("READ_REGISTER_USHORT(p)", "WRITE_REGISTER_BUFFER_ULONG(p, q, 4)", "__outbyte(0x72, 1)",
-                     "HalSetBusDataByOffset(a, b)", "MmMapIoSpace(p, 4, 0)", "Interface.DxgkCbMapMemory(h)",
+                     "HalSetBusDataByOffset(a, b)", "MmMapIoSpace(p, 4, 0)", "d->Dxgk.DxgkCbUnmapMemory(h, p)",
                      "__readmsr(0x10)", "ZwMapViewOfSection(h)", "READ_PORT_ULONG(p)", "READ_REGISTER_NOFENCE_ULONG(p)"):
             self.assertTrue(self.found(a_c=KMD + f"x = {form};"), form)
+
+    def test_a_function_of_the_interface_counts_only_when_the_recorder_replaces_it(self):
+        use = KMD + "x = d->Dxgk.DxgkCbMapMemory(h);"
+        self.assertEqual(self.found(a_c=use), [])
+        for recorder in ("", "// g_Access.Given.DxgkCbMapMemory = MemoryMap;\n", "old = g_Access.Given.DxgkCbMapMemory;\n"):
+            self.assertTrue(self.found(recorder=recorder, a_c=use), recorder)
+        self.assertEqual(self.found(a_c=KMD + "if (d->Dxgk.DxgkCbMapMemory == NULL) return;"), [])
+        # A copy of the pointer is the function of the recorder too: the driver gets the interface from it.
+        self.assertEqual(self.found(a_c=KMD + "map = d->Dxgk.DxgkCbMapMemory; map(h);"), [])
+        self.assertTrue(self.found(recorder="g_Access.Given.DxgkCbLogEtwEvent = Mine;\n", a_c=use))
 
     def test_a_recorded_function_without_its_arguments_is_refused(self):
         for text in ("x = (READ_REGISTER_ULONG)(p);", "stall = KeStallExecutionProcessor;", "use(&KeStallExecutionProcessor);",

@@ -33,12 +33,17 @@ typedef struct { PCM_RESOURCE_LIST TranslatedResourceList; } DXGK_DEVICE_INFO, *
 typedef NTSTATUS (APIENTRY* DXGKCB_GET_DEVICE_INFORMATION)(HANDLE, PDXGK_DEVICE_INFO);
 typedef NTSTATUS (APIENTRY* DXGKCB_READ_DEVICE_SPACE)(HANDLE, ULONG, PVOID, ULONG, ULONG, PULONG);
 typedef DXGKCB_READ_DEVICE_SPACE DXGKCB_WRITE_DEVICE_SPACE;
+typedef enum { MmNonCached = 0, MmWriteCombined = 2 } MEMORY_CACHING_TYPE;
+typedef NTSTATUS (APIENTRY* DXGKCB_MAP_MEMORY)(HANDLE, PHYSICAL_ADDRESS, ULONG, BOOLEAN, BOOLEAN, MEMORY_CACHING_TYPE, PVOID*);
+typedef NTSTATUS (APIENTRY* DXGKCB_UNMAP_MEMORY)(HANDLE, PVOID);
 typedef struct {
     ULONG Size;
     HANDLE DeviceHandle;
     DXGKCB_GET_DEVICE_INFORMATION DxgkCbGetDeviceInformation;
     DXGKCB_READ_DEVICE_SPACE DxgkCbReadDeviceSpace;
     DXGKCB_WRITE_DEVICE_SPACE DxgkCbWriteDeviceSpace;
+    DXGKCB_MAP_MEMORY DxgkCbMapMemory;
+    DXGKCB_UNMAP_MEMORY DxgkCbUnmapMemory;
     void* Last;
 } DXGKRNL_INTERFACE, *PDXGKRNL_INTERFACE;
 
@@ -336,6 +341,17 @@ static NTSTATUS APIENTRY RealRead(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, 
 static NTSTATUS APIENTRY RealWrite(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
 { (void)h; (void)t; Stored(); memcpy((UCHAR*)config + o, b, l); *n = l; return STATUS_SUCCESS; }
 
+static NTSTATUS windowsAnswer;          /* of the map and of the unmap */
+static struct { HANDLE Device; LONGLONG Physical; ULONG Bytes; BOOLEAN Io, User; MEMORY_CACHING_TYPE Cache; PVOID Gone; } asked;
+static NTSTATUS APIENTRY RealMap(HANDLE h, PHYSICAL_ADDRESS p, ULONG bytes, BOOLEAN io, BOOLEAN user, MEMORY_CACHING_TYPE c,
+                                 PVOID* base)
+{
+    asked.Device = h; asked.Physical = p.QuadPart; asked.Bytes = bytes; asked.Io = io; asked.User = user; asked.Cache = c;
+    if (windowsAnswer == STATUS_SUCCESS) *base = (UCHAR*)registers + (p.QuadPart & 0xFF);
+    return windowsAnswer;
+}
+static NTSTATUS APIENTRY RealUnmap(HANDLE h, PVOID base) { AtTheDevice(); asked.Device = h; asked.Gone = base; return windowsAnswer; }
+
 static void MapBar5(void)
 {
     PHYSICAL_ADDRESS p;
@@ -431,6 +447,41 @@ static void BusReads(void)
     CHECK(BusRead(Cmos, 1, 0x90, 0, 28, ALL) == 28 && BusRead(Cmos, 1, 0, 0x90, 28, ALL) == 28);
     CHECK(BusRead(Cmos, 0, 0x0D, 0, 1, 8) == 8 && BusRead(Cmos, 0, 0x0D, 0, 4, 2) == 2 && BusRead(Cmos, 0, 0x0D, 0, 4, 0) == 0);
     CHECK(BusRead(PCIConfiguration, 0x12345, 2, 0x10, 4, ALL) == 4);
+}
+static void WindowsMaps(void)
+{
+    PHYSICAL_ADDRESS p;
+    PVOID base = NULL;
+    NTSTATUS expected = windowsAnswer;
+
+    p.QuadPart = (LONGLONG)BAR5 + 8;
+    CHECK(given->DxgkCbMapMemory((HANDLE)3, p, 28, FALSE, TRUE, MmWriteCombined, &base) == expected);
+    CHECK(asked.Device == (HANDLE)3 && asked.Physical == p.QuadPart && asked.Bytes == 28 && !asked.Io && asked.User &&
+          asked.Cache == MmWriteCombined);
+    CHECK(base == (expected == STATUS_SUCCESS ? (PVOID)&registers[2] : NULL));
+    if (base != NULL) mapped = (volatile ULONG*)base;
+}
+static void WindowsUnmaps(void)
+{
+    NTSTATUS expected = windowsAnswer;
+    asked.Gone = NULL;
+    CHECK(given->DxgkCbUnmapMemory((HANDLE)4, (PVOID)mapped) == expected);
+    CHECK(asked.Device == (HANDLE)4 && asked.Gone == (PVOID)mapped);
+}
+static BOOL lockHeld;
+static void IsLockHeld(void) { lockHeld = g_Access.MapLock != 0; }
+static void WindowsMapsAndUnmaps(void)
+{
+    lockHeld = FALSE; atClock = IsLockHeld; WindowsMaps(); CHECK(lockHeld);     /* the table and the record are one step */
+    (void)READ_REGISTER_ULONG(&mapped[1]);
+    lockHeld = FALSE; atClock = IsLockHeld; WindowsUnmaps(); CHECK(lockHeld);
+    windowsAnswer = (NTSTATUS)0xC000009AL;      /* it refuses a map, and then an unmap */
+    WindowsMaps();
+    windowsAnswer = STATUS_SUCCESS;
+    WindowsMaps();
+    windowsAnswer = (NTSTATUS)0xC000000DL;
+    WindowsUnmaps();
+    windowsAnswer = STATUS_SUCCESS;
 }
 static void ReadOne(void) { (void)READ_REGISTER_ULONG(&mapped[2]); }
 static void Unmap(void) { ReadOne(); MmUnmapIoSpace((PVOID)mapped, 0x80000); }
@@ -573,6 +624,41 @@ static void RangesOfTheLastStart(void)
     CHECK(files[6].Head.Records == 3 + i && files[7].Head.Records == BC250_ACCESS_RANGES);
     CHECK(IS(7, BC250_ACCESS_RANGES - 1, BC250_ACCESS_RANGE, 0, (BC250_ACCESS_RANGES - 1) << 20, 16));
     resources = before; g_Access.Ranges = 0;
+}
+
+/* The maps and unmaps of dxgkrnl are in the recording like the ones of the kernel. The unmap gives no length, and its
+ * record has it. A call that failed has its status behind it. */
+static void ThroughWindows(void)
+{
+    ULONG_PTR base = (ULONG_PTR)&registers[2];
+    unsigned i;
+
+    ForgetFiles();
+    registers[3] = 0xCAFE0003;
+    startBody = WindowsMapsAndUnmaps; startAnswer = STATUS_SUCCESS;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 11 && files[0].Head.MapsLost == 0);
+    CHECK(IS(0, 0, BC250_ACCESS_MAP, 0, base, BAR5 + 8) && IS(0, 1, BC250_ACCESS_MAP_BYTES, 0, base, 28));
+    CHECK(IS(0, 2, BC250_ACCESS_READ, 4, base + 4, 0xCAFE0003) && IS(0, 3, BC250_ACCESS_UNMAP, 0, base, 28));
+    CHECK(IS(0, 4, BC250_ACCESS_MAP, 0, 0, BAR5 + 8) && IS(0, 5, BC250_ACCESS_MAP_BYTES, 0, 0, 28));
+    CHECK(IS(0, 6, BC250_ACCESS_FAILED, 0, 0, 0xC000009A));
+    CHECK(IS(0, 7, BC250_ACCESS_MAP, 0, base, BAR5 + 8) && IS(0, 8, BC250_ACCESS_MAP_BYTES, 0, base, 28));
+    CHECK(IS(0, 9, BC250_ACCESS_UNMAP, 0, base, 28) && IS(0, 10, BC250_ACCESS_FAILED, 0, 0, 0xC000000D));
+    for (i = 0; i < 11; i++) CHECK(Record(0, i)->Site != 0 && Record(0, i)->Thread == GetCurrentThreadId());
+    /* Nobody says if the mapping lives after the refused unmap. The next recording does not have it, and must say that one
+     * can be missing. A refusal for an address that is not in the table is about no mapping that the recorder knew. */
+    ForgetFiles(); startBody = NULL;
+    CHECK(Start() == STATUS_SUCCESS && files[0].Head.Records == 0 && files[0].Head.MapsLost == 1);
+    windowsAnswer = (NTSTATUS)0xC000000DL; WindowsUnmaps(); mapped = NULL; WindowsUnmaps(); windowsAnswer = STATUS_SUCCESS;
+    CHECK(Start() == STATUS_SUCCESS && files[1].Head.Records == 0 && files[1].Head.MapsLost == 1);
+    g_Access.MapsLost = 0;                          /* the next load of the driver */
+    /* A mapping of one entry and its unmap in a later one. */
+    startBody = WindowsMaps;
+    CHECK(Start() == STATUS_SUCCESS);
+    ForgetFiles();
+    startBody = NULL; stopBody = WindowsUnmaps; AccessStopDevice(NULL); stopBody = NULL;
+    CHECK(fileCount == 1 && files[0].Head.Records == 3);
+    CHECK(IS(0, 0, BC250_ACCESS_MAP, 0, base, BAR5 + 8) && IS(0, 1, BC250_ACCESS_MAP_BYTES, 0, base, 28));
+    CHECK(IS(0, 2, BC250_ACCESS_UNMAP, 0, base, 28) && Record(0, 0)->Site == 0 && Record(0, 2)->Site != 0);
 }
 
 /* A read that failed or came short keeps its extent, and never the old content of the buffer. */
@@ -974,6 +1060,22 @@ static void AccessesAtTheBegin(void)
     CHECK(Start() == STATUS_SUCCESS && fileCount == 2 && files[1].Head.Lost == 0);
 }
 
+/* An unmap is at Windows when a recording begins, and Windows refuses it. The mapping is not among the older ones of the
+ * recording, so the recording must say that one can be missing. */
+static DWORD WINAPI UnmapNow(void* p) { (void)p; (void)given->DxgkCbUnmapMemory((HANDLE)4, (PVOID)mapped); return 0; }
+static void UnmapRefusedAtTheBegin(void)
+{
+    startBody = WindowsMaps; CHECK(Start() == STATUS_SUCCESS); startBody = NULL;
+    ForgetFiles(); windowsAnswer = (NTSTATUS)0xC000000DL; deviceGate = 1; deviceWaits = 0;
+    other = CreateThread(NULL, 0, UnmapNow, NULL, 0, NULL);
+    WaitForOne(&deviceWaits);
+    openWhenWaited = TRUE;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && !openWhenWaited);
+    FreeIt(); windowsAnswer = STATUS_SUCCESS;
+    CHECK(files[0].Head.Records == 0 && files[0].Head.Lost == 0 && files[0].Head.MapsLost == 1);
+    g_Access.MapsLost = 0;
+}
+
 /* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays until
  * the driver is unloaded. */
 static DWORD WINAPI Stuck(void* p) { (void)p; (void)READ_REGISTER_ULONG(&mapped[1]); return 0; }
@@ -1022,6 +1124,8 @@ int main(void)
     interfaceOfWindows.DxgkCbGetDeviceInformation = RealInformation;
     interfaceOfWindows.DxgkCbReadDeviceSpace = RealRead;
     interfaceOfWindows.DxgkCbWriteDeviceSpace = RealWrite;
+    interfaceOfWindows.DxgkCbMapMemory = RealMap;
+    interfaceOfWindows.DxgkCbUnmapMemory = RealUnmap;
     interfaceOfWindows.Last = (void*)7;
     resources.Count = 1;
     resources.List[0].PartialResourceList.Count = 4;
@@ -1046,6 +1150,7 @@ int main(void)
     WithoutThread();
     LiveMappings();
     RangesOfTheLastStart();
+    ThroughWindows();
     ReadsThatFail();
     ForeignStart();
     Nested();
@@ -1061,6 +1166,7 @@ int main(void)
     AccessesAtTheEnd();
     AccessAfterTheEnd();
     AccessesAtTheBegin();
+    UnmapRefusedAtTheBegin();
     StuckWriter();
     StuckInAThreadOfWindows();
     CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0 && lockTooEarly == 0);

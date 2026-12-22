@@ -43,6 +43,8 @@
                                             /* them come again each time that the driver asks Windows for its resources. */
                                             /* Site 0: a recording begins with the ones of the last start, and the ones */
                                             /* that Windows gives in it take their place */
+#define BC250_ACCESS_FAILED 15u             /* 0, the NTSTATUS: dxgkrnl refused the map or unmap that this thread recorded */
+                                            /* just before */
 
 typedef struct _BC250_ACCESS_RECORD {
     unsigned Thread;                        /* 0 = an interrupt, a DPC, or a thread at device IRQL */
@@ -65,8 +67,9 @@ typedef struct _BC250_ACCESS_HEADER {
                                             /* more, and the ones that still went on a second or more after its end. A */
                                             /* place that one of those took and did not fill has Kind 0 */
     unsigned MapsLost;                      /* mappings from before the recording that found no place among the */
-                                            /* BC250_ACCESS_MAPS, since the load of the driver. Not 0: a mapping that */
-                                            /* still lives can be missing here, and its addresses then have no range */
+                                            /* BC250_ACCESS_MAPS, or that dxgkrnl did not unmap, since the load of the */
+                                            /* driver. Not 0: a mapping that still lives can be missing here, and its */
+                                            /* addresses then have no range */
     unsigned Status;                        /* the NTSTATUS that the entry returned */
     unsigned DriverVersion;
     unsigned ImageStamp, ImageBytes;        /* TimeDateStamp and SizeOfImage of the driver image: which build it was */

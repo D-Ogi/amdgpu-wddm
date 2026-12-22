@@ -20,6 +20,10 @@
 #   count    the value of a read has as many bytes as Windows says, and not at most the length of the buffer
 #   place    the slot and the offset of a bus data read are one number
 #   gone     an unmap of an address that is not in the table takes one off the count of the mappings without a place
+#   length   an unmap that gives no length is recorded without it
+#   failed   a map that dxgkrnl refused has no status
+#   refused  an unmap that dxgkrnl refused does not count as a mapping that later recordings can miss
+#   taken    this count is taken before the calls from before the recording are done
 #   early    a copy of physical memory is recorded before Windows made it
 #   foreign  a start for another device object changes the interface of the adapter that runs
 #   short    a write that ends with success before its last byte counts as a complete one
@@ -37,7 +41,7 @@
 #   ranges   the file of a stop does not have the memory ranges of the device
 #   moved    the ranges of the first start stay, also when Windows gives other ones at the next start
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','length','failed','refused','taken','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -61,12 +65,17 @@ switch($Mutation) {
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
     'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
     'begin'   {$source=Edit $source "    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n"}
-    'end'     {$source=Edit $source "        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress(), irql);`n" "        AccessLeave(one); one = AccessEnter();`n        AccessAdd(one, BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress());`n"}
-    'unmap'   {$source=Edit $source "    one = AccessEnterAgain(one);`n    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP," "    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP,"}
+    'end'     {$source=Edit $source "        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)Base, Bytes, Caller, irql);`n" "        AccessLeave(*One); *One = AccessEnter();`n        AccessAdd(*One, BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)Base, Bytes, Caller);`n"}
+    'unmap'   {$source=Edit $source "    *One = AccessEnterAgain(*One);`n    for (i = 0;" "    for (i = 0;"}
     'borrow'  {$source=Edit $source "Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())`n                         ? 0 : HandleToULong(PsGetCurrentThreadId())" 'HandleToULong(PsGetCurrentThreadId())'}
     'count'   {$source=Edit $source 'min(Came, Bytes)' 'Came'}
     'place'   {$source=Edit $source '(ULONGLONG)min(Slot, 0xFFFFu) << 16 | min(Offset, 0xFFFFu)' '(Slot + Offset)'}
-    'gone'    {$source=Edit $source 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;' 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0; else if (g_Access.MapsLost != 0) g_Access.MapsLost--;'}
+    'gone'    {$source=Edit $source "        g_Access.Map[i].Base = 0;`n    }`n" "        g_Access.Map[i].Base = 0;`n    } else if (g_Access.MapsLost != 0) g_Access.MapsLost--;`n"}
+    'length'  {$source=Edit $source "        if (Bytes == 0) Bytes = g_Access.Map[i].Bytes;`n" ''}
+    'failed'  {$source=Edit $source "Bytes, _ReturnAddress());`n    if (!NT_SUCCESS(status)) AccessAdd(one, BC250_ACCESS_FAILED, 0, 0, (ULONG)status, _ReturnAddress());`n" "Bytes, _ReturnAddress());`n"}
+    'refused' {$source=Edit $source "        if (known) InterlockedIncrement(&g_Access.MapsLost);`n" ''}
+    'taken'   {$count="    g_Access.MapsMissing = (ULONG)g_Access.MapsLost;    // after them: one can be an unmap that dxgkrnl refuses`n"
+               $source=Edit $source $count ''; $source=Edit $source "    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n" "$count    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n"}
     'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n" "    NTSTATUS status;`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
@@ -79,7 +88,7 @@ switch($Mutation) {
     'after'   {$source=Edit $source '& GATE_ALL_IN) != 0) {' '& (GATE_ALL_IN | GATE_ALL_OUT)) != 0) {'}
     'before'  {$source=Edit $source "    InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);`n" ''}
     'missed'  {$source=Edit $source 'InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);' '(void)StillGoingOn(GATE_ALL_OUT);'}
-    'map'     {$source=Edit $source "    one = AccessEnterAgain(one);`n    if (base != NULL) {`n" "    if (base != NULL) {`n"}
+    'map'     {$source=Edit $source "    *One = AccessEnterAgain(*One);`n    if (Base != NULL) {`n" "    if (Base != NULL) {`n"}
     'again'   {$source=Edit $source "    again = AccessEnter();`n    AccessLeave(One);`n" "    AccessLeave(One);`n    again = AccessEnter();`n"}
     'quiet'   {$source=Edit $source "        GuardLog(`"access: no recording of %s, another one has the buffer`", Entry);`n" ''}
     'unload'  {$source=Edit $source "    while (StillGoingOn(GATE_ALL_IN | GATE_ALL_OUT) != 0) {}`n" ''}

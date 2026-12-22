@@ -33,7 +33,7 @@ form that `list` prints:
 An access passes when one rule holds all of its bytes, so a rule with one place permits one byte: a register is
 `read BAR5+0x100-BAR5+0x103`. A mapping counts with its whole length, and one that failed counts too. Stalls, sleeps,
 unmaps, the memory ranges themselves and a mapping that is older than the recording need no rule. A recording that lost
-records, or that can miss an older mapping, never passes.
+records, or that can miss an older mapping, never passes. One with a map or an unmap that dxgkrnl refused does not pass.
 
 `summary --image` takes the names of the functions from the PDB in the directory of the image. The image must be the
 build that made the recording: the header of the file has its time stamp and its size. The command starts the
@@ -53,7 +53,7 @@ VERSION = 1
 HEADER = struct.Struct("<10I Q 24s")
 RECORD = struct.Struct("<I 4B 2I 2Q")
 KINDS = {1: "read", 2: "write", 3: "port-read", 4: "port-write", 5: "config-read", 6: "config-write", 7: "bus-data",
-         8: "map", 9: "map-bytes", 10: "unmap", 11: "stall", 12: "sleep", 13: "physical-copy", 14: "range"}
+         8: "map", 9: "map-bytes", 10: "unmap", 11: "stall", 12: "sleep", 13: "physical-copy", 14: "range", 15: "failed"}
 WAITS = ("stall", "sleep")
 FREE = ("stall", "sleep", "unmap", "map", "range")      # need no rule. The second record of a mapping has its length
 RULED = ("read", "write", "map", "physical-copy", "config-read", "config-write", "port-read", "port-write", "bus-data")
@@ -101,6 +101,7 @@ class Recording:
     def _resolve(self, raw):
         live = {}                               # CPU address -> (physical, bytes)
         started = {}                            # (thread, CPU address) -> physical: a mapping without its length yet
+        ended = {}                              # thread -> (CPU address, mapping), when its newest record is an unmap
         accesses = []
         for index, (thread, kind, width, irql, processor, time, site, address, value) in enumerate(raw):
             name = KINDS.get(kind)
@@ -108,6 +109,7 @@ class Recording:
                 continue                        # the driver took this place and did not fill it (access_record.h, Lost)
             if name is None:
                 raise ValueError(f"{self.path}: record {index} has the unknown kind {kind}")
+            unmapped = ended.pop(thread, None)
             place = f"0x{address:X}"
             older = site == 0                   # a range or a mapping from before the recording has no place in the code
             if name == "map":
@@ -125,7 +127,11 @@ class Recording:
                     live[address] = (physical, value)
                     (self.older if older else self.mappings).append(live[address])
             elif name == "unmap":
-                place = self.place(live.pop(address)[0]) if address in live else "?" + place
+                if address in live:
+                    ended[thread] = (address, live.pop(address))
+                    place = self.place(ended[thread][1][0])
+                else:
+                    place = "?" + place
             elif name in ("read", "write"):
                 for base, (physical, size) in live.items():
                     if base <= address < base + size:
@@ -141,8 +147,10 @@ class Recording:
             elif name == "bus-data":
                 bus_type, bus, slot, offset = (address >> shift & 0xFFFF for shift in (48, 32, 16, 0))
                 place = f"{bus_type}:{bus}:0x{slot:X}+0x{offset:X}"
-            elif name in WAITS:
+            elif name in WAITS + ("failed",):   # the record before it in the same thread says what failed
                 place = "-"
+                if name == "failed" and unmapped:
+                    live[unmapped[0]] = unmapped[1]     # dxgkrnl did not unmap it
             if not (older and name in ("range", "map", "map-bytes")):
                 accesses.append(Access(index, thread, name, width, irql, processor, time, site, place, value))
         if started and not self.header.lost:
@@ -252,7 +260,7 @@ class Rules:
             self.rules.append((kind, low, high))
 
     def allow(self, access):
-        if access.place.startswith("?"):
+        if access.kind == "failed" or access.place.startswith("?"):
             return False
         space, first = parse_place(access.place)
         kind, size = extent(access)

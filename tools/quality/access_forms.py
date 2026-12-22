@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Does the recorder of hardware accesses see every access of the kernel driver?
 
-driver/kmd/access_hook.h gives each access function of the lab flavour to access_record.c. This gate fails on what
-goes past it:
+driver/kmd/access_hook.h gives each access function of the lab flavour to access_record.c. The driver gets the interface
+of dxgkrnl only as the argument of a start, and access_record.c puts its own functions into it before that
+(`Given.<name> = `). So a member that the recorder replaces is its function in each file, also behind a copy of the
+pointer: `map = Device->Dxgk.DxgkCbMapMemory`. This gate fails on what goes past them:
 
-  form     a function that touches the hardware and is not in access_hook.h
+  form     a function that touches the hardware and is in neither of the two
   bypass   a recorded function without its argument list, as in `(READ_REGISTER_ULONG)(p)` or `f = MmUnmapIoSpace`:
            the macro of access_hook.h does not replace it
   order    a recorded function that the compiler reads before access_hook.h: in the source itself, or in a file that
@@ -31,11 +33,12 @@ ROOTS = ("driver/kmd", "driver/common/board", "driver/contract", "driver/shim", 
          "driver/amdgpu-import", "third_party/linux-amdgpu", "third_party/libdrm")
 # directories compiled or #included (including relative ../contract and ../state) by driver/kmd/build.ps1
 PARTS = (".h", ".inc")                  # a file that another one includes
-# The families of functions that touch a device or map it. The members in access_hook.h are recorded.
+# The families of functions that touch a device or map it. The recorder has some of the members, see `recorded`.
 FAMILIES = re.compile(
     r"(?:READ|WRITE)_(?:REGISTER|PORT)_\w+|__(?:in|out)(?:byte|word|dword)(?:string)?|"
     r"Hal(?:Get|Set)BusData(?:ByOffset)?|HalMapIoSpace|Mm(?:Map|Unmap)IoSpace(?:Ex)?|MmMapVideoDisplay|"
-    r"ZwMapViewOfSection|DxgkCb(?:Map|Unmap)Memory|DxgkCbEvalAcpiMethod|BUS_INTERFACE_STANDARD|"
+    r"ZwMapViewOfSection|DxgkCb(?:Map|Unmap)Memory|DxgkCb(?:Read|Write)DeviceSpace|DxgkCbEvalAcpiMethod|"
+    r"BUS_INTERFACE_STANDARD|"
     r"IRP_MN_(?:READ|WRITE)_CONFIG|__(?:read|write)msr|MmCopyMemory|KeStallExecutionProcessor|"
     r"KeDelayExecutionThread")
 LEX = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
@@ -57,11 +60,13 @@ def name_of(path):
     return path.rsplit("/", 1)[-1]
 
 
-def recorded(hook):
-    names = set(re.findall(r"^#define (\w+)\(", hook, re.M))
-    if not names:
+def recorded(files):
+    """The macros of access_hook.h, and the functions of the interface that access_record.c replaces."""
+    macros = set(re.findall(r"^#define (\w+)\(", files[HOOK], re.M))
+    if not macros:
         raise ValueError(f"{HOOK} names no function")
-    return names
+    replaced = re.findall(r"\bGiven\.(\w+) = ", code(files[RECORDER]))
+    return macros, {name for name in replaced if FAMILIES.fullmatch(name)}
 
 
 def sources(root):
@@ -91,7 +96,7 @@ def known_form(given, owner, before, after):
 
 def check(files):
     """`files`: path -> text. Returns the findings as lines of text."""
-    names = recorded(files[HOOK])
+    names, members = recorded(files)
     # A recorded function whose first argument begins with the pointer, behind casts and parentheses, and perhaps an &.
     given = re.compile(rf"\b(?:{'|'.join(sorted(names))})\s*\((?:[\s(]|\([\w\s]+\*?\s*\))*(&?)[\s(]*$")
     word = re.compile(rf"\b(?:{'|'.join(sorted(names))}|{FAMILIES.pattern})\b")
@@ -135,6 +140,8 @@ def check(files):
         def line(offset):
             return f"{path}:{files[path].count(chr(10), 0, offset) + 1}"
         for m in words[path]:
+            if m[0] in members:
+                continue                # the recorder's function, also in a copy: the driver gets no other interface
             if m[0] not in names:
                 found.append(f"{line(m.start())}: form {m[0]} is not in {HOOK}")
             elif not CALL.match(body, m.end()):
@@ -166,7 +173,7 @@ def main(argv=None):
         return 1
     found = check(files)
     print("\n".join(found) if found else
-          f"access forms: {len(files)} files, {len(recorded(files[HOOK]))} recorded functions, no other form")
+          f"access forms: {len(files)} files, {sum(map(len, recorded(files)))} recorded functions, no other form")
     return 1 if found else 0
 
 

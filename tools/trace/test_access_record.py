@@ -263,6 +263,16 @@ class Compare(Case):
         swapped = File("stop").map(0xFE600000, 0x1000, CPU + 0x100000, site=0).map(BAR5, 0x1000, CPU, site=0).read(4)
         self.assertEqual(self.same(stop(BAR5, 0xFE600000), swapped), [])
 
+    def test_a_refused_call_and_its_status_count(self):
+        def refused(*status):
+            f = File().map(cpu=0)
+            for value in status:
+                f.add("failed", 0, value)
+            return f.write(0x10, 1)
+        self.assertEqual(self.same(refused(0xC000009A), refused(0xC000009A)), [])
+        self.assertTrue(self.same(refused(0xC000009A), refused()))
+        self.assertTrue(self.same(refused(0xC000009A), refused(0xC000000D)))
+
     def test_a_lost_record_and_another_status_are_differences(self):
         full, lost = File().map().read(0), File(lost=1).map().read(0)
         self.assertTrue(self.same(full, lost))
@@ -323,6 +333,27 @@ class Check(Case):
         self.assertEqual(ar.check(self.load(File().map(BAR5 + 0x100, 4, cpu=0)), rules), [])
         for start, size in ((0x104, 4), (0x100, 8)):
             self.assertTrue(ar.check(self.load(File().map(BAR5 + start, size, cpu=0)), rules))
+
+    def test_a_call_that_dxgkrnl_refused_never_passes(self):
+        rules = self.rules("map BAR5+0x100-BAR5+0x103", "read BAR5+0x0-BAR5+0x7FFFF")
+        self.assertEqual(ar.check(self.load(File().map(BAR5 + 0x100, 4).add("unmap", CPU, 4)), rules), [])
+        for content in (File().map(BAR5 + 0x100, 4, cpu=0).add("failed", 0, 0xC000009A),
+                        File().map(BAR5 + 0x100, 4).add("unmap", CPU, 4).add("failed", 0, 0xC000000D)):
+            self.assertEqual(len(ar.check(self.load(content), rules)), 1)
+            self.assertTrue(ar.check(self.load(content), None))
+
+    def test_a_mapping_stays_when_its_unmap_failed(self):
+        def ended(*rows):
+            f = File().map(BAR5 + 0x100, 4)
+            for kind, address, value, thread in rows:
+                f.add(kind, address, value, thread=thread)
+            return self.load(f).open
+        unmap, failed = ("unmap", CPU, 4, 7), ("failed", 0, 0xC000000D, 7)
+        self.assertEqual(ended(unmap), [])
+        self.assertEqual(ended(unmap, failed), [(BAR5 + 0x100, 4)])
+        self.assertEqual(ended(unmap, ("read", 0x1000, 0, 8), failed), [(BAR5 + 0x100, 4)])     # another thread between them
+        self.assertEqual(ended(unmap, ("failed", 0, 0xC000000D, 8)), [])                        # not its call
+        self.assertEqual(ended(unmap, failed, unmap), [])
 
     def test_a_mapping_from_before_the_recording_is_no_access(self):
         old = self.load(File("stop").map(site=0).read(0x100).add("unmap", CPU, 0x80000))

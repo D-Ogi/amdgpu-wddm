@@ -36,16 +36,19 @@ static struct {
     volatile LONG Lost;
     LONGLONG Begin, Counter, Frequency; // system time and performance counter at the begin
     ACCESS_MAP Map[BC250_ACCESS_MAPS];  // the mappings that live now, also while no recording is open
-    ULONG MapsLost;                     // the ones that found no place in Map, since the load of the driver
-    ULONG MapsMissing;                  // MapsLost at the begin of the recording
+    volatile LONG MapsLost;             // since the load of the driver: the ones that found no place in Map, and the
+                                        // ones that dxgkrnl did not unmap
+    ULONG MapsMissing;                  // MapsLost when the entry of the recording begins
     ACCESS_RANGE Range[BC250_ACCESS_RANGES];    // the memory ranges of the device, from its last start
     ULONG Ranges;
-    KSPIN_LOCK MapLock;                 // Map, MapsLost, Range, and the moment in which a recording takes them over
-    DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with three calls of ours.
+    KSPIN_LOCK MapLock;                 // Map, Range, and the moment in which a recording takes them over
+    DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with five calls of ours.
                                         // One copy: the driver has one adapter at a time (adapter_owner.h)
     DXGKCB_GET_DEVICE_INFORMATION GetInformation;
     DXGKCB_READ_DEVICE_SPACE ReadSpace;
     DXGKCB_WRITE_DEVICE_SPACE WriteSpace;
+    DXGKCB_MAP_MEMORY MapMemory;
+    DXGKCB_UNMAP_MEMORY UnmapMemory;
 } g_Access;
 static ULONG g_LabAccessRecord;         // the switch, set once in DriverEntry
 
@@ -198,47 +201,66 @@ static LONG AccessEnterAgain(LONG One)
     return again;
 }
 
-// <= DISPATCH_LEVEL, like the functions of Windows behind them. A recording has each mapping one time: as an older one,
-// or as a call of its own with both of its records.
-DECLSPEC_NOINLINE PVOID AccessMap(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG Protect)
+// A mapping begins and ends, <= DISPATCH_LEVEL. A recording has each mapping one time: as an older one, or as a call of
+// its own with both of its records. One changes when the recording began after AccessEnter. Base NULL: no mapping came.
+static void MapBegins(_Inout_ LONG* One, PVOID Base, ULONGLONG Physical, ULONGLONG Bytes, const void* Caller)
 {
-    LONG one = AccessEnter();
-    PVOID base = (MmMapIoSpaceEx)(Physical, Bytes, Protect);
     KIRQL irql;
     ULONG i;
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);
-    one = AccessEnterAgain(one);
-    if (base != NULL) {
+    *One = AccessEnterAgain(*One);
+    if (Base != NULL) {
         for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != 0; i++) { }
         if (i < BC250_ACCESS_MAPS) {
-            g_Access.Map[i].Base = (ULONG_PTR)base;
-            g_Access.Map[i].Physical = (ULONGLONG)Physical.QuadPart;
+            g_Access.Map[i].Base = (ULONG_PTR)Base;
+            g_Access.Map[i].Physical = Physical;
             g_Access.Map[i].Bytes = Bytes;
-        } else g_Access.MapsLost++;
+        } else InterlockedIncrement(&g_Access.MapsLost);
     }
-    if (one == GATE_IN) {
-        Put(BC250_ACCESS_MAP, 0, (ULONG_PTR)base, (ULONGLONG)Physical.QuadPart, _ReturnAddress(), irql);
-        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress(), irql);
+    if (*One == GATE_IN) {
+        Put(BC250_ACCESS_MAP, 0, (ULONG_PTR)Base, Physical, Caller, irql);
+        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)Base, Bytes, Caller, irql);
     }
     KeReleaseSpinLock(&g_Access.MapLock, irql);
+}
+// Before the mapping goes: a moment after it, the address can belong to another one. Bytes 0: the call gives no length,
+// and the table has it. FALSE: the address is not in the table.
+static BOOLEAN MapEnds(_Inout_ LONG* One, PVOID Base, ULONGLONG Bytes, const void* Caller)
+{
+    BOOLEAN known;
+    KIRQL irql;
+    ULONG i;
+
+    KeAcquireSpinLock(&g_Access.MapLock, &irql);
+    *One = AccessEnterAgain(*One);
+    for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != (ULONG_PTR)Base; i++) { }
+    known = (BOOLEAN)(Base != NULL && i < BC250_ACCESS_MAPS);
+    // An address that is not in the table takes nothing off MapsLost. It can be one of the mappings without a place, and
+    // it can be a second unmap, and a recording must not say that it is complete when a mapping can be missing.
+    if (known) {
+        if (Bytes == 0) Bytes = g_Access.Map[i].Bytes;
+        g_Access.Map[i].Base = 0;
+    }
+    if (*One == GATE_IN) Put(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, Caller, irql);
+    KeReleaseSpinLock(&g_Access.MapLock, irql);
+    return known;
+}
+
+DECLSPEC_NOINLINE PVOID AccessMap(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG Protect)
+{
+    LONG one = AccessEnter();
+    PVOID base = (MmMapIoSpaceEx)(Physical, Bytes, Protect);
+
+    MapBegins(&one, base, (ULONGLONG)Physical.QuadPart, Bytes, _ReturnAddress());
     AccessLeave(one);
     return base;
 }
 DECLSPEC_NOINLINE void AccessUnmap(PVOID Base, SIZE_T Bytes)
 {
     LONG one = AccessEnter();
-    KIRQL irql;
-    ULONG i;
 
-    KeAcquireSpinLock(&g_Access.MapLock, &irql);
-    one = AccessEnterAgain(one);
-    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);
-    for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != (ULONG_PTR)Base; i++) { }
-    // An address that is not in the table takes nothing off MapsLost. It can be one of the mappings without a place, and
-    // it can be a second unmap, and a recording must not say that it is complete when a mapping can be missing.
-    if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;
-    KeReleaseSpinLock(&g_Access.MapLock, irql);
+    (void)MapEnds(&one, Base, Bytes, _ReturnAddress());
     (MmUnmapIoSpace)(Base, Bytes);
     AccessLeave(one);
 }
@@ -301,9 +323,36 @@ static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULO
     AccessLeave(one);
     return status;
 }
+// The memory of the device goes through dxgkrnl too (mmio.c MmioMap). PASSIVE_LEVEL.
+static NTSTATUS APIENTRY MemoryMap(HANDLE Device, PHYSICAL_ADDRESS Physical, ULONG Bytes, BOOLEAN InIoSpace,
+                                   BOOLEAN MapToUserMode, MEMORY_CACHING_TYPE Cache, PVOID* Base)
+{
+    LONG one = AccessEnter();
+    NTSTATUS status = g_Access.MapMemory(Device, Physical, Bytes, InIoSpace, MapToUserMode, Cache, Base);
+
+    MapBegins(&one, NT_SUCCESS(status) ? *Base : NULL, (ULONGLONG)Physical.QuadPart, Bytes, _ReturnAddress());
+    if (!NT_SUCCESS(status)) AccessAdd(one, BC250_ACCESS_FAILED, 0, 0, (ULONG)status, _ReturnAddress());
+    AccessLeave(one);
+    return status;
+}
+static NTSTATUS APIENTRY MemoryUnmap(HANDLE Device, PVOID Base)
+{
+    LONG one = AccessEnter();
+    BOOLEAN known = MapEnds(&one, Base, 0, _ReturnAddress());
+    NTSTATUS status = g_Access.UnmapMemory(Device, Base);
+
+    if (!NT_SUCCESS(status)) {
+        // Its contract does not say if the mapping still lives. A recording that begins from now on does not have it, so
+        // it must say that a mapping can be missing.
+        if (known) InterlockedIncrement(&g_Access.MapsLost);
+        AccessAdd(one, BC250_ACCESS_FAILED, 0, 0, (ULONG)status, _ReturnAddress());
+    }
+    AccessLeave(one);
+    return status;
+}
 // The memory ranges of the device, in the order of its base address registers. Only a start asks for them (pnp.c), and
 // each start has its own recording. So no recording begins between AccessEnter and MapLock here, and the second entry
-// that AccessMap makes under the lock is not needed. The ranges stay for the recordings after the start, because the
+// that MapBegins makes under the lock is not needed. The ranges stay for the recordings after the start, because the
 // addresses in the file of a stop have the same ranges.
 static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info)
 {
@@ -396,12 +445,12 @@ static BOOLEAN RecordingBegin(const char* Entry)
         Put(BC250_ACCESS_MAP, 0, g_Access.Map[i].Base, g_Access.Map[i].Physical, __ImageBase, irql);
         Put(BC250_ACCESS_MAP_BYTES, 0, g_Access.Map[i].Base, g_Access.Map[i].Bytes, __ImageBase, irql);
     }
-    g_Access.MapsMissing = g_Access.MapsLost;
     InterlockedOr(&g_Access.Gate, GATE_OPEN);
     KeReleaseSpinLock(&g_Access.MapLock, irql);
     // The entry runs when the accesses from before this moment are done. One that takes longer than the wait can still
     // reach the device, and no record says so.
     InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);
+    g_Access.MapsMissing = (ULONG)g_Access.MapsLost;    // after them: one can be an unmap that dxgkrnl refuses
     return TRUE;
 }
 
@@ -482,6 +531,10 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
         g_Access.Given.DxgkCbGetDeviceInformation = DeviceInformation;
         g_Access.Given.DxgkCbReadDeviceSpace = SpaceRead;
         g_Access.Given.DxgkCbWriteDeviceSpace = SpaceWrite;
+        g_Access.MapMemory = g_Access.Given.DxgkCbMapMemory;
+        g_Access.UnmapMemory = g_Access.Given.DxgkCbUnmapMemory;
+        g_Access.Given.DxgkCbMapMemory = MemoryMap;
+        g_Access.Given.DxgkCbUnmapMemory = MemoryUnmap;
         DxgkInterface = &g_Access.Given;
     }
     opened = RecordingBegin("start");

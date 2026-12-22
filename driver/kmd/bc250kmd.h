@@ -1016,8 +1016,11 @@ _IRQL_requires_(PASSIVE_LEVEL) void HangDetectorResume(void);
 
 // mmio.c
 NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device);   // before the first access to the function
-NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device);
-void MmioStop(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) void MmioStop(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioMap(_In_ const BC250_DEVICE* Device, PHYSICAL_ADDRESS Address, ULONG Bytes,
+                                                _Out_ volatile ULONG** Registers);
+_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registers);
 NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value);
 NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
