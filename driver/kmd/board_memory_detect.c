@@ -1,5 +1,6 @@
 #include <ntddk.h>
 #include <string.h>
+#include "access_hook.h"
 #include "board_memory_detect.h"
 
 static int rtc_read(unsigned index, unsigned char* value)

@@ -57,6 +57,7 @@ static NTSTATUS InitializeDisplayOnly(_In_ PDRIVER_OBJECT DriverObject, _In_ PUN
     data.DxgkDdiPresentDisplayOnly = Bc250PresentDisplayOnly;
     data.DxgkDdiSystemDisplayEnable = Bc250SystemDisplayEnable;
     data.DxgkDdiSystemDisplayWrite = Bc250SystemDisplayWrite;
+    ACCESS_HOOK_ENTRIES(data);
 
     status = DxgkInitializeDisplayOnlyDriver(DriverObject, RegistryPath, &data);
     if (!NT_SUCCESS(status)) GuardLog("DxgkInitializeDisplayOnlyDriver failed 0x%08X", status);
@@ -108,6 +109,7 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     GuardLabReadEngineHang(DriverObject);          // queue-reset.md rows Q3/Q5/Q6: read only, one submit per node
     GuardLabReadCpuVisibleOnDemand(DriverObject);  // BD-210 G1 A/B: read only, latched at WddmStart
     GuardLabReadAllocLog(DriverObject);            // BD-352 attribution: read only, one line per large create
+    GuardLabReadAccessRecord(DriverObject);        // access_record.c: read only, before the first AddDevice
 #else
     GuardLog("kmd: BD-167 flavour release (no raw diagnostic escapes)");
 #endif

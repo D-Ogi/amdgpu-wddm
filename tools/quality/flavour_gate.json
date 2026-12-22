@@ -1,7 +1,7 @@
 {
  "schema": 1,
  "defect": "BD-167",
- "about": "Read by flavour_gate.py. The KMD markers are literals of driver/kmd/entry.c, display.c and lab_gate.c; test_flavour_gate.py checks that each one is still in the source. A forbidden name is one whose lookup the release flavour compiles out; its lab field names the files whose lab build must still hold it (every), or says why no lab file does (none). An item of every is a file name (every copy) or a payload path (that copy only); with paths the list is exact and note says why the other copies lack the name. An allowed name stays, for the reason given. An out-of-scope name is recorded where it is found and never fails. Every identifier of the prefixes BC250_, BC250<letters or digits>_ and AMDGPU_WDDM_ in a scanned file must be in one of the three lists (BD-167 coverage); an allowed entry whose reason starts with \"BD-167 follow-up\" is a decision that is still open, and a release set fails while one is. A forbidden name counts in any letter case as a whole C string. An allowed entry's release_rule says what else a release file that holds the name must and must not hold. package.slots is the closed list of PE payload paths that --manifest requires.",
+ "about": "Read by flavour_gate.py. The KMD markers are literals of driver/kmd/entry.c, display.c, lab_gate.c and access_record.c; test_flavour_gate.py checks that each one is still in the source. A forbidden name is one whose lookup the release flavour compiles out; its lab field names the files whose lab build must still hold it (every), or says why no lab file does (none). An item of every is a file name (every copy) or a payload path (that copy only); with paths the list is exact and note says why the other copies lack the name. An allowed name stays, for the reason given. An out-of-scope name is recorded where it is found and never fails. Every identifier of the prefixes BC250_, BC250<letters or digits>_ and AMDGPU_WDDM_ in a scanned file must be in one of the three lists (BD-167 coverage); an allowed entry whose reason starts with \"BD-167 follow-up\" is a decision that is still open, and a release set fails while one is. A forbidden name counts in any letter case as a whole C string. An allowed entry's release_rule says what else a release file that holds the name must and must not hold. package.slots is the closed list of PE payload paths that --manifest requires.",
  "kmd": {
   "file": "bc250kmd.sys",
   "flavour_markers": {
@@ -78,6 +78,11 @@
     "escapes": "LATCH_PROBE (BD-223 reserved-buffer experiment)",
     "marker": "lab:latch-probe",
     "source": "driver/kmd/display.c"
+   },
+   {
+    "escapes": "none: the recorder of hardware accesses (LabAccessRecord)",
+    "marker": "access: %s 0x%08X, %lu records, %lu lost, file 0x%08X",
+    "source": "driver/kmd/access_record.c"
    }
   ]
  },

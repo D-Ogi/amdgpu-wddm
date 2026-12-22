@@ -881,6 +881,11 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject);
 // returns the value, 0 for no line. Any IRQL: a value fixed at DriverEntry. The release flavour has neither function.
 void GuardLabReadAllocLog(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardLabAllocLogMiB(void);
+// Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
+// PnP entry leaves a file with its hardware accesses. GuardKeepAccessFile writes one such file, PASSIVE_LEVEL.
+void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
+NTSTATUS GuardKeepAccessFile(_In_z_ const char* Entry, _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
+                             _In_reads_bytes_(RecordBytes) const void* Records, ULONG RecordBytes);
 ULONGLONG GuardLabCommitPagingRingStart(void);
 extern unsigned long long bc250_sdma_lab_ring_start;    // shim/bc250_sdma.c, consumed at the SDMA0 bring-up
 extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 only in a lab control run
@@ -1913,3 +1918,21 @@ void BoardProviderUnbind(BC250_DEVICE* Device);
 void OcTierStart(BC250_DEVICE* Device);
 ULONG OcTierCurrentBoard(BC250_DEVICE* Device);
 void BoardProviderCaps(BC250_DEVICE* Device, void* Data, ULONG Bytes, ULONG Flags);
+
+// access_record.c, lab flavour only: the PnP entries with a recording of their hardware accesses around them. The two
+// tables (entry.c, wddm.c) name the entries of pnp.c; ACCESS_HOOK_ENTRIES then puts these in their place.
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+void AccessRecordEnable(ULONG Value);                                    // once, in DriverEntry
+DXGKDDI_ADD_DEVICE AccessAddDevice;
+DXGKDDI_START_DEVICE AccessStartDevice;
+DXGKDDI_STOP_DEVICE AccessStopDevice;
+DXGKDDI_REMOVE_DEVICE AccessRemoveDevice;
+DXGKDDI_STOP_DEVICE_AND_RELEASE_POST_DISPLAY_OWNERSHIP AccessStopDeviceAndReleasePostDisplayOwnership;
+#define ACCESS_HOOK_ENTRIES(Table) \
+    ((Table).DxgkDdiAddDevice = AccessAddDevice, (Table).DxgkDdiStartDevice = AccessStartDevice, \
+     (Table).DxgkDdiStopDevice = AccessStopDevice, (Table).DxgkDdiRemoveDevice = AccessRemoveDevice, \
+     (void)((Table).DxgkDdiStopDeviceAndReleasePostDisplayOwnership = AccessStopDeviceAndReleasePostDisplayOwnership))
+#else
+#define ACCESS_HOOK_ENTRIES(Table) ((void)0)
+#endif
+#include "access_hook.h"        // the last include: behind it each access function goes through the recorder

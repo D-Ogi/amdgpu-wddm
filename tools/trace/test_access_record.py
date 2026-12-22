@@ -1,0 +1,215 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Tests of access_record.py. Each rule of the reader has a recording that keeps it and one that breaks it."""
+import re
+import struct
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import access_record as ar  # noqa: E402
+
+KIND = {name: number for number, name in ar.KINDS.items()}
+CPU = 0xFFFFA00012340000
+BAR5 = 0xFE800000
+AMD = [(0x880000000, 0x10000000), (0xFE600000, 0x200000), (BAR5, 0x80000)]
+
+
+class File:
+    """Builds the bytes of a recording."""
+
+    def __init__(self, entry="start", status=0, lost=0, maps_lost=0, ranges=AMD):
+        self.head = (lost, maps_lost, status, entry)
+        self.rows, self.now = [], 0
+        for start, size in ranges:
+            self.add("range", start, size)
+
+    def add(self, kind, address, value, width=0, thread=7, site=0x1000):
+        self.now += 3
+        self.rows.append(ar.RECORD.pack(thread, KIND[kind], width, 0, 1, self.now, site, address, value))
+        return self
+
+    def map(self, physical=BAR5, size=0x80000, cpu=CPU, thread=7):
+        return self.add("map", cpu, physical, thread=thread).add("map-bytes", cpu, size, thread=thread)
+
+    def read(self, offset, value=1, width=4, cpu=CPU, **more):
+        return self.add("read", cpu + offset, value, width, **more)
+
+    def write(self, offset, value=1, width=4, cpu=CPU, **more):
+        return self.add("write", cpu + offset, value, width, **more)
+
+    def bytes(self):
+        lost, maps_lost, status, entry = self.head
+        head = ar.HEADER.pack(ar.MAGIC, ar.VERSION, ar.RECORD.size, len(self.rows), lost, maps_lost, status, 0x70D8,
+                              0x01DC000000000000, entry.encode())
+        return head + b"".join(self.rows)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.count = 0
+
+    def load(self, content):
+        self.count += 1
+        path = Path(self.directory.name) / f"{self.count}.bin"
+        path.write_bytes(content.bytes() if isinstance(content, File) else content)
+        return ar.Recording(path)
+
+    def rules(self, *lines):
+        return ar.Rules(lines)
+
+
+class Format(Case):
+    def test_the_layout_is_the_one_of_the_driver(self):
+        header = (Path(__file__).resolve().parents[2] / "driver/kmd/access_record.h").read_text(encoding="utf-8")
+        self.assertEqual(int(re.search(r"BC250_ACCESS_MAGIC (0x[0-9A-F]+)u", header)[1], 16), ar.MAGIC)
+        self.assertEqual(int(re.search(r"BC250_ACCESS_VERSION (\d+)u", header)[1]), ar.VERSION)
+        kinds = dict(re.findall(r"#define BC250_ACCESS_([A-Z_]+) (\d+)u\s+/\*", header))
+        named = {k.lower().replace("_", "-"): int(v) for k, v in kinds.items()}
+        for other in ("magic", "version", "capacity", "maps"):
+            named.pop(other, None)
+        self.assertEqual(named, {name: number for number, name in ar.KINDS.items()})
+        self.assertEqual((ar.RECORD.size, ar.HEADER.size), (32, 64))
+
+    def test_a_damaged_file_is_refused(self):
+        good = File().map().read(0).bytes()
+        self.load(good)
+        for bad in (good[:-1], good + b"\0", good[:20], b"XXXX" + good[4:], good[:4] + struct.pack("<I", 9) + good[8:]):
+            with self.assertRaises(ValueError):
+                self.load(bad)
+
+    def test_an_unknown_kind_is_refused(self):
+        content = File()
+        content.rows.append(ar.RECORD.pack(1, 99, 4, 0, 0, 0, 0, 0, 0))
+        with self.assertRaises(ValueError):
+            self.load(content)
+
+
+class Places(Case):
+    def test_an_address_becomes_a_range_and_an_offset(self):
+        r = self.load(File().map().read(0x1234 * 4, 5).map(0x880001000, 0x1000, CPU + 0x100000)
+                      .write(0x10, 6, cpu=CPU + 0x100000).add("physical-copy", 0x9FC00000, 16))
+        self.assertEqual([a.place for a in r.accesses if a.kind in ("read", "write", "physical-copy")],
+                         ["BAR5+0x48D0", "BAR0+0x1010", "0x9FC00000"])
+
+    def test_another_number_of_ranges_gets_neutral_names(self):
+        r = self.load(File(ranges=AMD[1:]).map().read(4))
+        self.assertEqual(r.accesses[-1].place, "RANGE1+0x4")
+
+    def test_an_address_outside_of_every_mapping_is_marked(self):
+        after = File().map().add("unmap", CPU, 0x80000).read(4)
+        for content in (File().read(4), File().map().read(0x80000), after):
+            self.assertTrue(self.load(content).accesses[-1].place.startswith("?"))
+
+    def test_a_cpu_address_can_come_back_for_another_mapping(self):
+        r = self.load(File().map().read(4).add("unmap", CPU, 0x80000).map(0xFE600000, 0x1000).read(4))
+        self.assertEqual([a.place for a in r.accesses if a.kind == "read"], ["BAR5+0x4", "BAR2+0x4"])
+
+    def test_the_configuration_space_and_the_rom_differ(self):
+        r = self.load(File().add("config-read", 0x10, 5, 4).add("config-read", 1 << 32 | 0x10, 64))
+        self.assertEqual([a.place for a in r.accesses if a.kind == "config-read"], ["0x10", "1:0x10"])
+
+
+class Compare(Case):
+    def same(self, a, b, **more):
+        return ar.compare(self.load(a), self.load(b), **more)
+
+    def base(self, cpu=CPU, thread=7):
+        f = File().map(cpu=cpu, thread=thread)
+        return f.read(0x10, 0, cpu=cpu, thread=thread).write(0x20, 3, cpu=cpu, thread=thread)
+
+    def test_another_cpu_address_another_thread_and_another_time_are_equal(self):
+        other = self.base(CPU + 0x5000000, 99)
+        self.assertEqual(self.same(self.base(), other), [])
+
+    def test_a_changed_write_is_a_difference(self):
+        self.assertTrue(self.same(self.base().write(0x24, 1), self.base().write(0x24, 2)))
+        self.assertTrue(self.same(self.base().write(0x24, 1), self.base().write(0x28, 1)))
+        self.assertTrue(self.same(self.base().write(0x24, 1), self.base().write(0x24, 1, width=8)))
+        self.assertTrue(self.same(self.base().write(0x24, 1), self.base()))
+        self.assertTrue(self.same(self.base().write(1, 1).write(2, 2), self.base().write(2, 2).write(1, 1)))
+
+    def test_a_read_that_is_missing_or_moved_is_a_difference(self):
+        self.assertTrue(self.same(self.base().read(0x30), self.base()))
+        self.assertTrue(self.same(self.base().read(0x30).write(4), self.base().write(4).read(0x30)))
+
+    def test_the_length_of_a_poll_does_not_count(self):
+        long = self.base().read(0x30, 0).add("stall", 0, 10).read(0x30, 0).add("sleep", 0, 5).read(0x30, 1)
+        short = self.base().read(0x30, 1)
+        self.assertEqual(self.same(long, short), [])
+        self.assertEqual(self.same(long, short, reads=True), [])
+        self.assertTrue(self.same(long, self.base().read(0x30, 0), reads=True))
+
+    def test_the_value_of_a_read_counts_only_on_request(self):
+        a, b = self.base().read(0x30, 1), self.base().read(0x30, 2)
+        self.assertEqual(self.same(a, b), [])
+        self.assertTrue(self.same(a, b, reads=True))
+
+    def test_the_interleaving_of_two_threads_does_not_count_but_their_work_does(self):
+        def two(order, last=9):
+            f = File().map()
+            for t in order:
+                f.read(0x40 + 4 * t, 0, thread=t)
+                f.write(0x80 + 4 * t, last if t == 2 else 1, thread=t)
+            return f
+        self.assertEqual(self.same(two([1, 2, 1, 2]), two([1, 1, 2, 2])), [])
+        self.assertTrue(self.same(two([1, 2, 1, 2]), two([1, 2, 1, 2], last=8)))
+        self.assertTrue(self.same(two([1, 2]), two([1, 1])))
+
+    def test_a_lost_record_and_another_status_are_differences(self):
+        full, lost = File().map().read(0), File(lost=1).map().read(0)
+        self.assertTrue(self.same(full, lost))
+        self.assertTrue(self.same(File(), File(status=0xC00000BB)))
+        self.assertTrue(self.same(File(), File(entry="stop")))
+
+
+class Check(Case):
+    def test_no_access_at_all(self):
+        self.assertEqual(ar.check(self.load(File("add", 0xC00000BB, ranges=[])), None), [])
+        self.assertEqual(ar.check(self.load(File().add("stall", 0, 10)), None), [])
+        for content in (File().map(), File().add("config-read", 0, 1, 4), File().add("port-read", 0x72, 1, 1),
+                        File().add("bus-data", 0xD, 1, 1), File().add("physical-copy", 0x1000, 8), File(lost=1),
+                        File(maps_lost=1)):
+            self.assertTrue(ar.check(self.load(content), None))
+
+    def test_only_what_the_list_allows(self):
+        rules = self.rules("# the list", "map BAR5+0x0", "read BAR5+0x100-BAR5+0x1FF", "read BAR5+0x300  # one",
+                           "config-read 0x0-0x3F", "")
+        good = File().map().read(0x100).read(0x1FC).read(0x300).add("config-read", 0x3C, 1, 4).add("stall", 0, 1)
+        self.assertEqual(ar.check(self.load(good), rules), [])
+        for bad in (File().map().write(0x100), File().map().read(0xFC), File().map().read(0x1FC, width=8),
+                    File().map().read(0x200), File().map().read(0x304), File().map(0xFE600000, 0x1000),
+                    File().map().add("config-write", 0x3C, 1, 4), File().map().add("config-read", 1 << 32, 1, 4),
+                    File().map().add("config-read", 0x40, 1, 4), File().read(0x100), File(lost=2)):
+            self.assertTrue(ar.check(self.load(bad), rules), bad.rows[-1])
+
+    def test_a_wrong_rule_is_refused(self):
+        for line in ("read", "peek 0x10", "stall 0", "read BAR5+0x20-BAR5+0x10", "read BAR5+0x0-BAR0+0x10", "read zero"):
+            with self.assertRaises(ValueError, msg=line):
+                self.rules(line)
+
+
+class CommandLine(Case):
+    def path(self, content):
+        self.load(content)
+        return str(Path(self.directory.name) / f"{self.count}.bin")
+
+    def test_exit_codes(self):
+        a, b = self.path(File().map().write(4, 1)), self.path(File().map().write(4, 2))
+        empty = self.path(File("add", ranges=[]))
+        rules = Path(self.directory.name) / "list.txt"
+        rules.write_text("map BAR5+0x0\nwrite BAR5+0x4\n", encoding="utf-8")
+        self.assertEqual(ar.main(["compare", a, a]), 0)
+        self.assertEqual(ar.main(["compare", a, b]), 1)
+        self.assertEqual(ar.main(["check", empty, "--none"]), 0)
+        self.assertEqual(ar.main(["check", a, "--none"]), 1)
+        self.assertEqual(ar.main(["check", a, "--allow", str(rules)]), 0)
+        self.assertEqual(ar.main(["summary", a]), 0)
+        self.assertEqual(ar.main(["list", a]), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

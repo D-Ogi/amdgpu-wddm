@@ -845,6 +845,25 @@ ULONG GuardLabAllocLogMiB(void)
 {
     return g_LabAllocLogMiB;
 }
+
+// The recorder of hardware accesses (access_record.c), lab flavour only, not a catalog setting for the same reason.
+// LabAccessRecord (REG_DWORD, Parameters, read only at DriverEntry): 1 = each PnP entry leaves a file with its
+// accesses in the Logs directory. Absent or another value: no recording.
+void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    ULONG value = 0;
+
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"LabAccessRecord", &value);
+        ZwClose(key);
+    }
+    AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
+    if (status != STATUS_OBJECT_NAME_NOT_FOUND)
+        GuardLog("lab: access record selector read (read only; value %lu, 0x%08X)", value, status);
+}
 #endif
 
 // BD-235: the ring boundary rule (bc250_ring.c, gfx.c). The lab flavour takes the arm's selector; the release flavour
@@ -1211,6 +1230,48 @@ static NTSTATUS KeepCheckFile(HANDLE File, BOOLEAN Directory)
     return STATUS_SUCCESS;
 }
 
+// The Logs directory, made when it is missing. The caller closes the handle.
+static NTSTATUS KeepOpenDirectory(_Out_ HANDLE* Directory)
+{
+    UNICODE_STRING path;
+    OBJECT_ATTRIBUTES attributes;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    *Directory = NULL;
+    if (g_KeepRoot == NULL) return STATUS_INVALID_DEVICE_STATE;
+    RtlInitUnicodeString(&path, BC250_KEEP_DIRECTORY);
+    InitializeObjectAttributes(&attributes, &path,
+        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, g_KeepRoot, NULL);
+    status = ZwCreateFile(Directory, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &io, NULL,
+                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    if (!NT_SUCCESS(status)) { *Directory = NULL; return status; }
+    status = KeepCheckFile(*Directory, TRUE);
+    if (!NT_SUCCESS(status)) { ZwClose(*Directory); *Directory = NULL; }
+    return status;
+}
+
+// One file in it, for writing. The caller closes the handle.
+static NTSTATUS KeepOpenFile(HANDLE Directory, _In_z_ PCWSTR Name, ULONG Disposition, _Out_ HANDLE* File)
+{
+    UNICODE_STRING path;
+    OBJECT_ATTRIBUTES attributes;
+    IO_STATUS_BLOCK io;
+    NTSTATUS status;
+
+    RtlInitUnicodeString(&path, Name);
+    InitializeObjectAttributes(&attributes, &path,
+        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, Directory, NULL);
+    status = ZwCreateFile(File, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES, &attributes, &io, NULL,
+                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, Disposition,
+                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    if (!NT_SUCCESS(status)) { *File = NULL; return status; }
+    status = KeepCheckFile(*File, FALSE);
+    if (!NT_SUCCESS(status)) { ZwClose(*File); *File = NULL; }
+    return status;
+}
+
 static void KeepStatus(NTSTATUS Status)
 {
     HANDLE key;
@@ -1305,8 +1366,6 @@ static void KeepPrune(HANDLE Directory)
 
 void GuardLogKeep(void)
 {
-    UNICODE_STRING path;
-    OBJECT_ATTRIBUTES attributes;
     IO_STATUS_BLOCK io;
     HANDLE directory = NULL;
     HANDLE file = NULL;
@@ -1322,19 +1381,9 @@ void GuardLogKeep(void)
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
     if (GuardReadSetting(L"KeepLog", 0) == 0) return;
-    if (g_KeepRoot == NULL) { KeepStatus(STATUS_INVALID_DEVICE_STATE); return; }
-
-    // The directory first; FILE_OPEN_IF makes this a no-op when it is there, and a failure shows in the create
-    // below. The handle stays open while a new file is made, because the prune enumerates through it.
-    RtlInitUnicodeString(&path, BC250_KEEP_DIRECTORY);
-    InitializeObjectAttributes(&attributes, &path,
-        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, g_KeepRoot, NULL);
-    status = ZwCreateFile(&directory, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, &attributes, &io, NULL,
-                          FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN_IF,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    // The directory first. The handle stays open while a new file is made, because the prune enumerates through it.
+    status = KeepOpenDirectory(&directory);
     if (!NT_SUCCESS(status)) { KeepStatus(status); return; }
-    status = KeepCheckFile(directory, TRUE);
-    if (!NT_SUCCESS(status)) { ZwClose(directory); KeepStatus(status); return; }
 
     if (g_KeepPath[0] == 0)
     {
@@ -1347,25 +1396,16 @@ void GuardLogKeep(void)
         if (!NT_SUCCESS(status))
         {
             g_KeepPath[0] = 0;
-            if (directory != NULL) ZwClose(directory);
+            ZwClose(directory);
             KeepStatus(status);
             return;
         }
         // Before the new file, so that the file this episode is about to write is never a candidate for the prune.
-        if (directory != NULL) KeepPrune(directory);
+        KeepPrune(directory);
         created = TRUE;
     }
-    RtlInitUnicodeString(&path, g_KeepPath);
-    InitializeObjectAttributes(&attributes, &path,
-        OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE | OBJ_DONT_REPARSE, directory, NULL);
-    status = ZwCreateFile(&file, FILE_GENERIC_WRITE | FILE_READ_ATTRIBUTES, &attributes, &io, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ,
-                          created ? FILE_OVERWRITE_IF : FILE_OPEN,
-                          FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT, NULL, 0);
+    status = KeepOpenFile(directory, g_KeepPath, created ? FILE_OVERWRITE_IF : FILE_OPEN, &file);
     ZwClose(directory);
-    if (NT_SUCCESS(status)) {
-        status = KeepCheckFile(file, FALSE);
-        if (!NT_SUCCESS(status)) { ZwClose(file); file = NULL; }
-    }
     if (!NT_SUCCESS(status))
     {
         // The file of this episode is gone (deleted by hand, another volume): the next keep starts a new one rather
@@ -1434,6 +1474,43 @@ void GuardLogKeep(void)
     ZwClose(file);
     KeepStatus(status);
 }
+
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+// One recording of access_record.c: access-<UTC>-<entry>.bin in the same directory, the header and then the records.
+// Each recording gets a file of its own, so a second start of a device is a second file. An existing name is an
+// error and never overwritten. The result goes to KeepStatus as well, for a driver that is unloaded right after.
+NTSTATUS GuardKeepAccessFile(_In_z_ const char* Entry, _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
+                             _In_reads_bytes_(RecordBytes) const void* Records, ULONG RecordBytes)
+{
+    WCHAR name[80];
+    IO_STATUS_BLOCK io;
+    HANDLE directory, file = NULL;
+    LARGE_INTEGER now, offset;
+    TIME_FIELDS t;
+    NTSTATUS status;
+
+    status = KeepOpenDirectory(&directory);
+    if (NT_SUCCESS(status)) {
+        KeQuerySystemTime(&now);
+        RtlTimeToTimeFields(&now, &t);
+        status = RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"access-%04d%02d%02d-%02d%02d%02d-%03d-%hs.bin",
+                                     t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, t.Milliseconds, Entry);
+        if (NT_SUCCESS(status)) status = KeepOpenFile(directory, name, FILE_CREATE, &file);
+        ZwClose(directory);
+        if (NT_SUCCESS(status)) {
+            offset.QuadPart = 0;
+            status = ZwWriteFile(file, NULL, NULL, NULL, &io, (PVOID)Header, HeaderBytes, &offset, NULL);
+            offset.QuadPart = HeaderBytes;
+            if (NT_SUCCESS(status) && RecordBytes != 0)
+                status = ZwWriteFile(file, NULL, NULL, NULL, &io, (PVOID)Records, RecordBytes, &offset, NULL);
+            if (NT_SUCCESS(status)) status = ZwFlushBuffersFile(file, &io);
+            ZwClose(file);
+        }
+    }
+    KeepStatus(status);
+    return status;
+}
+#endif
 
 // BD-195: a hot-plug step that stops the whole machine leaves no ring to read after the power cycle. With KeepLog
 // set, the connector paths append the ring to the keep file before each new step, so the last line on the disk

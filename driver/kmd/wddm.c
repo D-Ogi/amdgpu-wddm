@@ -14709,6 +14709,7 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
     Data->DxgkDdiSetPowerState = Bc250SetPowerState;
     Data->DxgkDdiUnload = Bc250Unload;
     Data->DxgkDdiStopDeviceAndReleasePostDisplayOwnership = Bc250StopDeviceAndReleasePostDisplayOwnership;
+    ACCESS_HOOK_ENTRIES(*Data);
     Data->DxgkDdiSetPointerPosition = Bc250SetPointerPosition;
     Data->DxgkDdiSetPointerShape = Bc250SetPointerShape;
     Data->DxgkDdiEscape = Bc250Escape;

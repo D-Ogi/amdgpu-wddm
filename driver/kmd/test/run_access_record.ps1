@@ -1,0 +1,45 @@
+# The recorder of hardware accesses on the host: driver/kmd/access_record.c, access_record.h and access_hook.h.
+#
+#   pwsh -NoProfile -File driver\kmd\test\run_access_record.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]
+#
+# Each mutation removes one rule from a copy of the source, and the test must then fail:
+#   lost     accesses behind the end of the buffer are not counted
+#   order    a write is recorded after it went out
+#   writers  the buffer is freed while another thread is in the recorder
+#   owner    an entry inside another one ends its recording
+#   maps     the mappings of an earlier entry are missing in the recording
+param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
+      [ValidateSet('none','lost','order','writers','owner','maps')][string]$Mutation='none')
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path "$PSScriptRoot/../../..").Path
+New-Item -ItemType Directory -Force $Out | Out-Null
+$Out=(Resolve-Path $Out).Path;$env:TEMP=$Out;$env:TMP=$Out
+$source=(Get-Content -Raw "$repo/driver/kmd/access_record.c").Replace("`r`n","`n")
+function Edit([string]$Text,[string]$Old,[string]$New) {
+    if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}
+    return $Text.Replace($Old,$New)
+}
+switch($Mutation) {
+    'lost'    {$source=Edit $source '{ InterlockedIncrement(&g_Access.Lost); return; }' '{ return; }'}
+    'order'   {$source=Edit $source "    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
+    'writers' {$source=Edit $source 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) return;' ''}
+    'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
+    'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
+}
+$source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
+$template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
+if($template.Split(@('/* ACTUAL_RECORDER */'),[StringSplitOptions]::None).Count -ne 2){throw 'The test has no single place for the source'}
+[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_RECORDER */',$source))
+$vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+$msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
+$sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"
+$env:INCLUDE='';$env:LIB=''
+$flags='/nologo','/TC','/W4','/WX','/O2','/MT'
+if($Mutation -ne 'none'){$flags+='/wd4189','/wd4702','/wd4101'}     # a removed line can leave an unused name
+& "$($msvc.FullName)\bin\Hostx64\x64\cl.exe" $flags "/I$repo\driver\kmd" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" "/Fo$Out\" "/Fe$Out\access_record_test.exe" "$Out\actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
+if($LASTEXITCODE -ne 0){throw 'Access recorder test compile failed'}
+$lines=@(& "$Out/access_record_test.exe");$code=$LASTEXITCODE;$lines | Tee-Object "$Out/test.log"
+if($Mutation -eq 'none'){exit $code}
+if($code -eq 0 -or -not ($lines -match '^FAIL line')){throw "The test passes without the rule '$Mutation'"}
+"mutation ${Mutation}: caught"
+exit 0
