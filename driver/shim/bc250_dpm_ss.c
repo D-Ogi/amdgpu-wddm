@@ -668,10 +668,10 @@ void bc250_dpm_ss_step(struct bc250_dpm_ss *s, const struct bc250_dpm_ss_input *
 
 	if (s->stable) {
 		/* SetStablePowerState holds lab floor unless thermal/power limit forces lower. */
-		if (s->idle) {
+		if (s->idle)
 			bc250_dpm_ss_idle_leave(s);
-			idle_left = 1;
-		}
+		/* idle_left is not set here: it tells the active branch below to bypass the raise envelope, and this
+		 * branch sets the same floor target itself on the line after the next. */
 		want = BC250_DPM_FLOOR_LEVEL;
 		s->last_want = want;
 		target = BC250_DPM_FLOOR_LEVEL < limit ? BC250_DPM_FLOOR_LEVEL : limit;

@@ -456,8 +456,9 @@ static int HdmiInfoWrite(void* Context,uint32_t Dword,uint32_t Value)
 {
     CONNECTOR_LINK* c=Context;NTSTATUS status=STATUS_SUCCESS;
     if(!HdmiInfoOwned(c))status=STATUS_DEVICE_NOT_READY;
-    else if(!AtomAllowed(c,Dword,1))status=STATUS_ACCESS_DENIED;
-    else if(Bc250LinkRegisterWriteNeedsBefore(Dword))status=STATUS_ACCESS_DENIED;
+    // A write outside the table, and a write that the hardware takes only after a read of its own register, are
+    // both refused the same way: the caller learns the offset from IoOffset.
+    else if(!AtomAllowed(c,Dword,1) || Bc250LinkRegisterWriteNeedsBefore(Dword))status=STATUS_ACCESS_DENIED;
     if(!NT_SUCCESS(status)) {
         if(NT_SUCCESS(c->IoStatus)){c->IoOffset=Dword*4u;c->IoAccess=2;c->IoStatus=status;}
         return -1;
@@ -611,10 +612,13 @@ static void ClearDeviceVrrState(BC250_DEVICE* Device)
     RtlZeroMemory(&Device->CommittedVrrTiming,sizeof(Device->CommittedVrrTiming));
     ConnectorResetVrrStateCache(Device);
 }
+// Device is required: the hardware half below reads Device->Mmio with no guard, and all three callers hold a
+// device they have already dereferenced. The link, c, is optional, because a disarm can come before one exists.
 static void ConnectorLinkDisarmVrrLocked(CONNECTOR_LINK* c,BC250_DEVICE* Device,BOOLEAN HardwareAccess)
 {
     ULONG vt=0u;
-    if(Device && Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
+    NT_ASSERT(Device);
+    if(Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
         vt=Device->CommittedVrrTiming.VActive+Device->CommittedVrrTiming.VBlank;
     else if(c && c->Current.Valid)
         vt=c->Current.Timing.VActive+c->Current.Timing.VBlank;
@@ -3014,6 +3018,7 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
             reply.Status=BC250_ESCAPE_STATUS_REFUSED;
             reply.NtStatus=(ULONG)STATUS_DEVICE_BUSY;
             break;
+        case BC250_DP_CEC_IO_ERROR:
         default:
             reply.Status=BC250_ESCAPE_STATUS_REFUSED;
             reply.NtStatus=(ULONG)STATUS_IO_DEVICE_ERROR;
