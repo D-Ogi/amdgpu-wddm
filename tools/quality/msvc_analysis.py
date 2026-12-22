@@ -99,11 +99,15 @@ MSVC_BASELINE_HEAD = [
     '# wddm.c (BD-555). The gate: tools/quality/msvc_analysis.py --msvc-baseline, run by tools/quality/quick.ps1',
     '# (kmd-analysis). The WDK and SDK headers are external (not analysed).',
     '#',
-    '# One line a finding kind: <count><tab><code><tab><file><tab><key><tab><message>. The key is a hash of the code,',
-    '# the quoted symbols of the message and the text of the source line, so a line move keeps the finding in its',
-    '# line, and the language of the compiler messages does not change it. The message column is for the reader',
-    '# only. The gate fails when a key has more findings than its count. --msvc-prune lowers counts after a fix;',
-    '# --msvc-accept writes the findings of today, and the reviewer of that change reads each new line.',
+    '# One line a finding kind: <count><tab><code><tab><file><tab><key><tab><message>[<tab><reason>]. The key is a',
+    '# hash of the code, the quoted symbols of the message and the text of the source line, so a line move keeps the',
+    '# finding in its line, and the language of the compiler messages does not change it. The message column is for',
+    '# the reader only. The gate fails when a key has more findings than its count. --msvc-prune lowers counts after',
+    '# a fix; --msvc-accept writes the findings of today, and the reviewer of that change reads each new line.',
+    '#',
+    '# The reason column says in one line why the code is right as it stands, for a finding that is not going to be',
+    '# fixed. Write it by hand; --msvc-prune and --msvc-accept keep it. A line without one is a finding of the day',
+    '# the gate started, which nobody has judged yet.',
 ]
 
 
@@ -199,10 +203,25 @@ def read_msvc_baseline(path):
     return rows
 
 
-def write_msvc_baseline(path, counts, messages):
+def read_msvc_reasons(path):
+    """The hand-written reason of each baselined finding, which a rewrite keeps."""
+    rows = {}
+    if path and Path(path).is_file():
+        for raw in Path(path).read_text(encoding='utf-8').splitlines():
+            parts = raw.split('\t')
+            if not raw.startswith('#') and len(parts) > 5 and parts[5]:
+                rows[(parts[1], parts[2], parts[3])] = parts[5]
+    return rows
+
+
+def write_msvc_baseline(path, counts, messages, reasons=None):
     out = list(MSVC_BASELINE_HEAD)
+    reasons = reasons or {}
     for k in sorted(counts):
-        out.append('\t'.join([str(counts[k]), k[0], k[1], k[2], messages.get(k, '')]))
+        row = [str(counts[k]), k[0], k[1], k[2], messages.get(k, '')]
+        if reasons.get(k):
+            row.append(reasons[k])
+        out.append('\t'.join(row))
     Path(path).write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
 
 
@@ -237,16 +256,17 @@ def judge_msvc(args, per_unit):
     messages = {}
     for f in findings:
         messages.setdefault((f['code'], f['file'], f['key']), f['reader'])
+    reasons = read_msvc_reasons(baseline)
     lines = []
     if getattr(args, 'msvc_accept', False):
-        write_msvc_baseline(baseline, count_msvc(findings), messages)
+        write_msvc_baseline(baseline, count_msvc(findings), messages, reasons)
         lines.append('%s: %d lines written from %d findings' % (baseline, len(count_msvc(findings)), len(findings)))
     allowance = read_msvc_baseline(baseline) if baseline else {}
     new = msvc_new_findings(findings, allowance)
     counts = count_msvc(findings)
     if getattr(args, 'msvc_prune', False) and not new:
         kept = {k: min(n, counts[k]) for k, n in allowance.items() if counts.get(k)}
-        write_msvc_baseline(baseline, kept, messages)
+        write_msvc_baseline(baseline, kept, messages, reasons)
         lines.append('%s: pruned to %d lines' % (baseline, len(kept)))
         allowance = kept
     report = args.out / 'new-findings.txt'

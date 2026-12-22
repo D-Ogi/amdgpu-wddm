@@ -118,17 +118,26 @@ BASELINE_HEAD = [
     '# (2026-11-04). The checks and the reason for each excluded check: driver/kmd/.clang-tidy. The gate:',
     '# tools/quality/kmd_tidy.py, run by tools/quality/quick.ps1 (kmd-tidy).',
     '#',
-    '# One line a finding kind: <count><tab><check><tab><file><tab><key><tab><message>. The key is a hash of the',
-    '# message and the text of the source line, so a line move keeps the finding in its line. The message column',
-    '# is for the reader only. The gate fails when a key has more findings than its count. --prune lowers counts',
-    '# after a fix; --accept adds the findings of today, and the reviewer of that change reads each new line.',
+    '# One line a finding kind: <count><tab><check><tab><file><tab><key><tab><message>[<tab><reason>]. The key is a',
+    '# hash of the message and the text of the source line, so a line move keeps the finding in its line. The',
+    '# message column is for the reader only. The gate fails when a key has more findings than its count. --prune',
+    '# lowers counts after a fix; --accept adds the findings of today, and the reviewer of that change reads each',
+    '# new line.',
+    '#',
+    '# The reason column says in one line why the code is right as it stands, for a finding that is not going to be',
+    '# fixed. Write it by hand; --prune and --accept keep it. A line without one is a finding of the day this gate',
+    '# started, which nobody has judged yet.',
 ]
 
 
-def write_baseline(path, counts, messages):
+def write_baseline(path, counts, messages, reasons=None):
     out = list(BASELINE_HEAD)
+    reasons = reasons or {}
     for k in sorted(counts):
-        out.append('\t'.join([str(counts[k]), k[0], k[1], k[2], messages.get(k, '')]))
+        row = [str(counts[k]), k[0], k[1], k[2], messages.get(k, '')]
+        if reasons.get(k):
+            row.append(reasons[k])
+        out.append('\t'.join(row))
     Path(path).write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
 
 
@@ -186,8 +195,9 @@ def run(args):
     for f in findings:
         messages.setdefault((f['check'], f['file'], f['key']), f['message'])
     baseline = Path(args.baseline)
+    reasons = _baseline_reasons(baseline)
     if args.accept:
-        write_baseline(baseline, counts, messages)
+        write_baseline(baseline, counts, messages, reasons)
         print('%s: %d lines written from %d findings' % (baseline, len(counts), len(findings)))
     allowance = read_baseline(baseline)
     new, lower = compare(counts, allowance)
@@ -195,7 +205,7 @@ def run(args):
         kept = {k: min(n, counts.get(k, 0)) for k, n in allowance.items() if counts.get(k, 0)}
         old = {k: messages.get(k, '') for k in kept}
         old.update({k: m for k, m in _baseline_messages(baseline).items() if k in kept and not old.get(k)})
-        write_baseline(baseline, kept, old)
+        write_baseline(baseline, kept, old, reasons)
         print('%s: pruned to %d lines' % (baseline, len(kept)))
         allowance = read_baseline(baseline)
         new, lower = compare(counts, allowance)
@@ -231,14 +241,23 @@ def run(args):
     return 0 if status == 'PASS' else 1
 
 
-def _baseline_messages(path):
+def _baseline_columns(path, column):
     rows = {}
     if Path(path).is_file():
         for raw in Path(path).read_text(encoding='utf-8').splitlines():
             parts = raw.split('\t')
-            if not raw.startswith('#') and len(parts) >= 5:
-                rows[(parts[1], parts[2], parts[3])] = parts[4]
+            if not raw.startswith('#') and len(parts) > column:
+                rows[(parts[1], parts[2], parts[3])] = parts[column]
     return rows
+
+
+def _baseline_messages(path):
+    return _baseline_columns(path, 4)
+
+
+def _baseline_reasons(path):
+    """The hand-written reason of each baselined finding, which a rewrite keeps."""
+    return _baseline_columns(path, 5)
 
 
 def main(argv=None):

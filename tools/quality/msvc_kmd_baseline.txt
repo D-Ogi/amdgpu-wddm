@@ -2,11 +2,15 @@
 # wddm.c (BD-555). The gate: tools/quality/msvc_analysis.py --msvc-baseline, run by tools/quality/quick.ps1
 # (kmd-analysis). The WDK and SDK headers are external (not analysed).
 #
-# One line a finding kind: <count><tab><code><tab><file><tab><key><tab><message>. The key is a hash of the code,
-# the quoted symbols of the message and the text of the source line, so a line move keeps the finding in its
-# line, and the language of the compiler messages does not change it. The message column is for the reader
-# only. The gate fails when a key has more findings than its count. --msvc-prune lowers counts after a fix;
-# --msvc-accept writes the findings of today, and the reviewer of that change reads each new line.
+# One line a finding kind: <count><tab><code><tab><file><tab><key><tab><message>[<tab><reason>]. The key is a
+# hash of the code, the quoted symbols of the message and the text of the source line, so a line move keeps the
+# finding in its line, and the language of the compiler messages does not change it. The message column is for
+# the reader only. The gate fails when a key has more findings than its count. --msvc-prune lowers counts after
+# a fix; --msvc-accept writes the findings of today, and the reviewer of that change reads each new line.
+#
+# The reason column says in one line why the code is right as it stands, for a finding that is not going to be
+# fixed. Write it by hand; --msvc-prune and --msvc-accept keep it. A line without one is a finding of the day
+# the gate started, which nobody has judged yet.
 1	C28023	driver/kmd/wddm.c	0a94c701a531e84d	KSYNCHRONIZE_ROUTINE | section = WddmSection(Device, WddmMpo3KeepLocked, &keep);
 1	C28023	driver/kmd/wddm.c	126630a91db28663	KSYNCHRONIZE_ROUTINE | status = Device->Dxgk.DxgkCbSynchronizeExecution(Device->Dxgk.DeviceHandle, WddmNotifyRoutine, &notify, 0, &returned);
 1	C28023	driver/kmd/wddm.c	30b2a4e2e38762ec	KSYNCHRONIZE_ROUTINE | status = WddmSection(Device, WddmWriterEndLocked, &w);
@@ -32,6 +36,7 @@
 1	C28250	driver/kmd/wddm.c	500c4d854d182b77	Bc250WddmControlInterrupt, DXGKDDI_CONTROLINTERRUPT | static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
 1	C28250	driver/kmd/wddm.c	5188f14b68fc4ffe	Bc250WddmGetScanLine, DXGKDDI_GETSCANLINE | static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine)
 1	C28250	driver/kmd/wddm.c	522921af5cecaf21	Bc250WddmPresent, DXGKDDI_PRESENT | static NTSTATUS Bc250WddmPresent(_In_ const HANDLE hContext, _Inout_ DXGKARG_PRESENT* pPresent)
+1	C28250	driver/kmd/wddm.c	53a58e17573eafaf	Bc250SetTargetAdjustedColorimetry2, DXGKDDI_SETTARGETADJUSTEDCOLORIMETRY2 | static NTSTATUS Bc250SetTargetAdjustedColorimetry2(_In_ const HANDLE hAdapter,	the WDK typedef declares this DDI, and the annotations of its parameters sit in typedefs of their own, which /analyze does not count: every DDI of this file has the same finding
 1	C28250	driver/kmd/wddm.c	56b0b7f8a068e75b	Bc250WddmResetEngine, DXGKDDI_RESETENGINE | static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_RESETENGINE* pResetEngine)
 1	C28250	driver/kmd/wddm.c	64e5b918a0e2fc06	Bc250WddmCheckMultiPlaneOverlaySupport3, DXGKDDI_CHECKMULTIPLANEOVERLAYSUPPORT3 | static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapter,
 1	C28250	driver/kmd/wddm.c	6870758f82e66d6e	Bc250WddmDestroyAllocation, DXGKDDI_DESTROYALLOCATION | static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
@@ -39,6 +44,7 @@
 1	C28250	driver/kmd/wddm.c	6ff8508013ddc788	Bc250WddmCreateContext, DXGKDDI_CREATECONTEXT | static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKARG_CREATECONTEXT* pCreateContext)
 1	C28250	driver/kmd/wddm.c	7185e00a70b61b7b	Bc250WddmQueryChildStatus, DXGKDDI_QUERY_CHILD_STATUS | static NTSTATUS Bc250WddmQueryChildStatus(_In_ const PVOID Context, _Inout_ PDXGK_CHILD_STATUS ChildStatus, _In_ BOOLEAN
 1	C28250	driver/kmd/wddm.c	74755bca91560202	Bc250WddmSetVidPnSourceAddress, DXGKDDI_SETVIDPNSOURCEADDRESS | static NTSTATUS Bc250WddmSetVidPnSourceAddress(_In_ const HANDLE hAdapter,
+1	C28250	driver/kmd/wddm.c	74c293507d0d34ab	Bc250SetTargetGamma, DXGKDDI_SETTARGETGAMMA | static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETTARGETGAMMA* pArgs)	the WDK typedef declares this DDI, and the annotations of its parameters sit in typedefs of their own, which /analyze does not count: every DDI of this file has the same finding
 1	C28250	driver/kmd/wddm.c	753eb9c9ca520496	Bc250WddmControlInterrupt2, DXGKDDI_CONTROLINTERRUPT2 | static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
 1	C28250	driver/kmd/wddm.c	77d8a61c9a8effd6	Bc250WddmGetPostCompositionCaps, DXGKDDI_GETPOSTCOMPOSITIONCAPS | static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
 1	C28250	driver/kmd/wddm.c	84427cc68c35e43f	Bc250WddmRenderGdi, DXGKDDI_RENDERGDI | static NTSTATUS Bc250WddmRenderGdi(_In_ const HANDLE hContext, _Inout_ DXGKARG_RENDERGDI* pRenderGdi)

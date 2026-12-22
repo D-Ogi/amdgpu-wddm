@@ -33,6 +33,21 @@ class ClangAnalysisTests(unittest.TestCase):
             source.write_text('int f() { return 1; }')
             self.assertFalse(analysis.clang_report_passed(0, b'warning: null', report, baseline, cwd, source))
 
+    def test_msvc_baseline_reason_survives_a_rewrite(self):
+        """A hand-written reason stays on its line when the gate writes the MSVC baseline again."""
+        counts = {('C28250', 'driver/kmd/wddm.c', 'k1'): 1, ('C6011', 'driver/kmd/wddm.c', 'k2'): 1}
+        reason = 'the WDK typedef declares the DDI and carries no annotated parameter'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'baseline.txt'
+            analysis.write_msvc_baseline(path, counts, {('C28250', 'driver/kmd/wddm.c', 'k1'): 'message'},
+                                         {('C28250', 'driver/kmd/wddm.c', 'k1'): reason})
+            self.assertEqual(analysis.read_msvc_baseline(path), counts)
+            self.assertEqual(analysis.read_msvc_reasons(path),
+                             {('C28250', 'driver/kmd/wddm.c', 'k1'): reason})
+            analysis.write_msvc_baseline(path, counts, {}, analysis.read_msvc_reasons(path))
+            self.assertEqual(analysis.read_msvc_reasons(path),
+                             {('C28250', 'driver/kmd/wddm.c', 'k1'): reason})
+
     @unittest.skipUnless(os.name == 'nt' and os.environ.get('BC250_ROOT'), 'Windows workspace compiler required')
     def test_real_clang_accepts_clean_and_detects_null_dereference(self):
         compiler = Path(os.environ['BC250_ROOT']) / 'toolchain/llvm-23.1.4-win64/bin/clang-cl.exe'
