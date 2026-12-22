@@ -59,7 +59,7 @@
 #    refuses the registration here, not in the package round (BD-565).
 # 5. Packages, a second run on the registered set:
 #      pwsh -File tools\release\build-release-set.ps1 -Package -From <Out> -UmdSource <dir> -UmdBuild <dir>
-#           [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>] [-Parallel] [-SetAside <round name>]
+#           [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>] [-NoHardwareSmoke <reason>] [-Parallel] [-SetAside <round name>]
 #    Before the first step, it names in one message every output of an earlier round that a step would refuse
 #    (setup, package, submission CAB, package worktrees; PackageRound.psm1). -SetAside <name> moves them into
 #    <Out>\rounds\<name>\ instead, with the SHA-256 of each file before and after in set-aside.json (BD-272).
@@ -159,6 +159,7 @@ param(
     [Parameter(ParameterSetName = 'Repack')][string]$SigningSecrets,
     # Unlanded ledger work this release carries on purpose (build-release.ps1 -AllowLedgerDebt).
     [Parameter(ParameterSetName = 'Set')][Parameter(ParameterSetName = 'Package')][string]$LedgerDebtReason = '',
+    [Parameter(ParameterSetName = 'Package')][string]$NoHardwareSmoke = '',
     [Parameter(ParameterSetName = 'Package')][Parameter(ParameterSetName = 'Repack')][string]$PackageRoot = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path (Split-Path (Split-Path $PSScriptRoot)) }),
     [Parameter(ParameterSetName = 'Package')][string]$PackageGuard,
     # Build the flavours at the same time, each in its own process and worktree (see "5. Packages" above).
@@ -571,6 +572,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
     }
     $setVersion = $setReport.version
     $pr.version = $setVersion
+    if ($NoHardwareSmoke) { $pr.no_hardware_smoke = $NoHardwareSmoke; "$(Get-Utc) no hardware smoke for this round: $NoHardwareSmoke" }
     # Every output of an earlier round that a step of this round refuses, in one message before the first step
     # (BD-272: tester.34 r7 stopped three times, each time minutes in, at the next output).
     Import-Module (Join-Path $PSScriptRoot 'PackageRound.psm1') -Force
@@ -655,6 +657,13 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                         -GateOut (Join-Path $From "preflight\winsys-lines-$pkgFlavour") -Pwsh $shell)) {
                 $preflight.Add("$line ($pkgFlavour)")
             }
+            # The release files ran on a board, one device of each API, before this round spends its hour (BD-606).
+            if ($pkgFlavour -eq 'release' -and -not $NoHardwareSmoke) {
+                foreach ($line in @(Get-HardwareSmokeFailures -Receipt (Join-Path $From 'hardware-smoke.json') -Sources $selection `
+                            -Root $Root -Python $python)) {
+                    $preflight.Add($line)
+                }
+            }
         }
     }
     if ($EfiKitDir) {
@@ -719,6 +728,7 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
                                '-From', $From, '-Flavours', $pkgFlavour, '-UmdSource', $env:BC250_UMD_SOURCE, '-UmdBuild', $env:BC250_UMD_BUILD,
                                '-PackageRoot', $Root, '-PackageGuard', $PackageGuard, '-FlavourReport', $childReport)
                 if ($LedgerDebtReason) { $childArgs += @('-LedgerDebtReason', $LedgerDebtReason) }
+                if ($NoHardwareSmoke) { $childArgs += @('-NoHardwareSmoke', $NoHardwareSmoke) }
                 if ($AllowUnpushed) { $childArgs += '-AllowUnpushed' }
                 if ($EfiKitDir) { $childArgs += @('-EfiKitDir', $EfiKitDir) }
                 $packageLog = Join-Path $logs "package-$pkgFlavour.out"

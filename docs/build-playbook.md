@@ -178,7 +178,13 @@ a D3D12 device passed all the host gates one time.
    and x86).
 3. Make sure that each test process loaded the new file, by its hash.
 4. Make sure that the system log has no GPU fault.
-5. Put the originals back before you install the package.
+5. Write the result as `hardware-smoke.json` in the set directory. The comment of `Get-HardwareSmokeFailures` in
+   `tools/release/ReleasePreflight.psm1` gives its form.
+6. Put the originals back before you install the package.
+
+The package round reads this file before its first long step. The round stops when an API has no device, when a
+test process loaded another build of a driver file, or when there is no result. On a computer without a board, give
+the reason with `-NoHardwareSmoke <reason>`. The reason goes into `package-report.json`.
 
 Run the separate package entry point with the UMD source and build directories
 required by its quality gates:

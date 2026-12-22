@@ -1,5 +1,5 @@
 #Requires -Version 7.0
-# Host test of ReleasePreflight.psm1 (BD-603, BD-565): the checks that a package round used to meet minutes into a
+# Host test of ReleasePreflight.psm1 (BD-603, BD-565, BD-606): the checks that a package round used to meet minutes into a
 # flavour step, each one its own function, every failure of a check reported (not only the first), and the call
 # sites in build-release-set.ps1 and build-release.ps1.
 #   pwsh -File tools\release\test-release-preflight.ps1 -Out <dir>      (the 'release-preflight' gate of quick.ps1)
@@ -179,12 +179,79 @@ foreach ($pair in @(@('Get-MarkerGuardFailures', 'test-marker-guard.ps1'), @('Ge
 }
 
 # ---------------------------------------------------------------------------------------------------------------
-# 6. The call sites. The package round runs every check before the setup window and every flavour step, -Register runs
+# 6. The receipt of the hardware smoke (BD-606): a device of each API on a board, with the files of this release. The
+# fixture has one PE for each part of a driver (the shell, the engine, RADV) and one of another build; they differ in
+# one byte. The receipt holds image hashes, because a package signs the files and the set does not.
+$smokeRoot = Join-Path $base 'smoke'
+New-Item -ItemType Directory -Force (Join-Path $smokeRoot 'artifacts') | Out-Null
+. (Join-Path $PSScriptRoot 'package-identity.ps1')
+$partImage = @{}
+$partByte = 2
+foreach ($part in 'shell', 'engine', 'radv', 'other') {
+    $bytes[$raw] = $partByte++
+    [IO.File]::WriteAllBytes((Join-Path $smokeRoot "artifacts\$part.dll"), $bytes)
+    $partImage[$part] = Get-PeImageHash (Join-Path $smokeRoot "artifacts\$part.dll") $python
+}
+Assert (@($partImage.Values | Sort-Object -Unique).Count -eq 4) 'each driver file of the fixture has its own image'
+function Get-Part([string]$Path) { if ($Path -match 'vkd3d|dxvk') { 'engine' } elseif ($Path -match 'radv|vulkan') { 'radv' } else { 'shell' } }
+$smokeFiles = [ordered]@{
+    'd3d12-x64' = @('payload/d3d12/amdgpu_wddm_d3d12.dll', 'payload/d3d12/amdgpu_wddm_vkd3d.dll', 'payload/d3d12/amdgpu_wddm_radv.dll')
+    'd3d12-x86' = @('payload/wow64/d3d12/amdgpu_wddm_d3d12.dll', 'payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll', 'payload/wow64/d3d12/amdgpu_wddm_radv.dll')
+    'd3d11-x64' = @('payload/d3d11/amdgpu_wddm_d3d11.dll', 'payload/d3d11/amdgpu_wddm_dxvk.dll', 'payload/d3d11/amdgpu_wddm_radv.dll')
+    'd3d11-x86' = @('payload/wow64/d3d11/amdgpu_wddm_d3d11.dll', 'payload/wow64/d3d11/amdgpu_wddm_dxvk.dll', 'payload/wow64/d3d11/amdgpu_wddm_radv.dll')
+    'vulkan-x64' = @('payload/vulkan/vulkan_radeon.dll')
+    'vulkan-x86' = @('payload/wow64/vulkan/vulkan_radeon.dll')
+}
+$smokeSources = Join-Path $smokeRoot 'selected-release.json'
+New-File $smokeSources (@{ schema = 4; files = @($smokeFiles.Values | ForEach-Object { $_ } | ForEach-Object {
+                [ordered]@{ path = $_; flavour = 'release'; source = "artifacts/$(Get-Part $_).dll" } }) } | ConvertTo-Json -Depth 6)
+$receipt = Join-Path $smokeRoot 'hardware-smoke.json'
+function New-Receipt([scriptblock]$Change) {
+    $doc = [ordered]@{ kind = 'hardware-smoke'; schema = 1; finished_utc = '2026-12-22T12:00:00Z'; gpu_faults = 0
+        apis = @($smokeFiles.Keys | ForEach-Object {
+                [ordered]@{ api = $_; result = 'PASS'; detail = 'a device'
+                    loaded = @($smokeFiles[$_] | ForEach-Object { [ordered]@{ file = (Split-Path -Leaf $_); image_sha256 = $partImage[(Get-Part $_)] } }) } }) }
+    if ($Change) { & $Change $doc }
+    New-File $receipt ($doc | ConvertTo-Json -Depth 8)
+}
+function Get-Smoke { Get-HardwareSmokeFailures -Receipt $receipt -Sources $smokeSources -Root $smokeRoot -Python $python }
+$noReceipt = @(Get-Smoke)
+Assert ($noReceipt.Count -eq 1 -and $noReceipt[0].Contains('hardware-smoke.json')) 'a set without a receipt is refused, and the failure names the file'
+New-Receipt
+$smokeOk = @(Get-Smoke)
+Assert ($smokeOk.Count -eq 0) "a device of each API with these files passes: $($smokeOk -join '; ')"
+# The fault of BD-606: the D3D12 program ended without a device.
+New-Receipt { param($d) $d.apis[0].result = 'FAIL'; $d.apis[0].detail = 'exit 3, no device' }
+$noDevice = @(Get-Smoke)
+Assert ($noDevice.Count -eq 1 -and $noDevice[0].Contains('d3d12-x64') -and $noDevice[0].Contains('no device')) 'an API without a device is refused, with its detail'
+# A good run of other files: the driver of the installed release, not the one of this set.
+New-Receipt { param($d) $d.apis[0].loaded[2].image_sha256 = $partImage['other'] }
+$otherFile = @(Get-Smoke)
+Assert ($otherFile.Count -eq 1 -and $otherFile[0].Contains('payload/d3d12/amdgpu_wddm_radv.dll')) 'a run that loaded another build of a file is refused, and the failure names the file'
+New-Receipt { param($d) $d.apis = @($d.apis | Where-Object { $_.api -ne 'vulkan-x86' }) }
+$untested = @(Get-Smoke)
+Assert ($untested.Count -eq 1 -and $untested[0].Contains('vulkan-x86')) 'an API that the receipt does not name is refused'
+New-Receipt { param($d) $d.gpu_faults = 2 }
+$faults = @(Get-Smoke)
+Assert ($faults.Count -eq 1 -and $faults[0].Contains('2 GPU fault')) 'a GPU fault in the run is refused'
+New-Receipt { param($d) $d.apis[0].result = 'FAIL'; $d.apis[2].result = 'FAIL'; $d.gpu_faults = 1 }
+Assert (@(Get-Smoke).Count -eq 3) 'every finding, not only the first'
+New-Receipt { param($d) $d.kind = 'something-else' }
+Assert (@(Get-Smoke).Count -eq 1) 'a JSON file of another kind is refused'
+New-File $receipt '{ not json'
+$broken = @(Get-Smoke)
+Assert ($broken.Count -eq 1 -and $broken[0].Contains('hardware-smoke.json')) 'a damaged receipt is a failure, not an exception'
+# A set that lost a driver row must not pass because there is nothing to compare.
+New-Receipt
+New-File $smokeSources (@{ schema = 4; files = @([ordered]@{ path = 'payload/kmd/bc250kmd.sys'; flavour = 'release'; source = 'artifacts/shell.dll' }) } | ConvertTo-Json -Depth 6)
+Assert (@(Get-Smoke).Count -eq 14) 'each driver file without a row is refused by name'
+# ---------------------------------------------------------------------------------------------------------------
+# 7. The call sites. The package round runs every check before the setup window and every flavour step, -Register runs
 # the source flavour gate before it writes the rows (BD-565), and build-release.ps1 still fails closed on its own.
 $setText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release-set.ps1') -Raw
 $roundAt = $setText.IndexOf('Get-ReleaseNotesFailures')
 Assert ($roundAt -gt 0) 'build-release-set.ps1 checks the release notes of the round'
-foreach ($call in 'Get-SourceFlavourFailures', 'Get-EfiStageFailures', 'Get-MarkerGuardFailures', 'Get-BothLinesFailures', 'Format-PreflightFailures') {
+foreach ($call in 'Get-SourceFlavourFailures', 'Get-EfiStageFailures', 'Get-MarkerGuardFailures', 'Get-BothLinesFailures', 'Get-HardwareSmokeFailures', 'Format-PreflightFailures') {
     Assert ($setText.IndexOf($call) -gt 0) "build-release-set.ps1 calls $call"
 }
 # The steps of a flavour, each by the line that starts it.
@@ -194,7 +261,7 @@ foreach ($later in @('check_source_versions.py', 'third_party_doc.py') + $steps)
 }
 # A GONE marker stops the round before the setup window and the package of the first flavour.
 $stopAt = $setText.IndexOf('if ($preflight.Count)')
-foreach ($call in 'Get-MarkerGuardFailures', 'Get-BothLinesFailures') {
+foreach ($call in 'Get-MarkerGuardFailures', 'Get-BothLinesFailures', 'Get-HardwareSmokeFailures') {
     $callAt = $setText.IndexOf($call)
     Assert ($callAt -gt $roundAt -and $callAt -lt $stopAt) "the round runs $call before it stops on the failures it found"
 }
@@ -216,4 +283,4 @@ $repackText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'repack-notes.ps
 Assert ($repackText.Contains('Get-ReleaseNotesFailures')) 'repack-notes.ps1 reads the same notes rules'
 
 Remove-Item -LiteralPath $base -Recurse -Force
-"PASS: release preflight, $passed checks (BD-603, BD-565)"
+"PASS: release preflight, $passed checks (BD-603, BD-565, BD-606)"
