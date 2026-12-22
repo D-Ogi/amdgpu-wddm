@@ -10,6 +10,7 @@ typedef void* PDEVICE_OBJECT;
 #define STATUS_INSUFFICIENT_RESOURCES ((LONG)-2)
 #define STATUS_DEVICE_NOT_READY ((LONG)-3)
 #define STATUS_DEVICE_DATA_ERROR ((LONG)-4)
+#define STATUS_NOT_SUPPORTED ((LONG)-5)
 #define NT_SUCCESS(status) ((LONG)(status)>=0)
 #define POOL_FLAG_NON_PAGED 0
 #define BC250_TAG 0
@@ -26,7 +27,10 @@ struct _BC250_DEVICE;
 typedef struct _BC250_DISPLAY_BRIDGE_OPS {
  void (*Stop)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
+typedef struct { int unused; } BC250_DEVICE_PROFILE;
+typedef const wchar_t* PCWSTR;
 typedef struct _BC250_DEVICE {
+ const BC250_DEVICE_PROFILE* Profile;
  void* PhysicalDeviceObject;
  const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
  void* DisplayBridgeContext;
@@ -43,7 +47,17 @@ static void touch(void) { InterlockedIncrement(&touches); }
 /* Device-identity validation is exercised by driver-state, not the owner mock. Its answer is set here so that the
    AddDevice record of a refused validation can be checked. */
 static NTSTATUS validateStatus;
-static NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device) { (void)device; return validateStatus; }
+static LONG validateCalls;
+static NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device) { (void)device; InterlockedIncrement(&validateCalls); return validateStatus; }
+/* device_admission.c has its own test (device_admission_test.c). Here its answer decides what AddDevice does next. */
+static const BC250_DEVICE_PROFILE admittedRow = {0};
+static NTSTATUS admitStatus;
+static LONG admitCalls;
+static NTSTATUS DeviceAdmit(PDEVICE_OBJECT device, const BC250_DEVICE_PROFILE** row, PCWSTR* refusal)
+{
+ CHECK(device!=NULL); InterlockedIncrement(&admitCalls);
+ *row=admitStatus?NULL:&admittedRow; *refusal=admitStatus?L"DeviceRow":NULL; return admitStatus;
+}
 /* guard.c: the AddDevice record that DxgkDdiCollectDiagnosticInfo reads. It changes no device state, so it does not
    touch: a refused AddDevice still touches nothing. */
 static void* addPdo; static const wchar_t* addStep; static LONG addStatus, addRecords;
@@ -153,12 +167,18 @@ static DWORD WINAPI add_thread(void* context) {
 int main(void) {
  int pdoA,pdoB; void* a=NULL; void* b=(void*)1; BC250_DEVICE unknown={0}; LONG before; unsigned i;
  HANDLE threads[2], start; RACER racers[2];
+ // A function that the device table does not admit: no state read, no owner claim, no allocation, no call into any
+ // block, and so nothing to undo. The next device object of the image is not affected.
+ admitStatus=STATUS_NOT_SUPPORTED; a=(void*)1; CHECK(Bc250AddDevice(&pdoB,&a)==STATUS_NOT_SUPPORTED);
+ CHECK(!a && !touches && !allocations && !frees && !validateCalls && admitCalls==1 && !AdapterOwnerIs(&pdoB));
+ CHECK(AddRecordIs(&pdoB,L"DeviceRow",STATUS_NOT_SUPPORTED,1)); addRecords=0; admitStatus=STATUS_SUCCESS;
  failAllocation=1; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_INSUFFICIENT_RESOURCES); CHECK(!a && !touches);
  CHECK(AddRecordIs(&pdoA,L"ExAllocatePool2",STATUS_INSUFFICIENT_RESOURCES,1));
  validateStatus=STATUS_DEVICE_NOT_READY; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_DEVICE_NOT_READY); CHECK(!a && !touches);
  CHECK(AddRecordIs(&pdoA,L"DriverStateValidateDevice",STATUS_DEVICE_NOT_READY,2)); validateStatus=STATUS_SUCCESS;
  failAllocation=0; CHECK(Bc250AddDevice(&pdoA,&a)==0); before=touches;
  CHECK(AddRecordIs(&pdoA,NULL,STATUS_SUCCESS,3));
+ CHECK(((BC250_DEVICE*)a)->Profile==&admittedRow);      // before StartDevice: Windows asks some questions that early
  CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY); CHECK(!b && touches==before);
  CHECK(AddRecordIs(&pdoB,L"AdapterOwnerClaim",STATUS_DEVICE_BUSY,4));
  unknown.PhysicalDeviceObject=&pdoB;unknown.StartVisibilityPending=1;

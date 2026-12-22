@@ -10,11 +10,20 @@
 NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_ PVOID* MiniportDeviceContext)
 {
     BC250_DEVICE* device;
+    const BC250_DEVICE_PROFILE* profile;
+    PCWSTR refusal;
     NTSTATUS stateStatus;
 
     *MiniportDeviceContext = NULL;
     // Each exit leaves the AddDevice record (guard.c), which DxgkDdiCollectDiagnosticInfo gives to dxgkrnl when the
     // add failed: the call that refused this device object, and the status. The record changes no device state.
+    // The admission is first (ADR 0022, step 0). The PCI IDs of the INF are not enough: a test INF or a forced
+    // install can bind this driver to any function, and everything below is written for the chips of our table.
+    stateStatus=DeviceAdmit(PhysicalDeviceObject, &profile, &refusal);
+    if(!NT_SUCCESS(stateStatus)) {
+        GuardRecordAddDevice(PhysicalDeviceObject, refusal, stateStatus);
+        return stateStatus;
+    }
     stateStatus=DriverStateValidateDevice(PhysicalDeviceObject);
     if(!NT_SUCCESS(stateStatus)) {
         GuardRecordAddDevice(PhysicalDeviceObject, L"DriverStateValidateDevice", stateStatus);
@@ -34,6 +43,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     BoardMemoryInitialize(device);
     BoardMemoryIdentityClear(device);
     device->PhysicalDeviceObject = PhysicalDeviceObject;
+    device->Profile = profile;
     device->StopDone = TRUE; // No hardware start has been attempted yet.
     device->Rotation = D3DKMDT_VPPR_IDENTITY;
     StartHealthInitialize(device);
@@ -95,29 +105,33 @@ static void NoteInterruptResource(_Inout_ BC250_DEVICE* Device);
 
 // The PCI id as configuration dword 0 holds it (vendor low, device high), for the per-IP decisions: the queue resets
 // (asic_ip.h) and the capability row (gpu_capabilities.h, BD-332) of wddm.c, and the power-loss witness of power.c
-// (BD-188 D-2). A failed read gives 0, which no table row matches, so the device gets no per-IP capability. Before
-// WddmStart, which reads PciId.
-static void PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
+// (BD-188 D-2). Before WddmStart, which reads PciId.
+//
+// The row was chosen at AddDevice from the text of Windows. The function itself must agree: a read that fails, or one
+// that gives another chip, means that the function behind this device object is not the one that was admitted. The
+// start then ends here, with nothing mapped.
+static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
 {
     ULONG pci = 0, bytes = 0;
     NTSTATUS read = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
                                                        sizeof(pci), &bytes);
     Device->PciId = NT_SUCCESS(read) && bytes == sizeof(pci) ? pci : 0;
-    Device->Profile = Bc250DeviceProfileForPciId(Device->PciId);
+    if (Device->PciId != ((ULONG)Device->Profile->PciVendor | (ULONG)Device->Profile->PciDevice << 16)) {
+        GuardLog("start: PCI %04lX:%04lX (read 0x%08X) is not the admitted %04X:%04X, refused before any mapping",
+                 Device->PciId & 0xFFFFu, Device->PciId >> 16, read, (UINT)Device->Profile->PciVendor,
+                 (UINT)Device->Profile->PciDevice);
+        return NT_SUCCESS(read) ? STATUS_DEVICE_CONFIGURATION_ERROR : read;
+    }
     (void)Ps5PlatformBind(Device);
-    Device->DpAudio.AudN = (Device->Profile != NULL && Device->Profile->DefaultDpAudioN != 0ul)
-                               ? Device->Profile->DefaultDpAudioN
-                               : BC250_DPAUDIO_AUD_N_DEFAULT;
+    Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN != 0ul ? Device->Profile->DefaultDpAudioN
+                                                                   : BC250_DPAUDIO_AUD_N_DEFAULT;
     Device->PowerWitness = Bc250PowerWitnessOfDevice(Device->PciId);
     Device->PowerWitnessArmed = FALSE;
     GuardLog("start: PCI %04lX:%04lX profile %s p=%lu d=%lu cu=%lu b=%lu w=%lu",
-             Device->PciId & 0xFFFFu, Device->PciId >> 16,
-             Device->Profile ? Device->Profile->ChipName : "unknown",
-             Device->Profile ? (ULONG)Device->Profile->PlatformKind : 0ul,
-             Device->Profile ? (ULONG)Device->Profile->DisplayRoute : 0ul,
-             Device->Profile ? (ULONG)Device->Profile->CuUnlockPolicy : 0ul,
-             Device->Profile ? (ULONG)Device->Profile->BudgetPolicy : 0ul,
-             Device->PowerWitness);
+             Device->PciId & 0xFFFFu, Device->PciId >> 16, Device->Profile->ChipName,
+             (ULONG)Device->Profile->PlatformKind, (ULONG)Device->Profile->DisplayRoute,
+             (ULONG)Device->Profile->CuUnlockPolicy, (ULONG)Device->Profile->BudgetPolicy, Device->PowerWitness);
+    return STATUS_SUCCESS;
 }
 
 NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_START_INFO DxgkStartInfo,
@@ -201,7 +215,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
     // Read PCI identity before WddmLevelStart so the display IP row can cap the WDDM level when its SetTimings
     // state is NONE.
-    PnpReadIdentity(device);
+    GuardStartStep(L"DeviceIdentity");
+    status = PnpReadIdentity(device);
+    if (!NT_SUCCESS(status)) goto failed;
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it.
     WddmLevelStart(device);
 

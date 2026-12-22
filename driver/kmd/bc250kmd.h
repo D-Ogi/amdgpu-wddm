@@ -254,7 +254,7 @@ typedef struct _BC250_DEVICE {
     // gives 0, which no per-IP table row matches: no queue reset, no power-loss witness, no capability row (BD-332).
     ULONG RetainedDownFailed;
     ULONG PciId;
-    const BC250_DEVICE_PROFILE* Profile; // resolved once in PnpReadIdentity() from PciId
+    const BC250_DEVICE_PROFILE* Profile; // the admitted row, set at AddDevice (device_admission.c); never NULL
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
     PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
     ULONG PowerWitness;                 // BC250_POWER_WITNESS_*, from the per-IP data of PciId
@@ -704,6 +704,9 @@ typedef struct BC250_BOARD_MEMORY_PROVIDER {
 } BC250_BOARD_MEMORY_PROVIDER;
 const BC250_BOARD_MEMORY_PROVIDER* BoardMemoryProvider(BC250_DEVICE* Device);
 void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG VbiosLength);
+// device_admission.c: the row that admits this device object, from the hardware IDs of Windows. Any other answer than
+// success is a refusal with nothing accessed, and Refusal names the failed step. PASSIVE_LEVEL.
+NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PROFILE** Row, PCWSTR* Refusal);
 void BoardMemoryIdentityClear(BC250_DEVICE* Device);
 void BoardMemoryIdentityCapture(BC250_DEVICE* Device);
 void BoardMemoryInitialize(BC250_DEVICE* Device);

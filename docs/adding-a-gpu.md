@@ -5,6 +5,7 @@ Standard desktop GPUs, APUs, and handhelds (such as Legion Go) use only those pe
 Board-specific logic stays behind positive board identification for custom-firmware boards such as BC-250 or PS5.
 Do not place board addresses, carveout assumptions, or clock tables inside shared WDDM, GFX, or DCN paths.
 Unknown PCI devices and unknown boards fail closed with zero per-IP or board capabilities.
+The driver refuses an unknown PCI device in `AddDevice`, before the first access to it (`driver/kmd/device_admission.c`).
 
 A device with block versions that the driver does not have is a new family.
 [ADR 0022](adr/0022-more-gpu-families-in-one-driver.md) gives the design for it.
@@ -17,6 +18,7 @@ Keep these two layers separate in every change:
 
 1. **Per-IP silicon tables (shared across AMD GPUs):**
    - `driver/kmd/device_profile.h`: unified PCI `(VendorId, DeviceId)` table (`BC250_DEVICE_PROFILE`) naming IP versions, shader topology bounds, display route, memory budget policy, and CU unlock policy.
+   - `driver/kmd/device_admission.h`: the decision which PCI function may start, from the hardware ID that Windows gives.
    - `driver/kmd/asic_ip.h`: per-device `GC` and `SDMA` IP versions and measured queue-reset capability bits (`BC250_QRESET_CAP_*`).
    - `driver/kmd/dcn_caps.h`: per-DCN display plane, pipe, scaler, and surface limits (`BC250_DCN_CAPS`).
    - `driver/kmd/gpu_capabilities.h`: per-device feature capability table (`BC250_GPU_CAPABILITY`, including `Fsr4Claim`).
@@ -41,6 +43,8 @@ Read [docs/01-evidence-rules.md](01-evidence-rules.md) and [CLAUDE.md](../CLAUDE
 ### 2. Add the device and IP table rows
 
 - Add the PCI device row to `driver/kmd/device_profile.h` with `BC250_PLATFORM_GENERIC_AMD` (or the matching platform kind) and exact IP versions. Keep `BC250_CU_UNLOCK_NONE` unless the part requires a tested CU unlocker.
+- When the row is for one board only, set `MatchFlags`, `Subsystem`, and `Revision` in it. Then no other board of the same chip starts.
+- A row alone does not start a device. `Bc250StartProcedureOf` (`driver/kmd/device_profile.h`) must have a start procedure for the block versions of the row. Until then `AddDevice` refuses the device with the step `StartProcedure`.
 - Add the matching row in `driver/kmd/asic_ip.h`. Keep `MeasuredCaps` and `QueueResetMeasuredCaps` (`device_profile.h`) in sync at `0u` until queue reset passes on that exact PCI ID.
 - Map the PCI `DeviceId` in `Bc250DcnCapsForPci` (`driver/kmd/dcn_caps.h`). If the part adds a new display IP version, add its `BC250_DCN_VERSION` value and `BC250_DCN_CAPS` row from upstream Linux `dc/resource/` sources.
 - Keep every unmeasured display capability (`Nv12`, `Primary32`, `Primary64`, `SetTimings`, `ScaledPlane0`) at `NONE` or `WITNESS` until real hardware tests pass.
@@ -63,6 +67,7 @@ Every pull request that adds or edits board or per-IP tables must pass the relev
 
 ```powershell
 pwsh driver\kmd\test\run_device_profile.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-profile
+pwsh driver\kmd\test\run_device_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-admission
 pwsh driver\kmd\test\run_board_identity.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-identity
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider-mut -Mutation admission

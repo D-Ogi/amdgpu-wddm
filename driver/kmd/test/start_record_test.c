@@ -360,6 +360,12 @@ static void StartEvent(enum START_EVENT event)
 {
     if (startEventCount < RTL_NUMBER_OF(startEvents)) startEvents[startEventCount++] = event;
 }
+static int EventSeen(enum START_EVENT event)
+{
+    unsigned i;
+    for (i = 0; i < startEventCount && i < RTL_NUMBER_OF(startEvents); i++) if (startEvents[i] == event) return 1;
+    return 0;
+}
 static int EventBefore(enum START_EVENT first, enum START_EVENT last)
 {
     unsigned i;
@@ -538,7 +544,11 @@ static void PspStart(BC250_DEVICE* d) { (void)d; }
 static void GpuMemStart(BC250_DEVICE* d) { (void)d; }
 static void GfxStart(BC250_DEVICE* d) { (void)d; }
 static void IhStart(BC250_DEVICE* d) { (void)d; }
-static void PnpReadIdentity(BC250_DEVICE* d) { (void)d; }   /* pnp.c: the PCI id for the per-IP tables */
+/* pnp.c: the function itself agrees with the admitted row, or the start ends before the first mapping. */
+static NTSTATUS identityStatus;
+static unsigned identityCalls, mmioAtIdentity;
+static NTSTATUS PnpReadIdentity(BC250_DEVICE* d)
+{ identityCalls++; if (d->Mmio != NULL || EventSeen(EVENT_MMIO)) mmioAtIdentity++; return identityStatus; }
 // WddmStart and GpuStartupInitialize name sub-steps of their own; here one stands in for the phase that failed.
 static PCWSTR wddmSubStep;
 static NTSTATUS WddmStart(BC250_DEVICE* d)
@@ -624,7 +634,8 @@ static void Reset(void)
     childBegins = rangeCalls = 0; rangeTop = 0; rangeStatus = STATUS_SUCCESS; vramOpen = FALSE;
     outputCalls = readyAtOutput = 0; outputDisplayStart = 99; outputConnected = childConnected = FALSE;
     blankStatus[0] = blankStatus[1] = restoreStatus = STATUS_SUCCESS;
-    admissionStatus = STATUS_SUCCESS;
+    admissionStatus = identityStatus = STATUS_SUCCESS;
+    identityCalls = mmioAtIdentity = 0;
     mmioAvailable = hardwareVisible = restoreAttempt = TRUE;
     connectorUnblanks = blankChangesBeforeError = restoreWithMmio = FALSE;
     forceRestoreAttempt = FALSE;
@@ -867,6 +878,7 @@ int main(void)
             {"WDDM start", L"WddmStart", (ULONG)STATUS_DEVICE_NOT_READY},
             {"inherited timing", L"DisplayPrepareInheritedTiming", (ULONG)STATUS_UNSUCCESSFUL},
             {"connector admission", L"ConnectorStart", (ULONG)STATUS_DEVICE_NOT_READY},
+            {"another function", L"DeviceIdentity", (ULONG)STATUS_DEVICE_CONFIGURATION_ERROR},
         };
         unsigned i;
         for (i = 0; i < RTL_NUMBER_OF(table); i++) {
@@ -877,6 +889,7 @@ int main(void)
             if (i == 3) wddmStatus = STATUS_DEVICE_NOT_READY;
             if (i == 4) timingStatus = STATUS_UNSUCCESSFUL;
             if (i == 5) connectorStartStatus = STATUS_DEVICE_NOT_READY;
+            if (i == 6) identityStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
             CHECK((ULONG)Start() == table[i].status);
             // KeepLog is 0, the release value: the record is written all the same. That is the defect.
             CHECK(RecordIs(L"failed", table[i].step, L"-", table[i].status, StageStartFailed));
@@ -885,6 +898,22 @@ int main(void)
             CHECK(outputSources == 0 && outputChildren == 0 && dev.StartVisibilityPending == 0);
             CHECK(LogLines(NULL) == 12);
             if (failures) { printf("  (step case: %s)\n", table[i].what); break; }
+        }
+    }
+    // ---- ADR 0022, step 0: the function is not the admitted one ----------------------------------------------
+    // The check is before the first mapping, once for each start. Its refusal ends the start with no register access:
+    // BAR5 was never mapped, no block started, no display was asked for, and the stop of this start finds no mapping.
+    Reset();
+    CHECK(Start() == STATUS_SUCCESS && identityCalls == 1 && mmioAtIdentity == 0 && EventSeen(EVENT_MMIO));
+    {
+        NTSTATUS refused[] = { STATUS_DEVICE_CONFIGURATION_ERROR, STATUS_ACCESS_DENIED };
+        unsigned i, starts;
+        for (i = 0; i < RTL_NUMBER_OF(refused); i++) {
+            Reset(); identityStatus = refused[i]; starts = connectorStarts;
+            CHECK(Start() == refused[i] && identityCalls == 1 && stops == 1);
+            CHECK(!EventSeen(EVENT_MMIO) && !EventSeen(EVENT_BLANK) && !EventSeen(EVENT_GPU) && !EventSeen(EVENT_LOGO));
+            CHECK(dev.Mmio == NULL && !restoreWithMmio && blankCalls == 0 && fbMaps == 0 && gpuCalls == 0);
+            CHECK(connectorStarts == starts && readyCalls == 0 && outputCalls == 0);
         }
     }
     // ---- BD-341: no firmware display is not a failed start ------------------------------------------------

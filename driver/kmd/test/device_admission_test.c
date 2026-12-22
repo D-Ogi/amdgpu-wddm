@@ -1,0 +1,222 @@
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Host test of step 0 of the device admission: device_admission.h, and the kernel function of device_admission.c with
+ * stand-ins for the four kernel calls it makes. The runner puts the real source in at ACTUAL_ADMISSION. A stand-in
+ * for a hardware access does not exist here, so an access would not compile. */
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <initguid.h>
+#include <devpkey.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "device_admission.h"
+
+typedef LONG NTSTATUS;
+typedef void* PDEVICE_OBJECT;
+#define NT_SUCCESS(s) ((s) >= 0)
+#define STATUS_SUCCESS 0L
+#define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184L)
+#define STATUS_INSUFFICIENT_RESOURCES ((NTSTATUS)0xC000009AL)
+#define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182L)
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
+#define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023L)
+#define PASSIVE_LEVEL 0
+#define POOL_FLAG_PAGED 0x100u
+#define BC250_TAG 0u
+
+static unsigned checks, failures;
+#define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
+
+/* ---- the kernel calls ------------------------------------------------------------------------------------------ */
+static UCHAR irql;
+static BOOL poolFails;
+static unsigned allocations, frees, queries, logs;
+static NTSTATUS propertyStatus;
+static DEVPROPTYPE propertyType;
+static WCHAR property[512];
+static ULONG propertyBytes;
+static char lastLog[256];
+
+static UCHAR KeGetCurrentIrql(void) { return irql; }
+static void* PoolAllocate(size_t bytes) { allocations++; return poolFails ? NULL : calloc(1, bytes); }
+static void PoolFree(void* p) { frees++; free(p); }
+#define ExAllocatePool2(flags, bytes, tag) PoolAllocate(bytes)
+#define ExFreePoolWithTag(p, tag) PoolFree(p)
+static void GuardLog(const char* format, ...)
+{
+    va_list arguments;
+    logs++;
+    va_start(arguments, format);
+    vsnprintf(lastLog, sizeof(lastLog), format, arguments);
+    va_end(arguments);
+}
+static NTSTATUS IoGetDevicePropertyData(PDEVICE_OBJECT device, const DEVPROPKEY* key, LCID locale, ULONG flags,
+                                        ULONG capacity, PVOID out, PULONG needed, DEVPROPTYPE* type)
+{
+    queries++;
+    CHECK(device == (PDEVICE_OBJECT)1 && locale == LOCALE_NEUTRAL && flags == 0);
+    CHECK(IsEqualGUID(&key->fmtid, &DEVPKEY_Device_HardwareIds.fmtid) && key->pid == DEVPKEY_Device_HardwareIds.pid);
+    CHECK(capacity >= sizeof(property));
+    *needed = propertyBytes;
+    *type = propertyType;
+    if (NT_SUCCESS(propertyStatus) && propertyBytes <= sizeof(property)) memcpy(out, property, propertyBytes);
+    return propertyStatus;
+}
+
+/* ACTUAL_ADMISSION */
+
+/* ---- the text of Windows --------------------------------------------------------------------------------------- */
+/* The list of the PCI bus driver: the string and a shorter one behind it, each with its end, then the end of the
+ * list. */
+static void List(const WCHAR* first)
+{
+    static const WCHAR second[] = L"PCI\\VEN_1002&DEV_13FE";
+    size_t n = wcslen(first);
+    memset(property, 0, sizeof(property));
+    memcpy(property, first, n * sizeof(WCHAR));
+    memcpy(property + n + 1, second, sizeof(second));
+    propertyBytes = (ULONG)((n + 1) * sizeof(WCHAR) + sizeof(second) + sizeof(WCHAR));
+}
+static void Reset(const WCHAR* first)
+{
+    irql = PASSIVE_LEVEL; poolFails = FALSE; allocations = frees = queries = logs = 0;
+    propertyStatus = STATUS_SUCCESS; propertyType = DEVPROP_TYPE_STRING_LIST; lastLog[0] = 0;
+    List(first);
+}
+static int Parses(const WCHAR* text, BC250_PCI_IDENTITY* id)
+{
+    return Bc250PciIdentityParse((const unsigned short*)text, (unsigned)wcslen(text) + 1, id);
+}
+
+static void TestParse(void)
+{
+    static const WCHAR* const bad[] = {
+        L"", L"PCI", L"PCI\\VEN_1002&DEV_13FE", L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022",
+        L"PCI\\VEN_1002&DEV_13FE&REV_00", L"PCI\\VEN_1002&DEV_13FE&CC_030000",
+        L"PCI\\VEN_102&DEV_13FE&SUBSYS_00001022&REV_00", L"PCI\\VEN_1002&DEV_13FG&SUBSYS_00001022&REV_00",
+        L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_0", L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_000",
+        L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00\\3&11583659&0&08",      /* an instance ID is not a hardware ID */
+        L"USB\\VID_1002&PID_13FE&SUBSYS_00001022&REV_00", L" PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00",
+        L"PCI\\VEN_10020&DEV_13FE&SUBSYS_00001022&REV_00",
+    };
+    BC250_PCI_IDENTITY id;
+    unsigned i;
+
+    CHECK(Parses(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00", &id));
+    CHECK(id.Vendor == 0x1002u && id.Device == 0x13FEu && id.Subsystem == 0x00001022u && id.Revision == 0u);
+    CHECK(Parses(L"pci\\ven_1002&dev_15bf&subsys_381217aa&rev_04", &id));
+    CHECK(id.Vendor == 0x1002u && id.Device == 0x15BFu && id.Subsystem == 0x381217AAu && id.Revision == 4u);
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        memset(&id, 0x5A, sizeof(id));
+        if (Parses(bad[i], &id)) { failures++; printf("FAIL accepted \"%ls\"\n", bad[i]); }
+        CHECK(id.Vendor == 0x5A5A5A5Au && id.Revision == 0x5A5A5A5Au);          /* no half result */
+    }
+    /* The count of characters ends the text also when no terminator is in it: nothing behind it is read. */
+    CHECK(!Bc250PciIdentityParse((const unsigned short*)L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00", 44u, &id));
+    CHECK(!Bc250PciIdentityParse(NULL, 45u, &id));
+}
+
+static void TestDecision(void)
+{
+    static const BC250_DEVICE_PROFILE rows[] = {
+        { 0x1002u, 0x13FEu, "one board", 0, BC250_IP_VERSION(10, 1, 3), BC250_IP_VERSION(5, 0, 1), BC250_DCN_2_01,
+          2u, 2u, 5u, 24u, 40u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE, BC250_BUDGET_DISCRETE_SPLIT,
+          BC250_CU_UNLOCK_NONE, 0u, 0ul, BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 4u },
+        { 0x1002u, 0x15BFu, "no procedure", 0, BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_NONE,
+          1u, 2u, 3u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE, BC250_BUDGET_UMA_UNIFIED,
+          BC250_CU_UNLOCK_NONE, 0u, 0ul, 0u, 0u, 0u },
+    };
+    const BC250_DEVICE_PROFILE* row = rows;
+    BC250_PCI_IDENTITY id = { 0x1002u, 0x13FEu, 0x381217AAu, 4u };
+
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_ADMITTED && row == &rows[0]);
+    id.Subsystem = 0x381317AAu; row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_OTHER_BOARD && row == NULL);
+    id.Subsystem = 0x381217AAu; id.Revision = 5u; row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_OTHER_BOARD && row == NULL);
+    id.Device = 0x15BFu; row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && row == NULL);
+    id.Device = 0x744Cu; row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_NO_ROW && row == NULL);
+    id.Device = 0x13FEu; id.Vendor = 0x10DEu; row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, &id, &row) == BC250_ADMISSION_NO_ROW && row == NULL);
+    row = rows;
+    CHECK(Bc250DeviceAdmitFrom(rows, 2u, NULL, &row) == BC250_ADMISSION_NO_IDENTITY && row == NULL);
+}
+
+/* The table of the driver: every chip that the INF binds starts, on any board of it. A chip that has a name and no
+ * measured block versions does not. */
+static void TestTable(void)
+{
+    static const unsigned starts[] = { 0x13FEu, 0x13FCu, 0x13DBu, 0x13F9u, 0x13FAu, 0x13FBu };
+    static const unsigned named[] = { 0x13DAu, 0x13DCu };
+    const BC250_DEVICE_PROFILE* row;
+    unsigned i;
+    for (i = 0; i < sizeof(starts) / sizeof(starts[0]); i++) {
+        BC250_PCI_IDENTITY id = { 0x1002u, 0u, 0x12345678u, 0xABu };
+        id.Device = starts[i];
+        CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_ADMITTED && row && row->PciDevice == starts[i]);
+    }
+    for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+        BC250_PCI_IDENTITY id = { 0x1002u, 0u, 0u, 0u };
+        id.Device = named[i];
+        CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_NO_PROCEDURE && !row);
+    }
+}
+
+static void Refused(const WCHAR* first, NTSTATUS status, PCWSTR step)
+{
+    const BC250_DEVICE_PROFILE* row = g_Bc250DeviceProfiles;
+    PCWSTR refusal = NULL;
+    if (first) List(first);
+    CHECK(DeviceAdmit((PDEVICE_OBJECT)1, &row, &refusal) == status);
+    CHECK(!row && refusal && !wcscmp(refusal, step));
+    CHECK(allocations == frees + (poolFails ? 1u : 0u));
+}
+
+static void TestKernel(void)
+{
+    const BC250_DEVICE_PROFILE* row = NULL;
+    PCWSTR refusal = L"stale";
+
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00");
+    CHECK(DeviceAdmit((PDEVICE_OBJECT)1, &row, &refusal) == STATUS_SUCCESS);
+    CHECK(row == Bc250DeviceProfileFor(0x1002u, 0x13FEu) && !refusal && queries == 1 && allocations == 1 && frees == 1);
+    CHECK(logs == 1 && strstr(lastLog, "1002:13FE") && strstr(lastLog, "admitted"));
+
+    /* The Legion Go with this driver bound to it: refused by its missing row. The second string of the list names a
+     * BC-250 here, and it changes nothing: only the most specific string counts. */
+    Reset(L"PCI\\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04");
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"DeviceRow");
+    CHECK(strstr(lastLog, "1002:15BF") && strstr(lastLog, "DeviceRow") && !strstr(lastLog, "admitted"));
+    Reset(L"PCI\\VEN_1002&DEV_13DA&SUBSYS_00000000&REV_00");
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"StartProcedure");
+    Reset(L"PCI\\VEN_1002&DEV_13FE&REV_00");
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"HardwareIdFormat");
+
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); propertyStatus = STATUS_BUFFER_TOO_SMALL;
+    Refused(NULL, STATUS_BUFFER_TOO_SMALL, L"HardwareIds");
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); propertyType = DEVPROP_TYPE_STRING;
+    Refused(NULL, STATUS_DEVICE_CONFIGURATION_ERROR, L"HardwareIds");
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); propertyBytes = 2048u;
+    Refused(NULL, STATUS_DEVICE_CONFIGURATION_ERROR, L"HardwareIds");
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); propertyBytes = 0u;
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"HardwareIdFormat");
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); poolFails = TRUE;
+    Refused(NULL, STATUS_INSUFFICIENT_RESOURCES, L"HardwareIds"); CHECK(!queries);
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00"); irql = 2;
+    Refused(NULL, STATUS_INVALID_DEVICE_STATE, L"HardwareIds"); CHECK(!queries && !allocations);
+    Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00");
+    CHECK(DeviceAdmit(NULL, &row, &refusal) == STATUS_INVALID_DEVICE_STATE && !row && !queries);
+}
+
+int main(void)
+{
+    TestParse();
+    TestDecision();
+    TestTable();
+    TestKernel();
+    printf("device_admission_test: %u checks, %u failures\n", checks, failures);
+    return failures ? 1 : 0;
+}

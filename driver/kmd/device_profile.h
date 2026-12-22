@@ -38,6 +38,25 @@ typedef enum _BC250_CU_UNLOCK_POLICY {
     BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI = 2/* PS5 Oberon: unused SPI WGP_MASK bits [15:wgps] may be all-1 (0xFFE0) */
 } BC250_CU_UNLOCK_POLICY;
 
+/* What the PCI bus says about one function. Subsystem is configuration dword 0x2C: the subsystem vendor in the low
+ * half, the subsystem in the high half. A hardware ID of Windows writes the same number after SUBSYS_. */
+typedef struct _BC250_PCI_IDENTITY {
+    unsigned Vendor;
+    unsigned Device;
+    unsigned Subsystem;
+    unsigned Revision;
+} BC250_PCI_IDENTITY;
+
+/* The conditions of a row beyond its vendor and device. A row without a condition takes every board of the chip. */
+#define BC250_MATCH_SUBSYSTEM 0x1u     /* BC250_DEVICE_PROFILE.Subsystem must be equal */
+#define BC250_MATCH_REVISION  0x2u     /* BC250_DEVICE_PROFILE.Revision must be equal */
+
+/* The ordered start of one chip family. A row whose block versions have none is a known name, not a known chip. */
+typedef enum _BC250_START_PROCEDURE {
+    BC250_PROCEDURE_NONE = 0,
+    BC250_PROCEDURE_GC_10_1_3 = 1      /* pnp.c Bc250StartDevice: GC 10.1.3, SDMA 5.0.1, DCN 2.01 */
+} BC250_START_PROCEDURE;
+
 typedef struct _BC250_DEVICE_PROFILE {
     unsigned short PciVendor;          /* 0x1002 */
     unsigned short PciDevice;          /* PCI device ID */
@@ -63,6 +82,11 @@ typedef struct _BC250_DEVICE_PROFILE {
     BC250_CU_UNLOCK_POLICY     CuUnlockPolicy;
     unsigned                   QueueResetMeasuredCaps; /* BC250_QRESET_CAP_* proven on this exact PCI ID */
     unsigned long              DefaultDpAudioN;        /* Default DP_SEC_AUD_N (0x8000ul) */
+
+    /* Conditions of the row (BC250_MATCH_*). A row that leaves them out has none. */
+    unsigned MatchFlags;
+    unsigned Subsystem;                /* as BC250_PCI_IDENTITY.Subsystem, with BC250_MATCH_SUBSYSTEM */
+    unsigned Revision;                 /* with BC250_MATCH_REVISION */
 } BC250_DEVICE_PROFILE;
 
 static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
@@ -147,6 +171,30 @@ static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileLookup(
             return &rows[i];
     }
     return 0;
+}
+
+/* The first row whose vendor, device and conditions all hold for this function, or NULL. */
+static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileMatch(
+    const BC250_DEVICE_PROFILE* rows, unsigned count, const BC250_PCI_IDENTITY* id)
+{
+    unsigned i;
+    if (!rows || !id) return 0;
+    for (i = 0; i < count; i++) {
+        if ((unsigned)rows[i].PciVendor != id->Vendor || (unsigned)rows[i].PciDevice != id->Device) continue;
+        if ((rows[i].MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u && rows[i].Subsystem != id->Subsystem) continue;
+        if ((rows[i].MatchFlags & BC250_MATCH_REVISION) != 0u && rows[i].Revision != id->Revision) continue;
+        return &rows[i];
+    }
+    return 0;
+}
+
+/* The start procedure for the block versions of a row. The versions select it and not a field of the row, so a new
+ * row cannot start hardware for which nobody wrote a procedure. */
+static __inline BC250_START_PROCEDURE Bc250StartProcedureOf(const BC250_DEVICE_PROFILE* row)
+{
+    if (row && row->GcVersion == BC250_IP_VERSION(10, 1, 3) && row->SdmaVersion == BC250_IP_VERSION(5, 0, 1) &&
+        row->DcnVersion == BC250_DCN_2_01) return BC250_PROCEDURE_GC_10_1_3;
+    return BC250_PROCEDURE_NONE;
 }
 
 static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileFor(

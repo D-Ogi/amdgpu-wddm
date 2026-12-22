@@ -1,5 +1,5 @@
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
- [ValidateSet('none','admission','cleanup','poison','bootmark')][string]$Mutation='none')
+ [ValidateSet('none','row','admission','cleanup','poison','bootmark')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -25,6 +25,11 @@ if($mark -lt 0 -or $count -lt $mark){throw 'Start does not refuse an earlier ima
 $owner=(Get-Content -Raw "$repo/driver/kmd/adapter_owner.c").Replace('#include <ntddk.h>','')
 $actual=(FunctionBody 'Bc250AddDevice')+"`n"+(FunctionBody 'Bc250StopDevice')+"`n"+(FunctionBody 'Bc250RemoveDevice')
 switch($Mutation) {
+ 'row' {
+  $at=$actual.IndexOf('if(!NT_SUCCESS(stateStatus)) {')
+  if($at -lt 0 -or $at -gt $actual.IndexOf('DriverStateValidateDevice(')){throw 'AddDevice does not check the admission first'}
+  $actual=$actual.Remove($at,30).Insert($at,'if(!NT_SUCCESS(stateStatus) && touches < 0) {')
+ }
  'admission' {$actual=$actual.Replace('if (!AdapterOwnerClaim(PhysicalDeviceObject)) {', 'if (!AdapterOwnerClaim(PhysicalDeviceObject) && touches < 0) {')}
  'cleanup' {$actual=$actual.Replace('if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_SUCCESS;', 'if (!device) return STATUS_SUCCESS;')}
  'poison' {$owner=$owner.Replace('uncertain ? &AdapterPoison : NULL','(uncertain && 0) ? &AdapterPoison : NULL')}

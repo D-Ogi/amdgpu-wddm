@@ -31,13 +31,15 @@
 #                      reader beside the writer pairs that object with the values of the record before: must fail.
 #   -KeepStartAtAdd    WDDM 2.6: an added device object keeps the start record in memory of an earlier device
 #                      object of the image, so the black box gives it a start that is not its own: must fail.
+#   -NoIdentityCheck   ADR 0022: the start goes on when the function is not the admitted one, so BAR5 of an unknown
+#                      card is mapped and written: the identity cases must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
       [switch]$GateOnKeepLog,[switch]$NoAttemptRecord,[switch]$RecordBeforeCleanup,[switch]$RecordAtAnyIrql,
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
-      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd)
+      [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -130,6 +132,11 @@ if ($NoColdReserveCheck) {
     $check='status = VramFirmwareRangeBelowTop(device, BC250_VRAM_TOP_RESERVED);'
     if (!$pnp.Contains($check)) { throw 'pnp.c has no cold scan-out reserve check to drop' }
     $pnp=$pnp.Replace($check,'(void)VramFirmwareRangeBelowTop(device, BC250_VRAM_TOP_RESERVED); status=STATUS_SUCCESS; /* negative control */')
+}
+if ($NoIdentityCheck) {
+    $check='status = PnpReadIdentity(device);'
+    if (!$pnp.Contains($check)) { throw 'pnp.c has no identity check to drop' }
+    $pnp=$pnp.Replace($check,'(void)PnpReadIdentity(device); status=STATUS_SUCCESS; /* negative control */')
 }
 if ($NoStartOutput) {
     $output='StartHealthOutput(device,device->DisplayStart,ConnectorChildConnected(device));'
