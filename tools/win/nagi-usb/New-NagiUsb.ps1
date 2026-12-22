@@ -269,6 +269,169 @@ function Format-RobocopyPath([string]$DirPath) {
     return ($DirPath.TrimEnd('\') + '\.')
 }
 
+# ---- Write phase: step tracking, disk operations and failure reporting -----------------------------------------
+
+# The id of the write step that runs now. Every refusal of the write phase names it, so no failure of a step
+# reaches the caller as 'unknown' (BD-604). The ids are the ones the setup window lists as its steps.
+$script:BuildStep = 'verify'
+
+function Set-BuildStep([int]$Percent, [string]$Id) {
+    $script:BuildStep = $Id
+    Write-Host ("NAGI-PROGRESS:{0}:{1}" -f $Percent, $Id)
+}
+
+# One line that a user can send on: the message of the error, the command that raised it, and the script line.
+# It names no disk serial number and no unique id, because the host writes it into a log that testers post.
+function Format-BuildError($ErrorRecord) {
+    if ($null -eq $ErrorRecord) { return 'unknown error' }
+    $message = ''
+    if ($null -ne $ErrorRecord.Exception) { $message = [string]$ErrorRecord.Exception.Message }
+    if ([string]::IsNullOrWhiteSpace($message)) { $message = [string]$ErrorRecord }
+    $parts = @($message.Trim())
+    if ($null -ne $ErrorRecord.CategoryInfo) {
+        $activity = [string]$ErrorRecord.CategoryInfo.Activity
+        if (-not [string]::IsNullOrWhiteSpace($activity)) { $parts += ('command: ' + $activity.Trim()) }
+    }
+    if ($null -ne $ErrorRecord.InvocationInfo -and [int]$ErrorRecord.InvocationInfo.ScriptLineNumber -gt 0) {
+        $parts += ('builder line: ' + [string]$ErrorRecord.InvocationInfo.ScriptLineNumber)
+    }
+    return ($parts -join ' | ')
+}
+
+# Every storage cmdlet of the write phase, in one table. The offline tests replace entries of this table through
+# -TestHooks DiskOps, so the decision code below is what they exercise and not a hook that stands in for it.
+function New-UsbDiskOps {
+    $ops = @{
+        GetDisk         = { param([int]$n) Get-Disk -Number $n -ErrorAction Stop }
+        GetPartitions   = { param([int]$n) @(Get-Partition -DiskNumber $n -ErrorAction SilentlyContinue) }
+        ClearDisk       = { param([int]$n) Clear-Disk -Number $n -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop }
+        InitializeDisk  = { param([int]$n) Initialize-Disk -Number $n -PartitionStyle MBR -ErrorAction Stop }
+        SetDiskStyle    = { param([int]$n) Set-Disk -Number $n -PartitionStyle MBR -ErrorAction Stop }
+        RemovePartition = { param([int]$n, [int]$pn) Remove-Partition -DiskNumber $n -PartitionNumber $pn -Confirm:$false -ErrorAction Stop }
+        NewPartition    = {
+            param([int]$n, [uint64]$size, [bool]$useMax)
+            if ($useMax) {
+                New-Partition -DiskNumber $n -UseMaximumSize -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+            } else {
+                New-Partition -DiskNumber $n -Size $size -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
+            }
+        }
+        GetPartition    = { param([int]$n, [int]$pn) Get-Partition -DiskNumber $n -PartitionNumber $pn -ErrorAction Stop }
+        SetDriveLetter  = { param([int]$n, [int]$pn, [string]$letter) Set-Partition -DiskNumber $n -PartitionNumber $pn -NewDriveLetter $letter -ErrorAction Stop }
+        FreeDriveLetter = {
+            foreach ($c in [char[]](68..90)) {
+                if (-not (Test-Path -LiteralPath ('{0}:\' -f $c))) { return [string]$c }
+            }
+            return ''
+        }
+        FormatVolume    = {
+            param($partition, [string]$label)
+            Format-Volume -Partition $partition -FileSystem FAT32 -NewFileSystemLabel $label -Force -Confirm:$false -ErrorAction Stop
+        }
+        TestRoot        = { param([string]$root) Test-Path -LiteralPath $root -PathType Container }
+        Wait            = { param([int]$ms) Start-Sleep -Milliseconds $ms }
+    }
+    if ($null -ne $TestHooks -and $TestHooks.ContainsKey('DiskOps')) {
+        $injected = $TestHooks['DiskOps']
+        foreach ($k in @($injected.Keys)) { $ops[$k] = $injected[$k] }
+    }
+    return $ops
+}
+
+function Get-DiskStyleName($Disk) {
+    if ($null -eq $Disk) { return 'MISSING' }
+    $style = [string]$Disk.PartitionStyle
+    if ([string]::IsNullOrWhiteSpace($style)) { return 'UNKNOWN' }
+    return $style.Trim().ToUpperInvariant()
+}
+
+# Windows gives a new partition its drive letter through the mount manager, after New-Partition has returned.
+# The object New-Partition hands back therefore often carries no letter, and a letter read from it can be the
+# null character. Only a real letter counts.
+function Get-PartitionDriveLetter($Partition) {
+    if ($null -eq $Partition) { return '' }
+    $raw = $Partition.DriveLetter
+    if ($null -eq $raw) { return '' }
+    $text = [string]$raw
+    if ($text.Length -lt 1) { return '' }
+    if (-not [char]::IsLetter($text[0])) { return '' }
+    return ([string]$text[0]).ToUpperInvariant()
+}
+
+function Wait-PartitionDriveLetter([hashtable]$Ops, [int]$DiskNumber, [int]$PartitionNumber, [int]$TimeoutMs) {
+    $waited = 0
+    while ($true) {
+        $letter = Get-PartitionDriveLetter (& $Ops.GetPartition $DiskNumber $PartitionNumber)
+        if ($letter) { return $letter }
+        if ($waited -ge $TimeoutMs) { return '' }
+        & $Ops.Wait 500 | Out-Null
+        $waited += 500
+    }
+}
+
+# Brings the target stick to one empty MBR FAT32 partition, from whatever state it starts in: RAW, MBR or GPT,
+# with or without partitions. Every decision reads the disk again, because Clear-Disk only promises to remove
+# the partition information (it does not promise a partition style on removable media) and Initialize-Disk
+# takes a RAW disk alone. Returns the root path of the formatted volume.
+function Initialize-NagiUsbTarget([hashtable]$Ops, [int]$DiskNumber, $Plan) {
+    $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+    $partCount = @(& $Ops.GetPartitions $DiskNumber).Count
+    Write-Host "Disk $DiskNumber before the erase: partition style $style, $partCount partition(s)."
+
+    $clearNote = ''
+    if ($style -ne 'RAW' -or $partCount -gt 0) {
+        try {
+            & $Ops.ClearDisk $DiskNumber | Out-Null
+        } catch {
+            # Some removable sticks refuse Clear-Disk. Their partitions still go, one by one, below.
+            $clearNote = Format-BuildError $_
+            Write-Host "Clear-Disk did not run on Disk $DiskNumber ($clearNote). Removing the partitions one by one."
+        }
+    }
+
+    foreach ($p in @(& $Ops.GetPartitions $DiskNumber)) {
+        & $Ops.RemovePartition $DiskNumber ([int]$p.PartitionNumber) | Out-Null
+    }
+
+    $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+    if ($style -eq 'RAW' -or $style -eq 'UNKNOWN') {
+        & $Ops.InitializeDisk $DiskNumber | Out-Null
+    } elseif ($style -ne 'MBR') {
+        & $Ops.SetDiskStyle $DiskNumber | Out-Null
+    }
+
+    $style = Get-DiskStyleName (& $Ops.GetDisk $DiskNumber)
+    if ($style -ne 'MBR') {
+        $message = "Disk $DiskNumber keeps partition style $style after the erase. It does not take an MBR partition table."
+        if ($clearNote) { $message += " Clear-Disk reported: $clearNote" }
+        throw $message
+    }
+    $leftOver = @(& $Ops.GetPartitions $DiskNumber).Count
+    if ($leftOver -gt 0) {
+        throw "Disk $DiskNumber still holds $leftOver partition(s) after the erase."
+    }
+
+    $part = & $Ops.NewPartition $DiskNumber ([uint64]$Plan.FormatPartitionBytes) ([bool]$Plan.UseMaximumSize)
+    if ($null -eq $part) { throw "Windows created no partition on Disk $DiskNumber." }
+    $partNumber = [int]$part.PartitionNumber
+
+    & $Ops.FormatVolume $part ([AmdgpuWddm.NagiUsbConstants]::UsbVolumeLabel) | Out-Null
+
+    $letter = Wait-PartitionDriveLetter $Ops $DiskNumber $partNumber 15000
+    if (-not $letter) {
+        $free = [string](& $Ops.FreeDriveLetter)
+        if (-not $free) { throw 'No free drive letter is left for the new USB volume.' }
+        & $Ops.SetDriveLetter $DiskNumber $partNumber $free | Out-Null
+        $letter = Wait-PartitionDriveLetter $Ops $DiskNumber $partNumber 5000
+    }
+    if (-not $letter) { throw 'Windows gave the new USB partition no drive letter.' }
+
+    $root = $letter + ':\'
+    if (-not (& $Ops.TestRoot $root)) { throw "The new USB volume $root is not reachable after formatting." }
+    Write-Host "Formatted USB volume: $root"
+    return $root
+}
+
 Ensure-NagiUsbTypes
 
 # ---- Mode 1: -ListUsb -----------------------------------------------------------------------------------------
@@ -412,73 +575,72 @@ if ($DryRun) {
 }
 
 if (-not (Test-IsAdmin)) {
+    Write-Host "REFUSED: administrator privileges are required to format USB Disk $DiskNumber."
     Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'admin-required'; Refusal = "Administrator privileges are required." })
-    throw "Administrator privileges are required to format USB Disk $DiskNumber."
+    exit 3
 }
 if (-not $ConfirmErase) {
+    Write-Host "REFUSED: no -ConfirmErase for Disk $DiskNumber."
     Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'confirm-required'; Refusal = "Refusing to erase Disk $DiskNumber without -ConfirmErase." })
-    throw "Refusing to erase Disk $DiskNumber without -ConfirmErase."
+    exit 3
 }
 if ([string]::IsNullOrWhiteSpace($WinPeExe) -or -not (Test-Path -LiteralPath $WinPeExe -PathType Leaf)) {
+    Write-Host "REFUSED: WinPE deployer binary not found."
     Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'winpe-missing'; Refusal = "WinPE deployer binary not found: $WinPeExe" })
-    throw "WinPE deployer binary not found (-WinPeExe): $WinPeExe"
+    exit 3
 }
 $winPeLauncher = Resolve-WinPeLauncherPath
 if ([string]::IsNullOrWhiteSpace($winPeLauncher)) {
+    Write-Host "REFUSED: WinPE launcher script winpe-launch.cmd not found."
     Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'winpe-missing'; Refusal = "WinPE launcher script not found." })
-    throw "WinPE launcher script winpe-launch.cmd not found."
+    exit 3
 }
 
-# SHOULD-FIX-5: Pre-check TEMP free space before erasing USB when ExportAndSplitEsd is required.
-if ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd) {
-    $tempRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($env:TEMP))
-    $di = New-Object IO.DriveInfo($tempRoot)
-    $needBytes = [uint64]$isoInfo.InstallImageBytes + (1GB)
-    if ([uint64]$di.AvailableFreeSpace -lt $needBytes) {
-        $msg = "Insufficient free space on TEMP drive $tempRoot for ESD export (need $([Math]::Round($needBytes / 1GB, 1)) GiB)."
-        Write-Host "REFUSED: $msg"
-        Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'temp-space'; Refusal = $msg })
+# From here on every unexpected error is reported with the step it happened in, never as 'unknown' (BD-604).
+# The known refusals inside this block leave through 'exit 3', which the catch below does not see.
+$usbRoot = ''
+$mountedByUsLive = $false
+$isoFullLive = ''
+$exitCode = 0
+try {
+    Set-BuildStep 5 'verify'
+
+    # SHOULD-FIX-5: Pre-check TEMP free space before erasing USB when ExportAndSplitEsd is required.
+    if ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd) {
+        $tempRoot = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($env:TEMP))
+        $di = New-Object IO.DriveInfo($tempRoot)
+        $needBytes = [uint64]$isoInfo.InstallImageBytes + (1GB)
+        if ([uint64]$di.AvailableFreeSpace -lt $needBytes) {
+            $msg = "Insufficient free space on TEMP drive $tempRoot for ESD export (need $([Math]::Round($needBytes / 1GB, 1)) GiB)."
+            Write-Host "REFUSED: $msg"
+            Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'temp-space'; Refusal = $msg })
+            exit 3
+        }
+    }
+
+    # TOCTOU identity re-verify right before Clear-Disk.
+    $freshDisk = @(Get-AllDisks) | Where-Object { $_.DiskNumber -eq $DiskNumber } | Select-Object -First 1
+    $mismatch = $null
+    if (-not [AmdgpuWddm.NagiUsbDiskPolicy]::VerifyDiskUnchanged($targetDisk, $freshDisk, [ref]$mismatch)) {
+        Write-Host "REFUSED: TOCTOU safety refusal before erase: $mismatch"
+        Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'disk-toctou'; Refusal = "TOCTOU safety refusal before erase: $mismatch" })
         exit 3
     }
-}
-
-# TOCTOU identity re-verify right before Clear-Disk.
-$freshDisk = @(Get-AllDisks) | Where-Object { $_.DiskNumber -eq $DiskNumber } | Select-Object -First 1
-$mismatch = $null
-if (-not [AmdgpuWddm.NagiUsbDiskPolicy]::VerifyDiskUnchanged($targetDisk, $freshDisk, [ref]$mismatch)) {
-    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'disk-toctou'; Refusal = "TOCTOU safety refusal before erase: $mismatch" })
-    throw "TOCTOU safety refusal before erase: $mismatch"
-}
-$recheck = [AmdgpuWddm.NagiUsbDiskPolicy]::ValidateTarget($freshDisk, [bool]$AllowLargeUsb)
-if (-not $recheck.Ok) {
-    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = $recheck.RefusalCode; Refusal = $recheck.Refusal })
-    throw "Pre-erase validation refusal: $($recheck.Refusal)"
-}
-
-# BLOCKER-2: Guard Clear-Disk on RAW disks; use -UseMaximumSize on sticks < 32 GiB and 32 GiB - 1 MiB on >= 32 GiB.
-Write-Host "NAGI-PROGRESS:10:format"
-Write-Host "Erasing and formatting Disk $DiskNumber (MBR FAT32 LBA)..."
-if ($null -ne $TestHooks -and $TestHooks.ContainsKey('FormatUsb')) {
-    $usbRoot = & $TestHooks['FormatUsb'] $freshDisk $plan
-} else {
-    if ($freshDisk.PartitionStyle -ine 'RAW') {
-        Clear-Disk -Number $DiskNumber -RemoveData -RemoveOEM -Confirm:$false -ErrorAction Stop
+    $recheck = [AmdgpuWddm.NagiUsbDiskPolicy]::ValidateTarget($freshDisk, [bool]$AllowLargeUsb)
+    if (-not $recheck.Ok) {
+        Write-Host "REFUSED: pre-erase validation refusal: $($recheck.Refusal)"
+        Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = $recheck.RefusalCode; Refusal = $recheck.Refusal })
+        exit 3
     }
-    Initialize-Disk -Number $DiskNumber -PartitionStyle MBR -ErrorAction Stop
-    if ($plan.UseMaximumSize) {
-        $part = New-Partition -DiskNumber $DiskNumber -UseMaximumSize -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
-    } else {
-        $part = New-Partition -DiskNumber $DiskNumber -Size $plan.FormatPartitionBytes -MbrType FAT32 -IsActive -AssignDriveLetter -ErrorAction Stop
-    }
-    Format-Volume -Partition $part -FileSystem FAT32 -NewFileSystemLabel ([AmdgpuWddm.NagiUsbConstants]::UsbVolumeLabel) -Confirm:$false -ErrorAction Stop | Out-Null
-    $usbRoot = "$($part.DriveLetter):\"
-}
 
-# Mount ISO (tracking whether we mounted it) and copy files onto the FAT32 USB volume.
-$mountedByUsLive = $false
-$isoFullLive = (Resolve-Path -LiteralPath $IsoPath).Path
-$isoRoot = ''
-try {
+    Set-BuildStep 10 'format'
+    Write-Host "Erasing and formatting Disk $DiskNumber (MBR FAT32 LBA)..."
+    $usbRoot = Initialize-NagiUsbTarget (New-UsbDiskOps) $DiskNumber $plan
+
+    # Mount ISO (tracking whether we mounted it) and copy files onto the FAT32 USB volume.
+    Set-BuildStep 25 'copy-iso'
+    $isoFullLive = (Resolve-Path -LiteralPath $IsoPath).Path
+    $isoRoot = ''
     if (Test-Path -LiteralPath $isoFullLive -PathType Container) {
         $isoRoot = $isoFullLive
     } else {
@@ -487,7 +649,6 @@ try {
         $mountedByUsLive = $mLive.MountedByUs
     }
 
-    Write-Host "NAGI-PROGRESS:25:copy-iso"
     Write-Host "Copying ISO files to $usbRoot ..."
     $excludeInstall = ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::SplitWim -or
                        $plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::ExportAndSplitEsd)
@@ -503,7 +664,7 @@ try {
     if ($plan.ImageCopyMode -eq [AmdgpuWddm.NagiUsbImageCopyMode]::SplitWim) {
         $srcWim = Join-Path $isoRoot 'sources\install.wim'
         $dstSwm = Join-Path $usbSources 'install.swm'
-        Write-Host "NAGI-PROGRESS:55:split-image"
+        Set-BuildStep 55 'split-image'
         Write-Host "Splitting >4 GiB install.wim into $($plan.SplitChunkMb) MB .swm chunks..."
         & dism.exe /Split-Image ("/ImageFile:" + $srcWim) ("/SWMFile:" + $dstSwm) ("/FileSize:" + $plan.SplitChunkMb)
         if ($LASTEXITCODE -ne 0) { throw "dism /Split-Image failed (exit $LASTEXITCODE)" }
@@ -511,7 +672,7 @@ try {
         $srcEsd = Join-Path $isoRoot 'sources\install.esd'
         $tmpWim = Join-Path $env:TEMP ("nagi-usb-export-" + [Guid]::NewGuid().ToString('N') + '.wim')
         try {
-            Write-Host "NAGI-PROGRESS:55:split-image"
+            Set-BuildStep 55 'split-image'
             Write-Host "Exporting >4 GiB install.esd to temporary WIM for supported editions..."
             foreach ($ed in $plan.SupportedEditions) {
                 & dism.exe /Export-Image ("/SourceImageFile:" + $srcEsd) ("/SourceIndex:" + $ed.Index) ("/DestinationImageFile:" + $tmpWim) /Compress:max /CheckIntegrity
@@ -528,7 +689,7 @@ try {
 
     # USB boot layout: copy ISO \efi\boot\bootx64.efi -> \EFI\Microsoft\Boot\bootmgfw.efi,
     # install signed bc250-stage.efi as \EFI\Boot\bootx64.efi + ESLs + USB bc250-stage.cfg.
-    Write-Host "NAGI-PROGRESS:80:stage-efi"
+    Set-BuildStep 80 'stage-efi'
     $usbMsBootDir = Join-Path $usbRoot 'EFI\Microsoft\Boot'
     $usbEfiBootDir = Join-Path $usbRoot 'EFI\Boot'
     New-Item -ItemType Directory -Force -Path $usbMsBootDir, $usbEfiBootDir | Out-Null
@@ -559,19 +720,36 @@ try {
     [IO.File]::WriteAllText((Join-Path $usbRoot 'autounattend.xml'), $plan.AutounattendXml, (New-Object Text.UTF8Encoding($false)))
 
     if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
-        Write-Host "NAGI-PROGRESS:90:stage-driver"
+        Set-BuildStep 90 'stage-driver'
         $dstPkg = Join-Path $usbRoot 'nagi-usb\amdgpu-wddm-setup'
         New-Item -ItemType Directory -Force -Path $dstPkg | Out-Null
         & robocopy.exe (Format-RobocopyPath $PackageDir) (Format-RobocopyPath $dstPkg) /E /R:1 /W:1 /NFL /NDL /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy driver package copy failed (exit $LASTEXITCODE)" }
     }
 
-    Write-Host "NAGI-PROGRESS:100:done"
+    Set-BuildStep 100 'done'
     Write-Host "Nagi Windows 11 Installer USB created successfully on $usbRoot (Disk $DiskNumber)."
     Write-JsonOut ([pscustomobject]@{ Ok = $true; UsbRoot = $usbRoot; DiskNumber = $DiskNumber })
-    exit 0
+    $exitCode = 0
+} catch {
+    # Any error of the write phase that no check above expected: report the step it happened in and the text of
+    # the error. The caller then shows which step stopped, and the log file carries the detail.
+    $failedStep = $script:BuildStep
+    $detail = Format-BuildError $_
+    Write-Host "FAILED in step '$failedStep': $detail"
+    Write-JsonOut ([pscustomobject]@{
+        Ok = $false
+        RefusalCode = ('step-' + $failedStep)
+        FailedStep = $failedStep
+        Refusal = "The USB build stopped in step '$failedStep'."
+        Error = $detail
+        UsbRoot = $usbRoot
+        DiskNumber = $DiskNumber
+    })
+    $exitCode = 4
 } finally {
     if ($mountedByUsLive) {
         Dismount-DiskImage -ImagePath $isoFullLive -ErrorAction SilentlyContinue | Out-Null
     }
 }
+exit $exitCode
