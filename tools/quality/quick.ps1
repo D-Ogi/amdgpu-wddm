@@ -658,6 +658,9 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'shared-resource-contract-x64' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-shared-resource-contract.ps1" -OutputDir "$Out\shared-resource-contract-x64" -Arch x64; if($LASTEXITCODE){throw "exit $LASTEXITCODE"} }
  Check 'shared-resource-contract-x86' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-shared-resource-contract.ps1" -OutputDir "$Out\shared-resource-contract-x86" -Arch x86; if($LASTEXITCODE){throw "exit $LASTEXITCODE"} }
  Check 'umd-domain' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-umd-domain.ps1" -OutputDir "$Out\umd-domain"; if($LASTEXITCODE){throw "exit $LASTEXITCODE"} }
+ # BD-592: the 32-bit run of the same control. The MXCSR guard of RuntimeDomain::Scope protects the WoW64 shell,
+ # where the float->unsigned sequence of a 32-bit build faults under a caller that unmasks the SSE exceptions.
+ Check 'umd-domain-x86' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-umd-domain.ps1" -OutputDir "$Out\umd-domain-x86" -Arch x86; if($LASTEXITCODE){throw "exit $LASTEXITCODE"} }
  Check 'umd-runtime-bridge' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-umd-runtime-bridge.ps1" -OutputDir "$Out\umd-runtime-bridge"; if($LASTEXITCODE){throw "exit $LASTEXITCODE"} }
  # The encoder MFT's source-against-sweep checks: every deblocking schedule the source admits still has a case
  # in tests\sweep.ps1 that holds it to the inbox decoder. The sweep itself needs a GPU and is not in this list;

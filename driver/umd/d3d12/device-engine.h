@@ -56,13 +56,15 @@ public:
     DeviceEngineScope& operator=(const DeviceEngineScope&)=delete;
     bool entered() const noexcept {return owner_!=nullptr;}
 };
-// The authority of a command-list recording entry (lever L2, experiment "recording-bind", off by default):
+// The authority of a command-list recording entry (lever L2, on by default; the experiment
+// "recording-bind-off" stops the publication, and the positive name "recording-bind" is accepted and does
+// nothing - ddi-trace.h, device-engine.cpp:798):
 // what DeviceEngineScope binds, bound inline from a binding the device fixed once. DeviceEngineScope's
 // constructor and destructor are calls out of the thunk with two optionals, and the full entry adds two
 // trace hooks that read the trace mode on every call; a game makes thousands of recording calls per frame
 // (trial 217: 0.98 ms/frame of the main thread in that bookkeeping). The binding names the engine owner, its
 // runtime domain, its hosted bootstrap and its active flag, all fixed while the engine is open: the device
-// publishes it in Device::recording after the engine opened, only when the experiment is set, the bootstrap
+// publishes it in Device::recording after the engine opened, unless the experiment stops it, when the bootstrap
 // is valid and the device's trace mode is not the full trace (1; the failures-only mode 2 keeps it, and the
 // fast path notes its refusals), and clears it before the engine closes (device-engine.cpp). A list resolves to
 // its device (EntryOwner, engine_ddi::command_list_shell), so every list of the device shares the binding;
