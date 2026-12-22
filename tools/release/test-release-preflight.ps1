@@ -1,7 +1,7 @@
 #Requires -Version 7.0
 # Host test of ReleasePreflight.psm1 (BD-603, BD-565): the three checks that a package round used to meet minutes
 # into a flavour step, each one its own function, every failure of a check reported (not only the first), and the
-# callers that read them.
+# call sites in build-release-set.ps1 and build-release.ps1.
 #   pwsh -File tools\release\test-release-preflight.ps1 -Out <dir>      (the 'release-preflight' gate of quick.ps1)
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'
@@ -132,7 +132,21 @@ Assert ($message.Contains('3 check(s)') -and $message.Contains('the package roun
 foreach ($line in 'no release notes for X', 'FAIL: a', 'efi: no') { Assert ($message.Contains($line)) "the one message names '$line'" }
 
 # ---------------------------------------------------------------------------------------------------------------
-# 5. The call sites: build-release.ps1 and repack-notes.ps1 read the one set of rules and still fail closed.
+# 5. The call sites. The package round runs all three before the setup window and every flavour step, -Register runs
+# the source flavour gate before it writes the rows (BD-565), and build-release.ps1 still fails closed on its own.
+$setText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release-set.ps1') -Raw
+$roundAt = $setText.IndexOf('Get-ReleaseNotesFailures')
+Assert ($roundAt -gt 0) 'build-release-set.ps1 checks the release notes of the round'
+foreach ($call in 'Get-SourceFlavourFailures', 'Get-EfiStageFailures', 'Format-PreflightFailures') {
+    Assert ($setText.IndexOf($call) -gt 0) "build-release-set.ps1 calls $call"
+}
+foreach ($later in 'check_source_versions.py', 'third_party_doc.py', 'amdgpu_wddm_setup\build.ps1', 'build-release.ps1') {
+    Assert ($setText.IndexOf($later, $roundAt) -gt $roundAt) "the round checks the notes before $later"
+}
+$registerAt = $setText.IndexOf('register --rows $rowsFile')
+Assert ($registerAt -gt 0) 'build-release-set.ps1 registers the rows'
+$registerGate = $setText.LastIndexOf('Get-SourceFlavourFailures', $registerAt)
+Assert ($registerGate -gt 0 -and $registerGate -lt $registerAt) '-Register runs the source flavour gate before it registers'
 $releaseText = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'build-release.ps1') -Raw
 foreach ($call in 'Get-ReleaseNotesFailures', 'Get-SourceFlavourFailures', 'Get-EfiStageFailures') {
     Assert ($releaseText.IndexOf($call) -gt 0) "build-release.ps1 calls $call, one implementation of each check"
