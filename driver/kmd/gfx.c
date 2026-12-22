@@ -403,6 +403,7 @@ static void PagingCopyStorageFree(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_dev
 
 static int SetUp(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
 {
+    const BC250_DEVICE_PROFILE* profile = Gfx->Sequence.Device->Profile;
     struct bc250_gfx_inputs inputs;
     int result;
 
@@ -410,19 +411,10 @@ static int SetUp(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     // amdgpu's kernel log on unit A (E03 dmesg): "SE 2, SH per SE 2, CU per SH 10". Backends per SE is not in the log
     // and in no register amdgpu touched; it only scales a software mask (bc250_gfx.h). 2 is the value of every other
     // GC 10.1 part with this SE/SH layout; docs/linux-session-wishlist.md asks for the discovery table.
-    // Shader topology bounds come from Device->Profile, with BC-250 fallback when Profile is absent.
-    {
-        const BC250_DEVICE_PROFILE* profile = Gfx->Sequence.Device->Profile;
-        if (profile != NULL && profile->ShaderEngines != 0u && profile->ShPerSe != 0u && profile->WgpsPerSa != 0u) {
-            inputs.max_shader_engines = profile->ShaderEngines;
-            inputs.max_sh_per_se = profile->ShPerSe;
-            inputs.max_cu_per_sh = profile->WgpsPerSa * 2u;
-        } else {
-            inputs.max_shader_engines = BC250_SHADER_ENGINES;
-            inputs.max_sh_per_se = BC250_SH_PER_SE;
-            inputs.max_cu_per_sh = BC250_MAX_CU_PER_SH;
-        }
-    }
+    // The row that admitted this device (device_admission.h) has the shader topology.
+    inputs.max_shader_engines = profile->ShaderEngines;
+    inputs.max_sh_per_se = profile->ShPerSe;
+    inputs.max_cu_per_sh = profile->WgpsPerSa * 2u;
     inputs.max_backends_per_se = 2;
     inputs.async_gfx_ring = true;       // the trace: no CP_RB0 programming, a KIQ MAP_QUEUES for the gfx queue
     // Full WDDM uses AMD's no-GFXOFF startup policy until its power lifecycle

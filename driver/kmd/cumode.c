@@ -233,14 +233,13 @@ void CuModePrepare(BC250_DEVICE* Device)
     status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
                                                 sizeof(pci), &bytes);
     s->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
-    profile = Device->Profile != NULL ? Device->Profile : Bc250DeviceProfileForPciId(s->PciId);
-    if (profile == NULL || profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
-        // Profile does not admit the GFX10.1.3 WGP unlocker (e.g., Viola 60 CU or unknown GPU).
+    profile = Device->Profile;          // the row that admitted this device (device_admission.h)
+    if (profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
+        // Profile does not admit the GFX10.1.3 WGP unlocker (e.g., Viola 60 CU).
         d->mode = BC250_CU_MODE_STOCK;
         d->reason = BC250_CU_REASON_NOT_THIS_DEVICE;
         GuardLog("cumode: PCI id 0x%08X (profile %s, policy %u) does not admit CU unlock, left alone",
-                 s->PciId, profile ? profile->ChipName : "unknown",
-                 profile ? (ULONG)profile->CuUnlockPolicy : 0ul);
+                 s->PciId, profile->ChipName, (ULONG)profile->CuUnlockPolicy);
         goto Out;
     }
     s->Hw.max_cu_per_sh = profile->WgpsPerSa * 2u;
