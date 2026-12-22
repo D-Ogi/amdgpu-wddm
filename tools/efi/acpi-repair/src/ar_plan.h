@@ -4,7 +4,7 @@
  * table builder. Pure code: the caller gives the bytes of the firmware's tables and the processors of the MADT, and
  * gets a plan and the bytes of the tables to install. src/ar_module.c is the UEFI binding.
  *
- * Two repairs:
+ * Three repairs:
  *
  *  - Idle states. The stock firmware publishes one SSDT ("AMD CPU") whose scopes are \_PR_.C000 and up. The DSDT
  *    declares the processors as \_PR_.P000 and up, so that table does not load, and no processor has _CST. The
@@ -12,6 +12,11 @@
  *    firmware's own bytes. Nothing in it is a number of this project.
  *  - Method stubs. The stock DSDT calls three methods that no table defines. The repair defines each as an empty
  *    method, so the caller goes on in place of an AE_NOT_FOUND abort.
+ *  - The S3 sleep state. The stock DSDT has _S0, _S4 and _S5 and no _S3, so Windows offers no suspend to RAM. The
+ *    repair writes one SSDT with Name (\_S3, Package (4) {3, 0, 0, 0}) and with the two sleep methods that the
+ *    stock _PTS and _WAK call, so one table owns the state and the two methods that serve it. The method bodies
+ *    are empty: the southbridge registers that a real save and restore needs are not facts of this repository
+ *    yet. This repair is off until a load option asks for it.
  *
  * It writes no processor performance objects (_PSS, _PCT, _PPC). Their values are not measured on this board
  * (docs/linux-session-wishlist.md).
@@ -27,6 +32,15 @@
 #define AR_MAX_CPUS	32u
 #define AR_MAX_SSDTS	16u
 #define AR_STUBS	3u
+
+/* The two stub names that the S3 table takes over when the S3 repair is active: the methods that the stock _PTS
+ * and _WAK call. Bit 0 is APTS and bit 1 is AWAK (ar_stub_name). */
+#define AR_S3_STUB_MASK	((1u << 0) | (1u << 1))
+
+/* The logical processor counts that the stage knows on this board: the stock core set and the set after the core
+ * unlock (tools/efi/core-unlock/src/cu_decide.h, the same two counts). The S3 repair acts only on the first. */
+#define AR_S3_CPUS_STOCK	12u
+#define AR_S3_CPUS_UNLOCKED	16u
 
 struct ar_cpu {
 	unsigned uid;		/* the ACPI processor UID of the MADT entry, which is the ProcID of the Processor object */
@@ -50,6 +64,7 @@ struct ar_input {
 	struct ar_cpu cpu[AR_MAX_CPUS];
 	int want_idle;				/* 0: the load option turned this repair off */
 	int want_stubs;
+	int want_s3;				/* 1: the load option asked for the S3 sleep state; 0 is the default */
 	/* 1: the SSDT also carries the experiment device of the TPM work: Device(TPM0) with _HID "BC250001". */
 	int want_device;
 	int want_hid_msft;
@@ -75,6 +90,20 @@ enum ar_stubs {
 	AR_STUBS_NOTHING_MISSING,	/* each method is defined, the DSDT does not name it, or a call has another form */
 	AR_STUBS_TABLES_INCOMPLETE,	/* the set of definition blocks is not whole, or one of them does not scan */
 	AR_STUBS_COUNT
+};
+
+enum ar_s3 {
+	AR_S3_REPAIR = 0,		/* build and install the table */
+	AR_S3_OFF,			/* turned off by the load option, which is off until an operator asks */
+	AR_S3_NOT_STOCK_DSDT,		/* the DSDT does not have the header of the stock DSDT */
+	AR_S3_ALREADY_PRESENT,		/* a table defines _S3: the firmware offers the state itself */
+	/* The two sleep methods would stay without a definition, so _PTS would abort on the way into the state. The
+	 * S3 repair needs the stub repair, which owns the test that a method is called and not defined. */
+	AR_S3_NEEDS_STUBS,
+	AR_S3_CORES_UNLOCKED,		/* 16 logical processors: the firmware starts six cores on the way back */
+	AR_S3_CORES_UNKNOWN,		/* a count that is neither the stock set nor the unlocked set */
+	AR_S3_TABLES_INCOMPLETE,	/* the set of definition blocks is not whole, or one of them does not scan */
+	AR_S3_COUNT
 };
 
 struct ar_target {
@@ -108,22 +137,32 @@ struct ar_plan {
 	 * the name and maps the range itself. */
 	unsigned long long handoff_base;
 	unsigned handoff_bytes;
+
+	enum ar_s3 s3;
+	/* The stub names that the S3 table defines in place of the stub table. The plan takes these bits out of
+	 * stub_mask, so each name keeps exactly one definition. 0 when the S3 repair is not active. */
+	unsigned s3_stub_mask;
 };
 
 void ar_plan_make(const struct ar_input *in, struct ar_plan *plan);
 const char *ar_idle_text(enum ar_idle state);
 const char *ar_stubs_text(enum ar_stubs state);
+const char *ar_s3_text(enum ar_s3 state);
 const char *ar_stub_name(unsigned index);
 
-/* The OEM table IDs of the two tables that the repair installs. */
+/* The OEM table IDs of the three tables that the repair installs. */
 #define AR_OEM_ID		"BC250"
 #define AR_IDLE_TABLE_ID	"CPUIDLE"
 #define AR_STUB_TABLE_ID	"AMLSTUB"
+#define AR_S3_TABLE_ID		"S3SLEEP"
 #define AR_TPM2_TABLE_ID	"BC250TPM"
 
 /* The bytes of the table, 0 when the plan does not ask for it or it does not fit in capacity. */
 size_t ar_build_idle(const struct ar_plan *plan, unsigned char *out, size_t capacity);
 size_t ar_build_stubs(const struct ar_plan *plan, unsigned char *out, size_t capacity);
+
+/* The S3 table: Name (\_S3, Package (4) {3, 0, 0, 0}) and one empty method for each bit of s3_stub_mask. */
+size_t ar_build_s3(const struct ar_plan *plan, unsigned char *out, size_t capacity);
 
 /* The ACPI TPM2 table of the experiment: 52 bytes, platform class 0 (PC client), the control address of the
  * reserved page, start method 7 (CRB). Revision 4, as the ACPI table of a CRB TPM carries. */
@@ -133,6 +172,7 @@ size_t ar_build_tpm2(const struct ar_plan *plan, unsigned char *out, size_t capa
  * find exactly what the plan asked for. 1 when the table is right. */
 int ar_check_idle(const struct ar_plan *plan, const unsigned char *table, size_t bytes);
 int ar_check_stubs(const struct ar_plan *plan, const unsigned char *table, size_t bytes);
+int ar_check_s3(const struct ar_plan *plan, const unsigned char *table, size_t bytes);
 
 /* 1 when the bytes are a table whose length field equals bytes and whose checksum is right. */
 int ar_table_sound(const unsigned char *table, size_t bytes);

@@ -109,6 +109,36 @@ static void test_amlw(void)
 	/* Method (ABCD, 1, NotSerialized) {}: MethodOp, PkgLength 6, the name, the flags. */
 	CHECK(!memcmp(table + bytes - 7u, "\x14\x06" "ABCD" "\x01", 7));
 
+	/* A sleep state package at the root of a table, as the S3 repair needs:
+	 * Name (\_S3, Package (4) {3, 0, 0, 0}). The ACPI name is three characters, so its name segment is "_S3_"
+	 * (ACPI 6.5 section 20.2.2). The writer needs no new opcode for it. */
+	{
+		static const char *const sleep_watch[2] = { "_S3_", "_S1_" };
+		efl_amlw_init(&w, table, sizeof(table));
+		efl_amlw_table_begin(&w, "SSDT", 2, "BC250", "S3SLEEP", 1, "BCST", 1);
+		efl_amlw_name(&w, "_S3_");
+		inner = efl_amlw_package_begin(&w, 4);
+		efl_amlw_integer(&w, 3);
+		efl_amlw_integer(&w, 0);
+		efl_amlw_integer(&w, 0);
+		efl_amlw_integer(&w, 0);
+		efl_amlw_end(&w, inner);
+		bytes = efl_amlw_table_end(&w);
+		/* NameOp, the name, PackageOp, a package length of one byte, the element count, then four ZeroOp or
+		 * OneOp style integers of one byte each: 3 is a byte constant, so it takes two bytes. */
+		CHECK(bytes == 36u + 1u + 4u + 1u + 1u + 1u + 2u + 3u);
+		CHECK(sum_of(table, bytes) == 0 && table[4] == bytes);
+		CHECK(!memcmp(table + 10, "BC250 S3SLEEP ", 14));
+		/* NameOp, "_S3_", PackageOp, PkgLength 7, four elements, ByteConst 3, then three ZeroOp. */
+		CHECK(!memcmp(table + 36, "\x08_S3_\x12\x07\x04\x0a\x03\x00\x00\x00", 13));
+		CHECK(efl_aml_pkg_length(table + 42, table + bytes, &length) == 1u && 42u + length == bytes);
+		/* The scan gives the name to the table's own root, so the object list stays empty and the watch
+		 * counts the definition. */
+		CHECK(efl_aml_scan_watch(table, bytes, sleep_watch, 2, &scan) == 1);
+		CHECK(scan.objects == 0 && scan.malformed == 0 && scan.dropped == 0);
+		CHECK(scan.watched[0] == 1 && scan.watched[1] == 0);
+	}
+
 	/* A device with a _HID of our own, as the TPM experiment needs: Device(DEV0) { Name(_HID, "BC250001") }. */
 	efl_amlw_init(&w, table, sizeof(table));
 	efl_amlw_table_begin(&w, "SSDT", 2, "TEST", "DEVICE", 1, "BCST", 1);

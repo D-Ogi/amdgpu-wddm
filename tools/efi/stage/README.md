@@ -34,6 +34,7 @@ image alone. The Secure Boot tests read two signed images of the Windows install
 | `key=0` | 1 | no key window before the unlock. Use it on a board with no person at it |
 | `acpi.idle=0` | 1 | do not install the idle state table |
 | `acpi.stubs=0` | 1 | do not install the method stub table |
+| `acpi.s3=1` | 0 | install the S3 sleep state table, so that Windows offers suspend to RAM. The module installs it only with 12 logical processors |
 | `acpi.apply=0` | 1 | build and check the tables of the ACPI module, and install and remove none |
 | `probe=1` | 0 | a module that is off says which protocols the firmware has for it. It changes nothing |
 | `log=0` | 1 | write no log file |
