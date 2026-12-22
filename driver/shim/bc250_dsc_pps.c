@@ -16,7 +16,9 @@ static int Median3Int(int a, int b, int c)
 {
     int t;
     if (a > b) { t = a; a = b; b = t; }
-    if (b > c) { t = b; b = c; c = t; }
+    /* b alone carries the answer from here, so the second and third steps move b only: b takes the smaller of
+     * b and c, then the larger of a and b, which is the median of the three. */
+    if (b > c) { b = c; }
     if (a > b) { b = a; }
     return b;
 }

@@ -95,6 +95,9 @@ typedef struct { unsigned char Bytes[480]; } BC250_ESCAPE_LATCH_PROBE;
 #define GuardLastStage() (Unexpected(),0)
 #define WddmCounters(...) Unexpected()
 #define CallerIsAdmin() Admin
+/* The typed CEC surface (escape 40) has its handler in connector_link.c, which this
+ * gate does not extract. The shared stand-in records what the dispatcher routed. */
+#include "escape_cec_stub.h"
 static BOOLEAN SoftwareReadEscape(ULONG command)
 { return command==BC250_ESCAPE_GET_LOG || command==BC250_ESCAPE_GET_PAGING_JOURNAL; }
 static NTSTATUS LogEscape(BC250_DEVICE* d,const DXGKARG_ESCAPE* e,BOOLEAN summary)
@@ -202,6 +205,37 @@ int main(void)
          * command with replug-sized bytes must still reach HIP and be refused. */
         h.Command=BC250_HIP_JOURNAL_COMMAND;
         CHECK(EscapeOn(17,&h,64,1)==STATUS_INVALID_PARAMETER && HipCalls==2 && !Queues);
+    }
+    {
+        /* The typed CEC surface (escape 40). The dispatcher admits it with NoAdapterSynchronization alone, which
+         * it refuses for nearly every other command, keeps it on the diagnostic list of a full WDDM adapter, takes
+         * the exact 128-byte packet only, and refuses it during a retained power transition. The caller's
+         * administrator state and flag word reach the handler, which owns every other refusal. */
+        BC250_ESCAPE_CEC c;
+        ResetDispatch(&d,&p);TestCecReset();
+        memset(&c,0,sizeof(c));c.Magic=BC250_ESCAPE_MAGIC;c.Command=BC250_ESCAPE_RUN_CEC;
+        c.AbiVersion=BC250_CEC_ABI;c.Op=BC250_CEC_OP_QUERY_INFO;
+        CHECK(d.FullWddm);  /* Reset() gives the adapter the production full WDDM state. */
+        CHECK(EscapeOn(17,&c,sizeof(c),1)==STATUS_SUCCESS && TestCec.Calls==1 && !UnexpectedCalls);
+        CHECK(TestCec.Device==&d && TestCec.Data==&c && TestCec.Admin && TestCec.Command==BC250_ESCAPE_RUN_CEC);
+        CHECK(TestCec.AbiVersion==BC250_CEC_ABI && TestCec.Op==BC250_CEC_OP_QUERY_INFO);
+        /* The handler answers in the packet; the dispatcher passes its status on as success. */
+        CHECK(c.Status==BC250_ESCAPE_STATUS_REFUSED);
+        /* The flag word reaches the handler unchanged, and so does a caller who is not an administrator. */
+        ResetDispatch(&d,&p);TestCecReset();c.Status=0;Admin=FALSE;
+        CHECK(EscapeOn(17,&c,sizeof(c),0)==STATUS_SUCCESS && TestCec.Calls==1);
+        CHECK(!TestCec.Admin && TestCec.EscapeFlags!=0u);
+        /* One byte either way is not the packet. */
+        ResetDispatch(&d,&p);TestCecReset();Admin=TRUE;
+        CHECK(EscapeOn(17,&c,sizeof(c)-4u,1)==STATUS_INVALID_PARAMETER && !TestCec.Calls);
+        CHECK(EscapeOn(17,&c,sizeof(c)+4u,1)==STATUS_INVALID_PARAMETER && !TestCec.Calls);
+        /* A retained power transition refuses it: the link is not the adapter's to drive then. */
+        ResetDispatch(&d,&p);TestCecReset();c.Status=0;d.RetainedPowerPhase=1;
+        CHECK(EscapeOn(17,&c,sizeof(c),1)==STATUS_DEVICE_NOT_READY && !TestCec.Calls);
+        CHECK(c.Status==BC250_ESCAPE_STATUS_REFUSED);
+        /* And an adapter outside full WDDM takes it as well, with no diagnostic list in the way. */
+        ResetDispatch(&d,&p);TestCecReset();d.FullWddm=FALSE;
+        CHECK(EscapeOn(17,&c,sizeof(c),1)==STATUS_SUCCESS && TestCec.Calls==1);
     }
     printf("connector dispatch: %u checks, %u failures\n",Checks,Failures);
     return Failures ? 1 : 0;

@@ -64,6 +64,12 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     ULONG WddmLevel;    // BD-223 Part S: WDDMVersion of the start, passed to WddmMpoFlags
     // BD-223: compositor escape state checked for BC250_SCANOUT_CAPS_DESKTOP_GPU
     volatile long DesktopCompositorReported,DesktopCpuCompositor;
+    // The three fields the 10-bit source mode of the trailer reads. PciId is PCI configuration dword 0, read once
+    // at start (pnp.c), and 0 for a failed read, which matches no display IP row. The two committed values are the
+    // wire bit depth (8 or 10; 0 is the 8 bpc default) and the source format of the path that is on screen.
+    ULONG PciId;
+    volatile long CommittedWireBpc;
+    ULONG CommittedSourceFormat;
 } BC250_DEVICE;
 static int testDesktopKillSwitch;
 static int GuardDesktopKillSwitch(void){return testDesktopKillSwitch;}
@@ -72,6 +78,15 @@ static int GuardDesktopKillSwitch(void){return testDesktopKillSwitch;}
 #define FALSE 0
 #define TRUE 1
 static long InterlockedCompareExchange(volatile long* p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
+/* ntintsafe.h's plain read without a fence, which the trailer uses for the committed source format. */
+static ULONG ReadULongNoFence(const ULONG* p){return *p;}
+/* The production HDR10 state of a display IP row, the real header with no includes of its own. */
+#include "../dcn_caps.h"
+/* The WDK name of the format the trailer compares against. wddm.c holds the two equal with a C_ASSERT against
+   the WDK header, which this harness does not have. */
+#ifndef D3DDDIFMT_A2B10G10R10
+#define D3DDDIFMT_A2B10G10R10 AMDGPU_WDDM_D3DDDI_A2B10G10R10
+#endif
 static BOOLEAN DcnPlaneFormatsOpenActual(BC250_DEVICE* Device);
 static unsigned planeFormatQuestions;
 static BOOLEAN DcnPlaneFormatsOpen(BC250_DEVICE* d){planeFormatQuestions++;return DcnPlaneFormatsOpenActual(d);}
@@ -344,6 +359,53 @@ int main(int argc,char**argv)
         CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
         memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
         CHECK(scanout.flags==(FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS));
+        {
+            /* (2b1) The 10-bit source mode of the trailer. Four conditions hold it, and each one alone closes it:
+               the HDR10 state of the display IP row, the plane formats flag, a committed wire of 10 bpc, and a
+               committed source format of A2B10G10R10. The row comes from the device identity and the decision is
+               the production one, so a build that admits no HDR10 publishes the flag for no state at all. */
+            const unsigned int tenBit=BC250_SCANOUT_CAPS_SOURCE_MODE_10BIT;
+            const unsigned int planes=FLIP_SHOWN|BC250_SCANOUT_CAPS_PLANE_FORMATS;
+            const int capable=Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(0x13FE1002ul));
+            const unsigned int full=capable?(planes|tenBit):planes;
+            /* The queries of this block are not the ones the branch below counts. */
+            const unsigned questionsBefore=planeFormatQuestions;
+            d.PciId=0x13FE1002ul;d.CommittedWireBpc=10;d.CommittedSourceFormat=AMDGPU_WDDM_D3DDDI_A2B10G10R10;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==full);
+            /* An identity that matches no row has no HDR10 and therefore no 10-bit source mode. */
+            d.PciId=0;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==planes);
+            /* An 8 bpc wire, whatever the source format says. */
+            d.PciId=0x13FE1002ul;d.CommittedWireBpc=8;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==planes);
+            /* An 8-bit source format on a 10 bpc wire. */
+            d.CommittedWireBpc=10;d.CommittedSourceFormat=AMDGPU_WDDM_D3DDDI_A8B8G8R8;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==planes);
+            /* And a start that did not capture the plane format: no plane formats, so no 10-bit source mode. */
+            d.CommittedSourceFormat=AMDGPU_WDDM_D3DDDI_A2B10G10R10;d.DcnPlaneFormats=0;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==FLIP_SHOWN);
+            d.DcnPlaneFormats=1;d.CommittedWireBpc=0;d.CommittedSourceFormat=0;d.PciId=0;
+            memset(extended,0xA5,sizeof(extended));
+            CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
+            memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
+            CHECK(scanout.flags==planes);
+            planeFormatQuestions=questionsBefore;
+        }
         // BD-197: the branch asks DcnPlaneFormatsOpen, the flip path's own rule (dcn.c's, extracted), once per
         // query. Whether the connector is enabled is not a question here: one that still shows its inherited mode
         // takes the extended formats (0.7.216.62 to 0.7.216.103 withheld them for every enabled connector, so DWM

@@ -1047,9 +1047,11 @@ BASELINE_HEAD = [
     '# gate started (2026-11-04). The gate: tools/quality/kmd_ism.py, run by tools/quality/quick.ps1 (kmd-ism).',
     '# How to read a candidate: docs/testing/kmd-static-checks.md.',
     '#',
-    '# One candidate key a line, without line numbers. A key that is not here fails the gate. A key here that the',
-    '# driver no longer has is a note (--prune removes it). --accept writes the keys of today; the reviewer of',
-    '# that change reads every new line and says why it is not a defect, or the code changes instead.',
+    '# One candidate key a line, without line numbers, and after a tab the reason why the code is right as it',
+    '# stands, as in kmd_ism_controls.txt. A key that is not here fails the gate. A key here that the driver no',
+    '# longer has is a note (--prune removes it). --accept writes the keys of today, and --prune and --accept keep',
+    '# the reasons; the reviewer of that change reads every new line and says why it is not a defect, or the code',
+    '# changes instead. A line without a reason is a key of the day the gate started, which nobody has judged yet.',
 ]
 
 
@@ -1070,14 +1072,27 @@ def read_controls(path):
 
 
 def read_baseline(path):
-    if not Path(path).is_file():
-        return set()
-    return {x.strip() for x in Path(path).read_text(encoding='utf-8').splitlines()
-            if x.strip() and not x.startswith('#')}
+    """The baselined keys. A line is a key, then a tab and the reason, as in the controls file."""
+    return set(read_baseline_reasons(path))
 
 
-def write_baseline(path, keys):
-    Path(path).write_text('\n'.join(BASELINE_HEAD + sorted(keys)) + '\n', encoding='utf-8', newline='\n')
+def read_baseline_reasons(path):
+    """Every baselined key with its hand-written reason, '' for a key that has none."""
+    rows = {}
+    if Path(path).is_file():
+        for raw in Path(path).read_text(encoding='utf-8').splitlines():
+            if raw.strip() and not raw.startswith('#'):
+                key, _, why = raw.partition('\t')
+                rows[key.strip()] = why.strip()
+    return rows
+
+
+def write_baseline(path, keys, reasons=None):
+    reasons = reasons or {}
+    out = list(BASELINE_HEAD)
+    for key in sorted(keys):
+        out.append(key + '\t' + reasons[key] if reasons.get(key) else key)
+    Path(path).write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
 
 
 def text_report(candidates):
@@ -1125,13 +1140,14 @@ def run(args):
     status = 'PASS'
     new, gone = set(), set()
     if not args.no_baseline:
+        reasons = read_baseline_reasons(args.baseline)
         if args.accept:
-            write_baseline(args.baseline, keys)
+            write_baseline(args.baseline, keys, reasons)
             print('%s: %d keys written' % (args.baseline, len(keys)))
         allowed = read_baseline(args.baseline)
         new, gone = keys - allowed, allowed - keys
         if args.prune and not new:
-            write_baseline(args.baseline, allowed & keys)
+            write_baseline(args.baseline, allowed & keys, reasons)
             gone = set()
     lost = []
     if args.controls and not args.files:

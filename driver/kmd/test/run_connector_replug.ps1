@@ -35,7 +35,7 @@ try {
         if($mode -like 'old-id-*'){$defines+='/DBC250_TEST_OLD_REPLUG_COMMAND=1'}
         if($mode -eq 'old-id-runtime'){$defines+='/DBC250_TEST_SKIP_COMMAND_CHECKS=1'}
         $buildLog="$Out/dispatch-$mode-build.log"
-        & $compiler /nologo /TC /W4 /WX /O2 /MT @defines "/I$kmd" `
+        & $compiler /nologo /TC /W4 /WX /O2 /MT @defines "/I$kmd" "/I$PSScriptRoot" `
             "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/Fo$Out/dispatch-$mode.obj" "/Fe$Out/dispatch-$mode.exe" `
             "$Out/connector_dispatch_actual.c" /link "/LIBPATH:$($msvc.FullName)/lib/x64" `
             "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64" *> $buildLog

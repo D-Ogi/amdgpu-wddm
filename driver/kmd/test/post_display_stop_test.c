@@ -20,7 +20,9 @@ typedef struct {unsigned Width,Height,Pitch,ColorFormat,TargetId;LARGE_INTEGER P
 typedef struct LIST_ENTRY {struct LIST_ENTRY *Flink,*Blink;} LIST_ENTRY;
 typedef struct BC250_PAGING_JOB {struct BC250_PAGING_JOB*Next;} BC250_PAGING_JOB;
 typedef struct {LIST_ENTRY Link;} BC250_WDDM_OBJECT;
-typedef struct {BOOLEAN BoardAllowed; volatile long OcTier; volatile long WideUv;} BOARD_BLOCK;   /* OcTier/WideUv: the board unbind resets them */
+/* OcTier/WideUv: the board unbind resets them. PassiveClock as well (smu.h): it says that the clock of this start
+   is observed and never written, and a stopped device holds no such state. */
+typedef struct {BOOLEAN BoardAllowed; volatile long OcTier; volatile long WideUv; volatile long PassiveClock;} BOARD_BLOCK;
 typedef struct {
     int HwPending,PagingHwPending,Lock,Stopping,VSyncArmed,VSyncTimer,SubmitTimerArmed,SubmitTimer,PagingSubmitTimer,PagingDrainTimer;
     int SubmitDpc,PagingSubmitDpc,PagingDrainDpc,VSyncDpc,ReportDpc;
@@ -244,6 +246,8 @@ static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
     d->Wddm=w;d->Framebuffer=post;d->FramebufferLength=sizeof(post);d->FullWddm=1;d->DcnVsyncArmed=1;w->VSyncArmed=1;d->Started=1;
     d->StartVisibilityPending=1;
     ownerIdentity=&ownedPdo;d->PhysicalDeviceObject=&ownedPdo;d->Smu.BoardAllowed=d->Hwmon.BoardAllowed=TRUE;
+    /* A start that observes the clock passively, and the two tiers it may hold: the unbind clears all three. */
+    d->Smu.PassiveClock=1;d->Smu.OcTier=2;d->Smu.WideUv=1;d->OcTier=2;
     d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=0x470000000ll;
     d->RuntimeFramebufferPhysical.QuadPart=0x480000000ll;
     w->Objects.Flink=w->Objects.Blink=&o->Link;o->Link.Flink=o->Link.Blink=&w->Objects;
@@ -256,6 +260,9 @@ int main(void)
     /* Three pool blocks: the one object, the object index's buckets (KMD 0.7.192) and the adapter state. */
     CHECK(model.smu==1 && model.joined==1 && model.restores==1 && model.objects==3 && model.unmaps==1 && dpmStops==1 && interopStops==1 && cpuStops==1);
     CHECK(hwmonStops==1 && fanStops==1 && dpaudioStops==1 && metricsStops==1 && cursorStops==2);
+    /* The board unbind leaves no clock decision of this start behind: the passive latch and the two tiers are 0.
+       A stop that keeps the passive latch would let the next start observe a clock it never measured. */
+    CHECK(!d.Smu.PassiveClock && !d.Smu.OcTier && !d.Smu.WideUv && !d.OcTier);
     /* The list owns every object, the index only points into it: the objects go first, the index after the last
        of them, the adapter state last of all (WddmStop's drain). */
     CHECK(freedOrder[0]==&o && freedOrder[1]==buckets && freedOrder[2]==&w);

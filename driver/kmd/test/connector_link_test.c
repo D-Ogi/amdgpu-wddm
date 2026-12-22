@@ -207,6 +207,9 @@ static PKTHREAD thread=(PKTHREAD)(uintptr_t)1;
 static void check(int yes,unsigned line,const char* expression)
 { ++checks;if(!yes) {++failures;printf("FAIL line %u: %s [step %u, inject %u, phase %lu]\n",line,expression,boundary_steps,fail_step,link.Phase);} }
 #define CHECK(x) check(!!(x),(unsigned)__LINE__,#x)
+/* A contract that the kernel build states with NT_ASSERT becomes a test result here, as in the other harnesses
+   that compile driver code with such a contract (scanout_geometry_test.c, wave_access_test.c). */
+#define NT_ASSERT(x) CHECK(x)
 static ULONGLONG KeQueryInterruptTime(void) { return clock_us*10ull; }
 static PKTHREAD KeGetCurrentThread(void) { return thread; }
 static KIRQL KeGetCurrentIrql(void) { return (KIRQL)test_irql; }

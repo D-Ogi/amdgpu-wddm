@@ -456,8 +456,9 @@ static int HdmiInfoWrite(void* Context,uint32_t Dword,uint32_t Value)
 {
     CONNECTOR_LINK* c=Context;NTSTATUS status=STATUS_SUCCESS;
     if(!HdmiInfoOwned(c))status=STATUS_DEVICE_NOT_READY;
-    else if(!AtomAllowed(c,Dword,1))status=STATUS_ACCESS_DENIED;
-    else if(Bc250LinkRegisterWriteNeedsBefore(Dword))status=STATUS_ACCESS_DENIED;
+    // A write outside the table, and a write that the hardware takes only after a read of its own register, are
+    // both refused the same way: the caller learns the offset from IoOffset.
+    else if(!AtomAllowed(c,Dword,1) || Bc250LinkRegisterWriteNeedsBefore(Dword))status=STATUS_ACCESS_DENIED;
     if(!NT_SUCCESS(status)) {
         if(NT_SUCCESS(c->IoStatus)){c->IoOffset=Dword*4u;c->IoAccess=2;c->IoStatus=status;}
         return -1;
@@ -611,15 +612,22 @@ static void ClearDeviceVrrState(BC250_DEVICE* Device)
     RtlZeroMemory(&Device->CommittedVrrTiming,sizeof(Device->CommittedVrrTiming));
     ConnectorResetVrrStateCache(Device);
 }
+// Device and the link c are both required. The hardware half below reads Device->Mmio and the fields of c with no
+// guard, and each of the three callers holds a device it has already dereferenced and a link whose UsedVrr it has
+// already read. The asserts state that contract: the kernel build defines no DBG, so they leave no code in either
+// flavour, and the host harness maps NT_ASSERT to its own CHECK, which makes the contract a test result.
 static void ConnectorLinkDisarmVrrLocked(CONNECTOR_LINK* c,BC250_DEVICE* Device,BOOLEAN HardwareAccess)
 {
     ULONG vt=0u;
-    if(Device && Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
+    NT_ASSERT(Device);
+    NT_ASSERT(c);
+    if(Device->CommittedVrrTiming.VActive && Device->CommittedVrrTiming.VBlank)
         vt=Device->CommittedVrrTiming.VActive+Device->CommittedVrrTiming.VBlank;
-    else if(c && c->Current.Valid)
+    else if(c->Current.Valid)
         vt=c->Current.Timing.VActive+c->Current.Timing.VBlank;
     ClearDeviceVrrState(Device);
-    if(!c || !c->UsedVrr)return;
+    // UsedVrr stays a question about the state of the link: a link that armed no VRR has nothing to disarm.
+    if(!c->UsedVrr)return;
     if(HardwareAccess && Device->Mmio && Device->DcnWriteEnabled) {
         if(c->UsedDpVrrPackets) {
             (void)DpVrrPacketUpdateLocked(c,0,NULL,0u,0u);
@@ -3014,6 +3022,7 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
             reply.Status=BC250_ESCAPE_STATUS_REFUSED;
             reply.NtStatus=(ULONG)STATUS_DEVICE_BUSY;
             break;
+        case BC250_DP_CEC_IO_ERROR:
         default:
             reply.Status=BC250_ESCAPE_STATUS_REFUSED;
             reply.NtStatus=(ULONG)STATUS_IO_DEVICE_ERROR;

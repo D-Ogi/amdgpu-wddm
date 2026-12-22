@@ -55,6 +55,23 @@ class ParseAndKey(unittest.TestCase):
             kmd_tidy.write_baseline(path, counts, {('c', 'a.c', 'k1'): 'message'})
             self.assertEqual(kmd_tidy.read_baseline(path), counts)
 
+    def test_reason_column_survives_a_rewrite(self):
+        """A hand-written reason stays on its line when the gate writes the baseline again."""
+        counts = {('c', 'a.c', 'k1'): 2, ('c', 'a.c', 'k2'): 1}
+        reason = 'imported AMD code, the default branch answers every other value'
+        with tempfile.TemporaryDirectory(dir=OUT) as d:
+            path = Path(d) / 'b.txt'
+            kmd_tidy.write_baseline(path, counts, {('c', 'a.c', 'k1'): 'message'},
+                                    {('c', 'a.c', 'k1'): reason})
+            self.assertEqual(kmd_tidy.read_baseline(path), counts)
+            self.assertEqual(kmd_tidy._baseline_reasons(path), {('c', 'a.c', 'k1'): reason})
+            self.assertEqual(kmd_tidy._baseline_messages(path),
+                             {('c', 'a.c', 'k1'): 'message', ('c', 'a.c', 'k2'): ''})
+            # The rewrite of a prune or an accept keeps it.
+            kmd_tidy.write_baseline(path, counts, kmd_tidy._baseline_messages(path),
+                                    kmd_tidy._baseline_reasons(path))
+            self.assertEqual(kmd_tidy._baseline_reasons(path), {('c', 'a.c', 'k1'): reason})
+
     def test_translation_drops_outputs_and_keeps_inputs(self):
         entry = {'directory': 'P:/r', 'file': 'P:/r/a.c',
                  'arguments': ['C:/x/cl.exe', '/nologo', '/c', '/kernel', '/WX', '/Zi', '/O2', '/DX=1', '/IP:/inc',

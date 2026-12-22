@@ -14,7 +14,9 @@ MSVC `/analyze`.
 
 The three gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
 is not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
-number, so an edit above a finding does not move the finding out of its baseline line.
+number, so an edit above a finding does not move the finding out of its baseline line. The last column of a
+baseline line says why the code is right as it stands. A line without that column is a finding of the day that the
+gate started, which nobody has examined yet.
 
 ## Run a gate by hand
 
@@ -97,15 +99,18 @@ Fix the code first. Accept a finding only when the code is right as it is.
 1. Run the gate with `--accept` (`--msvc-accept` for `kmd-analysis`). The tool writes each finding of today into
    its baseline.
 2. Read the difference of the baseline file in the change. Each new line must be a finding that you examined.
-3. Write the reason in the commit message.
+3. Write the reason in the last column of the line, after a tab. One line that says why the code is right as it
+   stands. `--accept` and `--prune` keep that column, so the reason stays with its finding.
+4. Write the reason in the commit message as well.
 
 After a fix, run the gate with `--prune` (`--msvc-prune` for `kmd-analysis`). The tool removes the lines that the
 code does not have any more. A baseline line that the code does not have is a note, not a failure.
 
 ## Findings that a person examined
 
-The table records the result of each examination. The baseline keeps the findings that stay in the code. The
-reason is here, because a baseline line has no space for it.
+Each baselined finding carries its reason in its own line. The table below holds the examinations that need more
+than one line: the path the analyzer could not follow, the design document of a machine, or the removal of a
+field.
 
 | Finding | Result | Reason |
 |---|---|---|

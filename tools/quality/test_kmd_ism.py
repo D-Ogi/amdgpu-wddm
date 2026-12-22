@@ -59,6 +59,19 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(kmd_ism.read_baseline(path), {'dead A.x', 'cluster A.a A.b'})
             self.assertTrue(path.read_text().startswith('#'))
 
+    def test_baseline_reason_survives_a_rewrite(self):
+        """A hand-written reason stays on its key when the gate writes the baseline again."""
+        with tempfile.TemporaryDirectory(dir=OUT) as d:
+            path = Path(d) / 'b.txt'
+            keys = {'dead A.x', 'cluster A.a A.b'}
+            reason = 'imported AMD code: the default branch answers every other value'
+            kmd_ism.write_baseline(path, keys, {'dead A.x': reason})
+            self.assertEqual(kmd_ism.read_baseline(path), keys)
+            self.assertEqual(kmd_ism.read_baseline_reasons(path), {'dead A.x': reason, 'cluster A.a A.b': ''})
+            # The rewrite of a prune or an accept keeps it.
+            kmd_ism.write_baseline(path, keys, kmd_ism.read_baseline_reasons(path))
+            self.assertEqual(kmd_ism.read_baseline_reasons(path)['dead A.x'], reason)
+
     def test_controls_are_in_the_baseline(self):
         """Every positive control is a candidate of the day the baseline was written, so a gate run on an
         unchanged driver has each of them. A control outside the baseline would be a control nobody saw."""

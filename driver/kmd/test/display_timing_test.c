@@ -56,6 +56,12 @@ struct TEST_VIDPN_INTERFACE;
 #include "flip_state.h"
 #include "edid.h"
 #include "../shim/bc250_ddc.h"
+/* The commit path extracted below decodes the wire format of the path against
+   the HDR10 admission of the display IP row. Both headers are the production
+   ones and have no includes of their own, so the harness judges the real
+   decision instead of a stand-in of it. */
+#include "../dcn_caps.h"
+#include "../wire_format.h"
 typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     ULONG InheritedSupport;BOOLEAN InheritedFixed;ULONG InheritedGate,InheritedGateWord;
     volatile long InheritedSupportCalls,InheritedCofuncCalls,InheritedCommitCalls;
@@ -65,6 +71,10 @@ typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     long SourceWidth,SourceHeight;BC250_MODE_LIST Modes;
     BC250_SCALER_PLAN Plan;BC250_SCALER_RESULT LastResult;} BC250_MODESET;
 typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled,VidPnFlipEnabled;struct {ULONG Width,Height,Pitch;} Post;
+    /* PCI configuration dword 0, read once at start (pnp.c). The commit path
+       looks up the display IP row with it, and 0 matches no row, so 0 is a
+       device whose wire stays 8 bpc SDR. */
+    ULONG PciId;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
@@ -90,6 +100,8 @@ static NTSTATUS ConnectorLinkCurrentSignal(BC250_DEVICE* d,D3DKMDT_VIDEO_SIGNAL_
 /* BD-195: the link state that a path power transition asks about, and the connector commit it may then make. */
 static BOOLEAN testLinkActive,testSinkConnected;
 static unsigned testPowerQueries,testConnectorCommits;
+/* The path flags of the last connector commit, the wire flags of the decode among them. */
+static ULONG testConnectorCommitFlags;
 static NTSTATUS testConnectorCommitStatus;
 static NTSTATUS DcnSetVisibility(BC250_DEVICE* d,BOOLEAN visible){(void)d;(void)visible;return STATUS_SUCCESS;}
 /* The seams below the commit entry of the DDI (Bc250CommitVidPn): the start-health section and the audio endpoint.
@@ -515,6 +527,72 @@ int main(int argc,char** argv)
         /* Counted past the first 16 lines, never logged past them. */
         power.Flags.PathPowerTransition=1;power.Flags.PathPoweredOff=1;d.CommitPowerOnly=16;before=guardLines;
         CHECK(Bc250CommitVidPn(&d,&power)==STATUS_SUCCESS && d.CommitPowerOnly==17 && guardLines==before);
+        testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
+    }
+    {
+        /* The wire format of a path (wire_format.h) against the HDR10 state of the display IP row. The decode is
+         * the production one and the row comes from the device identity, so this block judges the real decision.
+         * The BC-250 row carries Hdr10 as a witness state, which only the lab flavour admits, so the release
+         * flavour refuses every 10 bpc request here and the admitted tuple is 8 bpc SDR alone. */
+        BC250_PATH_INPUT wire;BC250_PATH_RESULT wireResult;
+        DXGKARG_COMMITVIDPN wireCommit={0};
+        wireCommit.hFunctionalVidPn=&wireCommit;
+        const int capable=Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(0x13FE1002ul));
+        unsigned bpc=0u;int hdr=0;
+        /* The decode itself, in both directions. A row that admits HDR10 takes the two 10 bpc tuples and no
+         * other; a row that does not takes 8 bpc SDR alone. */
+        CHECK(Bc250PathWireDecode(1,BC250_WIRE_FMT_DEFAULT,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
+        CHECK(Bc250PathWireDecode(1,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==10u && !hdr);
+        CHECK(Bc250PathWireDecode(1,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_HDR10,&bpc,&hdr) && bpc==10u && hdr);
+        CHECK(!Bc250PathWireDecode(1,BC250_WIRE_FMT_DEFAULT,BC250_WIRE_CS_HDR10,&bpc,&hdr) && bpc==8u && !hdr);
+        CHECK(!Bc250PathWireDecode(0,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
+        CHECK(!Bc250PathWireDecode(0,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_HDR10,&bpc,&hdr) && bpc==8u && !hdr);
+        CHECK(Bc250PathWireDecode(0,BC250_WIRE_FMT_DEFAULT,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
+        /* And the commit that carries it. The identity decides: an unreadable identity is 0, which matches no row
+         * and therefore admits no HDR10, whatever the row of this board says. */
+        d.PciId=0x13FE1002ul;
+        RtlZeroMemory(&wire,sizeof(wire));
+        wire.TargetId=BC250_CHILD_UID;wire.Flags=BC250_PATH_ACTIVE;
+        testConnectorEnabled=TRUE;testSinkConnected=TRUE;testConnectorCommitStatus=STATUS_SUCCESS;
+        testConnectorCommits=0;testConnectorCommitFlags=0xFFFFFFFFul;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_SUCCESS && testConnectorCommits==1);
+        /* 8 bpc SDR asks for neither wire flag. A commit that sets them without the decode fails here. */
+        CHECK(!(testConnectorCommitFlags & (BC250_PATH_WIRE_10BPC|BC250_PATH_WIRE_HDR10)));
+        wire.WireFormat=BC250_WIRE_FMT_RGB10;wire.OutputColorSpace=BC250_WIRE_CS_HDR10;
+        testConnectorCommits=0;testConnectorCommitFlags=0xFFFFFFFFul;
+        if(capable) {
+            CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_SUCCESS && testConnectorCommits==1);
+            CHECK((testConnectorCommitFlags & BC250_PATH_WIRE_10BPC) &&
+                (testConnectorCommitFlags & BC250_PATH_WIRE_HDR10));
+            /* The 10 bpc wire needs the dynamic connector: without it the commit is refused. */
+            testConnectorEnabled=FALSE;
+            CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+            testConnectorEnabled=TRUE;
+        } else {
+            /* Refused before any connector call: the row does not admit it. */
+            CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+            CHECK(!testConnectorCommits && testConnectorCommitFlags==0xFFFFFFFFul);
+            CHECK(wireResult.Outcome==BC250_PATH_REFUSED && wireResult.Owner==BC250_PATH_OWNER_NONE);
+            wire.OutputColorSpace=BC250_WIRE_CS_SDR;
+            CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        }
+        /* An identity that no row matches admits nothing above 8 bpc SDR, and the plain tuple still commits. */
+        d.PciId=0;
+        wire.WireFormat=BC250_WIRE_FMT_RGB10;wire.OutputColorSpace=BC250_WIRE_CS_HDR10;
+        testConnectorCommits=0;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        CHECK(!testConnectorCommits);
+        wire.WireFormat=BC250_WIRE_FMT_DEFAULT;wire.OutputColorSpace=BC250_WIRE_CS_SDR;
+        testConnectorCommitFlags=0xFFFFFFFFul;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_SUCCESS && testConnectorCommits==1);
+        CHECK(!(testConnectorCommitFlags & (BC250_PATH_WIRE_10BPC|BC250_PATH_WIRE_HDR10)));
+        /* The target and the count are refused before the wire decode reaches the connector. */
+        wire.TargetId=BC250_CHILD_UID+1u;testConnectorCommits=0;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+        wire.TargetId=BC250_CHILD_UID;
+        CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,0,&wireResult)==STATUS_INVALID_PARAMETER);
+        CHECK(!testConnectorCommits);
+        d.PciId=0x13FE1002ul;
         testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
     }
     {
