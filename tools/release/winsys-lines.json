@@ -26,7 +26,9 @@
     { "name": "BD-201 a destroyed BO is held until the queues' work retires", "pattern": "destroy_now",
       "path": "src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c" },
     { "name": "BD-202 VK_EXT_memory_budget reports the bytes of live BOs", "pattern": "radv_wddm2_query_allocated",
-      "path": "src/amd/vulkan/radv_physical_device.c" }
+      "path": "src/amd/vulkan/radv_physical_device.c" },
+    { "name": "BD-606 a WDDM2 device keeps the immediate submit mode",
+      "pattern": "if \\(!device->ws->buffer_virtual_bind_end\\)$", "path": "src/amd/vulkan/radv_device.c" }
   ],
   "accept": []
 }

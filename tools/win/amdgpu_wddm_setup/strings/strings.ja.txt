@@ -466,6 +466,7 @@ usb.step.copy-iso|mt|3f55b78d|Windows 11 ファイルをコピー中
 usb.step.split-image|mt|59a667d7|Windows インストールイメージを準備中
 usb.step.stage-efi|mt|d2fc2570|Nagi 起動ファイルとセキュリティファイルを追加中
 usb.step.stage-driver|mt|02ac6a82|Nagi グラフィックスドライバーパッケージを追加中
+usb.step.unknown|mt|e937419b|名前のない手順
 usb.done.title|mt|173e9dd2|Nagi Windows 11 USB の準備が完了しました
 usb.done.body|mt|e7dbbc81|準備ができたら USB ドライブを安全に取り外し、ASRock BC-250 に Windows 11 をインストールしてください:
 usb.done.steps.title|mt|9a07f125|BC-250 での次の手順
@@ -475,6 +476,10 @@ usb.done.step3|mt|afceaada|3. 画面の指示に従って内蔵ドライブと W
 usb.done.another|mt|d678e43a|別の USB を作成
 usb.failed.title|mt|4aa429c6|USB ドライブを作成できませんでした
 usb.failed.hint|mt|cf8a4a09|USB ドライブの接続を確認してから、もう一度お試しください。
+usb.failed.hint.log|mt|d31abba6|下に表示されているログファイルを報告に添えて送ってください。
+usb.failed.details.title|mt|483bd490|発生した内容
+usb.failed.step|mt|7b0edd6f|完了しなかった手順: {0}
+usb.failed.log|mt|61e536a4|ログファイル: {0}
 usb.copy.direct|mt|c101e598|直接コピー
 usb.copy.split-wim|mt|597ff59c|分割イメージ
 usb.copy.split-esd|mt|8d67bf5f|変換して分割
@@ -499,6 +504,14 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|この ISO には対応する Wi
 usb.refuse.iso-image-invalid|mt|31f8eb04|この Windows 11 ISO には読み取り可能な Windows インストールイメージが含まれていません。
 usb.refuse.temp-space|mt|ff388487|Windows インストールイメージを準備するための一時フォルダーの空き容量が不足しています。
 usb.refuse.winpe-missing|mt|51877fd2|このリリースパッケージに USB 展開ヘルパーが含まれていません。
+usb.refuse.step-verify|mt|49eef219|USB ドライブを消去する前の確認ができませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-format|mt|22f6047b|USB ドライブを消去してフォーマットできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-copy-iso|mt|f0c9437b|Windows 11 のファイルを USB ドライブにコピーできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-split-image|mt|acc6b25c|Windows のインストールイメージを USB ドライブ用に準備できませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-stage-efi|mt|de4ca8ff|Nagi の起動ファイルとセキュリティファイルを USB ドライブに書き込めませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.step-stage-driver|mt|a6c26b27|Nagi グラフィックスドライバーのパッケージを USB ドライブにコピーできませんでした。詳しい内容はログファイルに記録されています。
+usb.refuse.confirm-required|mt|1eced465|消去が確認されていません。確認のチェックボックスを選んでからもう一度お試しください。
+usb.refuse.admin-required|mt|1957db55|USB ドライブの作成には管理者権限が必要です。Nagi Setup を起動し直し、Windows の許可の要求を承認してください。
 usb.refuse.url-empty|mt|19255a03|先に Microsoft の Windows 11 ISO 直接ダウンロードリンクを貼り付けてください。
 usb.refuse.url-invalid|mt|22460246|このリンクは有効な Web アドレスではありません。Microsoft のページから 64 ビット版の完全なリンクをコピーしてください。
 usb.refuse.url-not-https|mt|5d7c1e68|Microsoft の安全な HTTPS リンクのみ使用できます。

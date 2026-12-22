@@ -43,6 +43,8 @@ namespace AmdgpuWddmSetup
         string _usbBuildStage = "verify";
         int _usbBuildPercent;
         string _usbBuildRefusalCode;
+        string _usbBuildFailedStep;
+        string _usbBuildLogPath;
 
         NagiUsbAssetPaths _usbAssets;
         List<NagiUsbDiskInfo> _usbDisks = new List<NagiUsbDiskInfo>();
@@ -564,7 +566,22 @@ namespace AmdgpuWddmSetup
                 _content.Controls.Add(_resultMark);
                 Title(Strings.T("usb.failed.title"));
                 Para(FormatUsbRefusal(_usbBuildRefusalCode), Theme.Dim);
-                Status(Strings.T("usb.failed.hint"), StatusLine.State.Warn);
+
+                // The step that did not finish, and the log file a tester sends with the report. The window shows
+                // no error text of its own: the log carries it, scrubbed of this PC's and the stick's identifiers.
+                if (!string.IsNullOrEmpty(_usbBuildFailedStep) || !string.IsNullOrEmpty(_usbBuildLogPath))
+                {
+                    var failCard = Card(Strings.T("usb.failed.details.title"), Icons.Info);
+                    if (!string.IsNullOrEmpty(_usbBuildFailedStep))
+                        failCard.Row(Icons.Warning, Theme.Warn, Strings.T("usb.failed.step", FormatUsbStepName(_usbBuildFailedStep)));
+                    if (!string.IsNullOrEmpty(_usbBuildLogPath))
+                        failCard.Row(Icons.Folder, Theme.Teal, Strings.T("usb.failed.log", _usbBuildLogPath), null, false);
+                }
+
+                // Only a refusal about the stick itself sends the user to the USB connection.
+                Status(NagiUsbHost.IsDiskRefusal(_usbBuildRefusalCode)
+                    ? Strings.T("usb.failed.hint")
+                    : Strings.T("usb.failed.hint.log"), StatusLine.State.Warn);
 
                 AddButton("result.retry", (s, e) =>
                 {
@@ -864,6 +881,8 @@ namespace AmdgpuWddmSetup
             _usbBuilding = true;
             _usbBuildOk = false;
             _usbBuildRefusalCode = null;
+            _usbBuildFailedStep = null;
+            _usbBuildLogPath = null;
             _usbBuildStage = "verify";
             _usbBuildPercent = 5;
             _runStarted = DateTime.UtcNow;
@@ -893,6 +912,8 @@ namespace AmdgpuWddmSetup
                 var res = t.Status == TaskStatus.RanToCompletion ? t.Result : new NagiUsbBuildResult { Ok = false, RefusalCode = "unknown" };
                 _usbBuildOk = res.Ok;
                 _usbBuildRefusalCode = res.RefusalCode;
+                _usbBuildFailedStep = res.FailedStep;
+                _usbBuildLogPath = res.LogPath ?? NagiUsbHost.ResolveBuildLogPath();
                 _usbConfirmAck = false;
                 _usbState = UsbSubState.Done;
                 Show(Screen.CreateUsb);
@@ -911,6 +932,17 @@ namespace AmdgpuWddmSetup
                 case NagiUsbImageCopyMode.CopySplitSwm: return Strings.T("usb.copy.pre-split");
                 default: return Strings.T("usb.copy.unknown");
             }
+        }
+
+        // The plain-word name of a build step, taken from the step list the progress screen shows.
+        public static string FormatUsbStepName(string stepId)
+        {
+            if (!string.IsNullOrWhiteSpace(stepId))
+            {
+                string key = "usb.step." + stepId.Trim().ToLowerInvariant();
+                if (Strings.Has(key)) return Strings.T(key);
+            }
+            return Strings.T("usb.step.unknown");
         }
 
         public static string FormatUsbRefusal(string refusalCode)
@@ -933,7 +965,11 @@ namespace AmdgpuWddmSetup
             _usbDownloading = f.UsbState == UsbSubState.Downloading;
             _usbBuilding = f.UsbState == UsbSubState.Progress;
             _usbBuildOk = f.UsbBuildOk;
-            _usbBuildRefusalCode = f.UsbBuildOk ? null : "disk-toctou";
+            // A failure of a write step, so the render covers the step row, the log row and the hint that no
+            // longer sends the user to the USB cable.
+            _usbBuildRefusalCode = f.UsbBuildOk ? null : "step-copy-iso";
+            _usbBuildFailedStep = f.UsbBuildOk ? null : "copy-iso";
+            _usbBuildLogPath = f.UsbBuildOk ? null : NagiUsbHost.ResolveBuildLogPath();
             _usbConfirmAck = f.UsbState == UsbSubState.Confirm;
             _usbBrowserOpenFailed = false;
             _usbInspectErrorCode = null;

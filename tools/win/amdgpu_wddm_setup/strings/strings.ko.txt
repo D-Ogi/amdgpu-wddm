@@ -466,6 +466,7 @@ usb.step.copy-iso|mt|3f55b78d|Windows 11 파일 복사 중
 usb.step.split-image|mt|59a667d7|Windows 설치 이미지 준비 중
 usb.step.stage-efi|mt|d2fc2570|Nagi 시작 및 보안 파일 추가 중
 usb.step.stage-driver|mt|02ac6a82|Nagi 그래픽 드라이버 패키지 추가 중
+usb.step.unknown|mt|e937419b|이름 없는 단계
 usb.done.title|mt|173e9dd2|Nagi Windows 11 USB가 준비되었습니다
 usb.done.body|mt|e7dbbc81|준비가 되면 USB 드라이브를 안전하게 제거한 뒤 ASRock BC-250에 Windows 11을 설치하세요:
 usb.done.steps.title|mt|9a07f125|BC-250에서의 다음 단계
@@ -475,6 +476,10 @@ usb.done.step3|mt|afceaada|3. 화면에서 내부 드라이브와 Windows 11 에
 usb.done.another|mt|d678e43a|다른 USB 만들기
 usb.failed.title|mt|4aa429c6|USB 드라이브를 만들지 못했습니다
 usb.failed.hint|mt|cf8a4a09|USB 드라이브 연결을 확인하고 다시 시도하세요.
+usb.failed.hint.log|mt|d31abba6|아래에 표시된 로그 파일을 보고와 함께 보내 주세요.
+usb.failed.details.title|mt|483bd490|무슨 일이 있었는지
+usb.failed.step|mt|7b0edd6f|완료되지 않은 단계: {0}
+usb.failed.log|mt|61e536a4|로그 파일: {0}
 usb.copy.direct|mt|c101e598|직접 복사
 usb.copy.split-wim|mt|597ff59c|분할 이미지
 usb.copy.split-esd|mt|8d67bf5f|내보내기 및 분할
@@ -499,6 +504,14 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|이 ISO에는 지원되는 Windo
 usb.refuse.iso-image-invalid|mt|31f8eb04|Windows 11 ISO에 읽을 수 있는 Windows 설치 이미지가 포함되어 있지 않습니다.
 usb.refuse.temp-space|mt|ff388487|Windows 설치 이미지를 준비할 임시 폴더의 여유 공간이 부족합니다.
 usb.refuse.winpe-missing|mt|51877fd2|이 릴리스 패키지에 USB 배포 도우미가 없습니다.
+usb.refuse.step-verify|mt|49eef219|USB 드라이브를 지우기 전에 확인하지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.step-format|mt|22f6047b|USB 드라이브를 지우고 포맷하지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.step-copy-iso|mt|f0c9437b|Windows 11 파일을 USB 드라이브로 복사하지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.step-split-image|mt|acc6b25c|Windows 설치 이미지를 USB 드라이브용으로 준비하지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.step-stage-efi|mt|de4ca8ff|Nagi 시작 파일과 보안 파일을 USB 드라이브에 쓰지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.step-stage-driver|mt|a6c26b27|Nagi 그래픽 드라이버 패키지를 USB 드라이브로 복사하지 못했습니다. 무엇이 잘못되었는지는 로그 파일에 있습니다.
+usb.refuse.confirm-required|mt|1eced465|지우기가 확인되지 않았습니다. 확인란을 선택하고 다시 시도하세요.
+usb.refuse.admin-required|mt|1957db55|USB 드라이브를 만들려면 관리자 권한이 필요합니다. Nagi Setup을 다시 시작하고 Windows 권한 요청을 수락하세요.
 usb.refuse.url-empty|mt|19255a03|먼저 Microsoft Windows 11 ISO 직접 다운로드 링크를 붙여넣으세요.
 usb.refuse.url-invalid|mt|22460246|이 링크는 유효한 웹 주소가 아닙니다. Microsoft 페이지에서 전체 64비트 다운로드 링크를 복사하세요.
 usb.refuse.url-not-https|mt|5d7c1e68|Microsoft의 안전한 HTTPS 링크만 허용됩니다.

@@ -45,6 +45,8 @@ foreach ($lang in $Language) {
         $out.Add($p -join '|')
     }
     foreach ($id in $en.Keys | Sort-Object) { if (-not $seen.ContainsKey($id)) { Write-Host "  $lang missing: $id" } }
-    [IO.File]::WriteAllText($path, (($out -join "`n") + "`n"), $utf8)
+    # The tables are CRLF files, so the stamp writes CRLF: joining with "`n" alone turned every line of each
+    # table into a whitespace change of its own (the same fix as the setup window's copy of this script).
+    [IO.File]::WriteAllText($path, (($out -join "`r`n") + "`r`n"), $utf8)
     Write-Host "$lang`: $stamped stamped"
 }

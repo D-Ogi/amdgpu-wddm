@@ -467,6 +467,7 @@ usb.step.copy-iso|mt|3f55b78d|Copiando arquivos do Windows 11
 usb.step.split-image|mt|59a667d7|Preparando a imagem de instalação do Windows
 usb.step.stage-efi|mt|d2fc2570|Adicionando arquivos de inicialização e segurança Nagi
 usb.step.stage-driver|mt|02ac6a82|Adicionando o pacote do driver gráfico Nagi
+usb.step.unknown|mt|e937419b|uma etapa sem nome
 usb.done.title|mt|173e9dd2|Seu USB Nagi do Windows 11 está pronto
 usb.done.body|mt|e7dbbc81|Remova a unidade USB com segurança quando estiver pronto e instale o Windows 11 no seu ASRock BC-250:
 usb.done.steps.title|mt|9a07f125|Próximas etapas no seu BC-250
@@ -476,6 +477,10 @@ usb.done.step3|mt|afceaada|3. Escolha sua unidade interna e a edição do Window
 usb.done.another|mt|d678e43a|Criar outro USB
 usb.failed.title|mt|4aa429c6|Não foi possível criar a unidade USB
 usb.failed.hint|mt|cf8a4a09|Verifique a conexão da unidade USB e tente novamente.
+usb.failed.hint.log|mt|d31abba6|Envie o arquivo de log indicado abaixo junto com o seu relato.
+usb.failed.details.title|mt|483bd490|O que aconteceu
+usb.failed.step|mt|7b0edd6f|Etapa que não foi concluída: {0}
+usb.failed.log|mt|61e536a4|Arquivo de log: {0}
 usb.copy.direct|mt|c101e598|cópia direta
 usb.copy.split-wim|mt|597ff59c|imagem dividida
 usb.copy.split-esd|mt|8d67bf5f|exportar e dividir imagem
@@ -500,6 +505,14 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|O ISO não possui uma edição c
 usb.refuse.iso-image-invalid|mt|31f8eb04|O ISO do Windows 11 não contém uma imagem de instalação legível do Windows.
 usb.refuse.temp-space|mt|ff388487|Não há espaço livre suficiente na pasta temporária para preparar a imagem de instalação do Windows.
 usb.refuse.winpe-missing|mt|51877fd2|O auxiliar de implantação USB está ausente neste pacote de lançamento.
+usb.refuse.step-verify|mt|49eef219|O instalador não conseguiu verificar a unidade USB antes de apagá-la. O arquivo de log indica o que falhou.
+usb.refuse.step-format|mt|22f6047b|Não foi possível apagar e formatar a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-copy-iso|mt|f0c9437b|Não foi possível copiar os arquivos do Windows 11 para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-split-image|mt|acc6b25c|Não foi possível preparar a imagem de instalação do Windows para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-stage-efi|mt|de4ca8ff|Não foi possível gravar os arquivos de inicialização e segurança do Nagi na unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-stage-driver|mt|a6c26b27|Não foi possível copiar o pacote do driver gráfico Nagi para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.confirm-required|mt|1eced465|A exclusão não foi confirmada. Marque a caixa de confirmação e tente novamente.
+usb.refuse.admin-required|mt|1957db55|Criar a unidade USB exige direitos de administrador. Inicie o Nagi Setup novamente e aceite o pedido de permissão do Windows.
 usb.refuse.url-empty|mt|19255a03|Cole primeiro um link direto de download do ISO do Windows 11 da Microsoft.
 usb.refuse.url-invalid|mt|22460246|Este link não é um endereço da web válido. Copie o link completo de 64 bits da página da Microsoft.
 usb.refuse.url-not-https|mt|5d7c1e68|Apenas links HTTPS seguros da Microsoft são permitidos.

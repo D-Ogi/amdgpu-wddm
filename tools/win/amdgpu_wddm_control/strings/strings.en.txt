@@ -1604,4 +1604,13 @@ usb.refuse.iso-no-supported-edition|src|-|The ISO has no supported Windows 11 24
 usb.refuse.iso-image-invalid|src|-|The Windows 11 ISO does not contain a readable Windows install image.
 usb.refuse.temp-space|src|-|Not enough free space in the temporary folder to split the Windows install image.
 usb.refuse.winpe-missing|src|-|The WinPE deployment helper is missing from this installation.
+usb.refuse.step-verify|src|-|Setup could not check the USB drive before erasing it. The log file names what went wrong.
+usb.refuse.step-format|src|-|The USB drive could not be erased and formatted. The log file names what went wrong.
+usb.refuse.step-copy-iso|src|-|The Windows 11 files could not be copied to the USB drive. The log file names what went wrong.
+usb.refuse.step-split-image|src|-|The Windows install image could not be prepared for the USB drive. The log file names what went wrong.
+usb.refuse.step-stage-efi|src|-|The Nagi startup and security files could not be written to the USB drive. The log file names what went wrong.
+usb.refuse.step-stage-driver|src|-|The Nagi graphics driver package could not be copied to the USB drive. The log file names what went wrong.
+usb.refuse.confirm-required|src|-|The erase was not confirmed. Tick the confirmation box and try again.
+usb.refuse.admin-required|src|-|Creating a USB drive needs administrator rights. Accept the Windows permission request and try again.
+usb.failed.log|src|-|Log file: {0}
 usb.busy.close-blocked|src|-|A USB operation is in progress. Wait for it to finish before closing this window.

@@ -1601,4 +1601,13 @@ usb.refuse.iso-no-supported-edition|mt|4c97ee83|A ISO não possui uma edição c
 usb.refuse.iso-image-invalid|mt|31f8eb04|A ISO do Windows 11 não contém uma imagem de instalação legível do Windows.
 usb.refuse.temp-space|mt|5699a3ba|Espaço livre insuficiente na pasta temporária para dividir a imagem de instalação do Windows.
 usb.refuse.winpe-missing|mt|d0d10e1d|O auxiliar de implantação WinPE está ausente nesta instalação.
+usb.refuse.step-verify|mt|49eef219|O instalador não conseguiu verificar a unidade USB antes de apagá-la. O arquivo de log indica o que falhou.
+usb.refuse.step-format|mt|22f6047b|Não foi possível apagar e formatar a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-copy-iso|mt|f0c9437b|Não foi possível copiar os arquivos do Windows 11 para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-split-image|mt|acc6b25c|Não foi possível preparar a imagem de instalação do Windows para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-stage-efi|mt|de4ca8ff|Não foi possível gravar os arquivos de inicialização e segurança do Nagi na unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.step-stage-driver|mt|a6c26b27|Não foi possível copiar o pacote do driver gráfico Nagi para a unidade USB. O arquivo de log indica o que falhou.
+usb.refuse.confirm-required|mt|1eced465|A exclusão não foi confirmada. Marque a caixa de confirmação e tente novamente.
+usb.refuse.admin-required|mt|fe7dfa35|Criar a unidade USB exige direitos de administrador. Aceite o pedido de permissão do Windows e tente novamente.
+usb.failed.log|mt|61e536a4|Arquivo de log: {0}
 usb.busy.close-blocked|mt|9fdba96e|Uma operação USB está em andamento. Aguarde a conclusão antes de fechar esta janela.

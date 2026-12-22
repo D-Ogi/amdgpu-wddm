@@ -161,4 +161,11 @@ Write-Host "PS5.1 CLI -DryRun (Home-only ISO): PASS (refused with exit 3)"
 [IO.File]::WriteAllText($psDriver, $driverBody, [Text.Encoding]::ASCII)
 & $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File $psDriver 2>&1 | ForEach-Object { Write-Host "  $_" }
 if ($LASTEXITCODE -ne 0) { throw "PS 5.1 CLI tests failed ($LASTEXITCODE)" }
+
+# 3. The write phase of New-NagiUsb.ps1 with every disk operation injected (test/format-step-tests.ps1).
+& $ps51 -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $here 'format-step-tests.ps1') `
+    -CliScript $cliScript -KitDir $kitFixtureDir -Out (Join-Path $Out 'format-step') `
+    -EfiStageCs $efiStageCs -NagiUsbCs $nagiUsbCs 2>&1 | ForEach-Object { Write-Host "  $_" }
+if ($LASTEXITCODE -ne 0) { throw "PS 5.1 write-phase tests failed ($LASTEXITCODE)" }
+
 Write-Host "test-nagi-usb.ps1: ALL PASSED"

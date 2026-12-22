@@ -11,6 +11,7 @@ using System.IO;
 using System.Management;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Web.Script.Serialization;
 using Microsoft.Win32;
@@ -49,6 +50,8 @@ namespace AmdgpuWddm
         public bool DryRun { get; set; }
         public bool ConfirmErase { get; set; }
         public string OutJsonPath { get; set; }
+        // Where RunBuild writes the builder log. Empty means the stable place NagiUsbHost.ResolveBuildLogPath names.
+        public string LogPath { get; set; }
 
         public NagiUsbBuildRequest()
         {
@@ -62,9 +65,13 @@ namespace AmdgpuWddm
         public bool Cancelled { get; set; }
         public int ExitCode { get; set; }
         public string RefusalCode { get; set; }
+        // The build step that did not finish ("format", "copy-iso", "split-image", "stage-efi", "stage-driver").
+        public string FailedStep { get; set; }
         public string UsbRoot { get; set; }
         public string Output { get; set; }
         public string JsonText { get; set; }
+        // The log file this build wrote, or null when none could be written.
+        public string LogPath { get; set; }
     }
 
     public static class NagiUsbHost
@@ -72,6 +79,8 @@ namespace AmdgpuWddm
         public const string Bc250PciHardwareIdPrefix = @"PCI\VEN_1002&DEV_13FE";
         const string ReleaseRegistrySubKey = @"SOFTWARE\amdgpu-wddm\Release";
         const string ProgressPrefix = "NAGI-PROGRESS:";
+        public const string ProgramDataDirName = "amdgpu-wddm";
+        public const string BuildLogFileName = "nagi-usb-build.log";
 
         // ---- Win32 SetupAPI PCI presence check (fast, read-only, no admin required) -------------------------------
 
@@ -463,9 +472,17 @@ namespace AmdgpuWddm
 
         public static bool TryParseBuildOutJson(string json, out bool ok, out string refusalCode, out string usbRoot)
         {
+            string ignoredStep;
+            return TryParseBuildOutJson(json, out ok, out refusalCode, out usbRoot, out ignoredStep);
+        }
+
+        public static bool TryParseBuildOutJson(
+            string json, out bool ok, out string refusalCode, out string usbRoot, out string failedStep)
+        {
             ok = false;
             refusalCode = null;
             usbRoot = null;
+            failedStep = null;
             if (string.IsNullOrWhiteSpace(json)) return false;
             try
             {
@@ -481,9 +498,147 @@ namespace AmdgpuWddm
                 object rootObj;
                 if (map.TryGetValue("UsbRoot", out rootObj) && rootObj != null)
                     usbRoot = Convert.ToString(rootObj, CultureInfo.InvariantCulture);
+                object stepObj;
+                if (map.TryGetValue("FailedStep", out stepObj) && stepObj != null)
+                    failedStep = Convert.ToString(stepObj, CultureInfo.InvariantCulture);
                 return true;
             }
             catch (Exception) { return false; }
+        }
+
+        // ---- Build log (BD-604) -----------------------------------------------------------------------------------
+
+        // Refusals a user can act on by checking the stick itself. Every other refusal points at the ISO file,
+        // the release package, or the PC, so the window must not send the user to the USB cable.
+        static readonly string[] DiskRefusalCodes =
+        {
+            "disk-missing", "disk-system", "disk-not-usb", "disk-offline", "disk-readonly",
+            "disk-too-small", "disk-too-large", "disk-toctou", "step-format"
+        };
+
+        public static bool IsDiskRefusal(string refusalCode)
+        {
+            if (string.IsNullOrWhiteSpace(refusalCode)) return false;
+            string code = refusalCode.Trim();
+            for (int i = 0; i < DiskRefusalCodes.Length; i++)
+                if (string.Equals(code, DiskRefusalCodes[i], StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        // One stable place for every build of this PC, readable without administrator rights, so a user finds the
+        // same path whether the build ran from Nagi Setup or from the Control App's elevated worker.
+        public static string ResolveBuildLogPath()
+        {
+            try
+            {
+                string root = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                if (!string.IsNullOrEmpty(root))
+                    return Path.Combine(Path.Combine(root, ProgramDataDirName), BuildLogFileName);
+            }
+            catch (Exception) { }
+            try { return Path.Combine(Path.GetTempPath(), BuildLogFileName); }
+            catch (Exception) { return BuildLogFileName; }
+        }
+
+        static string ReplaceOrdinal(string text, string find, string replacement)
+        {
+            if (string.IsNullOrEmpty(text) || string.IsNullOrEmpty(find)) return text;
+            var sb = new StringBuilder();
+            int from = 0;
+            while (true)
+            {
+                int at = text.IndexOf(find, from, StringComparison.OrdinalIgnoreCase);
+                if (at < 0) { sb.Append(text, from, text.Length - from); break; }
+                sb.Append(text, from, at - from).Append(replacement);
+                from = at + find.Length;
+            }
+            return sb.ToString();
+        }
+
+        // Removes from the log what a tester must not post: the identifiers of the target stick, the account name,
+        // the profile path and the computer name. Drive letters, step names, exit codes and cmdlet messages stay,
+        // because a report without them says nothing. Pure, so the offline tests cover it.
+        public static string ScrubLogText(string text, string uniqueId, string serialNumber,
+            string userName, string machineName, string userProfile)
+        {
+            if (string.IsNullOrEmpty(text)) return text ?? "";
+            string s = text;
+            if (!string.IsNullOrWhiteSpace(userProfile) && userProfile.Trim().Length > 3)
+                s = ReplaceOrdinal(s, userProfile.Trim(), "%USERPROFILE%");
+            if (!string.IsNullOrWhiteSpace(uniqueId) && uniqueId.Trim().Length >= 4)
+                s = ReplaceOrdinal(s, uniqueId.Trim(), "<usb-id>");
+            if (!string.IsNullOrWhiteSpace(serialNumber) && serialNumber.Trim().Length >= 4)
+                s = ReplaceOrdinal(s, serialNumber.Trim(), "<usb-serial>");
+            s = Regex.Replace(s, @"(?<=\\Users\\)[^\\\r\n""<>/]+", "<user>",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!string.IsNullOrWhiteSpace(userName) && userName.Trim().Length >= 3)
+                s = Regex.Replace(s, @"(?<![A-Za-z0-9])" + Regex.Escape(userName.Trim()) + @"(?![A-Za-z0-9])",
+                    "<user>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (!string.IsNullOrWhiteSpace(machineName) && machineName.Trim().Length >= 3)
+                s = Regex.Replace(s, @"(?<![A-Za-z0-9])" + Regex.Escape(machineName.Trim()) + @"(?![A-Za-z0-9])",
+                    "<computer>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            return s;
+        }
+
+        // Builds the text of the log. Separate from the file write so the offline tests read it without a file.
+        public static string FormatBuildLog(NagiUsbBuildRequest req, NagiUsbBuildResult res, DateTime utcNow)
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("Nagi USB builder log");
+            sb.AppendLine("written (UTC): " + utcNow.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+            if (req != null)
+            {
+                sb.AppendLine("disk number: " + req.DiskNumber.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("iso file: " + SafeFileName(req.IsoPath));
+                sb.AppendLine("dry run: " + (req.DryRun ? "yes" : "no"));
+            }
+            if (res != null)
+            {
+                sb.AppendLine("result: " + (res.Ok ? "ok" : (res.Cancelled ? "cancelled" : "failed")));
+                sb.AppendLine("exit code: " + res.ExitCode.ToString(CultureInfo.InvariantCulture));
+                sb.AppendLine("refusal code: " + (string.IsNullOrEmpty(res.RefusalCode) ? "-" : res.RefusalCode));
+                sb.AppendLine("failed step: " + (string.IsNullOrEmpty(res.FailedStep) ? "-" : res.FailedStep));
+            }
+            sb.AppendLine();
+            sb.AppendLine("---- builder output ----");
+            sb.AppendLine(res == null ? "" : (res.Output ?? ""));
+            if (res != null && !string.IsNullOrEmpty(res.JsonText))
+            {
+                sb.AppendLine("---- builder result ----");
+                sb.AppendLine(res.JsonText);
+            }
+            return ScrubLogText(sb.ToString(),
+                req == null ? null : req.ExpectedUniqueId,
+                req == null ? null : req.ExpectedSerial,
+                Environment.UserName, Environment.MachineName,
+                SafeUserProfile());
+        }
+
+        static string SafeFileName(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "-";
+            try { return Path.GetFileName(path); }
+            catch (Exception) { return "-"; }
+        }
+
+        static string SafeUserProfile()
+        {
+            try { return Environment.GetFolderPath(Environment.SpecialFolder.UserProfile); }
+            catch (Exception) { return null; }
+        }
+
+        // Writes the whole builder output to the log file. Returns its path, or null when nothing could be written.
+        public static string WriteBuildLog(NagiUsbBuildRequest req, NagiUsbBuildResult res)
+        {
+            string path = (req != null && !string.IsNullOrWhiteSpace(req.LogPath)) ? req.LogPath : ResolveBuildLogPath();
+            try
+            {
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllText(path, FormatBuildLog(req, res, DateTime.UtcNow), new UTF8Encoding(false));
+                return path;
+            }
+            catch (Exception) { return null; }
         }
 
         public static bool TryParseInspectIsoJson(string json, string isoPath, out NagiUsbIsoInfo info, out string error)
@@ -732,6 +887,7 @@ namespace AmdgpuWddm
                 res.ExitCode = 1;
                 res.RefusalCode = "winpe-missing";
                 res.Output = "USB builder script is missing";
+                res.LogPath = WriteBuildLog(req, res);
                 return res;
             }
 
@@ -766,6 +922,7 @@ namespace AmdgpuWddm
                     res.Cancelled = true;
                     res.Ok = false;
                     res.RefusalCode = "cancelled";
+                    res.LogPath = WriteBuildLog(req, res);
                     return res;
                 }
 
@@ -775,16 +932,20 @@ namespace AmdgpuWddm
                     bool jsonOk;
                     string refusalCode;
                     string usbRoot;
-                    if (TryParseBuildOutJson(res.JsonText, out jsonOk, out refusalCode, out usbRoot))
+                    string failedStep;
+                    if (TryParseBuildOutJson(res.JsonText, out jsonOk, out refusalCode, out usbRoot, out failedStep))
                     {
                         res.Ok = code == 0 && jsonOk;
                         res.RefusalCode = refusalCode;
                         res.UsbRoot = usbRoot;
+                        res.FailedStep = failedStep;
+                        res.LogPath = WriteBuildLog(req, res);
                         return res;
                     }
                 }
                 res.Ok = code == 0;
                 if (!res.Ok && string.IsNullOrEmpty(res.RefusalCode)) res.RefusalCode = "unknown";
+                res.LogPath = WriteBuildLog(req, res);
                 return res;
             }
             catch (Exception ex)
@@ -793,6 +954,7 @@ namespace AmdgpuWddm
                 res.ExitCode = 1;
                 res.RefusalCode = "unknown";
                 res.Output = ex.Message;
+                res.LogPath = WriteBuildLog(req, res);
                 return res;
             }
             finally

@@ -513,6 +513,7 @@ static class NagiUsbTests
         TestEslAndBootloaderTrust(tmpDir, realKitDir);
         TestPlannerAndConfigs(tmpDir);
         TestHostHelpers(tmpDir);
+        TestBuildFailureReport(tmpDir);
         TestIsoUrlAndChecksumValidation();
         TestIsoDownloadsWatcher(tmpDir);
         TestResumableIsoDownloader(tmpDir);
@@ -583,6 +584,93 @@ static class NagiUsbTests
         Check(NagiUsbHost.TryParseInspectIsoJson(sampleIsoJson, @"D:\Win11.iso", out parsedIso, out parseErr) &&
               parsedIso.InstallImageKind == NagiUsbImageKind.Wim && parsedIso.Editions.Count == 1 && parsedIso.Editions[0].BuildNumber == 26100,
             "host: TryParseInspectIsoJson parses edition and build");
+    }
+
+    // BD-604: a failed build names the step that stopped, and the log a tester posts carries the detail
+    // without the identifiers of this PC or of the stick.
+    static void TestBuildFailureReport(string tmpDir)
+    {
+        // 1. The build result JSON of a failed write step.
+        bool ok;
+        string code, root, step;
+        string stepJson = "{\"Ok\":false,\"RefusalCode\":\"step-format\",\"FailedStep\":\"format\"," +
+            "\"Refusal\":\"The USB build stopped in step 'format'.\",\"Error\":\"The volume is write protected.\",\"UsbRoot\":\"\"}";
+        Check(NagiUsbHost.TryParseBuildOutJson(stepJson, out ok, out code, out root, out step) &&
+              !ok && code == "step-format" && step == "format",
+            "log: TryParseBuildOutJson reads the failed step of a write-step refusal");
+        Check(NagiUsbHost.TryParseBuildOutJson("{\"Ok\":true,\"UsbRoot\":\"E:\\\\\"}", out ok, out code, out root, out step) &&
+              ok && step == null, "log: a successful build names no failed step");
+
+        // 2. Only a refusal about the stick itself may send a user to the USB connection.
+        Check(NagiUsbHost.IsDiskRefusal("step-format"), "log: the format step is a disk refusal");
+        Check(NagiUsbHost.IsDiskRefusal("disk-offline"), "log: an offline disk is a disk refusal");
+        Check(NagiUsbHost.IsDiskRefusal("disk-toctou"), "log: a changed disk is a disk refusal");
+        Check(!NagiUsbHost.IsDiskRefusal("step-copy-iso"), "log: the copy step is not a disk refusal");
+        Check(!NagiUsbHost.IsDiskRefusal("winpe-missing"), "log: a missing package file is not a disk refusal");
+        Check(!NagiUsbHost.IsDiskRefusal("iso-image-invalid"), "log: a bad ISO is not a disk refusal");
+        Check(!NagiUsbHost.IsDiskRefusal(null) && !NagiUsbHost.IsDiskRefusal(""), "log: no code is not a disk refusal");
+
+        // 3. The scrubber: identifiers go, everything a reader needs stays.
+        string raw = "Disk 2 before the erase: partition style MBR, 1 partition(s).\r\n" +
+            "USBSTOR-UID-001 / SN123456 at C:\\Users\\someone\\Downloads\\Win11.iso on NAGI-TEST-PC\r\n" +
+            "Formatted USB volume: E:\\\r\nFAILED in step 'format': The volume is write protected.\r\n";
+        string clean = NagiUsbHost.ScrubLogText(raw, "USBSTOR-UID-001", "SN123456",
+            "someone", "NAGI-TEST-PC", "C:\\Users\\someone");
+        Check(!clean.Contains("USBSTOR-UID-001"), "log: the scrubber removes the disk unique id");
+        Check(!clean.Contains("SN123456"), "log: the scrubber removes the disk serial number");
+        Check(!clean.Contains("someone"), "log: the scrubber removes the account name");
+        Check(!clean.Contains("NAGI-TEST-PC"), "log: the scrubber removes the computer name");
+        Check(clean.Contains("Formatted USB volume: E:\\"), "log: the scrubber keeps the volume root");
+        Check(clean.Contains("The volume is write protected."), "log: the scrubber keeps the error text");
+        Check(clean.Contains("partition style MBR"), "log: the scrubber keeps the disk state");
+        Check(clean.Contains("step 'format'"), "log: the scrubber keeps the step name");
+        Check(NagiUsbHost.ScrubLogText("", null, null, null, null, null) == "",
+            "log: the scrubber takes empty text");
+
+        // 4. The log text names the step, the refusal code and the builder output, and carries no identifier.
+        var req = new NagiUsbBuildRequest
+        {
+            DiskNumber = 2,
+            IsoPath = "C:\\Users\\someone\\Downloads\\Win11_24H2.iso",
+            ExpectedUniqueId = "USBSTOR-UID-001",
+            ExpectedSerial = "SN123456"
+        };
+        var res = new NagiUsbBuildResult
+        {
+            Ok = false,
+            ExitCode = 4,
+            RefusalCode = "step-format",
+            FailedStep = "format",
+            Output = "Erasing and formatting Disk 2 (MBR FAT32 LBA)...\r\n" +
+                     "USBSTOR-UID-001 SN123456\r\nFAILED in step 'format': The volume is write protected.\r\n",
+            JsonText = stepJson
+        };
+        string log = NagiUsbHost.FormatBuildLog(req, res, new DateTime(2026, 12, 22, 9, 30, 0, DateTimeKind.Utc));
+        Check(log.Contains("written (UTC): 2026-12-22 09:30:00"), "log: the log text is stamped");
+        Check(log.Contains("failed step: format"), "log: the log text names the failed step");
+        Check(log.Contains("refusal code: step-format"), "log: the log text names the refusal code");
+        Check(log.Contains("exit code: 4"), "log: the log text names the exit code");
+        Check(log.Contains("iso file: Win11_24H2.iso") && !log.Contains("Downloads\\Win11_24H2.iso"),
+            "log: the log text names the ISO file and not its folder");
+        Check(log.Contains("The volume is write protected."), "log: the log text carries the builder output");
+        Check(!log.Contains("USBSTOR-UID-001") && !log.Contains("SN123456"),
+            "log: the log text carries no identifier of the stick");
+
+        // 5. One stable path, under ProgramData when it can be read.
+        string logPath = NagiUsbHost.ResolveBuildLogPath();
+        Check(!string.IsNullOrEmpty(logPath) && Path.IsPathRooted(logPath) &&
+              string.Equals(Path.GetFileName(logPath), NagiUsbHost.BuildLogFileName, StringComparison.OrdinalIgnoreCase),
+            "log: ResolveBuildLogPath returns one rooted path (" + (logPath ?? "null") + ")");
+
+        // 6. A written log is the same text, at the path the result names.
+        string wrote = Path.Combine(tmpDir, "build-log", NagiUsbHost.BuildLogFileName);
+        req.LogPath = wrote;
+        string returned = NagiUsbHost.WriteBuildLog(req, res);
+        Check(string.Equals(returned, wrote, StringComparison.OrdinalIgnoreCase) && File.Exists(wrote),
+            "log: WriteBuildLog writes the file the request names");
+        string onDisk = File.Exists(wrote) ? File.ReadAllText(wrote, Encoding.UTF8) : "";
+        Check(onDisk.Contains("failed step: format") && !onDisk.Contains("SN123456"),
+            "log: the written log names the step and carries no serial number");
     }
 
     static void TestIsoUrlAndChecksumValidation()
