@@ -69,6 +69,23 @@ static __inline unsigned Bc250PowerWitnessVerdict(int armed, int readOk, unsigne
     return BC250_POWER_WITNESS_UNPROVEN;
 }
 
+/* The two names for a log line. A sleep log and a hibernation log are read apart by the action, and the two differ
+ * in what the firmware does on the way back, so the action belongs next to the verdict in one line. The miniport
+ * does not see the ACPI state number: PowerActionSleep covers S1 to S3. */
+static __inline const char *Bc250PowerActionText(unsigned action)
+{
+    if (action == BC250_POWER_ACTION_SLEEP) return "sleep";
+    if (action == BC250_POWER_ACTION_HIBERNATE) return "hibernate";
+    return "another action";
+}
+
+static __inline const char *Bc250PowerWitnessText(unsigned verdict)
+{
+    if (verdict == BC250_POWER_WITNESS_LOST) return "power lost";
+    if (verdict == BC250_POWER_WITNESS_KEPT) return "power kept";
+    return "no proof";
+}
+
 /* ResetEngine: the head job of the node was on its ring when the power went (lostSeq, the newest ring sequence of
  * the node at the forced pause, 0 for none), so no wave or queue of the restored engine holds it. The wave kill and
  * the queue reset cannot recover it; the adapter reset can. Sequences wrap,

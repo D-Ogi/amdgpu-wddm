@@ -22,11 +22,12 @@ body='\n'.join(function(sig) for sig in ['static void PowerWitnessArm(', 'static
 if a.forced_d1:
  body=mutate(body,'BOOLEAN lossExpected=Bc250PowerLossExpected((unsigned)State,(unsigned)Action) ? TRUE : FALSE;','BOOLEAN lossExpected=TRUE;')
 if a.witness_ignored:
- body=mutate(body,'if (PowerWitnessTake(Device,unsaved)!=BC250_POWER_WITNESS_LOST && unsaved) {','if ((PowerWitnessTake(Device,unsaved),0) && unsaved) {')
+ # A condition that never holds and that cl /W4 does not take as a constant (C4127 under /WX stops the build).
+ body=mutate(body,'if (verdict!=BC250_POWER_WITNESS_LOST && unsaved) {','if (unsaved && !unsaved) {')
 if a.failed_restore_active:
  body=mutate(body,'InterlockedExchange(&Device->RetainedPowerPhase,BC250_POWER_FAILED);\nDone:','InterlockedExchange(&Device->RetainedPowerPhase,BC250_POWER_ACTIVE);\nDone:')
 if a.lost_before_witness:
- anchor='    if (PowerWitnessTake(Device,unsaved)!=BC250_POWER_WITNESS_LOST && unsaved) {'
+ anchor='    verdict=PowerWitnessTake(Device,unsaved);'
  body=mutate(body,anchor,'    if (unsaved) {IhPowerLost(Device);GfxPowerLost(Device);PspPowerLost(Device);GartPowerLost(Device);}\n'+anchor)
 if a.no_firmware_hold:
  body=mutate(body,'    blank=DcnBeginStartVisibility(Device,&touched);\n','    blank=STATUS_SUCCESS;\n')
