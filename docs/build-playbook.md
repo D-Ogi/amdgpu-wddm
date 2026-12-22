@@ -163,6 +163,12 @@ where needed. Review the changes and `register-receipt.json`. Packaging requires
 the registered files to be committed and pushed through the project's normal
 integration process, with a clean tree.
 
+Before it writes anything, the step runs the flavour gate on the source pins of
+both flavours. It reads them from a merged copy of the file it would write
+(`register-preview-sources.json`). A pin that the flavour declaration
+(`tools/quality/flavour_gate.json`) does not cover refuses the registration
+here. Fix the declaration or the pin, then run the step again.
+
 Run the separate package entry point with the UMD source and build directories
 required by its quality gates:
 
@@ -175,6 +181,12 @@ Set `$umdSource` and `$umdBuild` to the checked directories for this release
 before running that command. Inspect `package-report.json` and the package gate
 logs. If an earlier package round occupies the destination, use the reported
 `-SetAside <round-name>` procedure to preserve it before retrying.
+
+The round starts with the checks whose inputs are already in place: the release
+notes of this version, the marker guard, the flavour gate on the source pins of
+each flavour, the both-lines gate of each flavour, and the image identity of an
+`-EfiKitDir` stage against the file that its row pins. One message names every
+failure of all of them. Fix them together, then run the round again.
 
 For changes limited to release notes in an existing gated package, use
 `-RepackNotes -From $set.Out`. This preserves component bytes and runs the repack

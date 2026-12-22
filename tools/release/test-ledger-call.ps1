@@ -17,9 +17,10 @@ Since the build has two flavours, two manifests are in play and they are not int
 
 A path can be passed and still be the wrong one, so this does not look for a string. It parses
 build-release.ps1 and demands that the three calls name the variables they should:
-the selection reads the whole manifest and writes somewhere else (never over the manifest itself), and the
-commit check and the ledger both read the whole manifest. It fails when a call is absent, when its flag is
-absent, and when either one resolves a path of its own.
+the flavour selection and its source gate (ReleasePreflight.psm1, which runs release_flavour.py) read the whole
+manifest and write the selection somewhere else (never over the manifest itself), and the commit check and the
+ledger both read the whole manifest. It fails when a call is absent, when its flag is absent, and when either one
+resolves a path of its own.
 #>
 [CmdletBinding()]
 param(
@@ -77,7 +78,7 @@ function Get-Flag([string]$call, [string]$flag) {
 }
 
 $calls = @(
-    @{ name = 'the flavour selection'; tool = 'release_flavour.py'; verb = ''; flag = '--sources' }
+    @{ name = 'the flavour selection'; tool = 'Get-SourceFlavourFailures'; verb = ''; flag = '-Manifest' }
     @{ name = 'the commit check';      tool = 'provenance.py';      verb = "'commits'"; flag = '--sources' }
     @{ name = 'the ledger gate';       tool = '$ledgerTool';        verb = 'check';     flag = '--release-sources' }
 )
@@ -90,11 +91,16 @@ foreach ($c in $calls) {
         $problems += ("$($c.name) passes `$$passed to $($c.flag), and the whole manifest is " +
                       "`$$manifestVariable`: it judges another build than this one")
     }
-    if ($c.tool -eq 'release_flavour.py') {
-        $flavourOut = Get-Flag $call '--out'
-        if (-not $flavourOut) { $problems += 'the flavour selection has no --out with a variable for its value' }
+    if ($c.tool -eq 'Get-SourceFlavourFailures') {
+        $flavourOut = Get-Flag $call '-Selection'
+        if (-not $flavourOut) { $problems += 'the flavour selection has no -Selection with a variable for its value' }
         elseif ($manifestVariable -and $flavourOut -eq $manifestVariable) {
             $problems += 'the flavour selection writes its subset over the whole manifest'
+        }
+        # The function itself runs release_flavour.py with the two paths it is given, and nothing else.
+        $module = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Raw
+        if ($module -notmatch "release_flavour\.py'\),\s*`r?`n?\s*'--sources', \`$Manifest, '--flavour', \`$Flavour, '--out', \`$Selection") {
+            $problems += 'ReleasePreflight.psm1 does not run release_flavour.py with -Manifest in and -Selection out'
         }
     }
 }

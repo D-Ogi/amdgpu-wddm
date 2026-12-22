@@ -147,24 +147,23 @@ if (-not $pythonExe) { throw 'python is not on PATH: the flavour selection, the 
 # be clean, and it must not change before the last gate has read it. A lab candidate (-NoProvenance) is built from a
 # work tree on purpose: its dirty entries go into the record, and its tree must still stay the same.
 Import-Module (Join-Path $PSScriptRoot 'TreeState.psm1') -Force
+# The three checks that build-release-set.ps1 also runs before a package round starts (BD-603, BD-565).
+Import-Module (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Force
 $treeScratch = Join-Path $Out 'tree-state'
 $treeAtStart = Get-TreeState $repo $treeScratch
 Assert-TreeClean $treeAtStart $(if ($NoProvenance) { $NoProvenanceReason })
 "recipe tree: $($treeAtStart.head)$(if (-not $treeAtStart.clean) { ", $($treeAtStart.entries.Count) uncommitted entries (lab candidate)" } else { ', clean' })"
 $manifestPath = Join-Path $PSScriptRoot 'release-sources.json'
 $sourcesPath = Join-Path $Out ("selected-sources-$Flavour.json")
-$selection = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'release_flavour.py'),
-    '--sources', $manifestPath, '--flavour', $Flavour, '--out', $sourcesPath) -TimeoutSeconds 30
-if ($selection.code -ne 0) { throw "flavour input selection: $($selection.text)" }
-# BD-167: the flavour gate on the files these rows pin, before anything is copied. The package scan at the end of
-# this script judges the same rule, but only after the whole build; rc1 to rc4 of tester.31 pinned lab-flavour
-# builds in nineteen release rows and nothing refused them until the pins were read by hand. This arm refuses the
-# selection itself, and names the payload slot of every row whose file carries a name of the other flavour.
-$sourceGate = Invoke-Headless -File $pythonExe -Arguments @('-I',
-    (Join-Path $repo 'tools\quality\flavour_gate.py'), '--flavour', $Flavour,
-    '--sources', $sourcesPath, '--root', $Root, '--out', (Join-Path $Out 'flavour-gate-sources')) -TimeoutSeconds 600
-if ($sourceGate.code -ne 0) { throw "flavour gate on the source pins ($Flavour): $($sourceGate.text)" }
-'  ' + @($sourceGate.text -split "`r?`n" | Where-Object { $_ -like 'flavour gate: *' })[-1]
+# BD-167: the flavour selection, and the flavour gate on the files its rows pin, before anything is copied. The
+# package scan at the end of this script judges the same rule, but only after the whole build; rc1 to rc4 of
+# tester.31 pinned lab-flavour builds in nineteen release rows and nothing refused them until the pins were read by
+# hand. This arm refuses the selection itself, and names the payload slot of every row whose file carries a name of
+# the other flavour. build-release-set.ps1 runs the same check at the start of a package round and at -Register
+# (BD-603, BD-565, ReleasePreflight.psm1); this one stays, so a direct call of this script still fails closed.
+$pinFailures = @(Get-SourceFlavourFailures -Repo $repo -Root $Root -Manifest $manifestPath -Flavour $Flavour `
+    -Selection $sourcesPath -GateOut (Join-Path $Out 'flavour-gate-sources') -Python $pythonExe)
+if ($pinFailures.Count) { throw ($pinFailures -join "`n") }
 $sources = Get-Content -LiteralPath $sourcesPath -Raw | ConvertFrom-Json
 foreach ($requiredStateFile in @('payload/kmd/amdgpu-state.bin','payload/tools/amdgpu-state-installer.exe')) {
     if (@($sources.files | Where-Object {$_.path -ceq $requiredStateFile}).Count -ne 1) {
@@ -441,16 +440,10 @@ Copy-Item -LiteralPath (Join-Path $repo 'docs\testing\INSTALL.md') -Destination 
 # RELEASE-NOTES.<lang>.md; without one the window shows the English text, labelled as English.
 $notesDir = Join-Path $repo 'docs\testing\release-notes'
 $notes = Join-Path $notesDir "$Version.md"
-if (-not (Test-Path -LiteralPath $notes)) { throw "no release notes for ${Version}: $notes" }
-$notesText = Get-Content -LiteralPath $notes -Raw
-foreach ($h in 'New', 'Fixed', 'Known issues', 'Settings affected') {
-    if ($notesText -notmatch ('(?m)^## ' + [regex]::Escape($h) + '\s*$')) { throw "release notes $notes lack the section '## $h'" }
-}
-# The notes ship as RELEASE-NOTES.md and the setup window shows them, so they may not send a tester to a path this
-# package does not have. The unpacked release holds setup.exe in its top folder and everything else in files\, so the setup path of the notes up to 0.7.216.100-tester.28 is gone.
-if ($notesText -match 'setup\\amdgpu_wddm_setup\.exe') {
-    throw "release notes $notes still name setup\amdgpu_wddm_setup.exe: a tester double-clicks setup.exe in the unpacked folder, and the command line is files\install.cmd"
-}
+# ReleasePreflight.psm1 holds the rules; a package round checks them before its first step (BD-603), and this call
+# keeps a direct build of this script closed.
+$notesFailures = @(Get-ReleaseNotesFailures -NotesDir $notesDir -Version $Version)
+if ($notesFailures.Count) { throw ($notesFailures -join "`n") }
 Copy-Item -LiteralPath $notes -Destination (Join-Path $pkg 'RELEASE-NOTES.md')
 foreach ($t in Get-ChildItem -LiteralPath $notesDir -File -Filter "$Version.*.md") {
     $lang = $t.Name.Substring($Version.Length + 1) -replace '\.md$', ''
@@ -886,17 +879,14 @@ $r.text
 if ($r.code -ne 0) { throw 'bc250kmd_cli.exe lacks a form of cli-commands.json, or the CLI and the control DLL come from different builds' }
 . (Join-Path $PSScriptRoot 'state-package.ps1')
 Test-DriverStatePackage -Package $pkg -CatalogSource (Join-Path $repo 'driver\state\amdgpu-state.bin')
-# No fix lost its comment on the way into this release (test-marker-guard.ps1). A train merge or a rebase can drop
-# a fix together with the host tests that covered it, and then nothing else here notices.
+# The marker guard and the both-lines gate. Both read this repository and the commits that the source pins name,
+# and no byte of the package, so a package round runs them at its start as well (BD-603, ReleasePreflight.psm1).
+# These calls stay, so a direct build of this script still fails closed.
 $pwshExe = (Get-Process -Id $PID).Path
-$r = Invoke-Headless -File $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-marker-guard.ps1'), '-Repo', $repo, '-Out', (Join-Path $Out 'marker-guard')) -TimeoutSeconds 600
-$r.text
-if ($r.code -ne 0) { throw 'marker guard: a fix named in a source revision has no comment in this release (see above)' }
-# BD-204: a fix marker on one RADV WDDM line of this package and not on the other (marker_guard.py lines,
-# winsys-lines.json), read from the Mesa commits that this package's sources pin.
-$r = Invoke-Headless -File $pwshExe -Arguments @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'test-winsys-lines.ps1'), '-Sources', $sourcesPath, '-Root', $Root, '-Out', (Join-Path $Out 'winsys-lines')) -TimeoutSeconds 300
-$r.text
-if ($r.code -ne 0) { throw 'both lines: a fix marker is on one RADV WDDM line of this package and not on the other (see above)' }
+$markerFailures = @(Get-MarkerGuardFailures -Repo $repo -GateOut (Join-Path $Out 'marker-guard') -Pwsh $pwshExe)
+if ($markerFailures.Count) { throw ($markerFailures -join "`n") }
+$bothLinesFailures = @(Get-BothLinesFailures -Sources $sourcesPath -Root $Root -GateOut (Join-Path $Out 'winsys-lines') -Pwsh $pwshExe)
+if ($bothLinesFailures.Count) { throw ($bothLinesFailures -join "`n") }
 # The packaged INF's own settings against the defaults table this package carries (BD-091, tools\quality\inf_gates.py):
 # every immutable default the INF writes is the generated released value; runtime overrides belong to the shared
 # state generation and survive through the installer transaction. The packaged INF, not the repository's: it re-stamps
@@ -959,15 +949,12 @@ if ($EfiKitDir) {
     $kitCip = Assert-EfiKitDir $EfiKitDir
     $efiDest = Join-Path $pkg 'payload\efi'
     [void][IO.Directory]::CreateDirectory($efiDest)
-    $stageSrc = Join-Path $EfiKitDir 'bc250-stage.efi'
     $existingStage = Join-Path $efiDest 'bc250-stage.efi'
     if (Test-Path -LiteralPath $existingStage -PathType Leaf) {
-        $pinnedImg = Get-PeImageHash $existingStage $pythonExe
-        $kitImg = Get-PeImageHash $stageSrc $pythonExe
-        if ($kitImg -ne $pinnedImg) {
-            throw "-EfiKitDir bc250-stage.efi PE image identity $kitImg does not match pinned release-sources.json image identity $pinnedImg (rebuild and re-sign the EFI kit from the pinned efi-stage artifact)"
-        }
-        '  efi kit: bc250-stage.efi PE image identity matches pinned source ({0})' -f $kitImg.Substring(0, 12)
+        # ReleasePreflight.psm1 holds the comparison; a package round runs it on the registered source of the row,
+        # before the package copy exists (BD-603).
+        $stageFailures = @(Get-EfiStageFailures -KitDir $EfiKitDir -PinnedStage $existingStage -Python $pythonExe)
+        if ($stageFailures.Count) { throw ($stageFailures -join "`n") }
     }
     $efiCopied = @()
     foreach ($efiName in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {

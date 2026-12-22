@@ -249,6 +249,9 @@ Check 'kmd-contract' { & python "$repo\tools\quality\prototype_gate.py" --compil
  Check 'shared-build-tree' { & pwsh -NoProfile -File "$repo\tools\release\test-shared-build-tree.ps1" -FixtureRoot (New-Item -ItemType Directory -Force "$Out\shared-build-tree").FullName }
  # The outputs of an earlier package round, all named before the first step, and -SetAside (BD-272).
  Check 'package-round' { & pwsh -NoProfile -File "$repo\tools\release\test-package-round.ps1" -Out (New-Item -ItemType Directory -Force "$Out\package-round").FullName }
+ # The checks that a package round, a registration and build-release.ps1 share, each with one implementation: the
+ # release notes of the version, the flavour gate on the source pins and the identity of an EFI kit stage (BD-603).
+ Check 'release-preflight' { & pwsh -NoProfile -File "$repo\tools\release\test-release-preflight.ps1" -Out (New-Item -ItemType Directory -Force "$Out\release-preflight").FullName }
  Check 'ledger-gate' { & pwsh -NoProfile -File "$repo\tools\release\test-ledger-gate.ps1" -Out (New-Item -ItemType Directory -Force "$Out\ledger-gate").FullName -Ledger (Join-Path $Workspace 'scratch\ledger\ledger.py') }
  # The notes-only repack of a gated package (BD-265): every file but the notes and manifest.json byte for byte.
  Check 'repack-notes' { & pwsh -NoProfile -File "$repo\tools\release\test-repack-notes.ps1" -Out (New-Item -ItemType Directory -Force "$Out\repack-notes").FullName }

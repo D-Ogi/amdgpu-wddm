@@ -54,6 +54,9 @@
 #    -Register writes the rows into tools\release\release-sources.json of this tree and rebinds each D3D11 deployment
 #    record (amdgpu_wddm_d3d11.config) whose engine or ICD changed to their new SHA-256 (<Out>\configs, the receipt
 #    <Out>\register-receipt.json). The capability words of a record are not measured again. Commit and push the file.
+#    Before it writes anything it runs the flavour gate on the source pins of both flavours, on a merged copy of the
+#    file it would write (<Out>\register-preview-sources.json): a declaration that the new pins no longer match
+#    refuses the registration here, not in the package round (BD-565).
 # 5. Packages, a second run on the registered set:
 #      pwsh -File tools\release\build-release-set.ps1 -Package -From <Out> -UmdSource <dir> -UmdBuild <dir>
 #           [-Flavours release,lab] [-EfiKitDir <dir>] [-LedgerDebtReason <text>] [-Parallel] [-SetAside <round name>]
@@ -62,6 +65,11 @@
 #    <Out>\rounds\<name>\ instead, with the SHA-256 of each file before and after in set-aside.json (BD-272).
 #    Then it asks the size guard, before the work ledger gate and every other step. It asks again before the setup
 #    window and the package of each flavour; an answer stays good for 10 minutes (BD-382).
+#    After the ledger gate, and still before any flavour step, it runs the checks that build-release.ps1 used to
+#    meet minutes into a step, and names every failure of all of them in one message (BD-603,
+#    ReleasePreflight.psm1): the release notes of this version, the marker guard, the flavour gate on the source
+#    pins of each flavour, the both-lines gate of each flavour, and the PE image identity of an -EfiKitDir stage
+#    against the file that the efi-stage row pins.
 #    The tree must be clean and pushed, and its release-sources.json must hold every row of <Out> unchanged. For each
 #    flavour it builds the setup window, sets the router inputs of the quality gates and runs build-release.ps1 with
 #    -BuildRecords <Out>\artifacts (the release flavour also writes the submission CAB). <Out>\package\<flavour> holds
@@ -616,6 +624,48 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         }
         "$(Get-Utc) work ledger: exit $ledgerExit$(if ($ledgerExit) { ', debt reason given' })"
     }
+    # The checks that a flavour step used to meet minutes in, all of them here and in one message (BD-603; round 1
+    # of tester.39v10 lost about 20 minutes to the first two, and round 5 stopped in both flavours 13 minutes in, at
+    # the marker guard): the release notes of this version (build-release.ps1 threw for them after the gates, the
+    # provenance run and the rebuild check), the marker guard, the flavour gate on the source pins of each flavour
+    # (BD-565; a declaration that the registered pins no longer match), the both-lines gate of each flavour, and the
+    # PE image identity of an -EfiKitDir stage against the file that the efi-stage row pins (build-release.ps1
+    # compared them only after the package copy). Each one still refuses in build-release.ps1 itself: one
+    # implementation, in ReleasePreflight.psm1. The work ledger above stays first: it answers in seconds, and these
+    # read every pinned PE of both flavours, this repository and the Mesa lines of the release.
+    Import-Module (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Force
+    $preflight = [Collections.Generic.List[string]]::new()
+    foreach ($line in @(Get-ReleaseNotesFailures -NotesDir (Join-Path $repo 'docs\testing\release-notes') -Version $setVersion)) {
+        $preflight.Add($line)
+    }
+    foreach ($line in @(Get-MarkerGuardFailures -Repo $repo -GateOut (Join-Path $From 'preflight\marker-guard') -Pwsh $shell)) {
+        $preflight.Add($line)
+    }
+    foreach ($pkgFlavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
+        $selection = Join-Path $From "preflight\selected-sources-$pkgFlavour.json"
+        foreach ($line in @(Get-SourceFlavourFailures -Repo $repo -Root $Root -Manifest (Join-Path $PSScriptRoot 'release-sources.json') `
+                    -Flavour $pkgFlavour -Selection $selection `
+                    -GateOut (Join-Path $From "preflight\flavour-gate-sources-$pkgFlavour") -Python $python)) {
+            $preflight.Add($line)
+        }
+        # The both-lines gate reads the Mesa commits that the rows of one flavour pin, as build-release.ps1 runs it
+        # per flavour. Without a selection (the step above refused it) there is nothing for it to read.
+        if (Test-Path -LiteralPath $selection) {
+            foreach ($line in @(Get-BothLinesFailures -Sources $selection -Root $Root `
+                        -GateOut (Join-Path $From "preflight\winsys-lines-$pkgFlavour") -Pwsh $shell)) {
+                $preflight.Add("$line ($pkgFlavour)")
+            }
+        }
+    }
+    if ($EfiKitDir) {
+        foreach ($stageRow in @($registered.files | Where-Object { $_.path -ceq 'payload/efi/bc250-stage.efi' })) {
+            $pinnedStage = Join-Path $Root ($stageRow.source -replace '/', '\')
+            foreach ($line in @(Get-EfiStageFailures -KitDir $EfiKitDir -PinnedStage $pinnedStage -Python $python)) {
+                $preflight.Add("$line [$($stageRow.flavour) row]")
+            }
+        }
+    }
+    if ($preflight.Count) { Stop-Package (Format-PreflightFailures $preflight 'the package round') }
     # Check every registered first-party PE, including rows carried from older
     # sets, before paying for setup, signing and catalog generation.
     foreach ($pkgFlavour in @($Flavours | ForEach-Object { $_ -split ',' } | Where-Object { $_ })) {
@@ -1304,16 +1354,48 @@ $rowsDoc = Read-Json $rowsFile
 $report.rows = [ordered]@{ file = $rowsFile; count = @($rowsDoc.files).Count; compare = $rowsDoc.compare; notes = $rowsDoc.notes }
 if ($rowsCode -ne 0) { $report.status = 'failed' }
 if ($Register -and $report.status -eq 'ok') {
-    # The registration edits this tree's release-sources.json; the package step (-Package) needs it committed and pushed.
-    & $python $buildReleaseSet register --rows $rowsFile --sources (Join-Path $PSScriptRoot 'release-sources.json') --root $Root `
-        --repo $repo --configs-out (Join-Path $Out 'configs') --receipt (Join-Path $Out 'register-receipt.json')
-    if ($LASTEXITCODE -ne 0) { $report.status = 'failed' }
-    $report.register = Join-Path $Out 'register-receipt.json'
-    # The third-party list names the commit of each payload file, so the new rows change it. -Package refuses a list
-    # that does not match release-sources.json; write it here, so that the same commit carries both files.
-    if ($report.status -eq 'ok') {
-        & $python -I (Join-Path $PSScriptRoot 'third_party_doc.py') --repo $repo --workspace $Root --write
+    # BD-565: the flavour gate on the source pins of both flavours, on the pins this registration would write and
+    # before it writes them. Without it a declaration that the new pins no longer match (tools\quality\flavour_gate.json)
+    # reaches release-sources.json, is committed and pushed, and only the package round finds it: tester.39v7 round 1
+    # stopped at the gate with 20 failures. The pins are not in release-sources.json yet, so the merged copy that
+    # -MergeInto writes stands in for it (refresh_sources only rewrites prose, and rebind_configs moves .config rows,
+    # which the gate does not read, so the copy pins the same files the registration will).
+    $registeredSources = Join-Path $PSScriptRoot 'release-sources.json'
+    $previewSources = Join-Path $Out 'register-preview-sources.json'
+    $previewOut = & $python @($buildReleaseSet, 'rows', '--plan', $planFile, '--report', $reportFile,
+        '--write', (Join-Path $Out 'register-preview.rows.json'), '--merge', $registeredSources,
+        '--merged', $previewSources) 2>&1
+    $registerFailures = [Collections.Generic.List[string]]::new()
+    if ($LASTEXITCODE -ne 0) {
+        $previewOut | ForEach-Object { "  $_" }
+        $registerFailures.Add("the pins of this registration could not be merged into a copy of $registeredSources (the lines above)")
+    } else {
+        Import-Module (Join-Path $PSScriptRoot 'ReleasePreflight.psm1') -Force
+        foreach ($regFlavour in @('release', 'lab')) {
+            foreach ($line in @(Get-SourceFlavourFailures -Repo $repo -Root $Root -Manifest $previewSources `
+                        -Flavour $regFlavour -Selection (Join-Path $Out "register-selected-sources-$regFlavour.json") `
+                        -GateOut (Join-Path $Out "register-flavour-gate-$regFlavour") -Python $python)) {
+                $registerFailures.Add($line)
+            }
+        }
+    }
+    if ($registerFailures.Count) {
+        Format-PreflightFailures $registerFailures 'the registration'
+        'the rows are not registered: fix the pins or the flavour declaration and run the set again'
+        $report.status = 'failed'
+        $report.register_refused = @($registerFailures)
+    } else {
+        # The registration edits this tree's release-sources.json; the package step (-Package) needs it committed and pushed.
+        & $python $buildReleaseSet register --rows $rowsFile --sources $registeredSources --root $Root `
+            --repo $repo --configs-out (Join-Path $Out 'configs') --receipt (Join-Path $Out 'register-receipt.json')
         if ($LASTEXITCODE -ne 0) { $report.status = 'failed' }
+        $report.register = Join-Path $Out 'register-receipt.json'
+        # The third-party list names the commit of each payload file, so the new rows change it. -Package refuses a list
+        # that does not match release-sources.json; write it here, so that the same commit carries both files.
+        if ($report.status -eq 'ok') {
+            & $python -I (Join-Path $PSScriptRoot 'third_party_doc.py') --repo $repo --workspace $Root --write
+            if ($LASTEXITCODE -ne 0) { $report.status = 'failed' }
+        }
     }
 }
 Write-Json $reportFile $report
