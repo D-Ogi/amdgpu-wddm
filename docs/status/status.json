@@ -179,7 +179,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StartDevice",
-       "source": "driver/kmd/pnp.c:123",
+       "source": "driver/kmd/pnp.c:137",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -193,7 +193,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StopDevice",
-       "source": "driver/kmd/pnp.c:453",
+       "source": "driver/kmd/pnp.c:469",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -207,7 +207,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250RemoveDevice",
-       "source": "driver/kmd/pnp.c:68",
+       "source": "driver/kmd/pnp.c:78",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -221,7 +221,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DispatchIoRequest",
-       "source": "driver/kmd/pnp.c:637",
+       "source": "driver/kmd/pnp.c:653",
        "done": false,
        "reason": "every return is a failure constant",
        "applicability": {
@@ -235,7 +235,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250SetPowerState",
-       "source": "driver/kmd/pnp.c:842",
+       "source": "driver/kmd/pnp.c:858",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -263,7 +263,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250ResetDevice",
-       "source": "driver/kmd/pnp.c:619",
+       "source": "driver/kmd/pnp.c:635",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -277,7 +277,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Unload",
-       "source": "driver/kmd/pnp.c:904",
+       "source": "driver/kmd/pnp.c:920",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -363,7 +363,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250StopDeviceAndReleasePostDisplayOwnership",
-       "source": "driver/kmd/pnp.c:548",
+       "source": "driver/kmd/pnp.c:564",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -439,7 +439,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250InterruptRoutine",
-       "source": "driver/kmd/pnp.c:675",
+       "source": "driver/kmd/pnp.c:691",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -453,7 +453,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DpcRoutine",
-       "source": "driver/kmd/pnp.c:691",
+       "source": "driver/kmd/pnp.c:707",
        "done": true,
        "reason": "does work",
        "applicability": {
