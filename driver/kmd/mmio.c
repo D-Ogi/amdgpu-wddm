@@ -73,7 +73,7 @@ NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device)
 // The register BAR is identified twice, independently: by what PCI config space says BAR5 holds, and by a
 // memory resource of the expected length at that very address in the list PnP translated for us. If the two
 // do not agree, nothing is mapped.
-static NTSTATUS FindRegisterBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start)
+NTSTATUS MmioFindRegisterBar(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start)
 {
     ULONG bar = 0, read = 0;
     NTSTATUS status;
@@ -187,7 +187,7 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     RtlZeroMemory(&Device->DcnBlitMaps, sizeof(Device->DcnBlitMaps));    // BD-289: released by DcnUnmapScanout too
     if (GuardReadSetting(L"EnableMmio", 0) != 1) return STATUS_SUCCESS;        // the gate is closed: M3 behaviour
 
-    status = FindRegisterBar(Device, &start);
+    status = MmioFindRegisterBar(Device, &start);
     if (!NT_SUCCESS(status))
     {
         GuardLog("mmio: register BAR not identified (0x%08X), staying without MMIO", status);

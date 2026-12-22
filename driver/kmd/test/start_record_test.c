@@ -544,10 +544,12 @@ static void PspStart(BC250_DEVICE* d) { (void)d; }
 static void GpuMemStart(BC250_DEVICE* d) { (void)d; }
 static void GfxStart(BC250_DEVICE* d) { (void)d; }
 static void IhStart(BC250_DEVICE* d) { (void)d; }
-/* The admission of the start (start_admission_test.c runs the real functions): the resources that Windows gave, then
-   the function itself. Each of them ends the start before the first mapping. */
-static NTSTATUS resourceStatus, identityStatus;
+/* The admission of the start (start_admission_test.c and inventory_test.c run the real functions): the resources that
+   Windows gave, then the function itself, then its hardware blocks. Each of them ends the start before the registers
+   are mapped for the driver. */
+static NTSTATUS resourceStatus, identityStatus, inventoryStatus;
 static unsigned informationCalls, resourceCalls, identityCalls, earlyResources, earlyIdentity, mmioAtIdentity;
+static unsigned inventoryCalls, earlyInventory, mmioAtInventory;
 static NTSTATUS MmioCheckResources(const BC250_DEVICE* d)
 { (void)d; resourceCalls++; if (!informationCalls || identityCalls) earlyResources++; return resourceStatus; }
 static NTSTATUS PnpReadIdentity(BC250_DEVICE* d)
@@ -556,6 +558,13 @@ static NTSTATUS PnpReadIdentity(BC250_DEVICE* d)
     if (!resourceCalls) earlyIdentity++;
     if (d->Mmio != NULL || EventSeen(EVENT_MMIO)) mmioAtIdentity++;
     return identityStatus;
+}
+static NTSTATUS InventoryAdmit(const BC250_DEVICE* d)
+{
+    inventoryCalls++;
+    if (!identityCalls) earlyInventory++;
+    if (d->Mmio != NULL || EventSeen(EVENT_MMIO)) mmioAtInventory++;
+    return inventoryStatus;
 }
 // WddmStart and GpuStartupInitialize name sub-steps of their own; here one stands in for the phase that failed.
 static PCWSTR wddmSubStep;
@@ -642,8 +651,9 @@ static void Reset(void)
     childBegins = rangeCalls = 0; rangeTop = 0; rangeStatus = STATUS_SUCCESS; vramOpen = FALSE;
     outputCalls = readyAtOutput = 0; outputDisplayStart = 99; outputConnected = childConnected = FALSE;
     blankStatus[0] = blankStatus[1] = restoreStatus = STATUS_SUCCESS;
-    admissionStatus = resourceStatus = identityStatus = STATUS_SUCCESS;
+    admissionStatus = resourceStatus = identityStatus = inventoryStatus = STATUS_SUCCESS;
     informationCalls = resourceCalls = identityCalls = earlyResources = earlyIdentity = mmioAtIdentity = 0;
+    inventoryCalls = earlyInventory = mmioAtInventory = 0;
     mmioAvailable = hardwareVisible = restoreAttempt = TRUE;
     connectorUnblanks = blankChangesBeforeError = restoreWithMmio = FALSE;
     forceRestoreAttempt = FALSE;
@@ -888,6 +898,7 @@ int main(void)
             {"connector admission", L"ConnectorStart", (ULONG)STATUS_DEVICE_NOT_READY},
             {"another function", L"DeviceIdentity", (ULONG)STATUS_DEVICE_CONFIGURATION_ERROR},
             {"other resources", L"DeviceResources", (ULONG)STATUS_DEVICE_CONFIGURATION_ERROR},
+            {"other hardware blocks", L"DeviceInventory", (ULONG)STATUS_NOT_SUPPORTED},
         };
         unsigned i;
         for (i = 0; i < RTL_NUMBER_OF(table); i++) {
@@ -900,6 +911,7 @@ int main(void)
             if (i == 5) connectorStartStatus = STATUS_DEVICE_NOT_READY;
             if (i == 6) identityStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
             if (i == 7) resourceStatus = STATUS_DEVICE_CONFIGURATION_ERROR;
+            if (i == 8) inventoryStatus = STATUS_NOT_SUPPORTED;
             CHECK((ULONG)Start() == table[i].status);
             // KeepLog is 0, the release value: the record is written all the same. That is the defect.
             CHECK(RecordIs(L"failed", table[i].step, L"-", table[i].status, StageStartFailed));
@@ -910,27 +922,32 @@ int main(void)
             if (failures) { printf("  (step case: %s)\n", table[i].what); break; }
         }
     }
-    // ---- ADR 0022: the resources or the function are not the admitted ones --------------------------------------
-    // Windows describes the resources, the driver checks them, and only then it reads the function: each one time for
-    // each start and before the first mapping. A refusal ends the start with no register access: BAR5 was never mapped,
-    // no block started, no display was asked for, and the stop of this start finds no mapping. A refusal of the
-    // resources comes before the function is read at all.
+    // ---- ADR 0022: the resources, the function or its blocks are not the admitted ones --------------------------
+    // Windows describes the resources, the driver checks them, only then it reads the function, and last it compares the
+    // hardware blocks: each one time for each start and before the registers are mapped for the driver. A refusal ends
+    // the start there: no later step of the admission runs, BAR5 is not mapped for the driver, no block started, no
+    // display was asked for, and the stop of this start finds no mapping.
     Reset();
-    CHECK(Start() == STATUS_SUCCESS && informationCalls == 1 && resourceCalls == 1 && identityCalls == 1);
+    CHECK(Start() == STATUS_SUCCESS && informationCalls == 1 && resourceCalls == 1 && identityCalls == 1 && inventoryCalls == 1);
     CHECK(earlyResources == 0 && earlyIdentity == 0 && mmioAtIdentity == 0 && EventSeen(EVENT_MMIO));
+    CHECK(earlyInventory == 0 && mmioAtInventory == 0);
     Reset(); iface.DxgkCbGetDeviceInformation = GetDeviceInfoFails;
-    CHECK(Start() == STATUS_ACCESS_DENIED && resourceCalls == 0 && identityCalls == 0 && !EventSeen(EVENT_MMIO));
+    CHECK(Start() == STATUS_ACCESS_DENIED && resourceCalls == 0 && identityCalls == 0 && inventoryCalls == 0 && !EventSeen(EVENT_MMIO));
     {
-        struct { NTSTATUS Resources, Identity; } refused[] = {
-            { STATUS_SUCCESS, STATUS_DEVICE_CONFIGURATION_ERROR }, { STATUS_SUCCESS, STATUS_ACCESS_DENIED },
-            { STATUS_DEVICE_CONFIGURATION_ERROR, STATUS_SUCCESS }, { STATUS_ACCESS_DENIED, STATUS_DEVICE_NOT_READY },
+        struct { NTSTATUS Resources, Identity, Inventory; } refused[] = {
+            { STATUS_SUCCESS, STATUS_DEVICE_CONFIGURATION_ERROR, STATUS_SUCCESS },
+            { STATUS_SUCCESS, STATUS_ACCESS_DENIED, STATUS_NOT_SUPPORTED },
+            { STATUS_DEVICE_CONFIGURATION_ERROR, STATUS_SUCCESS, STATUS_SUCCESS },
+            { STATUS_ACCESS_DENIED, STATUS_DEVICE_NOT_READY, STATUS_NOT_SUPPORTED },
+            { STATUS_SUCCESS, STATUS_SUCCESS, STATUS_NOT_SUPPORTED },
         };
         unsigned i, starts;
         for (i = 0; i < RTL_NUMBER_OF(refused); i++) {
-            const BOOLEAN resources = !NT_SUCCESS(refused[i].Resources);
+            const BOOLEAN resources = !NT_SUCCESS(refused[i].Resources), identity = !resources && !NT_SUCCESS(refused[i].Identity);
             Reset(); resourceStatus = refused[i].Resources; identityStatus = refused[i].Identity; starts = connectorStarts;
-            CHECK(Start() == (resources ? refused[i].Resources : refused[i].Identity) && stops == 1);
-            CHECK(resourceCalls == 1 && identityCalls == (resources ? 0u : 1u));
+            inventoryStatus = refused[i].Inventory;
+            CHECK(Start() == (resources ? refused[i].Resources : identity ? refused[i].Identity : refused[i].Inventory) && stops == 1);
+            CHECK(resourceCalls == 1 && identityCalls == (resources ? 0u : 1u) && inventoryCalls == (resources || identity ? 0u : 1u));
             CHECK(!EventSeen(EVENT_MMIO) && !EventSeen(EVENT_BLANK) && !EventSeen(EVENT_GPU) && !EventSeen(EVENT_LOGO));
             CHECK(dev.Mmio == NULL && !restoreWithMmio && blankCalls == 0 && fbMaps == 0 && gpuCalls == 0);
             CHECK(connectorStarts == starts && readyCalls == 0 && outputCalls == 0);

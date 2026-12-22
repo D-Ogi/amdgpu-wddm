@@ -35,6 +35,8 @@
 #                      card is mapped and written: the identity cases must fail.
 #   -NoResourceCheck   ADR 0022: the start goes on when Windows gave other resources than the driver knows, so it reads
 #                      a function that it does not know: the resource cases must fail.
+#   -NoInventoryCheck  ADR 0022: the start goes on with other hardware blocks than the driver has code for, so it
+#                      programs them with wrong addresses: the inventory cases must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
@@ -42,7 +44,7 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
       [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck,
-      [switch]$NoResourceCheck)
+      [switch]$NoResourceCheck,[switch]$NoInventoryCheck)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -145,6 +147,11 @@ if ($NoResourceCheck) {
     $check='status = MmioCheckResources(device);'
     if (!$pnp.Contains($check)) { throw 'pnp.c has no resource check to drop' }
     $pnp=$pnp.Replace($check,'(void)MmioCheckResources(device); status=STATUS_SUCCESS; /* negative control */')
+}
+if ($NoInventoryCheck) {
+    $check='status = InventoryAdmit(device);'
+    if (!$pnp.Contains($check)) { throw 'pnp.c has no inventory check to drop' }
+    $pnp=$pnp.Replace($check,'(void)InventoryAdmit(device); status=STATUS_SUCCESS; /* negative control */')
 }
 if ($NoStartOutput) {
     $output='StartHealthOutput(device,device->DisplayStart,ConnectorChildConnected(device));'

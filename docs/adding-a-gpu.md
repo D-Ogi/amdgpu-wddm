@@ -19,6 +19,7 @@ Keep these two layers separate in every change:
 1. **Per-IP silicon tables (shared across AMD GPUs):**
    - `driver/kmd/device_profile.h`: unified PCI `(VendorId, DeviceId)` table (`BC250_DEVICE_PROFILE`) naming IP versions, shader topology bounds, display route, memory budget policy, and CU unlock policy.
    - `driver/kmd/device_admission.h`: the decision which PCI function may start, from the hardware ID that Windows gives.
+   - `driver/kmd/inventory.c`: the hardware blocks that the driver has code for, with their versions and register bases. The start compares them with the IP discovery table of the chip.
    - `driver/kmd/asic_ip.h`: per-device `GC` and `SDMA` IP versions and measured queue-reset capability bits (`BC250_QRESET_CAP_*`).
    - `driver/kmd/dcn_caps.h`: per-DCN display plane, pipe, scaler, and surface limits (`BC250_DCN_CAPS`).
    - `driver/kmd/gpu_capabilities.h`: per-device feature capability table (`BC250_GPU_CAPABILITY`, including `Fsr4Claim`).
@@ -45,6 +46,9 @@ Read [docs/01-evidence-rules.md](01-evidence-rules.md) and [CLAUDE.md](../CLAUDE
 - Add the PCI device row to `driver/kmd/device_profile.h` with `BC250_PLATFORM_GENERIC_AMD` (or the matching platform kind) and exact IP versions. Keep `BC250_CU_UNLOCK_NONE` unless the part requires a tested CU unlocker.
 - When the row is for one board only, set `MatchFlags`, `Subsystem`, and `Revision` in it. Then no other board of the same chip starts.
 - The driver takes the first row that matches. Of two rows that can match the same function, put the narrower one first. It must have each condition of the other row and at least one more. The host test of the device admission checks this order.
+- Set `Inventory` in the row. `BC250_INVENTORY_TABLE` (the default) is for a chip with an IP discovery table. `BC250_INVENTORY_FIXED` is only for a chip for which `amdgpu` has a fixed list in its source.
+- A chip with a table starts only when its blocks are the ones in `g_Known` (`driver/kmd/inventory.c`). Without that, `StartDevice` refuses the device with the step `DeviceInventory`, and the start record names the block.
+- `g_Known` is the list of one chip, the one of the BC-250. A second chip with a table needs its own list first, and its row must select that list. Change these two checks with it: `TestRows` in `driver/kmd/test/inventory_test.c`, and the count of 12 blocks in `driver/kmd/test/run_inventory.ps1`.
 - A row alone does not start a device. `Bc250StartProcedureOf` (`driver/kmd/device_profile.h`) must have a start procedure for the block versions of the row. Until then `AddDevice` refuses the device with the step `StartProcedure`. It does the same for a row where `ShaderEngines`, `ShPerSe`, or `WgpsPerSa` is 0.
 - `StartDevice` checks the function again before the first mapping. With `EnableMmio` = 1, as the INF sets it, Windows must give a memory range of 512 KiB (`BC250_BAR5_LENGTH`). This is the length of the register BAR of the BC-250. A GPU with a different length needs a change of this check first. After the range, the function itself must give the vendor and the device of the row. The revision and the subsystem must match only when the row names them with `MatchFlags`.
 - Add the matching row in `driver/kmd/asic_ip.h`. Keep `MeasuredCaps` and `QueueResetMeasuredCaps` (`device_profile.h`) in sync at `0u` until queue reset passes on that exact PCI ID.
@@ -71,6 +75,8 @@ Every pull request that adds or edits board or per-IP tables must pass the relev
 pwsh driver\kmd\test\run_device_profile.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-profile
 pwsh driver\kmd\test\run_device_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-device-admission
 pwsh driver\kmd\test\run_start_admission.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-start-admission
+pwsh driver\kmd\test\run_ip_discovery.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-ip-discovery
+pwsh driver\kmd\test\run_inventory.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-inventory
 pwsh driver\kmd\test\run_board_identity.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-identity
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider
 pwsh driver\kmd\test\run_board_provider.ps1 -Root $env:BC250_ROOT -Out $env:BC250_ROOT\scratch\out-board-provider-mut -Mutation admission

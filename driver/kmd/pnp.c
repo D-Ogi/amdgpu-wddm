@@ -249,8 +249,8 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // compiled at the newest layout: copy what was given, not what we could hold.
     RtlZeroMemory(&device->Dxgk, sizeof(device->Dxgk));
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
-    // The rest of the admission (ADR 0022): the resources from Windows first, because they need no access, and then
-    // the identity of the function itself.
+    // The rest of the admission (ADR 0022): the resources from Windows first, because they need no access, then the
+    // identity of the function itself, and then its hardware blocks.
     GuardStartStep(L"DxgkCbGetDeviceInformation");
     status = device->Dxgk.DxgkCbGetDeviceInformation(device->Dxgk.DeviceHandle, &device->DeviceInfo);
     if (!NT_SUCCESS(status)) goto failed;
@@ -260,6 +260,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     if (!NT_SUCCESS(status)) goto failed;
     GuardStartStep(L"DeviceIdentity");
     status = PnpReadIdentity(device);
+    if (!NT_SUCCESS(status)) goto failed;
+    GuardStartStep(L"DeviceInventory");
+    status = InventoryAdmit(device);
     if (!NT_SUCCESS(status)) goto failed;
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it. It
     // needs the PCI identity, because the display IP row caps the WDDM level when its SetTimings state is NONE.

@@ -38,6 +38,14 @@ typedef enum _BC250_CU_UNLOCK_POLICY {
     BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI = 2/* PS5 Oberon: unused SPI WGP_MASK bits [15:wgps] may be all-1 (0xFFE0) */
 } BC250_CU_UNLOCK_POLICY;
 
+/* Where the versions of the hardware blocks of a chip come from (inventory.c). A row that says nothing has the table. */
+typedef enum _BC250_INVENTORY_SOURCE {
+    BC250_INVENTORY_TABLE = 0,         /* The IP discovery table: 10 KiB of video memory, 64 KiB below its end, through the
+                                        * index pair mmMM_INDEX, mmMM_INDEX_HI and mmMM_DATA. The start needs a good one,
+                                        * and its blocks must be the ones that the driver has code for. */
+    BC250_INVENTORY_FIXED = 1          /* The row itself: amdgpu has a list for the chip and reads no table from it */
+} BC250_INVENTORY_SOURCE;
+
 /* What the PCI bus says about one function. Subsystem is configuration dword 0x2C: the subsystem vendor in the low
  * half, the subsystem in the high half. A hardware ID of Windows writes the same number after SUBSYS_. */
 typedef struct _BC250_PCI_IDENTITY {
@@ -87,6 +95,7 @@ typedef struct _BC250_DEVICE_PROFILE {
     unsigned MatchFlags;
     unsigned Subsystem;                /* as BC250_PCI_IDENTITY.Subsystem, with BC250_MATCH_SUBSYSTEM */
     unsigned Revision;                 /* with BC250_MATCH_REVISION */
+    BC250_INVENTORY_SOURCE Inventory;
 } BC250_DEVICE_PROFILE;
 
 static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
@@ -106,7 +115,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         2u, 2u, 5u, 36u, 40u,
         BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
-        0u, 0x8000ul
+        0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_FIXED
     },
     {
         BC250_PCI_VENDOR_AMD, 0x13DBu, "Oberon", "cyan_skillfish2",
@@ -114,7 +123,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         2u, 2u, 5u, 36u, 40u,
         BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
-        0u, 0x8000ul
+        0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_FIXED
     },
     {
         BC250_PCI_VENDOR_AMD, 0x13F9u, "Oberon", "cyan_skillfish2",
@@ -122,7 +131,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         2u, 2u, 5u, 36u, 40u,
         BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
-        0u, 0x8000ul
+        0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_FIXED
     },
     {
         BC250_PCI_VENDOR_AMD, 0x13FAu, "Oberon", "cyan_skillfish2",
@@ -130,7 +139,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         2u, 2u, 5u, 36u, 40u,
         BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
-        0u, 0x8000ul
+        0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_FIXED
     },
     {
         BC250_PCI_VENDOR_AMD, 0x13FBu, "Oberon", "cyan_skillfish2",
@@ -138,7 +147,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         2u, 2u, 5u, 36u, 40u,
         BC250_PLATFORM_PS5_OBERON, BC250_DISPLAY_EXTERNAL_BRIDGE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI,
-        0u, 0x8000ul
+        0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_FIXED
     },
     /* Sony PS5 Pro (Viola, 60 CU): external HDMI bridge, UMA unified budget, CU unlocker strictly disabled.
      * IP versions and firmware prefix stay unverified (0/NULL) until measured on Viola hardware. */

@@ -574,6 +574,13 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
          if($LASTEXITCODE -ne 0){ exit 1 }
      }
  }
+ Check 'inventory' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_inventory.ps1" -Root $Workspace -Out "$Out\inventory" }
+ Check 'inventory-controls' {
+     foreach($rule in @('high','aperture','place','size','twice','status','wait','limit','version','where','second','bases','zero','damaged','gate','fixed','memory','stop')){
+         & pwsh -NoProfile -File "$repo\driver\kmd\test\run_inventory.ps1" -Root $Workspace -Out "$Out\inventory-controls\$rule" -Mutation $rule
+         if($LASTEXITCODE -ne 0){ exit 1 }
+     }
+ }
  Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }
  Check 'access-record-reader' { $env:TEMP=(New-Item -ItemType Directory -Force "$Out\access-record-reader").FullName; $env:TMP=$env:TEMP; & python -B -m unittest discover -s "$repo\tools\trace" -p 'test_access_record.py' }
  Check 'access-record' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record" }
@@ -1047,6 +1054,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-no-identity-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoIdentityCheck');Fails=$true}
   @{n='start-record-no-resource-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoResourceCheck');Fails=$true}
   @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
+  @{n='start-record-no-inventory-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoInventoryCheck');Fails=$true}
   @{n='start-record-no-start-output';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoStartOutput');Fails=$true}
   # WDDM 2.6: the start record in memory and the AddDevice record, which DxgkDdiCollectDiagnosticInfo reads.
   @{n='start-record-no-memory-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoMemoryRecord');Fails=$true}

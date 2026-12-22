@@ -2,8 +2,9 @@
 /* The IP versions of the AMD GPUs that this driver knows, by PCI id. Pure data and a lookup, no hardware access, so
  * the host tests (queue_reset_test.c, power_loss_test.c) read the same table as the driver.
  *
- * amdgpu reads the IP versions from the discovery table. This driver binds one device today, and its versions are
- * amdgpu's hard-coded ones (amdgpu_discovery.c:2783-2794, CHIP_CYAN_SKILLFISH with AMD_APU_IS_CYAN_SKILLFISH2).
+ * amdgpu reads the versions of 13FE (the BC-250) and of 143F from the IP discovery table of the card, and has a list in its
+ * source for the other chips of the family (Linux 7.3, amdgpu_device.c and amdgpu_discovery.c, CHIP_CYAN_SKILLFISH). The
+ * start of this driver compares the table of a BC-250 with the versions that it has code for (inventory.c).
  * Every per-IP decision (queue_reset_caps.h, power_loss.h) starts from a row of this table. A device that is not in
  * the table gets no per-IP capability at all. */
 #ifndef BC250_ASIC_IP_H

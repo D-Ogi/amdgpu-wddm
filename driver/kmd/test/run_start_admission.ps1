@@ -1,4 +1,4 @@
-# The admission that StartDevice makes, on the host: mmio.c MmioCheckResources and FindRegisterBar, pnp.c PnpReadIdentity.
+# The admission that StartDevice makes, on the host: mmio.c MmioCheckResources and MmioFindRegisterBar, pnp.c PnpReadIdentity.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_start_admission.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]
 #
@@ -31,7 +31,7 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
     if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}
     return $Text.Replace($Old,$New)
 }
-$resources=(Body 'mmio.c' 'HasRegisterRange','MmioCheckResources','FindRegisterBar') -join "`n"
+$resources=(Body 'mmio.c' 'HasRegisterRange','MmioCheckResources','MmioFindRegisterBar') -join "`n"
 $identity=(Body 'pnp.c' 'PnpReadConfig','PnpReadIdentity') -join "`n"
 switch($Mutation) {
     'range' {$resources=Edit $resources 'GuardReadSetting(L"EnableMmio", 0) != 1 ||' 'GuardReadSetting(L"EnableMmio", 0) < 2 ||'}

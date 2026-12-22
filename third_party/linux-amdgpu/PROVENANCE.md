@@ -71,7 +71,8 @@ Who uses what:
 - `navi10_enum.h` - the memory-type enum (`MTYPE_UC`) the TLB setup uses, and `VGT_EVENT_TYPE`,
   whose `CACHE_FLUSH_AND_INV_TS_EVENT` is the event `bc250_gfx_emit_fence()` puts in its
   `RELEASE_MEM`. `gfx_v10_0.c` reads it from the same header.
-- `soc15_hw_ip.h` - hardware IP ids, included by `cyan_skillfish_reg_init.c` and `driver/kmd/ip_discovery.c`.
+- `soc15_hw_ip.h` - hardware IP ids, included by `cyan_skillfish_reg_init.c`, `driver/kmd/ip_discovery.c` and
+  `driver/kmd/inventory.c`.
 - `discovery.h` - the layout of the IP discovery table. `driver/kmd/ip_discovery.c` checks the table of the
   card with it.
 - `osssys_5_0_0_sh_mask.h` - added for M6: the `IH_RB_CNTL`, `IH_RB_WPTR` and `IH_DOORBELL_RPTR`

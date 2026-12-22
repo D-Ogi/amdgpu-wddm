@@ -84,6 +84,13 @@ try {
         Stage = [int]91; UnconfirmedStarts = [int]1; Version = [int]0x000700D8
         Log = [string[]]@('start: a read of the configuration header failed 0xC000009C, refused before any mapping')
     }
+    # The same end one step later: the function is the admitted one, and its hardware blocks are not.
+    New-Fixture 'inventory' @{
+        Result = 'failed'; Step = 'DeviceInventory'; SubStep = '-'; TimeUtc = '2026-12-22T20:00:00.000Z'
+        Status = [int]-1073741637                  # 0xC00000BB STATUS_NOT_SUPPORTED
+        Stage = [int]91; UnconfirmedStarts = [int]1; Version = [int]0x000700D8
+        Detail = 'GC has version 0x0B000100 on die 0 instance 0, this driver has code for 0x0A010300'
+    }
     # The driver writes an attempt record at the top of a start, before any step runs, so it names no step: its
     # Step is "-" and its Stage is 30 (StageStartEnter). Nothing else can stand there.
     New-Fixture 'inside' @{
@@ -140,6 +147,10 @@ try {
     $t = Format-StartRecord (Read-Fixture 'identity')
     Check ($t -match 'FAILED in DeviceIdentity: the graphics device did not confirm that it is the one this driver was installed for') 'the identity step says what it means'
     Check ($t -match '0xC000009C \(STATUS_DEVICE_DATA_ERROR\)') 'and the status has its name'
+    $t = Format-StartRecord (Read-Fixture 'inventory')
+    Check ($t -match 'FAILED in DeviceInventory: the driver could not confirm that the graphics chip has the hardware blocks that it knows') 'the inventory step says what it means'
+    Check ($t -match '0xC00000BB \(STATUS_NOT_SUPPORTED\)') 'and its status has its name'
+    Check ($t -match 'detail: GC has version 0x0B000100 on die 0 instance 0, this driver has code for 0x0A010300$') 'and the block that is not the known one ends the line'
 
     '2. a sub-step inside WddmStart, and the attempt record that names no step at all'
     $t = Format-StartRecord (Read-Fixture 'substep')

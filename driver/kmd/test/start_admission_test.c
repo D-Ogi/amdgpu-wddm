@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the admission that StartDevice makes (ADR 0022): the resources from Windows (mmio.c MmioCheckResources),
- * the identity of the function itself (pnp.c PnpReadIdentity), and the register BAR (mmio.c FindRegisterBar). The
+ * the identity of the function itself (pnp.c PnpReadIdentity), and the register BAR (mmio.c MmioFindRegisterBar). The
  * runner puts the real functions in at ACTUAL_RESOURCES and ACTUAL_IDENTITY. The one hardware access that exists here
  * is the read of the configuration space, and the test counts each of them with its place and its length. */
 #define WIN32_LEAN_AND_MEAN
@@ -165,17 +165,17 @@ static void TestRegisterBar(void)
 {
     PHYSICAL_ADDRESS start;
     Reset(); start.QuadPart = -1;
-    CHECK(FindRegisterBar(&device, &start) == STATUS_SUCCESS && start.QuadPart == 0xFE800000ll && reads == 1 && ReadIs(0, 0x24, 4));
+    CHECK(MmioFindRegisterBar(&device, &start) == STATUS_SUCCESS && start.QuadPart == 0xFE800000ll && reads == 1 && ReadIs(0, 0x24, 4));
     /* The low four bits of a memory BAR are flags. */
-    Reset(); Put32(0x24, 0xFE800008ul); CHECK(FindRegisterBar(&device, &start) == STATUS_SUCCESS && start.QuadPart == 0xFE800000ll);
+    Reset(); Put32(0x24, 0xFE800008ul); CHECK(MmioFindRegisterBar(&device, &start) == STATUS_SUCCESS && start.QuadPart == 0xFE800000ll);
     /* The function and Windows must name the same place. */
     Reset(); Put32(0x24, 0xFE900000ul); start.QuadPart = -1;
-    CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
-    Reset(); Put32(0x24, 0xFE800001ul); CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
-    Reset(); Put32(0x24, 0); CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
-    Reset(); resources.Count = 2; CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
-    Reset(); failsAt = 1; CHECK(FindRegisterBar(&device, &start) == STATUS_UNSUCCESSFUL && start.QuadPart == 0);
-    Reset(); shortAt = 1; CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_DATA_ERROR && start.QuadPart == 0);
+    CHECK(MmioFindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
+    Reset(); Put32(0x24, 0xFE800001ul); CHECK(MmioFindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
+    Reset(); Put32(0x24, 0); CHECK(MmioFindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
+    Reset(); resources.Count = 2; CHECK(MmioFindRegisterBar(&device, &start) == STATUS_DEVICE_CONFIGURATION_ERROR && start.QuadPart == 0);
+    Reset(); failsAt = 1; CHECK(MmioFindRegisterBar(&device, &start) == STATUS_UNSUCCESSFUL && start.QuadPart == 0);
+    Reset(); shortAt = 1; CHECK(MmioFindRegisterBar(&device, &start) == STATUS_DEVICE_DATA_ERROR && start.QuadPart == 0);
 }
 
 /* The line of a refusal has the numbers that the driver read, and no other ones. */
