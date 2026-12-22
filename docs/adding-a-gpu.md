@@ -87,15 +87,19 @@ Use the recording to prove that a refused device gets no access.
 Use it also to prove that a first start writes nothing outside of its list.
 
 - Set the REG_DWORD value `LabAccessRecord` to 1 in the `Parameters` key of the driver service. Then start Windows again.
-- The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`.
+- The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`.
 - Delete the value and the files after the trial. The driver does not delete them.
 
 The recording contains each mapping of device memory. It does not contain each word of a copy through a mapping of VRAM.
+It also does not contain the packets of the rings, the queue descriptors, and the page tables.
+The mappings from before the recording are in it too, as context.
+The accesses of an interrupt have no thread. `compare` checks only their kinds and places, because their order changes from start to start.
 `tools/quality/access_forms.py` fails when a source uses an access function that the recorder does not see.
 
 ### 6. Promote capabilities only after hardware proof
+
 - Move a capability from `NONE` to `WITNESS` for lab runs. Promote it to `PROVEN` only after a passing run on that exact PCI ID with zero dumps, zero TDRs, and a recorded fact in `docs/facts/data/`.
 - Never enable an unmeasured workaround, clock point, or reset path by default for another GPU generation.

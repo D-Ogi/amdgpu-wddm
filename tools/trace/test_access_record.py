@@ -30,8 +30,8 @@ class File:
         self.rows.append(ar.RECORD.pack(thread, KIND[kind], width, 0, 1, self.now, site, address, value))
         return self
 
-    def map(self, physical=BAR5, size=0x80000, cpu=CPU, thread=7):
-        return self.add("map", cpu, physical, thread=thread).add("map-bytes", cpu, size, thread=thread)
+    def map(self, physical=BAR5, size=0x80000, cpu=CPU, **more):
+        return self.add("map", cpu, physical, **more).add("map-bytes", cpu, size, **more)
 
     def read(self, offset, value=1, width=4, cpu=CPU, **more):
         return self.add("read", cpu + offset, value, width, **more)
@@ -166,6 +166,35 @@ class Compare(Case):
         self.assertEqual(self.same(two([1, 2, 1, 2]), two([1, 1, 2, 2])), [])
         self.assertTrue(self.same(two([1, 2, 1, 2]), two([1, 2, 1, 2], last=8)))
         self.assertTrue(self.same(two([1, 2]), two([1, 1])))
+        self.assertEqual(self.same(two([1, 2]), two([2, 1])), [])          # the other thread was the first one
+        self.assertTrue(self.same(two([1, 2]), two([2, 1], last=8)))
+        self.assertTrue(self.same(two([1, 2]), two([1])))
+        self.assertTrue(self.same(two([1]), two([1, 2])))
+
+    def test_of_an_interrupt_only_the_set_of_places_counts(self):
+        def start(*extra):
+            f = self.base()
+            for offset, value in extra:
+                f.write(offset, value, thread=0)
+            return f.write(0x24, 1)
+        self.assertEqual(self.same(start(), self.base().write(0x24, 1)), [])
+        self.assertEqual(self.same(start((0x60, 1), (0x64, 2)), start((0x64, 9), (0x60, 1), (0x60, 2))), [])
+        for other in (start(), start((0x60, 1)), start((0x60, 1), (0x68, 2))):
+            self.assertTrue(self.same(start((0x60, 1), (0x64, 2)), other))
+            self.assertTrue(self.same(other, start((0x60, 1), (0x64, 2))))
+
+    def test_a_mapping_from_before_the_recording_counts_in_any_order(self):
+        def stop(*older):
+            f = File("stop")
+            for number, start in enumerate(older):
+                f.map(start, 0x1000, CPU + number * 0x100000, site=0)
+            return f.read(4)
+        self.assertEqual(self.same(stop(BAR5, 0xFE600000).add("unmap", CPU, 4), stop(BAR5, 0xFE600000).add("unmap", CPU, 4)), [])
+        self.assertEqual(self.same(stop(BAR5), stop(BAR5)), [])
+        self.assertTrue(self.same(stop(BAR5), stop(BAR5, 0xFE600000)))
+        self.assertTrue(self.same(stop(BAR5), stop(BAR5, BAR5)))
+        swapped = File("stop").map(0xFE600000, 0x1000, CPU + 0x100000, site=0).map(BAR5, 0x1000, CPU, site=0).read(4)
+        self.assertEqual(self.same(stop(BAR5, 0xFE600000), swapped), [])
 
     def test_a_lost_record_and_another_status_are_differences(self):
         full, lost = File().map().read(0), File(lost=1).map().read(0)
@@ -213,6 +242,14 @@ class Check(Case):
         self.assertEqual(ar.check(self.load(File().map(BAR5 + 0x100, 4, cpu=0)), rules), [])
         for start, size in ((0x104, 4), (0x100, 8)):
             self.assertTrue(ar.check(self.load(File().map(BAR5 + start, size, cpu=0)), rules))
+
+    def test_a_mapping_from_before_the_recording_is_no_access(self):
+        old = self.load(File("stop").map(site=0).read(0x100).add("unmap", CPU, 0x80000))
+        self.assertEqual((old.older, old.mappings, old.open), ([(BAR5, 0x80000)], [], []))
+        self.assertEqual([a.kind for a in old.accesses if a.kind != "range"], ["read", "unmap"])
+        self.assertEqual(ar.check(old, self.rules("read BAR5+0x100-BAR5+0x103"), closed=True), [])
+        self.assertEqual(ar.check(self.load(File("add", ranges=[]).map(site=0)), None), [])
+        self.assertTrue(ar.check(self.load(File("add", ranges=[]).map(site=0)), None, closed=True))
 
     def test_a_mapping_that_stays_is_found_on_request(self):
         rules = self.rules("map BAR5+0x0-BAR5+0x7FFFF")

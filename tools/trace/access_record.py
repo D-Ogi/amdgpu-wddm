@@ -11,9 +11,11 @@
 An address in a memory range of the device prints as BAR0, BAR2 or BAR5 plus an offset, when the device has the three
 ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical.
 
-`compare` takes each thread by itself, in the order of their first access, because the interleaving of two threads is
-not the same in two runs. A run of equal reads of one address (a poll), with its stalls and sleeps, counts as one read.
-The place in the code, the time and the processor do not count. The values of reads count only with --reads.
+`compare` takes each thread by itself, because the interleaving of two threads is not the same in two runs, and the
+thread that starts first is not the same either. A run of equal reads of one address (a poll), with its stalls and
+sleeps, counts as one read. The place in the code, the time and the processor do not count. The values of reads count
+only with --reads. The number and the order of the accesses of interrupts, DPCs and code at device IRQL depend on the
+time, so only the set of their kinds and places is compared, without their values.
 
 The list of `check` has one rule for each line, `#` starts a comment:
   read|write|map|physical-copy  <place>[-<last place>]     a place is BAR5+0x1234 or a physical address
@@ -21,12 +23,13 @@ The list of `check` has one rule for each line, `#` starts a comment:
   port-read|port-write|bus-data  <number>[-<last number>]
 An access passes when one rule holds all of its bytes, so a rule with one place permits one byte: a register is
 `read BAR5+0x100-BAR5+0x103`. A mapping counts with its whole length, and one that failed counts too. Stalls, sleeps,
-unmaps and the memory ranges themselves need no rule. A recording that lost records never passes."""
+unmaps, the memory ranges themselves and a mapping that is older than the recording need no rule. A recording that lost
+records never passes."""
 import argparse
 import struct
 import subprocess
 import sys
-from collections import OrderedDict, namedtuple
+from collections import Counter, OrderedDict, namedtuple
 from pathlib import Path
 
 MAGIC = 0x43434142
@@ -60,7 +63,8 @@ class Recording:
         self.path = str(path)
         self.header = Header(count, lost, maps_lost, status, driver, begin, entry.split(b"\0")[0].decode("ascii"))
         self.ranges = []                        # (physical, bytes, name)
-        self.mappings = []                      # (physical, bytes) in the order of the recording
+        self.older = []                         # (physical, bytes) of the mappings from before the recording
+        self.mappings = []                      # the same for the ones of this entry, in their order
         self.open = []                          # the same for the mappings that are left at the end
         raw = [RECORD.unpack_from(data, HEADER.size + i * RECORD.size) for i in range(count)]
         memory = [(r[7], r[8]) for r in raw if KINDS.get(r[1]) == "range"]
@@ -84,6 +88,7 @@ class Recording:
             if name is None:
                 raise ValueError(f"{self.path}: record {index} has the unknown kind {kind}")
             place = f"0x{address:X}"
+            older = site == 0                   # only a mapping from before the recording has no place in the code
             if name == "map":
                 started[thread, address] = value
                 place = self.place(value)
@@ -95,7 +100,7 @@ class Recording:
                 place = self.place(physical)
                 if address:
                     live[address] = (physical, value)
-                    self.mappings.append(live[address])
+                    (self.older if older else self.mappings).append(live[address])
             elif name == "unmap":
                 place = self.place(live.pop(address)[0]) if address in live else "?" + place
             elif name in ("read", "write"):
@@ -112,7 +117,8 @@ class Recording:
                 place = f"0x{offset:X}" if space == 0 else f"{space}:0x{offset:X}"
             elif name in WAITS:
                 place = "-"
-            accesses.append(Access(index, thread, name, width, irql, processor, time, site, place, value))
+            if not (older and name in ("map", "map-bytes")):
+                accesses.append(Access(index, thread, name, width, irql, processor, time, site, place, value))
         if started and not self.header.lost:
             raise ValueError(f"{self.path}: a mapping has no length")
         self.open = list(live.values())
@@ -126,11 +132,14 @@ def extent(access):
 
 
 def sequences(recording, reads):
-    """The accesses of each thread as (kind, width, place, value), one list for each thread in the order of their first
-    access. A poll is one read: its last value counts with `reads`."""
-    threads = OrderedDict()
+    """The accesses of each thread as [(kind, width, place, value), record], one list for each thread, and the set of the
+    accesses that have no thread. A poll is one read: its last value counts with `reads`."""
+    threads, loose = OrderedDict(), set()
     for a in recording.accesses:
         if a.kind in WAITS or a.kind == "range":
+            continue
+        if a.thread == 0:
+            loose.add((a.kind, a.width, a.place, None))
             continue
         steps = threads.setdefault(a.thread, [])
         value = a.value if a.kind not in READS or reads else None
@@ -139,7 +148,7 @@ def sequences(recording, reads):
             steps[-1] = (step, a.index)
         else:
             steps.append((step, a.index))
-    return list(threads.values())
+    return list(threads.values()), loose
 
 
 def text(step):
@@ -155,15 +164,26 @@ def compare(a, b, reads=False):
             lines.append(f"{r.path}: {r.header.lost} records and {r.header.maps_lost} mappings are lost")
     if a.header.entry != b.header.entry or a.header.status != b.header.status:
         lines.append(f"entry {a.header.entry} 0x{a.header.status:08X} against {b.header.entry} 0x{b.header.status:08X}")
-    left, right = sequences(a, reads), sequences(b, reads)
+    before = [Counter((r.place(start), size) for start, size in r.older) for r in (a, b)]
+    if before[0] != before[1]:
+        lines.append(f"older mappings: {sorted(before[0].elements())} against {sorted(before[1].elements())}")
+    (left, loose), (right, other) = sequences(a, reads), sequences(b, reads)
+    for r, only in ((a, loose - other), (b, other - loose)):
+        lines += [f"without a thread, only in {r.path}: {text(step)}" for step in sorted(only, key=text)]
     if len(left) != len(right):
         lines.append(f"{len(left)} threads against {len(right)}")
+    # The threads with the same work go first, and what is left is compared in the order of the first access.
+    for x in list(left):
+        y = next((y for y in right if [step for step, _ in x] == [step for step, _ in y]), None)
+        if y is not None:
+            left.remove(x)
+            right.remove(y)
     for number, (x, y) in enumerate(zip(left, right)):
         for i in range(max(len(x), len(y))):
             p = x[i] if i < len(x) else None
             q = y[i] if i < len(y) else None
             if p is None or q is None or p[0] != q[0]:
-                lines.append(f"thread {number}, step {i}: "
+                lines.append(f"different thread {number}, step {i}: "
                              + (f"{text(p[0])} (record {p[1]})" if p else "no more accesses") + " against "
                              + (f"{text(q[0])} (record {q[1]})" if q else "no more accesses"))
                 break
@@ -237,7 +257,8 @@ def summary(recording, image=None):
            f"driver 0x{h.driver:X}")
     for physical, size, name in recording.ranges:
         yield f"range {name}: 0x{physical:X}, 0x{size:X} bytes"
-    for title, mappings in (("mapping", recording.mappings), ("still mapped at the end:", recording.open)):
+    for title, mappings in (("mapped before:", recording.older), ("mapping", recording.mappings),
+                            ("still mapped at the end:", recording.open)):
         for physical, size in mappings:
             yield f"{title} {recording.place(physical)}, 0x{size:X} bytes"
     counts, places = OrderedDict(), OrderedDict()

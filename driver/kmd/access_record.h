@@ -5,10 +5,13 @@
  * start on a new GPU writes nothing outside of its list, and a pure move of code leaves the sequence of accesses as
  * it was. access_record.c records the accesses, tools/trace/access_record.py reads the file and compares.
  *
- * The file is one BC250_ACCESS_HEADER and then Records records, in the order in which the accesses began (a write is
- * recorded before it goes out, a read after it came back). Addresses are the CPU addresses that the driver used. The
- * BC250_ACCESS_MAP records give the physical address behind each of them, and the BC250_ACCESS_RANGE records the
- * memory ranges of the device, so the reader can print "BAR5 + offset". Pure C, no includes. */
+ * The packets of the rings, the queue descriptors and the page tables are memory and not accesses to a register. They
+ * are not in the recording, so the proof for a move of the code that writes them needs more than this file.
+ *
+ * The file is one BC250_ACCESS_HEADER and then Records records. A write is recorded just before it goes out and a read
+ * just after it came back, so the records of one thread have its order. Addresses are the CPU addresses that the driver
+ * used. The BC250_ACCESS_MAP records give the physical address behind each of them, and the BC250_ACCESS_RANGE records
+ * the memory ranges of the device, so the reader can print "BAR5 + offset". Pure C, no includes. */
 #ifndef BC250_ACCESS_RECORD_H
 #define BC250_ACCESS_RECORD_H
 
@@ -24,8 +27,9 @@
 #define BC250_ACCESS_PORT_WRITE 4u          /* the I/O port, the value written */
 #define BC250_ACCESS_CONFIG_READ 5u         /* the space (DXGK_WHICHSPACE_*) << 32 | offset, the value (Width 0: bytes) */
 #define BC250_ACCESS_CONFIG_WRITE 6u        /* the same */
-#define BC250_ACCESS_BUS_DATA 7u            /* HalGetBusDataByOffset: the bus data type << 32 | offset, the value */
-#define BC250_ACCESS_MAP 8u                 /* the CPU address (0 = the mapping failed), the physical address */
+#define BC250_ACCESS_BUS_DATA 7u            /* HalGetBusDataByOffset: the bus data type << 32 | slot + offset, the value */
+#define BC250_ACCESS_MAP 8u                 /* the CPU address (0 = the mapping failed), the physical address. Site 0: the */
+                                            /* mapping is older than the recording */
 #define BC250_ACCESS_MAP_BYTES 9u           /* the CPU address, the length: always the next record of that thread */
 #define BC250_ACCESS_UNMAP 10u              /* the CPU address, the length */
 #define BC250_ACCESS_STALL 11u              /* 0, microseconds of KeStallExecutionProcessor */
@@ -34,7 +38,7 @@
 #define BC250_ACCESS_RANGE 14u              /* the physical address of a memory range of the device, its length */
 
 typedef struct _BC250_ACCESS_RECORD {
-    unsigned Thread;
+    unsigned Thread;                        /* 0 = an interrupt, a DPC, or a thread at device IRQL */
     unsigned char Kind;
     unsigned char Width;                    /* bytes of the access; 0 = more than 8, and Value is the byte count */
     unsigned char Irql;

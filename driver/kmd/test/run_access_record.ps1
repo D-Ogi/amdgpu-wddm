@@ -8,8 +8,11 @@
 #   writers  the buffer is freed while another thread is in the recorder
 #   owner    an entry inside another one ends its recording
 #   maps     the mappings of an earlier entry are missing in the recording
+#   begin    a recording takes the mappings over, and records the new ones a moment later
+#   unmap    an unmap is recorded before the lock, so a recording can begin with a mapping that is gone
+#   borrow   an access of an interrupt or a DPC has the number of the thread below it
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','owner','maps')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','owner','maps','begin','unmap','borrow')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -25,6 +28,9 @@ switch($Mutation) {
     'writers' {$source=Edit $source 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) return;' ''}
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
     'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
+    'begin'   {$source=Edit $source "    InterlockedExchange(&g_Access.On, 1);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedExchange(&g_Access.On, 1);`n"}
+    'unmap'   {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n    AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);`n" "    AccessAdd(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress());`n    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n"}
+    'borrow'  {$source=Edit $source 'Irql > DISPATCH_LEVEL || KeIsExecutingDpc() ? 0 : HandleToULong(PsGetCurrentThreadId())' 'HandleToULong(PsGetCurrentThreadId())'}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"

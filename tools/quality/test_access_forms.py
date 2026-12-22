@@ -14,7 +14,7 @@ KMD = '#include "bc250kmd.h"\n'
 class Rules(unittest.TestCase):
     def found(self, **files):
         tree = {af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);"}
-        tree.update({"driver/kmd/" + name.replace("_h", ".h").replace("_c", ".c"): text for name, text in files.items()})
+        tree.update({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()})
         return af.check(tree)
 
     def test_a_recorded_function_behind_the_hook_is_accepted(self):
@@ -26,6 +26,17 @@ class Rules(unittest.TestCase):
                      "HalSetBusDataByOffset(a, b)", "MmMapIoSpace(p, 4, 0)", "Interface.DxgkCbMapMemory(h)",
                      "__readmsr(0x10)", "ZwMapViewOfSection(h)", "READ_PORT_ULONG(p)", "READ_REGISTER_NOFENCE_ULONG(p)"):
             self.assertTrue(self.found(a_c=KMD + f"x = {form};"), form)
+
+    def test_a_recorded_function_without_its_arguments_is_refused(self):
+        for text in ("x = (READ_REGISTER_ULONG)(p);", "stall = KeStallExecutionProcessor;", "use(&KeStallExecutionProcessor);",
+                     "#undef READ_REGISTER_ULONG\n"):
+            self.assertTrue(self.found(a_c=KMD + text), text)
+        self.assertEqual(self.found(a_c=KMD + "x = READ_REGISTER_ULONG\n    (p); KeStallExecutionProcessor (1);"), [])
+
+    def test_an_included_part_counts_like_a_header(self):
+        self.assertTrue(self.found(part_inc="READ_REGISTER_USHORT(p);"))
+        self.assertTrue(self.found(part_inc="KeStallExecutionProcessor(1);", a_c='#include "part.inc"\n'))
+        self.assertEqual(self.found(part_inc="KeStallExecutionProcessor(1);", a_c=KMD + '#include "part.inc"\n'), [])
 
     def test_comments_and_strings_do_not_count(self):
         self.assertEqual(self.found(a_c=KMD + '// READ_REGISTER_USHORT\n/* __outbyte\n */ x("MmMapIoSpace");'), [])

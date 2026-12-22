@@ -80,13 +80,13 @@ static void WRITE_REGISTER_ULONG64(volatile ULONG64* r, ULONG64 v) { Stored(); *
 static UCHAR READ_PORT_UCHAR(PUCHAR p) { return ports[(ULONG_PTR)p & 0xFF]; }
 static void WRITE_PORT_UCHAR(PUCHAR p, UCHAR v) { Stored(); ports[(ULONG_PTR)p & 0xFF] = v; }
 static BOOL mapFails;
-static unsigned maps, unmaps, stalls, sleeps, copies;
+static unsigned stalls, sleeps, copies;
 static PVOID MmMapIoSpaceEx(PHYSICAL_ADDRESS p, SIZE_T bytes, ULONG protect)
 {
-    (void)bytes; (void)protect; maps++;
+    (void)bytes; (void)protect;
     return mapFails ? NULL : (PVOID)((UCHAR*)registers + (p.QuadPart & 0xFF));
 }
-static void MmUnmapIoSpace(PVOID base, SIZE_T bytes) { (void)base; (void)bytes; unmaps++; }
+static void MmUnmapIoSpace(PVOID base, SIZE_T bytes) { (void)base; (void)bytes; }
 static ULONG HalGetBusDataByOffset(BUS_DATA_TYPE type, ULONG bus, ULONG slot, PVOID buffer, ULONG offset, ULONG length)
 {
     (void)type; (void)bus; (void)offset;
@@ -147,7 +147,9 @@ static LARGE_INTEGER CounterRead(LARGE_INTEGER* frequency)
 #define PsGetCurrentThreadId() ((HANDLE)(ULONG_PTR)GetCurrentThreadId())
 #define HandleToULong(h) ((ULONG)(ULONG_PTR)(h))
 static UCHAR irqlNow;
+static BOOL dpcNow;
 #define KeGetCurrentIrql() irqlNow
+#define KeIsExecutingDpc() dpcNow
 #define KeGetCurrentProcessorNumberEx(p) GetCurrentProcessorNumber()
 #define KeInitializeSpinLock(l) (*(l) = 0)
 static void LockTake(KSPIN_LOCK* l, KIRQL* old) { *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) YieldProcessor(); }
@@ -374,6 +376,28 @@ static void ReadsThatFail(void)
     CHECK(IS(0, 0, BC250_ACCESS_CONFIG_READ, 4, 0x10, 0) && IS(0, 1, BC250_ACCESS_CONFIG_READ, 0, 0x20, 32));
 }
 
+/* An interrupt and a DPC run on the thread that they find. Its number is then not in the record, and the IRQL is. */
+static void Borrowed(void)
+{
+    ReadOne();
+    irqlNow = DISPATCH_LEVEL; ReadOne();                /* the thread itself, with a spin lock */
+    dpcNow = TRUE; ReadOne(); dpcNow = FALSE;
+    irqlNow = 11; ReadOne(); irqlNow = 0;
+}
+static void WithoutThread(void)
+{
+    static const UCHAR irql[4] = {0, DISPATCH_LEVEL, DISPATCH_LEVEL, 11};
+    unsigned i;
+    ForgetFiles();
+    startBody = Borrowed;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 6);
+    startBody = NULL;
+    for (i = 0; i < 4; i++) {
+        CHECK(Record(0, 2 + i)->Kind == BC250_ACCESS_READ && Record(0, 2 + i)->Irql == irql[i]);
+        CHECK(Record(0, 2 + i)->Thread == (i < 2 ? GetCurrentThreadId() : 0));
+    }
+}
+
 /* The mapping of the start is in the recording of the stop, and gone after its unmap. */
 static void LiveMappings(void)
 {
@@ -385,6 +409,7 @@ static void LiveMappings(void)
     CHECK(files[0].Head.Records == 4 && files[1].Head.Records == 0);
     CHECK(IS(0, 0, BC250_ACCESS_MAP, 0, base, BAR5) && IS(0, 1, BC250_ACCESS_MAP_BYTES, 0, base, 0x80000));
     CHECK(IS(0, 2, BC250_ACCESS_READ, 4, base + 8, 0xCAFE0002) && IS(0, 3, BC250_ACCESS_UNMAP, 0, base, 0x80000));
+    CHECK(Record(0, 0)->Site == 0 && Record(0, 1)->Site == 0 && Record(0, 2)->Site != 0 && Record(0, 3)->Site != 0);
 }
 
 /* One file for an entry with another one inside. */
@@ -472,6 +497,45 @@ static void Threads(void)
     startBody = NULL;
 }
 
+/* Threads that map, read and unmap while recordings begin. Each address of a recording must be known in it: a mapping
+ * is there one time, as an older one or as a call of its own, and it is gone when its unmap was before the begin. */
+enum { MAPPERS = 8 };
+static DWORD WINAPI Mapper(void* p)
+{
+    PHYSICAL_ADDRESS physical;
+    physical.QuadPart = (LONGLONG)(BAR5 + 8 * (ULONG_PTR)p);
+    while (threadsRun) {
+        volatile ULONG* own = (volatile ULONG*)MmMapIoSpaceEx(physical, 8, 0);
+        (void)READ_REGISTER_ULONG(own);
+        MmUnmapIoSpace((PVOID)own, 8);
+    }
+    return 0;
+}
+static void MappingsAtTheBegin(void)
+{
+    HANDLE h[MAPPERS];
+    unsigned i, round, twice = 0, unknown = 0, older = 0;
+    threadsRun = 1; startBody = WaitForSome;
+    for (i = 0; i < MAPPERS; i++) h[i] = CreateThread(NULL, 0, Mapper, (void*)(ULONG_PTR)i, 0, NULL);
+    for (round = 0; round < 40; round++) {
+        BOOL live[MAPPERS] = {0};
+        ForgetFiles();
+        CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
+        for (i = 0; i < files[0].Head.Records; i++) {
+            const BC250_ACCESS_RECORD* r = &files[0].Records[i];
+            BOOL* state = &live[(r->Address - (ULONG_PTR)registers) / 8 % MAPPERS];
+            if (r->Kind == BC250_ACCESS_MAP) { twice += *state; older += r->Site == 0; *state = TRUE; }
+            if (r->Kind == BC250_ACCESS_READ || r->Kind == BC250_ACCESS_UNMAP) unknown += !*state;
+            if (r->Kind == BC250_ACCESS_UNMAP) *state = FALSE;
+        }
+    }
+    CHECK(twice == 0 && unknown == 0);
+    CHECK(older != 0);                          /* the case was there */
+    threadsRun = 0; startBody = NULL;
+    WaitForMultipleObjects(MAPPERS, h, TRUE, INFINITE);
+    for (i = 0; i < MAPPERS; i++) CloseHandle(h[i]);
+}
+
 /* A writer that stands still inside the recorder: the buffer must stay. */
 static DWORD WINAPI Stuck(void* p) { (void)p; (void)READ_REGISTER_ULONG(&mapped[1]); return 0; }
 static HANDLE stuck;
@@ -521,12 +585,14 @@ int main(void)
     AccessRecordEnable(1);
     RefusedAdd();
     EachForm();
+    WithoutThread();
     LiveMappings();
     ReadsThatFail();
     Nested();
     Failures();
     Full();
     Threads();
+    MappingsAtTheBegin();
     StuckWriter();
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
