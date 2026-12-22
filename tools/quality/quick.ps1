@@ -567,6 +567,13 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'start-admission-size-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-size-control" -Mutation size }
  Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
  Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
+ Check 'ip-discovery' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ip_discovery.ps1" -Root $Workspace -Out "$Out\ip-discovery" }
+ Check 'ip-discovery-controls' {
+     foreach($rule in @('image','table','end','record','die','cut','vcn','variant','wide')){
+         & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ip_discovery.ps1" -Root $Workspace -Out "$Out\ip-discovery-controls\$rule" -Mutation $rule
+         if($LASTEXITCODE -ne 0){ exit 1 }
+     }
+ }
  Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }
  Check 'access-record-reader' { $env:TEMP=(New-Item -ItemType Directory -Force "$Out\access-record-reader").FullName; $env:TMP=$env:TEMP; & python -B -m unittest discover -s "$repo\tools\trace" -p 'test_access_record.py' }
  Check 'access-record' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record" }

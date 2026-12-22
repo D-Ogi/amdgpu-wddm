@@ -5,10 +5,10 @@ the kernel keeps under `asic_reg/<block>/` sit here by their bare name, and the 
 that include them as `"gc/gc_10_1_0_offset.h"` reach them through one-line forwarding headers in
 `driver/shim/include/`.
 
-All 28 files in this directory are verified byte-for-byte against Linux **v7.3**, commit
+All 29 files in this directory are verified byte-for-byte against Linux **v7.3**, commit
 `c03c1a14507dfaf8b856c2608f9ac216021fc222`. Twenty-six files were unchanged since **v6.18**
-(`7d0a66e4bb9081d75c82ec4957c50034cb0ea449`). Two headers (`soc15_hw_ip.h` and `soc15_ih_clientid.h`)
-were updated from **v7.3** (`c03c1a14507d`). The check is one command per file:
+(`7d0a66e4bb9081d75c82ec4957c50034cb0ea449`). Three headers (`soc15_hw_ip.h`, `soc15_ih_clientid.h`
+and `discovery.h`) come from **v7.3** (`c03c1a14507d`). The check is one command per file:
 
 ```
 git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/<path> | sha256sum
@@ -34,6 +34,7 @@ git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/<path> | sha256sum
 | `mmhub_2_0_0_default.h` | `drivers/gpu/drm/amd/include/asic_reg/mmhub/` | `7d0a66e4bb90` (v6.18) | yes (verified) |
 | `navi10_enum.h` | `drivers/gpu/drm/amd/include/` | `7d0a66e4bb90` (v6.18) | yes (verified) |
 | `soc15_hw_ip.h` | `drivers/gpu/drm/amd/include/` | `c03c1a14507d` (v7.3) | is v7.3 |
+| `discovery.h` | `drivers/gpu/drm/amd/include/` | `c03c1a14507d` (v7.3) | is v7.3 |
 | `nbio_2_3_sh_mask.h` | `drivers/gpu/drm/amd/include/asic_reg/nbio/` | `7d0a66e4bb90` (v6.18) | yes (verified) |
 | `osssys_5_0_0_sh_mask.h` | `drivers/gpu/drm/amd/include/asic_reg/oss/` | `7d0a66e4bb90` (v6.18) | yes (verified) |
 | `soc15_ih_clientid.h` | `drivers/gpu/drm/amd/include/` | `c03c1a14507d` (v7.3) | is v7.3 |
@@ -43,7 +44,7 @@ git -C <linux checkout> show v7.3:drivers/gpu/drm/amd/<path> | sha256sum
 | `navi10_sdma_pkt_open.h` | `drivers/gpu/drm/amd/amdgpu/` | `7d0a66e4bb90` (v6.18) | yes (verified) |
 
 License: MIT, with the full permission notice at the top of every file, Copyright Advanced Micro
-Devices, Inc. Checked file by file on 2026-09-21 and 2026-12-20.
+Devices, Inc. Checked file by file on 2026-09-21, 2026-12-20 and 2026-12-22 (`discovery.h`).
 
 Which header version belongs to which IP block on Cyan Skillfish was taken from the `#include` lines
 of `gfx_v10_0.c`, `gmc_v10_0.c`, `mmhub_v2_0.c`, `navi10_ih.c`, `psp_v11_0_8.c` and `nv.c`. The
@@ -70,7 +71,9 @@ Who uses what:
 - `navi10_enum.h` - the memory-type enum (`MTYPE_UC`) the TLB setup uses, and `VGT_EVENT_TYPE`,
   whose `CACHE_FLUSH_AND_INV_TS_EVENT` is the event `bc250_gfx_emit_fence()` puts in its
   `RELEASE_MEM`. `gfx_v10_0.c` reads it from the same header.
-- `soc15_hw_ip.h` - hardware IP ids, included by `cyan_skillfish_reg_init.c`.
+- `soc15_hw_ip.h` - hardware IP ids, included by `cyan_skillfish_reg_init.c` and `driver/kmd/ip_discovery.c`.
+- `discovery.h` - the layout of the IP discovery table. `driver/kmd/ip_discovery.c` checks the table of the
+  card with it.
 - `osssys_5_0_0_sh_mask.h` - added for M6: the `IH_RB_CNTL`, `IH_RB_WPTR` and `IH_DOORBELL_RPTR`
   field definitions `driver/shim/bc250_ih.c` sets through `REG_SET_FIELD`.
 - `soc15_ih_clientid.h`, `irqsrcs_gfx_10_1.h`, `irqsrcs_sdma0_5_0.h`, `irqsrcs_sdma1_5_0.h` - added
