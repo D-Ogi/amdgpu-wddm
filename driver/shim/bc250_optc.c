@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux 7d0a66e4, optc1 timing and optc2 enable used by DCN201.
 #include "bc250_optc.h"

@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Per-application graphics settings in the D3D11 and D3D12 shells: the values of app-settings-core.h once per
 // process, their log lines, and what the shells do with them (present sync interval, frame rate limit, engine
 // options). Contract and per-setting status: docs/design/per-app-graphics-settings.md.

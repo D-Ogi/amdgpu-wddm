@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Extract AMD's scaler viewport/phase function and its fixed-point dependencies."""
 import argparse

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: DMA_DATA packet order follows Mesa radv_cp_dma.c (MIT).
 // Full-range GPU readback after explicit eviction; residency status alone is not relocation proof.

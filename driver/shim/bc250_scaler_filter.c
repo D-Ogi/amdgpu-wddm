@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // PROVENANCE: generated/dc_scaler_filters.inc is Linux amdgpu DC, MIT,

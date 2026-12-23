@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "0657235a6e866e10f3af87d88b0d5eea2ea21549",
+ "head": "f9ccdb8d0c410c0081f3492c8a1c95afe0589835",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,9 +9,9 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5577,
-  "mixed": 68,
-  "foreign": 116
+  "ours": 5561,
+  "mixed": 81,
+  "foreign": 120
  },
  "files": {
   ".editorconfig": {
@@ -2732,8 +2732,8 @@
   },
   "driver/kmd/chip_table_gen.h": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the generator reads from the Linux sources (reviewed by hand)"
   },
   "driver/kmd/connection_change.c": {
    "state": "tracked",
@@ -3742,8 +3742,8 @@
   },
   "driver/kmd/scl_filter_4tap_64p_upscale.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/kmd/sequence.c": {
    "state": "tracked",
@@ -6402,8 +6402,8 @@
   },
   "driver/shim/dml201/bbox.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "foreign",
+   "reason": "the numbers of AMD DCN201 without a change, and the extractor that wrote them is not in this file (reviewed by hand)"
   },
   "driver/shim/dml201/dc_features.h": {
    "state": "tracked",
@@ -6777,8 +6777,8 @@
   },
   "driver/shim/dp_phy_pattern.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/dp_stream.inc": {
    "state": "tracked",
@@ -6792,8 +6792,8 @@
   },
   "driver/shim/dp_stream_registers.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/dp_stream_registers.json": {
    "state": "tracked",
@@ -6867,8 +6867,8 @@
   },
   "driver/shim/generated/gfx10_golden_cyan_skillfish.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "foreign",
+   "reason": "the golden register settings of AMD without a change, and the file states the MIT terms itself (reviewed by hand)"
   },
   "driver/shim/generated/rlc_cg_flags.h": {
    "state": "tracked",
@@ -6878,13 +6878,13 @@
   },
   "driver/shim/generated/sdma5_golden_cyan_skillfish.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "foreign",
+   "reason": "the golden register settings of AMD without a change (reviewed by hand)"
   },
   "driver/shim/generated/smu_registers.h": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are AMD register offsets, which regcalc reads from the AMD headers of the IP (reviewed by hand)"
   },
   "driver/shim/hdmi_audio.inc": {
    "state": "tracked",
@@ -6908,8 +6908,8 @@
   },
   "driver/shim/hdmi_link_policy.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/hdmi_link_policy.json": {
    "state": "tracked",
@@ -7141,8 +7141,8 @@
   },
   "driver/shim/link_clock_ports.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/link_command_layouts.inc": {
    "state": "tracked",
@@ -7151,8 +7151,8 @@
   },
   "driver/shim/link_control_masks.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/link_detection.inc": {
    "state": "tracked",
@@ -7167,8 +7167,8 @@
   },
   "driver/shim/optc_registers.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/optc_registers.json": {
    "state": "tracked",
@@ -7192,8 +7192,8 @@
   },
   "driver/shim/pipe_did.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/pipe_encoder.inc": {
    "state": "tracked",
@@ -7232,13 +7232,13 @@
   },
   "driver/shim/pipe_hubp_remap.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/pipe_layouts.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/pipe_mpc201.inc": {
    "state": "tracked",
@@ -7257,8 +7257,8 @@
   },
   "driver/shim/pipe_registers.inc": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
   },
   "driver/shim/pipe_registers.json": {
    "state": "tracked",
@@ -21423,8 +21423,8 @@
   },
   "tools/quality/third_party/ste_lint.py": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "foreign",
+   "reason": "the vendored ASD-STE100 linter of Dustin Yuchen Teng, MIT, with its licence text next to it (reviewed by hand)"
   },
   "tools/quality/winforms_labels.py": {
    "state": "tracked",
@@ -22433,6 +22433,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/rust-budget/main.rs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/rust-budget/main.rs.license": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // File identity for the Windows-component test of the AppRouter policy (router-policy.h). Kept apart from the
 // policy because it does I/O. GetModuleFileNameW and GetSystemWindowsDirectoryW return paths as they were spelled:
 // an extended "\\?\" prefix, 8.3 short names or a junction into the Windows directory all defeat a plain prefix

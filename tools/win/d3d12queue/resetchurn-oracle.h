@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Build parameters and the value oracle of the reset churn variant (interactive-resetchurn.h), without D3D, so that
 // resetchurn-test.cpp checks them on their own. Needs the integer types of <windows.h> and includes nothing itself,
 // because interactive.h includes it inside its namespace.

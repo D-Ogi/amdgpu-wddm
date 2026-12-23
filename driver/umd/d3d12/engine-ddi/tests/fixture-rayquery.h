@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Inline ray query fixture of engine-ddi-harness: a DXIL container (cs_6_5, raytracing tier 1.1) without a root
 // signature. Copied unchanged below this comment from the output of dxc from the Windows SDK 10.0.26100
 // (toolchain\nuget\microsoft.windows.sdk.cpp\c\bin\10.0.26100.0\x64\dxc.exe, 1.8.2502.11, SHA-256

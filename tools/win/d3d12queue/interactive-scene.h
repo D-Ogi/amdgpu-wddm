@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Scene variant of the interactive client (build.ps1 -Scene). Included by interactive.h inside namespace
 // interactive, after Session. The "copy" verb then performs this scene, so commands and receipts keep their form.
 //

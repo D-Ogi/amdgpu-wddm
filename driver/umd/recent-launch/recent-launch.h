@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // The recent-launch record of the D3D12 shell and the D3D11 (DXVK) shell: after the first successful outer
 // CreateDevice of a process, one worker thread notes the application in the user's own list, which the control
 // application shows as "recently launched". The format (version 1), the switch and the lock are below.

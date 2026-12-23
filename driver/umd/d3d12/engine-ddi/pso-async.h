@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // engine-ddi: asynchronous pipeline-state compilation (set_pso_policy, engine-ddi.h; BD-158). Off, the create slot
 // translates the description and calls the engine on the calling thread, as it always did. On, the slot keeps every
 // check and every refusal on that thread, puts a deep copy of the description (PsoPlan) into a job, and returns

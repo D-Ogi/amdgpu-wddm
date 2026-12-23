@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // engine-ddi: the entry path experiment (engine-ddi.h, "Entry path"): the direct recording entry's arms and the entry
 // statistics. Shared by engine-ddi's slots and workers and by the shell's timed table entries (native-tables.cpp).
 //

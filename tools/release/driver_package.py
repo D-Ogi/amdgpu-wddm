@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: CC-BY-4.0 AND PolyForm-Noncommercial-1.0.0
 """Build the INF-owned user-mode payload before Inf2Cat, never after signing.
 

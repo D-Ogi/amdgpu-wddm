@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Checked geometry only. No MMIO, allocation, coefficient selection or admission.
 // Adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.

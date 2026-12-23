@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // The D3D12 shell's half of the FSR 4 identity answer (docs/design/fsr4-identity.md): after each device of the
 // process exists, the shell sends the resolved FsrUpgrade setting (app-settings-core.h) and the image's file name to
 // the KMD in one escape (BC250_ESCAPE_SET_PROCESS_POLICY). The KMD keeps both in its process object and answers AMD's

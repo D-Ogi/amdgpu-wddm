@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Typed adapters for WDK 10.0.28000.0 CORE 0095-0119. No table or argument
 // prefix is treated as a different C type. Optional features remain unadvertised.
 #pragma once

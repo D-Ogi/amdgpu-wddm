@@ -96,6 +96,8 @@ SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
 [[annotations]]
 path = [
   "driver/kmd/chip_table_gen.h",
+  "driver/shim/generated/rlc_cg_flags.h",
+  "driver/shim/generated/smu_registers.h",
   "tools/win/bc250kmd_cli/wave_fields.generated.h",
   "driver/kmd/scl_filter_4tap_64p_upscale.inc",
   "driver/shim/dp_phy_pattern.inc",
@@ -119,6 +121,26 @@ SPDX-License-Identifier = "MIT AND PolyForm-Noncommercial-1.0.0"
 # comment that this project added.
 [[annotations]]
 path = ["evidence/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# The provenance notes of the import directories and the platform adapters that stand beside an
+# import. D-Ogi wrote them, and the imported files around them keep the terms of their authors. The
+# entries stand over the entries of those directories, because the first entry that matches a path
+# states the licence of it.
+[[annotations]]
+path = [
+  "driver/amdgpu-import/PROVENANCE.md",
+  "driver/contract/third_party/PROVENANCE.md",
+  "driver/shim/dml201/PROVENANCE.md",
+  "driver/shim/dml201/dm_services.h",
+  "driver/shim/dml201/os_types.h",
+  "third_party/libdrm/PROVENANCE.md",
+  "third_party/linux-amdgpu/PROVENANCE.md",
+  "third_party/rapidcheck/PROVENANCE.md",
+  "tools/quality/third_party/PROVENANCE.md",
+]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"

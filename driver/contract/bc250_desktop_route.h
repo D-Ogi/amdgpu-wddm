@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #pragma once
 // M15.14: the desktop route, as the router in the compositor decided it, for the application shells.
 // User mode only: the router (driver/umd/router/router.cpp) writes it, the D3D12 shell

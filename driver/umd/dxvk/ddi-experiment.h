@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // The experiment switches of the D3D11 shell.
 //
 // Shape and parser are the D3D12 shell's (driver/umd/d3d12/ddi-trace.h): a comma-separated list of lower-case

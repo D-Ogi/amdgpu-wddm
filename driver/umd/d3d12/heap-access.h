@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #pragma once
 // The memory of a runtime-backed heap, from the two words of its description that say where it lives and how the CPU
 // sees it: the memory pool and the CPU page property (BD-405, BD-502).

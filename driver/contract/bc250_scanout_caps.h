@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #pragma once
 // M15.14 increment 2. Optional trailer that follows the adapter identity trailer, which itself follows
 // the unchanged v3 UMDRIVERPRIVATE caps blob. It carries the two start-latched facts the compositor's

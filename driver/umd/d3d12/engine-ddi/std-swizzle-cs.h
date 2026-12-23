@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Internal CS 6.0 bytecode for D3D12 64KB Standard Swizzle encode/decode on cross-adapter textures.
 // Root signature: SRV(t0), UAV(u0), RootConstants(num32BitConstants = 18, b0). NumThreads=(8,8,1).
 // Params (18 x uint32): copyW, copyH, copyD, bpe, linBase, linRowPitch, linSlicePitch,

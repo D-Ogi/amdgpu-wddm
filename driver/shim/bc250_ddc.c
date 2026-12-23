@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: Linux AMD display DC (MIT), v6.18 7d0a66e4; dce_i2c_hw.c.
 // The imported transaction bodies use checked MMIO below. Deviations: one

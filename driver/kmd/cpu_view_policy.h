@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #ifndef BC250_CPU_VIEW_POLICY_H
 #define BC250_CPU_VIEW_POLICY_H
 // The one rule for DXGK_ALLOCATIONINFOFLAGS_WDDM2_0.CpuVisibleOnDemand (d3dkmddi.h, 0x00040000): VidMm then makes the

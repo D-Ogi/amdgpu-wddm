@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #pragma once
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // BD-253, lab flavour only: what a Present or a DXGI Blt wrote, read back from the GPU. The lines tell where the

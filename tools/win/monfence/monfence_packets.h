@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // monfence_packets.h - the PM4 the monitored-fence positive control puts into its indirect buffers, the fence
 // values it writes, and its exit codes. Shared by monfence.c (target) and monfence_host_test.c (development PC).

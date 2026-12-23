@@ -1,5 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // PROVENANCE: fanoush/bc250_memcfg, MIT, 222420fb: block layout, signatures and checksum.
 #include "bc250_uma.h"
 #include <string.h>

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), command_table2.c and DCE112 command helpers, Linux 7d0a66e4.
 #include "bc250_link_atom.h"

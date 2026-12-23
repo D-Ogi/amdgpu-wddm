@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // Conformance variant of the interactive client: three FL 12_1 / DXR 1.1 subtests with exact CPU oracles.
 //
 //   rov          Rasterizer ordered views. 43 overlapping triangles in ONE draw, each pixel covered by 3 to 9 of

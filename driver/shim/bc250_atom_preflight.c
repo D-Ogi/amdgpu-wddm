@@ -1,6 +1,7 @@
 /* PROVENANCE: operand and control-flow grammar from AMD atom.c (MIT), Linux v6.18.
  * This pass adds full control-flow/call-tree validation before the interpreter's
  * first write. The Linux interpreter itself trusts firmware and lacks this pass. */
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include "bc250_atom_preflight.h"
 #include <string.h>

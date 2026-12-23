@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 #pragma once
 #include <d3d12umddi.h>
 // ABI gate for the explicitly supported R8/build0092 diagnostic path, on x64 and on x86 (the WoW64 shell).

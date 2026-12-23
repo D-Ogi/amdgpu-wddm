@@ -1,5 +1,6 @@
 // PROVENANCE: compares against GPUOpen-LibrariesAndSDKs/display-library public headers (MIT).
 // Compile-only gate: the public SDK and our subset must agree in both Windows ABIs.
+// Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 #include <stddef.h>
 namespace sdk {

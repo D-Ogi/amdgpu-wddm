@@ -1,32 +1,20 @@
 {
  "base": "5544e4080ad9d13863be6c2809b627a183d99c6e",
- "head": "dcad0d90cda91f7d703f33c7ee5d8b5f991ebbde",
+ "head": "9e170032e37511970edf9184cf1e59ffbd77b2e1",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
   "5544e4080ad9": 2015
  },
- "added": 62,
+ "added": 63,
  "changed": 38,
  "counts": {
-  "ours": 55,
+  "ours": 56,
   "mixed": 45
  },
  "files": {
-  "CMakeLists.txt": {
-   "state": "changed",
-   "authors": [
-    "D-Ogi"
-   ],
-   "foreign_authors": [],
-   "first_change": "2026-12-15",
-   "last_change": "2026-12-21",
-   "merge_change": true,
-   "class": "mixed",
-   "reason": "the file keeps lines of the upstream version"
-  },
-  "LICENSE.LGPL-2.1": {
+  ".github/pull_request_template.md": {
    "state": "added",
    "authors": [
     "D-Ogi"
@@ -35,9 +23,31 @@
    "first_change": "2026-12-23",
    "last_change": "2026-12-23",
    "class": "ours",
-   "reason": "added by us, no comment form for this file type"
+   "reason": "added by us, no block from the upstream tree"
   },
-  "LICENSE.PolyForm-Noncommercial-1.0.0": {
+  "CMakeLists.txt": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "LICENSE.LGPL-2.1": {
    "state": "added",
    "authors": [
     "D-Ogi"
@@ -88,8 +98,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -100,8 +109,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -112,8 +120,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-08",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-08",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -124,8 +131,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-12",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -136,8 +142,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -160,7 +165,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-17",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -172,8 +177,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-24",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-12",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -184,8 +188,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-24",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-12",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -196,8 +199,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -208,7 +210,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-17",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -220,7 +222,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-17",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -232,8 +234,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -244,7 +245,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-11",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-17",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -256,8 +257,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-15",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-15",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -268,7 +268,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-02",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-13",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -280,8 +280,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-12",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-12",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -292,8 +291,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -304,8 +302,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -316,8 +313,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-27",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -328,8 +324,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -340,8 +335,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-15",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-15",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -352,8 +346,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-11",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-27",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -364,8 +357,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-11",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-11",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -376,8 +368,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -388,8 +379,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -400,8 +390,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-11",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -412,8 +401,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-24",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -424,8 +412,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -436,8 +423,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-11",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -448,8 +434,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-12",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -460,8 +445,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -472,8 +456,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-24",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-24",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -484,8 +467,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -496,8 +478,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -508,8 +489,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-16",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-16",
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -520,8 +500,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -532,8 +511,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -544,8 +522,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -556,8 +533,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "copied_from": {
     "reference/shaders/dxil-builtin/address-folding-edge-cases.comp": 19
    },
@@ -571,8 +547,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "copied_from": {
     "reference/shaders/dxil-builtin/address-folding-edge-cases.ssbo.comp": 27,
     "reference/shaders/dxil-builtin/raw-buffer-vector-load-store-16-64.raw-access-chains.noglsl.native-fp16.sm69.ssbo.comp": 1,
@@ -589,8 +564,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-28",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "copied_from": {
     "reference/shaders/dxil-builtin/wave-multi-prefix-count-bits.comp": 14,
     "reference/shaders/dxil-builtin/wave-multi-prefix-op.comp": 14,
@@ -607,8 +581,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-28",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "copied_from": {
     "reference/shaders/resources/ssbo-minprecision.sm60.ssbo.native-fp16.frag": 17,
     "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.comp": 7,
@@ -625,8 +598,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "copied_from": {
     "reference/shaders/resources/tbuffer.sm66.frag": 3
    },
@@ -640,8 +612,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "copied_from": {
     "reference/shaders/resources/srv-array-raw-buffer.frag": 8,
     "reference/shaders/resources/srv-array-structured-buffer.frag": 8,
@@ -658,8 +629,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "copied_from": {
     "reference/shaders/resources/tbuffer.sm66.frag": 3
    },
@@ -672,9 +642,6 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "first_change": "2026-12-21",
-   "last_change": "2026-12-21",
-   "merge_change": true,
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -684,9 +651,6 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "first_change": "2026-12-21",
-   "last_change": "2026-12-21",
-   "merge_change": true,
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -696,9 +660,6 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "first_change": "2026-12-21",
-   "last_change": "2026-12-21",
-   "merge_change": true,
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -708,9 +669,6 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "first_change": "2026-12-21",
-   "last_change": "2026-12-21",
-   "merge_change": true,
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -721,8 +679,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -733,8 +690,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -745,8 +701,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-28",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -757,8 +712,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-28",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-28",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -769,8 +723,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -781,8 +734,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -793,8 +745,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -805,8 +756,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-24",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -817,8 +767,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-31",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -829,8 +778,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-15",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-15",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -841,8 +789,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -853,8 +800,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -865,8 +811,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -877,8 +822,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -889,8 +833,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-08",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-08",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -901,8 +844,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-10",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-10",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -913,8 +855,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -925,8 +866,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -937,8 +877,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
@@ -949,8 +888,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -961,8 +899,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -973,8 +910,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -985,8 +921,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -997,8 +932,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1009,8 +943,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1021,8 +954,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1033,8 +965,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1045,8 +976,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1057,8 +987,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1069,8 +998,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1081,8 +1009,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-26",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-10-26",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1093,8 +1020,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1105,8 +1031,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-14",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1117,8 +1042,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1129,8 +1053,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1141,8 +1064,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1153,8 +1075,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-17",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1165,8 +1086,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1177,8 +1097,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-14",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1189,8 +1108,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1201,8 +1119,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-13",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-13",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
@@ -1213,8 +1130,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-17",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -1225,8 +1141,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-31",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-15",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -1237,8 +1152,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-12-08",
-   "last_change": "2026-12-21",
-   "merge_change": true,
+   "last_change": "2026-12-08",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   }

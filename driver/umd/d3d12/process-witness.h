@@ -1,6 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-// SPDX-License-Identifier: MIT
 // What else is in the application's process (BD-332): one line per device that names the graphics modules this
 // driver cares about, and a fault witness that writes the first few exceptions of the process into the same log.
 //

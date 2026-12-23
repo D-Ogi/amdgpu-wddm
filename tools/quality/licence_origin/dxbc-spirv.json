@@ -1,20 +1,20 @@
 {
  "base": "2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f",
- "head": "c381440e5edc0171301f759ae3378794ada81e89",
+ "head": "25adfab2b71a5316cc289405a49aee4eb8fdeb8a",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
   "2ecf5bc90a18": 170
  },
- "added": 4,
+ "added": 6,
  "changed": 16,
  "counts": {
-  "ours": 4,
+  "ours": 6,
   "mixed": 16
  },
  "files": {
-  "LICENSE.LGPL-2.1": {
+  ".github/pull_request_template.md": {
    "state": "added",
    "authors": [
     "D-Ogi"
@@ -23,7 +23,18 @@
    "first_change": "2026-12-23",
    "last_change": "2026-12-23",
    "class": "ours",
-   "reason": "added by us, no comment form for this file type"
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
   },
   "LICENSE.PolyForm-Noncommercial-1.0.0": {
    "state": "added",
@@ -58,6 +69,17 @@
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
+  "REUSE.toml": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
   "dxbc/dxbc_io_map.cpp": {
    "state": "changed",
    "authors": [
@@ -65,8 +87,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-09-30",
-   "merge_change": true,
+   "last_change": "2026-09-28",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -77,8 +98,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-09-30",
-   "merge_change": true,
+   "last_change": "2026-09-28",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
@@ -179,8 +199,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-09-30",
-   "merge_change": true,
+   "last_change": "2026-09-28",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
