@@ -44,7 +44,8 @@ HEADER = "# What is in this package"
 FOREIGN = "see `THIRD-PARTY.md`"
 ROW = re.compile(r"^\| `([^`]+)` \| ([^|]*) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|$")
 REPO_ROW = re.compile(r"^\| `([^`]+)` \| <(https://[^>]+)> \| `([0-9a-f]{7,40})` \|$")
-COMMIT = re.compile(r"`([0-9a-f]{7,40})`")
+# The last cell of a row of a file that this project built: the repository and the commit together.
+SOURCE_CELL = re.compile(r"^`([^`]+)` `([0-9a-f]{7,40})`$")
 LICENCE_FILE = re.compile(r"^\| `licenses/([\w.+-]+)` \|", re.M)
 
 
@@ -395,6 +396,33 @@ def top_files(manifest: dict) -> list[str]:
             for record in (setup, setup.get("config") or {}) if record.get("file")]
 
 
+def expected_rows(manifest: dict) -> dict[str, dict]:
+    """What the table must say about each file, out of manifest.json.
+
+    The path alone was the whole identity of a row, so a row with the role, the version or the
+    source of another file passed. The record of a file here holds what the writer of the table
+    puts in its row, except the licence, which comes from the data file of the licences.
+    """
+    version = str(manifest.get("version", ""))
+    out: dict[str, dict] = {}
+    for component in manifest.get("components", []):
+        in_package = bool(component["package_path"])
+        path = component["package_path"] or component.get("install_path", "").replace("\\", "/")
+        role = str(component.get("role", ""))
+        out[path] = {"role": role if in_package else f"{role} (downloaded)",
+                     "version": str(component.get("version") or version),
+                     "downloaded": not in_package}
+    for entry in manifest.get("files", []):
+        path = entry["path"]
+        if path in out or path.startswith("licenses/"):
+            continue
+        out[path] = {"role": package_rule(path)[0], "version": version, "downloaded": False}
+    for path in ["CONTENTS.md", "manifest.json", *top_files(manifest)]:
+        out.setdefault(path, {"role": package_rule(path)[0], "version": version,
+                              "downloaded": False})
+    return out
+
+
 def check(package: Path, contents: Path) -> list[str]:
     """Every link of the document, without the network."""
     problems: list[str] = link_check(package)
@@ -406,8 +434,9 @@ def check(package: Path, contents: Path) -> list[str]:
     known_files = {entry["path"] for entry in manifest.get("files", [])}
     known_components = {component["package_path"] for component in manifest.get("components", [])
                         if component["package_path"]}
-    repo_commits = {match.group(3) for match in
+    repo_commits = {(match.group(1), match.group(3)) for match in
                     (REPO_ROW.match(line) for line in text.splitlines()) if match}
+    wanted = expected_rows(manifest)
     licence_files = {PurePosixPath(entry["file"]).name for entry in manifest.get("licenses", [])}
     # The path that the build took each file from: THIRD-PARTY.md names a file that way, and the
     # package holds it under its install path, sometimes under another name as well.
@@ -435,12 +464,15 @@ def check(package: Path, contents: Path) -> list[str]:
                 continue
             if path in seen:
                 problems.append(f"the table has more than one row for {path}")
+            seen.add(path)
+            # What the row says of the file, against the record of manifest.json. This stands
+            # before the rest: a row that said "(downloaded)" of a file of the package was read no
+            # further, and the role of that row is the one thing that gives it away.
+            problems += row_says(path, row, wanted.get(path), repo_commits)
             if "(downloaded)" in line:
                 # A file that the installer downloads is not in the package; manifest.json names
                 # it by its install path and the row says so.
-                seen.add(path)
                 continue
-            seen.add(path)
             if (path not in known_components and path not in known_files
                     and path != "manifest.json" and path not in top_files(manifest)):
                 problems.append(f"the row of {path} names a file that manifest.json does not hold")
@@ -450,17 +482,50 @@ def check(package: Path, contents: Path) -> list[str]:
                     and not third_party_names(package, path, source_of.get(path, ""))):
                 problems.append(f"the row of {path} says that the file is not work of this "
                                 f"project, and THIRD-PARTY.md of the package has no row for it")
-            for commit in COMMIT.findall(line):
-                if not any(known.startswith(commit) for known in repo_commits):
-                    problems.append(f"the row of {path} names the commit {commit}, "
-                                    f"which no repository of this document names")
     for name in LICENCE_FILE.findall(text):
         if name not in licence_files:
             problems.append(f"licenses/{name} is not a licence text of manifest.json")
         elif not (package / "licenses" / name).is_file():
             problems.append(f"licenses/{name} is not in the package")
+    # The licence texts in the other direction: a text of the package that the last table of the
+    # document passes over leaves a reader with a file in licenses/ and no word of where it is from.
+    named = set(LICENCE_FILE.findall(text))
+    for name in sorted(licence_files - named):
+        problems.append(f"licenses/{name} is a licence text of manifest.json and the document "
+                        f"names no source of it")
     for path in sorted(expected - seen):
         problems.append(f"{path} of this package has no row")
+    return problems
+
+
+def row_says(path: str, row: re.Match, wanted: dict | None,
+             repo_commits: set[tuple[str, str]]) -> list[str]:
+    """Whether one row says of a file what manifest.json says of it.
+
+    The source of a row is read as a pair: a commit of another repository of the same document
+    passed when the two were read one at a time. A row of the table that names no repository names
+    a file that this project did not build, and the role of the file says where it comes from.
+    """
+    problems = []
+    role, version = row.group(2).strip(), row.group(3).strip()
+    if wanted is None:
+        return problems
+    if role != wanted["role"]:
+        problems.append(f"the row of {path} says the role is {role!r} and manifest.json says "
+                        f"{wanted['role']!r}")
+    if version != (wanted["version"] or "-"):
+        problems.append(f"the row of {path} says the version is {version!r} and manifest.json says "
+                        f"{wanted['version'] or '-'!r}")
+    source = row.group(5).strip()
+    pair = SOURCE_CELL.match(source)
+    if pair:
+        repo, commit = pair.group(1), pair.group(2)
+        if not any(name == repo and known.startswith(commit) for name, known in repo_commits):
+            problems.append(f"the row of {path} names {repo} at {commit}, and no row of the table "
+                            f"of the sources names that repository at that commit")
+    elif source != "-" and FOREIGN not in source:
+        problems.append(f"the row of {path} says the source is {source!r}, which is neither a "
+                        f"repository with a commit nor a dash")
     return problems
 
 

@@ -435,6 +435,55 @@ class TheCheck(unittest.TestCase):
         out = self.one(change)
         self.assertTrue(any("other.exe" in problem for problem in out), out)
 
+    def test_a_row_with_the_role_of_another_file_fails(self):
+        """The path was the whole identity of a row, so the other cells could say anything."""
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "payload/tools/helper.ps1" in line)
+            return text.replace(row, row.replace("| tool |", "| kmd |"), 1)
+        out = self.one(change)
+        self.assertTrue(any("says the role is" in problem for problem in out), out)
+
+    def test_a_row_with_another_version_fails(self):
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "payload/kmd/bc250kmd.sys" in line)
+            return text.replace(row, row.replace("41.1.2.3", "41.9.9.9"), 1)
+        out = self.one(change)
+        self.assertTrue(any("says the version is" in problem for problem in out), out)
+
+    def test_a_row_that_names_the_commit_of_another_repository_fails(self):
+        """Both the repository and the commit are known to the document, but not together."""
+        def change(text, files):
+            row = next(line for line in text.splitlines()
+                       if "payload/kmd/d3d12/amdgpu_wddm_radv.dll" in line)
+            said = row.replace("`" + "e" * 12 + "`", "`" + "b" * 12 + "`")
+            return text.replace(row, said, 1)
+        out = self.one(change)
+        self.assertTrue(any("names that repository at that commit" in problem
+                            for problem in out), out)
+
+    def test_a_row_that_says_a_file_of_the_package_is_downloaded_fails(self):
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "payload/tools/helper.ps1" in line)
+            return text.replace(row, row.replace("| tool |", "| tool (downloaded) |"), 1)
+        out = self.one(change)
+        self.assertTrue(any("says the role is" in problem for problem in out), out)
+
+    def test_a_row_that_hides_a_download_of_the_manifest_fails(self):
+        """manifest.json holds no file for such a row, and the role of the row must say why."""
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "(downloaded)" in line)
+            return text.replace(row, row.replace(" (downloaded)", ""), 1)
+        out = self.one(change)
+        self.assertTrue(any("says the role is" in problem and "(downloaded)" in problem
+                            for problem in out), out)
+
+    def test_a_licence_text_of_the_manifest_without_a_row_fails(self):
+        def change(text, files):
+            return "\n".join(line for line in text.splitlines()
+                             if "licenses/amdgpu-wddm-NOTICE.txt" not in line) + "\n"
+        out = self.one(change)
+        self.assertTrue(any("names no source of it" in problem for problem in out), out)
+
     def test_a_licence_text_that_the_package_does_not_hold_fails(self):
         def change(text, files):
             (files / "licenses" / "vkd3d-proton-LGPL-2.1.txt").unlink()
