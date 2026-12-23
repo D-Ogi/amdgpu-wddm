@@ -176,8 +176,8 @@ static inline const BC250_DCN_CAPS* Bc250DcnCapsForPci(unsigned VendorId, unsign
 }
 
 // The row of PCI configuration dword 0 (vendor in the low word, device in the
-// high word), the form in which the device holds its identity. A failed read
-// of the identity is 0, and 0 has no row.
+// high word), the form in which the device holds its identity. A value that is
+// no known device has no row, and 0 is such a value.
 static inline const BC250_DCN_CAPS* Bc250DcnCapsForPciId(unsigned long PciId)
 {
     return Bc250DcnCapsForPci((unsigned)(PciId & 0xFFFFul), (unsigned)((PciId >> 16) & 0xFFFFul));

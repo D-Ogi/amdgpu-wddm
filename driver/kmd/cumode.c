@@ -218,7 +218,7 @@ void CuModePrepare(BC250_DEVICE* Device)
     const BC250_DEVICE_PROFILE* profile;
     struct amdgpu_device* adev = NULL;
     BOOLEAN enabled = FALSE;
-    ULONG pci = 0, bytes = 0, requested;
+    ULONG requested;
     NTSTATUS status;
     KIRQL irql;
 
@@ -230,9 +230,7 @@ void CuModePrepare(BC250_DEVICE* Device)
 
     r->mode_present = QueryPresent(CU_SETTING_MODE, &r->mode);
     requested = r->mode_present ? r->mode : 0;
-    status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &pci, 0,
-                                                sizeof(pci), &bytes);
-    s->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
+    s->PciId = Device->PciId;           // read and compared with the row at this start (pnp.c)
     profile = Device->Profile;          // the row that admitted this device (device_admission.h)
     if (profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
         // No unlocker for this row. Today no device comes here: the rows with this policy (Viola) have no start

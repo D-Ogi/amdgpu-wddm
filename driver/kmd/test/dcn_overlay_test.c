@@ -221,7 +221,7 @@ int main(void)
         CHECK(Bc250DcnCapsPrimaryPlanned(&row,8,0) && Bc250DcnCapsPrimaryPlanned(&row,8,1));
         row.Primary64=BC250_DCN_PRIMARY_NONE; row.Primary32=BC250_DCN_PRIMARY_WITNESS;
         CHECK(!Bc250DcnCapsPrimaryPlanned(&row,4,0) && Bc250DcnCapsPrimaryPlanned(&row,4,1) && !Bc250DcnCapsPrimaryPlanned(&row,8,1));
-        // The device holds configuration dword 0: vendor low, device high. A failed read is 0.
+        // The device holds configuration dword 0: vendor low, device high. 0 is no device.
         CHECK(Bc250DcnCapsForPciId(0x13FE1002ul)==&Bc250DcnCaps201 && Bc250DcnCapsForPciId(0x13DB1002ul)==&Bc250DcnCaps201);
         CHECK(Bc250DcnCapsForPciId(0)==NULL && Bc250DcnCapsForPciId(0x15BF1002ul)==NULL &&
               Bc250DcnCapsForPciId(0x13FE1022ul)==NULL && Bc250DcnCapsForPciId(0x100213FEul)==NULL);

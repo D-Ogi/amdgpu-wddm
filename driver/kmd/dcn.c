@@ -487,7 +487,7 @@ static ULONG DcnPlaneFormatDecodeRegisters(ULONG SurfaceConfig, ULONG HubpretCon
 // the output (dcn20_update_mpcc, dpp201_cnv_setup), and nothing in this driver writes them.
 // BD-407: the format fields and their values are those of one display IP (plane_format.h), so the start reads
 // them only when the row of this device proves a 32-bit primary in another format (dcn_caps.h). A device with
-// no row keeps the firmware's format, and so does a start that could not read its identity (PciId 0, pnp.c).
+// no row keeps the firmware's format.
 // This is the first fact of the plane format rule (plane_format.h Bc250PlaneFormatsOpen), so the flip, the caps
 // trailer and the source mode list follow it.
 void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)

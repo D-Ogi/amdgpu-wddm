@@ -74,8 +74,8 @@ dot product class.
 - A part with a row that has an `Fsr4Claim` gets the claim revision when the process is ON, and its own revision when
   the process is OFF.
 - A part with a row that has no claim gets its own revision, whatever the setting says.
-- A part with no row, and a start whose configuration read failed, gives an all-zero 608-byte block. The DLL reads
-  a family of 0 as "no provider", the same as a refusal. Another part's family is never written.
+- A part with no row gives an all-zero 608-byte block. The DLL reads a family of 0 as "no provider", the same as a
+  refusal. Another part's family is never written.
 
 This is the rule that keeps the answer honest for every AMD GPU the driver will serve: the driver does not report
 FSR 4 for a part whose path was not measured. Today the table has one row, the BC-250 (PCI 1002:13FE, GFX1013). Its

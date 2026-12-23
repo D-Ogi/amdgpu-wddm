@@ -47,9 +47,6 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     WCHAR biosStr[128];
     PCWSTR chip;
     PCWSTR bios;
-    UCHAR pci[4] = {0};
-    ULONG pciBytes = 0;
-    USHORT deviceId = 0;
     SIZE_T i;
 
     // BD-404: the part number is also the BIOS version of DXGKQAITYPE_GPUVERSION (perf_data.c), which dxgkrnl asks
@@ -68,14 +65,7 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
         return;
     }
 
-    if (Device->Dxgk.DxgkCbReadDeviceSpace) {
-        status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle,
-            DXGK_WHICHSPACE_CONFIG, pci, 2, 2, &pciBytes);
-        if (NT_SUCCESS(status) && pciBytes == 2)
-            deviceId = (USHORT)pci[0] | ((USHORT)pci[1] << 8);
-    }
-
-    chip = ChipTableLookup(deviceId);
+    chip = ChipTableLookup((USHORT)(Device->PciId >> 16));
     if (!chip) {
         for (i = 0; Device->Profile->ChipName[i] != '\0' && i < RTL_NUMBER_OF(profileChip) - 1; i++)
             profileChip[i] = (UCHAR)Device->Profile->ChipName[i];

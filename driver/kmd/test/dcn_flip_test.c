@@ -1371,7 +1371,7 @@ int main(void)
          * dcn_caps.h does not prove a 32-bit primary in another format keeps the firmware's format: the start
          * reads no format register and decodes nothing, so the flip, the caps trailer and the source mode list
          * all answer no (plane_format.h Bc250PlaneFormatsOpen). The firmware's plane here is unit A's, which
-         * decodes on unit A's id above. A failed read of the identity is id 0. */
+         * decodes on unit A's id above. Id 0 is no device. */
         {
             static const ULONG noRow[] = { 0ul, 0x15BF1002ul, 0x13FE1022ul, 0x100213FEul };
             unsigned i;

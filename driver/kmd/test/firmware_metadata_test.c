@@ -64,8 +64,8 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     ULONG WddmLevel;    // BD-223 Part S: WDDMVersion of the start, passed to WddmMpoFlags
     // BD-223: compositor escape state checked for BC250_SCANOUT_CAPS_DESKTOP_GPU
     volatile long DesktopCompositorReported,DesktopCpuCompositor;
-    // The three fields the 10-bit source mode of the trailer reads. PciId is PCI configuration dword 0, read once
-    // at start (pnp.c), and 0 for a failed read, which matches no display IP row. The two committed values are the
+    // The three fields the 10-bit source mode of the trailer reads. PciId is PCI configuration dword 0, read one time
+    // in a start (pnp.c). 0 is no device, so it matches no display IP row. The two committed values are the
     // wire bit depth (8 or 10; 0 is the 8 bpc default) and the source format of the path that is on screen.
     ULONG PciId;
     volatile long CommittedWireBpc;

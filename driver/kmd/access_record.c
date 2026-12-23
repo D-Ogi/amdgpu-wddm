@@ -301,8 +301,10 @@ static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULO
     AccessLeave(one);
     return status;
 }
-// The memory ranges of the device, in the order of its base address registers. Only a start asks for them. They stay
-// for the recordings after it, because the addresses in the file of a stop have the same ranges.
+// The memory ranges of the device, in the order of its base address registers. Only a start asks for them (pnp.c), and
+// each start has its own recording. So no recording begins between AccessEnter and MapLock here, and the second entry
+// that AccessMap makes under the lock is not needed. The ranges stay for the recordings after the start, because the
+// addresses in the file of a stop have the same ranges.
 static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info)
 {
     LONG one = AccessEnter();

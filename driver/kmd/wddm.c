@@ -5154,15 +5154,15 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
              wddm->AdapterRecovery == BC250_ADAPTER_RECOVERY_OFF ? "fails every time, as before" :
              wddm->AdapterRecovery == BC250_ADAPTER_RECOVERY_IDLE ? "succeeds only on idle engines" :
              "kills hung waves, then succeeds only on idle engines");
-    // The queue resets by IP version (queue_reset_caps.h), keyed by the PCI id that pnp.c read at start (0 when the read
-    // failed, so no queue reset runs). The SDMA firmware version is not known here, so only the measured SDMA entry of
-    // the table can give that capability.
+    // The queue resets by IP version (queue_reset_caps.h), keyed by the PCI id that pnp.c read at this start and compared
+    // with the row of the device. The SDMA firmware version is not known here, so only the measured SDMA entry of the
+    // table can give that capability.
     wddm->QueueResetCaps = Bc250QueueResetCaps(BC250_PCI_VENDOR(Device->PciId), BC250_PCI_DEVICE(Device->PciId),
                                                BC250_SDMA_FW_UNKNOWN);
     GuardLog("wddm: queue resets for PCI %04lX:%04lX: caps 0x%lX (1 compute, 2 gfx, 4 SDMA)", Device->PciId & 0xFFFFu,
              Device->PciId >> 16, wddm->QueueResetCaps);
     // The per-IP capability row (gpu_capabilities.h): what this part can claim to AMD's FidelityFX upscaler DLL. The
-    // same PCI id as the table above; a failed read leaves no row, and the identity answer then has no claim (BD-332).
+    // same PCI id as the table above. For a part without a row the identity answer has no claim (BD-332).
     Device->GpuCapabilityValid =
         Bc250GpuCapabilityFor(BC250_PCI_VENDOR(Device->PciId), BC250_PCI_DEVICE(Device->PciId), &Device->GpuCapability)
             ? TRUE : FALSE;

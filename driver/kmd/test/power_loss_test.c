@@ -31,7 +31,7 @@ int main(void)
     CHECK(Bc250PowerWitnessOfDevice(0x13FE1002u) == BC250_POWER_WITNESS_GC_SCRATCH_REG1);
     CHECK(Bc250PowerWitnessOfDevice(0x13FF1002u) == BC250_POWER_WITNESS_NONE);   /* not in asic_ip.h */
     CHECK(Bc250PowerWitnessOfDevice(0x13FE1022u) == BC250_POWER_WITNESS_NONE);   /* another vendor */
-    CHECK(Bc250PowerWitnessOfDevice(0u) == BC250_POWER_WITNESS_NONE);            /* a failed configuration read */
+    CHECK(Bc250PowerWitnessOfDevice(0u) == BC250_POWER_WITNESS_NONE);            /* no device */
 
     /* pnp.c: the display repair after a failed way down, never after an unsaved one (its engines are down). */
     {

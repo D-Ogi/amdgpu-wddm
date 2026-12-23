@@ -1,6 +1,6 @@
-// BD-245: host test for HardwareInfoWrite. Stubs the kernel registry and PCI
-// config calls; validates that the correct REG_BINARY strings and sizes are
-// written to the driver key for known and unknown device IDs.
+// BD-245: host test for HardwareInfoWrite. Stubs the kernel registry;
+// validates that the correct REG_BINARY strings and sizes are written to the
+// driver key for known and unknown device IDs.
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -27,7 +27,6 @@ typedef struct { wchar_t *Buffer; unsigned short Length, MaximumLength; } UNICOD
 #define REG_QWORD 11
 #define PLUGPLAY_REGKEY_DRIVER 2
 #define KEY_SET_VALUE 2
-#define DXGK_WHICHSPACE_CONFIG 0
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define _countof(a) (sizeof(a)/sizeof((a)[0]))
 
@@ -68,32 +67,13 @@ static NTSTATUS ZwSetValueKey(HANDLE key, UNICODE_STRING* name, ULONG idx, ULONG
 }
 static void ZwClose(HANDLE key) { (void)key; }
 
-// PCI config read model
-static USHORT pciDeviceId;
-static NTSTATUS pciReadStatus;
-typedef struct {
-    HANDLE DeviceHandle;
-    NTSTATUS (*DxgkCbReadDeviceSpace)(HANDLE, ULONG, void*, ULONG, ULONG, ULONG*);
-} FAKE_DXGK;
-
-static NTSTATUS FakeReadDeviceSpace(HANDLE h, ULONG space, void* buf, ULONG off, ULONG len, ULONG* read) {
-    (void)h; (void)space;
-    if (off == 2 && len == 2 && NT_SUCCESS(pciReadStatus)) {
-        ((UCHAR*)buf)[0] = (UCHAR)(pciDeviceId & 0xFF);
-        ((UCHAR*)buf)[1] = (UCHAR)(pciDeviceId >> 8);
-        *read = 2;
-        return STATUS_SUCCESS;
-    }
-    *read = 0;
-    return pciReadStatus ? pciReadStatus : (NTSTATUS)-1;
-}
-
 static void GuardLog(const char* fmt, ...) { (void)fmt; }
 
-// Minimal device structure matching hwinfo.c's needs.
+// Minimal device structure matching hwinfo.c's needs. PciId is the identity that pnp.c read at this start. The
+// structure has no way into the configuration space, so a second read in hwinfo.c does not compile here.
 typedef struct {
     PDEVICE_OBJECT PhysicalDeviceObject;
-    FAKE_DXGK Dxgk;
+    ULONG PciId;
     const BC250_DEVICE_PROFILE* Profile;
     ULONGLONG VramLength;
     wchar_t VbiosPartNumber[32];
@@ -156,12 +136,9 @@ int main(void)
     ResetReg();
     memset(&dev, 0, sizeof(dev));
     dev.PhysicalDeviceObject = &pdo;
-    dev.Dxgk.DeviceHandle = &pdo;
-    dev.Dxgk.DxgkCbReadDeviceSpace = FakeReadDeviceSpace;
     dev.Profile = DeviceRow(0x1002u, 0x13FEu);
     dev.VramLength = 8ull << 30;
-    pciDeviceId = 0x13FE;
-    pciReadStatus = STATUS_SUCCESS;
+    dev.PciId = 0x13FE1002;
     openKeyStatus = STATUS_SUCCESS;
     BuildFakeVbios(fakeVbios, sizeof(fakeVbios), "113-AMDRBN-003");
     HardwareInfoWrite(&dev, fakeVbios, sizeof(fakeVbios));
@@ -180,7 +157,7 @@ int main(void)
 
     // Case 2: Navi 10 (device 0x731F, from pciidlist), no VBIOS
     ResetReg();
-    pciDeviceId = 0x731F;
+    dev.PciId = 0x731F1002;
     dev.VramLength = 4ull << 30;
     HardwareInfoWrite(&dev, NULL, 0);
     s = FindStringValue(L"HardwareInformation.AdapterString");
@@ -193,7 +170,7 @@ int main(void)
 
     // Case 3: Renoir (device 0x1638, from pciidlist), with VBIOS
     ResetReg();
-    pciDeviceId = 0x1638;
+    dev.PciId = 0x16381002;
     dev.VramLength = 2ull << 30;
     BuildFakeVbios(fakeVbios, sizeof(fakeVbios), "113-RAVEN-001");
     HardwareInfoWrite(&dev, fakeVbios, sizeof(fakeVbios));
@@ -206,7 +183,7 @@ int main(void)
 
     // Case 4: Viola (device 0x13DA, not in chip_table_gen.h), with VBIOS. The name of the row of the device stands in.
     ResetReg();
-    pciDeviceId = 0x13DA;
+    dev.PciId = 0x13DA1002;
     dev.Profile = DeviceRow(0x1002u, 0x13DAu);
     dev.VramLength = 4ull << 30;
     BuildFakeVbios(fakeVbios, sizeof(fakeVbios), "113-PHXGENERIC-001");
@@ -218,9 +195,9 @@ int main(void)
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"113-PHXGENERIC-001"));
 
-    // Case 5: unknown device ID, no VBIOS. The name of the row stands in, also behind a wrong read.
+    // Case 5: unknown device ID, no VBIOS. The name of the row stands in.
     ResetReg();
-    pciDeviceId = 0xBEEF;
+    dev.PciId = 0xBEEF1002;
     dev.VramLength = 4ull << 30;
     HardwareInfoWrite(&dev, NULL, 0);
     s = FindStringValue(L"HardwareInformation.AdapterString");
@@ -232,19 +209,15 @@ int main(void)
     CHECK(FindDword(L"HardwareInformation.MemorySize", &mem32) && mem32 == MAXULONG);
     CHECK(FindQword(L"HardwareInformation.qwMemorySize", &mem64) && mem64 == (4ull << 30));
 
-    // Case 6: no PCI read callback
+    // Case 6: no memory
     ResetReg();
-    dev.Dxgk.DxgkCbReadDeviceSpace = NULL;
     dev.VramLength = 0;
     HardwareInfoWrite(&dev, NULL, 0);
-    s = FindStringValue(L"HardwareInformation.AdapterString");
-    CHECK(s && !wcscmp(s, L"AMD Viola"));
     CHECK(FindDword(L"HardwareInformation.MemorySize", &mem32) && mem32 == 0);
 
     // Case 7: IoOpenDeviceRegistryKey fails
     ResetReg();
     openKeyStatus = (NTSTATUS)-1;
-    dev.Dxgk.DxgkCbReadDeviceSpace = FakeReadDeviceSpace;
     HardwareInfoWrite(&dev, NULL, 0);
     CHECK(regCount == 0);
 
@@ -266,7 +239,7 @@ int main(void)
     // Case 9: VBIOS too short for string area
     ResetReg();
     dev.PhysicalDeviceObject = &pdo;
-    pciDeviceId = 0x13FE;
+    dev.PciId = 0x13FE1002;
     {
         UCHAR tiny[32] = {0};
         HardwareInfoWrite(&dev, tiny, sizeof(tiny));

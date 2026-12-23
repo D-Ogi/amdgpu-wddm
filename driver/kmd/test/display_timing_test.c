@@ -548,8 +548,8 @@ int main(int argc,char** argv)
         CHECK(!Bc250PathWireDecode(0,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
         CHECK(!Bc250PathWireDecode(0,BC250_WIRE_FMT_RGB10,BC250_WIRE_CS_HDR10,&bpc,&hdr) && bpc==8u && !hdr);
         CHECK(Bc250PathWireDecode(0,BC250_WIRE_FMT_DEFAULT,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
-        /* And the commit that carries it. The identity decides: an unreadable identity is 0, which matches no row
-         * and therefore admits no HDR10, whatever the row of this board says. */
+        /* And the commit that carries it. The identity decides: an id that matches no row, 0 below, admits no
+         * HDR10, whatever the row of this board says. */
         d.PciId=0x13FE1002ul;
         RtlZeroMemory(&wire,sizeof(wire));
         wire.TargetId=BC250_CHILD_UID;wire.Flags=BC250_PATH_ACTIVE;

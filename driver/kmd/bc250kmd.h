@@ -250,8 +250,8 @@ typedef struct _BC250_DEVICE {
     DEVICE_POWER_STATE RetainedDownState;
     POWER_ACTION RetainedDownAction;
     // BD-188 D-2 (power.c, power_loss.h): the steps of the last way down that failed (bit k-1 for step k), and the
-    // power-loss witness of this device. PciId is configuration dword 0, read once at start (pnp.c). A failed read
-    // gives 0, which no per-IP table row matches: no queue reset, no power-loss witness, no capability row (BD-332).
+    // power-loss witness of this device. PciId is configuration dword 0. pnp.c reads it one time in a start and compares
+    // it with Profile. A start that cannot read it, or that finds another device, ends there, before anything uses it.
     ULONG RetainedDownFailed;
     ULONG PciId;
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL

@@ -20,7 +20,7 @@ typedef struct _BC250_CU_MODE_STATE {
     BOOLEAN StockRecord;                // this boot's stock came from the volatile record
     BOOLEAN Pending;                    // Pending is durable on disk for this start's 40
     BOOLEAN Confirmed;
-    ULONG PciId;                        // vendor | device << 16, from configuration space
+    ULONG PciId;                        // vendor | device << 16, the PciId of the device for the escape report
     ULONGLONG Generation;               // start-health generation of this start
     // Under SnapLock. Snap is the hook's last run (the start's, then every retained-power resume's);
     // Valid, Applied, Reason and Info are the start's, published at Finish, and the caps follow Info.
