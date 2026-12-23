@@ -544,6 +544,8 @@ markers = [
 ]
 scope = "fork"
 exclude = []
+# Git writes the submodule list, so the line of our changes stands in the `.license` file beside it.
+keep_bytes = [".gitmodules"]
 
 [repo.dxvk.licence_files]
 "LICENSE.PolyForm-Noncommercial-1.0.0" = "polyform"
@@ -578,6 +580,15 @@ markers = [
 ]
 scope = "fork"
 exclude = []
+# The files whose bytes another program writes: Git writes the submodule list, and a shader
+# compiler writes the two byte arrays. A line of ours in such a file is gone at the next run of
+# that program, so the line stands in the `<name>.license` file beside it, which is the second
+# form that P008 gives. Every other changed file of this fork carries the line itself.
+keep_bytes = [
+  ".gitmodules",
+  "tests/shaders/rt/headers/omm.h",
+  "tests/shaders/rt/headers/omm_rq.h",
+]
 
 [repo.vkd3d-proton.licence_files]
 

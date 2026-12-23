@@ -1186,6 +1186,11 @@ def run(command: str, args) -> int:
         if matches_any(path, declared):
             counts["declared"] += 1
             decided[path] = "declared"
+            if matches_any(path, config.get("keep_bytes", [])):
+                # Two statements for one file: a reader must then read both and say which one
+                # holds. The file beside it is the statement, so the entry here must go.
+                problems.append(f"{path}: REUSE.toml declares it and the data file asks for the "
+                                "statement in the file beside it")
             if command == "check":
                 note = annotation_of(annotations, path)
                 here = origin.get("files", {}).get(path)
@@ -1201,6 +1206,10 @@ def run(command: str, args) -> int:
         record = record_of(origin, path)
         kind = record["class"]
         style = style_of(path, data)
+        if style is not None and matches_any(path, config.get("keep_bytes", [])):
+            # Another program writes the bytes of this file and would take a line of ours away at
+            # its next run. The statement stands beside the file, in the form that REUSE reads.
+            style = None
         if style is None:
             # The format of the file holds no comment. REUSE reads a `<name>.license` file beside it.
             if kind == "foreign":
@@ -1600,11 +1609,13 @@ CONTROLS = {
     "orphan-license": "gone.json.license: no file beside it",
     "engine-polyform": "cannot go into an LGPL binary",
     "area-tag": "LicenseRef-Nagi-EFI-TPM",
+    "two-statements": "REUSE.toml declares it and the data file asks for the statement",
 }
 
 # Which repository of the data file each control uses. The dates of a change notice are in the two
 # LGPL forks only, so the control of a wrong date uses one of them.
-CONTROL_REPO = {"old-date": "vkd3d-proton", "missing-copyright": "mesa"}
+CONTROL_REPO = {"old-date": "vkd3d-proton", "missing-copyright": "mesa",
+                "two-statements": "dxvk"}
 
 
 def writable(func, path, error):
@@ -1736,6 +1747,19 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
             encoding="utf-8", newline="\n",
         )
         records[rel] = {"state": "added", "class": "ours"}
+    elif name == "two-statements":
+        # The submodule list of this fork states our changes in the file beside it. An entry here
+        # for the same path is a second statement, and a reader cannot tell which one holds.
+        keep = config["keep_bytes"][0]
+        (root / keep).write_text("[submodule \"a\"]\n", encoding="utf-8", newline="\n")
+        (root / f"{keep}.license").write_text(
+            change_line(config, {"first_change": "2026-10-01", "last_change": "2026-12-20"},
+                        keep) + "\n", encoding="utf-8", newline="\n")
+        entries.append(f'\n[[annotations]]\npath = ["{keep}"]\n'
+                       f'SPDX-FileCopyrightText = "2026 D-Ogi"\n'
+                       f'SPDX-License-Identifier = "{identifier}"\n')
+        records[keep] = {"state": "changed", "class": "mixed",
+                         "first_change": "2026-10-01", "last_change": "2026-12-20"}
     elif name == "orphan-license":
         (root / "gone.json.license").write_text(
             f"{TAG} {identifier}\n", encoding="utf-8", newline="\n"
