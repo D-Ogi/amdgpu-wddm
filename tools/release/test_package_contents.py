@@ -20,10 +20,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import package_contents as pc  # noqa: E402
 
+# package_contents puts tools/quality on the path, so the real data file is read from one place.
+import licence_tags  # noqa: E402
+
 DATA = {
+    # The two tables of the data file: the identifiers of this project, and the identifiers of other
+    # people. The fixture holds the same split, so that a test reads what the real tool reads.
     "identifier": {"polyform": "PolyForm-Noncommercial-1.0.0", "lgpl": "LGPL-2.1-or-later",
-                   "mit": "MIT", "zlib": "Zlib", "marks": "LicenseRef-Nagi-Marks",
+                   "marks": "LicenseRef-Nagi-Marks",
                    "efi_tpm": "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"},
+    "other_identifier": {"mit": "MIT", "zlib": "Zlib"},
     "repo": {
         "main": {"release_name": "amdgpu-wddm", "ours": "polyform",
                  "area": [{"paths": ["tools/efi/**", "driver/tpm/**"], "ours": "efi_tpm"}]},
@@ -231,6 +237,9 @@ def _toml(data: dict) -> str:
     lines = ["[identifier]"]
     for name, value in data["identifier"].items():
         lines.append(f'{name} = "{value}"')
+    lines.append("[other_identifier]")
+    for name, value in data.get("other_identifier", {}).items():
+        lines.append(f'{name} = "{value}"')
     for name, entry in data["repo"].items():
         lines.append(f"[repo.{name}]")
         for key, value in entry.items():
@@ -242,6 +251,44 @@ def _toml(data: dict) -> str:
             lines.append("paths = [" + ", ".join(f'"{p}"' for p in area["paths"]) + "]")
             lines.append(f'ours = "{area["ours"]}"')
     return "\n".join(lines) + "\n"
+
+
+class TheTermsOfEachFork(unittest.TestCase):
+    """A package built before a fork stated the new terms, for every fork of the data file.
+
+    The row of such a file says the terms that the fork stated then, and the data file holds that
+    identifier under a key. The keys do not stand in one table: the terms of a fork can be a licence
+    that this project also uses now. This test asks the question for every fork, so that no key of
+    the data file is read from one table alone.
+    """
+
+    def forks(self) -> list[tuple[str, dict]]:
+        data = licence_tags.load_data(licence_tags.DATA)
+        main_name = data["repo"]["main"].get("release_name", "main")
+        return [(name, entry) for name, entry in data["repo"].items()
+                if entry.get("release_name", name) != main_name and "terms_before" in entry]
+
+    def test_each_fork_of_the_data_file_gives_the_terms_it_stated_then(self):
+        data = licence_tags.load_data(licence_tags.DATA)
+        every = {**data.get("identifier", {}), **data.get("other_identifier", {})}
+        forks = self.forks()
+        self.assertEqual(len(forks), 5, "the data file describes the five forks of this project")
+        for name, entry in forks:
+            with self.subTest(fork=name):
+                licence, problem = pc.licence_of(
+                    data, {"licenses": []}, entry.get("release_name", name), "a" * 40,
+                    "tools/build/build-umd-d3d12.ps1", "payload/d3d12/engine.dll")
+                self.assertEqual(problem, "")
+                self.assertEqual(licence, every[entry["terms_before"]])
+                self.assertNotIn("PolyForm", licence,
+                                 f"{name}: the terms before the change are not the terms of today")
+
+    def test_a_key_that_no_table_holds_says_so(self):
+        data = licence_tags.load_data(licence_tags.DATA)
+        with self.assertRaises(KeyError) as caught:
+            pc.prior_identifier(data, "no_such_licence")
+        self.assertIn("no_such_licence", str(caught.exception))
+        self.assertIn("other_identifier", str(caught.exception))
 
 
 class TheCheck(unittest.TestCase):

@@ -95,6 +95,22 @@ def package_rule(path: str) -> tuple[str, str]:
     return "", ""
 
 
+def prior_identifier(data: dict, key: str) -> str:
+    """The identifier of the terms that a fork stated before the change of terms.
+
+    The key is read from both tables of the data file, because the terms of a fork can be a licence
+    that this project also uses now: vkd3d-proton stated LGPL-2.1-or-later, which is the licence of
+    the Direct3D 12 engine of this project as well, so that identifier stands in the table of ours.
+    The two tables stay apart for the question they answer, which is whether a licence line in a file
+    is a line of ours or the line of an author, and that question reads the table of ours alone.
+    """
+    for table in ("identifier", "other_identifier"):
+        if key in data.get(table, {}):
+            return str(data[table][key])
+    raise KeyError(f"licence_tags.toml holds no identifier '{key}' "
+                   f"in [identifier] or in [other_identifier]")
+
+
 def fork_licence(data: dict, manifest: dict, repo: str, commit: str, entry: dict) -> str:
     """The licence of the work of this project in a file of a fork, at the commit of the build.
 
@@ -109,7 +125,7 @@ def fork_licence(data: dict, manifest: dict, repo: str, commit: str, entry: dict
         if named == repo and PurePosixPath(text.get("path", "")).name == "NOTICE":
             if str(text.get("ref", "")) == commit:
                 return data["identifier"][entry["ours"]]
-    return data["other_identifier"][entry["terms_before"]]
+    return prior_identifier(data, entry["terms_before"])
 
 
 def repo_entry(data: dict, repo: str) -> dict:
