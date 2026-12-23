@@ -5,7 +5,11 @@
 #include <d3dkmthk.h>
 #include <cassert>
 #include <cstdio>
+#include <functional>
 #include <initializer_list>
+#include <thread>
+#include <utility>
+#include <vector>
 using native12::HostedDispatch;
 namespace {
 HANDLE const device_handle=reinterpret_cast<HANDLE>(UINT64_C(0x1234567887654321));
@@ -20,6 +24,7 @@ HRESULT reserve_result=S_OK,free_result=S_OK,update_result=S_OK;
 D3DDDI_MAPGPUVIRTUALADDRESS last_map{};
 D3DDDICB_UPDATEGPUVIRTUALADDRESS last_update{};
 void (*inside)()=nullptr;
+std::function<void()> during_free;
 
 HRESULT APIENTRY allocate(D3D12DDI_HRTDEVICE device,D3D12DDICB_ALLOCATE_0022* a){
  assert(device.handle==device_handle && a->NumAllocations==1);a->pAllocationInfo->hAllocation=next_allocation++;return S_OK;
@@ -40,7 +45,9 @@ HRESULT APIENTRY map_va(HANDLE device,D3DDDI_MAPGPUVIRTUALADDRESS* a){
  a->VirtualAddress=map_answer?map_answer:a->BaseAddress;a->PagingFenceValue=4;return E_PENDING;
 }
 HRESULT APIENTRY free_va(HANDLE device,const D3DDDICB_FREEGPUVIRTUALADDRESS*){
- assert(device==device_handle);++frees;return free_result;
+ assert(device==device_handle);++frees;
+ if(auto hook=std::exchange(during_free,nullptr)){std::thread worker(hook);worker.join();}
+ return free_result;
 }
 HRESULT APIENTRY create_context(HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL* a){a->hContext=context_handle;return S_OK;}
 HRESULT APIENTRY destroy_context(HANDLE,const D3DDDICB_DESTROYCONTEXT* a){assert(a->hContext==context_handle);return S_OK;}
@@ -89,6 +96,153 @@ void reenter(){
  const unsigned released=deallocations;
  if(call(BC250_HOST_DestroyAllocation2,&destroy)<0 && deallocations==released)++refused_inside;
  assert(lent==1); // the imported backing of this batch is held as well
+}
+void test_avl_reservation_stress(bc250::umd::RuntimeDomain& domain,
+                                 const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& um,
+                                 const D3DDDI_DEVICECALLBACKS& kt,
+                                 const native12::HostedDispatchHooks& hooks){
+ // GFX11-scale augmented AVL reservation tree stress: 4,096 distinct 256 KiB / 320 KiB reservations in
+ // pseudo-random insert/delete order, interior/boundary containing() lookups, overlap refusal, gap reuse,
+ // high-address uint64 non-overflow, in-flight freeing concurrency, and BD-201 lost_res_count_ lifecycle.
+ HostedDispatch stress(domain,{device_handle},um,kt,hooks);
+ auto on=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&stress,op,a);};
+ bc250_host_paging sp{};assert(on(BC250_HOST_CREATE_PAGING,&sp)==0);
+ D3DDDI_ALLOCATIONINFO2 ai{};unsigned payload_s=2;ai.pPrivateDriverData=&payload_s;ai.PrivateDriverDataSize=sizeof(payload_s);
+ D3DKMT_CREATEALLOCATION ca{};ca.NumAllocations=1;ca.pAllocationInfo2=&ai;
+ assert(on(BC250_HOST_CreateAllocation2,&ca)==0);const D3DKMT_HANDLE backing=ai.hAllocation;
+ constexpr uint32_t kResCount=4096u;
+ constexpr UINT64 kStride=UINT64_C(0x80000); // 512 KiB stride leaves >= 192 KiB gap after each 256/320 KiB range
+ constexpr UINT64 kStart=UINT64_C(0x1000000000);
+ std::vector<UINT64> res_bases(kResCount),res_sizes(kResCount);
+ reserve_answer=0;map_answer=0;reserve_result=S_OK;free_result=S_OK;
+ for(uint32_t idx=0;idx<kResCount;++idx){
+  const uint32_t perm=(idx*2503u)%kResCount;
+  const UINT64 base=kStart+UINT64(perm)*kStride;
+  const UINT64 size=(perm&1u)?UINT64_C(0x50000):UINT64_C(0x40000); // 320 KiB / 256 KiB
+  D3DDDI_RESERVEGPUVIRTUALADDRESS req{};req.BaseAddress=base;req.Size=size;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&req)==0 && req.VirtualAddress==base);
+  res_bases[idx]=base;res_sizes[idx]=size;
+ }
+ // Verify containing() at start, interior, and exact end page, plus boundary/gap refusals on sampled nodes.
+ for(uint32_t idx=0;idx<kResCount;idx+=64u){
+  const UINT64 base=res_bases[idx],size=res_sizes[idx];
+  D3DDDI_MAPGPUVIRTUALADDRESS mv{};mv.hPagingQueue=sp.queue;mv.hAllocation=backing;mv.Protection.Write=1;
+  mv.BaseAddress=base;mv.SizeInPages=1;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&mv)==0x103 && mv.VirtualAddress==base);
+  mv.BaseAddress=base+size/2;mv.SizeInPages=4;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&mv)==0x103 && mv.VirtualAddress==base+size/2);
+  mv.BaseAddress=base+size-4096ull;mv.SizeInPages=1;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&mv)==0x103 && mv.VirtualAddress==base+size-4096ull);
+  // Straddling end boundary and straddling start boundary must be refused without reaching runtime.
+  const unsigned maps_before=maps;
+  mv.BaseAddress=base+size-4096ull;mv.SizeInPages=2;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&mv)<0 && maps==maps_before);
+  mv.BaseAddress=base-4096ull;mv.SizeInPages=2;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&mv)<0 && maps==maps_before);
+  // Overlapping fixed reservation refused (owned); exact adjacent gap [base+size, base+size+64K) admitted.
+  const unsigned res_before=reserves;
+  D3DDDI_RESERVEGPUVIRTUALADDRESS ov{};ov.BaseAddress=base+65536ull;ov.Size=65536ull;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&ov)<0 && reserves==res_before);
+  D3DDDI_RESERVEGPUVIRTUALADDRESS gap{};gap.BaseAddress=base+size;gap.Size=65536ull;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&gap)==0 && gap.VirtualAddress==base+size);
+  D3DKMT_FREEGPUVIRTUALADDRESS fgap{};fgap.BaseAddress=gap.BaseAddress;fgap.Size=gap.Size;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&fgap)==0);
+ }
+ // High-address uint64 non-overflow edge case near UINT64_MAX.
+ {
+  constexpr UINT64 kTopBase=UINT64_C(0xFFFFFFFFFFFC0000);
+  constexpr UINT64 kTopSize=UINT64_C(0x30000); // ends at 0xFFFFFFFFFFFf0000 (largest granule-aligned end)
+  D3DDDI_RESERVEGPUVIRTUALADDRESS top{};top.BaseAddress=kTopBase;top.Size=kTopSize;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&top)==0 && top.VirtualAddress==kTopBase);
+  // Wrapping fixed request past UINT64_MAX is refused before hitting runtime.
+  const unsigned res_before=reserves;
+  D3DDDI_RESERVEGPUVIRTUALADDRESS wrap{};wrap.BaseAddress=UINT64_C(0xFFFFFFFFFFFE0000);wrap.Size=UINT64_C(0x30000);
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&wrap)<0 && reserves==res_before);
+  // Exact top-page view inside top reservation succeeds; one page past top fails.
+  D3DDDI_MAPGPUVIRTUALADDRESS tv{};tv.hPagingQueue=sp.queue;tv.BaseAddress=kTopBase+kTopSize-4096ull;
+  tv.SizeInPages=1;tv.Protection.Zero=1;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&tv)==0x103 && tv.VirtualAddress==kTopBase+kTopSize-4096ull);
+  const unsigned maps_before=maps;
+  tv.BaseAddress=kTopBase+kTopSize;tv.SizeInPages=1;
+  assert(on(BC250_HOST_MapGpuVirtualAddress,&tv)<0 && maps==maps_before);
+  // Adjacent reservation touching kTopBase from below succeeds cleanly.
+  D3DDDI_RESERVEGPUVIRTUALADDRESS below{};below.BaseAddress=kTopBase-UINT64_C(0x40000);below.Size=UINT64_C(0x40000);
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&below)==0 && below.VirtualAddress==below.BaseAddress);
+  D3DKMT_FREEGPUVIRTUALADDRESS fb{};fb.BaseAddress=below.BaseAddress;fb.Size=below.Size;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&fb)==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS ft{};ft.BaseAddress=kTopBase;ft.Size=kTopSize;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&ft)==0);
+ }
+ // Free all 4,096 reservations in a different pseudo-random permutation; wrong size must fail closed.
+ for(uint32_t step=0;step<kResCount;++step){
+  const uint32_t idx=(step*1571u)%kResCount;
+  if(step<16u){
+   const unsigned f_before=frees;
+   D3DKMT_FREEGPUVIRTUALADDRESS wrong{};wrong.BaseAddress=res_bases[idx];wrong.Size=res_sizes[idx]-65536ull;
+   assert(on(BC250_HOST_FreeGpuVirtualAddress,&wrong)<0 && frees==f_before);
+  }
+  D3DKMT_FREEGPUVIRTUALADDRESS fr{};fr.BaseAddress=res_bases[idx];fr.Size=res_sizes[idx];
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&fr)==0);
+ }
+ // In-flight freeing concurrency: while R1's FreeGpuVirtualAddress runs unlocked, R1 is removed from res_root_,
+ // so a view into R1 is refused, another thread can reserve R2 at R1's exact address, and a view into R2
+ // immediately succeeds without being shadowed by freeing R1.
+ {
+  constexpr UINT64 kRaceBase=UINT64_C(0x800000000);
+  constexpr UINT64 kRaceSize=UINT64_C(0x40000);
+  D3DDDI_RESERVEGPUVIRTUALADDRESS r1{};r1.BaseAddress=kRaceBase;r1.Size=kRaceSize;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&r1)==0 && r1.VirtualAddress==kRaceBase);
+  bool pre_view_refused=false,r2_reserved=false,r2_view_ok=false;
+  during_free=[&]{
+   bc250::umd::RuntimeDomain::Scope worker_scope(domain);
+   D3DDDI_MAPGPUVIRTUALADDRESS zv{};zv.hPagingQueue=sp.queue;zv.BaseAddress=kRaceBase;
+   zv.SizeInPages=1;zv.Protection.Zero=1;
+   pre_view_refused=(on(BC250_HOST_MapGpuVirtualAddress,&zv)<0);
+   D3DDDI_RESERVEGPUVIRTUALADDRESS r2{};r2.BaseAddress=kRaceBase;r2.Size=kRaceSize;
+   r2_reserved=(on(BC250_HOST_ReserveGpuVirtualAddress,&r2)==0 && r2.VirtualAddress==kRaceBase);
+   zv.VirtualAddress=0;
+   r2_view_ok=(on(BC250_HOST_MapGpuVirtualAddress,&zv)==0x103 && zv.VirtualAddress==kRaceBase);
+  };
+  D3DKMT_FREEGPUVIRTUALADDRESS fr{};fr.BaseAddress=kRaceBase;fr.Size=kRaceSize;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&fr)==0);
+  assert(pre_view_refused && r2_reserved && r2_view_ok && !stress.lost());
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&fr)==0);
+ }
+ // BD-201 refused-free lost_res_count_ lifecycle: double refusal does not double-count, lost_range() blocks
+ // fixed requests, owned() allows non-fixed runtime reuse, and successful retry decrements lost_res_count_ to 0.
+ {
+  constexpr UINT64 kLostBase=UINT64_C(0x900000000);
+  constexpr UINT64 kLostSize=UINT64_C(0x40000);
+  D3DDDI_RESERVEGPUVIRTUALADDRESS lr{};lr.BaseAddress=kLostBase;lr.Size=kLostSize;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&lr)==0);
+  D3DKMT_FREEGPUVIRTUALADDRESS lfr{};lfr.BaseAddress=kLostBase;lfr.Size=kLostSize;
+  free_result=E_FAIL;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&lfr)<0);
+  assert(stress.lost_va_ranges()==1 && stress.lost_va_bytes()==kLostSize);
+  // Second refused retry keeps lost_res_count_ intact and does not increment cumulative lost_va_ranges.
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&lfr)<0);
+  assert(stress.lost_va_ranges()==1 && stress.lost_va_bytes()==kLostSize);
+  // Non-fixed reserve handed kLostBase by runtime is admitted (owned() ignores lost reservation).
+  D3DDDI_RESERVEGPUVIRTUALADDRESS reused{};reused.Size=kLostSize;
+  reserve_answer=kLostBase;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&reused)==0 && reused.VirtualAddress==kLostBase && !stress.lost());
+  reserve_answer=0;
+  // Freeing kLostBase frees the LIVE reservation first, then the second free retries and retires the LOST one.
+  free_result=S_OK;
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&lfr)==0);
+  // Lost reservation is still present so fixed reserve is still refused.
+  const unsigned res_before=reserves;
+  D3DDDI_RESERVEGPUVIRTUALADDRESS fixed_again{};fixed_again.BaseAddress=kLostBase;fixed_again.Size=kLostSize;
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&fixed_again)<0 && reserves==res_before);
+  // Retrying free retires the lost reservation and restores lost_res_count_ to 0.
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&lfr)==0);
+  assert(on(BC250_HOST_ReserveGpuVirtualAddress,&fixed_again)==0 && fixed_again.VirtualAddress==kLostBase);
+  assert(on(BC250_HOST_FreeGpuVirtualAddress,&lfr)==0);
+ }
+ D3DKMT_DESTROYALLOCATION2 db{};db.AllocationCount=1;db.phAllocationList=&backing;
+ assert(on(BC250_HOST_DestroyAllocation2,&db)==0);
+ assert(on(BC250_HOST_DESTROY_PAGING,&sp)==0);
+ assert(!stress.lost() && stress.discard_metadata()==0);
 }
 }
 int main(){
@@ -300,7 +454,8 @@ int main(){
   D3DDDI_MAPGPUVIRTUALADDRESS a{};a.hPagingQueue=9;a.hAllocation=i.hAllocation;a.SizeInPages=1;map_answer=kLow+0x1000;
   assert(HostedDispatch::dispatch(&b,BC250_HOST_MapGpuVirtualAddress,&a)<0);})); // placed inside a reservation
  for(const UINT64 answer:{UINT64_C(0x500000000),UINT64_C(0x3ffff0000),UINT64_C(0x40000f000)})assert(removed_by_map(answer));
+ test_avl_reservation_stress(domain,um,kt,hooks);
  std::puts("PASS hosted sparse: reserve and its answers, zero and backed views, shared backing with its own mapping, "
            "free by exact extent with the retry of a lost reservation (no view, update or fixed reserve inside it), "
-           "update admission, holds across reentry and failure, queue route, closure count");
+           "update admission, holds across reentry and failure, queue route, closure count, 4096-node AVL stress");
 }

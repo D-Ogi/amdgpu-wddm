@@ -34,10 +34,6 @@ public:
     void release() noexcept {if(held_){held_=false;ReleaseSRWLockExclusive(&lock_);}}
     void acquire() noexcept {if(!held_){AcquireSRWLockExclusive(&lock_);held_=true;}}
 };
-template<class Record> void unlink_from(Record*& head,Record* record) noexcept {
-    auto link=&head;while(*link && *link!=record)link=&(*link)->next;
-    if(*link)*link=record->next;
-}
 template<class Record> void link_dlist(Record*& head,Record* record) noexcept {
     record->prev=nullptr;
     record->next=head;
@@ -74,9 +70,16 @@ void note_shared(bool shared) noexcept {
 }
 }
 struct HostedDispatch::Reservation {
+    Reservation* prev{};
     Reservation* next{};
-    UINT64 base{},bytes{};                      // base 0: the reserve callback has not answered
+    Reservation* va_parent{};
+    Reservation* va_left{};
+    Reservation* va_right{};
+    UINT64 va_max_end{};
+    UINT64 va{},bytes{};                        // va 0: the reserve callback has not answered
     unsigned borrowed{};                        // runtime callbacks in flight inside this range
+    int8_t va_height{};
+    bool va_indexed{};
     bool busy{};                                // its own reserve or free callback is in flight
     bool freeing{};                             // its free callback is in flight: no longer owned (owned())
     // BD-201: its own free was refused. The runtime may have released the range inside that callback, so the
@@ -143,6 +146,7 @@ unsigned HostedDispatch::discard_metadata() noexcept {
     std::memset(alloc_buckets_,0,sizeof(alloc_buckets_));
     va_root_=nullptr;lost_alloc_count_=0;
     while(reservations_){auto range=reservations_;reservations_=range->next;++unresolved;delete range;}
+    res_root_=nullptr;lost_res_count_=0;
     for(auto& ctx:contexts_){if(ctx.handle)++unresolved;ctx.reset();}
     while(syncs_){auto sync=syncs_;syncs_=sync->next;if(sync->handle)++unresolved;delete sync;}
     std::memset(sync_buckets_,0,sizeof(sync_buckets_));
@@ -230,16 +234,15 @@ template<class Node> inline void avl_rebalance_up(Node*& root,Node* n) noexcept 
 template<class Node> inline bool avl_less(const Node* a,const Node* b) noexcept {
     return a->va<b->va || (a->va==b->va && reinterpret_cast<uintptr_t>(a)<reinterpret_cast<uintptr_t>(b));
 }
-}
-void HostedDispatch::va_insert(Allocation* record) noexcept {
+template<class Node> void avl_insert(Node*& root,Node* record) noexcept {
     if(!record || record->va_indexed || !extent(record->va,record->bytes) || record->freeing || record->lost)return;
     record->va_parent=record->va_left=record->va_right=nullptr;
     record->va_max_end=record->va+record->bytes;
     record->va_height=1;
     record->va_indexed=true;
-    if(!va_root_){va_root_=record;return;}
-    Allocation* cur=va_root_;
-    Allocation* parent=nullptr;
+    if(!root){root=record;return;}
+    Node* cur=root;
+    Node* parent=nullptr;
     while(cur){
         parent=cur;
         cur=avl_less(record,cur)?cur->va_left:cur->va_right;
@@ -247,27 +250,27 @@ void HostedDispatch::va_insert(Allocation* record) noexcept {
     record->va_parent=parent;
     if(avl_less(record,parent))parent->va_left=record;
     else parent->va_right=record;
-    avl_rebalance_up(va_root_,parent);
+    avl_rebalance_up(root,parent);
 }
-void HostedDispatch::va_remove(Allocation* record) noexcept {
+template<class Node> void avl_remove(Node*& root,Node* record) noexcept {
     if(!record || !record->va_indexed)return;
     if(record->va_left && record->va_right){
-        Allocation* s=record->va_right;
+        Node* s=record->va_right;
         while(s->va_left)s=s->va_left;
         if(s->va_parent==record){
-            Allocation* rl=record->va_left;
-            Allocation* sr=s->va_right;
-            avl_replace_child(va_root_,record,s);
+            Node* rl=record->va_left;
+            Node* sr=s->va_right;
+            avl_replace_child(root,record,s);
             s->va_left=rl;rl->va_parent=s;
             s->va_right=record;record->va_parent=s;
             record->va_left=nullptr;
             record->va_right=sr;if(sr)sr->va_parent=record;
         }else{
-            Allocation* rl=record->va_left;
-            Allocation* rr=record->va_right;
-            Allocation* sp=s->va_parent;
-            Allocation* sr=s->va_right;
-            avl_replace_child(va_root_,record,s);
+            Node* rl=record->va_left;
+            Node* rr=record->va_right;
+            Node* sp=s->va_parent;
+            Node* sr=s->va_right;
+            avl_replace_child(root,record,s);
             s->va_left=rl;rl->va_parent=s;
             s->va_right=rr;rr->va_parent=s;
             sp->va_left=record;record->va_parent=sp;
@@ -277,34 +280,40 @@ void HostedDispatch::va_remove(Allocation* record) noexcept {
         s->va_height=record->va_height;
         s->va_max_end=record->va_max_end;
     }
-    Allocation* child=record->va_left?record->va_left:record->va_right;
-    Allocation* start=record->va_parent;
-    avl_replace_child(va_root_,record,child);
+    Node* child=record->va_left?record->va_left:record->va_right;
+    Node* start=record->va_parent;
+    avl_replace_child(root,record,child);
     record->va_parent=record->va_left=record->va_right=nullptr;
     record->va_max_end=0;
     record->va_height=0;
     record->va_indexed=false;
-    avl_rebalance_up(va_root_,start);
+    avl_rebalance_up(root,start);
 }
-HostedDispatch::Allocation* HostedDispatch::va_find_exact(UINT64 base,UINT64 bytes) const noexcept {
-    if(!va_root_ || !base || !bytes)return nullptr;
+template<class Node> Node* avl_find_exact(Node* root,UINT64 base,UINT64 bytes) noexcept {
+    if(!root || !base || !bytes)return nullptr;
     // AVL height is strictly <= 92 for any count < 2^64 (Fibonacci bound F_94 > 2^64).
-    const Allocation* stack[96];
+    const Node* stack[96];
     uint32_t sp=0;
-    stack[sp++]=va_root_;
+    stack[sp++]=root;
     while(sp){
-        const Allocation* cur=stack[--sp];
+        const Node* cur=stack[--sp];
         if(base<cur->va){
             if(cur->va_left && sp<96)stack[sp++]=cur->va_left;
         }else if(base>cur->va){
             if(cur->va_right && sp<96)stack[sp++]=cur->va_right;
         }else{
-            if(cur->bytes==bytes)return const_cast<Allocation*>(cur);
+            if(cur->bytes==bytes)return const_cast<Node*>(cur);
             if(cur->va_right && sp<96)stack[sp++]=cur->va_right;
             if(cur->va_left && sp<96)stack[sp++]=cur->va_left;
         }
     }
     return nullptr;
+}
+}
+void HostedDispatch::va_insert(Allocation* record) noexcept {avl_insert(va_root_,record);}
+void HostedDispatch::va_remove(Allocation* record) noexcept {avl_remove(va_root_,record);}
+HostedDispatch::Allocation* HostedDispatch::va_find_exact(UINT64 base,UINT64 bytes) const noexcept {
+    return avl_find_exact(va_root_,base,bytes);
 }
 bool HostedDispatch::va_overlaps(UINT64 base,UINT64 bytes,const void* except) const noexcept {
     if(!va_root_ || !bytes)return false;
@@ -321,7 +330,50 @@ bool HostedDispatch::va_overlaps(UINT64 base,UINT64 bytes,const void* except) co
     }
     return false;
 }
-void HostedDispatch::unlink(Reservation* range) noexcept {unlink_from(reservations_,range);}
+void HostedDispatch::res_insert(Reservation* range) noexcept {avl_insert(res_root_,range);}
+void HostedDispatch::res_remove(Reservation* range) noexcept {avl_remove(res_root_,range);}
+HostedDispatch::Reservation* HostedDispatch::res_find_exact(UINT64 base,UINT64 bytes) const noexcept {
+    return avl_find_exact(res_root_,base,bytes);
+}
+HostedDispatch::Reservation* HostedDispatch::res_containing(UINT64 base,UINT64 bytes) const noexcept {
+    if(!res_root_ || !base || !bytes || base>UINT64_MAX-bytes)return nullptr;
+    const UINT64 end=base+bytes;
+    const Reservation* stack[96];
+    uint32_t sp=0;
+    stack[sp++]=res_root_;
+    while(sp){
+        const Reservation* cur=stack[--sp];
+        if(cur->va_max_end<end)continue;
+        if(base<cur->va){
+            if(cur->va_left && cur->va_left->va_max_end>=end && sp<96)stack[sp++]=cur->va_left;
+        }else{
+            if(bytes<=cur->bytes && base-cur->va<=cur->bytes-bytes)return const_cast<Reservation*>(cur);
+            if(cur->va_right && cur->va_right->va_max_end>=end && sp<96)stack[sp++]=cur->va_right;
+            if(cur->va_left && cur->va_left->va_max_end>=end && sp<96)stack[sp++]=cur->va_left;
+        }
+    }
+    return nullptr;
+}
+bool HostedDispatch::res_overlaps(UINT64 base,UINT64 bytes,const void* except) const noexcept {
+    if(!res_root_ || !bytes)return false;
+    const UINT64 end=base<=UINT64_MAX-bytes?base+bytes:UINT64_MAX;
+    const Reservation* stack[96];
+    uint32_t sp=0;
+    stack[sp++]=res_root_;
+    while(sp){
+        const Reservation* n=stack[--sp];
+        if(n->va_max_end<=base)continue;
+        if(n!=except && base<n->va+n->bytes && n->va<end)return true;
+        if(n->va_right && n->va<end && n->va_right->va_max_end>base && sp<96)stack[sp++]=n->va_right;
+        if(n->va_left && n->va_left->va_max_end>base && sp<96)stack[sp++]=n->va_left;
+    }
+    return false;
+}
+void HostedDispatch::unlink(Reservation* range) noexcept {
+    res_remove(range);
+    if(range->lost && lost_res_count_)--lost_res_count_;
+    unlink_dlist(reservations_,range);
+}
 void HostedDispatch::unlink(Sync* sync) noexcept {
     if(sync->hash_indexed){
         auto link=&sync_buckets_[hash_handle(sync->handle,kSyncBuckets-1u)];
@@ -401,18 +453,16 @@ HostedDispatch::Allocation* HostedDispatch::find(D3DKMT_HANDLE handle) noexcept 
         if(record->handle==handle)return record;
     return nullptr;
 }
-// A lost reservation is not found here: it is no longer the bridge's range, so no view and no update may be
-// placed inside it (BD-201). The view route and update() both refuse what this does not find.
+// A freeing or lost reservation is not in res_root_: it is no longer the bridge's range, so no view and no
+// update may be placed inside it (BD-201). The view route and update() both refuse what this does not find.
 HostedDispatch::Reservation* HostedDispatch::containing(UINT64 base,UINT64 bytes) noexcept {
-    for(auto range=reservations_;range;range=range->next)
-        if(range->base && !range->lost && base>=range->base && bytes<=range->bytes &&
-           base-range->base<=range->bytes-bytes)return range;
-    return nullptr;
+    return res_containing(base,bytes);
 }
 // BD-201: the reservation that lost this extent in its own refused free, if there is one.
 const HostedDispatch::Reservation* HostedDispatch::lost_reservation(UINT64 base,UINT64 bytes) const noexcept {
+    if(!lost_res_count_)return nullptr;
     for(auto range=reservations_;range;range=range->next)
-        if(range->lost && range->base && overlap(base,bytes,range->base,range->bytes))return range;
+        if(range->lost && range->va && overlap(base,bytes,range->va,range->bytes))return range;
     return nullptr;
 }
 // An extent whose release is in flight is not owned any more: its own free callback, or (for an
@@ -422,10 +472,7 @@ const HostedDispatch::Reservation* HostedDispatch::lost_reservation(UINT64 base,
 // below). A release that fails tells us nothing about the range: the runtime may have released it before the
 // failure, so an allocation whose destroy was refused keeps lost set and is ignored here for good (BD-201).
 bool HostedDispatch::owned(UINT64 base,UINT64 bytes,const void* except) const noexcept {
-    for(auto range=reservations_;range;range=range->next)
-        if(range!=except && range->base && !range->freeing && !range->lost &&
-           overlap(base,bytes,range->base,range->bytes))return true;
-    return va_overlaps(base,bytes,except);
+    return res_overlaps(base,bytes,except) || va_overlaps(base,bytes,except);
 }
 // The bridge asks for nothing at a fixed address that a lost range covers: it does not own the range, so it
 // cannot know that the runtime is free to place anything there. Non-fixed requests are the runtime's choice
@@ -959,7 +1006,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
          if(fixed && (owned(a.BaseAddress,a.Size,nullptr) || lost_range(a.BaseAddress,a.Size))){
              held.release();delete range;return E_INVALIDARG;}
          // Tracking storage exists before the runtime may reserve anything.
-         range->busy=true;range->next=reservations_;reservations_=range;}
+         range->busy=true;link_dlist(reservations_,range);}
         D3DDDI_RESERVEGPUVIRTUALADDRESS b{};b.BaseAddress=a.BaseAddress;b.MinimumAddress=a.MinimumAddress;
         b.MaximumAddress=a.MaximumAddress;b.Size=a.Size;
         HRESULT hr=KT_CALL(ReserveGpuVirtualAddress,&b);
@@ -970,7 +1017,8 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         const bool placed=va && !(va&(kGranule-1)) && va<=UINT64_MAX-a.Size &&
             (fixed?va==a.BaseAddress:(va>=a.MinimumAddress && (!a.MaximumAddress || va+a.Size<=a.MaximumAddress)));
         const bool free_extent=placed && !owned(va,a.Size,range);
-        range->base=va;range->bytes=a.Size;
+        range->va=va;range->bytes=a.Size;
+        if(hr==S_OK && free_extent)res_insert(range);
         held.release();
         if(hr!=S_OK || !free_extent)return remove_device();
         a.VirtualAddress=va;a.PagingFenceValue=b.PagingFenceValue;
@@ -1114,19 +1162,17 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         // answers the retry of exactly that extent, as an allocation's mapping does below. A reservation
         // needs no second flag for that: no destroy takes a reservation, so its only loss is its own free
         // and its only way back is that same free.
-        Reservation* reservation=nullptr;
-        for(auto r=reservations_;r;r=r->next)
-            if(r->base && !r->freeing && !r->lost && r->base==a.BaseAddress && r->bytes==a.Size){reservation=r;break;}
-        if(!reservation)
+        Reservation* reservation=res_find_exact(a.BaseAddress,a.Size);
+        if(!reservation && lost_res_count_)
             for(auto r=reservations_;r;r=r->next)
-                if(r->base && !r->freeing && r->lost && r->base==a.BaseAddress && r->bytes==a.Size){reservation=r;break;}
+                if(r->va && !r->freeing && r->lost && r->va==a.BaseAddress && r->bytes==a.Size){reservation=r;break;}
         if(reservation){
             if(reservation->busy || reservation->borrowed)return E_INVALIDARG;
             // Frees the range and every view inside it; updates still queued for it are ignored.
-            reservation->busy=reservation->freeing=true;held.release();
+            reservation->busy=reservation->freeing=true;res_remove(reservation);held.release();
             HRESULT hr=KT_CALL(FreeGpuVirtualAddress,&b);
             held.acquire();reservation->busy=reservation->freeing=false;
-            const UINT64 res_base=reservation->base;
+            const UINT64 res_base=reservation->va;
             const UINT64 res_bytes=reservation->bytes;
             if(hr==S_OK){unlink(reservation);held.release();delete reservation;capture_freed_reservation(res_base,res_bytes);return hr;}
             // Refused: the runtime may have freed the range inside the callback. The bridge stops claiming
@@ -1134,7 +1180,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             // inside it, containing() no longer finds it, so a view or an update in that range is refused,
             // and lost_range() refuses every fixed request over it. The retry above is the way back.
             if(!reservation->lost){
-                reservation->lost=true;held.release();
+                reservation->lost=true;++lost_res_count_;held.release();
                 capture_freed_reservation(res_base,res_bytes);
                 lost_ranges_.fetch_add(1,std::memory_order_relaxed);
                 lost_bytes_.fetch_add(res_bytes,std::memory_order_relaxed);

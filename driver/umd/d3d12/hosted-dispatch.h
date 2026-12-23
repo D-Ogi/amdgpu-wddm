@@ -78,6 +78,8 @@ class HostedDispatch final {
     Allocation* va_root_{};                     // augmented AVL interval tree of live (va && !freeing && !lost) allocations
     uint32_t lost_alloc_count_{};               // count of Allocation records with lost == true
     Reservation* reservations_{};
+    Reservation* res_root_{};                   // augmented AVL interval tree of live (va && !freeing && !lost) reservations
+    uint32_t lost_res_count_{};                 // count of Reservation records with lost == true
     Sync* syncs_{};
     Sync* sync_buckets_[kSyncBuckets]{};
     uint64_t next_sync_{};                      // identity of each monitored fence (ProgressMark::sync)
@@ -87,6 +89,11 @@ class HostedDispatch final {
     void va_remove(Allocation* record) noexcept;
     Allocation* va_find_exact(UINT64 base,UINT64 bytes) const noexcept;
     bool va_overlaps(UINT64 base,UINT64 bytes,const void* except) const noexcept;
+    void res_insert(Reservation* range) noexcept;
+    void res_remove(Reservation* range) noexcept;
+    Reservation* res_find_exact(UINT64 base,UINT64 bytes) const noexcept;
+    Reservation* res_containing(UINT64 base,UINT64 bytes) const noexcept;
+    bool res_overlaps(UINT64 base,UINT64 bytes,const void* except) const noexcept;
     Sync* find_sync(D3DKMT_HANDLE handle) noexcept;
     Sync* find_sync_id(uint64_t id) noexcept;
     // busy: its own create or destroy callback is in flight. borrowed: callbacks that name it, made by
