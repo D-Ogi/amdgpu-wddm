@@ -21,10 +21,10 @@ The other five are forks of projects with their own licences: Mesa (MIT), DXVK (
 
 Five facts made the licence of our own work unclear.
 
-First, 602 files of the main repository say `SPDX-License-Identifier: MIT`, and most of them hold no content of another author.
+First, at commit `8da326473b` 602 files of the main repository said `SPDX-License-Identifier: MIT`, and most of them held no content of another author.
 They are files of this project with the tag of the file that their author started from.
 
-Second, 4,296 files of the main repository said nothing at all.
+Second, at that commit 4,296 files of the main repository said nothing at all.
 A reader had to find `LICENSE.md` and assume that it covers them.
 
 Third, our changes in the forks took the terms of each fork.
@@ -118,7 +118,7 @@ The third permits videos, streams, reviews and benchmarks of this software, and 
 It also says which use needs a paid licence.
 Those uses are the sale of devices or of system images, paid support, and the use by a company for its own business.
 It takes nothing away from the `Noncommercial Organizations` section of the licence, so a school, a university, a charity or a government institution keeps its free use.
-The contact for a paid licence is the GitHub profile of the author, and there is no mail address in the repository.
+The contact for a paid licence is the GitHub profile of the author, and no private mail address stands in any of the six repositories. The package fields of `REUSE.toml` carry the public noreply address of that GitHub account, which REUSE asks for.
 
 The fourth says that the licence covers the code and not the name, the logo or the pictures of the mascot.
 An unchanged copy may carry them.
@@ -236,10 +236,13 @@ A check that passes a broken tree is not a gate.
 
 ## Consequences
 
-4,989 files of the main repository and 863 files of the five forks carry a licence line in their own text.
-883 more files have an entry in `REUSE.toml`, because their format holds no comment: 785 in the main repository and 98 in the forks.
-The check of each repository prints these counts, and the numbers above are the counts of its last run.
-Only comment lines change: a diff of the mechanical commit against its base holds no other line, for each repository.
+Every file of our own work in the six repositories names its licensor and its licence in its own text.
+Some files cannot carry that line: their format holds no comment, a hash covers their bytes, or another program writes them.
+Each of those files carries the statement in `REUSE.toml`, or in the `<name>.license` file beside it.
+The check of each repository prints how many files it read, the class of each one and the form that each one takes.
+A count in this document would be the count of one day, so the check is the place to read it.
+The mechanical commit of each repository changes licence comment lines alone: the diff of that commit against its base holds no other line.
+A later commit of this work changes more than comment lines, and its own message says what it changes.
 
 A reader of a single file now sees its terms.
 A company reading the Mesa fork sees that the user-mode driver of this project is not free for it.
