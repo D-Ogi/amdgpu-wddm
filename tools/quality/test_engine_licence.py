@@ -366,25 +366,56 @@ class BothArchitecturesAndTheCommitOfTheBuild(unittest.TestCase):
             self.assertIn(el.DXVK_DLL, said)
 
 
-@unittest.skipUnless(os.environ.get("BC250_ENGINE_SET"),
-                     "BC250_ENGINE_SET names the artifacts of a finished release set")
+# The artifacts of a release set, the work trees of its forks and the commit that each engine was
+# built from. The gate reads a binary at the commit of its build, so the commits are an input of
+# this control and not a guess of the test.
+@unittest.skipUnless(os.environ.get("BC250_ENGINE_SET") and os.environ.get("BC250_ENGINE_COMMITS"),
+                     "BC250_ENGINE_SET names the artifacts of a finished release set, and "
+                     "BC250_ENGINE_COMMITS the commit of each engine, as repo=commit;repo=commit")
 class AFinishedReleaseSet(unittest.TestCase):
-    """The positive control: the real PDBs of a release, read where they lie, nothing written there."""
+    """The positive control: the real PDBs of a release, read where they lie, nothing written there.
+
+    Both engines and both architectures, each at the path of the package that it goes to and with
+    the commit of its own build. One entry for two binaries would hide the second one, and the
+    inventory of the engine of Direct3D 11 would not be read at all.
+    """
+
+    def entries(self, artifacts: Path, workspace: Path, commits: dict) -> list[dict]:
+        """One record for each engine binary of the set that is there."""
+        wanted = [
+            ("d3d12-engine", el.ENGINE_DLL, "payload/d3d12/", "vkd3d-proton",
+             ("engine12-x64-rel",)),
+            ("d3d12-engine", el.ENGINE_DLL, "payload/wow64/d3d12/", "vkd3d-proton",
+             ("engine12-x86-rel",)),
+            ("d3d11-engine", el.DXVK_DLL, "payload/d3d11/", "dxvk",
+             ("dxvk-x64-rel", "engine11-x64-rel")),
+            ("d3d11-engine", el.DXVK_DLL, "payload/wow64/d3d11/", "dxvk",
+             ("dxvk-x86-rel", "engine11-x86-rel")),
+        ]
+        files = []
+        for component, dll, where, repo, names in wanted:
+            for name in names:
+                dll_path = artifacts / "release" / name / dll
+                if not dll_path.is_file():
+                    continue
+                self.assertIn(repo, commits, f"BC250_ENGINE_COMMITS names no commit of {repo}")
+                files.append({"component": component, "path": where + dll,
+                              "source": dll_path.relative_to(workspace).as_posix(),
+                              "built_from": {"repo": repo, "commit": commits[repo]}})
+                break
+        return files
 
     def test_the_engine_of_the_set_holds_no_file_under_the_project_licence_alone(self):
         artifacts = Path(os.environ["BC250_ENGINE_SET"]).resolve()
         workspace = Path(os.environ.get("BC250_ROOT", "P:/BC-250")).resolve()
         trees = os.environ.get("BC250_ENGINE_TREES", "")
+        commits = dict(part.split("=", 1) for part in
+                       os.environ["BC250_ENGINE_COMMITS"].split(";") if "=" in part)
         with tempfile.TemporaryDirectory() as temp:
             selection = Path(temp) / "selection.json"
-            files = []
-            for name in ("engine12-x64-rel", "engine12-x86-rel"):
-                dll = artifacts / "release" / name / el.ENGINE_DLL
-                if dll.is_file():
-                    files.append({"component": "d3d12-engine",
-                                  "path": "payload/d3d12/" + el.ENGINE_DLL,
-                                  "source": dll.relative_to(workspace).as_posix()})
-            self.assertTrue(files, f"no engine binary under {artifacts}")
+            files = self.entries(artifacts, workspace, commits)
+            self.assertEqual(len(files), 4, f"the set under {artifacts} holds {len(files)} of the "
+                                            f"four engine binaries of a release")
             checkouts = {}
             for part in trees.split(";"):
                 if "=" in part:
@@ -397,6 +428,16 @@ class AFinishedReleaseSet(unittest.TestCase):
                 code = el.main(["--sources", str(selection), "--workspace", str(workspace),
                                 "--repo", str(REPO), "--out", str(Path(temp) / "inputs.json")])
             self.assertEqual(code, 0, said.getvalue())
+            report = said.getvalue()
+            self.assertIn(el.ENGINE_DLL, report)
+            self.assertIn(el.DXVK_DLL, report)
+            self.assertIn("x86", report)
+            for name in ("inputs.json", "inputs-d3d11.json"):
+                listing = Path(temp) / name
+                self.assertTrue(listing.is_file(), report)
+                records = json.loads(listing.read_text(encoding="utf-8"))
+                self.assertTrue(records, f"{name} is empty")
+                self.assertTrue(all(record["commit"] for record in records), name)
 
 
 if __name__ == "__main__":
