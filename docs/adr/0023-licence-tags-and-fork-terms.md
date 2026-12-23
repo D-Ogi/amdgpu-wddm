@@ -175,6 +175,15 @@ The same path is then in a work tree and at the commit that the branch pins, and
 The tool writes the chain of submodules and the commit of each pin, and the check reads the file at that commit.
 A check that reads the work tree instead reports a change of ours that the binary does not hold.
 
+The step that reads the real inputs is `tools/quality/engine_licence.py`, and `tools/release/build-release.ps1`
+runs it on every release.
+It takes the sources record of the build, which names each built file and the directory it came from.
+The PDB of the engine stands next to its DLL, so the step reads one for each architecture.
+It refuses a missing PDB, a sources record with no engine in it, a repository of the engine without a checkout, and
+an input whose pinned commit no work tree holds.
+A gate run has no release build and therefore no such PDB, which is why the planted faults of the step stand in its
+own tests.
+
 The `licence-tags` gate of `tools/quality/quick.ps1` fails on:
 
 - a file of ours without an identifier, or with a wrong one.

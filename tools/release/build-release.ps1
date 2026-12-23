@@ -209,6 +209,24 @@ $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'thi
 $r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|third-party-doc)' } | ForEach-Object { "  $($_.Trim())" }
 if ($r.code -ne 0) { throw 'docs\testing\THIRD-PARTY.md does not name the commits of release-sources.json (see above; tools\release\third_party_doc.py --write)' }
 
+# Licence gate of the Direct3D 12 engine (P008 revision 3, check 3; tools\quality\engine_licence.py). The PDB next to
+# each built amdgpu_wddm_vkd3d.dll holds the source file of every object file, so it says what the linker took, and
+# each of those files is read at the commit that its repository pins. A file of ours under the project licence alone,
+# or a file of another author with a change line of ours that names that licence, cannot be in a binary under the GNU
+# LGPL 2.1: point 2 of that licence asks that the whole of the work is under its terms. A missing PDB and an unknown
+# pin are refusals of their own, because then nothing can say what the binary holds.
+Write-Host 'engine licence'
+$pdbUtil = @(Get-ChildItem -LiteralPath (Join-Path $Root 'toolchain') -Directory -Filter 'llvm-*' -ErrorAction SilentlyContinue |
+    Sort-Object Name | ForEach-Object { Join-Path $_.FullName 'bin\llvm-pdbutil.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -Last 1
+$engineArgs = @((Join-Path $repo 'tools\quality\engine_licence.py'),
+    '--sources', $sourcesPath, '--workspace', $Root, '--repo', $repo,
+    '--out', (Join-Path $Out 'engine-inputs.json'))
+if ($pdbUtil) { $engineArgs += @('--pdbutil', $pdbUtil) }
+$r = Invoke-Headless -File $pythonExe -Arguments $engineArgs -TimeoutSeconds 900
+$r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|engine-licence|\s+\S+:)' } | ForEach-Object { "  $($_.Trim())" }
+if ($r.code -ne 0) { throw 'the Direct3D 12 engine holds a source file whose terms the GNU LGPL 2.1 forbids, or its inputs cannot be read (see above)' }
+
 # Work ledger gate: a release must not ship a component whose finished fix is still unlanded,
 # and must not be cut over a ledger that hides new work or claims a landing nobody can verify
 # (the checker runs every rule in release mode). The ledger is a local file of the workspace

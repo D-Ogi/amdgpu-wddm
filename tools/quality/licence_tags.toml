@@ -30,6 +30,9 @@ version = 2
 # work is under the terms of the LGPL. The list names repositories and holds no text, so the words
 # of the line stay in one place.
 noncommercial_repos = ["mesa", "dxvk", "dxbc-spirv"]
+# The repositories that amdgpu_wddm_vkd3d.dll is built from, directly or through a submodule. The
+# licence gate of a release build reads a work tree of each one (tools/quality/engine_licence.py).
+repos = ["vkd3d-proton", "dxil-spirv", "dxbc-spirv"]
 
 [identifier]
 polyform = "PolyForm-Noncommercial-1.0.0"

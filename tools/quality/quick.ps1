@@ -128,9 +128,10 @@ try {
  # Direct3D 12 engine under the project licence, which cannot go into an LGPL binary, and a file of ours in tools\efi
  # or driver\tpm with the identifier of the repository alone, without the additional terms. The row fails when the check
  # passes one of them, or when it names another fault than the one that stands in that repository.
- # The engine list of a real build comes from the PDB of the release set: tools\quality\pdb_sources.py writes it and
- # licence_tags.py check --engine-inputs reads it. A gate run without a release build has no such list, so the
- # control above is what keeps that rule honest here.
+ # The engine list of a real build comes from the PDB of the release set: tools\quality\engine_licence.py reads the
+ # PDB next to each built amdgpu_wddm_vkd3d.dll, through tools\quality\pdb_sources.py, and build-release.ps1 runs
+ # that step on every release. A gate run without a release build has no such list, so the control above is what
+ # keeps that rule honest here. The planted faults of the step are in test_engine_licence.py (quality-controls).
  Check 'licence-tags-controls' { & python "$repo\tools\quality\licence_tags.py" controls --main-root $repo --out "$Out\licence-tags-controls" }
  # Status maps and release tool controls run in Full (required by build-release.ps1), not KmdPackage.
  Check 'status-map' { & python "$repo\tools\quality\kmd_status_profile.py" --repo $repo --profile $Profile --kits $Kits --out "$Out\status-map"; if($LASTEXITCODE -eq 0){ & python -m unittest discover -s "$repo\tools\docs" -p 'test_*.py' } }
