@@ -126,22 +126,32 @@ static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
     BC250_PCI_IDENTITY id;
     ULONG revision = 0, subsystem = 0;
     NTSTATUS status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, VendorID), sizeof(ULONG), &Device->PciId);
+    const BOOLEAN chip =
+        Device->PciId == ((ULONG)Device->Profile->PciVendor | (ULONG)Device->Profile->PciDevice << 16);
 
     // The rest of the header only of a chip that is the right one.
-    if (Device->PciId == ((ULONG)Device->Profile->PciVendor | (ULONG)Device->Profile->PciDevice << 16)) {
+    if (NT_SUCCESS(status) && chip)
         status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, RevisionID), sizeof(UCHAR), &revision);
-        if (NT_SUCCESS(status))
-            status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.SubVendorID), sizeof(ULONG), &subsystem);
+    if (NT_SUCCESS(status) && chip)
+        status = PnpReadConfig(Device, FIELD_OFFSET(PCI_COMMON_HEADER, u.type0.SubVendorID), sizeof(ULONG), &subsystem);
+    // The line of a refusal has the numbers that the function gave, and no zero for one that nobody read.
+    if (!NT_SUCCESS(status)) {
+        GuardLog("start: a read of the configuration header failed 0x%08X, refused before any mapping", status);
+        return status;
     }
     id.Vendor = Device->PciId & 0xFFFFu;
     id.Device = Device->PciId >> 16;
     id.Subsystem = subsystem;
     id.Revision = revision;
-    if (!NT_SUCCESS(status) || !Bc250DeviceProfileTakes(Device->Profile, &id)) {
-        GuardLog("start: PCI %04X:%04X subsystem %08X revision %02X (read 0x%08X) does not match %s, "
-                 "refused before any mapping", id.Vendor, id.Device, id.Subsystem, id.Revision, status,
+    if (!chip) {
+        GuardLog("start: PCI %04X:%04X does not match %s, refused before any mapping", id.Vendor, id.Device,
                  Device->Profile->ChipName);
-        return NT_SUCCESS(status) ? STATUS_DEVICE_CONFIGURATION_ERROR : status;
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (!Bc250DeviceProfileTakes(Device->Profile, &id)) {
+        GuardLog("start: PCI %04X:%04X subsystem %08X revision %02X does not match %s, refused before any mapping",
+                 id.Vendor, id.Device, id.Subsystem, id.Revision, Device->Profile->ChipName);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
     (void)Ps5PlatformBind(Device);
     Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN != 0ul ? Device->Profile->DefaultDpAudioN

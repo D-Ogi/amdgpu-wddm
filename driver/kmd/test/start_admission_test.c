@@ -175,12 +175,18 @@ static void TestRegisterBar(void)
     Reset(); shortAt = 1; CHECK(FindRegisterBar(&device, &start) == STATUS_DEVICE_DATA_ERROR && start.QuadPart == 0);
 }
 
+/* The line of a refusal has the numbers that the driver read, and no other ones. */
 static void IdentityRefused(NTSTATUS expected, unsigned expectedReads, unsigned line)
 {
     const NTSTATUS status = PnpReadIdentity(&device);
+    const int failed = failsAt != 0 || shortAt != 0, chip = !failed, board = !failed && reads == 3;
     checks++;
     if (status != expected || reads != expectedReads || binds != 0 || !strstr(logged, "refused before any mapping")) {
         failures++; printf("FAIL line %u: identity answered 0x%08lX after %u reads: %s\n", line, (unsigned long)status, reads, logged);
+    }
+    checks++;
+    if (!strstr(logged, "PCI ") != !chip || !strstr(logged, "subsystem ") != !board || !strstr(logged, "revision ") != !board) {
+        failures++; printf("FAIL line %u: the line does not have the numbers of %u reads: %s\n", line, reads, logged);
     }
 }
 static void TestIdentity(void)

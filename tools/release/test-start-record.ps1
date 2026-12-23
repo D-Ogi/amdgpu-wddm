@@ -82,7 +82,7 @@ try {
         Result = 'failed'; Step = 'DeviceIdentity'; SubStep = '-'; TimeUtc = '2026-12-22T20:00:00.000Z'
         Status = [int]-1073741668                  # 0xC000009C STATUS_DEVICE_DATA_ERROR
         Stage = [int]91; UnconfirmedStarts = [int]1; Version = [int]0x000700D8
-        Log = [string[]]@('start: PCI 0000:0000 subsystem 00000000 revision 00 (read 0xC000009C) does not match Cyan Skillfish, refused before any mapping')
+        Log = [string[]]@('start: a read of the configuration header failed 0xC000009C, refused before any mapping')
     }
     # The driver writes an attempt record at the top of a start, before any step runs, so it names no step: its
     # Step is "-" and its Stage is 30 (StageStartEnter). Nothing else can stand there.
