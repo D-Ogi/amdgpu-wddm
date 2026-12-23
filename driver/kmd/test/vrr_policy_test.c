@@ -172,10 +172,21 @@ static void TestComputeRangeAndDuration(void)
     CHECK(r.Protocol == BC250_VRR_PROTO_HDMI_VTEM && r.VTotalMin == 1125u && r.VTotalMax == 1406u);
 }
 
+// A flip with no frame time: an immediate one opens the range, one on the next vertical blank keeps the mode's rate.
+static void TestFlipFrameTime(void)
+{
+    CHECK(Bc250VrrFlipFrameTime(0u, 0) == 0u);
+    CHECK(Bc250VrrFlipFrameTime(0u, 1) == BC250_VRR_DURATION_MAX);
+    CHECK(Bc250VrrFlipFrameTime(166667u, 1) == 166667u);
+    CHECK(Bc250VrrFlipFrameTime(166667u, 0) == 166667u);
+    CHECK(Bc250VrrFlipFrameTime(BC250_VRR_DURATION_MAX, 0) == BC250_VRR_DURATION_MAX);
+}
+
 int main(void)
 {
     TestSinkAdmission();
     TestComputeRangeAndDuration();
+    TestFlipFrameTime();
     printf("vrr_policy_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

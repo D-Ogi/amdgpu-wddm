@@ -129,6 +129,8 @@ C_ASSERT(BC250_WDDM_INTERFACE_2_8 == DXGKDDI_INTERFACE_VERSION_WDDM2_8);
 C_ASSERT(BC250_WDDM_INTERFACE_2_9 == DXGKDDI_INTERFACE_VERSION_WDDM2_9);
 // The top level is the level of the interface this binary is compiled at, never above it.
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9 && BC250_WDDM_LEVEL_MAX == DXGKDDI_WDDMv2_9);
+// vrr_policy.h also keeps its number without the WDK.
+C_ASSERT(BC250_VRR_DURATION_MAX == DXGK_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3_DURATION_MAX);
 
 #define BC250_WDDM_TAG 'wW2B'
 #define BC250_WDDM_LOG_CALLS 8              // how many first calls of each DDI reach the guard log
@@ -1317,6 +1319,11 @@ typedef struct _BC250_WDDM {
     volatile LONG Mpo3Flips, Mpo3Kept, Mpo3Empty, Mpo3Refused, Mpo3Failed, Mpo3Converted;
     volatile LONG Mpo3Reports, Mpo3ReportsEmpty, Mpo3PostPresents, Mpo3Notes;
     volatile LONG Mpo3Retries;          // flips refused while a writer owned the pipe, answered STATUS_RETRY
+    // The frame time of the requests of the MPO3 DDI that the driver took (vrr_policy.h Bc250VrrFlipFrameTime): 0 the rate
+    // of the mode, 1 one fixed time (the last one in Mpo3FrameTimeLast, in units of 100 ns), 2 the whole variable range.
+    // Mpo3FrameTimeOwn counts the ones of 2 for which Windows gave no time. Mpo3NoTearing counts the flips among them that
+    // must start as soon as possible, but only in the blank period (FlipImmediateNoTearing).
+    volatile LONG Mpo3FrameTimes[3], Mpo3FrameTimeLast, Mpo3FrameTimeOwn, Mpo3NoTearing;
     // The plane rule's verdict for every enabled plane 0 the flip DDI was given, and the first plane with a verdict
     // other than ok (the flip programs the full surface anyway, Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3).
     volatile LONG Mpo3FlipVerdicts[BC250_MPO3_VERDICTS];
@@ -4429,6 +4436,13 @@ static void WddmSummaryOf(_In_ BC250_WDDM* Wddm)
                  Wddm->Mpo3Converted, Wddm->Mpo3PostPresents);
         GuardLog("wddm summary: MPO3 reports %ld without a plane %ld, flips with odd planes %ld retried %ld, checks %ld ok %ld",
                  Wddm->Mpo3Reports, Wddm->Mpo3ReportsEmpty, odd, Wddm->Mpo3Retries, checks, check[BC250_MPO3_OK]);
+        // Variable refresh: the frame time of the flips, and the lines of a frame that the display engine has now.
+        GuardLog("wddm summary: MPO3 frame time mode %ld fixed %ld (last %lu) variable %ld (none given %ld), no-tearing %ld",
+                 Wddm->Mpo3FrameTimes[0], Wddm->Mpo3FrameTimes[1], (ULONG)Wddm->Mpo3FrameTimeLast, Wddm->Mpo3FrameTimes[2],
+                 Wddm->Mpo3FrameTimeOwn, Wddm->Mpo3NoTearing);
+        GuardLog("wddm summary: VRR armed %ld lines %ld-%ld now %ld-%ld", Wddm->Device->CommittedVrrActive,
+                 Wddm->Device->CommittedVrrMinVTotal, Wddm->Device->CommittedVrrMaxVTotal,
+                 Wddm->Device->LastProgrammedVTotalMin, Wddm->Device->LastProgrammedVTotalMax);
         // Two lines: one with all eleven refusal counts is wider than BC250_LOG_TEXT (guardlog-width).
         GuardLog("wddm summary: MPO3 check no count/src/layer/geom/rot/flags %ld/%ld/%ld/%ld/%ld/%ld",
                  check[BC250_MPO3_COUNT], check[BC250_MPO3_SOURCE], check[BC250_MPO3_LAYER],
@@ -13906,6 +13920,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     // strictly serialized against every WddmPrimaryExclusiveBegin/ClearDeviceVrrState writer.
     // A VRR Duration change that moves OTG_V_TOTAL_MIN/MAX is also a hardware change so
     // same-address flips still program OPTC DRR and notify ConnectorWorker.
+    // args->Duration is the frame time of the flip: from the MPO3 entry after the rule of Bc250VrrFlipFrameTime.
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
     if (device->VidPnFlipEnabled &&
@@ -14776,6 +14791,15 @@ static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXG
     }
 }
 
+// Counts the frame time of a request that the driver took. A refused one shows nothing, and after STATUS_RETRY Windows
+// sends the same request again.
+static void WddmMpo3CountFrameTime(_Inout_ BC250_WDDM* Wddm, UINT FrameTime, UINT Requested)
+{
+    InterlockedIncrement(&Wddm->Mpo3FrameTimes[FrameTime == 0u ? 0 : FrameTime == BC250_VRR_DURATION_MAX ? 2 : 1]);
+    if (FrameTime != 0u && FrameTime != BC250_VRR_DURATION_MAX) InterlockedExchange(&Wddm->Mpo3FrameTimeLast, (LONG)FrameTime);
+    if (FrameTime != Requested) InterlockedIncrement(&Wddm->Mpo3FrameTimeOwn);
+}
+
 static DXGKDDI_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3;
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
@@ -14790,7 +14814,8 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     BC250_SCALER_PLAN shape;
     unsigned verdict;
     NTSTATUS status;
-    UINT i;
+    BOOLEAN soon;
+    UINT frameTime, i;
 
     if (device == NULL || pSet == NULL) return STATUS_INVALID_PARAMETER;
     if (pSet->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
@@ -14809,11 +14834,17 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         if (p->LayerIndex == 0 && plane == NULL) { plane = p; continue; }
         if (p->InputFlags.Enabled) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
     }
+    // The two immediate requests. FlipImmediate: at once. FlipImmediateNoTearing (2.6+): as soon as possible, but only in
+    // the blank period.
+    soon = plane != NULL && plane->InputFlags.Enabled &&
+           (plane->InputFlags.FlipImmediate || plane->InputFlags.FlipImmediateNoTearing);
+    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon);
     if (plane == NULL) {
         // No plane 0 in the request: the plane keeps its surface, and there is no PresentId to report.
         InterlockedIncrement(&wddm->Mpo3Empty);
-        status = WddmMpo3Keep(device, wddm, FALSE, 0, pSet->Duration);
+        status = WddmMpo3Keep(device, wddm, FALSE, 0, frameTime);
         if (NT_SUCCESS(status)) {
+            WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
             for (i = 0; i < pSet->PlaneCount; i++) {
                 DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
                 if (!p->InputFlags.FlipImmediate) { p->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
@@ -14829,8 +14860,9 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         // shows, so the request is complete now; a next-VSync one is answered as converted to immediate
         // (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and the reports name its PresentId from now on.
         InterlockedIncrement(&wddm->Mpo3Kept);
-        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, pSet->Duration);
+        status = WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, frameTime);
         if (!NT_SUCCESS(status)) { InterlockedIncrement(&wddm->Mpo3Failed); return status; }
+        WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
         if (!plane->InputFlags.FlipImmediate) { plane->OutputFlags.FlipConvertedToImmediate = 1; InterlockedIncrement(&wddm->Mpo3Converted); }
         for (i = 0; i < pSet->PlaneCount; i++) {
             DXGK_MULTIPLANE_OVERLAY_PLANE3* p = pSet->ppPlanes[i];
@@ -14881,13 +14913,13 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     flip.ContextCount = plane->ContextCount < RTL_NUMBER_OF(flip.Context) ? plane->ContextCount : RTL_NUMBER_OF(flip.Context);
     for (i = 0; i < flip.ContextCount; i++)
         flip.Context[i] = plane->ppContextData[i] != NULL ? plane->ppContextData[i]->hContext : NULL;
-    // FlipImmediateNoTearing (2.6+) asks for no tear: map to VSync-synchronized flip (which in VRR mode
-    // triggers OTG_TRIGA_MANUAL_TRIG inside DcnFlipWriteSequence to end an extended VBlank without tearing).
-    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate ? 1 : 0;
-    flip.Flags.FlipOnNextVSync = plane->InputFlags.FlipImmediate ? 0 : 1;
+    // FlipImmediateNoTearing is a flip that the hardware takes in a blank period, also when FlipImmediate comes with it.
+    // With the variable range open, DcnFlipWriteSequence ends an extended blank at once (OTG_TRIGA_MANUAL_TRIG).
+    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate && !plane->InputFlags.FlipImmediateNoTearing ? 1 : 0;
+    flip.Flags.FlipOnNextVSync = flip.Flags.FlipImmediate ? 0 : 1;
     flip.Flags.SharedPrimaryTransition = plane->InputFlags.SharedPrimaryTransition ? 1 : 0;
     flip.Flags.IndependentFlipExclusive = plane->InputFlags.IndependentFlipExclusive ? 1 : 0;
-    flip.Duration = pSet->Duration;
+    flip.Duration = frameTime;
     InterlockedIncrement(&wddm->Mpo3Flips);
     {
         BOOLEAN effectiveImmediate = FALSE;
@@ -14898,9 +14930,17 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         // queue because of pending work. PrePresentNeeded stays clear: a later call at the same IRQL can take the flip.
         if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }
         if (NT_SUCCESS(status)) {
-            // BD-223: when the address-only guard demoted FlipImmediate to next-VSync, signal HsyncInterruptCompletion
-            // (WDDM 2.2+) so dxgkrnl retires the flip on the regular CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 report.
-            if (plane->InputFlags.FlipImmediate && !effectiveImmediate &&
+            WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);
+            if (plane->InputFlags.FlipImmediateNoTearing) InterlockedIncrement(&wddm->Mpo3NoTearing);
+            // BD-223: an immediate request that waits for the blank signals HsyncInterruptCompletion (WDDM 2.2+), so that
+            // dxgkrnl retires the flip on the regular CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 report. These are the flips that
+            // the address-only guard demoted, and each FlipImmediateNoTearing.
+            // DEVIATION from the DDI: it permits this flag for immediate flips only (DXGK_PLANE_SPECIFIC_OUTPUT_FLAGS), and
+            // a FlipImmediateNoTearing can come without FlipImmediate. Reason, from a static reading of dxgmms2
+            // 10.0.26100.9549 (VidSchiExecuteMmIoFlipMultiPlaneOverlay3) and not from a measurement: without the flag, it
+            // takes such a flip as complete on the return, and the surface that is still on the screen goes back to the
+            // program. ADR 0024.
+            if (soon && !effectiveImmediate &&
                 device->WddmLevel >= BC250_WDDM_MPO_CAPS_DDI_LEVEL)
                 plane->OutputFlags.HsyncInterruptCompletion = 1;
             for (i = 0; i < pSet->PlaneCount; i++) {
@@ -15438,10 +15478,11 @@ BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYVIDPNHWCAPABILITY, QueryVidPnHWCapability, DX
 // is 2400 or more. Below 2400 it changes the status to success. dxgkrnl 22621.6199 (cold path 0x1c02a4728..4786)
 // and 26100.9549 (0x140290c21, 0x140290ebf) do the same. With no pointer, a 2.9 adapter fails StartDevice with
 // 0xC00000BB (lab arm 1 of 352c4210, scratch t38/wddm-b4/lab-run1).
-// The answer claims no capability: no stereo, no wide or high colour space, no dynamic wire format, no HDR10+, no
-// Dolby Vision and no variable refresh on the 8-bit SDR route of today, and no dithering per wire format.
-// dxgkrnl refuses a capability bit that the level does not define (0xC0000001), so zero is accepted at every
-// level. The HDR route sets its bits here when it has them.
+// The answer claims HDR10 with the wide colour space, and variable refresh, each only when the display IP of the
+// device can do it (dcn_caps.h) and the EDID or the DPCD of the monitor names it. VariableRefresh is a field of
+// WDDM 2.6. The driver claims it only from its default level, 2.9: a lower level is for the lab, and variable refresh
+// has no test there. It never claims stereo, a dynamic wire format, HDR10+, Dolby Vision or dithering per wire format.
+// dxgkrnl refuses a capability bit that the level does not define (0xC0000001), so zero is accepted at every level.
 static DXGKDDI_UPDATEMONITORLINKINFO Bc250UpdateMonitorLinkInfo;
 static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_UPDATEMONITORLINKINFO* pArgs)
 {

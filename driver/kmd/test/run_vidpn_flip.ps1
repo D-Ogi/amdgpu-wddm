@@ -43,6 +43,8 @@ param(
                  'mpo3-gpu-clock-zero', 'mpo3-gpu-clock-no-ip',
                  'witness-before-decision', 'witness-changes-answer', 'witness-stale-compared',
                  'witness-lost-uncounted', 'scaled-plane-mask-dropped', 'scaled-lab-zero-override', 'planes-clamp-dropped',
+                 'vrr-immediate-fixed', 'vrr-desktop-open', 'vrr-no-tearing-fixed', 'vrr-own-time-uncounted', 'vrr-refused-counted',
+                 'mpo3-no-tearing-immediate', 'mpo3-no-tearing-hsync-dropped',
                  'mpo3-scaled-route-off', 'mpo3-scaled-dml-skipped', 'mpo3-scaled-scanout-skipped',
                  'mpo3-scaled-rule-unnamed', 'mpo3-scaled-shape-lost', 'mpo3-scaled-approval-skipped',
                  'mpo3-scaled-selector-skipped', 'mpo3-scaled-presentid-lost',
@@ -219,8 +221,8 @@ $mutations = [ordered]@{
     'mpo3-keep-unlocked' = @{ find = '    section = WddmSection(Device, WddmMpo3KeepLocked, &keep);'
         with = '    section = ((void)Device, (void)WddmMpo3KeepLocked(&keep), STATUS_SUCCESS);'
         why = 'the tracker is written outside L at low IRQL' }
-    'mpo3-immediate-lost' = @{ find = '    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate ? 1 : 0;'
-        with = '    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate ? 0 : 0;'
+    'mpo3-immediate-lost' = @{ find = '    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate && !plane->InputFlags.FlipImmediateNoTearing ? 1 : 0;'
+        with = '    flip.Flags.FlipImmediate = 0;'
         why = 'an immediate MPO3 flip is programmed for the next VSync' }
     'mpo3-busy-passed' = @{ find = '    if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }'
         with = '    if (((void)0, 0)) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }'
@@ -277,6 +279,15 @@ $labMutations = [ordered]@{
         why = 'a disagreement past the record bound is neither kept nor counted' }
     'scaled-plane-mask-dropped' = @{ find = '    const ULONG scaled = Raw & BC250_WDDM_SCALED_PLANE_MASK;'; with = '    const ULONG scaled = Raw;'
         why = 'WddmStart stores an unknown LabScaledPlane bit (the mask of WddmScaledPlaneLatch is gone)' }
+    'vrr-immediate-fixed' = @{ find = '    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon);'
+        with = '    frameTime = pSet->Duration;'
+        why = 'an immediate flip with no frame time leaves the variable range closed' }
+    'vrr-desktop-open' = @{ find = '    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon);'
+        with = '    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, TRUE);'
+        why = 'a flip on the next vertical blank opens the variable range, so the desktop loses its fixed rate' }
+    'vrr-no-tearing-fixed' = @{ find = '    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon);'
+        with = '    frameTime = Bc250VrrFlipFrameTime(pSet->Duration, soon && plane->InputFlags.FlipImmediate);'
+        why = 'a flip that may not tear closes the variable range of its program' }
     'scaled-lab-zero-override' = @{ find = '        if (RawSet) return WddmScaledPlaneLatch(Raw, TRUE);'
         with = '        if (RawSet && Raw != 0) return WddmScaledPlaneLatch(Raw, TRUE);'
         why = 'explicit LabScaledPlane = 0 fails to override the release default to 0 in lab' }
@@ -313,6 +324,18 @@ $planeMutations = [ordered]@{
     'demoted-program-clock' = @{ find = 'programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
         with = 'programStart = args->Flags.FlipImmediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
         why = 'A flip demoted to next VSync still takes the immediate timestamp' }
+    'vrr-own-time-uncounted' = @{ find = '    if (FrameTime != Requested) InterlockedIncrement(&Wddm->Mpo3FrameTimeOwn);'
+        with = '    (void)Requested;'
+        why = 'the summary does not say that the driver chose the frame time itself' }
+    'vrr-refused-counted' = @{ find = "        if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }`n        if (NT_SUCCESS(status)) {`n            WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);"
+        with = "        WddmMpo3CountFrameTime(wddm, frameTime, pSet->Duration);`n        if (status == STATUS_DEVICE_BUSY) { InterlockedIncrement(&wddm->Mpo3Retries); status = STATUS_RETRY; }`n        if (NT_SUCCESS(status)) {"
+        why = 'a flip that Windows sends again after STATUS_RETRY counts two times' }
+    'mpo3-no-tearing-immediate' = @{ find = '    flip.Flags.FlipImmediate = plane->InputFlags.FlipImmediate && !plane->InputFlags.FlipImmediateNoTearing ? 1 : 0;'
+        with = '    flip.Flags.FlipImmediate = soon ? 1 : 0;'
+        why = 'a flip that may not tear is written in the middle of the picture' }
+    'mpo3-no-tearing-hsync-dropped' = @{ find = '            if (soon && !effectiveImmediate &&'
+        with = '            if (soon && plane->InputFlags.FlipImmediate && !effectiveImmediate &&'
+        why = 'Windows takes a flip that may not tear as complete before the blank that shows it' }
     'scaled-desktop-gate-dropped' = @{ find = '    if (!Handshake || !DesktopMpoAdmitted) return 0;'
         with = '    if (!Handshake || ((void)DesktopMpoAdmitted, 0)) return 0;'
         why = 'WddmScaledPlaneStart enables MPO when the desktop compositor route does not admit it (BD-223)' }

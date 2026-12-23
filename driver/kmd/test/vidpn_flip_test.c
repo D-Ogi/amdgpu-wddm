@@ -397,6 +397,7 @@ typedef struct {
     BC250_MPO3_TRACK Mpo3;
     volatile LONG Mpo3Checks[BC250_MPO3_VERDICTS];
     volatile LONG Mpo3Flips, Mpo3Kept, Mpo3Empty, Mpo3Refused, Mpo3Failed, Mpo3Converted;
+    volatile LONG Mpo3FrameTimes[3], Mpo3FrameTimeLast, Mpo3FrameTimeOwn, Mpo3NoTearing;
     volatile LONG Mpo3Reports, Mpo3ReportsEmpty, Mpo3PostPresents, Mpo3Notes;
     volatile LONG Mpo3Retries;
     volatile LONG Mpo3FlipVerdicts[BC250_MPO3_VERDICTS];
@@ -461,8 +462,9 @@ typedef struct {
 static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
 static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_HDR10_METADATA* meta)
 { (void)d; (void)active; (void)meta; }
+static ULONG vrr_state;             /* the last state that the flip path gave to the monitor packet */
 static void ConnectorQueueVrrState(BC250_DEVICE* d, ULONG state, ULONG fixedHz)
-{ (void)d; (void)state; (void)fixedHz; }
+{ (void)d; (void)fixedHz; vrr_state = state; }
 static NTSTATUS DcnUpdateVrrDrr(BC250_DEVICE* d, ULONG vMin, ULONG vMax)
 { (void)d; (void)vMin; (void)vMax; return STATUS_SUCCESS; }
 /* Display modes (bc250kmd.h): the source size is the committed mode when one is set, else the inherited mode.
@@ -589,6 +591,7 @@ static ULONGLONG KeQueryInterruptTime(void){return 1;}
 static void TestLog(void){CHECK(!in_lock && irq<=DISPATCH_LEVEL);++logs;}
 #define GuardLog(...) TestLog()
 static ULONG programmed_pitch;
+static ULONG programmed_vtotal_min,programmed_vtotal_max;   /* the frame length that the last written flip carried */
 static ULONG programmed_format;     /* M15.14: the plane format the last written flip carried */
 static unsigned freed,journaled,hardware,healthCompletions,pairedVsyncReports;
 static ULONG healthSequence;
@@ -765,6 +768,7 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
     *wrote=NT_SUCCESS(hardware_result) || hardware_wrote;
     if(NT_SUCCESS(hardware_result)){plane_card=(LONGLONG)address;programmed_pitch=pitch;programmed_format=format;
         d->DcnCurrentPitch=pitch;d->DcnPlaneFormat=format;shape_on=0;
+        programmed_vtotal_min=d->PendingVrrVTotalMin;programmed_vtotal_max=d->PendingVrrVTotalMax;
         programmed_immediate=immediate;if(immediate)++immediate_writes;if(out)*out=PHYS(address);}
     return hardware_result;
 }
@@ -2786,10 +2790,20 @@ static void Mpo3Flips(int level)
     displayed=0x30000;Vblank(&d);
     CHECK(mpo_id==111);
 
-    /* FlipImmediateNoTearing asks for no tear: a next-VSync flip here. */
-    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=115;
+    /* FlipImmediateNoTearing starts only in a blank period: a next-VSync flip here, alone and next to FlipImmediate. It is
+     * no FlipOnNextVSync of Windows, so HsyncInterruptCompletion says that the report of the blank completes it. */
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=114;
+    data.SegmentAddress.QuadPart=0x34000;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.DesiredOwed && w.Mpo3NoTearing==1);
+    CHECK(plane.OutputFlags.Value==0x4u);
+    displayed=0x30000;Vblank(&d);
+    CHECK(mpo_id==111 && w.DesiredOwed);
+    displayed=0x34000;Vblank(&d);
+    CHECK(mpo_id==114 && !w.DesiredOwed);
+    plane.InputFlags.FlipImmediate=1;plane.PresentId=115;
     data.SegmentAddress.QuadPart=0x38000;
-    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.DesiredOwed);
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate && w.DesiredOwed && w.Mpo3NoTearing==2);
+    CHECK(plane.OutputFlags.Value==0x4u);
     displayed=0x38000;Vblank(&d);
     CHECK(mpo_id==115 && !w.DesiredOwed);
 
@@ -3396,6 +3410,134 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && w.Mpo3.CurrentValid && !w.Mpo3.PendingValid);
     displayed=0x30000;Vblank(&d);CHECK(mpo_id==1012);
 }
+/* Variable refresh. Windows sends an immediate flip of a full-screen program with Duration 0. The driver opens the
+ * whole range for it, with and without tearing, and a flip on the next vertical blank closes the range again. A device
+ * whose display IP has no proven variable refresh keeps the rate of the mode for every flip. */
+static void VrrFrameTimes(int level)
+{
+    const int open=Bc250DcnCapsVrr(Bc250DcnCapsForPciId(0x13FE1002ul)) ? 1 : 0;
+    BC250_WDDM w;BC250_DEVICE d;
+    BC250_WDDM_OBJECT desktop;
+    DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set={0};
+    DXGK_MULTIPLANE_OVERLAY_PLANE3 plane={0},*planes[1]={&plane};
+    DXGK_PRIMARYCONTEXTDATA data={0},*contexts[1]={&data};
+
+    Setup(&d,&w,level);
+    Mpo3Desktop(&desktop);
+    d.CommittedVrrRange.Protocol=BC250_VRR_PROTO_HDMI_FREESYNC;
+    d.CommittedVrrRange.VTotalNominal=1100;d.CommittedVrrRange.VTotalMin=1100;d.CommittedVrrRange.VTotalMax=2291;
+    d.CommittedVrrRange.MinDuration100Ns=100000;d.CommittedVrrRange.MaxDuration100Ns=208333;
+    d.CommittedVrrRange.MinRefreshUhz=48000000;d.CommittedVrrRange.MaxRefreshUhz=100000000;
+    d.CommittedVrrTiming.HActive=1920;d.CommittedVrrTiming.HBlank=160;d.CommittedVrrTiming.PixelClockKhz=228800;
+    d.LastProgrammedVTotalMin=d.LastProgrammedVTotalMax=1100;d.CommittedVrrActive=1;
+    vrr_state=99;programmed_vtotal_min=programmed_vtotal_max=0;
+    plane.ContextCount=1;plane.ppContextData=contexts;Mpo3Attributes(&plane.PlaneAttributes);
+    data.SegmentId=BC250_WDDM_SEGMENT_VRAM;data.hAllocation=&desktop;
+    set.PlaneCount=1;set.ppPlanes=planes;
+
+    /* 1. The desktop: a flip on the next vertical blank keeps the rate of the mode. */
+    data.SegmentAddress.QuadPart=0x20000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=2001;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(programmed_vtotal_min==0 && programmed_vtotal_max==0 && d.LastProgrammedVTotalMax==1100);
+    CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_INACTIVE:99u));
+    displayed=0x20000;Vblank(&d);
+
+    /* 2. The first immediate flip opens the range. It is written on a vertical blank, so that it cannot tear. */
+    data.SegmentAddress.QuadPart=0x24000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=2002;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(programmed_vtotal_min==(open?1100u:0u) && programmed_vtotal_max==(open?2291u:0u));
+    CHECK(d.LastProgrammedVTotalMin==1100 && d.LastProgrammedVTotalMax==(open?2291:1100));
+    CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_VARIABLE:99u));
+    CHECK(programmed_immediate==(open?0:1) && plane.OutputFlags.HsyncInterruptCompletion==(open?1u:0u));
+    displayed=0x24000;Vblank(&d);
+
+    /* 3. The next immediate flips change only the address, and nothing writes the frame length again. */
+    data.SegmentAddress.QuadPart=0x28000;plane.PresentId=2003;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(programmed_immediate && programmed_vtotal_min==0 && programmed_vtotal_max==0);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==0 && d.LastProgrammedVTotalMax==(open?2291:1100));
+    displayed=0x28000;Vblank(&d);
+    CHECK(w.Mpo3FrameTimes[0]==1 && w.Mpo3FrameTimes[1]==0 && w.Mpo3FrameTimes[2]==2 && w.Mpo3FrameTimeOwn==2);
+
+    /* 4. A flip that may not tear (FlipImmediateNoTearing) keeps the range open. The hardware takes it on a vertical
+     *    blank, which it ends early, so the program still sets the pace. */
+    data.SegmentAddress.QuadPart=0x2A000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=2010;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(!programmed_immediate && programmed_vtotal_min==0 && programmed_vtotal_max==0);
+    CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && d.LastProgrammedVTotalMax==(open?2291:1100));
+    CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_VARIABLE:99u));
+    CHECK(w.DesiredOwed);displayed=0x2A000;Vblank(&d);CHECK(!w.DesiredOwed && mpo_id==2010);
+
+    /* 5. An immediate request without a new surface keeps the surface and the open range. */
+    plane.ContextCount=0;plane.PresentId=2011;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Mpo3Kept==1);
+    CHECK(d.LastProgrammedVTotalMax==(open?2291:1100) && vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_VARIABLE:99u));
+    plane.ContextCount=1;
+    CHECK(w.Mpo3FrameTimes[0]==1 && w.Mpo3FrameTimes[2]==4 && w.Mpo3FrameTimeOwn==4);
+
+    /* 6. A frame time that Windows does give wins over the rule: 60 Hz is a fixed frame length. */
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;
+    set.Duration=166667;data.SegmentAddress.QuadPart=0x2C000;plane.PresentId=2012;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_FIXED:99u));
+    CHECK(programmed_vtotal_min==programmed_vtotal_max && programmed_vtotal_min==(open?1834u:0u));
+    displayed=0x2C000;Vblank(&d);set.Duration=0;
+    CHECK(w.Mpo3FrameTimes[1]==1 && w.Mpo3FrameTimeLast==166667 && w.Mpo3FrameTimeOwn==4);
+
+    /* 7. The desktop is back: the rate of the mode is back with its first flip. */
+    data.SegmentAddress.QuadPart=0x20000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipOnNextVSync=1;plane.PresentId=2013;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(programmed_vtotal_min==(open?1100u:0u) && programmed_vtotal_max==(open?1100u:0u));
+    CHECK(d.LastProgrammedVTotalMax==1100 && vrr_state==(open?(ULONG)BC250_VRR_STATE_INACTIVE:99u));
+    displayed=0x20000;Vblank(&d);
+
+    /* 8. A flip that may not tear opens the range too, when it is the first one of its program. */
+    data.SegmentAddress.QuadPart=0x22000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=2014;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && !programmed_immediate);
+    CHECK(programmed_vtotal_min==(open?1100u:0u) && programmed_vtotal_max==(open?2291u:0u));
+    CHECK(vrr_state==(open?(ULONG)BC250_VRR_STATE_ACTIVE_VARIABLE:99u));
+    displayed=0x22000;Vblank(&d);
+
+    /* 9. The program leaves the screen: the disable of the plane brings the rate of the mode back. */
+    plane.InputFlags.Value=0;plane.InputFlags.FlipOnNextVSync=1;plane.ContextCount=0;plane.PresentId=2015;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Mpo3Kept==2);
+    CHECK(d.LastProgrammedVTotalMax==1100 && vrr_state==(open?(ULONG)BC250_VRR_STATE_INACTIVE:99u));
+    plane.ContextCount=1;Vblank(&d);
+
+    /* 10. A monitor or a mode without variable refresh: an immediate flip stays immediate and writes no length. */
+    d.CommittedVrrActive=0;vrr_state=99;
+    data.SegmentAddress.QuadPart=0x24000;
+    plane.InputFlags.Value=0;plane.InputFlags.Enabled=1;plane.InputFlags.FlipImmediate=1;plane.PresentId=2016;
+    CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(programmed_immediate && programmed_vtotal_min==0 && programmed_vtotal_max==0 && vrr_state==99);
+    CHECK(d.LastProgrammedVTotalMax==1100);
+
+    /* 11. The counts are the requests that the driver took. A refused one shows nothing, and after STATUS_RETRY Windows
+     *     sends the same request again. The three kinds of a request: a flip, a kept surface, and no plane at all. */
+    {
+        ULONG generation;
+        const LONG mode=w.Mpo3FrameTimes[0],fixed=w.Mpo3FrameTimes[1],range=w.Mpo3FrameTimes[2];
+        const LONG own=w.Mpo3FrameTimeOwn,late=w.Mpo3NoTearing;
+        plane.InputFlags.FlipImmediateNoTearing=1;plane.PresentId=2017;data.SegmentAddress.QuadPart=0x2E000;
+        CHECK(Begin(&d,&generation));
+        CHECK(Flip3(&d,&set)==STATUS_RETRY);
+        plane.ContextCount=0;CHECK(Flip3(&d,&set)==STATUS_RETRY);plane.ContextCount=1;
+        set.PlaneCount=0;CHECK(Flip3(&d,&set)==STATUS_RETRY);set.PlaneCount=1;
+        CHECK(End(&d,generation,FALSE)==STATUS_SUCCESS);
+        hardware_result=STATUS_ACCESS_DENIED;CHECK(Flip3(&d,&set)==STATUS_ACCESS_DENIED);hardware_result=STATUS_SUCCESS;
+        CHECK(w.Mpo3FrameTimes[0]==mode && w.Mpo3FrameTimes[1]==fixed && w.Mpo3FrameTimes[2]==range);
+        CHECK(w.Mpo3FrameTimeOwn==own && w.Mpo3NoTearing==late);
+        CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+        CHECK(w.Mpo3FrameTimes[2]==range+1 && w.Mpo3FrameTimeOwn==own+1 && w.Mpo3NoTearing==late+1);
+        displayed=0x2E000;Vblank(&d);
+        set.PlaneCount=0;CHECK(Flip3(&d,&set)==STATUS_SUCCESS && w.Mpo3FrameTimes[0]==mode+1);
+    }
+}
 /* BD-223 Part S: single-plane scaled MPO3 follows DirectFlip handshake, desktop compositor route admission
  * (Bc250DesktopMpoAdmitted), the display IP table state (NONE/WITNESS/PROVEN), and WDDM level (0 at 2.0 where
  * release has no MPO DDIs, CHECK 0x1 at 2.1, CHECK | STRETCH_CAPS 0x9 at >= 2.2). PROVEN enables by default in
@@ -3953,6 +4095,7 @@ int main(void)
         Mpo3Flips(level);
         Mpo3ScaledFlips(level);
         Mpo3ImmediateAddressOnlyGuard(level);
+        VrrFrameTimes(level);
     }
     Plane3InputFlagBits();
     Mpo3Checks();
