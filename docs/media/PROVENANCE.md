@@ -1,5 +1,9 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the images of the README and of the installation guide, owned by the licensor named in `NOTICE` and published here
 by the licensor's decision.
+
+The project license does not give a right to these pictures, to the name "Nagi" or to the logo.
+`NOTICE` holds that rule, under "Name, logo and mascot".
 
 - `nagi-banner.png`: the seasonal 64-color pixel-art project banner (`456x256` integer-scaled 3x to `1368x768`, lossless
   indexed PNG without metadata), updated by the licensor's decision on 2026-12-13.

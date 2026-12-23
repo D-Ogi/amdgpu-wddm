@@ -1,4 +1,8 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the application icon of this project, own artwork of the project, published here by its author.
+
+The project license does not give a right to these pictures, to the name "Nagi" or to the logo.
+`NOTICE` holds that rule, under "Name, logo and mascot".
 
 `nagi.ico` is built from `..\nagi\sheet-smile@256.png` of this repository, which `..\nagi\PROVENANCE.md`
 records. `make-icon.py` is the recipe: a round badge, the bust on the page colour of our windows

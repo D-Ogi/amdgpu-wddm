@@ -1,6 +1,10 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the Nagi desktop wallpaper, own artwork of the project, upscaled 4x with RealESRGAN_x4plus_anime_6B, the small
 tagline re-set in Inter (the brand text face) because the generated letters merged. It is stored XOR-obfuscated.
 Published here by its author. The repository and the release package hold no plain image of it.
+
+The project license does not give a right to these pictures, to the name "Nagi" or to the logo.
+`NOTICE` holds that rule, under "Name, logo and mascot".
 
 | File | Bytes | SHA-256 |
 |---|---|---|

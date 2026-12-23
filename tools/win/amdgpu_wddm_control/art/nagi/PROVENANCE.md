@@ -1,4 +1,8 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the guide character art of this project, own artwork of the project, published here by its author.
+
+The project license does not give a right to these pictures, to the name "Nagi" or to the logo.
+`NOTICE` holds that rule, under "Name, logo and mascot".
 
 How the set was made (2026-10-04): the character came from a generated character sheet of nine busts, made
 with an image model from the author's own prompt. The sheet was stripped of the generator's metadata and ran through a pixel pass, then six

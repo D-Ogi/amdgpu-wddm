@@ -1,0 +1,203 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+# ADR 0023: licence tags in each file, and the terms of the forks
+
+Status: Proposed, 2026-12-23.
+
+This decision gives each file of the project and of its five forks a licence that the file states itself.
+It also writes the terms that go with the licence.
+They are the additional permission for the Direct3D 12 engine and the additional terms of the EFI loader and of the TPM module.
+They are also the permission for videos and reviews, the rule for the name and the pictures, and the terms of a contribution.
+The licensor decided these texts on 2026-12-22.
+
+It replaces point 6 of [ADR 0017](0017-graphics-stack-direction-after-m12.md), which offered the changes of this project in the Mesa fork under the MIT terms of Mesa.
+It keeps [ADR 0004](0004-polyform-noncommercial.md): the project licence stays the PolyForm Noncommercial License 1.0.0.
+
+## Context
+
+The driver is one program in six repositories.
+The main repository is under the project licence.
+The other five are forks of projects with their own licences: Mesa (MIT), DXVK (zlib), vkd3d-proton (LGPL 2.1), dxil-spirv (MIT) and dxbc-spirv (MIT).
+
+Five facts made the licence of our own work unclear.
+
+First, 602 files of the main repository say `SPDX-License-Identifier: MIT`, and most of them hold no content of another author.
+They are files of this project with the tag of the file that their author started from.
+
+Second, 4,296 files of the main repository said nothing at all.
+A reader had to find `LICENSE.md` and assume that it covers them.
+
+Third, our changes in the forks took the terms of each fork.
+In Mesa that is MIT and in DXVK that is zlib.
+Any company could thus take the user-mode driver of this project at no cost.
+ADR 0004 decided the opposite for the same code in the main repository.
+
+Fourth, the LGPL adds a duty that this project did not meet.
+Point 2b asks that each changed file says that it is changed, and when.
+At least 30 of the changed files of the vkd3d-proton fork had no such notice.
+
+Fifth, the EFI loader and the TPM module need terms that the project licence alone does not give.
+They boot a machine and they hold a TPM.
+A reader must know what happens to the keys and the measurements, and what the author does not permit there.
+
+## Decision
+
+### A file of ours names its own licence
+
+A file that holds only our content carries two lines: the copyright line of the licensor and one SPDX identifier.
+
+| Repository | Identifier of a file of ours |
+|---|---|
+| `amdgpu-wddm` | `PolyForm-Noncommercial-1.0.0` |
+| `mesa-amdgpu-wddm` | `PolyForm-Noncommercial-1.0.0` |
+| `dxvk` | `PolyForm-Noncommercial-1.0.0` |
+| `vkd3d-proton` | `LGPL-2.1-or-later` |
+| `dxil-spirv` | `LGPL-2.1-or-later` |
+| `dxbc-spirv` | `PolyForm-Noncommercial-1.0.0` |
+
+A file of ours in `tools/efi` or `driver/tpm` of the main repository carries `PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM`, because the additional terms of `LICENSE-EFI-TPM.md` apply there with the project licence.
+
+A file of ours that holds a block of another author carries both copyright lines and the permission text of that author.
+Its identifier is one expression, such as `MIT AND PolyForm-Noncommercial-1.0.0`.
+The licence of the other author comes from the file that the block comes from.
+The tool writes no licence name that no file states.
+
+There is no choice of two licences in one file.
+A reader of a file knows the terms of that file without a second question.
+
+### A file of another author with our changes
+
+Such a file keeps the notice and the licence of its author, byte for byte.
+It gets one comment line under them, and no second SPDX identifier.
+A second identifier would say that our licence covers the file of the author.
+That is not true, and the licence of the author does not permit it.
+
+In Mesa, DXVK and dxbc-spirv that line says that the changes are under the project licence.
+In vkd3d-proton and dxil-spirv it says that they are under the GNU LGPL.
+That line also holds the first and the last date of a change of the content.
+The dates come from the commits that change the content of that file.
+A commit that writes a licence line gives no date, so a licence run does not move them.
+
+A file that holds no content of ours is not touched.
+
+### Formats without a comment
+
+Some files cannot hold such a comment: their format has none, a hash covers their bytes, or a generator writes them.
+
+A changed file of another project whose format has no comment, such as strict JSON, takes a file `<name>.license` beside it with the same line.
+REUSE specification 3.3 defines that form, and the gate fails when such a file has no file beside it.
+
+One `REUSE.toml` at the root of each repository names the files whose bytes must not change at all.
+A picture is such a file, an SVG picture included, because the repository keeps the files of `docs/media` as binary content.
+
+A submodule pointer gets no notice.
+The `NOTICE` of the fork names the repository and the commit of each pointer, and the gate compares that list with the pointers of the tree.
+
+### The forks
+
+The changes of this project in the Mesa and DXVK forks are under the project licence from the revision that adds `NOTICE` to each one.
+Every earlier revision keeps the terms of the fork for those changes, which covers every release up to and including `tester.39v10`.
+Nothing takes those terms away from anybody who already has such a revision.
+
+If the Mesa project wants a change of ours, it can have that part under MIT after a decision of the licensor. That is a decision for each request, not a standing offer.
+
+### The permissions that go with the licence
+
+`NOTICE` of the main repository holds four texts beside the two Required Notice lines.
+
+The first is the additional permission that the LGPL needs.
+Nothing in the project licence limits the rights that the LGPL gives for `amdgpu_wddm_vkd3d.dll` and `amdgpu_wddm_vkd3d32.dll`.
+A reader may replace the engine with a changed version.
+For that purpose a reader may also change the programs of this project that load the engine, and read those programs to debug the change.
+Without that sentence the project licence and the LGPL would contradict each other in the same package.
+
+The second points at `LICENSE-EFI-TPM.md`, which holds the additional terms of the EFI loader and of the TPM module.
+`LICENSE.md` points at the same file in one sentence under the licence text.
+
+The third permits videos, streams, reviews and benchmarks of this software, and money earned with such a work.
+It also says which use needs a paid licence.
+Those uses are the sale of devices or of system images, paid support, and the use by a company for its own business.
+It takes nothing away from the `Noncommercial Organizations` section of the licence, so a school, a university, a charity or a government institution keeps its free use.
+The contact for a paid licence is the GitHub profile of the author, and there is no mail address in the repository.
+
+The fourth says that the licence covers the code and not the name, the logo or the pictures of the mascot.
+An unchanged copy may carry them.
+A changed version says who changed it and does not use the logo or the mascot as its own mark.
+
+### The terms of a contribution
+
+`CONTRIBUTING.md` of the main repository and a file of ours in each fork state one grant.
+The licensor may use, change, distribute and relicense a contribution under any terms.
+"Relicense" includes paid commercial licences and the licences of the upstream projects, so a change can go to Mesa or to the Linux kernel.
+The contributor keeps the copyright.
+The pull request template of each repository holds one box that records this consent.
+A grant that nobody records is a grant that nobody can prove.
+
+### One tool, one data file, one gate
+
+`tools/quality/licence_tags.py` writes the headers, the `NOTICE` of each repository, the licence texts and the contribution documents.
+Every text and every comment form is in `tools/quality/licence_tags.toml`, so a change of wording is a change in one place.
+The tool finds the lines that it wrote before, by the marker of the repository.
+A second run thus changes nothing, and a run after a changed text updates what the first run wrote.
+
+`tools/quality/licence_origin.py` decides the class of each file and writes it to `tools/quality/licence_origin/<repo>.json`.
+It is a separate tool because it reads Git history and needs minutes on Mesa, while a gate needs seconds.
+The history tells who put a file into a fork, and not who wrote the lines in it.
+A file whose own text names another author is thus mixed, whatever the history says, and it keeps the notices that it has.
+A merge is a change: content that a merge of ours keeps against the upstream side of that merge is content of ours.
+
+Every file gets a record, the files of ours included.
+A file without a record stops the tool with an error before it writes anything.
+Without that rule a file that the scan did not look at would take the licence of this project in silence.
+That is the one fault that a licence tool must not have.
+
+`tools/quality/pdb_sources.py` reads the PDB of a built binary and lists the source files that the linker took.
+A list from the Meson files answers a different question, because it says what the build system could compile.
+
+The `licence-tags` gate of `tools/quality/quick.ps1` fails on:
+
+- a file of ours without an identifier, or with a wrong one.
+- A file of ours without the copyright line of the licensor.
+- A file of another author with a change of ours and no change line.
+- Such a file with a date older than the last change of its content.
+- A file without a record in the classification.
+- An entry of `REUSE.toml` that matches no file, or a `<name>.license` file with no file beside it.
+- A source file of the Direct3D 12 engine that carries the project licence, as an identifier or in a change line.
+- A notice, a licence text or a contribution document that is not the text of the data file.
+
+The second gate row runs nine negative controls.
+Each one builds a small repository with one fault and asks the check to find it.
+A check that passes a broken tree is not a gate.
+
+## Alternatives
+
+| Alternative | Why not |
+|---|---|
+| Keep MIT for our changes in Mesa (ADR 0017, point 6) | The same code is noncommercial in the main repository and free in the fork. A company takes the fork. |
+| PolyForm Strict for everything | It forbids changes and redistribution, so no fork and no outside contribution could exist. |
+| AGPL for everything | It permits commercial use, which is the one thing that ADR 0004 decided against. |
+| A second identifier of ours in a changed file of another author | It says that our licence covers that file. The licence of the author does not permit it, and a reader cannot tell which part is which. |
+| Two licences in one file, as `A OR B` | A reader must choose, and a tool that reads the tag cannot say what the file is. Each repository now names one licence for a file of ours. |
+| Tags only in `REUSE.toml`, no comment in any file | One table at the root is less work and fits REUSE. A file that travels alone then carries nothing. A header in a bug report, a vendored copy of one file, or a patch in a mail says nothing about its terms. The 602 wrong MIT tags would also stay, because nothing in the tree would contradict them. `REUSE.toml` stays for the files that cannot hold a comment. |
+| A tag in every file and no `REUSE.toml` | JSON has no comment, a picture has none, and a hash covers the bytes of a fixture. Those files would stay without a statement. |
+| A mail address as the contact for a paid licence | An address in a public repository is an address that every machine reads. The GitHub profile of the author is the one contact. |
+| The terms of the EFI loader and of the TPM module inside `LICENSE.md` | `LICENSE.md` holds the text of the PolyForm licence. A project that changes a licence text makes a licence that nobody knows. The additional terms are a file of their own, and `LICENSE.md` points at it under the text. |
+
+## Consequences
+
+4,941 files of the main repository and 807 files of the five forks carry licence lines.
+Only comment lines change: a diff of the mechanical commit against its base holds no other line, for each repository.
+
+A reader of a single file now sees its terms.
+A company reading the Mesa fork sees that the user-mode driver of this project is not free for it.
+The earlier MIT tag said the other way round.
+
+The gate costs two more rows in `quick.ps1`.
+A new file without a tag stops a build, which is the point.
+
+The classification of each file is a record.
+Somebody can read it and argue with it, file by file, instead of with a claim about a whole tree.
+Where the origin of a file is not certain, the record says so and the file keeps the notice of the other author.
+Some files hold a copyright line of another author and name no licence of that author.
+The check prints them, so that a person can read them.
+
+This is an engineering decision about which text goes in which file. It is not legal advice, and the first agreement with a company needs a lawyer to read these texts.

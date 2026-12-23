@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# REUSE 3.3. The licence of the files that carry no licence comment, by path.
+#
+# Every source file of this project names its licence on its own first line. The files here cannot:
+# their format has no comment that belongs at its start, a hash or a signature covers their bytes, or
+# they are a measurement that nobody may edit. tools/quality/licence_tags.py reads this file. It never
+# changes a file that an entry here matches, and its gate fails when an entry matches no file.
+#
+# A later entry wins over an earlier one, as the REUSE specification says. The first entry states the
+# project licence for data of this project. The entries after it name the imported trees and their own
+# terms, which docs/testing/THIRD-PARTY.md records with the commit of each import.
+
+version = 1
+SPDX-PackageName = "amdgpu-wddm"
+SPDX-PackageSupplier = "D-Ogi <6542335+D-Ogi@users.noreply.github.com>"
+SPDX-PackageDownloadLocation = "https://github.com/D-Ogi/amdgpu-wddm"
+
+# Data of this project: lists that a tool reads, generated tables, test fixtures that a hash pins,
+# patches that git apply reads byte for byte, pictures, and signatures.
+[[annotations]]
+path = [
+  "**.json",
+  "**.txt",
+  "**.tsv",
+  "**.patch",
+  "**.yaml",
+  "**.yml",
+  "**.cfg",
+  "**.cdf",
+  "**.manifest",
+  "**.xml",
+  "**.png",
+  "**.svg",
+  "**.webp",
+  "**.ico",
+  "**.bin",
+  "**.spv",
+  "**.fatbin",
+  "**.co",
+  "**.out",
+  "**.p7s",
+  "**.nwp",
+  "**.gitignore",
+  "**.gitattributes",
+  "**.gitkeep",
+  "**.editorconfig",
+  "**.clang-tidy",
+  "tools/diagusb/overlay/etc/inittab",
+  "tools/diagusb/overlay/etc/bc250/launch",
+  "tools/diagusb/overlay/etc/bc250/net",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Source files whose bytes a hash or a signature covers: a receipt, a manifest or a test records the
+# SHA-256 of each one, and a comment at its start would break that sum on every machine.
+[[annotations]]
+path = [
+  "compute/hip/tests/data/**",
+  "tools/win/wsi-dxgi/*.cpp",
+  "tools/win/kmd-deploy/template/kmd168-transition/**",
+  "tools/release/test-data/nagi-update/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Generated files without a licence comment. A generator writes each one and a gate compares the
+# bytes with what the generator writes now, so the comment of a generated file belongs to its
+# generator. The generators that already write the identifier keep doing so.
+[[annotations]]
+path = [
+  "driver/kmd/regs.generated.h",
+  "driver/state/catalog.generated.h",
+  "driver/state/catalog_history.generated.h",
+  "driver/state/defaults.generated.inf",
+  "tools/runcompare/tables_generated.py",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Generated shader headers. tools/win/conformance-clients/check-shaders.ps1 builds each shader again
+# and compares the bytes of its header with the record.
+[[annotations]]
+path = ["tools/win/conformance-clients/gen/*.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Generated files whose rows are the names and the layouts of AMD registers, which a generator reads
+# from the Linux sources. They carry the terms of both authors. The tools/import extractors write the
+# .inc files of driver/shim and of driver/kmd, and a gate compares the bytes of each one with what
+# the extractor writes now.
+[[annotations]]
+path = [
+  "driver/kmd/chip_table_gen.h",
+  "tools/win/bc250kmd_cli/wave_fields.generated.h",
+  "driver/kmd/scl_filter_4tap_64p_upscale.inc",
+  "driver/shim/dp_phy_pattern.inc",
+  "driver/shim/dp_stream_registers.inc",
+  "driver/shim/dpcd_constants.inc",
+  "driver/shim/hdmi_link_policy.inc",
+  "driver/shim/link_clock_ports.inc",
+  "driver/shim/link_control_masks.inc",
+  "driver/shim/link_registers.inc",
+  "driver/shim/optc_registers.inc",
+  "driver/shim/pipe_did.inc",
+  "driver/shim/pipe_hubp_remap.inc",
+  "driver/shim/pipe_layouts.inc",
+  "driver/shim/pipe_registers.inc",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi, and Advanced Micro Devices, Inc. for the register names and layouts"
+SPDX-License-Identifier = "MIT AND PolyForm-Noncommercial-1.0.0"
+
+# Measurements. docs/01-evidence-rules.md forbids a change to a file here, so none of them carries a
+# comment that this project added.
+[[annotations]]
+path = ["evidence/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Imported Linux and AMD sources. Each file keeps the notice of its author, and
+# docs/testing/THIRD-PARTY.md names the commit of each import.
+[[annotations]]
+path = [
+  "driver/amdgpu-import/**",
+  "driver/contract/third_party/**",
+  "driver/shim/dml201/**",
+  "driver/shim/generated/**",
+  "third_party/linux-amdgpu/**",
+  "third_party/libdrm/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "Advanced Micro Devices, Inc. and the other authors that each file names"
+SPDX-License-Identifier = "MIT"
+
+# The vendored ASD-STE100 linter, MIT, with its licence text next to it.
+[[annotations]]
+path = ["tools/quality/third_party/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 Dustin Yuchen Teng"
+SPDX-License-Identifier = "MIT"
+
+# The vendored RapidCheck sources, hash pinned in third_party/rapidcheck/PROVENANCE.md.
+[[annotations]]
+path = ["third_party/rapidcheck/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2014-2015 Emil Eriksson"
+SPDX-License-Identifier = "BSD-2-Clause"
+
+# Copies of the licence texts of other projects, each one the text that its own project publishes.
+[[annotations]]
+path = ["docs/testing/licenses/**"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "the authors that each text names"
+SPDX-License-Identifier = "LicenseRef-license-text-of-another-project"

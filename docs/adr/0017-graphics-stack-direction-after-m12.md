@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0017: graphics stack direction after M12 (hosted ICD for M13, system D3D11 on DXVK, native D3D12 on vkd3d-proton)
 
 Date: 2026-09-26. Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
@@ -62,7 +63,9 @@ The same notes settled what comes after M13
 6. **Licensing.** No relicensing for this plan. vkd3d-proton (LGPL) is loaded as a separate DLL. The AGPL
    virtio-d3d11 prototype stays read-only prior art. Any reuse of its code is a new, specific decision. The
    project's Mesa-side changes are offered under Mesa's MIT terms in the public fork so that upstream can take
-   them.
+   them. **Superseded by [ADR 0023](0023-licence-tags-and-fork-terms.md):** the project's changes in the Mesa fork
+   are under the project licence from the revision that adds `NOTICE` to that fork. Every earlier revision keeps
+   the MIT terms, and a single change can still go to upstream under MIT after a decision of the licensor.
 7. **Performance bounds (project decision).** The system D3D path (Microsoft runtime plus our DDI user-mode
    driver) is bounded at 5 % of the per-application DXVK/vkd3d-proton path on the same title, settings, clocks
    and builds. This is the regression target for proposed M14. Proposed M15 gets no numeric bound until its

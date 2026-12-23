@@ -71,3 +71,12 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 **Your licenses** are all the licenses granted to you for the software under these terms.
 
 **Use** means anything you do with the software requiring one of your licenses.
+
+---
+
+## Additional terms for the EFI loader and the TPM module
+
+The work of D-Ogi in `tools/efi` and `driver/tpm` carries the additional terms of
+[LICENSE-EFI-TPM.md](LICENSE-EFI-TPM.md) together with the license above. This note is not part of the PolyForm
+Noncommercial License 1.0.0; the plain text of that license is
+[docs/licenses/PolyForm-Noncommercial-1.0.0.txt](docs/licenses/PolyForm-Noncommercial-1.0.0.txt).

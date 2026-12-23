@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Security and authenticity
 
 A GPU driver runs in the Windows kernel. The BC-250 community has already seen fake "drivers" that were malware (`docs/prior-art.md`). A license does not stop people who ignore licenses, so this project relies on verifiability.
@@ -20,7 +21,7 @@ The license grants copyright permissions only. It does not grant permission to p
 
 ## Reporting a vulnerability or an impersonation
 
-Open a private security advisory on the repository hosting service, or contact the author through the address in the commit history. Please do not open a public issue for an exploitable bug in kernel code.
+Open a private security advisory on the repository hosting service. Please do not open a public issue for an exploitable bug in kernel code.
 
 ## Safety of the tools in this repository
 

@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Contributing
 
 Read [CLAUDE.md](CLAUDE.md) (working rules) and [docs/01-evidence-rules.md](docs/01-evidence-rules.md) first.
@@ -18,9 +19,12 @@ Every pull request must meet these engineering gates before review:
 
 The project uses the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with D-Ogi as licensor.
 By submitting a contribution, you confirm that you wrote it or have the right to submit it.
-You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense your contribution as part of this project.
-That grant includes relicensing parts of the contribution for upstream projects such as Mesa or the Linux kernel under their licenses.
+You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense your contribution, under any license terms.
+"Relicense" includes paid commercial licenses: the author sells such licenses for commercial use of this project, and your contribution can be part of what a paying customer receives.
+It also includes the licenses of the upstream projects, such as Mesa or the Linux kernel, so that a change can go to them.
+The same grant applies to a contribution to a fork of this project, such as the Mesa, DXVK or vkd3d-proton fork.
 You keep the copyright in your contribution.
+Write in the pull request that you accept these terms; the pull request template holds one box for that.
 
 Declare any code copied from another project in the pull request and add its license to `THIRD-PARTY.md`.
 Code without an open-source license cannot be accepted, however good it is.
