@@ -69,3 +69,10 @@ of the same day. It amends point 2 with the hosted ICD route (one Vulkan device 
 through the runtime's callbacks, with `d3d10umd`/Zink as the bring-up control and native path, and llvmpipe as the CPU
 baseline) and satisfies point 3 as far as direction goes. The route is confirmed as M13's route, with evidence,
 when M13.3 passes. Facts M539-M541 are its first measured steps. None of them is GPU composition by DWM.
+
+## Amendment, 2026-12-23: unified Mesa build and single Zink DLL
+
+[ADR 0017](0017-graphics-stack-direction-after-m12.md) records the one-Mesa build rule for releases. Every Mesa
+component now builds from one commit of the Mesa fork. The Zink D3D10 fallback and the system OpenGL ICD now share
+one library (`bc250d3d_zink.dll`, and `bc250d3d_zink32.dll` for WoW64). The CPU fallback (`bc250d3d.dll` on
+`llvmpipe`) stays a separate library because it links static LLVM.

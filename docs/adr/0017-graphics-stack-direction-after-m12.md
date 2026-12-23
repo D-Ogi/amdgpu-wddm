@@ -101,3 +101,23 @@ The same notes settled what comes after M13
 - Upstream Mesa merge request "remove d3d10umd frontend" (acknowledged 2026-09-26), local copy in the
   workspace reference catalog. The project's RFC to Mesa, gitlab.freedesktop.org/mesa/mesa issue 16424.
 - WDK 10.0.26100 D3D runtime callback contracts (`ref/ddi-display` in the workspace).
+
+## Amendment, 2026-12-23: one Mesa commit and unified packaging
+
+Every Mesa binary in a release now builds from one commit of `D-Ogi/mesa-amdgpu-wddm` under one option policy.
+
+1. **Single Mesa commit.** All RADV, Zink and `llvmpipe` rows, and every Mesa header input in a release manifest,
+   must pin the same commit.
+2. **One shared Meson policy.** All three Mesa configurations (`radv`, `zink` and `llvmpipe-umd`) enable the static
+   C runtime (`-Db_vscrt=mt`) and bundled zstd (`-Dforce_fallback_for=zlib,libzstd`, `-Dzstd=enabled`).
+3. **Four RADV builds.** Each release builds `radv` four times (`x64` and `x86` in release and lab flavours). Each
+   build links `vulkan_radeon.dll` once and stamps copies as both `vulkan_radeon.dll` and `amdgpu_wddm_radv.dll`
+   with one PDB.
+4. **One unified Zink DLL.** The `zink` configuration compiles both `d3d10umd` and WGL into one library
+   (`bc250d3d_zink.dll`, staged as `bc250d3d_zink32.dll` for WoW64). Lazy WGL initialization keeps D3D10 callers
+   free of WGL startup cost. `OpenGLDriverName` and `OpenGLDriverNameWow` point to these DriverStore files, and no
+   separate `opengl` library ships.
+5. **Separate `llvmpipe` CPU fallback.** `bc250d3d.dll` (`llvmpipe-umd`) remains a separate library because it links
+   static LLVM.
+6. **Release unity gate.** The release planner and gates reject any manifest that defines duplicate build rows after
+   configuration expansion or references more than one Mesa commit.

@@ -58,11 +58,11 @@ pwsh tools\build\build-llvm.ps1 -Build <BC250_ROOT>\scratch\llvm2312-build -Pref
 pwsh tools\build\build-mesa.ps1 -Config <name> -Compiler clang-cl -Variant release,isa -Source <mesa-tree> -Build <build-dir>
 ```
 
-Common `-Config` values:
-- `radv-system`: x64 system Vulkan ICD and D3D12/D3D11 RADV backend (`vulkan_radeon.dll`, static CRT).
-- `radv-mt` / `radv`: hosted RADV builds.
-- `zink-umd` / `zink-gl-icd`: D3D10 desktop fallback and OpenGL 4.6 ICD on Zink.
-- `llvmpipe-umd`: CPU fallback UMD (pass `-Llvm <BC250_ROOT>\toolchain\llvm2312`).
+Supported `-Config` values (defined in `tools/build/mesa-configs.json`, all sharing `-Db_vscrt=mt`,
+`-Dforce_fallback_for=zlib,libzstd` and `-Dzstd=enabled`):
+- `radv`: unified RADV Vulkan ICD (`vulkan_radeon.dll` and `amdgpu_wddm_radv.dll` stamped from one link).
+- `zink`: unified Zink D3D10 desktop fallback and system OpenGL 4.6 ICD (`bc250d3d_zink.dll`).
+- `llvmpipe-umd`: CPU fallback UMD (`bc250d3d.dll`). Pass `-Llvm <BC250_ROOT>\scratch\llvm2312-build`.
 
 Add `-BuildTests` to build and run the RADV host unit test suites.
 

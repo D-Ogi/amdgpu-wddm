@@ -24,8 +24,10 @@ What runs natively today on live Windows 11 25H2 hardware (ASRock BC-250, AMD Cy
   ([M778](facts/d3d.md#m778), [M779](facts/d3d.md#m779), [M780](facts/d3d.md#m780), [M781](facts/d3d.md#m781),
   [M782](facts/d3d.md#m782)). Retail DX12 ray-tracing titles such as The Witcher 3 Remaster and Quake II RTX run on the
   installed driver ([M775](facts/games.md#m775), [M777](facts/games.md#m777)).
-- **Vulkan, OpenGL and video:** the system Vulkan 1.4 ICD (x64 and WoW64) runs alongside an OpenGL ICD
-  and the GPU compute H.264 Media Foundation transform (`amdgpu_wddm_mft_h264.dll`, [M801](facts/d3d.md#m801)).
+- **Vulkan, OpenGL and video:** the system Vulkan 1.4 ICD (x64 and WoW64) runs alongside the unified Zink OpenGL 4.6
+  ICD (`bc250d3d_zink.dll`, sharing one binary with the D3D10 desktop fallback) and the GPU compute H.264 Media
+  Foundation transform (`amdgpu_wddm_mft_h264.dll`, [M801](facts/d3d.md#m801)). All Mesa libraries (RADV, Zink and
+  `llvmpipe`) build from one Mesa commit per release.
 
 ## 2. Multi-GPU modularity and upstream reuse
 
@@ -86,9 +88,9 @@ Every graphics frame follows one clean hardware path without per-application wra
 | `bc250d3d_router.dll` | Registered D3D10/11 UMD process router | `tools/build/build-umd-router.ps1` | Routes DWM and ordinary apps to GPU DXVK by default |
 | `amdgpu_wddm_d3d11.dll` | Native D3D10/11 DDI shell | `tools/build/build-umd-dxvk.ps1` | Default GPU D3D11 and DWM shell ([M770](facts/d3d.md#m770)) |
 | `amdgpu_wddm_dxvk.dll` | `DXVK` engine | `tools/build/dxvk-configs.json` `ddi-engine` | Internal backend of `amdgpu_wddm_d3d11.dll` |
-| `bc250d3d_zink.dll` | Mesa `d3d10umd` on Zink over hosted RADV | `tools/build/mesa-configs.json` `zink-umd` | Toggleable GPU fallback for DWM ([M772](facts/games.md#m772)) |
+| `bc250d3d_zink.dll` | Mesa `d3d10umd` and WGL OpenGL 4.6 ICD on Zink | `tools/build/mesa-configs.json` `zink` | Unified GPU fallback for DWM and system OpenGL ICD ([M772](facts/games.md#m772)) |
 | `bc250d3d.dll` | Mesa `d3d10umd` on CPU `llvmpipe` | `tools/build/mesa-configs.json` `llvmpipe-umd` | Safe CPU fallback route ([M771](facts/display.md#m771)) |
-| `amdgpu_wddm_radv.dll` | Hosted Mesa RADV + ACO backend (x64 and x86) | `vulkan_radeon.dll` staged under this name | Shared GPU backend for D3D12, D3D11 and Zink |
+| `amdgpu_wddm_radv.dll` | Hosted Mesa RADV + ACO backend (x64 and x86) | `tools/build/mesa-configs.json` `radv` | Stamped from the same link as `vulkan_radeon.dll`. Shared GPU backend for D3D12, D3D11 and Zink |
 | `vulkan_radeon.dll` | System Vulkan 1.4 ICD (x64 and x86) | `tools/build/mesa-configs.json` `radv` | Upstream RADV name, loaded by `vulkan-1.dll` |
 | `amdgpu_wddm_mft_h264.dll` | GPU compute H.264 Media Foundation encoder | `driver/umd/mft-h264/build.ps1` | Registered machine-wide ([M801](facts/d3d.md#m801)) |
 

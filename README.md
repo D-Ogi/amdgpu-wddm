@@ -98,7 +98,7 @@ Blank lines add about 66,000 more, and the documentation about 90,000. <sub>Krop
 | Repository | What it holds |
 |---|---|
 | [D-Ogi/amdgpu-wddm](https://github.com/D-Ogi/amdgpu-wddm) (this one) | Kernel-mode driver, UMD shells, contracts, installer, control app, tools, evidence and facts |
-| [D-Ogi/mesa-amdgpu-wddm](https://github.com/D-Ogi/mesa-amdgpu-wddm) | RADV with the WDDM winsys, and the Mesa UMD builds (llvmpipe, Zink) |
+| [D-Ogi/mesa-amdgpu-wddm](https://github.com/D-Ogi/mesa-amdgpu-wddm) | Single Mesa fork for RADV (WDDM winsys), unified Zink (D3D10 fallback and OpenGL ICD) and llvmpipe |
 | [D-Ogi/dxvk](https://github.com/D-Ogi/dxvk) | DXVK as the Direct3D 11 engine of the driver |
 | [D-Ogi/vkd3d-proton](https://github.com/D-Ogi/vkd3d-proton) | vkd3d-proton as the Direct3D 12 engine of the driver |
 | [D-Ogi/dxil-spirv](https://github.com/D-Ogi/dxil-spirv), [D-Ogi/dxbc-spirv](https://github.com/D-Ogi/dxbc-spirv) | The shader compilers that the two engines pin |
