@@ -10,8 +10,9 @@ goes past it:
   order    a recorded function that the compiler reads before access_hook.h: in the source itself, or in a file that
            comes with an #include, through any number of other files
   pointer  the pointer to the register file, Mmio, in a form that can be an access past the recorder, as in
-           `Device->Mmio[n] = v` or `*(Device->Mmio + n)`. The driver gives it to a recorded function, tests it, sets
-           it, and hands it on as the last argument of a call. Each other form is a finding
+           `Device->Mmio[n] = v`, `*(Device->Mmio + n)` or `(*device).Mmio[n]`. The driver writes it as Device->Mmio,
+           gives it to a recorded function, tests it, sets it, and hands it on as the last argument of a call. The word
+           Mmio in each other form or spelling is a finding, except in the declaration of the pointer
   first    a DriverEntry whose first call is not AccessRecordInit: a mapping before it would take a lock of the recorder
            that has no value yet
 
@@ -39,7 +40,8 @@ FAMILIES = re.compile(
 LEX = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
 
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
-POINTER = re.compile(r"(?:\b\w+(?:->|\.))+Mmio\b")
+POINTER = re.compile(r"((?:\b\w+(?:->|\.))+)?\bMmio\b")     # each word Mmio; the group: what the driver writes before it
+DECLARED = re.compile(r"\bvolatile ULONG\*\s*$")
 FIRST_CALL = re.compile(r"\bDriverEntry\s*\([^;{]*\)\s*\{[^(]*?(\w+)\s*\(")
 AROUND = 200                            # characters before and after the pointer that known_form gets
 CALL = re.compile(r"\s*\(")
@@ -68,8 +70,11 @@ def sources(root):
                 yield path.relative_to(root).as_posix(), path.read_text(encoding="utf-8-sig")
 
 
-def known_form(given, before, after):
-    """Does the driver use the pointer to the register file in this form? `before` and `after`: the text around it."""
+def known_form(given, owner, before, after):
+    """Does the driver use the pointer to the register file in this form? `owner`: what stands before the word, as in
+    Device->, or None. `before` and `after`: the text around both."""
+    if owner is None:
+        return bool(DECLARED.search(before) and re.match(r"\s*;", after))
     call = given.search(before)
     if call:                                                    # &p[n], or p with or without an offset
         return bool(re.match(r"\s*\[" if call[1] else r"\s*[+,)]", after))
@@ -131,7 +136,7 @@ def check(files):
             elif not CALL.match(body, m.end()):
                 found.append(f"{line(m.start())}: bypass {m[0]} has no argument list")
         for m in POINTER.finditer(body):
-            if not known_form(given, body[max(0, m.start() - AROUND):m.start()], body[m.end():m.end() + AROUND]):
+            if not known_form(given, m[1], body[max(0, m.start() - AROUND):m.start()], body[m.end():m.end() + AROUND]):
                 found.append(f"{line(m.start())}: pointer {m[0]} is in a form that can be an access past {HOOK}")
         if not path.endswith(".c"):
             continue

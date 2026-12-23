@@ -88,6 +88,19 @@ class Rules(unittest.TestCase):
         for text in ("p = d->Mmio;", "p = d->Mmio + 4;", "f(&d->Mmio[4]);", "f(&d->Mmio);", "return d->Mmio;"):
             self.assertTrue(self.found(a_c=KMD + text), text)
 
+    def test_another_spelling_of_the_pointer_is_refused(self):
+        for text in ("(*d).Mmio[0] = 1;", "*(*d).Mmio = 1;", "x = (*d).Mmio[0];", "d-> Mmio[0] = 1;", "d ->Mmio[0] = 1;",
+                     "d->\n    Mmio[0] = 1;", "d->\\\nMmio[0] = 1;", "d . Mmio[0] = 1;", "a[i].Mmio[0] = 1;", "a[i]->Mmio[0] = 1;",
+                     "f(d)->Mmio[0] = 1;", "(d)->Mmio[0] = 1;", "d->/* the registers */Mmio[0] = 1;",
+                     "p = *(ULONG**)((PUCHAR)d + FIELD_OFFSET(BC250_DEVICE, Mmio));", "#define REGS Mmio\n",
+                     "static volatile ULONG* Mmio = 0;", "volatile ULONG* Mmio, *Other;"):
+            self.assertTrue(self.found(a_c=KMD + text), text)
+
+    def test_the_declaration_and_other_names_are_accepted(self):
+        for text in ("volatile ULONG* Mmio;", "    volatile ULONG* Mmio;    // the register file\n", "EnableMmio = 1; MmioMap(d);",
+                     "// d->Mmio[0]\n", 'GuardLog("(*d).Mmio");', "x = e.MmioBytes;"):
+            self.assertEqual(self.found(a_c=KMD + text), [], text)
+
     def test_the_forms_of_the_driver_are_accepted(self):
         for text in ("x = READ_REGISTER_ULONG((PULONG)&c->Device->Mmio[n]);", "x = READ_REGISTER_ULONG(d->Mmio + n);",
                      "x = READ_REGISTER_ULONG((PULONG)(d->Mmio + n));", "x = READ_REGISTER_ULONG(&(d->Mmio[n]));",
