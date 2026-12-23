@@ -194,7 +194,7 @@ typedef struct {
 static SAVED files[64];
 static unsigned fileCount;
 static int openHandles;
-static NTSTATUS keptStatus;             /* the last value for the registry */
+static unsigned keepLogStatuses;        /* writes of KeepStatus, the result of the keep log: never from here */
 static NTSTATUS directoryAnswer, createAnswer, flushAnswer;
 static unsigned badWrite;               /* 1 the header, 2 the records: this write ends with writeAnswer, */
 static NTSTATUS writeAnswer;            /* and with one byte less when that is a success */
@@ -243,7 +243,9 @@ static NTSTATUS ZwWriteFile(HANDLE file, void* event, void* apc, void* apcContex
 static NTSTATUS ZwFlushBuffersFile(HANDLE file, IO_STATUS_BLOCK* io)
 { (void)io; ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
 static NTSTATUS ZwClose(HANDLE handle) { (void)handle; openHandles--; return STATUS_SUCCESS; }
-static void KeepStatus(NTSTATUS status) { keptStatus = status; }
+#define KeepStatus(status) ((void)(status), keepLogStatuses++)
+static BOOLEAN apcsOff;
+#define KeAreAllApcsDisabled() apcsOff
 static void RtlTimeToTimeFields(const LARGE_INTEGER* time, TIME_FIELDS* t)
 {
     FILETIME file = {time->LowPart, (DWORD)time->HighPart};
@@ -436,7 +438,7 @@ static void RefusedAdd(void)
     CHECK(files[0].Head.Records == 0 && files[0].Head.Lost == 0 && files[0].Head.Status == (ULONG)STATUS_NOT_SUPPORTED);
     CHECK(files[0].Head.Magic == BC250_ACCESS_MAGIC && files[0].Head.Version == BC250_ACCESS_VERSION &&
           files[0].Head.RecordBytes == 32 && sizeof(BC250_ACCESS_RECORD) == 32 && sizeof(BC250_ACCESS_HEADER) == 72);
-    CHECK(wcscmp(files[0].Path, L"access-20250728-204131-427-add.bin") == 0 && files[0].Flushed && keptStatus == STATUS_SUCCESS);
+    CHECK(wcscmp(files[0].Path, L"access-20250728-204131-427-add.bin") == 0 && files[0].Flushed);
 }
 
 static void EachForm(void)
@@ -601,8 +603,8 @@ static void Failures(void)
     CHECK(fileCount == 1);
 }
 
-/* A file that is not complete is an error in the log and in the registry, also when Windows calls the short write a
- * success. It changes no answer of the driver. */
+/* A file that is not complete is an error in the log, also when Windows calls the short write a success. It changes no
+ * answer of the driver. */
 static void Unwritten(NTSTATUS result, unsigned written)
 {
     char text[24];
@@ -610,7 +612,7 @@ static void Unwritten(NTSTATUS result, unsigned written)
     startBody = ReadOne;
     CHECK(Start() == STATUS_SUCCESS);
     sprintf_s(text, sizeof(text), "file 0x%08lX", result);
-    CHECK(strstr(lastLog, text) != NULL && keptStatus == result && openHandles == 0);
+    CHECK(strstr(lastLog, text) != NULL && openHandles == 0);
     CHECK((fileCount == 0 ? 0 : files[0].Writes) == written && (fileCount == 0 || files[0].Flushed == NT_SUCCESS(result)));
     directoryAnswer = createAnswer = flushAnswer = writeAnswer = STATUS_SUCCESS; badWrite = 0; startBody = NULL;
 }
@@ -627,7 +629,9 @@ static void FilesThatFail(void)
     Unwritten(STATUS_SUCCESS, 2);
     ForgetFiles(); irqlNow = 1;
     CHECK(GuardKeepBinary("access", "start", &head, sizeof(head), NULL, 0) == STATUS_INVALID_DEVICE_STATE);
-    irqlNow = PASSIVE_LEVEL;
+    irqlNow = PASSIVE_LEVEL; apcsOff = TRUE;    /* a guarded region: the end of the write would never come */
+    CHECK(GuardKeepBinary("access", "start", &head, sizeof(head), NULL, 0) == STATUS_INVALID_DEVICE_STATE);
+    apcsOff = FALSE;
     CHECK(fileCount == 0 && openHandles == 0);
 }
 
@@ -826,7 +830,7 @@ int main(void)
     MappingsAtTheBegin();
     MappingAtTheEnd();
     StuckWriter();
-    CHECK(dpcAskedBelow == 0 && openHandles == 0);
+    CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

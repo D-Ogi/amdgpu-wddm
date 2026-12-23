@@ -1491,7 +1491,7 @@ static NTSTATUS KeepWriteAll(HANDLE File, LONGLONG Offset, _In_reads_bytes_(Byte
 // One binary file in the same directory: <Kind>-<UTC>-<Entry>.bin, the header and then the body. Each call makes a
 // file of its own, so a second start of a device is a second file. An existing name is an error and never
 // overwritten. Success: all the bytes are written and flushed. After an error a part of the file can be there. The
-// result goes to KeepStatus as well, for a driver that is unloaded right after.
+// caller reports the result. KeepStatus belongs to the text log above, and a reader of it must not get this one.
 NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
                          _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
                          _In_reads_bytes_opt_(BodyBytes) const void* Body, ULONG BodyBytes)
@@ -1503,7 +1503,7 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
     TIME_FIELDS t;
     NTSTATUS status;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled()) return STATUS_INVALID_DEVICE_STATE;
     status = KeepOpenDirectory(&directory);
     if (NT_SUCCESS(status)) {
         KeQuerySystemTime(&now);
@@ -1519,7 +1519,6 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
             ZwClose(file);
         }
     }
-    KeepStatus(status);
     return status;
 }
 #endif

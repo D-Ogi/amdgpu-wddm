@@ -21,8 +21,10 @@
 #   early    a copy of physical memory is recorded before Windows made it
 #   foreign  a start for another device object changes the interface of the adapter that runs
 #   short    a write that ends with success before its last byte counts as a complete one
+#   apcs     the writer starts in a guarded region, where the end of its write never comes
+#   keep     the result of a recording goes over the registry value of the keep log
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -55,6 +57,8 @@ switch($Mutation) {
     'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return status;`n" "    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
+    'apcs'    {$writer=Edit $writer ' || KeAreAllApcsDisabled()' ''}
+    'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
