@@ -1058,6 +1058,7 @@ CONTROLS = {
     "stale-entry": "the entry 'golden/*.bin' matches no file",
     "orphan-license": "gone.json.license: no file beside it",
     "engine-polyform": "cannot go into an LGPL binary",
+    "area-tag": "LicenseRef-Nagi-EFI-TPM",
 }
 
 # Which repository of the data file each control uses. The dates of a change notice are in the two
@@ -1110,6 +1111,17 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(licence_text(data, main_root, key), encoding="utf-8", newline="\n")
+    # The licence file of the repository and the contribution documents: a control holds everything
+    # that a right repository holds, so that `check` names the planted fault and nothing else.
+    for rel, key in config.get("licence_prefix", {}).items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(licence_text(data, main_root, key) + "\nA note of ours.\n",
+                          encoding="utf-8", newline="\n")
+    for entry in config.get("document", []):
+        target = root / entry["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(document_text(data, entry["text"]), encoding="utf-8", newline="\n")
 
     # The file of another author, which our commit changes. Its header must stay as it is.
     header = comment(style, "Copyright (c) 2019 Another Author")
@@ -1159,6 +1171,18 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
     elif name == "stale-entry":
         entries.append('\n[[annotations]]\npath = ["golden/*.bin"]\n'
                        f'SPDX-License-Identifier = "{identifier}"\n')
+    elif name == "area-tag":
+        # A file of ours in an area with other terms, with the identifier of the repository alone.
+        # P009 asks for the additional terms of the EFI loader and of the TPM module there.
+        area = config["area"][0]
+        folder = area["paths"][0].split("*")[0].rstrip("/")
+        rel = f"{folder}/b.c"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(
+            f"{good_own}{comment(style, f'{TAG} {identifier}')}\nint b;\n",
+            encoding="utf-8", newline="\n",
+        )
+        records[rel] = {"state": "added", "class": "ours"}
     elif name == "orphan-license":
         (root / "gone.json.license").write_text(
             f"{TAG} {identifier}\n", encoding="utf-8", newline="\n"

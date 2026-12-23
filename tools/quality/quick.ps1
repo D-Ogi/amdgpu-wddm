@@ -121,11 +121,12 @@ try {
  # ours carries the identifier of this project, a file of another author keeps the notice that it has, and a file
  # whose format holds no comment stands in REUSE.toml. The unit tests of the tool run in quality-controls.
  Check 'licence-tags' { & python "$repo\tools\quality\licence_tags.py" check --repo main --tree $repo --main-root $repo }
- # Nine planted faults, each in its own small repository: a file of ours without an identifier, a wrong identifier,
+ # Ten planted faults, each in its own small repository: a file of ours without an identifier, a wrong identifier,
  # a file of ours without the copyright line, a file without a record in the classification, a changed file of
  # another author without the change line, a change line with a date older than the last change of the content, an
  # entry of REUSE.toml that matches no file, a <name>.license file with no file beside it, and a source file of the
- # Direct3D 12 engine under the project licence, which cannot go into an LGPL binary. The row fails when the check
+ # Direct3D 12 engine under the project licence, which cannot go into an LGPL binary, and a file of ours in tools\efi
+ # or driver\tpm with the identifier of the repository alone, without the additional terms. The row fails when the check
  # passes one of them, or when it names another fault than the one that stands in that repository.
  # The engine list of a real build comes from the PDB of the release set: tools\quality\pdb_sources.py writes it and
  # licence_tags.py check --engine-inputs reads it. A gate run without a release build has no such list, so the
