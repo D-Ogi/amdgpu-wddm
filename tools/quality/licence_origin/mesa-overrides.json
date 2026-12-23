@@ -3,30 +3,5 @@
   "class": "mixed",
   "licence": "MIT",
   "reason": "the file carries the copyright line of the Mesa 3D Graphics Library contributors, and Mesa states the MIT licence for its own files"
- },
- "src/amd/vulkan/bvh/micromap_global_prefix_sum.comp": {
-  "class": "mixed",
-  "licence": "MIT",
-  "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence"
- },
- "src/amd/vulkan/bvh/micromap_local_prefix_sum.comp": {
-  "class": "mixed",
-  "licence": "MIT",
-  "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence"
- },
- "src/amd/vulkan/bvh/micromap_transcode.comp": {
-  "class": "mixed",
-  "licence": "MIT",
-  "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence"
- },
- "src/amd/vulkan/tests/bc250_nir_interpreter.h": {
-  "class": "mixed",
-  "licence": "MIT",
-  "reason": "the header carries the copyright line of Valve Corporation from the NIR test code of Mesa, which is under the MIT licence"
- },
- "src/compiler/nir/nir_opt_loop_fuse.c": {
-  "class": "mixed",
-  "licence": "MIT",
-  "reason": "the pass carries the copyright line of Intel Corporation from the loop code of NIR, which is under the MIT licence"
  }
 }

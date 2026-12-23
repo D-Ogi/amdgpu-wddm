@@ -194,6 +194,52 @@ def authors_by_path(repo: str, base: str, head: str, ours: set[str]) -> dict[str
     return table
 
 
+def imports_by_path(repo: str, base: str, head: str, ours: set[str]) -> dict[str, dict]:
+    """The first commit of another person that brings the content of each path into the fork.
+
+    A port into this fork carries its source and its terms in the message of its commit, as
+    CONTRIBUTING asks: "PROVENANCE: <project>, <licence>". The history then says more than who
+    pushed a file: it says that the content of the file is the content of another project under
+    those terms. Where the message says nothing, the file itself does: the licence that it stated
+    at that commit is the licence of the content that came in. The record keeps both, so a later
+    run does not have to read the history again.
+    """
+    log = git(repo, "log", "--no-merges", "--no-renames", "--name-only", "--date=short",
+              "--format=%x01%H%x02%an%x02%ad%x02%s%x02%b%x03", f"{base}..{head}")
+    table: dict[str, dict] = {}
+    for block in log.split("\x01")[1:]:
+        header, _, names = block.partition("\x03")
+        parts = header.split("\x02")
+        if len(parts) < 5:
+            continue
+        commit, author, date, subject, body = parts[0], parts[1], parts[2], parts[3], parts[4]
+        if author.strip() in ours:
+            continue
+        message = f"{subject}\n{body}"
+        said = PROVENANCE_LICENCE.search(message) if PROVENANCE_WORDS.search(message) else None
+        # "PROVENANCE: <work>, <licence>." of the message names the work that the content comes
+        # from, and a file of that work can then name it.
+        source = ""
+        for line in message.splitlines():
+            if line.strip().upper().startswith("PROVENANCE:"):
+                source = line.split(":", 1)[1].strip().rstrip(".")
+                break
+        for name in names.splitlines():
+            path = name.strip()
+            if path:
+                # The log runs from the head backwards, so the last entry of a path is the first
+                # commit of another person that brought its content in.
+                table[path] = {"commit": commit[:12], "author": author.strip(), "date": date,
+                               "licence": said.group(1) if said else "", "source": source,
+                               "said_then": ""}
+    for path, entry in table.items():
+        if not entry["licence"]:
+            # The message says nothing about the terms, so the file at that commit does: the
+            # identifier that it stated then is the licence of the content that came in.
+            entry["said_then"] = stated_licence(repo, entry["commit"], path)
+    return table
+
+
 def stated_licence(repo: str, tree: str, path: str) -> str:
     """The licence identifier that a file of a tree states in its own first lines."""
     found = read_blobs(repo, [f"{tree}:{path}"])
@@ -418,6 +464,7 @@ def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str
         (added if state.strip() == "A" else changed).append(path.strip())
 
     authors = authors_by_path(repo, base, head, ours_set)
+    imports = imports_by_path(repo, base, head, ours_set)
     dates = content_dates(repo, base, head, ours_set)
     merged = merge_credits(repo, base, head, ours_set)
     # A merge of ours is a change of ours for every file whose lines it writes.
@@ -506,9 +553,32 @@ def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str
                 "the bytes are an upstream version of the same path" if same
                 else "no commit of ours changes the file between the base and the head"
             )
+        elif path not in dates and (theirs or state == "changed"):
+            # The content of the file is the content of another person, and no commit of ours
+            # changes its substance: a licence line, a notice or a blank line is not a change of
+            # the work. Such a file keeps the notice that it has, and this project states nothing
+            # over it. The history alone cannot say this, because a run of the licence tool is a
+            # commit of ours over every file that it touches.
+            record["class"] = "foreign"
+            record["reason"] = ("the content comes from another person and no commit of ours "
+                                "changes the substance of the file")
         elif theirs:
             record["class"] = "mixed"
             record["reason"] = "a commit of another person touches the file"
+            brought = imports.get(path)
+            if brought and "licence" not in record:
+                # That commit says where the content comes from and under which terms, in its
+                # message or in the licence line of the file at that commit, so the file names
+                # both licences and the author of the content.
+                said = brought["licence"] or brought["said_then"]
+                if said:
+                    record["licence"] = said
+                    record["licence_from"] = f"{brought['commit']} of {brought['author']}"
+                    if brought["source"]:
+                        record["source"] = brought["source"]
+                    record["reason"] = (
+                        f"{brought['commit']} of {brought['author']} brings the content of "
+                        f"another project into this fork, {said}")
         elif state == "changed":
             record["class"] = "mixed"
             record["reason"] = "the file keeps lines of the upstream version"

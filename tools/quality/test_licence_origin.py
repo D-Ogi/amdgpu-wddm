@@ -137,6 +137,66 @@ class ACommentAboutAnotherProject(unittest.TestCase):
         self.assertEqual(self.classify(text, "notes.md"), "ours")
 
 
+class ContentOfAnotherPerson(unittest.TestCase):
+    """A fork where a commit of another person brings the content of a file in.
+
+    The author of a commit says who wrote the content of the file. A file that another person
+    brought in, and that no commit of ours changes in substance, is the file of that person: it
+    keeps the notice and the licence that it had. A file that we then change holds the work of
+    both, and the record says which licence came in and where it came from.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.root = root
+        run(root, "init", "-q")
+        run(root, "symbolic-ref", "HEAD", "refs/heads/main")
+        run(root, "config", "commit.gpgsign", "false")
+        write(root, "base.c", "/* SPDX-License-Identifier: MIT */\nint base;\n")
+        run(root, "add", "-A")
+        run(root, "commit", "-q", "-m", "the upstream base", day="2026-01-01")
+        self.base = run(root, "rev-parse", "HEAD").strip()
+
+        # One person who is not us brings two files of their own work into the fork.
+        write(root, "port.c", "/* SPDX-License-Identifier: MIT */\nint port;\n")
+        write(root, "kept.c", "/* SPDX-License-Identifier: MIT */\nint kept;\n")
+        run(root, "add", "-A")
+        run(root, "commit", "-q", "-m",
+            "the mesh work of another project\n\nPROVENANCE: outside/meshwork, MIT.",
+            day="2026-02-01", author="Outside Dev")
+        self.port = run(root, "rev-parse", "HEAD").strip()[:12]
+
+        # Our own work: one line of code in one of them, one comment line in the other.
+        write(root, "port.c", "/* SPDX-License-Identifier: MIT */\nint port;\nint more_of_ours;\n")
+        write(root, "kept.c", "/* Copyright (c) 2026 D-Ogi */\n"
+                              "/* SPDX-License-Identifier: MIT */\nint kept;\n")
+        run(root, "add", "-A")
+        run(root, "commit", "-q", "-m", "work of ours", day="2026-03-01", author="D-Ogi")
+        self.head = run(root, "rev-parse", "HEAD").strip()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def records(self):
+        return lo.scan(str(self.root), self.base, self.head, ["D-Ogi"], [])["files"]
+
+    def test_a_file_that_no_change_of_ours_touches_in_substance_stays_theirs(self):
+        record = self.records()["kept.c"]
+        self.assertEqual(record["class"], "foreign")
+        self.assertIn("no commit of ours", record["reason"])
+
+    def test_a_file_that_we_changed_holds_the_work_of_both(self):
+        record = self.records()["port.c"]
+        self.assertEqual(record["class"], "mixed")
+        self.assertEqual(record.get("licence"), "MIT")
+        self.assertEqual(record.get("source"), "outside/meshwork, MIT")
+        self.assertEqual(record.get("licence_from"), f"{self.port} of Outside Dev")
+
+    def test_the_commit_of_the_other_person_stands_in_the_reason(self):
+        self.assertIn(self.port, self.records()["port.c"]["reason"])
+
+
 class HandDecisions(unittest.TestCase):
     """A repository without an upstream, where a person decides about single paths.
 

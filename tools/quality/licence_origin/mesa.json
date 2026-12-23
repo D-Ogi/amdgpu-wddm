@@ -1,6 +1,6 @@
 {
  "base": "3be3a5b074ded9af18d47c152ffccf92f831fa1c",
- "head": "aced066762478f003f2af44b07a16fcdc08a2ad7",
+ "head": "bd02ed9ce7787d73b69621dd0795aa193b5eaf2f",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
@@ -11,8 +11,8 @@
  "changed": 267,
  "counts": {
   "ours": 175,
-  "mixed": 314,
-  "foreign": 42
+  "mixed": 286,
+  "foreign": 70
  },
  "files": {
   ".github/pull_request_template.md": {
@@ -32,8 +32,8 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "class": "mixed",
-   "reason": "the file keeps lines of the upstream version"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   ".mr-label-maker.yml": {
    "state": "changed",
@@ -133,8 +133,8 @@
     "D-Ogi"
    ],
    "foreign_authors": [],
-   "class": "mixed",
-   "reason": "the file keeps lines of the upstream version"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "include/winddk/.gitignore": {
    "state": "added",
@@ -422,7 +422,10 @@
    "last_change": "2026-12-15",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/common/nir/ac_nir_create_gs_copy_shader.c": {
    "state": "changed",
@@ -505,7 +508,10 @@
    "last_change": "2026-12-14",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/common/nir/ac_nir_lower_ps_early.c": {
    "state": "changed",
@@ -769,7 +775,9 @@
    "last_change": "2026-12-12",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "c9705554c303 of dmorazasanchez brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "c9705554c303 of dmorazasanchez"
   },
   "src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp": {
    "state": "changed",
@@ -896,7 +904,9 @@
    "last_change": "2026-12-12",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "030374bf01a7 of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "030374bf01a7 of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/bvh_helpers.h": {
    "state": "changed",
@@ -910,7 +920,9 @@
    "first_change": "2026-10-24",
    "last_change": "2026-10-24",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/copy.comp": {
    "state": "changed",
@@ -921,8 +933,8 @@
    "foreign_authors": [
     "Konstantin Seurer"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/bvh/copy_addrs.comp": {
    "state": "changed",
@@ -936,7 +948,9 @@
    "first_change": "2026-10-24",
    "last_change": "2026-12-12",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/encode.comp": {
    "state": "changed",
@@ -951,7 +965,9 @@
    "last_change": "2026-12-12",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/encode.h": {
    "state": "changed",
@@ -965,7 +981,9 @@
    "first_change": "2026-10-24",
    "last_change": "2026-12-12",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/encode_gfx12.comp": {
    "state": "changed",
@@ -991,7 +1009,9 @@
    "last_change": "2026-12-12",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/leaf.comp": {
    "state": "changed",
@@ -1016,7 +1036,9 @@
    "first_change": "2026-12-12",
    "last_change": "2026-12-12",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/micromap_global_prefix_sum.comp": {
    "state": "added",
@@ -1027,9 +1049,8 @@
    "foreign_authors": [
     "Konstantin Seurer"
    ],
-   "class": "mixed",
-   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
-   "licence": "MIT"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/bvh/micromap_local_prefix_sum.comp": {
    "state": "added",
@@ -1040,9 +1061,8 @@
    "foreign_authors": [
     "Konstantin Seurer"
    ],
-   "class": "mixed",
-   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
-   "licence": "MIT"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/bvh/micromap_transcode.comp": {
    "state": "added",
@@ -1056,8 +1076,9 @@
    "first_change": "2026-10-24",
    "last_change": "2026-10-25",
    "class": "mixed",
-   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
-   "licence": "MIT"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/bvh/tools_decode.comp": {
    "state": "added",
@@ -1079,8 +1100,8 @@
    "foreign_authors": [
     "Konstantin Seurer"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/layers/radv_rra_layer.c": {
    "state": "changed",
@@ -1107,7 +1128,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/meta/radv_meta.c": {
    "state": "changed",
@@ -1134,7 +1158,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/meta/radv_meta_blit.c": {
    "state": "changed",
@@ -1427,7 +1453,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/nir/radv_nir_lower_sw_vrs.c": {
    "state": "added",
@@ -1486,7 +1514,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/nir/radv_nir_rt_common.h": {
    "state": "changed",
@@ -1501,7 +1531,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/nir/radv_nir_rt_stage_common.c": {
    "state": "changed",
@@ -1539,7 +1571,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/nir/tests/ray_query_cull_mask_test.cpp": {
    "state": "added",
@@ -1577,7 +1611,9 @@
    "last_change": "2026-12-22",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "030374bf01a7 of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "030374bf01a7 of Konstantin Seurer"
   },
   "src/amd/vulkan/radv_aco_shader_info.h": {
    "state": "changed",
@@ -1603,7 +1639,10 @@
    "last_change": "2026-12-14",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_bc250.h": {
    "state": "added",
@@ -1618,7 +1657,10 @@
    "last_change": "2026-12-14",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_bc250_dgc.c": {
    "state": "added",
@@ -1633,7 +1675,10 @@
    "last_change": "2026-12-14",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_bc250_dgc.h": {
    "state": "added",
@@ -1699,8 +1744,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_history.h": {
    "state": "added",
@@ -1725,7 +1770,10 @@
    "first_change": "2026-12-09",
    "last_change": "2026-12-09",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_bc250_idx.h": {
    "state": "added",
@@ -1736,8 +1784,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_idx_cost.c": {
    "state": "added",
@@ -1748,8 +1796,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_idx_cost.h": {
    "state": "added",
@@ -1760,8 +1808,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_indirect.h": {
    "state": "added",
@@ -1794,8 +1842,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_mesh_contract.h": {
    "state": "added",
@@ -1806,8 +1854,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_pipeline_plan.h": {
    "state": "added",
@@ -1829,8 +1877,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_bc250_route.h": {
    "state": "added",
@@ -1926,7 +1974,9 @@
    "last_change": "2026-12-22",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/radv_cmd_buffer.h": {
    "state": "changed",
@@ -1941,7 +1991,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_constants.h": {
    "state": "changed",
@@ -2003,7 +2056,10 @@
    "last_change": "2026-12-22",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_device.h": {
    "state": "changed",
@@ -2061,8 +2117,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/radv_drirc_gen.py": {
    "state": "changed",
@@ -2160,7 +2216,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_instance.h": {
    "state": "changed",
@@ -2231,7 +2290,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/radv_physical_device.h": {
    "state": "changed",
@@ -2246,7 +2307,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_pipeline.c": {
    "state": "changed",
@@ -2342,7 +2406,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_pipeline_graphics.h": {
    "state": "changed",
@@ -2357,7 +2424,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_pipeline_layout.c": {
    "state": "changed",
@@ -2569,7 +2639,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_shader.h": {
    "state": "changed",
@@ -2584,7 +2657,10 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/amd/vulkan/radv_shader_args.c": {
    "state": "changed",
@@ -2728,7 +2804,9 @@
    "last_change": "2026-12-09",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "af7ba3bea50e of Konstantin Seurer"
   },
   "src/amd/vulkan/radv_wsi.c": {
    "state": "changed",
@@ -2773,9 +2851,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "the header carries the copyright line of Valve Corporation from the NIR test code of Mesa, which is under the MIT licence (reviewed by hand)",
-   "licence": "MIT"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_96bit_cs_blit_test.c": {
    "state": "added",
@@ -2863,8 +2940,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_idx_cost_tests.cpp": {
    "state": "added",
@@ -2875,8 +2952,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_idx_prune_tests.cpp": {
    "state": "added",
@@ -2887,8 +2964,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_idx_tests.cpp": {
    "state": "added",
@@ -2899,8 +2976,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_indirect_test.c": {
    "state": "added",
@@ -2933,8 +3010,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_primitive_tests.cpp": {
    "state": "added",
@@ -2945,8 +3022,8 @@
    "foreign_authors": [
     "lonewolf0622"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/amd/vulkan/tests/radv_bc250_surface_query_test.c": {
    "state": "added",
@@ -3660,7 +3737,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "18990afb6988 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "18990afb6988 of Caio Oliveira"
   },
   "src/compiler/nir/nir.c": {
    "state": "changed",
@@ -3755,8 +3834,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/nir/nir_opt_access.c": {
    "state": "changed",
@@ -3830,9 +3909,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "the pass carries the copyright line of Intel Corporation from the loop code of NIR, which is under the MIT licence (reviewed by hand)",
-   "licence": "MIT"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/nir/nir_opt_vectorize_io.c": {
    "state": "changed",
@@ -3942,7 +4020,9 @@
    "first_change": "2026-10-24",
    "last_change": "2026-10-24",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "e969ab3b3ae1 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "e969ab3b3ae1 of Caio Oliveira"
   },
   "src/compiler/spirv/spirv2nir.c": {
    "state": "changed",
@@ -3953,8 +4033,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/spirv/spirv_to_nir.c": {
    "state": "changed",
@@ -3971,7 +4051,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_alu.c": {
    "state": "changed",
@@ -3986,7 +4068,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_cfg.c": {
    "state": "changed",
@@ -4001,7 +4085,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_cmat.c": {
    "state": "changed",
@@ -4016,7 +4102,9 @@
    "last_change": "2026-12-09",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_constants.c": {
    "state": "changed",
@@ -4031,7 +4119,9 @@
    "last_change": "2026-12-09",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "1aa1fb3453e6 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "1aa1fb3453e6 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_glsl450.c": {
    "state": "changed",
@@ -4042,8 +4132,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/spirv/vtn_opencl.c": {
    "state": "changed",
@@ -4054,8 +4144,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/spirv/vtn_private.h": {
    "state": "changed",
@@ -4072,7 +4162,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/compiler/spirv/vtn_structured_cfg.c": {
    "state": "changed",
@@ -4083,8 +4175,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/spirv/vtn_subgroup.c": {
    "state": "changed",
@@ -4095,8 +4187,8 @@
    "foreign_authors": [
     "Caio Oliveira"
    ],
-   "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "class": "foreign",
+   "reason": "the content comes from another person and no commit of ours changes the substance of the file"
   },
   "src/compiler/spirv/vtn_variables.c": {
    "state": "changed",
@@ -4111,7 +4203,9 @@
    "last_change": "2026-12-09",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "103b87e27a37 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "103b87e27a37 of Caio Oliveira"
   },
   "src/freedreno/vulkan/tu_acceleration_structure.cc": {
    "state": "changed",
@@ -4476,7 +4570,9 @@
    "last_change": "2026-12-09",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "030374bf01a7 of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "030374bf01a7 of Konstantin Seurer"
   },
   "src/gallium/frontends/wgl/stw_context.c": {
    "state": "changed",
@@ -4610,7 +4706,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "6e008b175dce of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "6e008b175dce of Caio Oliveira"
   },
   "src/intel/vulkan/anv_physical_device.c": {
    "state": "changed",
@@ -4625,7 +4723,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "4ffb1e1601e9 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "4ffb1e1601e9 of Caio Oliveira"
   },
   "src/intel/vulkan/anv_shader_compile.c": {
    "state": "changed",
@@ -4640,7 +4740,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "4ffb1e1601e9 of Caio Oliveira brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "4ffb1e1601e9 of Caio Oliveira"
   },
   "src/intel/vulkan/genX_acceleration_structure.c": {
    "state": "changed",
@@ -4655,7 +4757,9 @@
    "last_change": "2026-12-21",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "030374bf01a7 of Konstantin Seurer brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "030374bf01a7 of Konstantin Seurer"
   },
   "src/loader/loader.c": {
    "state": "changed",
@@ -4948,7 +5052,10 @@
    "last_change": "2026-12-22",
    "merge_change": true,
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
+   "licence": "MIT",
+   "licence_from": "5e247e4c165d of lonewolf0622",
+   "source": "lonewolf0622/bc250meshtaskwork, MIT"
   },
   "src/util/tests/bc250_env_sites.py": {
    "state": "added",
