@@ -237,16 +237,22 @@ def merge_parents(repo: str, base: str, head: str, ours: set[str]) -> list[str]:
 
 
 def merge_credits(repo: str, base: str, head: str, ours: set[str]) -> dict[str, list[str]]:
-    """The paths whose content a merge commit of ours put into the fork, and the dates of it.
+    """The paths whose content a merge commit of ours wrote itself, and the dates of it.
 
     `git log --no-merges` does not see what a merge itself writes. Our forks carry such content: a
-    merge that brings a newer upstream version in can keep lines of ours that this version does not
-    have, and the result stands in no other commit. For each merge of ours, the diff against each
-    parent after the first names the files whose content in the merge is not the content of the
-    upstream side, so those lines come from our side of the merge.
+    merge that brings a newer upstream version in can hold a version of a file that stands in no
+    parent, because the resolution joined the two sides by hand. Such a path is work of that day.
+
+    A path whose result equals one of the parents is not that: the merge took one side whole, and
+    the day of the work on it is the day of the commit that wrote it. An earlier rule compared the
+    merge with the upstream side alone, so every path that our own side had ever changed looked like
+    work of the merge day, and the dates of 54 paths in vkd3d-proton and 36 in dxil-spirv moved to
+    the day of an upstream integration that had not touched them.
+
+    `git diff-tree -c` answers the right question: it names the paths whose result differs from
+    every parent, and nothing else.
     """
     table: dict[str, list[str]] = {}
-    seen: dict[str, bool] = {}
     log = git(repo, "log", "--merges", "--format=%H%x01%an%x02%ad", "--date=short",
               f"{base}..{head}")
     for line in log.splitlines():
@@ -256,16 +262,12 @@ def merge_credits(repo: str, base: str, head: str, ours: set[str]) -> dict[str, 
         author, _, date = rest.partition("\x02")
         if author.strip() not in ours:
             continue
-        parents = git(repo, "log", "-1", "--format=%P", commit).split()
-        for parent in parents[1:]:
-            if not is_upstream(repo, base, parent, ours, seen):
-                continue
-            names = git(repo, "diff", "--no-renames", "--diff-filter=AM", "--name-only",
-                        parent, commit)
-            for path in names.splitlines():
-                path = path.strip()
-                if path:
-                    table.setdefault(path, []).append(date.strip())
+        names = git(repo, "diff-tree", "-c", "-r", "--no-renames", "--no-commit-id",
+                    "--name-only", commit.strip())
+        for path in names.splitlines():
+            path = path.strip()
+            if path:
+                table.setdefault(path, []).append(date.strip())
     return table
 
 
@@ -319,6 +321,7 @@ def content_dates(repo: str, base: str, head: str, ours: set[str]) -> dict[str, 
         if line[:1] in "+-" and not licence_line(line[1:]):
             table.setdefault(path, []).append(date)
             path = ""          # one line of work is enough for this commit and this file
+    stream.close()
     proc.wait()
     return {path: (min(dates), max(dates)) for path, dates in table.items()}
 
@@ -374,7 +377,30 @@ def scan_tree_for_windows(repo: str, tree: str, wanted: dict[tuple[str, ...], se
     return read
 
 
-def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str]) -> dict:
+def apply_overrides(files: dict[str, dict], overrides: dict) -> None:
+    """The decisions that a person made about single paths, over what the scan reads.
+
+    The scan reads history and bytes. Neither says which licence a block of another project carries
+    when the file of that project names none: DXVK states its licence once, in LICENSE, and a file
+    copied out of it says nothing. A person reads the source and writes the answer here, with the
+    reason. An override of a path that this scan does not hold is a fault of the inputs and stops
+    the tool: a decision that reaches no file would be lost in silence.
+    """
+    for path, note in sorted(overrides.items()):
+        record = files.get(path)
+        if record is None:
+            raise SystemExit(f"licence_origin: the override of {path!r} names a path that this "
+                             "scan does not hold")
+        if "class" in note:
+            record["class"] = note["class"]
+        if "licence" in note:
+            record["licence"] = note["licence"]
+        record["reason"] = note.get("reason", record.get("reason", "")) + " (reviewed by hand)"
+
+
+def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str],
+         overrides: dict | None = None) -> dict:
+    overrides = overrides or {}
     ours_set = set(ours)
     name_status = git(
         repo, "diff", "--no-renames", "--diff-filter=AM", "--name-status", base, head
@@ -504,6 +530,7 @@ def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str
                 record["reason"] = f"the file itself names another author: {said}"
         files[path] = record
 
+    apply_overrides(files, overrides)
     counts: dict[str, int] = {}
     for record in files.values():
         counts[record["class"]] = counts.get(record["class"], 0) + 1
@@ -675,8 +702,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="the JSON file to write")
     args = parser.parse_args(argv)
 
+    overrides = (json.loads(Path(args.overrides).read_text(encoding="utf-8"))
+                 if args.overrides else {})
     if args.tracked:
-        overrides = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
         report = scan_tracked(args.repo, args.exclude, overrides)
         report["added"] = 0
         report["changed"] = 0
@@ -684,7 +712,8 @@ def main(argv: list[str] | None = None) -> int:
         if not args.base or not args.head:
             parser.error("--base and --head are needed without --tracked")
         report = scan(args.repo, args.base, args.head,
-                      [name.strip() for name in args.ours.split(",")], args.extra_tree)
+                      [name.strip() for name in args.ours.split(",")], args.extra_tree,
+                      overrides)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     # newline="\n": .gitattributes keeps every JSON file of this repository with LF endings, and a

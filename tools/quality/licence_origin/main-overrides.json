@@ -3,8 +3,89 @@
     "class": "ours",
     "reason": "the match is a regular expression inside the script, not a statement about the script"
   },
+  "driver/kmd/chip_table_gen.h": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the generator reads from the Linux sources"
+  },
+  "driver/kmd/scl_filter_4tap_64p_upscale.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/dml201/bbox.inc": {
+    "class": "foreign",
+    "reason": "the numbers of AMD DCN201 without a change, and the extractor that wrote them is not in this file"
+  },
+  "driver/shim/dp_phy_pattern.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/dp_stream_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/generated/gfx10_golden_cyan_skillfish.inc": {
+    "class": "foreign",
+    "reason": "the golden register settings of AMD without a change, and the file states the MIT terms itself"
+  },
+  "driver/shim/generated/sdma5_golden_cyan_skillfish.inc": {
+    "class": "foreign",
+    "reason": "the golden register settings of AMD without a change"
+  },
+  "driver/shim/generated/smu_registers.h": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are AMD register offsets, which regcalc reads from the AMD headers of the IP"
+  },
+  "driver/shim/hdmi_link_policy.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/link_clock_ports.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/link_control_masks.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/optc_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_did.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_hubp_remap.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_layouts.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
   "driver/tpm/core/posix/signals.c": {
     "class": "foreign",
     "reason": "the bodies of src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c of libtpms without the TCP server, BSD-3-Clause"
+  },
+  "tools/quality/third_party/ste_lint.py": {
+    "class": "foreign",
+    "reason": "the vendored ASD-STE100 linter of Dustin Yuchen Teng, MIT, with its licence text next to it"
   }
 }
