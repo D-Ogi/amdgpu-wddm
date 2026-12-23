@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import shutil
 import unittest
 import uuid
 import xml.etree.ElementTree as ET
@@ -40,6 +41,8 @@ from nagi_usb_creator.layout import (
     plan_build,
     resolve_release_assets,
     stage_usb_tree,
+    terms_file_is_the_terms,
+    validate_efi_payload,
     verify_staged_manifest,
 )
 from nagi_usb_creator.usb_devices import GIB, UsbDiskInfo
@@ -60,7 +63,48 @@ def _make_synthetic_efi_kit(kit_dir: Path, dbx_len: int = 76, cks_name: str = DE
     if cks_name:
         (kit_dir / cks_name).write_bytes(b"SIGNED_CKS_POLICY_BYTES")
     (kit_dir / "kit-manifest.json").write_text('{"version":"39v5"}\n', encoding="utf-8")
+    # The additional terms of the loader belong in the kit: the plan refuses a kit without them.
+    shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", kit_dir / "LICENSE-EFI-TPM.md")
     return kit_dir
+
+
+class TestTheTermsOfTheLoader(unittest.TestCase):
+    """A stick carries the loader only with the text of its additional terms."""
+
+    def test_a_kit_without_the_terms_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            kit = _make_synthetic_efi_kit(Path(temp) / "kit")
+            (kit / "LICENSE-EFI-TPM.md").unlink()
+            payload = load_efi_payload(str(kit))
+            ok, code, said = validate_efi_payload(payload)
+            self.assertFalse(ok)
+            self.assertIn("LICENSE-EFI-TPM.md", said or "")
+
+    def test_a_title_alone_is_not_the_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            kit = _make_synthetic_efi_kit(Path(temp) / "kit")
+            (kit / "LICENSE-EFI-TPM.md").write_text("# Additional terms\n", encoding="utf-8")
+            ok, code, said = validate_efi_payload(load_efi_payload(str(kit)))
+            self.assertFalse(ok)
+            self.assertIn("are not the text", said or "")
+
+    def test_the_terms_above_the_kit_in_a_package_are_found(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "package" / "files"
+            kit = _make_synthetic_efi_kit(root / "payload" / "efi")
+            (kit / "LICENSE-EFI-TPM.md").unlink()
+            shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", root / "LICENSE-EFI-TPM.md")
+            payload = load_efi_payload(str(kit))
+            self.assertTrue(terms_file_is_the_terms(payload.terms_file_path))
+            ok, _, said = validate_efi_payload(payload)
+            self.assertTrue(ok, said)
+
+    def test_the_same_text_with_lf_line_endings_is_the_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "LICENSE-EFI-TPM.md"
+            raw = (REPO_ROOT / "LICENSE-EFI-TPM.md").read_bytes()
+            path.write_bytes(raw.replace(b"\r\n", b"\n"))
+            self.assertTrue(terms_file_is_the_terms(str(path)))
 
 
 class TestWindowsContractParity(unittest.TestCase):
@@ -184,6 +228,8 @@ class TestWindowsContractParity(unittest.TestCase):
             (drv_dir / "files").mkdir(parents=True)
             (drv_dir / "setup.exe").write_bytes(b"MZ_SETUP")
             (drv_dir / "files" / "manifest.json").write_text('{"version":"39v5"}\n', encoding="utf-8")
+            # Every package holds the table of its files, and the stick carries it as well.
+            (drv_dir / "files" / "CONTENTS.md").write_text("# What is in this package\n", encoding="utf-8")
 
             usb_disk = UsbDiskInfo(
                 device_path="/dev/sdb",
@@ -255,6 +301,14 @@ class TestWindowsContractParity(unittest.TestCase):
             self.assertTrue((usb_out / "autounattend.xml").is_file())
             self.assertIn("unlock=1\n", (usb_out / "nagi-usb" / "efi" / "bc250-stage.cfg").read_text(encoding="ascii"))
             self.assertIn("tpm=1\n", (usb_out / "nagi-usb" / "efi" / "bc250-stage.cfg").read_text(encoding="ascii"))
+
+            # The additional terms of the loader lie beside it in both places, and the table of the
+            # package lies in the root of the stick.
+            for where in (usb_out / "EFI" / "Boot", usb_out / "nagi-usb" / "efi"):
+                self.assertTrue(terms_file_is_the_terms(str(where / "LICENSE-EFI-TPM.md")),
+                                f"the terms of the loader are not in {where}")
+            self.assertEqual((usb_out / "CONTENTS.md").read_text(encoding="utf-8"),
+                             "# What is in this package\n")
 
             # Verify manifest JSON matches nagi-winpe-core.c 8-file verifier!
             ok_v, msg_v = verify_staged_manifest(str(usb_out))

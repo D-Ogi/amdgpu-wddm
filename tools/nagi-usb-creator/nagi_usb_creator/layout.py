@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -62,6 +63,14 @@ PK_ESL_FILENAME = "pk.esl"
 KEK_ESL_FILENAME = "kek.esl"
 DB_ESL_FILENAME = "db.esl"
 DBX_ESL_FILENAME = "dbx.esl"
+# The additional terms of the loader and of the TPM module travel with every copy of the
+# loader, so this wizard puts the file beside it and reads the bytes first. The hash is of
+# the text with LF line endings, and tools/quality/licence_tags.py keeps the line in step
+# with LICENSE-EFI-TPM.md of the repository.
+TERMS_FILENAME = "LICENSE-EFI-TPM.md"
+TERMS_SHA256 = "f9d2f1556e84698bb55998ecaf16811f1ff3c6622fec6ebd3b5d90ad5538ac58"
+# The table of the package: a reader of the stick sees what is on it and under which terms.
+CONTENTS_FILENAME = "CONTENTS.md"
 
 NVME_STAGE_LOAD_OPTIONS = "acpi.ssdt.tpm=1 sb.mode=enforce sb.windows=1"
 
@@ -82,6 +91,8 @@ class EfiStagePayload:
     dbx_esl_path: Optional[str] = None
     cks_policy_path: Optional[str] = None
     cks_policy_filename: Optional[str] = None
+    # The additional terms of the loader and of the TPM module (EfiStage.FindTermsFile parity).
+    terms_file_path: Optional[str] = None
 
 
 @dataclass
@@ -216,6 +227,10 @@ def build_autounattend_xml() -> str:
 def build_winpe_launch_cmd() -> str:
     """Byte-identical winpe-launch.cmd matching tools/win/nagi-usb/winpe/winpe-launch.cmd (CRLF)."""
     lines = [
+        # The file of the repository carries the licensor and the identifier, and so does the copy
+        # that this wizard writes: the two must stay the same file, byte for byte.
+        "@rem Copyright (c) 2026 D-Ogi",
+        "@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0",
         "@echo off",
         "setlocal",
         'set "USB=%~1"',
@@ -307,6 +322,7 @@ def load_efi_payload(kit_dir: Optional[str], explicit_version: Optional[str] = N
         return cand if os.path.isfile(cand) else None
 
     p.stage_file_path = _opt(STAGE_FILENAME)
+    p.terms_file_path = find_terms_file(kit_dir)
     p.pk_esl_path = _opt(PK_ESL_FILENAME)
     p.kek_esl_path = _opt(KEK_ESL_FILENAME)
     p.db_esl_path = _opt(DB_ESL_FILENAME)
@@ -320,6 +336,48 @@ def load_efi_payload(kit_dir: Optional[str], explicit_version: Optional[str] = N
         p.cks_policy_filename = cips[0]
         p.cks_policy_path = os.path.join(kit_dir, cips[0])
     return p
+
+
+def find_terms_file(kit_dir: Optional[str]) -> Optional[str]:
+    """The additional terms of the loader: in the kit, or above it in a package (EfiStage parity)."""
+    if not kit_dir:
+        return None
+    for ups in ("", "..", os.path.join("..", ".."), os.path.join("..", "..", "..")):
+        candidate = os.path.abspath(os.path.join(kit_dir, ups, TERMS_FILENAME))
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
+def terms_file_is_the_terms(path: Optional[str]) -> bool:
+    """Whether the bytes of a file are the terms themselves (EfiStage.TermsFileIsTheTerms parity).
+
+    A file with the right name and a title alone would leave the reader of a stick without the
+    terms. The hash is of the text with LF line endings, so a copy from a checkout on Windows and
+    one from a checkout on Linux both pass.
+    """
+    if not path or not os.path.isfile(path):
+        return False
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return False
+    return hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest() == TERMS_SHA256
+
+
+def find_package_contents(package_dir: Optional[str]) -> Optional[str]:
+    """The table of the driver package, which says what is on the stick and under which terms.
+
+    A package holds it in files/, beside manifest.json, and a folder that somebody unpacked by
+    hand can hold it at its own root.
+    """
+    if not package_dir:
+        return None
+    for rel in (os.path.join("files", CONTENTS_FILENAME), CONTENTS_FILENAME):
+        candidate = os.path.join(package_dir, rel)
+        if os.path.isfile(candidate):
+            return candidate
+    return None
 
 
 def validate_efi_payload(payload: Optional[EfiStagePayload]) -> Tuple[bool, Optional[str], Optional[str]]:
@@ -336,6 +394,23 @@ def validate_efi_payload(payload: Optional[EfiStagePayload]) -> Tuple[bool, Opti
     for fpath, label in required:
         if not fpath or not os.path.isfile(fpath):
             return False, "efi-kit-missing", f"{label} is missing from the EFI kit"
+
+    # Whoever gets a copy of the loader gets its additional terms, so a stick with the loader and
+    # without the terms is not written.
+    if not payload.terms_file_path or not os.path.isfile(payload.terms_file_path):
+        return (
+            False,
+            "efi-kit-missing",
+            f"{TERMS_FILENAME} was not found in the EFI kit, in the driver package or in the "
+            f"repository. The loader goes onto a stick only together with its additional terms",
+        )
+    if not terms_file_is_the_terms(payload.terms_file_path):
+        return (
+            False,
+            "efi-kit-missing",
+            f"{TERMS_FILENAME} does not hold the additional terms of the loader: the bytes of "
+            f"{payload.terms_file_path} are not the text that this release carries",
+        )
 
     assert payload.dbx_esl_path and payload.db_esl_path
     if os.path.getsize(payload.dbx_esl_path) < MIN_DBX_ESL_BYTES:
@@ -830,6 +905,7 @@ def stage_usb_tree(
     _copy_file_to_usb(payload.db_esl_path, os.path.join(usb_efi_boot, DB_ESL_FILENAME))
     _copy_file_to_usb(payload.dbx_esl_path, os.path.join(usb_efi_boot, DBX_ESL_FILENAME))
     _write_bytes_to_usb(os.path.join(usb_efi_boot, STAGE_CFG_FILENAME), plan.usb_stage_cfg_text.encode("ascii"))
+    _copy_file_to_usb(payload.terms_file_path, os.path.join(usb_efi_boot, TERMS_FILENAME))
 
     # 4. Stage /nagi-usb/efi/* (NVMe payload + CKS .cip), nagi-winpe.exe, winpe-launch.cmd, nagi-usb.json, autounattend.xml.
     usb_payload = os.path.join(usb_root, USB_PAYLOAD_REL_DIR)
@@ -844,6 +920,7 @@ def stage_usb_tree(
     _copy_file_to_usb(payload.cks_policy_path, os.path.join(usb_payload_efi, plan.cks_policy_filename))
     _write_bytes_to_usb(os.path.join(usb_payload_efi, STAGE_CFG_FILENAME), plan.nvme_stage_cfg_text.encode("ascii"))
     _write_bytes_to_usb(os.path.join(usb_payload_efi, STAGE_META_FILENAME), plan.nvme_stage_metadata_json.encode("utf-8"))
+    _copy_file_to_usb(payload.terms_file_path, os.path.join(usb_payload_efi, TERMS_FILENAME))
 
     _copy_file_to_usb(winpe_exe_path, os.path.join(usb_payload, USB_WINPE_EXE_FILENAME))
     if winpe_launcher_path and os.path.isfile(winpe_launcher_path):
@@ -853,6 +930,17 @@ def stage_usb_tree(
 
     _write_bytes_to_usb(os.path.join(usb_payload, USB_MANIFEST_FILENAME), plan.manifest_json.encode("utf-8"))
     _write_bytes_to_usb(os.path.join(usb_root, AUTOUNATTEND_FILENAME), plan.autounattend_xml.encode("utf-8"))
+
+    # The table of the package travels with it: a reader of the stick sees every file on it, its
+    # version and the licence of the work of this project in it.
+    contents = find_package_contents(driver_package_dir)
+    if driver_package_dir and not contents:
+        raise RuntimeError(
+            f"the driver package {driver_package_dir} holds no {CONTENTS_FILENAME}: a stick says "
+            f"what is on it and under which terms, so the table of the package goes onto it"
+        )
+    if contents:
+        _copy_file_to_usb(contents, os.path.join(usb_root, CONTENTS_FILENAME))
 
     # 5. Stage /nagi-usb/amdgpu-wddm-setup/ driver package when present.
     if driver_package_dir and os.path.isdir(driver_package_dir):

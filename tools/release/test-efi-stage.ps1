@@ -69,10 +69,52 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $keysDir 'KEK.auth'), [Text.Encoding]::ASCII.GetBytes('AUTH-KEK-PROJECT+MS'))
     [IO.File]::WriteAllBytes((Join-Path $keysDir 'PK.auth'), [Text.Encoding]::ASCII.GetBytes('AUTH-PK'))
 
+    # The additional terms of the loader belong in the kit: the staging refuses a kit without them,
+    # so the fake kit carries the text. It comes from the package that holds this installer, or
+    # from the repository when the test runs on the repository.
+    $termsSource = @((Join-Path $Installer '..\LICENSE-EFI-TPM.md'), (Join-Path $PSScriptRoot '..\..\LICENSE-EFI-TPM.md')) |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $termsSource) { throw 'LICENSE-EFI-TPM.md was not found beside the installer or in the repository' }
+    $srcTerms = Join-Path $pkgDir 'LICENSE-EFI-TPM.md'
+    Copy-Item -LiteralPath $termsSource -Destination $srcTerms -Force
+
     $payload = Get-EfiStagePayload -EfiStageDir $pkgDir
     $payload.Version = '0.7.250-test.1'
     $payload.StageSha256 = [AmdgpuWddm.EfiStage]::Sha256File($srcStage)
     Check ($null -ne $payload -and $payload.DbEslPath -eq $srcDb -and $payload.DbxEslPath -eq $srcDbx) 'Get-EfiStagePayload loads stage and databases'
+    Check ($payload.TermsFilePath -eq $srcTerms) 'Get-EfiStagePayload finds the additional terms in the kit'
+
+    # A kit of a package holds no copy of its own: the terms lie above it, in the root of the package.
+    $cleanPkg = Join-Path $work 'clean-package\files\payload\efi'
+    [void][IO.Directory]::CreateDirectory($cleanPkg)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $cleanPkg 'bc250-stage.efi') -Force
+    Copy-Item -LiteralPath $termsSource -Destination (Join-Path $work 'clean-package\files\LICENSE-EFI-TPM.md') -Force
+    $cleanPayload = Get-EfiStagePayload -EfiStageDir $cleanPkg
+    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($cleanPayload.TermsFilePath)) 'a kit under a package finds the terms above it'
+
+    # A kit with no terms anywhere above it: the loader does not go onto a medium.
+    $bareKit = Join-Path $work 'bare-kit'
+    [void][IO.Directory]::CreateDirectory($bareKit)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $bareKit 'bc250-stage.efi') -Force
+    $barePayload = Get-EfiStagePayload -EfiStageDir $bareKit
+    Check ([string]::IsNullOrEmpty($barePayload.TermsFilePath)) 'a kit without the terms has no terms path'
+    Check (-not [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($barePayload.TermsFilePath)) 'a kit without the terms is refused'
+
+    # A file with the right name and a title alone is not the terms.
+    $stubKit = Join-Path $work 'stub-kit'
+    [void][IO.Directory]::CreateDirectory($stubKit)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $stubKit 'bc250-stage.efi') -Force
+    [IO.File]::WriteAllText((Join-Path $stubKit 'LICENSE-EFI-TPM.md'), "# Additional terms`r`n")
+    $stubPayload = Get-EfiStagePayload -EfiStageDir $stubKit
+    Check ($null -ne $stubPayload.TermsFilePath) 'a file with the name of the terms is found'
+    Check (-not [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($stubPayload.TermsFilePath)) 'a title alone is not the terms'
+
+    # The same text with the line endings of a checkout on Linux is the terms.
+    $lfKit = Join-Path $work 'lf-kit'
+    [void][IO.Directory]::CreateDirectory($lfKit)
+    $lfText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($termsSource)).Replace("`r`n", "`n")
+    [IO.File]::WriteAllBytes((Join-Path $lfKit 'LICENSE-EFI-TPM.md'), [Text.Encoding]::UTF8.GetBytes($lfText))
+    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms((Join-Path $lfKit 'LICENSE-EFI-TPM.md'))) 'the same text with LF line endings is the terms'
 
     $keyPayloads = Get-EfiSecureBootKeyPayloads -KeysDir $keysDir
     Check ($keyPayloads.Count -eq 3) 'Get-EfiSecureBootKeyPayloads loads db, KEK, PK blobs'
@@ -823,6 +865,7 @@ try {
     $f3Payload = New-Object AmdgpuWddm.EfiStagePayload
     $f3Payload.StageFilePath = $f3Stage; $f3Payload.DbEslPath = $payload.DbEslPath; $f3Payload.DbxEslPath = $payload.DbxEslPath
     $f3Payload.Version = '0.7.250-f3.1'
+    $f3Payload.TermsFilePath = $srcTerms
     $fwOff = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'stock'), '', $null, $null, $null)
     $changeSig = New-Object AmdgpuWddm.DelegateSignatureVerifier ([Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
         param($path, $fw)
@@ -864,6 +907,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'db.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DB-ESL'))
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'dbx.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DBX-ESL'))
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir $cipName), [Text.Encoding]::ASCII.GetBytes('PKCS7-SIGNED-CKS-POLICY'))
+    Copy-Item -LiteralPath $termsSource -Destination (Join-Path $fullPkgDir 'LICENSE-EFI-TPM.md') -Force
     $fullPayload = Get-EfiStagePayload -EfiStageDir $fullPkgDir
     $fullPayload.Version = '0.7.250-cks.1'
     Check ($fullPayload.PkEslPath -and $fullPayload.KekEslPath -and $fullPayload.CksPolicyFileName -ceq $cipName) 'Get-EfiStagePayload discovers pk.esl, kek.esl, and {PolicyID}.cip'

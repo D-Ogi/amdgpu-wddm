@@ -303,9 +303,38 @@ def third_party_names(package: Path, path: str) -> bool:
     return f"`{PurePosixPath(path).name}`" in document.read_text(encoding="utf-8", errors="replace")
 
 
+# The documents of terms that every package carries. A reader opens them where they lie, so each
+# link in them must answer from there.
+TERMS_DOCUMENTS = ("LICENSE.md", "LICENSE-EFI-TPM.md", "NOTICE", "THIRD-PARTY.md", "CONTENTS.md")
+LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+
+
+def link_check(package: Path) -> list[str]:
+    """Each link of a document of terms answers from the folder that the document lies in.
+
+    The release puts the same text in more than one folder: LICENSE.md in the root of the package
+    and again in licenses/. A link that answers in the repository leads nowhere from the second
+    copy, and the reader of that copy is the one who needs the terms it points at.
+    """
+    problems: list[str] = []
+    files = [package / name for name in TERMS_DOCUMENTS]
+    files += sorted(package.glob("licenses/*.md"))
+    for document in files:
+        if not document.is_file():
+            continue
+        text = document.read_text(encoding="utf-8", errors="replace")
+        for target in LINK.findall(text):
+            if target.startswith(("http://", "https://", "#", "mailto:")):
+                continue
+            if not (document.parent / target.split("#")[0]).exists():
+                problems.append(f"{document.name}: the link to {target} answers nothing from "
+                                f"{document.parent.name or 'the root of the package'}")
+    return problems
+
+
 def check(package: Path, contents: Path) -> list[str]:
     """Every link of the document, without the network."""
-    problems: list[str] = []
+    problems: list[str] = link_check(package)
     manifest = read_json(package / "manifest.json")
     text = contents.read_text(encoding="utf-8")
     if not text.startswith(HEADER):

@@ -778,6 +778,15 @@ try {
     [IO.File]::WriteAllText((Join-Path $usbPayloadDir 'nagi-usb.json'), $plan.ManifestJson, (New-Object Text.UTF8Encoding($false)))
     [IO.File]::WriteAllText((Join-Path $usbRoot 'autounattend.xml'), $plan.AutounattendXml, (New-Object Text.UTF8Encoding($false)))
 
+    # The table of the package goes into the root of the stick: a reader of it sees every file,
+    # its version and the licence of the work of this project in it.
+    if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
+        $contents = @((Join-Path $PackageDir 'files\CONTENTS.md'), (Join-Path $PackageDir 'CONTENTS.md')) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if (-not $contents) { throw "the driver package $PackageDir holds no CONTENTS.md: a stick says what is on it and under which terms" }
+        Copy-Item -LiteralPath $contents -Destination (Join-Path $usbRoot 'CONTENTS.md') -Force
+    }
+
     if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
         Set-BuildStep 90 'stage-driver'
         $dstPkg = Join-Path $usbRoot 'nagi-usb\amdgpu-wddm-setup'

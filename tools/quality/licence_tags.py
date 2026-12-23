@@ -36,6 +36,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import difflib
+import hashlib
 import io
 import json
 import re
@@ -109,6 +110,17 @@ def glob_to_regex(pattern: str) -> re.Pattern:
             out.append(re.escape(char))
         index += 1
     return re.compile("^" + "".join(out) + "$")
+
+
+def text_hash(path: Path) -> str:
+    """The hash of a text file, with one line ending everywhere.
+
+    A copy of a licence text travels to a medium that a program of this project writes, and the
+    program compares the bytes with this hash. A checkout on Linux holds LF where a checkout on
+    Windows holds CRLF, and both are the same text, so the hash is of the text with LF.
+    """
+    body = path.read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(body).hexdigest()
 
 
 def matches_any(path: str, patterns: list[str]) -> bool:
@@ -1186,6 +1198,27 @@ def run(command: str, args) -> int:
             problems.append(f"{rel}: the licence text is missing")
         elif not same_text(target, want):
             problems.append(f"{rel}: the licence text is not the text of {licence_source(data, key)}")
+
+    # The programs that write a medium check the bytes of a licence text before the first write.
+    # Each of them holds the hash of that text in one line, and this keeps the line in step with
+    # the text: a change of the terms that forgets a writer fails here.
+    for pin in config.get("hash_pin", []):
+        source = tree / pin["of"]
+        if not source.is_file():
+            problems.append(f"{pin['path']}: {pin['of']} is not in the repository")
+            continue
+        want = pin["line"].replace("{hash}", text_hash(source))
+        target = tree / pin["path"]
+        here = target.read_text(encoding="utf-8") if target.is_file() else ""
+        if want in here:
+            continue
+        head = pin["line"].split("{hash}")[0]
+        lines = [line for line in here.splitlines() if line.startswith(head)]
+        if command == "apply" and len(lines) == 1:
+            target.write_text(here.replace(lines[0], want, 1), encoding="utf-8", newline="")
+            changed.append(pin["path"])
+        else:
+            problems.append(f"{pin['path']}: does not hold the hash of {pin['of']}")
 
     # Every entry of REUSE.toml names a file that exists.
     if command == "check" and declared:

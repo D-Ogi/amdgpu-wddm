@@ -686,6 +686,10 @@ namespace AmdgpuWddm
         // The additional terms of the EFI loader and of the TPM module, in the root of the repository and of
         // the package (LICENSE-EFI-TPM.md).
         public const string TermsFileName = "LICENSE-EFI-TPM.md";
+        // The hash of that text, with LF line endings. A program of this project compares the bytes of the
+        // file with it before it puts the loader on a medium, so that a stub with the right name cannot go
+        // in place of the terms. tools/quality/licence_tags.py keeps this line in step with the text.
+        public const string TermsFileSha256 = "f9d2f1556e84698bb55998ecaf16811f1ff3c6622fec6ebd3b5d90ad5538ac58";
         public const string PkEslFileName = "pk.esl";
         public const string KekEslFileName = "kek.esl";
         public const string DbEslFileName = "db.esl";
@@ -739,6 +743,32 @@ namespace AmdgpuWddm
         // get that file, so every tool that reads a kit of the loader reads the terms with it. The file sits in
         // the root of the repository and of the driver package, and the kit of a package is under
         // files\payload\efi of it. A kit that somebody built by hand can hold its own copy.
+        // Whether a file holds the terms themselves. A file with the right name says nothing: a title
+        // alone, a part of the text or a file of another version would leave the reader of a medium
+        // without the terms that the loader needs. The bytes are compared with the hash of the text,
+        // with the line endings of a checkout taken out of the question.
+        public static bool TermsFileIsTheTerms(string path)
+        {
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            byte[] raw;
+            try { raw = File.ReadAllBytes(path); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            var body = new List<byte>(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] == 0x0D && i + 1 < raw.Length && raw[i + 1] == 0x0A) continue;
+                body.Add(raw[i]);
+            }
+            using (var sha = SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(body.ToArray());
+                var said = new StringBuilder(digest.Length * 2);
+                for (int i = 0; i < digest.Length; i++) said.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                return string.Equals(said.ToString(), EfiStageConstants.TermsFileSha256, StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         public static string FindTermsFile(string kitDir)
         {
             if (string.IsNullOrEmpty(kitDir)) return null;
@@ -1434,6 +1464,19 @@ namespace AmdgpuWddm
             string destDbx = Path.Combine(stageDir, EfiStageConstants.DbxEslFileName);
             string destCfg = Path.Combine(stageDir, EfiStageConstants.StageCfgFileName);
             string destMeta = Path.Combine(stageDir, EfiStageConstants.MetadataFileName);
+            string destTerms = Path.Combine(stageDir, EfiStageConstants.TermsFileName);
+
+            // Whoever gets a copy of the loader gets its additional terms, so the terms go on the medium
+            // with it. A kit without them, or with a file that is not the text, is not staged.
+            if (!TermsFileIsTheTerms(payload.TermsFilePath))
+            {
+                res.Refusal = string.IsNullOrEmpty(payload.TermsFilePath)
+                    ? EfiStageConstants.TermsFileName + " was not found in the EFI kit or above it; the loader is " +
+                      "staged only together with its additional terms"
+                    : EfiStageConstants.TermsFileName + " does not hold the additional terms of the loader (" +
+                      payload.TermsFilePath + ")";
+                return res;
+            }
 
             res.Steps.Add("stage " + destStage + " (SHA256 " + sourceStageSha.Substring(0, 12) + ")");
             if (hasPk) res.Steps.Add("stage " + destPk);
@@ -1442,6 +1485,7 @@ namespace AmdgpuWddm
             if (hasDbx) res.Steps.Add("stage " + destDbx);
             res.Steps.Add("write " + destCfg);
             res.Steps.Add("write " + destMeta + " (preserve \\EFI\\BC250\\tpm)");
+            res.Steps.Add("write " + destTerms + " (the additional terms of the loader)");
 
             if (dryRun)
             {
@@ -1452,7 +1496,7 @@ namespace AmdgpuWddm
             // Capture backups of previous files for atomic rollback if any copy fails.
             var backups = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             var createdFiles = new List<string>();
-            string[] managedPaths = { destStage, destPk, destKek, destDb, destDbx, destCfg, destMeta };
+            string[] managedPaths = { destStage, destPk, destKek, destDb, destDbx, destCfg, destMeta, destTerms };
             foreach (var p in managedPaths)
             {
                 if (File.Exists(p)) backups[p] = File.ReadAllBytes(p);
@@ -1513,6 +1557,9 @@ namespace AmdgpuWddm
                 File.WriteAllText(metaTmp, metaJson, new UTF8Encoding(false));
                 if (File.Exists(destMeta)) File.Replace(metaTmp, destMeta, null);
                 else { createdFiles.Add(destMeta); File.Move(metaTmp, destMeta); }
+
+                if (!File.Exists(destTerms)) createdFiles.Add(destTerms);
+                CopyFileVerifiedAtomic(payload.TermsFilePath, destTerms, Sha256File(payload.TermsFilePath));
 
                 TrimStageLogIfNeeded(stageDir);
                 res.Ok = true;
@@ -2485,13 +2532,24 @@ namespace AmdgpuWddm
 
             if (needBackup) res.Steps.Add("backup " + bootX64 + " -> " + backupPath);
             res.Steps.Add("stage " + bootX64 + " from " + stageSrc + " (zero NVRAM writes)");
+            // The loader goes to \\EFI\\Boot as bootx64.efi, so its additional terms go with it: a reader of
+            // the medium finds them beside the file that boots. A stage directory of an older release can
+            // hold none, and the activation refuses then, as the staging itself does.
+            string stageTerms = Path.Combine(files.StageDir, EfiStageConstants.TermsFileName);
+            if (!TermsFileIsTheTerms(stageTerms))
+            {
+                res.Refusal = EfiStageConstants.TermsFileName + " is not beside the loader on the ESP (" +
+                    stageTerms + "); stage the loader again to put the additional terms there";
+                return res;
+            }
             string[] siblings =
             {
                 EfiStageConstants.PkEslFileName,
                 EfiStageConstants.KekEslFileName,
                 EfiStageConstants.DbEslFileName,
                 EfiStageConstants.DbxEslFileName,
-                EfiStageConstants.StageCfgFileName
+                EfiStageConstants.StageCfgFileName,
+                EfiStageConstants.TermsFileName
             };
             for (int i = 0; i < siblings.Length; i++)
             {

@@ -20,6 +20,11 @@ $Out = (Resolve-Path $Out).Path
 $tmpDir = Join-Path $Out 'tmp'
 New-Item -ItemType Directory -Force $tmpDir | Out-Null
 
+# The kits of the tests carry the additional terms of the loader, and the planner compares the
+# bytes with a hash, so the tests read the text of the repository.
+$env:NAGI_TERMS_FILE = (Join-Path $repo 'LICENSE-EFI-TPM.md')
+if (-not (Test-Path -LiteralPath $env:NAGI_TERMS_FILE -PathType Leaf)) { throw "LICENSE-EFI-TPM.md was not found in $repo" }
+
 # 1. Compile and run NagiUsbTests.cs with csc /warnaserror+ against EfiStage.cs + NagiUsb.cs.
 $tool = Resolve-Bc250Toolchain $VsInstall 'x64'
 $csc = Join-Path $tool.VsInstall 'MSBuild\Current\Bin\Roslyn\csc.exe'

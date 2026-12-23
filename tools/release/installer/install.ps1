@@ -2046,9 +2046,17 @@ Invoke-Change "copy the installer's own scripts to $InstallRoot\installer (unins
     Copy-TreeSafe -Source $here -Destination (Join-Path $InstallRoot 'installer')
     foreach ($f in 'manifest.json', 'uninstall.cmd', 'verify.cmd') { [void](Copy-FileSafe -Source (Join-Path $package $f) -Destination (Join-Path $InstallRoot $f)) }
 } | Out-Null
-Invoke-Change "copy licenses\ and THIRD-PARTY.md -> $InstallRoot\licenses (the licence texts of every installed component)" {
+Invoke-Change "copy licenses\, the terms and the table of the package -> $InstallRoot\licenses (the terms of every installed file)" {
     Copy-TreeSafe -Source (Join-Path $package 'licenses') -Destination (Join-Path $InstallRoot 'licenses')
-    [void](Copy-FileSafe -Source (Join-Path $package 'THIRD-PARTY.md') -Destination (Join-Path $InstallRoot 'licenses\THIRD-PARTY.md'))
+    # The installed copy carries the same documents as the package: the licence, the notices, the
+    # additional terms of the loader and of the TPM module, the third-party list and the table of
+    # what this package holds. A file of this project stays on the computer, so its terms stay too.
+    foreach ($f in 'THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md') {
+        $from = Join-Path $package $f
+        if (Test-Path -LiteralPath $from -PathType Leaf) {
+            [void](Copy-FileSafe -Source $from -Destination (Join-Path $InstallRoot ('licenses\' + $f)))
+        }
+    }
 } | Out-Null
 # Facts about the computer before the install are recorded once and saved before the step that changes them. The stub
 # flags come from the first install of ours: a stub that was there before it is not ours and stays.

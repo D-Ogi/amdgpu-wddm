@@ -446,6 +446,20 @@ mode = "part"
 
 # The grant that a contribution carries. CONTRIBUTING.md of this repository says more than this
 # paragraph, so the entry asks for the paragraph and leaves the rest of that file alone.
+# The programs that put the loader on a medium read the terms of it first and compare the bytes
+# with a hash. Each of them holds that hash in one line, and the gate keeps the line in step with
+# LICENSE-EFI-TPM.md: a change of the terms that forgets one writer fails here. The hash is of the
+# text with LF line endings, because a checkout on Linux holds LF where one on Windows holds CRLF.
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/release/installer/EfiStage.cs"
+line = '        public const string TermsFileSha256 = "{hash}";'
+
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/nagi-usb-creator/nagi_usb_creator/layout.py"
+line = 'TERMS_SHA256 = "{hash}"'
+
 [[repo.main.document]]
 path = "THIRD-PARTY.md"
 text = "engine_credit"

@@ -1090,6 +1090,13 @@ namespace AmdgpuWddm
                     "or in the repository. The loader goes onto a stick only together with its additional terms.";
                 return false;
             }
+            if (!EfiStage.TermsFileIsTheTerms(payload.TermsFilePath))
+            {
+                refusalCode = "efi-kit-missing";
+                refusal = EfiStageConstants.TermsFileName + " does not hold the additional terms of the loader: " +
+                    "the bytes of " + payload.TermsFilePath + " are not the text that this release carries.";
+                return false;
+            }
             var dbxInfo = new FileInfo(payload.DbxEslPath);
             if (dbxInfo.Length < NagiUsbConstants.MinDbxEslBytes)
             {
@@ -1316,6 +1323,7 @@ namespace AmdgpuWddm
             plan.Steps.Add("Stage \\nagi-usb\\efi\\* (NVMe bc250-stage.cfg unlock=1 tpm=1, CKS " + cksName + "), \\nagi-usb\\nagi-usb.json, and \\nagi-usb\\nagi-winpe.exe");
             plan.Steps.Add("Stage \\nagi-usb\\amdgpu-wddm-setup\\ driver package and \\autounattend.xml");
             plan.Steps.Add("Write " + EfiStageConstants.TermsFileName + " next to the loader in \\EFI\\Boot and \\nagi-usb\\efi");
+            plan.Steps.Add("Write CONTENTS.md of the driver package in the root of the stick");
 
             plan.Ok = true;
             return plan;

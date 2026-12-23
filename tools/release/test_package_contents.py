@@ -294,6 +294,23 @@ class TheCheck(unittest.TestCase):
         out = self.one(change)
         self.assertTrue(any("9999999999ff" in problem for problem in out), out)
 
+    def test_a_link_of_a_licence_document_that_answers_nothing_fails(self):
+        def change(text, files):
+            (files / "LICENSE.md").write_text(
+                "# License\n\nThe additional terms are [LICENSE-EFI-TPM.md](LICENSE-EFI-TPM.md).\n",
+                encoding="utf-8")
+            return text
+        out = self.one(change)
+        self.assertTrue(any("answers nothing" in problem for problem in out), out)
+
+    def test_a_link_of_a_licence_document_that_answers_passes(self):
+        def change(text, files):
+            (files / "LICENSE.md").write_text(
+                "# License\n\nThe notices are [NOTICE](NOTICE).\n", encoding="utf-8")
+            return text
+        out = self.one(change)
+        self.assertEqual([p for p in out if "answers nothing" in p], [])
+
     def test_a_file_of_another_project_that_third_party_does_not_name_fails(self):
         def change(text, files):
             (files / "THIRD-PARTY.md").write_text("# Third-party components\n", encoding="utf-8")
