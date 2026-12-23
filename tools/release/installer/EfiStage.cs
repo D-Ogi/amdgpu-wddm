@@ -631,6 +631,9 @@ namespace AmdgpuWddm
         public string CksPolicyPath { get; set; }
         public string CksPolicyFileName { get; set; }
         public string CksPolicySha256 { get; set; }
+        // The additional terms of the loader (LICENSE-EFI-TPM.md). Whoever gets a copy of the loader must
+        // also get this file, so a tool that writes the loader to a medium writes the file next to it.
+        public string TermsFilePath { get; set; }
     }
 
     // Injectable interfaces for 100% offline host testing.
@@ -678,6 +681,9 @@ namespace AmdgpuWddm
         public const string StageEfiPath = @"\EFI\BC250\bc250-stage.efi";
         public const string WindowsBootMgrEfiPath = @"\EFI\Microsoft\Boot\bootmgfw.efi";
         public const string UsbDefaultBootEfiPath = @"\EFI\Boot\bootx64.efi";
+        // The additional terms of the EFI loader and of the TPM module, in the root of the repository and of
+        // the package (LICENSE-EFI-TPM.md).
+        public const string TermsFileName = "LICENSE-EFI-TPM.md";
         public const string PkEslFileName = "pk.esl";
         public const string KekEslFileName = "kek.esl";
         public const string DbEslFileName = "db.esl";
@@ -725,6 +731,29 @@ namespace AmdgpuWddm
         public static bool IsValidCksPolicyFileName(string fileName)
         {
             return !string.IsNullOrEmpty(fileName) && CksPolicyNameRegex.IsMatch(fileName);
+        }
+
+        // The additional terms of the loader and of the TPM module. Whoever gets a copy of the loader must also
+        // get that file, so every tool that reads a kit of the loader reads the terms with it. The file sits in
+        // the root of the repository and of the driver package, and the kit of a package is under
+        // files\payload\efi of it. A kit that somebody built by hand can hold its own copy.
+        public static string FindTermsFile(string kitDir)
+        {
+            if (string.IsNullOrEmpty(kitDir)) return null;
+            string[] ups = { "", "..", @"..\..", @"..\..\.." };
+            for (int i = 0; i < ups.Length; i++)
+            {
+                try
+                {
+                    string candidate = Path.GetFullPath(Path.Combine(kitDir, ups[i],
+                        EfiStageConstants.TermsFileName));
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (ArgumentException) { }
+                catch (NotSupportedException) { }
+                catch (PathTooLongException) { }
+            }
+            return null;
         }
 
         public static string Sha256File(string path)

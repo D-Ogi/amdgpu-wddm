@@ -120,7 +120,27 @@ function Load-EfiPayload([string]$KitDir, [string]$ExplicitVersion) {
         $p.CksPolicyPath = $cips[0].FullName
         $p.CksPolicyFileName = $cips[0].Name
     }
+    $p.TermsFilePath = Resolve-EfiTermsFile $KitDir
     return $p
+}
+
+# LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module. EfiStage.FindTermsFile
+# looks in the kit and in the directories above it, which covers the root of a driver package. This script
+# also knows the driver package of the run and its own place in the repository.
+function Resolve-EfiTermsFile([string]$KitDir) {
+    $found = [AmdgpuWddm.EfiStage]::FindTermsFile($KitDir)
+    if (-not [string]::IsNullOrWhiteSpace($found)) { return $found }
+    $name = [AmdgpuWddm.EfiStageConstants]::TermsFileName
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($PackageDir)) {
+        $candidates += (Join-Path $PackageDir $name)
+        $candidates += (Join-Path $PackageDir "files\$name")
+    }
+    $candidates += (Join-Path $here "..\..\..\$name")
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).Path }
+    }
+    return ''
 }
 
 function Parse-DismWimEditions([string]$ImageFile) {
@@ -734,6 +754,8 @@ try {
     Copy-Item -LiteralPath $payload.DbEslPath -Destination (Join-Path $usbEfiBootDir 'db.esl') -Force
     Copy-Item -LiteralPath $payload.DbxEslPath -Destination (Join-Path $usbEfiBootDir 'dbx.esl') -Force
     [IO.File]::WriteAllText((Join-Path $usbEfiBootDir 'bc250-stage.cfg'), $plan.UsbStageCfgText, [Text.Encoding]::ASCII)
+    # The additional terms travel with the loader: whoever gets the stick gets the file next to the loader.
+    Copy-Item -LiteralPath $payload.TermsFilePath -Destination (Join-Path $usbEfiBootDir ([AmdgpuWddm.EfiStageConstants]::TermsFileName)) -Force
 
     # Stage \nagi-usb\efi\* (NVMe payload + CKS policy), nagi-winpe.exe, winpe-launch.cmd, nagi-usb.json, autounattend.xml.
     $usbPayloadDir = Join-Path $usbRoot 'nagi-usb'
@@ -747,6 +769,7 @@ try {
     Copy-Item -LiteralPath $payload.CksPolicyPath -Destination (Join-Path $usbPayloadEfi $plan.CksPolicyFileName) -Force
     [IO.File]::WriteAllText((Join-Path $usbPayloadEfi 'bc250-stage.cfg'), $plan.NvmeStageCfgText, [Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $usbPayloadEfi 'bc250-stage.json'), $plan.NvmeStageMetadataJson, (New-Object Text.UTF8Encoding($false)))
+    Copy-Item -LiteralPath $payload.TermsFilePath -Destination (Join-Path $usbPayloadEfi ([AmdgpuWddm.EfiStageConstants]::TermsFileName)) -Force
 
     Copy-Item -LiteralPath $WinPeExe -Destination (Join-Path $usbPayloadDir 'nagi-winpe.exe') -Force
     Copy-Item -LiteralPath $winPeLauncher -Destination (Join-Path $usbPayloadDir 'winpe-launch.cmd') -Force

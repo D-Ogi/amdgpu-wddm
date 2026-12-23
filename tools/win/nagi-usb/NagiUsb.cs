@@ -1076,6 +1076,18 @@ namespace AmdgpuWddm
                 refusal = "dbx.esl is missing from the EFI kit";
                 return false;
             }
+            // The additional terms of the loader go onto the stick with it: whoever gets a copy of the loader
+            // must also get that file (LICENSE-EFI-TPM.md, "Additional terms for the Nagi EFI loader and the
+            // Nagi TPM module"). A stick that holds the loader without the terms is not built.
+            // The code is the one of an incomplete kit, because the window has a sentence for it in each
+            // language. The text below names the file for the log and for the command line.
+            if (string.IsNullOrEmpty(payload.TermsFilePath) || !File.Exists(payload.TermsFilePath))
+            {
+                refusalCode = "efi-kit-missing";
+                refusal = EfiStageConstants.TermsFileName + " was not found in the EFI kit, in the driver package " +
+                    "or in the repository. The loader goes onto a stick only together with its additional terms.";
+                return false;
+            }
             var dbxInfo = new FileInfo(payload.DbxEslPath);
             if (dbxInfo.Length < NagiUsbConstants.MinDbxEslBytes)
             {
@@ -1301,6 +1313,7 @@ namespace AmdgpuWddm
             plan.Steps.Add("Install signed bc250-stage.efi as \\EFI\\Boot\\bootx64.efi with pk/kek/db/dbx.esl and USB bc250-stage.cfg (unlock=0, tpm=0)");
             plan.Steps.Add("Stage \\nagi-usb\\efi\\* (NVMe bc250-stage.cfg unlock=1 tpm=1, CKS " + cksName + "), \\nagi-usb\\nagi-usb.json, and \\nagi-usb\\nagi-winpe.exe");
             plan.Steps.Add("Stage \\nagi-usb\\amdgpu-wddm-setup\\ driver package and \\autounattend.xml");
+            plan.Steps.Add("Write " + EfiStageConstants.TermsFileName + " next to the loader in \\EFI\\Boot and \\nagi-usb\\efi");
 
             plan.Ok = true;
             return plan;

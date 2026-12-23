@@ -84,6 +84,9 @@ static partial class UnitTests
             File.WriteAllBytes(db, esl);
             File.WriteAllBytes(dbx, new byte[76]);
             File.WriteAllBytes(cip, Encoding.ASCII.GetBytes("CIP"));
+            // The additional terms of the loader, which the stick must carry next to it.
+            string terms = Path.Combine(tmpDir, EfiStageConstants.TermsFileName);
+            File.WriteAllText(terms, "# Additional terms for the Nagi EFI loader and the Nagi TPM module\n");
 
             var payload = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
             var disk = NagiUsbControl.FixtureDisks()[0];
@@ -102,6 +105,17 @@ static partial class UnitTests
             var hugeDisk = new NagiUsbDiskInfo { DiskNumber = 4, BusType = "USB", SizeBytes = 256UL * NagiUsbConstants.GiB };
             var hugeSum = NagiUsbControl.SummarizePreflight(hugeDisk, iso, payload, false);
             Check(!hugeSum.Ok && hugeSum.RefusalCode == "disk-too-large", "nagi-usb: preflight refuses 256 GiB USB (128 GiB cap)");
+
+            // A kit without the additional terms of the loader: the stick would pass the loader on without the
+            // file that those terms ask for, so the preflight refuses it.
+            File.Delete(terms);
+            var noTerms = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
+            Check(string.IsNullOrEmpty(noTerms.TermsFilePath),
+                  "nagi-usb: a kit without " + EfiStageConstants.TermsFileName + " loads with no terms path");
+            var noTermsSum = NagiUsbControl.SummarizePreflight(disk, iso, noTerms, false);
+            Check(!noTermsSum.Ok && noTermsSum.RefusalCode == "efi-kit-missing",
+                  "nagi-usb: preflight refuses a kit without the additional terms of the loader");
+            File.WriteAllText(terms, "# Additional terms for the Nagi EFI loader and the Nagi TPM module\n");
 
             // Verify localized refusal text never leaks raw English technical strings (BD-386 / db.esl) in Polish.
             string savedLang = Strings.Language;

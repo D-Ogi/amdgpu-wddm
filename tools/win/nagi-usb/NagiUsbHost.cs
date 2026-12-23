@@ -362,6 +362,7 @@ namespace AmdgpuWddm
                 }
             }
             catch (Exception) { }
+            p.TermsFilePath = EfiStage.FindTermsFile(dir);
             return p;
         }
 

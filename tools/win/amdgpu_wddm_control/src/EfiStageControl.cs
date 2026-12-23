@@ -406,6 +406,7 @@ namespace AmdgpuWddmControl
                 p.CksPolicyPath = validCips[0];
                 p.CksPolicyFileName = Path.GetFileName(validCips[0]);
             }
+            p.TermsFilePath = EfiStage.FindTermsFile(sourceDir);
             return p;
         }
 
