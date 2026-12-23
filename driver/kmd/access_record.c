@@ -431,11 +431,14 @@ NTSTATUS AccessStopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevic
     return status;
 }
 
-// Bc250Unload joins the threads of the driver. So behind it, the buffer that RecordingEnd left to one of them is free.
+// Behind this call the image goes away, so no thread may still be inside it. Bc250Unload joins the threads of the
+// driver. A writer in a thread of Windows waits for nothing in the recorder, so it leaves as soon as it runs. This wait
+// has no limit, like the ones for the other threads. Then the buffer that RecordingEnd left to a writer is free.
 void AccessUnload(void)
 {
     Bc250Unload();
-    if (g_Access.Records != NULL && InterlockedCompareExchange(&g_Access.Writers, 0, 0) == 0) {
+    while (WritersInside() != 0) {}
+    if (g_Access.Records != NULL) {
         ExFreePoolWithTag(g_Access.Records, BC250_TAG);
         g_Access.Records = NULL;
     }

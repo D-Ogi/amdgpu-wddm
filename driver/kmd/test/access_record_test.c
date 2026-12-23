@@ -841,13 +841,24 @@ static void StuckWriter(void)
     /* The buffer is still in use, so the next entry must not take it, and an unload must not free it. */
     startBody = NULL;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && strstr(lastLog, "access: no recording of start") != NULL);
-    AccessUnload();
-    CHECK(!freedUnderWriter && frees == 0 && unloads == 1);
     unloadBody = LetGo; AccessUnload(); unloadBody = NULL;      /* pnp.c joins the threads of the driver there */
-    CHECK(!freedUnderWriter && frees == 1 && unloads == 2);
+    CHECK(!freedUnderWriter && frees == 1 && unloads == 1);
+    AccessUnload();
+    CHECK(frees == 1 && unloads == 2);
+}
+/* The same writer in a thread that pnp.c does not join, because Windows made it. The unload waits until it left. */
+static void StuckInAThreadOfWindows(void)
+{
+    ForgetFiles(); frees = 0; freedUnderWriter = FALSE;
+    AccessRecordEnable(1); g_Access.Busy = 0;
+    startBody = LeaveStuck; CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && frees == 0); startBody = NULL;
+    openWhenWaited = TRUE; AccessUnload();
+    CHECK(!openWhenWaited && g_Access.Writers == 0);            /* it did wait, and no thread is inside the image */
+    CHECK(!freedUnderWriter && frees == 1 && unloads == 3);
+    LetGo();
     writersInside = NULL;
     AccessUnload();
-    CHECK(frees == 1 && unloads == 3);
+    CHECK(frees == 1 && unloads == 4);
 }
 
 int main(void)
@@ -893,6 +904,7 @@ int main(void)
     MappingAtTheEnd();
     LateWriter();
     StuckWriter();
+    StuckInAThreadOfWindows();
     CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0 && lockTooEarly == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;

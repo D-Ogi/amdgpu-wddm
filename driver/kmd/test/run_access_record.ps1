@@ -23,7 +23,7 @@
 #   short    a write that ends with success before its last byte counts as a complete one
 #   apcs     the writer starts in a guarded region, where the end of its write never comes
 #   keep     the result of a recording goes over the registry value of the keep log
-#   unload   the buffer that a thread still had goes back before the unload of the driver joined this thread
+#   unload   the unload of the driver does not wait for a thread of Windows that is still in the recorder
 #   init     the lock of the mappings gets its value with the switch, so after the first functions of DriverEntry
 #   name     a second recording of one entry in the same moment of the system clock wants the same file name
 #   late     a thread that enters the recorder after the end for one moment blocks all later recordings
@@ -68,7 +68,7 @@ switch($Mutation) {
     'name'    {$writer=Edit $writer '++tries < 32' '++tries < 1'}
     'late'    {$source=Edit $source 'if (WritersInside() != 0) {' 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) {'}
     'quiet'   {$source=Edit $source "        GuardLog(`"access: no recording of %s, another one has the buffer`", Entry);`n" ''}
-    'unload'  {$source=Edit $source "    Bc250Unload();`n    if (g_Access.Records != NULL" "    if (g_Access.Records != NULL"; $source=Edit $source "        g_Access.Records = NULL;`n    }`n}`n" "        g_Access.Records = NULL;`n    }`n    Bc250Unload();`n}`n"}
+    'unload'  {$source=Edit $source "    while (WritersInside() != 0) {}`n" ''}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
