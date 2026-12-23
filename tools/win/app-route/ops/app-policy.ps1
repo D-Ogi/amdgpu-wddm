@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): writes the router's application policy, HKLM\SOFTWARE\amdgpu-wddm\AppRouter, and reads it back.
 # The router reads the key at every OpenAdapter call, so the next D3D10/D3D11 adapter opened by any application
 # follows it; processes that already opened theirs keep their route until they open another.

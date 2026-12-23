@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d12sm68, shader model 6.7 test: QuadAny and QuadAll, which SM 6.7 requires of every driver that reports it
 // (no optional capability bit). A 1D group of 64 threads forms quads of four consecutive SV_GroupIndex values.
 // Expected word for thread i: (quad i/4 even ? 3 : 0) | (i << 8). build.ps1 compiles this with dxc -T cs_6_7.

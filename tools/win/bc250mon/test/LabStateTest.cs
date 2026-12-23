@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the operating-point and measurement-guard panels: the real rules, the real expectations reader,
 // the real DpmFeed and the real providers against built views and a scripted source. No control DLL, adapter,
 // escape, window or UI thread is involved. Shared state calls use a fake unavailable service.

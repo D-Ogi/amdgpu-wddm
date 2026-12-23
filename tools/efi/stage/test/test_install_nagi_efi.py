@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 """Host tests for tools/efi/stage/install-nagi-efi.sh (standalone Linux Nagi EFI installer)."""
 
 import os

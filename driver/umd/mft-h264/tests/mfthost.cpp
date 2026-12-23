@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test for the BC-250 H.264 encoder MFT. Nothing here registers anything for the machine: the
 // Media Foundation pipeline tests use MFTRegisterLocal, which lives and dies with the process.
 //

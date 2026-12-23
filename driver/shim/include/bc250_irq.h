@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * CP and SDMA interrupt enabling for Cyan Skillfish (milestone M5 part B, stage 10, ADR 0002).

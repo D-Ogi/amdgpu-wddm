@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The pictures of the help cards (HelpCards.cs) in this exe: build.ps1 embeds each file of -HelpArt that a card names
 // as help.<file>. A picture that is absent, too large or does not decode leaves its step as text.
 using System;

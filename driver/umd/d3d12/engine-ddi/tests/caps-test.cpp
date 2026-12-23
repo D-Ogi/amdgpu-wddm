@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // GetCaps host test, linked against the native engine-ddi.lib (no harness macro), the way the shell links it.
 //
 //   caps-test.exe                         stub engine: QueryAdapterCaps answers from the fixed tables below

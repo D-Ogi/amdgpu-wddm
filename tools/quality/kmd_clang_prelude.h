@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Forced first include (/FI) of the clang replay of the KMD build (tools/quality/kmd_clang.py). Never in a build.
  *
  * wdm.h of WDK 10.0.26100 declares KBUGCHECK_REASON_CALLBACK_ROUTINE with a parameter of type

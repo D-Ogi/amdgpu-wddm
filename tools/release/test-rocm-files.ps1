@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Synthetic file-identity and transaction tests. No installed venv or ProgramData access.
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'

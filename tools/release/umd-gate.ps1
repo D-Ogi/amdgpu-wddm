@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Finds the umd-gate tree of a release set: the Mesa tree at the commit of the set's zink-umd row, and the
 # configured build of that tree. Three gates of tools\quality\quick.ps1 (umd-contract, surface-control,
 # umd-analysis) read those two directories through BC250_UMD_SOURCE and BC250_UMD_BUILD, and the KMD recipe

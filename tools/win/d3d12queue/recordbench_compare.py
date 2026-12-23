@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """A/B table of two record bench sessions (build.ps1 -RecordBench): the deferred-replay experiment off and on.
 
 Reads each session directory's trace.jsonl (the run's start, phase and final lines) and recordbench-frames.csv (one row

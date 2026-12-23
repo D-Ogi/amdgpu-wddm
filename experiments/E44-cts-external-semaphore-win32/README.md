@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E44: Win32 external-semaphore CTS cases on the baseline and the fence-share candidate
 
 Question: do the 44 `dEQP-VK.api.external.semaphore.opaque_win32*` CTS cases change between the registered ICD

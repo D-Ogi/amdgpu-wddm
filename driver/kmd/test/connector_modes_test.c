@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual display.c selection helpers, with portable DDI value fixtures.
 #include <stdio.h>
 #include <string.h>

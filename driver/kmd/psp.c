@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Firmware loading through the PSP (milestone M5 first part, ADR 0002 and 0007). The register work is AMD's own
 // psp_v11_0_8.c, unmodified; the command path is driver/shim/bc250_psp.c, which follows amdgpu_psp.c and which a
 // host test runs against amdgpu's recorded PSP traffic of unit A (driver/shim/test/replay_psp.c). This file is the

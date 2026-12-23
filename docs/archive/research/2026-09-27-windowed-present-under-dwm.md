@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Windowed present of a device-local image under DWM composition (research, 2026-09-27)
 
 Read-only research for the E45 result (facts M598): a token-less `D3DKMTPresent(Blt, hWindow, hSource)` from a

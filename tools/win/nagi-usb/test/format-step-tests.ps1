@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline Windows PowerShell 5.1 tests of the write phase of New-NagiUsb.ps1.
 #
 #   powershell.exe -NoProfile -ExecutionPolicy Bypass -File format-step-tests.ps1 `

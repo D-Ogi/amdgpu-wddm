@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Included by test-raytracing.cpp. Direct engine API is intentional: the shell's
 // translation retains imported collections and would mask the engine defect.

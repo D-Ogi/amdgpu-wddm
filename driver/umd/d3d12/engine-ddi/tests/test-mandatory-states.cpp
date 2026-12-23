@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Modern state creation and commands cross the DDI. Engine API resource setup
 // isolates state semantics; all commands share the normal replay recording path.
 #include "harness.h"

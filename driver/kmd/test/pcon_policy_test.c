@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for DP 1.4 -> HDMI 2.1 PCON policy (pcon_policy.h), unclamped EDID target
 // list & YCbCr 4:2:0 VIC matching (edid.c), HDR10 10-bit PCON admission (hdr10_policy.h),
 // and HDMI 2.1 HF-VSDB VRR over PCON (vrr_policy.h).

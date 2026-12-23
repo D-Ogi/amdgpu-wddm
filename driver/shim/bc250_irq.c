@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * CP and SDMA interrupt enabling. See include/bc250_irq.h for what this is, what it leaves to the

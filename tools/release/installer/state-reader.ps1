@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only view of the common CLI protocol. Failures stay failures; only an
 # explicit absent result omits a value. No registry fallback exists here.
 function Resolve-DriverStateCli([string]$Cli) {

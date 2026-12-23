@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM033: actual KMT Present with known-colour content
 
 Prepared successor of DWM032, not yet deployed. Maximum measured desktop interval

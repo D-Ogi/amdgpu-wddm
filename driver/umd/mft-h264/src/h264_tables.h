@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // H.264 variable-length code tables and normative constant tables (ITU-T Rec. H.264, clauses 8 and 9).
 //

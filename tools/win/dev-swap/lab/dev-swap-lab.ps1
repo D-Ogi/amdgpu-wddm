@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB side of tools/win/dev-swap (unit A, elevated SSH session, Windows PowerShell 5.1). dev_swap.py on the host
 # runs this script through tools/win/target.py; it is not a tool to call by hand.
 #

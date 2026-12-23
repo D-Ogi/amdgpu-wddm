@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: graphics-related modules loaded by every DWM process (name, path, SHA256).
 $ErrorActionPreference = 'Stop'
 @(Get-Process dwm | ForEach-Object {

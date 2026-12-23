@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds gdi-cpuwrite.exe without a WDK or SDK installation: headers and import libraries come from the SDK
 # NuGet packages unpacked under -Kits, the compiler from the installed Visual Studio. Same flow as
 # tools\win\redirblt-probe\build.ps1. The build ends with --help and a SHA-256 of the artifact, the receipt a

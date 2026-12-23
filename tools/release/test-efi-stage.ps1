@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
 # Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
 # variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.

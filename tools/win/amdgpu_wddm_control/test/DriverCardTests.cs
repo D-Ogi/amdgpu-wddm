@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // G-VER (plan v7 WU-043, F-VER; plan 497 decisions 3 and 5-8; review 927 R4-R6): the running release only from a
 // complete witness of this boot bound to one known manifest and to the loaded image; ambiguity never resolved to the
 // newer package; the installed release from Release\Version only; verification only from a valid report of the

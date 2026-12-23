@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Versioned C ABI shared by the CLI, control app and installer. No registry
 // handles or reconstructed paths cross this boundary.
 #pragma once

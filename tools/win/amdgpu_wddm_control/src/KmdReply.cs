@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Replies of the KMD's software-state escapes, parsed from the raw buffers bc250control.dll fills. Pure functions:
 // no P/Invoke here, so the host tests run on any PC. Layouts: driver/kmd/bc250kmd_escape.h (BC250_ESCAPE_DPM 160
 // bytes as ABI 1, BC250_ESCAPE_DPM_EX 248 as ABI 3, BC250_ESCAPE_START_HEALTH 96, BC250_ESCAPE_INTEROP 104, BC250_ESCAPE_LOG 10812) and BC250_VIDEO_MEMORY of

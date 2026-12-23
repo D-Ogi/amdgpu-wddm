@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test fixture only. Always launch under bounded-child.exe.
 param([string]$Mode,[string]$PidFile,[string]$Value)
 if($Mode -eq 'ok'){$Value;exit 0}

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Round trip of the emergency channel in C:\BC250\tmp\emerg-test (no other path touched); usb-boot status only.
 # THIS TOUCHES THE LAB: it writes, reads, copies, moves and deletes files on unit A and runs two short scripts
 # there. It is not a host test and it is not part of tools/quality/quick.ps1. Scratch files stay under

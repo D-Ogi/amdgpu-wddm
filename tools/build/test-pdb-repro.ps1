@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of Get-Bc250ReproducibleFlags (umd-compiler.ps1, BD-268): one fixture DLL of two C++ files, built with
 # clang-cl and lld-link /Brepro /DEBUG from two copies of its sources at different paths into two output directories

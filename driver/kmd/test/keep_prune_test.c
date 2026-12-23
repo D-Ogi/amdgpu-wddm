@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of driver/kmd/guard_keep_prune.h, the selection behind KeepLog's bounded directory.
  *

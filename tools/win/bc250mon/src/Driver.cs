@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Typed KMD clock client. No bc250rd handle, raw mailbox messages or fallback.
 using System;
 using System.Runtime.InteropServices;

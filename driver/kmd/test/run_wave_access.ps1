@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only tests of the production KMD wave-access wrapper. No hardware access.
 param(
     [Parameter(Mandatory=$true)][string]$Out,

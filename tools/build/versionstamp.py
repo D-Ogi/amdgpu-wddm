@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The version resource of every PE file that a release ships (BD-166).
 
 A game reads the user-mode driver version through DXGI CheckInterfaceSupport, and the kernel takes that number from

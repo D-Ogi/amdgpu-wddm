@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Must be launched through bounded-child.exe. No standalone blocking-time guarantee.
 param([Parameter(Mandatory)][ValidateSet('Capture','Quiesce','Rebind','Disable','Install','Configure','Enable','Verify','CleanupPackage')][string]$Phase,
  [Parameter(Mandatory)][ValidateSet('candidate','restore')][string]$Arm,

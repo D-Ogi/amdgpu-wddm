@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 2: a compute dispatch through the DDI. The root signature goes in as the DDI's parsed description and
 // is serialized by engine-ddi; its RTS0 part must equal, byte for byte, the one dxc embedded in the fixture shader
 // from the same root signature string. The shader goes in through CreateComputeShader in the DDI form, its DXIL part

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only adapter-policy probe; run under an external bounded process Job.
 #include "adapter-query-scope.h"
 #include "bc250_vkd3d_engine.h"

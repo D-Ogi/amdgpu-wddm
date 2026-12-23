@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // capshare.h - declarations shared by the capshare sources (M15.13 capture and shared-surface witness).
 // The cells, the protocol and the output format are described at the top of main.cpp.

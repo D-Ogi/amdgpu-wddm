@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The libraries of the vkd3d-deferred case (ddicap.cpp): the shape of the first COLLECTION of the vkd3d-proton test
 // test_raytracing_deferred_compilation (tests/d3d12_raytracing.c). Written for this program, not copied.
 // -D RAYGEN: one ray generation shader "main" that writes a UAV no root signature of the collection binds, so its

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-286 fixture: a mesh program whose vertex output is an array without a struct, with a primitive output, and a
 // pixel program that reads the vertex and primitive values. dxc 1.8.2502 writes one SV_Position entry for MSMain;
 // an older dxc wrote one OSG1 row per array element. mesh-repeat-test adds such rows to the DDI form.

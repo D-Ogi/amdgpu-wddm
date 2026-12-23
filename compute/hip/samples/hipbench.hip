@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hipbench.hip - what one kernel launch of the HIP path costs the caller, measured as the wall
 // time of the enqueue loop.
 //

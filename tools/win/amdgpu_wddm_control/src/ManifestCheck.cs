@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The release installer's manifest (<InstallDir>\manifest.json, schema 1): every component's install path and
 // SHA-256 as packaged. The bug report hashes each installed file and lists the ones that differ or are missing, so a
 // report says at once whether the tester runs the files of the release. Parsing and path resolution are pure; the

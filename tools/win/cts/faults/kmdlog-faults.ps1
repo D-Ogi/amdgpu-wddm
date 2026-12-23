@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prints the kernel driver's log ring lines that name a VM/UTCL2 fault, a fence timeout or a reset, plus the
 # ring's last lines and the first lines of the dpm report, so a CTS batch can be checked for kernel-side faults
 # afterwards. Each script in this directory resolves the CLI by itself, because target.py ps copies one file.

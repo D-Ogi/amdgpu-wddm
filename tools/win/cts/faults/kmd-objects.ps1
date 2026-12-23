@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One kernel driver summary read: object and allocation open/close counters (bc250kmd_cli log summary), one
 # line each, so a leak over a CTS batch shows up. Run it before and after the batch with a -Tag each time.
 # Each script in this directory resolves the CLI by itself, because target.py ps copies one file to the target.

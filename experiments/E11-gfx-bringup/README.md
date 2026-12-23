@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E11: RLC, CP, KIQ, queues, ring tests and SDMA under Windows (milestone M5, second part)
 
 State: **run 001 done on unit A, 2026-09-21. M5's criterion is met: PM4 packets written by the CPU into rings in

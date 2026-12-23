@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # driver/contract - the KMD/UMD caps contract
 
 What `bc250kmd` tells a user-mode driver about the GPU, and a host test that checks Mesa agrees.

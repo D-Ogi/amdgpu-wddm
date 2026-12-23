@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M14 native runtime bring-up
 
 Current source prepares a file-path router after M728/M729 showed that live registry writes did not select the new DLL. Existing consumed runtime001 and runtime002 packages remain immutable. Generate a fresh trial identity from these sources, rebuild its exact-path router, and record the derivation and hashes in the stage manifest.

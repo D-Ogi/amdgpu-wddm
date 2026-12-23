@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E16 on the target (bc250kmd 0.7.x, M7 stage A: the full WDDM table behind EnableFullWddm), one phase per call,
 # everything logged under <Package>\out. Runs elevated (SSH session). No GPU register is touched by any phase here
 # except `sweep`, which is the read-only witness.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "../bc250_dcn201_pipe.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "../dml201/reference/pipe/clk_mask.h"

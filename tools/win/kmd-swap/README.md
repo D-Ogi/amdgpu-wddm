@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # kmd-swap - the shared helpers of a lab kit that swaps the KMD image
 
 A lab kit can put a candidate KMD image in place of the installed one and leave the rest of the install as it is.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* bigallocprobe.c - the lab check of BD-117: one device-local allocation above the VidMm
  * limit of one allocation (0xFFFF0000 bytes), through layer 1 alone.
  *

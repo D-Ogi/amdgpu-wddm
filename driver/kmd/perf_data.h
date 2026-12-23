@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The adapter and node performance data of DxgkDdiQueryAdapterInfo (BD-404): DXGKQAITYPE_NODEPERFDATA (24),
 // ADAPTERPERFDATA (25), ADAPTERPERFDATA_CAPS (26) and GPUVERSION (27). perf_data.c collects the sources and writes
 // the WDK structures. This header holds the decisions: the input words, the units and which source stands behind

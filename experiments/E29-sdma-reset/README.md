@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E29 / M388 - Source-matched SDMA queue-reset reference
 
 Hypothesis: a scheduler timeout on a valid SDMA memory-poll task selects the

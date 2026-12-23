@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Off-GPU frame cost: the long node-0 stall, C48 to C55
 
 How the long idle gaps on the 3D ring were explained, and what finally removed them. The measured rows of this

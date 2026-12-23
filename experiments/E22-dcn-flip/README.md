@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E22 - the display flip on DCN 2.0.1 under Windows (ADR 0011)
 
 State: **steps 1 and 2 done** (run 001 M92, run 002 M94); H5's monitor half waits for an operator at the lab (a repeat of run 002 costs a minute); **step 3 run (runs 003 and 004): the flip works (M97); the interrupt does not arrive at all, IH ring or not (M98, M99); and the flip's surface is not the one the blit paints (M100)** - design in `docs/design/vidpn-flip.md`.

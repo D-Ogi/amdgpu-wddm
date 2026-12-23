@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds flash-watch.exe (the frame recorder of measure-flash.ps1) like tools\win\capture-share\build.ps1: headers and
 # import libraries from the SDK NuGet packages under -Kits, the compiler from the installed Visual Studio, temp files
 # under scratch\tmp. Runs the program's --self-test before it reports the hash. No window is opened here.

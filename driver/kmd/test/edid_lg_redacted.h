@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // LG base EDID from the 2026-10-11 Windows monitor store.
 // Numeric and text serials removed; base checksum recomputed.
 // The announced CTA extension was absent in this capture.

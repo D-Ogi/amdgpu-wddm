@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/include/amdgpu_ucode.h - the slice of amdgpu_ucode.h the PSP path needs: the headers
  * of the firmware files that go to the PSP on the BC-250 (amdgpu/cyan_skillfish2_*.bin).

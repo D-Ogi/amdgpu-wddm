@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual probe with a deterministic device model. H1/H2 are hypotheses only.
 #include <stdint.h>
 #include <limits.h>

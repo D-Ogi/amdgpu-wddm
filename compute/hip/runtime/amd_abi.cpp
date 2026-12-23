@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amd_abi.cpp - the entry points of amdhip64_7.dll that AMD's header declares and ours does not.
 //
 // The ROCm user libraries of TheRock (torch_hip, rocBLAS, MIOpen, rocRAND, rocSOLVER, rocSPARSE,

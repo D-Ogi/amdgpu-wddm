@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """regcalc - byte addresses of amdgpu registers, computed from the kernel headers.
 
 The only allowed source of register addresses in this project. Never type a BAR5

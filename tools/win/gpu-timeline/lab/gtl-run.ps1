@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs on unit A (Windows PowerShell 5.1, elevated): one bounded gpu-timeline run with its preflight and receipt.
 #
 #   gtl-run.ps1 -Tag 310-low [-Seconds 60] [-Hz 1009] [-Set full|lite] [-ProbeOnly] [-Detach]

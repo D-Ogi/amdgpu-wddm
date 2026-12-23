@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The lab arm wrappers of the M16 HIP route
 
 One arm is one bounded run of one staged program on unit A. These three files are what runs it:

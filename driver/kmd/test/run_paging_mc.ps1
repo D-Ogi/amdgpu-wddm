@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\paging_mc.c: the VRAM physical-to-MC conversion the SDMA paging packets need.
 #
 #   pwsh driver\kmd\test\run_paging_mc.ps1

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Local-only control and telemetry of the identified lab power plug. No cloud calls.
 
 The plug carries unit A's mains supply. It is the out-of-band recovery instrument for a hung or

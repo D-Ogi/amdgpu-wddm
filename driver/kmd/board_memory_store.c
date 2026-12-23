@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Durable board backup outside the replaceable driver-service key. DriverData is
 // the OS symbolic link documented by the driver-isolation contract. No drive letter.
 // The checksum detects corruption; protected ownership/ACL supply access control.

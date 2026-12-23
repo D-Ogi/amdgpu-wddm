@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A second caller module of the ADL_* functions without a handle, for adl-unit-test.cpp (BD-347).
 //
 // A hardware scanner can load two libraries that both use the implicit ADL context, each with its own allocation

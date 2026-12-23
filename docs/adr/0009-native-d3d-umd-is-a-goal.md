@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0009: a native Direct3D user-mode driver is a goal (M13)
 
 Date: 2026-09-21. Status: accepted (direction only). The route is chosen when M12 closes. Supersedes point 2 of

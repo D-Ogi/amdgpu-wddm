@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Actual bridge functions with native/storage adapters replaced by fixtures.
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\installer\common.ps1"

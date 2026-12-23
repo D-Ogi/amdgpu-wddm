@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Board envelope from the driver's software-only capability query. No legacy-driver defaults.
 using System;
 using System.Linq;

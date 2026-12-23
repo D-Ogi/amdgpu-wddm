@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only preflight of unit A before the arms of a train validation (Windows PowerShell 5.1, SSH session).
 # Generic: it names no train and no package.
 #

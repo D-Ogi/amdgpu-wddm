@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The controls of the symbol gate (symbols.py).
 
 The gate's claim is that a release cannot ship a PE whose symbols are missing, nor pass off another build's

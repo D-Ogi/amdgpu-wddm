@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 static void state_transitions(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool flushEachDraw) {
    printf("flush_each_draw=%u\n", flushEachDraw ? 1u : 0u);
    const char source[] = R"(

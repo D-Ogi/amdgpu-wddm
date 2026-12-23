@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the control application's pure parts: KMD reply parsing (with offsets computed from the header text
 // of driver/kmd/bc250kmd_escape.h, so a moved field fails here and not on a tester's PC), profile editing, DPM setting
 // checks, redaction, the manifest, and the Recovery rules and plans (every refusal included). No driver, no registry.

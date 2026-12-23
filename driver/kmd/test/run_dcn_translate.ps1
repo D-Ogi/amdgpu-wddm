@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\dcn_translate.c (ADR 0011 point 3 step 3): the VidPn flip's address conversion and
 # range check, built and run with no WDK header at all, then compile-checked again with driver\kmd\build.ps1's
 # own kernel flags so a change here cannot pass this test and fail the real driver build.

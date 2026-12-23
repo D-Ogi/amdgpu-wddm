@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM043 - bounded descriptor and staging store census
 
 Prepared, not run. Preserve DWM042 recovery/time boundaries: shared pre-mutation

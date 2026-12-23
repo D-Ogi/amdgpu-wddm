@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Static checks of the kernel-mode driver: kmd-tidy, kmd-ism and kmd-analysis
 
 Three gates of `tools/quality/quick.ps1` read the C code of the kernel-mode driver. The three gates read the

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d11bench - the workload behind the M14 5 % bound (D004). The same executable runs through the Microsoft
 // runtime and the system UMD, or through application-local DXVK DLLs placed next to it; compare.py holds the
 // results of the two paths against the bound. README.md has the scenes, the output and the protocol.

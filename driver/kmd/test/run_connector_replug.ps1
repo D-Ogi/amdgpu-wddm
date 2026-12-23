@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only tests of the production replug request and its escape admission.
 # -BusyOnly is the negative control (Fails in quick.ps1): the worker's disable decision with the BD-195 rule, which
 # re-armed only after a BUSY disable. Its replug test must fail, and the runner stops there.

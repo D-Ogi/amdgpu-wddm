@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # hipblas-config.cmake - the CMake package of the BC-250 hipBLAS interface (M16, route B, step 3).
 #
 # Why it exists: llama.cpp's ggml-hip backend calls find_package(hipblas REQUIRED) and

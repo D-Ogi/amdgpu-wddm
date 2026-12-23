@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # lab-runner/etw - the ETW capture inside a game trial
 
 A game trial on the lab holds the GPU, the screen and a three-digit trial directory, and it ends at a deadline

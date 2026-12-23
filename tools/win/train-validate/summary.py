@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The RESULTS.md skeleton of one train validation.
 
 One row per arm with its value, its baseline, its verdict and the path of its raw log, the two release

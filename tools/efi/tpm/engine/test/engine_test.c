@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The host test of the TPM engine (design: docs/design/tpm-preos.md, "The test plan"). It drives the objects of
  * tpm_engine.lib through the life of the pre-OS TPM: a manufacture, a sealed secret, a PCR extend, the two state

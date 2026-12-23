@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host helper for the Linux session of unit A: the ssh of tools/win/target.py with the Linux session config.
 
     python -I lin.py run "<sh command>" [timeout_s]

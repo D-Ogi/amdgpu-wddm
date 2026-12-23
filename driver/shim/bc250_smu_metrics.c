@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The SMU metrics table: the allowlist of its three messages, the decode of one table in either layout, the layout

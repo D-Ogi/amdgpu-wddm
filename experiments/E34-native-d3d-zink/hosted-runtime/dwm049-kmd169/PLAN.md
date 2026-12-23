@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM049 - full interval after clock admission correction
 
 Hypothesis: KMD169 keeps VSync advancing during combined hosted GPU DWM/native GPU window rendering, including the interval that failed on166 in DWM047. Correct image alone cannot prove the VSync fix.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM -->
 # The EFI stage
 
 `bc250-stage.efi` is a standalone, OS-agnostic UEFI application for the BC-250. It prepares the board (8C/16T CPU

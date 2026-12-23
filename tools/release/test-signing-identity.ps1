@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host only: exercise real embedded signatures, image pins and a changed-code
 # negative control. No trust-store mutation and no execution of the test image.
 param([Parameter(Mandatory)][string]$Root, [Parameter(Mandatory)][string]$Image,

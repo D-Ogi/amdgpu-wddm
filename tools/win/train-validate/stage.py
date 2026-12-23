@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Stage files on the lab for the arms that run clients which are not in the package, and prove the bytes.
 
     python stage.py --to <lab directory> <local file or directory>...

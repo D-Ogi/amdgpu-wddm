@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // See dcn_translate.h. No WDK header, no driver header: this file must stay compilable as ordinary C on the
 // host (driver/kmd/test/run_dcn_translate.ps1) as well as with driver/kmd/build.ps1's kernel flags.
 #include "dcn_translate.h"

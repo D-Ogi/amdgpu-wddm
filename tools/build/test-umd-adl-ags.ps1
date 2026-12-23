@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host tests of the open ADL subset with the real AMD AGS 6.3 library (driver/umd/adl, docs/design/adl-subset.md).
 # Needs no AMD GPU: every case runs ags-client.exe of build-umd-adl.ps1 next to amd_ags_<arch>.dll and one ADL
 # library, in its own directory, so that AGS loads that library by name from the application directory.

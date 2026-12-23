@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* The same product as sgemm.comp, but staged through workgroup memory in 8x8 tiles, which
  * exercises shared memory and barrier() and accumulates in a different order. Because every

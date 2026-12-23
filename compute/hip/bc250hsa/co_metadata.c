@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* co_metadata.c - the NT_AMDGPU_METADATA note to bc250hsa_kernel, and the 64-byte
  * kernel descriptor to the fields of the same structure.
  *

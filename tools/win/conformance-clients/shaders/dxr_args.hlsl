@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Writes the indirect arguments of the indirect DispatchRays subtest on the GPU (cs_6_0, one thread): two
 // D3D12_DISPATCH_RAYS_DESC records at byte 0 and byte 104 of args (the API layout, checked by static_assert in the
 // client), and the count words 1 at byte 0 and 2 at byte 4 of counts. The CPU never writes either buffer.

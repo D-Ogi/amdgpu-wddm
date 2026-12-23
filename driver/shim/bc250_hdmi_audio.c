@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4. The original ACR tables,
 // get_audio_clock_info, enc1_se_setup_hdmi_audio and HDMI DTO calculator are
 // extracted without edits. Checked MMIO and fail-silent teardown are the shim.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure range helpers plus lab-only firewall functions; never invoked by parse/static validation.
 function ConvertTo-GuiIpNumber([string]$Address) {
     $ip=[Net.IPAddress]::Parse($Address)

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // WDDM 2.6 D3D11 device table (BD-371): the layout the runtime gives a driver of a later interface. It is the
 // WDDM 2.2 table with the relocation entry retyped and two scan-out entries appended. Also the offer of the WDDM
 // 2.9 interface, which takes that table. No GPU: the owner has no engine, and no entry under test reaches it.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 #pragma once
 // The answers of the video processor of this shell: the formats it reads and writes, the colour spaces it converts,

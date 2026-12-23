@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Connection change queue owner, detection control and query DDIs of WDDM 2.2
 // (docs/archive/design/set-timings-from-vidpn.md).
 //

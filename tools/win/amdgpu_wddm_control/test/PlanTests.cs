@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // G-PLAN additions of GUI phase 1: the CU setter as a Recovery action (cu-mode, cu-confirm), reset-defaults with its
 // CU part and with or without the per-game exceptions (WU-055), per-game changes with their own undo and redo
 // (WU-020a), and the allow-lists.

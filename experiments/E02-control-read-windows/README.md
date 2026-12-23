@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E02: Control read of the same registers under Windows
 
 State: run 001 done on 2026-09-21. Evidence: `evidence/windows/2026-09-21-E02-run-001/`.

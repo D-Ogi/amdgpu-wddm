@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The statuses that DxgkDdiBuildPagingBuffer may give to the OS. The DDI page (d3dkmddi.h,
 // DXGKDDI_BUILDPAGINGBUFFER, "Return value") permits STATUS_SUCCESS, STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER and
 // STATUS_GRAPHICS_ALLOCATION_BUSY, and says that the function can fail only if it runs out of space. Its own example

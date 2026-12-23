@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Program of the ray query variant (interactive-rayquery.h): a DXIL container (cs_6_5, raytracing tier 1.1) without
 // a root signature, signed by dxil.dll. Copied unchanged below this comment from the output of dxc from the Windows

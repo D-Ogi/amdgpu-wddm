@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0002: AMD's MIT-licensed headers and code are the source of truth
 
 Date: 2026-09-21. Status: accepted.

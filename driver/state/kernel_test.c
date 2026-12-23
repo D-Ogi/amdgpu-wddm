@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Executes state_kernel.c against bounded in-memory keys. No installed state,
 // SCM, registry, hardware, files or worker threads are accessed by this test.
 #define WIN32_LEAN_AND_MEAN

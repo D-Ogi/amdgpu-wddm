@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Import the MIT AMD ATOM input layouts; keep original sources and reproducible extracts."""
 import argparse
 from pathlib import Path

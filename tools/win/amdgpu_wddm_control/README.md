@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Nagi Control App
 
 The control application for testers of the Nagi graphics driver (aka amdgpu-wddm) on the ASRock BC-250. Earlier

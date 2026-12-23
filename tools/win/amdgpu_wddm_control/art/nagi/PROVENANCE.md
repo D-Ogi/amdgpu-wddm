@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the guide character art of this project, own artwork of the project, published here by its author.
 

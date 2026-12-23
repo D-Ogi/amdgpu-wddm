@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure transcript classifier for --handshake-only --no-open.
 # A measured answer is not a successful GPU presentation.
 function Get-HandshakeObservation {

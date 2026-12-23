@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Inspect ETW lifetimes for a measured Present VA pair; never infer residency from mapping."""
 import argparse
 import csv

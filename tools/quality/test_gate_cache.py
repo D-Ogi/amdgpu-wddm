@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Cache controls use inert fixtures and child processes, never a lab or driver."""
 import contextlib
 import io

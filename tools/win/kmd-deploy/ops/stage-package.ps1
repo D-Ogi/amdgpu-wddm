@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs on unit A through stage.py push, after the attempt tree is in place. Read-only preflight of the
 # rollback baseline, then the candidate package into the DriverStore WITHOUT /install; both packages proven registered.
 param([Parameter(Mandatory)][ValidatePattern('^kmd[0-9]{3}(-(?!1-)[1-9][0-9]*)?-deploy[0-9]{3}$')][string]$Attempt,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-235: extract display.c's own WddmDiagnosticAllowed for escape_admission_test.c.
 
     python generate_escape_admission_test.py <out.inc> <kmd source dir> <mutation>

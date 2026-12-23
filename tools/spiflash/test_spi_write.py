@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Exercise the real PowerShell writer with synthetic images and a fake child process."""
 import copy
 import hashlib

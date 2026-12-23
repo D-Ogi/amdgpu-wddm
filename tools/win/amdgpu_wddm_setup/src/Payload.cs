@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The single-file installer.
 //
 // One file, amdgpu-wddm-setup-<version>.exe, carries the whole release: this program, then the package as a zip

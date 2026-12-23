@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the production observer and actual escape prefix through its branch."""
 from pathlib import Path
 import argparse

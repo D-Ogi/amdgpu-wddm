@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // One run of the install engine (installer\install.ps1 or installer\prepare-offline.ps1) as a hidden Windows
 // PowerShell child: its own invocation id, its events read as complete lines while it runs, its terminal result
 // believed only when bound to that id, and the cancel file created only while the engine offers a safe point

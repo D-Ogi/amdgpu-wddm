@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds capshare.exe (M15.13 capture and shared-surface witness): headers and import libraries from the SDK NuGet
 # packages under -Kits (C++/WinRT projection included), the C runtime of the installed Visual Studio, temp files under
 # scratch\tmp. The compiler is clang-cl with lld-link of LLVM 23.1.4 (-Compiler clang-cl, the default, through

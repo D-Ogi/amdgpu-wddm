@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 """Makes a signature database file (db.esl, dbx.esl) for the Secure Boot module of the BC-250 stage.
 
 The file is one or more EFI_SIGNATURE_LIST structures, the format of the UEFI db and dbx variables. An X.509

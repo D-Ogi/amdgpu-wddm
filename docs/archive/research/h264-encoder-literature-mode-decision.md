@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Literature sweep: mode decision, partitions and intra on the GPU
 
 > This sweep has an independent re-check, [`h264-encoder-literature-mode-decision-check.md`](h264-encoder-literature-mode-decision-check.md). The check opened every source again

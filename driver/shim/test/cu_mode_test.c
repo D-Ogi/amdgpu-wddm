@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host test of the CU mode (driver/shim/bc250_cu_mode.c, docs/design/cu-mode.md): the setting and

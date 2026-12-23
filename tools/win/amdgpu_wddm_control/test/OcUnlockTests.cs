@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the overclock unlock by cooling type (src/OcUnlock.cs, MainForm.Oc.cs, the oc-tier action): the ABI 2
 // words of the board capability query, the ranges they open, the questions, the writes and their plain sentences, the
 // reset, and the board gate.

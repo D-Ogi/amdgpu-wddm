@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amdgpu_wddm_conformance: native D3D12 conformance client for the FL 12_1 and DXR 1.1 gaps (ROV, conservative
 // rasterization with SV_InnerCoverage, indirect DispatchRays with and without a count buffer). Offscreen only: no
 // window, no swap chain. The Microsoft runtime is loaded from System32, never an application-local copy.

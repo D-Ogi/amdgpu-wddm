@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared Nagi USB Windows 11 installer builder library (docs/design/nagi-usb-installer.md).
 //
 // Compiled with Add-Type by Windows PowerShell 5.1 (C# 5) and directly by the Control App build (/warnaserror+).

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DisplayPort audio, steps 0, 1 and 2, the part with no Windows in it (dpaudio_seq.h says what is here and why).
 #define BC250_REGS_WITH_AUDIO_TABLES
 #include "regs.generated.h"

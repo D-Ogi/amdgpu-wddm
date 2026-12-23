@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual Mesa BC250 producer and compose it with the KMD parser tests."""
 import re
 import sys

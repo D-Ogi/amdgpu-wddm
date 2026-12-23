@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM024: bounded CDD interop shape capture on KMD160
 
 Not launched. Exact KMD1608E676C81 and hosted UMD5C74BF98/ICD3508416F.

@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem amdgpu-wddm: prepares a folder for an installation without internet, on a PC that has internet. Example:
 rem   prepare-offline.cmd -Destination E:\amdgpu-wddm-offline

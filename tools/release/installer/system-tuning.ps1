@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Optional Windows tuning. Only the manifest-bound package closure is executable.
 # The durable journal belongs to the backend, outside the installation directory.
 $script:SystemTuningFiles = @('system-tuning.ps1', 'SystemTuning.Core.psm1', 'SystemTuning.Native.psm1')

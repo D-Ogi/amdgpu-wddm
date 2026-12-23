@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The planned actions of the tuning page: the GPU voltage curve and the processor settings. One place for every
 // refusal, so the window and the elevated helper refuse for the same reason, and the dialog can show what is about
 // to happen before anything is sent (Recovery.Plan calls Fill).

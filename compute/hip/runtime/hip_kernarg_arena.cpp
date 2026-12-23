@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_kernarg_arena.cpp - the dense kernel argument arena, as offsets only.
 //
 // The pool of hip_launch.cpp gives each launch a buffer of its own, one page at the least, so

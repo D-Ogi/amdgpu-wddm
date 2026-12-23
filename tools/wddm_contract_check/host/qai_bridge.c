@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The kernel-header half of the QueryAdapterInfo host harness.
  *
  * This file is compiled against the WDK's km headers, at the same DXGKDDI_INTERFACE_VERSION as the

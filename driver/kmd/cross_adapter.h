@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Cross-adapter resources, tier 1 (copy): DXGK_DRIVERCAPS.MemoryManagementCaps.CrossAdapterResource and the
  * DxgkDdiDescribeAllocation answer for a cross-adapter buffer. Plain C without WDK types, so the decision is tested on
  * the development PC (driver/kmd/test/cross_adapter_test.c, the 'cross-adapter' gates of tools/quality/quick.ps1).

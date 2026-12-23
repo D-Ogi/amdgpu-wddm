@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The DWM instance of the desktop session (BD-060), shared by install.ps1 and the start-confirm task, which runs from
 # <install root>\tools. Windows PowerShell 5.1 syntax only.
 #

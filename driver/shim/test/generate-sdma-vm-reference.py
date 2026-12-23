@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 from pathlib import Path
 import hashlib,json,sys
 root=Path(sys.argv[1]);out=Path(sys.argv[2])

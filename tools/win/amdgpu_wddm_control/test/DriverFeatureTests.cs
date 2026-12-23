@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the driver's own switches of the Graphics page (src/DriverFeatures.cs): the contract with the state
 // catalog and the KMD source, when a switch is shown, the one write of each action, the refusals, the plain sentences
 // and the rule that "on" removes the person's value, so that the installation default (1) is in force again.

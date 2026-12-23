@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Deblocking filter, ITU-T Rec. H.264 clause 8.7, in place on the reconstruction.
 //
 // The filter is specified macroblock by macroblock in raster order, all vertical edges of a macroblock

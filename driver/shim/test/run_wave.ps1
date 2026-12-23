@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only wave reader tests plus compilation with the miniport's kernel flags.
 param(
     [Parameter(Mandatory=$true)][string]$Out,

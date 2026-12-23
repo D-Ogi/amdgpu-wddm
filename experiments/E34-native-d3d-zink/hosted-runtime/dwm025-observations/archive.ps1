@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $d='C:\BC250\m13\dwm-hosted025'
 if((Get-ScheduledTask -TaskName BC250-G0-DwmRun025 -ErrorAction SilentlyContinue).State -eq 'Running'){throw 'Runner still live'}

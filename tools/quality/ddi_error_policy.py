@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Enforce the error contract of the D3D11 shell's DDI entries against the sources.
 
 A DDI entry with a void return reports a failure through pfnSetErrorCb, and each entry's reference page

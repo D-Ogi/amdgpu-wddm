@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // bc250hang - M15.12 deliberate-hang client for the BC-250 Windows driver (tools/win/hangclient).
 //

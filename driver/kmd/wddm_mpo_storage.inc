@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Check3 receives adapter allocation handles, not per-device opened handles.
 // Copy both descriptions while the object index/removal lock protects them.
 // Handles are values until the index resolves them. No allocation pointer

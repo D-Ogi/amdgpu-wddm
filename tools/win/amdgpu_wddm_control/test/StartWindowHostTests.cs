@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the logon window task's host (src/StartWindowHost.cs): the arguments it takes, the process it plans,
 // and three real runs of powershell.exe with a stand-in script in this test's temporary folder (no window: the runs
 // use the plan's CREATE_NO_WINDOW, and the first one checks exactly that).

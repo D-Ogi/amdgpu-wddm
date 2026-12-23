@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Produce the unsigned container; EV signing and submission are separate acts.
 # No certificate, private key, registry or device operation here.
 function New-DriverSubmissionCab {

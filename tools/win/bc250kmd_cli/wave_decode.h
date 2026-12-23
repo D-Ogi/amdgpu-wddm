@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host-side ABI validation, named decode and explicit positive controls.
  * The masks come from the AMD GFX10 header, through the generated table. */
 #ifndef BC250_CLI_WAVE_DECODE_H

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$OutDir)
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Path $OutDir -ErrorAction Stop | Out-Null

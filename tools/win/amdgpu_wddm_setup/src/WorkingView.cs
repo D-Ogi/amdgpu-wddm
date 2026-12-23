@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // What the progress screen of a run shows (Checking for a plan run, Working for a real one), as text ids and marks:
 // SetupForm turns them into words, glyphs and colours. Pure, so the unit tests feed it runs built from event lines.
 //

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The two controls of the review of bde0ff88, applied to the host tests of any commit: the
 review's needles and inserted text, written next to the frozen sources as two new test files.
 

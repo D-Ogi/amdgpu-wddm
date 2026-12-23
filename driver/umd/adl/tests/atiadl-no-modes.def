@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; Negative control only: the shipped exports without ADL2_Display_Modes_Get, one of the nine that AGS 6.3 requires.
 EXPORTS
     ADL2_Main_Control_Create

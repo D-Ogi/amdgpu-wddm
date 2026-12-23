@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Per-application graphics settings
 
 Status: implemented on bc250-win branch `umd/per-app-graphics-settings` and on branch

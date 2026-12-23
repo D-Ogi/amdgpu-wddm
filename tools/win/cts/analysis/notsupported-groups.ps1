@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # NotSupported cases of one run grouped by test group (first N path components) and by the CTS's reason text.
 param([Parameter(Mandatory)][string]$RunId, [int]$Depth = 4, [string]$Root = 'C:\BC250\cts')
 $dir = Join-Path (Join-Path $Root 'results') $RunId

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Compute programs: cs_5_0 (CS50) and cs_5_1 with register spaces (CS51). No signatures. Root descriptors and
 // root constants only, so the test needs no descriptor heap.
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // threads.hip - a multithreaded HIP program, built with clang against our own hip_runtime.h and
 // our own import library amdhip64.lib.
 //

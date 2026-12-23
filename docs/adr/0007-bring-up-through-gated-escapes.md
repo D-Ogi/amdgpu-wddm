@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0007: hardware bring-up (M4-M6) runs inside the display-only miniport, driven through gated escapes
 
 Date: 2026-09-21. Status: accepted. Point 2 narrowed on 2026-09-27, point 4 narrowed on 2026-10-12. The

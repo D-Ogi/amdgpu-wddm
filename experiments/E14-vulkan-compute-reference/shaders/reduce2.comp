@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Reduction pass 2: a single workgroup folds the p.ngroups partial sums that pass 1 left in the
  * same buffer and appends the total at index p.ngroups. Reading what the previous dispatch wrote

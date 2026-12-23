@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the host check of the per-queue resets (bc250_gfx_reset_kcq, bc250_gfx_reset_kgq,
 # docs/design/queue-reset.md section 8). Host-side only: nothing here touches the lab.
 #

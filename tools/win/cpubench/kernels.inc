@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* In-register throughput: 10 independent dependency chains in named locals (an array may live on the stack and
  * then measures store forwarding). Chains needed = latency x instructions per cycle: 10 for desktop Zen 2 FMA
  * (5 x 2), 5 on the BC-250 (1 per cycle). ns per instruction. */

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Bind KMD packages to Git identity, exact source inputs and final artifact hashes."""
 import argparse
 import hashlib

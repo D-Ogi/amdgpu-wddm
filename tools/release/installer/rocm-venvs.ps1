@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The TheRock Python environments (venvs) that use our HIP runtime: the uninstaller puts AMD's DLLs back into each.
 #
 # <install root>\tools\hip\rocm\attach-rocm-venv.ps1 (compute\hip\attach-rocm-venv.ps1, compute\hip\blaslt\README.md)

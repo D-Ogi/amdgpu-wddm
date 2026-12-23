@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The ray tracing benchmark card's rules. Pure functions over
 // text, bytes and streams, so the host tests decide every case without a game, a driver or a process: Valve's
 // key-value text, the PAK directory, what makes a copy of the game usable, the command line of one pass, the result

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds gpu-timeline.exe (user mode only; no driver) with the installed Visual Studio compiler and the SDK NuGet
 # packages under -Kits, then runs its selftest and the analyzer's tests. The artifacts go to -Out, outside this
 # repository (BC250_ROOT is the workspace root, by default the parent directory of the repository).

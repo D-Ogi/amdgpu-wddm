@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Per-device PlayStation 5 (AMD Oberon) display bridge platform adapter.
  * Binds BC250_DISPLAY_BRIDGE_OPS onto BC250_DEVICE strictly for BC250_PLATFORM_PS5_OBERON

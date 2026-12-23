@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Complete CLI -> KMT capture -> miniport dispatch model. Windows' thunk and
  * token/hardware endpoints are substituted; no dispatcher branch is removed. */
 #include "bc250kmd_escape.h"

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host-only composition test against the actual native engine-ddi library.
 // No engine, runtime device, Vulkan loader or GPU is opened.
 #include <windows.h>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Lists cases.tsv rows of a batch matching a pattern, with durations (us), plus each attempt's start/end and timing.
 #   target.py ps case-times.ps1 -RunId icd85077e29 -Batch 30 -Pattern 512_256_6
 param([string]$RunId, [int]$Batch, [string]$Pattern = '.', [string]$Results = 'C:\BC250\cts\results')

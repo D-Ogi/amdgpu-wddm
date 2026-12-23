@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # make-rocm-payload.ps1 - the directory that attach-rocm-venv.ps1 attaches from (blaslt\README.md, "The attach step").
 #
 # Inputs:

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // dxc 1.8.2502.11, Windows SDK 10.0.26100: -T ps_6_0 -E ps_main -Vn g_fixture_mandatory_ps -Fh fixture-mandatory-ps.h fixture-mandatory-draw.hlsl
 #pragma once

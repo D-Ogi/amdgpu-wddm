@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the application-specific driver state (app-state.h, app-state-ddi.h): the blob format, the type 1
 // answer of CheckDriverMatchingIdentifier, and the read at CreateDevice against a runtime double that follows
 // Application_Specific_Driver_State_v0_07.md ("D3DDDI_QUERYADAPTERTYPE"). It covers the conformance list of that

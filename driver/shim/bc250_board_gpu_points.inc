@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BC-250 qualified operating points on the uniform 50 MHz grid (500..2000 MHz). Included once by the clock policy.
 // The last six rows (2050..2300 MHz) are the overclock points (bc250_oc.h): only a tier that admits a point makes it reachable.
 const struct bc250_clock_point bc250_clock_points[BC250_CLOCK_ALL_LEVELS]={

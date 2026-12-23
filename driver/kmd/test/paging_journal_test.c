@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-235 Q3a: the paging journal's fence and sequence stamps through paging_journal.c's own code
  * (generate_paging_journal_test.py extracts it). A fill or transfer that failed after it built a prefix keeps its

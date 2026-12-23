@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M9 acceptance status
 
 Reviewed 2026-09-25 through M471. This is the requirement index for the

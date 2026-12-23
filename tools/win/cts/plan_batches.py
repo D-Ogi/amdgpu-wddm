@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Cut the sparse case list into lab batches that each finish well inside the 3-minute trial bound.
 
     python plan_batches.py --cases lists/sparse-resources.txt --host host-ref/durations.tsv

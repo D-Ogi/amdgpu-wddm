@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TPM 2.0 commands that the pre-OS TPM sends itself, and the parse of their answers. The byte layout is that of
  * TPM 2.0 Library Part 3 (Commands), with the constants of edk2 MdePkg/Include/IndustryStandard/Tpm20.h (fetched

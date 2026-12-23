@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tools/firmware
 
 Fetches and verifies the eight AMD PSP firmware files for the KMD package.

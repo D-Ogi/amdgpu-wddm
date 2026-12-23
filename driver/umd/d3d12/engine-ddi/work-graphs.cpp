@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: work graphs tier 1.0 (DirectX-Specs WorkGraphs.md, "DDI"; WDK 10.0.28000 d3d12umddi.h, build 0108), on
 // the engine's ID3D12Device5::CreateStateObject, ID3D12StateObjectProperties1, ID3D12WorkGraphProperties and
 // ID3D12GraphicsCommandList10.

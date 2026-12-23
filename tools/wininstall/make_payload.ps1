@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the per-machine payload (answer file, Wi-Fi profile, SSH key, OpenSSH zip) from the secrets folder.
 # Output goes to <SecretsDir>\win\payload and never into the repository. Nothing secret is printed.
 #

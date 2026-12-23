@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Check a staged Ollama component on a machine that has no BC-250 board.
 #
 # Four checks, all bounded, none of them touching a GPU:

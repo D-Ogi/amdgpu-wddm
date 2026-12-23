@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The guide panel (section 6): a fixed reserved area in the side panel, never over settings, warnings or content.
 // Its text always shows; Nagi's image only with "Show Nagi" checked (on unless the user turns it off) and the art
 // embedded in the exe (build.ps1, from the art\nagi directory of this application). Without art it is the text-only

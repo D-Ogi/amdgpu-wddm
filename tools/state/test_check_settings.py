@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls for the driver-state-settings gate (check_settings.py): every call form the kernel source uses is
 read, a declaration is recognised positively, and an unresolved call fails instead of being skipped."""
 import json

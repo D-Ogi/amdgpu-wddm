@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Stage 2 of the hang recovery, the KMD half (docs/design/queue-reset.md section 8): the pure decisions that gfx.c
  * and wddm.c take around the shim's queue resets. The shim's packets and step order are checked by
  * driver/shim/test/queue_reset.c. This test fixes:

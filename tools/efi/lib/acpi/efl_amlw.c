@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The AML writer (efl_amlw.h). Each opcode and prefix is named once below, from the ACPI Specification 6.5
  * section 20.2. */
 #include <stddef.h>

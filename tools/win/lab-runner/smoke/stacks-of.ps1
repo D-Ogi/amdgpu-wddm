@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): non-invasive cdb attach (-pv: threads suspended only while the debugger reads them, nothing
 # injected, the process continues on detach) to one process image; prints every thread's stack as module+offset,
 # with CPU times per thread first. Lab memory/process analysis, consent of 2026-09-27/28.

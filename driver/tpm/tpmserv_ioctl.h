@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The interface between the kernel filter tpmserv.sys and the user-mode TPM core service. The filter owns the CRB
  * page; the service owns the TPM state and the cryptography. The filter hands out each command once through

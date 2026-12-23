@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* flip_state.h - BD-170 r7: the decisions of the flip state machine, without kernel calls.
  *
  * The design is docs/design/vidpn-flip.md section 7.2. Three paths decide with these functions, each under the

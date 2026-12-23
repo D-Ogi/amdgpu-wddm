@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The TPM 2.0 core of the servicer. The contract is in tpmcore.h. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

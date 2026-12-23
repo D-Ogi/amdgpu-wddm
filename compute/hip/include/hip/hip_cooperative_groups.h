@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_cooperative_groups.h - the cooperative groups ggml-hip names (M16, route B, step 3).
 //
 // Why it exists: llama.cpp's ggml-hip backend includes this header unconditionally

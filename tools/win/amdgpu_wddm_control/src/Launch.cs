@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The start of the window. LaunchSequence.cs decides the order and SingleInstance.cs which start owns the window; this file does
 // the steps with real windows:
 //   Launch          the application context of the window path: the loading window first, then the main window

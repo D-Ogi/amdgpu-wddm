@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amdgpu_wddm_mesh: native D3D12 mesh shader witness. It draws the same eight triangles three times into three
 // offscreen targets and compares the read-backs word for word:
 //

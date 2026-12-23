@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_LINK_REGS_H
 #define BC250_LINK_REGS_H
 #include "bc250_atom_types.h"

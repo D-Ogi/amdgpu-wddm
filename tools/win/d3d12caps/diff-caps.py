@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Print the leaves that differ between two d3d12caps JSON documents.
 
 Usage: python diff-caps.py LEFT.json RIGHT.json [--ignore REGEX ...]

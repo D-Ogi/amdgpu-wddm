@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host TDD tests for driver/kmd/device_profile.h and cross-table consistency with
  * asic_ip.h, queue_reset_caps.h, power_loss.h, gpu_capabilities.h, and dcn_caps.h. */

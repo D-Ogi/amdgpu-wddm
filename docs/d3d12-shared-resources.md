@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # D3D12 shared resources: state and plan
 
 This document records what the D3D12 driver does with a shared resource, how the shared surface is described on

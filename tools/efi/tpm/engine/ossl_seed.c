@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The seed source of OpenSSL in the stage. The UEFI target of OpenSSL is configured with --with-rand-seed=none, and
  * providers/implementations/rands/seeding/rand_unix.c then leaves out the five functions below for OPENSSL_SYS_UEFI.

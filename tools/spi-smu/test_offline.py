@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 import unittest
 from types import SimpleNamespace
 from offline import digest, diff_ranges, patch, rebuild, rebuild_parsed, directory_coverage

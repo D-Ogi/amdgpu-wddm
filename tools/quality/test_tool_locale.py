@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline locale regression tests for lab tooling. No OS inventory or settings calls.
 
 Culture tags and translated pnputil labels below are synthetic fixtures, not captured

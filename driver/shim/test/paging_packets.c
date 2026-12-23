@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Packet check for driver/shim/bc250_sdma_paging.c (ADR 0008 stage D): does

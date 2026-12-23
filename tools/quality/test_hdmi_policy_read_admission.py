@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The private HDMI policy must be observable without widening public writes."""
 import importlib.util
 import re

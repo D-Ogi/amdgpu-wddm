@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "present_snapshot.h"
 
 // The allocation an opened object was bound to, or NULL once it is gone. The

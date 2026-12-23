@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The adapter directory a game arm names must hold this package's D3D12 shell.
 
 The native harness resolves a session's shell as `scratch/m15/<adapter>/amdgpu_wddm_d3d12.dll` and its default

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # shader-edge - shader edge cases that put a fault in the driver, not in a compiler
 
 Two console clients run shader programs at the edge of what compilers and drivers do correctly, read the results

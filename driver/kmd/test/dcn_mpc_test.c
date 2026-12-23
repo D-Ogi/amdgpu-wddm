@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "../dcn_mpc.h"
 #include "../regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"

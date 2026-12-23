@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\request-audit-checkpoint.ps1"
 Add-Type -TypeDefinition 'using System; using System.IO; using System.Threading.Tasks; public static class CheckpointTestWriter { public static Task Append(string path, string first, string last) { return Task.Run(async () => { await Task.Delay(150); File.AppendAllText(path, first); await Task.Delay(80); File.AppendAllText(path, last); }); }}'

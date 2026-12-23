@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Which DxgkDdiQueryInterface requests get a log line (BD-410 stage 1). Header only, with no WDK type, so that the
 // host test (test/opm_policy_test.c) and the kernel (query_interface.c) run the same text.
 //

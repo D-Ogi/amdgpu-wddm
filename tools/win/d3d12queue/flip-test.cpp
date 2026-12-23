@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The run-time inputs of the -Flip client (interactive-flip.h), read from the environment with no window, no
 // adapter and no D3D call.
 #define INTERACTIVE_FLIP

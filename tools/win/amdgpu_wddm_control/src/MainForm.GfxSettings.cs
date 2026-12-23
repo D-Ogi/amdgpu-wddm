@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The graphics settings for all games (the Graphics page) and for one game (the Games page), over GraphicsSettings.cs,
 // and the shader model choice of a game (ShaderModelCeiling). Edits stay in the window until Apply, like every other
 // edit of these pages; the writes are planned actions (graphics-defaults, game-profile with --gfx).

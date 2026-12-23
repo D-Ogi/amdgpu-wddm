@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250rd.sys and bc250rd_cli.exe without a WDK installation: kernel headers and libraries come
 # from the WDK/SDK NuGet packages unpacked under -Kits, the compiler from the installed Visual Studio.
 # The driver is test-signed with a self-signed certificate (the target runs with testsigning on).

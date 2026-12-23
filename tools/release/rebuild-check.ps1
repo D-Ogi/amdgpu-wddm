@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Rebuilds release payload files from the commits that release-sources.json names, in temporary git work trees,
 # and compares the bytes with the recorded ones.

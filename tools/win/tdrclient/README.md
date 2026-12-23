@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tdrclient - a controlled TDR for the TDR recovery trials
 
 `bc250tdr.exe` asks dxgkrnl for a TDR on the BC-250 adapter (PCI `1002:13FE`), without a GPU hang. It is the

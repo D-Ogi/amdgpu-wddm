@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Decode a DxgKrnl ETW trace for the redirected-blt probe: the Present rows of one process, the Blit_Info
 # rows that follow them, the present-history tokens, the GDI standard allocations (the redirection-surface
 # witness) and, when the Kernel-Process provider was on, the process names. Runs on the development PC or

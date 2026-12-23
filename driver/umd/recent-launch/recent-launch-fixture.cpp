@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test fixture of recent-launch.h (BD-315): a DLL that compiles the helper in, as each shell does, so that
 // recent-launch-test.exe can load it, make one note through it and unload it. The test then checks that the launch
 // mark of that note is closed with the module and does not stay open until the process ends.

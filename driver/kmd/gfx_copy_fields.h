@@ -1,5 +1,5 @@
 /* Copyright 2026 Advanced Micro Devices, Inc.
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
  * Selected unchanged Mesa generated definitions; see gfx-copy-provenance.md.
  */
 #pragma once

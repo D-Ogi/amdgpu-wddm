@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The Vulkan memory heaps of the INSTALLED system ICD, beside the kernel driver's own segment geometry.
 # Read-only except for its output directory under C:\BC250\tmp. Generic: it names no train and no package.
 #

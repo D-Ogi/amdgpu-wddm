@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Archive a pinned local Git tree and verify every archived blob for Linux use."""
 import argparse
 import hashlib

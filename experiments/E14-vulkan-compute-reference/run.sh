@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E14 on the lab machine (Alpine from the diagnostic stick, amdgpu loaded, Mesa RADV).
 # POSIX sh, busybox compatible. Everything under /tmp/e14, which is RAM: nothing touches a disk.
 #

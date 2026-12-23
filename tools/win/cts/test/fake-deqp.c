@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Stand-in for deqp-vk.exe to exercise run-batch.ps1's qpa handling without a GPU.
  * Reads --deqp-caselist-file and --deqp-log-filename; behaviour from FAKE_MODE:
  *   normal    every listed case Pass, except names containing "missing" (never begun), #endSession, exit 0

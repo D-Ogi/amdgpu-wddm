@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # -Arch x86 builds the 32-bit shell for WoW64 processes (UserModeDriverNameWow) with vcvarsamd64_x86.bat (common.ps1),
 # and runs every host gate below as an x86 program.
 # -Lab builds the lab flavour (BD-167): the shell also reads AMDGPU_WDDM_D3D12_EXPERIMENT and AMDGPU_WDDM_DDI_TRACE

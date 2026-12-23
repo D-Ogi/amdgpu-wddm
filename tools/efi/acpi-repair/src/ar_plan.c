@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The plan and the builder of the ACPI repair (ar_plan.h). The AML encodings are those of the ACPI Specification
  * 6.5 chapter 20, and the objects are _CST and _CSD of its chapter 8 ("Processor Configuration and Control"). */
 #include <stddef.h>

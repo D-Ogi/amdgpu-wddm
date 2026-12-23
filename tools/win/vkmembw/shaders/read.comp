@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // Read bandwidth: each invocation adds up (mod 2^32 per lane) the elements of binding 0 it visits and stores one
 // 16-byte result in binding 1, so the stores are 16 bytes per invocation against the whole buffer read. The sum

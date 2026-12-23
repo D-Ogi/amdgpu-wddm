@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Textured batch isolation for BD-043
 
 Invoke graphics-state-control with `warp texture`, `baseline texture`, then

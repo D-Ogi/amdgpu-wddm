@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Scalar diagnostics retained after a failed cold start and after link release.
 #pragma once
 #include "../shim/bc250_atom.h"

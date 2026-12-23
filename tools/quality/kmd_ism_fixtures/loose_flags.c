@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Positive control (the mutant) of tools/quality/kmd_ism.py (test_kmd_ism.py): the link of clean_state.c with
  * its phase spread over loose fields. Each pattern below is one candidate kind, and the test expects exactly
  * these keys:

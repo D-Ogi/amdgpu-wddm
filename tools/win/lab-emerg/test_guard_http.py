@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the stop rule in scripts/guard-http.sh (BD-376).
 
 The guard reads its levels from tools/win/lab-thermal. The test copies the guard, the levels and their reader into a

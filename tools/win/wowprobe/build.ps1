@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds wowprobe.exe (x86 for the WoW64 witness, x64 for its control) without a WDK or SDK installation, like
 # tools\win\d3d11fl12\build.ps1: headers and import libraries from the SDK NuGet packages under -Kits
 # (microsoft.windows.sdk.cpp.x86 for -Arch x86), the compiler from the installed Visual Studio. Ends with --help and

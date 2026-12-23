@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Application routing (M14.1): applications' D3D10/D3D11 to the DXVK-based GPU UMD through the router's AppRouter
 policy. Host side of the lab steps. Each LAB step is one bounded SSH call (target.py). The receipts, the runs and
 the package live in the work directory outside this repository (README.md, "What it needs").

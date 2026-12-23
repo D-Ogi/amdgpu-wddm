@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The Output Protection Manager (OPM) answers of the miniport (BD-410 stage 1). Header only, with no WDK type, so
 // that the host test (test/opm_policy_test.c) and the kernel (opm.c) run the same text; run_opm_policy.ps1 also
 // compiles a probe that binds every constant below to the WDK's own name.

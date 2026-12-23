@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Full user-mode dump of sshd.exe (non-invasive, no suspend) plus the OpenSSH binary versions, for offline symbolization.
 $cdb = 'C:\BC250\tools\cdb\cdb.exe'
 $out = 'C:\BC250\tmp\sshd-stacks'

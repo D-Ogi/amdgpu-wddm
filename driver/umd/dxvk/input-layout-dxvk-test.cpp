@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "input-layout-dxvk.h"
 #include <cstdlib>
 void verify_engine_layout(const bc250::umd::InputLayout &input) {

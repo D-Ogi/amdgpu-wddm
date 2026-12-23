@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure DP 1.4 -> HDMI 2.1 Protocol Converter (PCON) policy: uncompressed FRL rate selection,
 // TMDS vs FRL admission, optional PCON-side RGB->YCbCr 4:2:0 conversion, and sink clock-limit lifting.
 // Header-only pure C, zero WDK headers, compiled in both kernel and host tests.

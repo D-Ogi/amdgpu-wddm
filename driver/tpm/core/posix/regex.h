@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* POSIX stand-in for the libtpms build on Windows: RuntimeProfile.c parses the optional runtime profile files with POSIX regular
    expressions. A Windows C library has none. This stand-in compiles a pattern and never matches, which is the
    behaviour of a core with no runtime profile loaded. */

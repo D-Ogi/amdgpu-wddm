@@ -1,6 +1,7 @@
 /* PROVENANCE: AMD ATOM/VFCT layouts (MIT), Linux v6.18 7d0a66e4.
  * Unlike amdgpu_acpi_vfct_bios/check_atom_bios, check all lengths before dereference,
  * reject duplicate matching images and check identity in both VFCT and the PCI ROM. */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include "bc250_atom_image.h"
 #include <string.h>
 #include "atom_layouts.inc"

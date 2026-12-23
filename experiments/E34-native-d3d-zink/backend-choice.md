@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Backend evaluation, 2026-09-26
 
 Zink is the current prototype candidate, not a proven optimal long-term backend.

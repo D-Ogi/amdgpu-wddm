@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Device life cycle, the one child (the monitor output), power. M3: no MMIO, no interrupt (ADR 0006).
 #include "bc250kmd.h"
 #include "adapter_owner.h"

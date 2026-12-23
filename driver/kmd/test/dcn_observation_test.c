@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual-source host controls. This MMIO model proves decoding/publication,
 // not physical DCN latching or scan timing.
 #include <stdint.h>

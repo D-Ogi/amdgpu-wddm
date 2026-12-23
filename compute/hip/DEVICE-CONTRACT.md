@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # HIP device contract and checks
 
 These headers implement a subset of HIP for gfx1013. The version identifies the compatibility target, not complete HIP support.

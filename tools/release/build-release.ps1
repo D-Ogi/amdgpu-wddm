@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the tester release package: one folder and its zip that a tester unpacks and runs (the setup window
 # setup.exe, or files\install.cmd on the command line).
 #

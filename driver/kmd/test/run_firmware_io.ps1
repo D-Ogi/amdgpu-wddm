@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host-only fault injection of the actual psp.c reader. No firmware or OS changes.
 param([Parameter(Mandatory=$true)][string]$Out,
       [string]$Kits = "$env:BC250_ROOT\toolchain\nuget",

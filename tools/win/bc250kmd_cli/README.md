@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # bc250kmd_cli - the user-mode end of the M3 miniport
 
 A small native tool that talks to `driver/kmd` (bc250kmd) from user mode. It exists for two reasons: to settle

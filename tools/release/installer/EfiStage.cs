@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared EFI stage management library for the Installer and the Control App (docs/design/efi-stage-management.md).
 //
 // Manages the signed bc250-stage.efi binary, its Secure Boot databases, its load options, the pre-OS TPM state

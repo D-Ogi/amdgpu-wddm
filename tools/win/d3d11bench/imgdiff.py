@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """How far apart two d3d11bench images are (the --dump output), when their checksums differ.
 
     python imgdiff.py A.pam B.pam [--tolerance N] [--diff OUT.pam]

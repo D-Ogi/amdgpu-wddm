@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Stored settings are untrusted as a group. Absence of FanMode requests the
 // standard curve; a failed read or an invalid custom curve closes ownership.
 // GuardQuerySetting and the setting-name table are supplied by fan.c.

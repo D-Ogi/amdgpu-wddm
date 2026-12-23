@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gpu-timeline - what the GPU did, at 5 kHz
 
 A frame rate says that the GPU is slow. It does not say why. This tool samples the GRBM block-activity and

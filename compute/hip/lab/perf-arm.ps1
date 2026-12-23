@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # perf-arm.ps1 - one arm of the M16 HIP dispatch-cost plan, under the supervisor of armlib.ps1.
 #
 # It runs one user-mode program from a staged directory, keeps its output and its own report, and

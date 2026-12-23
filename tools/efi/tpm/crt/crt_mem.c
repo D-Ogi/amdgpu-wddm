@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The six functions that the stage image has already: tools/efi/lib/efl_libc.c defines memset, memcpy, memmove,
  * memcmp, strlen and strcmp. This file defines the same six and nothing else, so that a link with efl_libc.o takes

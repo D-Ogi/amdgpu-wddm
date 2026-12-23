@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Minimal streaming reader for dEQP .qpa logs (log format 0.3.x).
 
 Yields one record per case that the log begins:

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_NV12_LAYOUT_H
 #define BC250_NV12_LAYOUT_H
 #define BC250_NV12_D3DDDI_FORMAT 0x3231564eu /* D3DDDIFMT_NV12, checked against WDK by consumers */

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Exercise the production I2C engine with register failures, NACK and timeouts.
 // The fake models FIFO indexing, arbitration and DONE, not the driver's writes.
 #include <stdio.h>

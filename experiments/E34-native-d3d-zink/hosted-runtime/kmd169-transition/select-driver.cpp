@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Exact-INF probe and explicit deferred installation. --inspect never installs.
 #include <windows.h>
 #include <setupapi.h>

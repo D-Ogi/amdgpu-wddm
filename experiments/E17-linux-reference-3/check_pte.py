@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Hold the measured page tables against what driver/shim/bc250_pte.c was written from.
 
 Runs on the PC, after the session, over the files the `hold` phase pulled back:

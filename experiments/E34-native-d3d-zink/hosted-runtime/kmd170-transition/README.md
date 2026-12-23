@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Exact169 to diagnostic170 transition
 
 Derived from the measured M717 deploy169 supervisor, preserving phase limits, independent process-tree closure, exact artifact admission, fresh checked CPU health, native registered-node selection and reversible SetupAPI logging. Version/pin/task identities now candidate170 and rollback169. Shared bounded-child primitives remain in kmd168-transition.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Runs the ray tracing benchmark of src/Benchmark.cs: one child process per pass, watched from a worker thread.
 // Nothing here runs on the window's UI thread, and only one run exists at a time.
 //

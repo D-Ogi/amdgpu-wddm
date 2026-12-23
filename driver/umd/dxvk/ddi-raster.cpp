@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-raster.h"
 namespace bc250::umd {
 static_assert(unsigned(D3D10_DDI_PRIMITIVE_TOPOLOGY_UNDEFINED)==unsigned(D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED));

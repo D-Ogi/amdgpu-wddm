@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Dry-run harness for killswitch.ps1 (consent of 2026-09-27 for the watched live-KD run).
 # Two passes against a dummy process (hidden `ping -n 40 127.0.0.1`, no window, gone after ~40 s):
 #   pass 1: -DryRun, GrowthLimitMB -1 (limit below the baseline => the trigger fires at once), expects "dry run, nothing killed"

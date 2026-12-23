@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # test-attach-rocm-venv.ps1 - attach-rocm-venv.ps1 on a stand-in TheRock venv, in Windows PowerShell 5.1 and in
 # PowerShell 7 when each is present.
 #

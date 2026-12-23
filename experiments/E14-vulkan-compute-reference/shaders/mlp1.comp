@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Perceptron layer 1: h[b][j] = relu(bias[j] + sum_i x[b][i] * W1[i][j]), one invocation per
  * output element (batch * nh of them). The weight buffer holds W1 row major (nin x nh) followed

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): size and newest write of the Mesa/RADV shader disk caches in the lab user's profile
 # (counts and sizes only), to see whether a game's pipeline compiles are being cached between runs.
 $base = 'C:\Users\bc250\AppData\Local'

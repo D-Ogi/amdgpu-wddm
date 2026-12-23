@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Windows GFX pipeline control; E14 allocation and CPU-visible readback helpers. */
 #define main e14_reference_main
 #include "../E14-vulkan-compute-reference/vkcompute.c"

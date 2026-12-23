@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Exe,[Parameter(Mandatory)][string]$Out,[switch]$ExpectDenied)
 $ErrorActionPreference='Stop'
 if(Test-Path $Out){throw 'Fresh directory required'}

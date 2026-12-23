@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Execute the actual psp.c reader against a failing filesystem at each boundary.
 // Only fake file data. No device, registry or Driver Store access.
 #include <stdint.h>

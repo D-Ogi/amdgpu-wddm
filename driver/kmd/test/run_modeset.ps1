@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host tests for display modes, stage A: the EDID parser and mode list (edid.c), the DP AUX engine sequence and
 # EDID read (dpaux.c, display_io.c) and the scaler math and register sequence (dcn_scale.c), each compiled as the
 # miniport compiles it and driven by its test (edid_test.c, dpaux_test.c, dcn_scale_test.c say what they prove).

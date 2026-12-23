@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-389 runtime import gate: no PE file of a release imports a C or C++ runtime DLL that Windows does not ship.
 
     python runtime_import_gate.py --scan <dir|file> [--scan ...] [--out <dir>]

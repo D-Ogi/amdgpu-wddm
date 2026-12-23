@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // vkwbs case 4: one control point per patch, all tessellation levels 1.
 layout(vertices = 1) out;

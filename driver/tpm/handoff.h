@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TPM handoff record: what the pre-OS TPM of the stage leaves for the Windows core at ExitBootServices
  * (docs/design/tpm-preos.md, "The handoff range"). Three users with one format: the stage writes it

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Roots are obtained once in DriverEntry's SYSTEM context. Later PASSIVE callers
 // use relative opens under rundown protection; no registry-path reconstruction.
 #include <ntifs.h>

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Visual correctness probe. Reuses the E14 Vulkan submission/readback path.
  * Each pixel is a GPU-computed fixed-point escape count, checked bit-for-bit
  * against independent CPU arithmetic before being exported for display.

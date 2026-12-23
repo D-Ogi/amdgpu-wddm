@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-152: installation owns the Windows driver version. Pure, shared by the build,
 # installer and host tests; PowerShell 5.1. No registry or package mutation here.
 

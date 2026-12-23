@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The state files of the pre-OS TPM on the EFI system partition, from the side of the Windows core: the core is the
  * only writer (docs/design/tpm-preos.md, "The state on the EFI system partition"). The format is

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # SetTimingsFromVidPn and the connection change queue
 
 Status: implemented for lab witness, 2026-12-08. Branch `t39/set-timings-from-vidpn`. Steps 1 to 5 of the

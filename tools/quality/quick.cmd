@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 setlocal
 rem Fast local gates only: no lab, CTS, benchmark or soak test.

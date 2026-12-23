@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A writer for a small part of AML and for the header of a definition block, with the encodings of the ACPI
  * Specification 6.5: the table header of section 5.2.6, and of chapter 20 the name strings (20.2.2), the integers

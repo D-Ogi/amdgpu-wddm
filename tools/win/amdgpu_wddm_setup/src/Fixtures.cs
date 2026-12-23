@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Recorded engine runs for --smoke-render: every screen is drawn from events and results in the engine's own format
 // (docs/gui/interfaces-setup.md), so the render gate also exercises EngineRun and ResultView. The shapes follow real
 // runs of install.ps1 -Plan -Gui and of the test-engine-events.ps1 fixtures.

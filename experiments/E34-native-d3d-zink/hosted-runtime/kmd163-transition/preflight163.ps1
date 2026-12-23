@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference = 'Stop'
 $result = [ordered]@{ utc = [DateTime]::UtcNow.ToString('o'); read_only = $true }
 $result.stop = [bool](Invoke-RestMethod http://127.0.0.1:2250/flags).stop

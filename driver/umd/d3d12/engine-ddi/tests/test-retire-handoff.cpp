@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The retire hand-off (set_retire_policy). With the hand-off on, a submission leaves a retired release to the next
 // pfnCreateHeapAndResource or pfnDestroyHeapAndResource, which runs it on its own thread; the backlog bound and the
 // age bound make a submission run it again; with the hand-off off a submission runs it, as in r4. Pending and

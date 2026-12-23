@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the host test of the 2 MiB VRAM layout and the 64 KiB host pages on one start
 # (large_pages_combined_test.c): the production text of vidmm.c, wddm.c and vram.c, extracted, with the production
 # shim translation, logical table state, 64 KiB size rule and placement rule linked in. Host only.

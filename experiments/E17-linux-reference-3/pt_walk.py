@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Walk a process's GPU page tables on the probe, read-only, and print every entry decoded.
 
     python3 -u pt_walk.py pte_bits.json --client 5 --va 0x200000000 0x200100000 --dump /tmp/e17/pt

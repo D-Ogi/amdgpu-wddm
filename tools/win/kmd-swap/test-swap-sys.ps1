@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the catalog gate of swap-sys.ps1. Every case stops before the first change: a refusal of the catalog
 # check, or (after a match) the existing refusal for a missing -Sha. The restore case stops at the read of the service
 # ImagePath of this PC (no bc250kmd service here). No case writes.

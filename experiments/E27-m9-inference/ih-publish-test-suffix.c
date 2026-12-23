@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 static BOOLEAN queue(PVOID h){(void)h;queued++;return TRUE;}
 static NTSTATUS syncCall(PVOID h,BOOLEAN (*cb)(PVOID),PVOID c,ULONG message,BOOLEAN*r){

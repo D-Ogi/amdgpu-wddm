@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # hostwatch - the black box and the kill switch of the development PC
 
 A kernel debugger on this PC is dangerous to this PC. Two scripts make it survivable: one records what the

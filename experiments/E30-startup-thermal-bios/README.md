@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E30: early-start temperature and own firmware baseline
 
 2026-09-24. Planned before the OS transition. Windows baseline M432/134,

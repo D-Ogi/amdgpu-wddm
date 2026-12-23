@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reject known executable-memory requests in production KMD C sources.
 
 BD-218 regression guard, not an HVCI compatibility proof. Scan every conditional

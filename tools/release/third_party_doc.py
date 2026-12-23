@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Keep the commits of docs/testing/THIRD-PARTY.md equal to the release source pins.
 
 The document names, for each payload file, the commit that built it and the commits of the

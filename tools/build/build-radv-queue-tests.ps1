@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The hosted queue and CPU fence wait tests of a built WDDM2 winsys: radv-queue-tests.py in the Visual Studio
 # environment of the build's architecture.
 param(

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // ROCm venv attach: discovers the payload and known venvs, runs attach-rocm-venv.ps1 -Check/-Attach/-Detach.
 using System;
 using System.Collections.Generic;

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prints the record of one case from a batch's attempts (cases.tsv line, the qpa block tail, stdout/stderr tails).
 #   target.py ps case-detail.ps1 -RunId icd85077e29 -Batch 30 -Case <name>
 param([string]$RunId, [int]$Batch, [string]$Case, [string]$Results = 'C:\BC250\cts\results', [int]$Lines = 40)

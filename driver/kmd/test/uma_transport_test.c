@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Production adapter over an indexed extended-CMOS fixture; no hardware I/O.
 #include <stdio.h>
 #include <string.h>

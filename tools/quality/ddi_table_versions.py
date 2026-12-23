@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check the D3D11 shell's newer DDI tables against the WDK headers, entry by entry (BD-099).
 
 The WDDM 2.2 and WDDM 2.6 device tables, the two WDDM 2.4 video tables and the DXGI 1.6.1 table are

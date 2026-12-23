@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
  [ValidateSet('none','row','admission','cleanup','poison','bootmark')][string]$Mutation='none')
 $ErrorActionPreference='Stop'

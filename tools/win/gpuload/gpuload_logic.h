@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * gpuload_logic.h - the parts of gpuload that need no GPU: the kernel's CPU reference, the checked invocations, the
  * busy accounting over GPU timestamps, the per-batch work controller and the report lines. gpuload.c and

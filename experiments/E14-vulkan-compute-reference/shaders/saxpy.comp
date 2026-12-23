@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* z = a*x + y in float32. The host chooses a, x and y so that every product and every sum is a
  * small integer, exactly representable; the compiler is therefore free to emit v_fma_f32 or a

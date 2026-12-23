@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * gpuload: a sustained, self-checking GPU compute load through Vulkan, for clock governor trials (DEFECTS BD-050).
  *

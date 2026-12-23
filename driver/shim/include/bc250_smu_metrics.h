@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The SMU metrics table of Cyan Skillfish (KMD 0.7.215). Pure policy: no OS call, no lock, no time source of its

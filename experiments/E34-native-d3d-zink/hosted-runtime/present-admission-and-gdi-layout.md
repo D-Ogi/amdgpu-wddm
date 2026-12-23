@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Present admission and standard GDI texture layout
 
 The planned arbitrary offscreen D3DKMTPresent control is not supported by the

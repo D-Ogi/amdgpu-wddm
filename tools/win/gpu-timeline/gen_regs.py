@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """gen_regs.py - the register sets of gpu-timeline.exe, as a C header, from tools/regcalc.
 
     python tools/win/gpu-timeline/gen_regs.py [--repo <this repository>] [--out gtl_regs.h]

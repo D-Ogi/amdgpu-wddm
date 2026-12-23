@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Reversible addition of the native DX12 slot. Caller owns the mutation mutex,
 # persists this plan before Install, and bounds/verifies every writer process.
 function Test-M15NamesEqual {

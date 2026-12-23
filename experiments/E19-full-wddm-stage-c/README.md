@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E19: the full WDDM table, stage C - a real submission on the gfx ring
 
 Date: 2026-09-22. State: DONE. H2, H3 and H4 hold (M76, M77, M80): stage C's exit criterion is met and the buffer's content ran. ADR 0008 stage C; follows E18 (M73).

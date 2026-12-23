@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E35: bounded GFX submit pipeline
 
 Hypothesis: CP read-pointer accounting, ordered KMD completion records and per-slot

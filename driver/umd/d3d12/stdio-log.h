@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Where the D3D12 UMD's diagnostic lines go: the shell, engine-ddi and the trace in ddi-trace.h all print here.
 // A UMD runs inside the application, whose stdio is the application's. 3DMark's adapter_info.exe pipes stderr,

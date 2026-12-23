@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Continue';$d=$PSScriptRoot
 # Game profile: appends the KMD log, the clock/temperature and the memory counters to disk while the game runs,
 # each write through the cache, so that a machine-wide stop leaves what was read on disk.

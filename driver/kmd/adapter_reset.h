@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* TDR recovery stage S1: the pure decisions behind DxgkDdiResetFromTimeout, in a
  * header so wddm.c and the host test (test/adapter_reset_test.c, run_adapter_reset.ps1) share one definition. No
  * kernel types, no I/O: the switch, the busy reasons of the idle witnesses, the begin of the reset on every node

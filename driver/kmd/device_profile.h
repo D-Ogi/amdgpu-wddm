@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Unified per-device profile table keyed by PCI (VendorId, DeviceId). Pure C, WDK-free so both
  * KMD and host unit tests compile the exact same table and lookup helpers. */

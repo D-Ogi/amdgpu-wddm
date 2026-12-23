@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Out,[Parameter(Mandatory)][string]$Kits,
       [switch]$OmitGeneration,[switch]$OmitOpenCleanup,[switch]$OmitColdRecovery,[switch]$OmitPrepareCleanup,
       [switch]$OmitFirstFailure,[switch]$NestedHdmiStop,[switch]$OmitDiagnosticReplay,[switch]$WriteRequestedValue,[switch]$WrongRecoveryTarget,[switch]$OmitSurfaceAdopt,[switch]$OmitDetachedMode,[switch]$DropOptcTerm,[switch]$OmitRateLimit,[switch]$OmitDtoCheck,[switch]$OmitInheritedTarget,[switch]$KeepResumeSuspended,[switch]$KeepDisableGeneration,[switch]$GateDpStreamBlank,[switch]$GateTxDisable,

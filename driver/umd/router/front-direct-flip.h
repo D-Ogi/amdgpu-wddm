@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 //
 // M15.14: the answer of `pfnCheckDirectFlipSupport`, as a pure function of the adapter's published

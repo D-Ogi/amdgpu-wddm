@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The GPU clock and the DPM governor's state once a second, with QueryPerformanceCounter ticks, so that
 # measure-flash.ps1 can place each flash of the start window against a clock change as well as against a poll step.
 # Windows PowerShell 5.1:

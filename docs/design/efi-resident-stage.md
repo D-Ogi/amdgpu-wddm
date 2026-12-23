@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The EFI stage
 
 The code: [`tools/efi/`](../../tools/efi/). The build and the installation steps:

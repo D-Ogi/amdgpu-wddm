@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Configure/build the pinned M12 clvk tree after applying clvk-windows.patch."""
 import argparse
 import hashlib

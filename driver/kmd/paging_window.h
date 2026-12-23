@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Shared aperture partition: driver allocations below64MiB, paging two-page window next.
 #pragma once
 #define PAGING_DRIVER_GTT_LIMIT 0x4000000ull

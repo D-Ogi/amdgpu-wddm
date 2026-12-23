@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_fp16.h - the half-precision type of the BC-250 HIP runtime (M16, route B, step 3).
 //
 // Why it exists: clang supplies the HIP mathematics library, but no HIP type. A HIP program

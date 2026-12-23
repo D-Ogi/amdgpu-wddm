@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // cumode - switch the BC-250 GPU between 24 compute units (the firmware's harvest, stock) and 40.
 //
 // The driver does the work at device start (driver/kmd/cumode.c, docs/design/cu-mode.md). This tool only

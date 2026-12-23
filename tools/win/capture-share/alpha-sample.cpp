@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A real D3D11 producer/import/sample oracle. No synthetic runtime/KMT blobs.
 #include "capshare.h"
 #include <d3dcompiler.h>

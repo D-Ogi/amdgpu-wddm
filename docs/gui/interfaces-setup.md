@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GUI phase 1: the setup window and the install engine
 
 Plan: GUI-PLAN-v7 (A1, A2, A3, C7, C17, C20, F-INST, G-EVT, G-STAGE, G-OFF, G-VER). This file defines the formats

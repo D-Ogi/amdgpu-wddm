@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-223 stage S2: compile dcn.c's own plane state code (DcnPlaneCheck to DcnPlaneShapeCurrent) against models."""
 from pathlib import Path
 import argparse

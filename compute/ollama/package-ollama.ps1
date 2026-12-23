@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Make the Ollama component zip of a tester release from a staging tree that build-ollama.ps1 filled.
 #
 # The zip holds one directory, `ollama`, so the installer unpacks it into <install root>\tools\ollama

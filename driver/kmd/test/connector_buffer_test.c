@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual production body with host-only allocation/mapping callbacks. */
 #include <stdint.h>
 #include "display_start.h"     /* BD-341: the display-start state */

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Nagi USB Windows 11 Installer Builder CLI (docs/design/nagi-usb-installer.md).
 # Pure ASCII Windows PowerShell 5.1 compatible.
 #

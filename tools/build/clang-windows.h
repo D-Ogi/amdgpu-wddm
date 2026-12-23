@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SDK 26100 compatibility prelude for clang-cl. User mode only.
 #pragma once
 #if !defined(__clang__) || !defined(_WIN32)

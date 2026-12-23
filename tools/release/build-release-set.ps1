@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The one-command build of a release set: every component build that a release manifest names, from the commits it
 # pins, after the gates, in parallel within the disk budget of this workspace, with the host tests of each line, and

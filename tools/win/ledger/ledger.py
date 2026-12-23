@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Work ledger for the P:\\BC-250 workspace: the source of truth for unfinished work.
 
 The ledger answers one question that no other file answers: which piece of finished or

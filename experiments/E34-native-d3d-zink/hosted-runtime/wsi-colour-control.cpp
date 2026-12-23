@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Known-content WSI control. Direct ICD loading keeps registry selection unchanged.
 #define VK_USE_PLATFORM_WIN32_KHR
 #define VK_NO_PROTOTYPES

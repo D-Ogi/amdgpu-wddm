@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_amd_face_props.cpp - the properties of the AMD face that tell a ROCm library whether the
 // host can read device memory through a device pointer.
 //

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Negative controls for the ordered allocation/fence ETW witness."""
 import copy
 import importlib.util

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build and run the UMD runtime-domain unit control; no lab access.
 # -Arch x86 builds and runs it as a 32-bit program (BD-592: the MXCSR guard of RuntimeDomain::Scope
 # protects the WoW64 shell, where a 32-bit caller may unmask the SSE exceptions; the x87 half of the

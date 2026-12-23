@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The interop switches' start policy (interop_policy.c) against an independent oracle over every input
 // combination, then the life of the switches across boots on a simulated Parameters key, then the session

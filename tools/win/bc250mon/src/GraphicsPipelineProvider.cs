@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Active graphics components are identified from DWM's loaded module and its
 // SHA256 build manifest. Registry configuration alone is not runtime proof.
 using System;

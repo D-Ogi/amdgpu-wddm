@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """gtl-host.py - the development-PC side of a gpu-timeline lab run, through tools/win/target.py (for the operator).
 
     python tools/win/gpu-timeline/gtl-host.py push           exe + lab script to C:\\BC250\\gpu-timeline

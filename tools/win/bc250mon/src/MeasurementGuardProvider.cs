@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Everything that can change a measurement without touching the driver: the miniport's settings against the
 // defaults the installer actually applied, the marker files that arm or pause instrumentation, and the installed
 // release against the kernel module that answers now.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # kmd-deploy - the standard way to put a kernel driver on unit A
 
 One tool for every KMD promotion and for its automatic rollback, parameterized by two package directories. It

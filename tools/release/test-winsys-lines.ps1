@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Release gate (BD-204 step 2): no fix marker is on one RADV WDDM line of the release and missing on the other.
 #

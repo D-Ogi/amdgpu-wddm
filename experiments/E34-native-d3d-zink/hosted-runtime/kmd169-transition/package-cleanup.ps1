@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Select-KmdCandidatePackages {
  param([array]$Packages,[string]$ExpectedInfHash,[string]$ActiveInf)
  if($ExpectedInfHash -notmatch '^[A-Fa-f0-9]{64}$'){throw 'Invalid candidate INF hash'}

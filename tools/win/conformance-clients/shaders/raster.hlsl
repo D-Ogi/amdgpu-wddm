@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Raster programs of the conformance client (ROV and conservative rasterization subtests), compiled by build.ps1
 // with dxc into gen\*.h. Vertices are given in pixels of a 64x64 target; the vertex program maps them to clip space
 // with exact power-of-two arithmetic, so the rasterizer sees the CPU oracle's coordinates without rounding.

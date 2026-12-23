@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Fullscreen variant of the interactive client (build.ps1 -Flip). Included by interactive.h inside namespace
 // interactive, after Session. The "copy" verb then creates a window that covers the whole output - borderless,

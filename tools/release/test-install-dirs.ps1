@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the payload directories an install copies (BD-183). The field failure this covers: the rc5 lab
 # package stopped on 26200 at the step that keeps the installed files from being removed at the next restart,
 # with Cannot find path '...\files\payload\toolssystem-tuningcontrol'. The DriverStore layout selects one

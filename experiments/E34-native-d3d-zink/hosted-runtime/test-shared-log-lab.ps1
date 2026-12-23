@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $d=$PSScriptRoot
 $exe=Join-Path $d 'test-shared-log.exe'

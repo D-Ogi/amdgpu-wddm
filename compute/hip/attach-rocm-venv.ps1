@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # attach-rocm-venv.ps1 - puts our two ROCm-facing DLLs into a TheRock Python environment, and takes them out.
 #
 # A TheRock venv (rocm_sdk_core, rocm_sdk_libraries, torch) loads AMD's HIP runtime and AMD's hipBLASLt.

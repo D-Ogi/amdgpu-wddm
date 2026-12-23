@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The gate of llm_reference_numbers.py, with the draft it was written against.
 
 WRONG_DRAFT is the shape of the first draft of the research note, the one the audit of

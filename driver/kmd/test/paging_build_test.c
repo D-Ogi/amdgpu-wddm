@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-235: the statuses of DxgkDdiBuildPagingBuffer through wddm.c's own WddmBuildPagingBufferImpl and
  * Bc250WddmBuildPagingBuffer (generate_paging_build_test.py extracts them). The builders, VidMm, the journal and the

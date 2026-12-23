@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Registerless and generated system values: the pixel program writes SV_Depth, reads SV_PrimitiveID (which the
 // vertex program does not write) and the vertex program writes SV_ClipDistance0. No input layout.
 

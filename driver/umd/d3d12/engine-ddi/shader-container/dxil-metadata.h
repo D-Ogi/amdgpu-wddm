@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // dxil-metadata: the signature elements of a DXIL program, read from the dx.entryPoints metadata of its LLVM 3.7
 // bitcode. Part of shader-container (engine-ddi's native shader intake). The reconstructed container names its

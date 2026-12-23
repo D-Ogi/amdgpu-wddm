@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E31: Vulkan Win32 WSI on BC-250
 
 Status: M10 first-picture criteria accepted in M476, 2026-09-25.

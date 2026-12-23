@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The Windows side of the identity of a volume (volume.h): volume_win32.c. The TPM core and the library of the

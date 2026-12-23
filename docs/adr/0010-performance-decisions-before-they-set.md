@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0010: the decisions that decide performance, written down before they set
 
 Date: 2026-09-22. Status: **accepted** (the question, after stage C, was whether the architecture should change while

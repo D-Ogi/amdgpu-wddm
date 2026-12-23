@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Test-only boundary for the real AGS DLL's dynamically resolved KMT queries.
 // No system DLL, registry value or physical adapter is changed. ADL discovery
 // uses the separately injected AMD snapshot. This reproduces the private caps

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-223 stage S2: dcn.c's plane state code (approvals, admission, the locked plane steps and the way back), extracted
 # from the driver's source by generate_dcn_plane_state_test.py and driven by dcn_plane_state_test.c. Each -Mutation
 # breaks one rule of that code, and the test must fail on it.

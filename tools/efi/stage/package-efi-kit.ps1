@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Packages a complete signed Nagi EFI + Custom Kernel Signers (CKS) kit for deployment
 # on Stock BIOS (P3.00 / P5.00), P6 BIOS, GPT NVMe, GPT USB, and clean Windows MBR USB.
 #

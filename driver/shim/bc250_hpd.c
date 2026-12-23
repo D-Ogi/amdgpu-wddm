@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4; hpd0_ack is extracted unchanged.
 #include "bc250_hpd.h"
 #include "../kmd/regs.generated.h"

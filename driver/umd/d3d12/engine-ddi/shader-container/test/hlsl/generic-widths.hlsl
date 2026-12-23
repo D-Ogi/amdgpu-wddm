@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Generic reconstruction controls: compile MIN16 / NATIVE16 / INT64 / FLOAT64 separately.
 struct Varyings {
     float4 position : SV_Position;

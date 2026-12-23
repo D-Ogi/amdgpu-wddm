@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The single source of truth of the monitor. Providers, the HTTP API and the UI only talk to each other
 // through this object, so any of them can be replaced or added without touching the others.
 using System;

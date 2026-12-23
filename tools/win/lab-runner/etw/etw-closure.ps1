@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Operator's independent closure receipt for a trial's ETW capture (review 850, 854): first the capture task
 # (the producer) must be seen not Running, since between windows zero sessions can be listed while it may still
 # start the next one; only then are this trial's owned sessions (BC250-N<trial>-*) stopped and the final query

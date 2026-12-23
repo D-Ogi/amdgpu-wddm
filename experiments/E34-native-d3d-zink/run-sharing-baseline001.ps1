@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $root='C:\BC250\m13\runtime-probe001'
 $umd='C:\BC250\m11\resource-close\bc250d3d.dll'

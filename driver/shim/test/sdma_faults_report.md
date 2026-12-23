@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 Report of the first full run, 2026-09-21. Fixes of 2026-09-22 are listed at the end.
 
 # SDMA bring-up under fault injection

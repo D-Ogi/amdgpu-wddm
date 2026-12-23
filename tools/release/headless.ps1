@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Invoke-Headless / Start-Headless / Complete-Headless: run programs with no window (CreateNoWindow), stdin closed,
 # stdout and stderr captured, per-child environment overrides, and a time bound. build-release.ps1 and test-dryrun.ps1
 # start every child process through these helpers, so that nothing they run can show a console window, a prompt or a

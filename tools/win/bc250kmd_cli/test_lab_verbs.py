@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The raw diagnostic verbs of bc250kmd_cli (BD-167) are named in three places: the lab block of the CLI's own
 dispatch (wmain, inside #ifdef AMDGPU_WDDM_LAB_FLAVOUR), the cases of verbs_test.c, which run each verb with a
 valid argument shape against a fake adapter, and $labVerbs of test-flavour.ps1, which checks the usage text of a

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host-test double of a UMD for the router tests. Built five times:
 //   FAKE_TAG=0xC0 (CPU), FAKE_TAG=0x60 (hosted), FAKE_TAG=0xA0 (application GPU UMD), FAKE_TAG=0xFA with FAKE_FAIL
 //   (a GPU UMD whose OpenAdapter scribbles over its outputs and then fails, as a broken GPU path could), and

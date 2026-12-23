@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure observed-progress policy. No registry, transport, UI or wall-clock dependence.
 using System;
 namespace Bc250Mon

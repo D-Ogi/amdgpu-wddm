@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Private escape data shared between bc250kmd and lab tools (D3DKMTEscape, D3DKMT_ESCAPE_DRIVERPRIVATE).
 // dxgkrnl does route them to a display-only driver (facts M29), so this is the control channel for the
 // bring-up experiments (ADR 0007). Register commands work only for an administrator, only while the registry

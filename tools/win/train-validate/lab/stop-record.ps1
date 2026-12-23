@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-124: the stop record of the kernel driver, on hardware. The host suites prove the layout and the readers
 # (tools\release\test-start-record.ps1, test-diagnostics.ps1, driver\kmd\test\run_stop_record.ps1); this arm proves
 # the one thing they cannot: that the driver really writes the record when Windows stops a start that nothing

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 Start-Sleep -Seconds 300
 Get-ScheduledTask -TaskName BC250-G0-WsiColour033 -ErrorAction SilentlyContinue | Stop-ScheduledTask -ErrorAction SilentlyContinue

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Firmware part of the private caps ABI, shared with the KMD without DRM types.
  * Each unsigned int is a 32-bit wire word; contract and host tests assert layout.

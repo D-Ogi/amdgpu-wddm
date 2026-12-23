@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The boot-screen mascot: see boot_logo.h for the contract.
  * Plain C, no WDK header, no allocation, no floating point, no division by a value this file did not check. */

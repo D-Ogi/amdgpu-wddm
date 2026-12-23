@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DisplayPort audio, the part with no Windows in it: the checked register accessors, the step 0 observation, the
 // precondition decision, the Azalia endpoint write sequences (step 1) and the stream sequences (step 2: wall DTO,
 // AFMT, DP_SEC). driver/kmd/dpaudio.c drives it with BAR5 under a spin lock; driver/kmd/test/dpaudio_test.c drives

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* dpm_sustain_log.h - the lines of the sustained raise (BD-329) in the driver log (BD-336).
  *
  * Why it exists. The start line of the sustained raise ("dpm: sustained raise: avg at T permille for H ms raises -> on")

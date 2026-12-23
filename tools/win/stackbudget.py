@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """How much stack does each function in a built driver allocate? Read it out of the image itself.
 
     python stackbudget.py bc250kmd.sys [--map bc250kmd.map] [--warn 1024] [--fail 4096]

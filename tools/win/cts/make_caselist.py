@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build the sweep list and the inventory of sparse cases.
 
     python make_caselist.py --src SRC --binary-caselist BIN_SPARSE_TXT --out lists

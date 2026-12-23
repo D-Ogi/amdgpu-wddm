@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Present variant of the interactive client (build.ps1 -Present). Included by interactive.h inside namespace
 // interactive, after Session. The "copy" verb then creates a window and a flip-model swap chain on the queue,

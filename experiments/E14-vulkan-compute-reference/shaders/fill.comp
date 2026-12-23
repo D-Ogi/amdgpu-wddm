@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Constant fill over p.n uint32. A grid-stride loop, so the same shader covers the whole buffer
  * whether it is dispatched with one workgroup or with sixteen: the output must be identical and

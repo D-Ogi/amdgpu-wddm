@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DDI adapter for DxgkDdiSetTimingsFromVidPn over DisplayPathCommit
 // (docs/archive/design/set-timings-from-vidpn.md, docs/archive/design/fp16-scanout.md revision 4).
 //

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Checks every game profile (or the named ones) with run.py's own loader (load_game_profile) and prints what a
 session would use: app id, APIs and their router rule and witness, the Steam command line, the executable path, the
 process names and the settings policy. Offline: no lab, no Steam data, no game files are read.

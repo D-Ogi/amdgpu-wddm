@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // redirblt-probe - does dxgkrnl on this build admit a redirected windowed Blt from a non-runtime client?
 //
 // Path B of ADR 0018 (the OpenGL-ICD window present) was refused at admission in E45, E46 and DWM035 with

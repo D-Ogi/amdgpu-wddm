@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Root,[Parameter(Mandatory)][string]$Out,[string]$Kits='')
 $ErrorActionPreference='Stop'
 if(!$Kits){$Kits=Join-Path $Root 'toolchain/nuget'}

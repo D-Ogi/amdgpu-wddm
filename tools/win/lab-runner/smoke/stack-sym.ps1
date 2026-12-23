@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): non-invasive cdb attach (-pv) to one process; loads our own PDBs from -Sym (pushed by the
 # operator) with noisy symbol loading, prints the module records of the shell, engine and ICD and -Samples stacks of
 # the threads in -Tids (decimal), -Gap ms apart. Lab memory/process analysis, consent of 2026-09-27/28.

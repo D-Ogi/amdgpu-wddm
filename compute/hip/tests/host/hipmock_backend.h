@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* hipmock_backend.h - the control interface of the mock bc250hsa backend of layer 2.
  *
  * Why it exists: layer 2 (amdhip64.dll) codes against bc250hsa.h and nothing else, so a test

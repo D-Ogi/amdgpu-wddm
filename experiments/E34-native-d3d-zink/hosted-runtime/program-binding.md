@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Program invalidation when replacing a graphics shader
 
 M574 aborts while adding a reference to the previous graphics program at the

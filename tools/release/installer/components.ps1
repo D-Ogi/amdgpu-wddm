@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The optional components of the tester release: our llama.cpp build and our Ollama build, and the models the user
 # may want with them. Windows PowerShell 5.1 syntax only, like the rest of the installer.
 #

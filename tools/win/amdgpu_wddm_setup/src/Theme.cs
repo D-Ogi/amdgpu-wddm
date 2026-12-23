@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The design tokens of the amdgpu-wddm windows: colours, radii, spacing, fonts, icon glyphs, and the GDI+ helpers that
 // draw them. One file, so that the control application can adopt the same language later (its Ui.cs holds the older
 // copy). The process is per-monitor DPI aware (app.manifest) and the forms do no automatic scaling, so every pixel

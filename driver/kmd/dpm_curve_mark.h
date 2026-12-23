@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* dpm_curve_mark.h - the pending mark of the stored V/F curve over the starts (0.7.210, BD-343).
  *
  * Why it exists. A stored curve (the tuner's KEEP) runs only behind a pending mark: every start that applies it

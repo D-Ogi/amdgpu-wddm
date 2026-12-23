@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // First library of the grow variant (interactive-raypipeline.h, build.ps1 -RayGrow), compiled with dxc into
 // raygrow-program.h; the command is recorded at the top of that file. The rays are those of raypipeline.hlsl. The ray
 // generation shader picks miss shader 0 for even columns and 1 for odd ones: 1 is the miss shader that the addition

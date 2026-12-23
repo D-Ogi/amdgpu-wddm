@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The notice the person sees at sign-in when the graphics driver is not running, and the rule that decides which
 // notice it is. Pure: no window, no registry, no
 // driver. NoticeForm.cs draws it, Program.cs (--start-notice) reads the computer and calls Decide here.

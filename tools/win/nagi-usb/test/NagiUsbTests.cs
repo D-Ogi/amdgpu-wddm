@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Offline host unit tests for tools/win/nagi-usb/NagiUsb.cs (positive and negative controls).
 // Compiled with csc /warnaserror+ against tools/release/installer/EfiStage.cs and tools/win/nagi-usb/NagiUsb.cs.
 using System;

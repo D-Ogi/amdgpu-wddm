@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M9 DMA contract audit
 
 Current acceptance: [M9 acceptance status](../research/m9-acceptance-status.md), reviewed through M462. Historical results below do not prove current candidate acceptance.

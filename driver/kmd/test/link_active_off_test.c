@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Offline command footprint. Fake register file only. Never connects to a device. */
 #define _CRT_SECURE_NO_WARNINGS
 #include "bc250_atom.h"

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Verification of `h264-encoder-literature-motion-estimation.md`: GPU motion estimation for H.264
 
 Date: 2026-10-06. Scope: checking only. No code was changed, nothing was built, the lab was not touched.

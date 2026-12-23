@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Verification of h264-encoder-literature-rate-control.md: rate control and perceptual quality literature
 
 Checked 2026-10-06. Research only: no code changed, nothing built, no lab access, nothing pushed.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): one bounded client run (at most 170 s) for the application-routing ladder. Output in
 # <Root>\runs\<UTC>-<client>\ (run.json, the client's result.json/stdout/stderr, child.json when interactive) and
 # run.json on stdout.

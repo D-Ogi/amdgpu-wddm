@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/include/amdgpu_psp.h - the slice of amdgpu_psp.h that the imported psp_v11_0_8.c and
  * our driver of the PSP sequence (driver/shim/bc250_psp.c) compile against.

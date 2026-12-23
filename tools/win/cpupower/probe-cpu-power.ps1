@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only CPU power probe for unit A. It changes nothing: it queries the active power
 # scheme's processor settings and samples four processor performance counters while idle.
 #

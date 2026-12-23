@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_aggregate_alloc.c - BD-117, a device-local allocation above the VidMm limit of one
  * allocation, through the production code of layer 1 (kmt_memory.c, included whole by
  * test_copy_lifecycle.c with its fake kernel driver).

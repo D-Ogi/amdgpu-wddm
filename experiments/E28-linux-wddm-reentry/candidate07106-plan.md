@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M341 - RLC state around firmware reload
 
 E28 first load enters RLC resume with enable1; reload enters with enable0. Determine whether PSP loading changes the RLC control/busy state differently on warm Windows startup. No reset hypothesis is yet accepted as a fix.

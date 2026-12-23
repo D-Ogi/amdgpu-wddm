@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Legacy writes exist only in the explicit rollback converter, with the device
 // stopped and persistently disabled. Runtime clients never use this adapter.
 #define WIN32_LEAN_AND_MEAN

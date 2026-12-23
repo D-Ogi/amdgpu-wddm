@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # test-arm-bounds.ps1 - the failure paths of the M16 HIP lab wrappers, on the development PC,
 # with no GPU, no lab and no driver installed.
 #

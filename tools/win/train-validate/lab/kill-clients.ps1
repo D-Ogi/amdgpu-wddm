@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # End the client of an arm that failed or hit its bound, so that the next arm does not start beside it.
 # Generic: the names are arguments, so one copy serves every train and every demo.
 #

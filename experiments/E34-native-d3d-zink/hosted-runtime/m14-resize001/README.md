@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native D3D11 resize/lifetime control
 
 Hypothesis: the M747 runtime-backed DISPLAYABLE surfaces survive three

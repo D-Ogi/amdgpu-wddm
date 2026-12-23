@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* PnP-owned HDMI takeover. No escape and no work item can execute ATOM. */
 #pragma once
 #include "../shim/bc250_hdmi_link.h"

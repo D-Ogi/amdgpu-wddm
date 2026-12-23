@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the UMD logging module (umd-etw.h) with a recording ETW sink: the payload and descriptor of each event,
 // the order of map, unmap and rundown, one registration per log, unload with live mappings, and a destroy without a
 // create. The WDK header umdprovider.h is compiled here only, to check that the module's types agree with it.

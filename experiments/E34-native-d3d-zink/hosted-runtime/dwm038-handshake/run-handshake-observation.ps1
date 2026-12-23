@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param(
  [Parameter(Mandatory)][ValidatePattern('^C:\\BC250\\m13\\[a-zA-Z0-9_-]+(?:\\[a-zA-Z0-9_-]+)*$')][string]$Directory,
  [Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$ProbeSha256,

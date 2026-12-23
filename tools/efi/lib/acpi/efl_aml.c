@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The name scan of a DSDT or SSDT (efl_aml.h). The encodings are those of the ACPI Specification 6.5 chapter 20, each
  * named once below. */
 #include <stddef.h>

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E52: the H.264 encoder MFT on unit A's GPU
 
 State: planned, not run. Written before the run.

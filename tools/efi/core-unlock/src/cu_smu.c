@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The eight-core message before the operating system starts (cu_smu.h). This file holds no register offset, no
  * message number and no status code of its own: the three mailbox registers come from bc250_cpu_queue3(), the

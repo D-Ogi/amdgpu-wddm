@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window of setup.exe --apply (ApplyUpdate.cs holds the pure part): one small window while installer\apply.ps1
 // runs, then one message with the outcome, then the setup window of the new release for a driver update.
 using System;

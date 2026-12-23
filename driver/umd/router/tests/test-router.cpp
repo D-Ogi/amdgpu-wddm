@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // Host tests of bc250d3d_router.dll (desktop route and AppRouter application policy), of the registered hosted UMD
 // bc250d3d_zink.dll and of the router in front of the DXVK shell amdgpu_wddm_d3d11.dll, without a device.

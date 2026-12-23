@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 5: RuntimeBacked heaps, the native driver's only memory mode, over engine ABI 1.2 V10. A stub shell
 // plays the native12 shell's allocate_memory and free_memory: it allocates each heap's VkDeviceMemory on the
 // engine's own VkDevice (GetVulkanHandles), as INTEGRATION.md asks of the shell, where the real shell imports a

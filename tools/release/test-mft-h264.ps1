@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the H.264 encoder MFT registration (installer\mft-h264.ps1): install, repair and uninstall of the five
 # keys of driver/umd/mft-h264/INSTALL.md route A, and the decision that the release switch drives. Windows PowerShell
 # 5.1, like the installer:

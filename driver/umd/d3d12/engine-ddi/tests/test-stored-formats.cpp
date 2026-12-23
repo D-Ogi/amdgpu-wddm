@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The packed video formats engine-ddi stores as typeless formats (internal.h, StoredFormat): AYUV, Y410, Y416 and the
 // 4:2:2 YUY2, Y210, Y216, whose element holds two pixels. Each is sized as its storage, created, viewed, cleared,
 // copied and read back exactly, in pixels on the DDI side and in elements on the engine's.

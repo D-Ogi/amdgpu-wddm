@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Generates format-list.h from the D3D11.3 functional spec's FL11_1 format list (an Excel 2003 XML workbook):
 #   python format-list.py <DirectX-Specs>/d3d/archive/images/d3d11/D3D11_3_Formats_FL11_1.xls \
 #       <WDK>/Include/10.0.26100.0/um/d3d12umddi.h > format-list.h

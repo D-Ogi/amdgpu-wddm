@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The compute node: WDDM node 2 on a MEC compute queue
 
 This note describes WDDM node 2. Node 2 runs user command buffers on one MEC compute queue, beside the gfx ring of

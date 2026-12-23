@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hipblas.h - the hipBLAS interface the BC-250 HIP runtime answers (M16, route B, step 3).
 //
 // Why it exists: llama.cpp's ggml-hip backend includes <hipblas/hipblas.h> unconditionally

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Naive square matrix multiply, C = A*B, row major, one invocation per output element.
  * Entries are small integers, so every partial sum is exact in float32 and this shader, the

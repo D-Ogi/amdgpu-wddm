@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The machine profile directory, <system drive>\ProgramData\amdgpu-wddm\profiles (docs/design/app-profiles.md).
 # The Mesa drivers, DXVK and vkd3d-proton read their game profiles from it at run time, in their own file formats:
 #   drirc.d\*.conf       Mesa drirc XML, as /etc/drirc.d

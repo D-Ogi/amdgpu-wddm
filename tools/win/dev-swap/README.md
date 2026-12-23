@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # dev-swap
 
 The development file swap. It puts new user-mode driver files of a rebuild into the active driver package of the lab unit, and puts the installed files back. A fix gets to the lab without a release set and without a package.

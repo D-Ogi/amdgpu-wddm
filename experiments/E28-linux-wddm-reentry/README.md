@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E28 - Linux RLC/KIQ reentry reference
 
 Hypothesis: runtime Linux retirement and subsequent initialization differ from the Windows RLC/KIQ entry state identified in M332. M333 locates a conditional RLC stop in generic SMU cleanup, but E13 lacks a matching write witness.

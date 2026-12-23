@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The monitor's EDID and the desktop source modes: see edid.h. Plain C, no WDK header, no CRT call, so that the
 // miniport and driver\kmd\test\edid_test.c compile the same file.
 //

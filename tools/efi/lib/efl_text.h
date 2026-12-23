@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The text and path work of the stage that needs no firmware: the UEFI device paths (UEFI
  * Specification 2.10 section 10.3: node type, subtype, two-byte length; the media file path node is type 4,

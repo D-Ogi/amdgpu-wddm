@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Contract: local windows-driver-docs staging110f60ea,
 # install/checking-for-in-progress-installations.md; SDK26100 cfgmgr32.h:4637.
 function Assert-KmdPnpIdleResult {

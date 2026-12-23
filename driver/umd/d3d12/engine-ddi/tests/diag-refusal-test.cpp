@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Native host test for engine-ddi diagnostic lines (release and lab flavours alike):
 //   1. Adopted-heap lifecycle lines (open_placeable_heap/open_existing_heap and destroy_heap_and_resource),
 //      non-adopted silence, and the 32-line process budget.

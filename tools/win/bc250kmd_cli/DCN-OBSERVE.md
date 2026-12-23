@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DCN observation control
 
 This tool reads the existing OBSERVE_DCN command on the release or lab KMD.

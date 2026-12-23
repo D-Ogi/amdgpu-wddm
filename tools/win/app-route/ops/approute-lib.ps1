@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Application routing (M14.1) lab helpers: pure functions, dot-sourced by the ops scripts and tested on the
 # development PC by tests\test-approute-lib.ps1 on scratch files. Windows PowerShell 5.1. durable.ps1 (the GPU DWM
 # kit's byte copy) must be dot-sourced first.

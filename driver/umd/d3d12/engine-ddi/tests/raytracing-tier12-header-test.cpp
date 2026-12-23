@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // raytracing-tier12.h against the headers that define what it names (build-engine-ddi.ps1, step 1): d3d12.h of
 // Agility SDK 1.619.6 and d3d12umddi.h of WDK 10.0.28000. The shell builds with the 26100 headers, where the checks
 // at the end of raytracing-tier12.h are inactive; this build is where they hold. Both guards must be active, so that

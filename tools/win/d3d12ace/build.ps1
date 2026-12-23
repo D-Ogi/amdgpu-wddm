@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds d3d12ace.exe (x64) with clang-cl, the project's user-mode compiler, without a WDK or SDK installation:
 # headers, import libraries and dxc come from the SDK NuGet packages under -Kits, the C++ runtime from the installed
 # Visual Studio. dxc compiles stage.hlsl to signed DXIL (cs_6_0, with its root signature), embedded as a C array.

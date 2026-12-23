@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Discovery for the open ADL subset: which adapters run our kernel-mode driver, and what the operating system says
 // about them. Every value comes from the system, nothing from a table:
 //

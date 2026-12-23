@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gui-trials - six bounded lab trials of the control application
 
 The control application (`tools/win/amdgpu_wddm_control`) is built and tested on the development PC, but its

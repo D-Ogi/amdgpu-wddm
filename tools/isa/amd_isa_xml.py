@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Read AMD's machine-readable GPU ISA (the XML files of gpuopen.com/machine-readable-isa).
 
 The XML files are not in this repository. Get the package from

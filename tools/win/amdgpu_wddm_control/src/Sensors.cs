@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Performance page's readings (WU-038, WU-041, F-SENS): only Level-One escapes, and "No reading" wherever the
 // driver gives no value, never a guessed one. Power comes from KMD 0.7.215 on (the SMU metrics table, RUN_DPM ABI 3);
 // an older driver has none, so that row says "No reading" there. Voltage goes only into the support report.

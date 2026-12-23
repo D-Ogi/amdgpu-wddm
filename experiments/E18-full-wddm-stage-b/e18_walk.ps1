@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E18 witness, on the target: walk a four-level GPU page table out of VRAM through the driver's read escape
 # (bc250kmd_cli vtable, physical path) and print what it maps. Read-only.
 #   -Root <hex>   physical address of the root table (the "vidmm: root page table ... = physical 0x..." log line)

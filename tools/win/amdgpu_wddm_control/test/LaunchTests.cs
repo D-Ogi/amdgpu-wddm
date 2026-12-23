@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the start of the window (src/LaunchSequence.cs, src/SingleInstance.cs, src/Launch.cs): the loading
 // window comes before every slow step, the main window opens only with the reading and before the loading window
 // goes, and a second start of the program finds the first one and asks it to come forward, also from another

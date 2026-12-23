@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The pure parts behind the plan screen: the settings-impact plan in plain words (WU-006, WU-044), the release notes
 // (C16: the English file with a visible label when no translation is attached), the prepared-folder check (WU-051)
 // and the quoting of one command line.

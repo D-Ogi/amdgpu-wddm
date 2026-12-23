@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare complete or interrupted upstream piglit runs against an exact case list.
 
 Reads JSON, JSON.bz2 or a tar of an interrupted JSON backend without extraction.

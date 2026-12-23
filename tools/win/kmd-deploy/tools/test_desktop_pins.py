@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host test of stage.py desktop_pins and the identity lines freeze generates from them (no lab, no files written).
 
     python tools/test_desktop_pins.py

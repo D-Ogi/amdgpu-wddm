@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """SoC temperature (Tctl) of the BC-250 under Windows, read from the development PC.
 
     python temp.py [count [interval_s]]

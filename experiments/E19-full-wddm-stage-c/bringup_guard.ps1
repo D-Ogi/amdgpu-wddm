@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # M78: a bring-up run starts from a fresh boot. This says whether this boot has already seen one, by looking for
 # the phase logs the bring-up itself writes (gart, psp, ih, gfx, fence, submit) with a timestamp after the boot.
 $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E14: Vulkan compute reference (Linux/RADV today, Windows/M8 later)
 
 State: **run on 2026-09-21 on unit A** under the Alpine diagnostic stick. H1 holds for all eight

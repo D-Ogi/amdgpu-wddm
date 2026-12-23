@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E01: Linux baseline of our unit with the diagnostic USB
 
 State: run once on unit A, 2026-09-21 (tool commit `16a37cc`, probes id `79152824`). Tool: `tools/diagusb` (record its commit and the `probes.json` id with the result).

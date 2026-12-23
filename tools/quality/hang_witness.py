@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile/run the KMD193 hang-witness decode helpers (driver/kmd/ih_fault.h, paging_identity.h)."""
 import argparse, pathlib, subprocess
 p=argparse.ArgumentParser();p.add_argument('--out',required=True);a=p.parse_args()

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Same-timing DVI -> HDMI conversion on an already powered DCN201 DIG0 link.
  * No PHY/PLL writes, no timing writes, no hot-plug. The caller owns PnP lifetime
  * and excludes flips. Failure requires Restore, even if the final write failed. */

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Registry transaction primitives. Callers own the cross-process mutation mutex
 # and persist the validated plan before Install. No automatic registry discovery.
 function Test-M14RegistrationEqual {

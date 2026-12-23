@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Nagi Setup: the setup window for the Nagi graphics driver, amdgpu-wddm (GUI plan v7 phase 1, WU-001, WU-044, WU-047,
 // WU-048, WU-051, WU-058). Arguments: SetupArgs.cs. The window runs as the invoking user and starts itself again as
 // administrator for an install, an update, a repair or a continuation (one UAC prompt); preparing an offline folder

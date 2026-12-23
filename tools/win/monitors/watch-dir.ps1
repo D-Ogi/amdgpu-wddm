@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prints one line for each poll that finds a new or a changed file in a directory.
 # Written for a watcher that reads this script's standard output and reports each line as it arrives.
 # The directory can be outside this repository, so give its path on the command line.

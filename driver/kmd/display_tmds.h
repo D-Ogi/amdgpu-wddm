@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: Linux AMD display (MIT), v6.18 7d0a66e4bb9081d75c82ec4957c50034cb0ea449:
 // dcn10_link_encoder_setup/is_dig_enabled, enc1_dig_source_otg, optc1_get_vblank_counter.
 // Read-only OTG0 -> stream encoder -> enabled TMDS back end. No PLL or PHY writes.

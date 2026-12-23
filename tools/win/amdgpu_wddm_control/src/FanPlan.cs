@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The case fan card of the Performance page (docs/archive/design/fan.md Part B): the four choices, the curve rules and
 // the plans of the card's two actions.
 //

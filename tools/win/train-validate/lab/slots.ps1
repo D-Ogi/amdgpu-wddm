@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: every installed payload file against the package manifest (the package table itself, not a
 # hand-typed copy of it). The manifest of the extracted package is read from -Pkg, so one copy serves
 # every train.

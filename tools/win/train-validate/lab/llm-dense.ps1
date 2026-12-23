@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The dense language model regression of a release train: the exact llama.cpp batch that stopped Windows with
 # stop code 0x116 on 0.7.216.100-tester.25 (BD-114, issue #36). It runs the installed driver, installs nothing

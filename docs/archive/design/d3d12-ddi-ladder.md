@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # D3D12 DDI version negotiation through 0119
 
 The shell offers each supported DDI version in descending order. Each version selects typed device and command-list tables.

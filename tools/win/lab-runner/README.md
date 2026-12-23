@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # lab-runner - one game session on the lab unit
 
 A game session is a measurement, not a game. `game-runtime.ps1` starts one game on unit A in the console

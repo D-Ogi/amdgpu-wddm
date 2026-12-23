@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* CPU-only test of the production child launcher. No Vulkan loader or device.
  * The optional negative control uses the original STARTUPINFO call verbatim.
  */

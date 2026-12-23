@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vkheapcheck: print the Vulkan memory heaps of one device and their VK_EXT_memory_budget values, and check
  * the heap layout that RADV reports on an APU.

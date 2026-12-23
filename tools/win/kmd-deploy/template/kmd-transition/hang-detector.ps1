@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Test-only hang bugcheck, new in driver revision 172 (driver/kmd/hang.c, 6420bb68): <service key>\Parameters,
 #   EnableHangBugcheck  REG_DWORD, 1 arms a deliberate bugcheck at the next device start; absent or 0 is closed.
 #                       The 173 and 174 INFs write 0 on every install.

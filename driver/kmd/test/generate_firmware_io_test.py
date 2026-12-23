@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile the production file reader with fault-injected OS calls, no firmware bytes."""
 from pathlib import Path
 import sys

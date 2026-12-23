@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-223 with the hardware pointer: ConnectorLinkPlaneDml (connector_link.c) gives DML the cursor width of the
  * committed plan (256 while the hardware pointer is on, 0 without it). The scaled-plane check (dcn.c DcnPlaneCheck)
  * admits a plane when DML says valid, its DISPCLK and DPPCLK fit in the clocks that run, and its VSTARTUP and VUPDATE

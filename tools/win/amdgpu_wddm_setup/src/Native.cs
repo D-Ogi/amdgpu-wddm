@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The few Windows calls of the setup window: a planned restart (R3, C17: ExitWindowsEx with a planned reason, never
 // EWX_FORCE, so programs are asked to close and may keep unsaved work), the elevation check and relaunch, and the
 // control app's display preferences (HKCU\Software\amdgpu-wddm\Control, docs/gui/interfaces.md section 5), read only

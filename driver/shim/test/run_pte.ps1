@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the M7 Stage B page table test - DXGK_PTE to AMD page table entry - and
 # compile-checks the same shim source with the WDK kernel flags the miniport uses. Host-side only:
 # nothing here touches the lab machine, and the unit under test reads and writes no register at

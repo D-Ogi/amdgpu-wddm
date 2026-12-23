@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The commit of the display path on the connector route, through the DDI entry. The functions of display.c
 // are the actual text (run_connector_commit.ps1 extracts them). The stubs are below the two seams of the
 // route: the VidPN interface of dxgkrnl and the link commit.

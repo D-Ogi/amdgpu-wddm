@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual KMD constructors with field-level DDI inputs and lock-free host mocks. */
 #define main packet_regression_main
 #include "paging_packets.c"

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Sign the installed rehearsal artifact after the submission CAB is complete.
 function Invoke-DriverMockAttestation {
     param([Parameter(Mandatory)][string]$DriverDirectory,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Positive and malformed/unsafe byte controls; no image is executed."""
 import contextlib
 import io

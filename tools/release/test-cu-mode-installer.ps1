@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the installer half of the CU mode setting (BD-077). Four contracts:
 #   1. The installer's -CuMode switch reaches the registry plan as a 'command' write of the value the tester gave.
 #   2. An install that does not name -CuMode writes exactly what registry-defaults.json holds for CuMode, and

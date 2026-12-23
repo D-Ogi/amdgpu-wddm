@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-169: a start that 0.7.216.63 completed with a validated pipe must still
 // complete. 0.7.216.64 sent every inherited timing above 300 MHz down the fixed
 // inherited route (modeset.c) and let a connector refusal fail the adapter start

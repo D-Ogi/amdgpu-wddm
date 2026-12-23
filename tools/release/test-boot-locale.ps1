@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Boot-state locale regression tests. All WMI/CIM and mutation operations are stubs.
 # Synthetic localized display samples are negative controls, not recorded Windows output.
 # powershell -NoProfile -File tools/release/test-boot-locale.ps1 [-Out <scratch directory>]

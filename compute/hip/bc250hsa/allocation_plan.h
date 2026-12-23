@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Checked private GPUVA/child sizing. No Windows calls or backing allocations. */
 #ifndef BC250HSA_ALLOCATION_PLAN_H
 #define BC250HSA_ALLOCATION_PLAN_H

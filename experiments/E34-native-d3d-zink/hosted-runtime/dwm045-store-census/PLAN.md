@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM045 - store census with default UCRT stderr mode
 
 Prepared, not run. Same exact166, UMD3484e1f4/B514FF61 and hosted ICD C0CE.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Runs the actual GUI state wrapper, backup reader, Apply/rollback and CU setter
 // against the native volatile HKCU fixture. No form or device is opened.
 using System;

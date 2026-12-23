@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Elevated CLI runner and live Windows providers for the Nagi USB Windows 11 Installer Builder
 // (docs/design/nagi-usb-installer.md). Delegates shared host orchestration to AmdgpuWddm.NagiUsbHost.
 using System;

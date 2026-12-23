@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure WDDM History Buffer precision and formatting logic (BD-506 / HLK SimpleETWCheck).
  *

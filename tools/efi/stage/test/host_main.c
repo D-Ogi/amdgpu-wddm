@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The runner of the host tests of the BC-250 stage. Each part of the stage has its own test file and gives its
  * counts to this runner. The firmware is not here: the tests run the pure code of each part against models and

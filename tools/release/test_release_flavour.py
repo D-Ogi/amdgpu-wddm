@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Release and lab packages must never borrow each other's payload pins."""
 import copy
 import unittest

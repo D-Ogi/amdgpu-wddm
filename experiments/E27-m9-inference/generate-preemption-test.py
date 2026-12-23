@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual report DPC into a deterministic scheduler-callback harness.
 Usage: python generate-preemption-test.py WDDM_SOURCE OUTPUT_C
 Companion prefix/suffix contain host stubs and externally observable assertions.

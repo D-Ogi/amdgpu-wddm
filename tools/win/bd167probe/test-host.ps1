@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The 'bd167probe' gate of quick.ps1: builds bd167probe.exe twice (two output folders, the same SHA-256) and runs the
 # checks that need no BC-250: the verdict rules on made-up runs (--self-test), and on a PC without the BC-250 GPU a
 # real run that ends in no-adapter (exit 3) without sending the escape to any other adapter. The lab arm is in

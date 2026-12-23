@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate regs.generated.h for bc250kmd: every BAR5 offset the miniport may touch, by name, from regcalc.
 
 Nobody types an offset (docs/02-register-addressing.md). Two tables come out of this script:

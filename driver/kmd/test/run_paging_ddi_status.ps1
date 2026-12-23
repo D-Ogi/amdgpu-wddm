@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for the BuildPagingBuffer status rules (BD-235). No lab access.
 # BC250_ROOT is the workspace root: the environment variable, else the parent directory of this repository.
 # Two negative controls (tools\quality\quick.ps1). Each makes a COPY of the header, and the test must then fail by a

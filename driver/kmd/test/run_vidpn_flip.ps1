@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of wddm.c's flip path (BD-170 r7, docs/design/vidpn-flip.md section 7.2): generate_vidpn_flip_test.py
 # extracts the actual source into vidpn_flip_test.c, which models L and drives each edge at PASSIVE_LEVEL and at DIRQL.
 #

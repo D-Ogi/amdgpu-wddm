@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Present heartbeat for the interactive session on unit A: a small borderless top-most window whose text changes
 # every 250 ms for $Seconds, so DWM presents while transitions and trial admissions wait for a fresh KMD
 # start-health witness (age_ms <= 15000). An idle desktop presents about once a minute. Runs as the interactive

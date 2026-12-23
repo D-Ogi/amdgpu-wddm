@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The symbol files of a release: archive them, record them, and refuse a package that is missing one.
 
 A crash report from a tester, a dump from the lab and a debugger session all need the symbols of the exact

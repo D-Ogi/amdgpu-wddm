@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Programs of the record bench variant (interactive-recordbench.h). Compiled with fxc into recordbench-programs.h;
 // the commands are recorded at the top of that file.
 //

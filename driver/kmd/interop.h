@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GPU DWM interop switches of one adapter (interop.c). The start
 // policy is interop_policy.c; this is what the miniport keeps around it: the session marker's life and the
 // snapshot the escape and the summary read.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Named actions. The overlay's buttons, the hotkeys and the HTTP API all go through this table, so a new
 // control added here is reachable from everywhere at once.
 using System;

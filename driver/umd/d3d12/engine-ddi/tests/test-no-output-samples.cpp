@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Direct engine witness for OPTIONS19: no RTV/DSV, SampleDesc.Count, per-sample UAV writes.
 #include "test-engine-limits.h"
 #include "fixture-limits-vs.h"

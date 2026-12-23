@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD161 retained Present observation candidate
 
 Hypothesis: the first CDD Blt descriptor pairs and the interop capabilities

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The build-to-package identity gate (BD-342). The registered release-sources hashes belong to the build artifacts;
 # the package carries those artifacts signed, so a signed file's SHA-256 differs from the registered hash while its
 # image identity (the Windows catalog hash, WDK mscat.h) stays the same. This gate checks that link for every payload

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_LAB_GATE_H
 #define BC250_LAB_GATE_H

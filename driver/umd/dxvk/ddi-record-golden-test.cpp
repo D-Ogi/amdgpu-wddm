@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The bytes this shell hands the kernel for a runtime surface, for a fixed matrix of creates. The test runs
 // each create through convert_runtime_resource (or present_shadow_request) and allocate_runtime_surface, catches
 // the private data that reaches pfnAllocateCb, and compares one FNV-1a hash per group with the hash below. An

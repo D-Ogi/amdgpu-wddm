@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Own the complete child tree before its first instruction. No lab-specific data.
 #include <windows.h>
 #include <cstdio>

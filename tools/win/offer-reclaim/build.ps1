@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds offer-reclaim.exe (M14.8 oracle, BD-283) with clang-cl of LLVM 23.1.4, x86-64-v3, against the Windows SDK
 # of the Visual Studio environment. Prints the compiler version and the SHA256 of the result, then checks the CLI:
 # --help exits 0 and an unknown argument exits 2.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Linear shared-surface row pitch
 
 PROVENANCE: Mesa (MIT), ac_surface_get_pitch_align and GFX10 AddrLib linear layout.

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Source-matched M387 probe setup. Leaves an isolated instance OFF for a later run.
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

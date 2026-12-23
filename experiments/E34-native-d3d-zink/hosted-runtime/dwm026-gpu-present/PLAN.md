@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM026: GPU Present trial with verified CPU baseline
 
 Not launched at preparation commit. Runner source e57dbe1; router/control built

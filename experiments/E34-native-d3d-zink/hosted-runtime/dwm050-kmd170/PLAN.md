@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM050 - diagnostic170 combined GPU desktop and native window
 
 Hypothesis: the combined GPU desktop/window path completes with correct images and GPU-backed Present, and any suppressed VSync can be attributed to one170 exit counter. The cadence diagnostic does not add a new G0 no-copy requirement.

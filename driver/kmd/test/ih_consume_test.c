@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of the actual IH Consume body. Hardware delivery is modeled. */
 #include <stdio.h>
 #include <string.h>

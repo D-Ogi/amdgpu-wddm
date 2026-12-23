@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the two CPU host tests, and compile-checks the policy with the kernel flags.
 #
 #   cpu_test.c         the policy (driver/shim/bc250_cpu.c): queue 3's three mailbox registers, the two queues'

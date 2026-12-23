@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for DisplayPort audio steps 0, 1, 2 and 4: driver\kmd\dpaudio_seq.c, the register half the miniport links,
 # compiled as it is and driven against a fake register file (dpaudio_test.c says what it proves).
 #

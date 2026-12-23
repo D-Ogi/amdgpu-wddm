@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual DCN observation helpers and hardware GetScanLine DDI."""
 from pathlib import Path
 import argparse

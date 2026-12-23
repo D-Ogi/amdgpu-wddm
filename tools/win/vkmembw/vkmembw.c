@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vkmembw: GPU memory bandwidth through Vulkan compute, timed by GPU timestamps and checked on the CPU.
  *

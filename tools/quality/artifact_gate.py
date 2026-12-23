@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Bind a runtime PASS receipt to the exact binaries selected for deployment."""
 import argparse
 import hashlib

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of PackageRound.psm1 (BD-272): every output of an earlier package round is named in one message before
 # the first step, and -SetAside moves them into a round directory with the same SHA-256 for every file.

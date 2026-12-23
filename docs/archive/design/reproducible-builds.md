@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Reproducible builds for the kernel driver and the D3D12 shell
 
 M15.10 asks that every accepted artifact be built from a committed source revision in the public

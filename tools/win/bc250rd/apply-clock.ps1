@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Startup task body: apply the lab underclock as soon as bc250rd answers. At boot the scheduled task can run
 # before the driver service is up (seen after a bugcheck restart: the task failed once and the GPU stayed at
 # the firmware default of 1500 MHz), so retry instead of failing.

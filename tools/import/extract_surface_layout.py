@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Extract the actual DCN201 HUBP1 pitch and pixel-format preparation."""
 import argparse
 import hashlib

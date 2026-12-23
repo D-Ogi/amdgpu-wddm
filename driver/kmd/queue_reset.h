@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Stage 2 of the hang recovery (docs/design/queue-reset.md): the pure decisions of the KMD half. The shim half,
  * which writes the KIQ packets, is bc250_gfx_reset_kcq/kgq (driver/shim/bc250_gfx.c). Nothing here touches the

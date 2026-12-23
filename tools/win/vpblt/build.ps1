@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds vpblt.exe (BD-223 video processor picture check) with clang-cl of LLVM 23.1.4 against the Windows SDK of the
 # Visual Studio environment, for x64 (x86-64-v3) or x86 (i686, PE machine 014C checked). Prints the SHA256 of the
 # result, then checks the CLI: --help exits 0, an unknown argument and a run without --out exit 2.

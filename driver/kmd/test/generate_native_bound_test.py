@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract WddmNativeAllocation of wddm.c for native_bound_test.c: the bound of a native virtual fill or transfer."""
 from pathlib import Path
 import argparse

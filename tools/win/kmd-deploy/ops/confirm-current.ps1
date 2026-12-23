@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Confirm the current KMD start (health flags 7 -> 15) on a fresh witness; heartbeat must be running.
 # The installed release is the only KMD client (2026-10-08); InstallRoot is what its installer wrote.
 # BD-051: the health reads go through kmd-reader.ps1 in this process (target.py ps pushes it beside this script); a

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the SDMA fault-injection suite: what bc250_sdma.c does when an allocation fails,
 # when it succeeds without a CPU mapping, and when an engine hands back a write pointer that is not
 # a pointer. Host-side only: nothing here touches the lab machine, and nothing here compares a

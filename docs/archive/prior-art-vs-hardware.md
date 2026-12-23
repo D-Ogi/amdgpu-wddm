@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Prior-art claims confronted with measurements on unit A
 
 Companion to `prior-art.md` and `predecessor-analysis.md`, which argued from source code. This file

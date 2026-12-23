@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Scanout metadata read under the WDDM primary transaction. Rollback uses
 // reserved driver storage; a captured application address conveys no ownership.
 #pragma once

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for driver\kmd\dcn_cursor.c: the life of the hardware pointer around
  * the shape conversion that dcn_cursor_test.c tests. The production body is compiled unchanged against a host model
  * of the kernel calls, the registers and the connector: the prepare, the caps, a shape before any pipe, on a ready

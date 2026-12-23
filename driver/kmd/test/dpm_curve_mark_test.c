@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the stored curve's pending mark over a sequence of starts (dpm_curve_mark.h, BD-343). The state
  * store is modelled as dpm.c writes it: DpmConfigureCurve at the top of a start, the tuner's KEEP, DpmConfirm at a
  * confirmation by the display milestone and DpmConfirmKnownCurve at a confirmation by the rule without output.

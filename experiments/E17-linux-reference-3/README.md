@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E17 - Linux reference 3: what is left after the evidence was counted
 
 Status: **run on unit A on 2026-10-06 (visit 2 of that day). H1 to H7 are all CONFIRMED.** The first

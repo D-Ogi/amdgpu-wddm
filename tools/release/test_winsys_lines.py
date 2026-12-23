@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the both-lines gate (marker_guard.py lines, BD-204 step 2).
 
     python -m unittest discover -s tools/release -p test_winsys_lines.py   # the 'winsys-lines-controls' gate of quick.ps1

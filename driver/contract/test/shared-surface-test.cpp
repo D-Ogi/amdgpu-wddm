@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The wire format of a shared linear surface: driver/contract/bc250_shared_surface.h, checked against byte literals.
 //
 // The two records travel between processes and between APIs, so their bytes are the contract, not the structures

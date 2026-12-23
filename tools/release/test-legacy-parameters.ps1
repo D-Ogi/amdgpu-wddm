@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of BD-191: the legacy top-level copies under Services\bc250kmd\Parameters.
 # The field case: after the tester.30 -> tester.31 upgrade the lab's 22631 kept 57 top-level values and the
 # StartRecord and HangRecovery subkeys under Parameters. No driver of the shared state reads them, but the

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The fan control policy (driver/shim/bc250_fan.c), driven on the host against the model of the chip in
  * hwmon_ec_mock.h, which follows the handshake that M803 measured on unit A.
  *

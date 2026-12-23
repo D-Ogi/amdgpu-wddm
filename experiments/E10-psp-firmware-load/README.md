@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E10: GPU firmware through the PSP under Windows (milestone M5, first part)
 
 State: **run 001 done on unit A, 2026-09-21. The PSP takes the firmware under Windows. H1, H2, H3, H6, H7 hold; H4

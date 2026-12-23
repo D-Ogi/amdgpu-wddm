@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* wddm_level.h - the WDDM feature level that DXGK_DRIVERCAPS.WDDMVersion reports (ADR 0019 stage B4, BD-307).
  *
  * Why it exists. The level is a decision of the start, not of the build: the lab must try 2.1, 2.2, 2.4 ... 2.9

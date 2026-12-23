@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/contract/bc250_shared_surface.h - the one reader and the one writer of a shared linear
  * surface's two private-data records.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // System physical address of a VRAM page to the MC address an SDMA packet wants.
 //
 // VidMmTranslate (vidmm.c) returns a system physical address: the PTE walker adds vram_base, which

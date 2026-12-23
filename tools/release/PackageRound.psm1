@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The outputs of a package round of build-release-set.ps1 -Package, checked all at once before the first step (BD-272).
 #

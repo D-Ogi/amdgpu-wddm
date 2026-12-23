@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Synthetic publication and admission controls. No network, lab or driver process."""
 import copy
 import hashlib

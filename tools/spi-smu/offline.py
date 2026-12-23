@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline SPI inspection and in-memory patch planning. Never writes firmware."""
 import argparse
 import hashlib

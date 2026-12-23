@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check the production KMD input ordering across both supported PowerShell hosts.
 
 Only inert .c/.obj fixtures are created. No compiler, driver, or signing tools run.

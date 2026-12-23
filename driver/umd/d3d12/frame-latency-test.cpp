@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host gate of the D3D12 shell's MaxFrameLatency gate (frame-latency.h): the ring, the poll loop and the
 // counters. No GPU and no runtime: a substitute progress source answers the gate.
 #include <windows.h>

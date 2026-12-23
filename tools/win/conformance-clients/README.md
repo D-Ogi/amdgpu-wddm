@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # conformance-clients - ROV, conservative rasterization, indirect DispatchRays and mesh shaders
 
 `amdgpu_wddm_conformance.exe` is a native D3D12 client for two M15 criteria. M15.3 asks for a functional ROV test

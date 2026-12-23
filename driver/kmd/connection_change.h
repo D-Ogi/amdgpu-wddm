@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The queue of connection changes of the WDDM 2.2 model: DxgkDdiQueryConnectionChange reads it, and the TargetState of
  * DxgkDdiSetTimingsFromVidPn copies from it (docs/archive/design/set-timings-from-vidpn.md, "The connection change
  * queue"). Plain C without WDK types, no lock and no kernel call, so the rules are tested on the development PC

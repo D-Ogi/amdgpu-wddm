@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The KMD log ring: how long it holds, and the rules for a hot line
 
 The lab machine has no kernel debugger and no DebugView. The KMD therefore keeps every log line in

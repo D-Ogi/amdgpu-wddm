@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* ISM (verify-15-28, 26): ModesetStop (modeset.c), compiled unchanged against host fakes. The stop puts the native
  * viewport and scaler shape back for the next owner of the display. Before the fix it cleared PipeChanged and dropped
  * the status of that restore, so DcnStop reported a successful handoff over a scaled pipe. Now the restore's status

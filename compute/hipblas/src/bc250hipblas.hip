@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // bc250hipblas.hip - the ten hipBLAS entry points llama.cpp's ggml-hip backend links against.
 //
 // Milestone M16, route B, step 3. The interface is compute\hip\include\hipblas\hipblas.h, the

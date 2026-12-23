@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // The replay-log experiment: with deferred-replay, engine-ddi's replay lines (the policy, rings, a summary at close
 // 64 and then every 10 s, long waits, stalls, the teardown) go to a file of their own as well, each with the UTC time,

@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build the M15.12 deliberate-hang client (hang.cpp). Mirrors tools/win/d3d12queue/build.ps1:
 # system cl from vswhere, the WDK/SDK NuGet headers under -Kits, no application-local runtime.
 # The compute shader is compiled at runtime (D3DCompile cs_5_0), so there is no offline codegen.

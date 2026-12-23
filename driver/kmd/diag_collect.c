@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // diag_collect.c - DxgkDdiCollectDiagnosticInfo (WDDM 2.6): the black box that dxgkrnl asks for after a failed
 // AddDevice or StartDevice and for a black screen. docs/design/collect-diagnostic-info.md is the design.
 //

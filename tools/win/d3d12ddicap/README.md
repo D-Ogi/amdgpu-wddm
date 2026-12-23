@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # D3D12 state object DDI capture
 
 `d3d12ddicap.exe` prints the DDI description that the D3D12 runtime gives a user-mode driver for each ray tracing

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Real registry adapter exercised in one newly-created, volatile HKCU test tree.
 // Service-root, installed-device lookup and the random Local mutex's ACL are
 // injected. The test mutex belongs only to this user; production requires SYSTEM

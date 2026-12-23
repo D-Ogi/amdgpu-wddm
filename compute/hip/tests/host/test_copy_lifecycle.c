@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_copy_lifecycle.c - the GPU copy and fill of bc250hsa.h section 5.1 through the
  * production code of layer 1. kmt_memory.c and submit.c are included whole; only the
  * Windows kernel calls and CreateEventW are replaced.

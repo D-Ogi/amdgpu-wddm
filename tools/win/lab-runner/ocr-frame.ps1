@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Full-resolution OCR of the lab's screen for the interactive game channel (2026-10-01: the Jev pilot must
 # work from general perception, not scenario rules). Windows.Media.Ocr in process, no window. The frame is taken
 # at scale 1 from the lab overlay's screenshot service (overlay hidden), read, and deleted at once: only text and

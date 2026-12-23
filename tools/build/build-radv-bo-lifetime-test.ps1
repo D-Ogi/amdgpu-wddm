@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The BO lifetime contract test of a built WDDM2 winsys (BD-201, BD-212): radv-bo-lifetime-test.py in the
 # Visual Studio environment of the build's architecture.
 param(

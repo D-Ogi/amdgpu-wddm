@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The hardware mouse pointer: the display engine draws the pointer (the DCN cursor)
 // instead of Windows drawing it into every frame. Its switch is the REG_DWORD EnableHardwarePointer under the driver's
 // Parameters key. Bit 0 is the pointer; bits 1 and 2 are A/B switches of the lab. The driver reads the value once, in

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 3: the removed-device sentinel of the release sequence. GetCompletedValue of a removed device returns
 // UINT64_MAX, which proves nothing about retirement: a release that meets it, at its snapshot or at a later poll,
 // stays pending for the device's life and its memory stays owned. The harness makes the queue's retirement fence

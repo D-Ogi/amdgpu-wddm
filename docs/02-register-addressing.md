@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Register addressing on Cyan Skillfish
 
 Status of this page: derived from kernel source (`HYPOTHESIS` until E01 confirms the values on our unit).

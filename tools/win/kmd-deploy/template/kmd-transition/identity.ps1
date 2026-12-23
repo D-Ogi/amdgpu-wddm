@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # HOST-TEST FIXTURE (174 over 173). stage.py freeze replaces this file in every attempt with one generated from
 # the candidate and rollback package manifests and native-caps001/lab-baseline.json. The generated file is the
 # only place that names a promotion. Candidate hashes are not here: stage.py freezes them into package-hashes.json from the built

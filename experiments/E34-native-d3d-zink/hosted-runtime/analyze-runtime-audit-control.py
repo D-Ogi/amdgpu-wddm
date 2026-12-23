@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate the staged small-client copying control, not desktop G0 acceptance."""
 import argparse
 import importlib.util

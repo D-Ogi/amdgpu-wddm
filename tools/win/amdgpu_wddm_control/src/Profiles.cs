@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Per-application D3D12 profiles: the REG_SZ value "Experiment" of HKLM\SOFTWARE\amdgpu-wddm\D3D12\Applications\
 // <image file name>, read by the D3D12 shell once per process when the process has no AMDGPU_WDDM_D3D12_EXPERIMENT
 // (driver/umd/d3d12/ddi-trace.h). Syntax: lower-case letters, digits, hyphens and commas, at most 255 characters;

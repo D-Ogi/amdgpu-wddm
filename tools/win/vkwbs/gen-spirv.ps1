@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compiles the GLSL shaders of vkwbs cases 4 and 4b (shaders\) to SPIR-V and writes vk_wbs_spirv.h, the C arrays that
 # vk_wbs_hang.c includes. The header is committed, so build.ps1 needs no shader compiler. Run this script again after
 # a change of a shader, and commit the new header with it. Every module is checked with spirv-val (Vulkan 1.2).

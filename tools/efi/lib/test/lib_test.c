@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* Host tests of the shared library of the stage: SHA-256 against the vectors of the standard, and the AML writer
  * against the AML name scan and against the encodings of the ACPI Specification. */
 #include "efl_test.h"

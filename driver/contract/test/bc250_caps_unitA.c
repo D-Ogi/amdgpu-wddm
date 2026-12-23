@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/contract/test/bc250_caps_unitA.c - unit A's caps blob, decoded from the raw ioctl replies.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M9 system-memory paging implementation work
 
 Status2026-09-23: incomplete design and implementation. This note guides the remaining

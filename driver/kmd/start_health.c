@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Startup confirmation certifies the preceding healthy interval, not future work.
 #include "bc250kmd.h"
 

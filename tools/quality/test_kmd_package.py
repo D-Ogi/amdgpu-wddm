@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline controls for package workspace selection and status-map profiles."""
 import importlib.util
 import json

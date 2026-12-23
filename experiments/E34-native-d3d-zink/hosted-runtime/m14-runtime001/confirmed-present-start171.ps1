@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Typed view of BC250_START_HEALTH_* in driver/kmd/bc250kmd_escape.h.
 [System.FlagsAttribute()]
 enum Bc250StartHealthFlags {

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A small AMD AGS 6.3 client for the open ADL subset: host tests and the lab kit use the same program.
 //
 //   ags-client.exe info [--no-gpu-info] [--out <file>]

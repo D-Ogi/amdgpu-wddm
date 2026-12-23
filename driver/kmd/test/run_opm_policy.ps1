@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for BD-410 stage 1: the OPM answers of opm_policy.h and the query log rule of query_interface_policy.h.
 # No lab access. BC250_ROOT is the workspace root: the environment variable, else the parent directory of this
 # repository.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Portable transaction orchestration. Storage callbacks acknowledge flush plus read-back.
 #pragma once
 #include "bc250_uma.h"

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_gemm_core.cpp - the host test of bc250hipblas: the argument rules, and the kernel's own
 // tile phases run on the CPU against an independent reference.
 //

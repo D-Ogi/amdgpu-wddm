@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* CPU-only comparison of per-band and shared identity normalization.
  * Both paths plan validation + emission bands; compare semantic physical moves.
  * This measures planner CPU work, not KMD callback or GPU throughput. */

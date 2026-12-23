@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of edid.c: the EDID parser and the desktop source mode list (display modes, stage A). Built with no WDK
 // header by run_modeset.ps1. Positive controls: the lab monitor's EDID (redacted, edid_lab_redacted.h) and a
 // hand-built 4K TV EDID with a CTA block of several audio formats. Negative controls: every reason the parser can

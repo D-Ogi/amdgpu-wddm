@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * tpm_pcrs: reads the 24 SHA-256 PCRs of the TPM of this Windows through TBS, and with a TCG log file replays the
  * log and says for each PCR whether the replay gives the value of the TPM.

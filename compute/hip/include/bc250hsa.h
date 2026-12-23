@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* bc250hsa.h - the gfx1013 compute submission layer of the BC-250 Windows driver.
  *
  * Milestone M16, gate G5, route B (our own thin HIP runtime). The design that this

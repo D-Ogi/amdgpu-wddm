@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 #pragma once
 // The D3D11 video DDIs of this shell (tester.38, BD-223). The runtime asks for them through RetrieveSubObject

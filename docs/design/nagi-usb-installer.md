@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Nagi USB Windows 11 installer builder
 
 The Nagi USB builder creates one bootable Windows 11 installation USB stick for the ASRock BC-250.

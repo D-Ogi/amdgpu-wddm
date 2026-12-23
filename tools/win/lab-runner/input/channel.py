@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Held control channel of a game session (BD-108): one ssh session for the whole session instead of one per command.
 
     python tools/win/lab-runner/input/channel.py serve NAME SECONDS SCRIPT.ps1 [SCRIPT.ps1 ...]

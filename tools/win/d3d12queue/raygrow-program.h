@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Libraries of the grow variant (interactive-raypipeline.h, build.ps1 -RayGrow): two DXIL library containers
 // (lib_6_3) without root signatures, signed by dxil.dll. g_raygrow_lib holds raygen, miss and closest from

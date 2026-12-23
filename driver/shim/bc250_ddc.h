@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Native DDC on the DDC1 pins. No DP AUX packets, no arbitrary I2C passthrough.
 // The owner serializes this session with all AUX and display discovery work.
 #pragma once

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure checks of the reset churn oracle (resetchurn-oracle.h) and its programs: no adapter, no D3D calls. build.ps1
 // compiles it with the same INTERACTIVE_RESETCHURN_* values as the client it builds.
 #include <windows.h>

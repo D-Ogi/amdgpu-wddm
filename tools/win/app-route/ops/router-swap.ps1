@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): swaps the registered desktop router file in place for the application-routing router, or back.
 # Same path, so the UserModeDriverName registration does not change and no adapter restart is needed: every process
 # that opens a D3D10/D3D11 adapter afterwards loads the new file; running processes keep the router they mapped

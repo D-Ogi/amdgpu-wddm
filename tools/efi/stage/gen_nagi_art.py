@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 """Generate embedded Nagi reactive portraits, idle frames, and full-body pan strips for bc250-stage.
 
 Reads the 2x2 normal pose sheet, 2x2 holiday pose sheet, 4 pixel-locked idle

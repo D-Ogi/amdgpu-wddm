@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 <p align="center"><img src="docs/media/nagi-banner.png" width="860" alt="Nagi (amdgpu-wddm): an open AMD GPU driver for Windows 11"></p>
 

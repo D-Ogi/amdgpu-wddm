@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * What the pre-OS TPM measures, into which PCR, in which order (docs/design/tpm-preos.md, "The measurements").
  * The order and the event data follow edk2 SecurityPkg/Tcg/Tcg2Dxe/Tcg2Dxe.c (MeasureSecureBootPolicy,

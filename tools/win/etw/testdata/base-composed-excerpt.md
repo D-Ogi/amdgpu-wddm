@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # base-composed-excerpt.txt
 
 One second of the composed baseline, as an xperf dumper text. `etw-present-mode-test.py` reads it.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # armlib.ps1 - the supervisor every M16 HIP lab arm runs under.
 #
 # Why it exists. The arm wrappers of the 2026-10-09 sessions promised a bound and a thermal rule

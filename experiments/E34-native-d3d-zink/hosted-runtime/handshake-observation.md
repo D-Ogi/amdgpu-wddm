@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded handshake observation worker
 
 This worker is prepared for a reviewed successor of the initial redirblt-probe

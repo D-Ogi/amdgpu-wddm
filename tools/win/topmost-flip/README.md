@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Task Manager "Always on top" over the flip path (BD-187)
 
 A field report (GitHub #43, tester.31) says: Task Manager works until its "Always on top" option is on. Then the

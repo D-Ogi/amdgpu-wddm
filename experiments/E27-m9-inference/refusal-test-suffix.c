@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 int main(void){
  BC250_WDDM w;BC250_DEVICE d={&w};unsigned node;

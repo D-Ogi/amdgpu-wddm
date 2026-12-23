@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # d3d11mt
 
 A multithreaded D3D11 client with an exact result. The project requires that multithreading on the system

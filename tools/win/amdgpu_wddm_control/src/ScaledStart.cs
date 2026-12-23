@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-196: a scaled start of the screen. When the firmware starts a monitor in a small mode that the monitor stretches
 // (for example 800 x 600 on a 2560 x 1440 panel), the driver keeps the mode it inherited and Windows lists that one
 // mode only. The Windows boot manager can start the screen in the highest mode of the firmware instead: the boolean

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds standalone x64 nagi-winpe.exe and nagi-winpe-test.exe using clang-cl (LLVM 23.1.4) and runs all C unit tests.
 #
 #   pwsh tools\win\nagi-usb\winpe\build.ps1 -Kits P:\BC-250\toolchain\nuget -Out P:\BC-250\scratch\t39\nagi-usb-installer\winpe-out

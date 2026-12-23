@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the REAL driver/kmd/fan.c and driver/kmd/hwmon.c on the host: run_hwmon.ps1 replaces their
  * #include "bc250kmd.h" with this header. It is hwmon_native_mock.h (the ports, the spin locks, the registry, the
  * log) plus the primitives only the fan control uses: the watchdog's timer and DPC, the bugcheck callback, the

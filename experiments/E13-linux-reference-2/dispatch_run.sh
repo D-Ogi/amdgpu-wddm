@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The M6 reference under Linux: libdrm's gfx10 memset dispatch through raw ioctls (dispatch.py), with amdgpu's trace
 # events armed, then the compute ring as amdgpu left it (what the kernel wrapped around our IB). Stops at the first
 # run that does not verify. Output under /tmp/e13/dispatch (RAM).

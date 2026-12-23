@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The checked register accessors of the display-mode code (dpaux.c, dcn_scale.c), with no WDK header: modeset.c
 // gives them BAR5 and KeStallExecutionProcessor, driver\kmd\test gives them a fake register file and a fake clock.
 // Nothing reaches a register past Bc250DispRead/Bc250DispWrite, and they admit only the offsets of gen_regs.py's

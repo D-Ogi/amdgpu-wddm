@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_occupancy.cpp - how many workgroups of one kernel a compute unit holds at once.
 //
 // hipOccupancyMaxActiveBlocksPerMultiprocessor (hip_device.cpp) asks this file. The model is

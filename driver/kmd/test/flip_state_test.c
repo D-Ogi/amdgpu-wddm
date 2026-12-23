@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for driver\kmd\flip_state.h: every edge of the BD-170 flip state machine, every writer decision and
  * the drain record (docs/design/vidpn-flip.md section 7.2). The header is included as it ships; run_flip_state.ps1
  * also compiles this test against copies of it with one rule broken, and requires a FAIL line from each. */

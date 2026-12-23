@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Writes driver/kmd/umd_caps.c from the unit A caps filler. Not linked into the driver.
 #include <stdio.h>
 #include <stdint.h>

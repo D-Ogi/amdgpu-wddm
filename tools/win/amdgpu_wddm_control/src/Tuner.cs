@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The tuning model: the GPU voltage curve and the processor settings, as plain data and pure functions. No
 // P/Invoke and no WinForms here, so test/UnitTests.cs runs all of it on any PC.
 //

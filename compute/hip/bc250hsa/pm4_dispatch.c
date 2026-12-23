@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* pm4_dispatch.c - the PM4 stream of one gfx1013 compute dispatch, the user SGPR plan
  * and the buffer resource.
  *

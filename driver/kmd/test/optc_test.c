@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Timing vectors and access-failure injection against unchanged AMD DC functions.
 #include <stdio.h>
 #include <string.h>

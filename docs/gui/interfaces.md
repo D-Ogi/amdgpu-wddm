@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GUI phase 1: files and values shared between the control app, setup/engine and the UMDs
 
 Plan: GUI-PLAN-v7 (F-VER, A4, WU-043, WU-058, WU-068, C14) and its decisions of 497. Where the plan leaves a format

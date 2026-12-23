@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of ReleasePreflight.psm1 (BD-603, BD-565, BD-606): the checks that a package round used to meet minutes into a
 # flavour step, each one its own function, every failure of a check reported (not only the first), and the call

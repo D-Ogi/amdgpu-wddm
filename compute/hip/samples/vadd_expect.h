@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* vadd_expect.h - the numerical oracle of samples/vadd.hip, in one place so that the sample and
  * the host test tests/host/test_vadd_oracle.c cannot disagree about it.
  *

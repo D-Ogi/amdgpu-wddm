@@ -5,6 +5,7 @@
  * bypass the import's own 1000 MHz bound, see direct_commit), a temperature gate on raises,
  * explicit MHz/VID readback (re-read while a raise ramps) and voltage-up staging before AMD commit.
  * The overclock points above 2000 MHz (include/bc250_oc.h) bypass the import's 2000 MHz bound the same way. */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include <stddef.h>
 #include <string.h>
 #include "bc250_clock.h"

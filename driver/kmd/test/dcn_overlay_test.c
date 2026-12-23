@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Exercise the real layout, scaler, color, MPC and DML adapters together.
 #include "../dcn_overlay.h"
 #include <stdio.h>

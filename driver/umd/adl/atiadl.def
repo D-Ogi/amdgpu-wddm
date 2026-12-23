@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; Exports of the open ADL subset. build-umd-adl.ps1 checks that the shipped DLL exports exactly these names.
 EXPORTS
     ADL2_Main_Control_Create

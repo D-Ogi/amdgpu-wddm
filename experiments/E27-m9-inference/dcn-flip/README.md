@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M432 plan - DCN acknowledgement and VidPn publication on unit A
 
 Written before hardware changes, 2026-09-24. Hypothesis: the M430-M431 sequence

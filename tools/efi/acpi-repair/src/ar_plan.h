@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The ACPI repair of the BC-250 stage (docs/design/efi-resident-stage.md, "The ACPI repair"): the decision and the
  * table builder. Pure code: the caller gives the bytes of the firmware's tables and the processors of the MADT, and

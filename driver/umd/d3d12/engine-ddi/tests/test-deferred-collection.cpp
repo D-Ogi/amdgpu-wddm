@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip: a COLLECTION whose compilation the engine must defer (BD-231). The shape is the first collection of the
 // vkd3d-proton test test_raytracing_deferred_compilation (tests/d3d12_raytracing.c), which fails on unit A with
 // "Failed to create collection" (engine with E_OUTOFMEMORY for every conversion failure) and with "Expected identifier

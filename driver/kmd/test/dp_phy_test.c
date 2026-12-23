@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Symbol-generator contract and access failure tests, no physical MMIO.
 #include <stdio.h>
 #include <string.h>

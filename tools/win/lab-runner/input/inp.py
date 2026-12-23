@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host side of the game input channel for Steam game sessions outside the native-caps kit (input-server.ps1 in the
 lab user's session, started by start-input.ps1). A command goes through the held channel when one serves the session
 (channel.py, BD-108: no new ssh connection per command), else through one ssh connection to the input-exec.ps1 that

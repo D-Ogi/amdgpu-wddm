@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds nv12layout.exe (BD-223 V7: the linear NV12/P010 layout of the Vulkan driver) with clang-cl of LLVM 23.1.4, for
 # x64 or x86 (PE machine checked). Vulkan headers: -VulkanHeaders (include/vulkan/include of the DXVK fork by default).
 # Prints the SHA256 of the result, then checks the CLI: --help exits 0, an unknown argument and a run without --out

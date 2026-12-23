@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure build helpers. Dot-sourcing this file does not change the process environment.
 function Get-OrdinalBuildFiles([string]$Pattern) {
     [string[]]$files = @((Get-ChildItem -Path $Pattern -File).FullName)

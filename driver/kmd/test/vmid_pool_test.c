@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of driver/kmd/vmid_pool.h, the VMID pool of the graphics submit path.
  *

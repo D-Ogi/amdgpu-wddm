@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs on unit A through postflight.py: the read-only postflight.ps1 inside a 30-second bounded child.
 # bounded-child.exe opens its stdout/stderr files with CREATE_NEW and exits 125 before starting anything when they
 # exist. Each run therefore gets its own directory, and only that run's files are ever printed: kmd175-deploy003

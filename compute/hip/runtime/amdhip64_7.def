@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; The export list of amdhip64_7.dll, the AMD ABI face of this runtime (runtime\amd_abi.cpp).
 ; The ROCm user libraries of TheRock import their HIP names from a DLL of this name.
 ;

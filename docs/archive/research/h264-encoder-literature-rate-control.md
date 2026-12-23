@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Literature sweep: rate control and perceptual quality for a real-time GPU H.264 encoder
 
 > This sweep has an independent re-check, [`h264-encoder-literature-rate-control-check.md`](h264-encoder-literature-rate-control-check.md). The check opened every source again

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for the kernel GDI hardware acceleration contract layer (HLK gap G1): driver\kmd\gdi_pixel.h,
 # gdi_render.c and gdi_emit.c. It compares the per-pixel arithmetic of all six DXGK_RENDERKM operations with a
 # double-precision oracle of the DDI pages' own expressions, provokes every admission refusal, checks the

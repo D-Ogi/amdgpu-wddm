@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Everything the window reads from the computer when it opens and on F5, in one object: the installed files, the
 // driver's answers, the session's DWM, the scheduled task, the cached update check, the recent launches and the
 // benchmark's game folder. It reads and decides nothing about the window, so the start can run it off the

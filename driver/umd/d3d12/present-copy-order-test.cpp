@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-133: the order of a copied Present against a dependency model of the GPU scheduler (present-copy-sync.h).
 //
 // The model is the WDDM software scheduler as ref\windows-driver-docs\...\display\context-monitoring.md:45-51 states

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Optional real-image integration tests. Set SPI_SMU_TEST_IMAGE explicitly."""
 import os
 import unittest

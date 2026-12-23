@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Vulkan load through RADV on KMS (wishlist L10: SMU traffic and power under load).
 # Usage: vk_load.sh <tag> [seconds] [vkcube args...]; stops early above 84 C.
 T=/sys/kernel/tracing

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The case fan control (Part B of docs/archive/design/fan.md). The board's NCT6686D turns fan 1 from the BIOS "Fan
 // Setting" curve. The driver may take the fan from that curve while it runs, on two conditions: the BIOS setting stays
 // as it is, and the driver gives the fan back to the chip's own automatic mode on every exit path. This file is those

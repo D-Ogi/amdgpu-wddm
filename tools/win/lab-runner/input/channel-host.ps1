@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (Windows PowerShell 5.1, one elevated ssh session held by channel.py for one game session): the far end of
 # the held control channel (BD-108). It reads one request per line, runs a script that channel.py staged in -Dir, in
 # this process, and writes the output between two marker lines:

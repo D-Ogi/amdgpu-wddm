@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only orchestration tests. Every native call and durable installer-state save
 # is an in-memory adapter. No worker, SCM, HKLM, task or display operation runs.
 $ErrorActionPreference='Stop'

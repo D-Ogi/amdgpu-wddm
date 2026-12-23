@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the release set build (tools/release/build-release-set.ps1 and build_release_set.py).
 
     python -m unittest discover -s tools/release -p test_build_release_set.py   # the 'release-build-set' gate of quick.ps1

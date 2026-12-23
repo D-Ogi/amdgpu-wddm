@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host tests of the description of the firmware image (flash.h) and of the write test (flash_writetest.h): the three
  * digests, the firmware volumes, the LZMA streams, the place of a sector in the image, and the steps of the write test

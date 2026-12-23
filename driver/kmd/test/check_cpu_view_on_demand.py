@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Source gate of BD-210 G1 and BD-352: CpuVisibleOnDemand on the UMD and the type-0 LB7A allocations (driver/kmd).
 
 The rule (cpu_view_policy.h Bc250CpuViewOnDemandAllowed, host-tested by cpu_view_policy_test.c and umd_blob_test.c)

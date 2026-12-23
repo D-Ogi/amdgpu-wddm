@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of `bc250kmd_cli log` against a fake driver (BD-054): which escapes take the adapter lock, what a
 // poller's `log summary only` reads, and the escape count line the overlay checks.
 //

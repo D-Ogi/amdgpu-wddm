@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <errno.h> of the stage C runtime (crt.h). One errno: the runtime has no threads. The values are those of Linux,
  * so that a value in a log line reads the same as in the Windows core. */
 #ifndef CRT_ERRNO_H

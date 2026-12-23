@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # vkpresent - a Vulkan client that presents frames through the registered ICD and proves every one
 
 Every other Vulkan client in this repository is a compute client: `vkfillcheck`, `vkmembw` and `vksemcheck`

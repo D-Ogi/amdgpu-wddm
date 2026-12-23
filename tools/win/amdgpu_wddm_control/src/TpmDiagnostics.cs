@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure read-only TPM 2.0 / pre-OS handoff diagnostics summary for the optional Windows Control App viewer
 // (docs/design/tpm-preos.md). Parses only cleartext BCTS state-file headers (48 bytes; never touches keys or
 // encrypted TPM blobs) and bounded stage log lines. No WinForms, file I/O, or Win32 calls here.

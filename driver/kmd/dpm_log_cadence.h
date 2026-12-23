@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* dpm_log_cadence.h - how often the periodic telemetry block reaches the driver log (BD-097).
  *
  * Why it exists. The KMD log ring keeps 1024 lines of which 768 rotate (docs/design/kmd-log-ring.md), so the

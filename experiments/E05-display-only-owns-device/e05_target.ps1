@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E05 on the target, one phase per call, everything logged under C:\BC250\e05\out\<phase>-*.txt so that the
 # lab PC can pull the directory as evidence. Runs elevated (the SSH session is).
 #

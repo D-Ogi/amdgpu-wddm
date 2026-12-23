@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # shader-container: shader containers rebuilt from the D3D12 DDI
 
 **Status: engine-ddi's native shader intake.** Every engine-ddi create-shader slot rebuilds its program's container

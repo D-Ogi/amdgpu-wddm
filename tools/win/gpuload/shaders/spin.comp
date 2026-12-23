@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // gpuload's kernel: two dependent uint32 chains of p.iters steps per invocation, then one store. Integer only, so
 // GlExpected in gpuload_logic.h computes the same word to the bit and the host can check any invocation.

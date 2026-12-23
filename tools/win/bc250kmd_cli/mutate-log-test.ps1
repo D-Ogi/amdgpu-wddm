@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Mutation controls for log_test.c (BD-054). Each mutant of bc250kmd_cli.c must make the test fail, or the test
 # proves nothing. Builds under -Out, never in the tree it reads.
 #

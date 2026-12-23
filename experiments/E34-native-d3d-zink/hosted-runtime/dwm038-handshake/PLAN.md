@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM038: matched CPU/GPU redirection handshake
 
 Hypothesis: confirmed hosted GPU DWM offers the 641x479 window a GPU GDI

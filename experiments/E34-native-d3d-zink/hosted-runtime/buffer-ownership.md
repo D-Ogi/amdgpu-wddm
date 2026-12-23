@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Frontend vertex-buffer reference ownership
 
 M578 shows obj=NULL/deleted=true while reusing a bound vertex resource.

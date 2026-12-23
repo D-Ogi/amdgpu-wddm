@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0008: the full WDDM miniport (M7) arrives behind a gate, in four stages, each an experiment
 
 Date: 2026-09-21. Status: accepted. Partly historical on 2026-09-27. Stages A to D of point 6 are done (M7,

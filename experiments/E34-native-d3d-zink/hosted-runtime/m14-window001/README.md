@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native M14 window control (not yet run)
 
 Hypothesis: the measured native M14 renderer also creates a system DXGI

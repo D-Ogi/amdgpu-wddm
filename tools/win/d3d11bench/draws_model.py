@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The exact image of d3d11bench's draws scene (scene revision 2), and a comparison with a dump.
 
     python draws_model.py DIR\\draws.pam --draws N

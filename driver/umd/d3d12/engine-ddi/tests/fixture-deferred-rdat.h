@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Generated with Windows SDK 10.0.26100 dxc 1.8.2502.11:
 // dxc -T lib_6_3 -Vn g_fixture_deferred_rdat -Fh fixture-deferred-rdat.h fixture-deferred-rdat.hlsl

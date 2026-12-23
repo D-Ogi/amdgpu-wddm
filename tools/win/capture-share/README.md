@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # capture-share - capture and shared-surface witness (M15.13)
 
 `capshare.exe` tests desktop capture, window capture and cross-process shared resources on one adapter. Each run

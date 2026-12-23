@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Record bench variant of the interactive client (build.ps1 -RecordBench). Included by interactive.h inside namespace
 // interactive, after Session. The "copy" verb then runs the bench, so commands and receipts keep their form.

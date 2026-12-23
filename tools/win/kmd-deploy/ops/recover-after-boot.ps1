@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Hand recovery of an attempt whose candidate crashed the machine (the boot changed, so the attempt's own phases refuse
 # with "Boot/host changed"): the same steps as its restore arm, run once by hand, elevated, with the attempt's own
 # helpers, identity and capture. Disable, install the rollback package deferred (registered INF found by its pinned

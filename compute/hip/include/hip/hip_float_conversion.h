@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Binary64 to a 16-bit IEEE-style format, round to nearest, ties to even.
 // Integer rounding avoids double -> float -> 16-bit double rounding on host and device.
 #ifndef BC250_HIP_FLOAT_CONVERSION_H

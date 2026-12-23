@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure CPU test of the real Verify branch and shared session selector. No host process/module reads.
 param([string]$Installer=(Join-Path $PSScriptRoot 'installer'))
 $ErrorActionPreference='Stop'

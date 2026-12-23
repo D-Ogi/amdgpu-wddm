@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the bound of a native virtual fill or transfer: wddm.c's own WddmNativeAllocation
 // (generate_native_bound_test.py puts its text at ACTUAL_SOURCE) with the production size rule and range
 // check (paging_window.c, linked).

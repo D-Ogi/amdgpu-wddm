@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Build parameters and the value oracle of the record bench variant (interactive-recordbench.h), without D3D, so that
 // recordbench-test.cpp checks them on their own. Needs the integer types of <windows.h> and includes nothing itself,

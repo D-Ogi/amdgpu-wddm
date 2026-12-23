@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Starts etw-capture.ps1 as a one-shot SYSTEM task for game trial NNN (runs through target.py ps, elevated
 # session 0). The capture's deadline is the trial's own (review 854): watch.ps1 records its QPC origin in the
 # stage's start.json and cuts the game runtime at origin + 255 s (templates/watch.ps1, $runtimeEnd for a game);

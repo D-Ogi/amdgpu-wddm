@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Clean-room 8x16 monospace ASCII bitmap font (0x20..0x7E) for the BC-250 stage GOP UI.
  * Bit 7 (0x80) is the leftmost pixel (x = 0); bit 0 (0x01) is reserved as inter-character spacing.

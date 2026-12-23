@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Status counts and non-pass cases of one batch of one run (reads the runner's cases.tsv files under results\<run>).
 param([Parameter(Mandatory)][string]$RunId, [Parameter(Mandatory)][int]$Index, [string]$Root = 'C:\BC250\cts')
 $dir = Join-Path (Join-Path $Root 'results') $RunId

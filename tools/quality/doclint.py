@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """doclint - the documentation style gate of docs/style.md, as a ratchet.
 
     python tools/quality/doclint.py                      # the gate (quick.ps1 runs this)

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Get-KmdVsyncWitness {
  param([string]$Text,[uint64]$ReadEnd100ns)
  $headers=[regex]::Matches($Text,'wddm summary: vsync (enabled|not enabled by ControlInterrupt), [0-9]+ ticks, ([0-9]+) reported to dxgkrnl')

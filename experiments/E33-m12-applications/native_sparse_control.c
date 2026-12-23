@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Laboratory probe. The --holes run bugchecked on KMD147 (M483).
 // Default runs bound content only; no Vulkan capability acceptance is implied.
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the record pair test (driver\contract\test\record-pair-test.cpp): every producer of a shared-surface
 # record against every consumer that reads it, over sizes, formats and bind flags. Then tools\quality\record_pairs.py
 # compares the result with the expected-red list of driver\contract\record-pairs.json. Host only: no lab machine.

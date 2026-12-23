@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Production start admission and debt assignment, no MMIO or driver access. */
 #include <stdint.h>
 #include <stdio.h>

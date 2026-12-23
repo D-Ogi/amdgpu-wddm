@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_amd_face_packed.cpp - a packed argument buffer that is shorter than the kernel's arguments.
 //
 // rocBLAS launches its Tensile kernels with hipModuleLaunchKernel and the `extra` form

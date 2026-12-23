@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The work directory of this client: the built exe and the host run records. It is never inside the
 # repository. BC250_FRAMELOOP_WORK names it directly; otherwise it is <BC250_ROOT>\scratch\m15\frameloop,
 # and BC250_ROOT defaults to the first directory above this one that holds the toolchain.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # A scripted stand-in for installer\install.ps1, for the setup window's build gate (build.ps1 copies it to
 # obj\fake-package\installer\install.ps1): it writes events and a terminal result in the engine's format
 # (docs/gui/interfaces-setup.md) for one scenario and changes nothing. Windows PowerShell 5.1 syntax only.

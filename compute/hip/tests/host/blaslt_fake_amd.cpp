@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // blaslt_fake_amd.cpp - a stand-in for AMD's hipBLASLt (libhipblaslt_amd.dll) in test_blaslt_front.
 //
 // It keeps descriptors and layouts in memory with the defaults of hipblaslt.h (TRANSA and TRANSB

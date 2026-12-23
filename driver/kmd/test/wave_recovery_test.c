@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Production persistence and allocation-failure paths, with fake kernel APIs.
  * No registry, security descriptor or hardware on the host is accessed. */
 #include <stdint.h>

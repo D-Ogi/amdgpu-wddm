@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate captured GPU residency positive-path evidence; does not infer physical endpoints."""
 import argparse
 import json

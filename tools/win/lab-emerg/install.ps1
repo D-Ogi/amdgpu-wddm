@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([switch]$Uninstall, [string]$Source = 'C:\BC250\tmp')
 # Installs (or removes) the emergency channel on unit A: C:\BC250\emergency\{listener.ps1,key.bin,scripts\},
 # firewall rule "BC250 emergency 8722" (TCP 8722, local subnet), task "Lab emergency channel" (SYSTEM, at

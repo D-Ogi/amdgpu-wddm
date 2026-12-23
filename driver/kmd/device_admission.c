@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Step 0 of the device admission (ADR 0022): the kernel side of device_admission.h. It asks Windows for the hardware
 // IDs of the device object and decides. No configuration read, no mapping and no other access to the function.
 #include "bc250kmd.h"

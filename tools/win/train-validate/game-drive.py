@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run a game session and drive its menu to the measured scene, for a game arm whose benchmark sits in a menu.
 
 The b29 Rise of the Tomb Raider arm (native-caps548) started the game and then waited eleven minutes in the main

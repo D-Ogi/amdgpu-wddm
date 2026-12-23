@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host unit tests for tools/win/perf-tensor/perf_tensor.py."""
 
 from __future__ import annotations

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The display-mode code's checked accessors: display_io.h.
 #define BC250_REGS_WITH_DISPLAY_TABLES
 #include "regs.generated.h"

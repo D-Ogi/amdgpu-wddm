@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-403: DXGK_DRIVERCAPS.MiscCaps.SupportContextlessPresent and the DxgkDdiPresent calls that come without a
  * context. Plain C without WDK types, so the decision is tested on the development PC
  * (driver/kmd/test/present_contextless_test.c, the 'present-contextless' gate of tools/quality/quick.ps1).

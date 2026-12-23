@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_stream.cpp - software streams over one hardware queue.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: a stream is an ordered list of

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // engine-ddi: device-dependent texture layouts and D3D12DDI_SWIZZLE_PATTERN_DESC_0022 patterns built from the
 // adapter's address equations (engine ABI 1.12 single-plane and ABI 1.14 planar V16, BD-430).

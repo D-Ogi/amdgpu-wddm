@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Literature: ray and shader-invocation reordering for SER on gfx1013
 
 Target: Shader Execution Reordering (SER) in RADV on gfx1013. The API surfaces are

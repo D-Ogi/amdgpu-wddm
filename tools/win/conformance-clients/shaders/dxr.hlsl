@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Ray pipeline of the indirect DispatchRays subtest (lib_6_3). The scene and the rays are those of the d3d12queue
 // ray pipeline variant: one orthographic ray per dispatch index from z = -1 toward +z over a triangle at z = 0.5;
 // the closest hit shader writes 1 into the payload, the miss shader 2. Two ray generation shaders store

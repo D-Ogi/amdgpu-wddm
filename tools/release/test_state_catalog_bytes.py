@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The byte-level state catalog check of a staged payload (BD-322): a router that compiles another catalog than
 amdgpu-state.bin is a finding, with and without the release gates, and so is a state reader without any catalog."""
 import contextlib

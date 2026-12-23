@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tools/runcompare - what changed between two lab runs
 
 M7 stage A is run over and over with exactly one thing different: a package, a gate, an

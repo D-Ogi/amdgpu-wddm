@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Working rules for this repository (humans and AI agents)
 
 Nagi (`amdgpu-wddm`) is an open Windows 11 WDDM driver for AMD GPUs.

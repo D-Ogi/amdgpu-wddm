@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // common.cpp - the run frame of capshare: log file shared by both processes, the debug-string capture, the stage
 // watchdog, the pattern oracle, the verdict line and result.json, the peer process with its pipe, adapter choice,
 // the loaded-module route tag and the optional DBWIN listener (the protocol dcompwit.exe uses).

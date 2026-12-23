@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host checks for the ETW capture instrument, on the development PC, with no lab involved.
 #
 #   pwsh -NoProfile -File tools\win\lab-runner\host-checks.ps1

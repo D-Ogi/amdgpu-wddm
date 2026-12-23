@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The confirmation dialog of a planned action in plain words (WU-053, WU-061, R1): what changes, when it applies,
 // whether the screen can go dark, what to close first, whether it can be undone. Every write of the plan maps to a
 // sentence (two switches of one feature share one), so the dialog lists exactly the plan's changes (G-PLAN: plan =

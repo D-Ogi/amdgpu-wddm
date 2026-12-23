@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Negative control of tools/quality/kmd_ism.py (test_kmd_ism.py): one explicit state machine. The link has
  * one enum field that names every phase, every transition writes it, the switch handles every value, and the
  * error counter is read. The detector must report nothing here. loose_flags.c is the same link written with

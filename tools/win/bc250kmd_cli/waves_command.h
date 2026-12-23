@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Included by the CLI and the host test with adapter/state calls replaced. */
 #ifndef BC250_CLI_WAVES_COMMAND_H
 #define BC250_CLI_WAVES_COMMAND_H

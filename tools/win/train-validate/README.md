@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # train-validate - the standard validation set of a release train, as one command
 
 A release train is validated by the same set of arms every time: install the package clean, read back what

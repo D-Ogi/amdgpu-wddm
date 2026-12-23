@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E16: a full WDDM adapter nobody can render on (milestone M7, stage A of ADR 0008)
 
 State: **runs 001 and 002 done (2026-09-21): dxgkrnl refuses the full table after the start, quietly and reversibly (M62), right after DRIVERCAPS, the only question it asks (M63); the cause was the missing UMD name (M64: read offline in the lab's dxgkrnl, confirmed by run 003, which gets two questions further and stops again). Run 004 (0.7.4) gets as far as the system context and is torn down (M65); run 005 (0.7.5) fixes that (M66) and the full adapter STARTS and stays up, with a black screen: the display side never comes up (M67). Next: 0.7.6 traces the display DDIs. The README above "Result" was written before the runs.**

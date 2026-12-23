@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\display_modes.h (0.7.201): the pixel formats of the VidPN source modes, the formats
 # that CommitVidPn and IsSupportedVidPn accept, and the stride of each mode. Built and run with no WDK header.
 #

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extraction must fail closed; another function's SO case is never the target."""
 import unittest
 from pathlib import Path

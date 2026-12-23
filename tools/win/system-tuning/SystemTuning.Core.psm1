@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The core has no operating-system side effects. Tests inject every native operation.
 Set-StrictMode -Version 2
 

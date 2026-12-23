@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Production persistence code against a fault-injected filesystem. The Windows
 // security-descriptor API is real; all file bytes, handles and flushes are fake.
 #include <windows.h>

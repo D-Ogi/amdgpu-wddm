@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /* PROVENANCE: Linux amdgpu gfx_v10_0.c, v6.18 7d0a66e4bb90, AMD MIT;
  * UMR scan_waves.c, a3d8666f936144ef497d93ea366070464b3a4d5b, MIT.
  * The leaf read, register order and selector are the upstream GFX10 methods.

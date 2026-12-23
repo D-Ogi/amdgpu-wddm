@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The guide character's art in this exe: build.ps1 embeds nagi.<expression>@256.png from
 // tools\win\amdgpu_wddm_control\art\nagi, under the same resource names the control app uses, so one map of
 // expression to file serves both programs. This window embeds that one size, because its smallest slot is larger

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB, interactive session: started by app-run.ps1 through the one-shot task, as the logged-on user. Reads
 # <Run>\spec.json, starts the client, waits at most its seconds, ends the client's process tree if it is still
 # running (kill_at_end for windows that never exit by themselves), and writes <Run>\child.json.

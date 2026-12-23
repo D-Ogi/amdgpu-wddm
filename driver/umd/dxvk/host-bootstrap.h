@@ -1,6 +1,6 @@
 /*
  * Copyright (c) 2026 D-Ogi
- * SPDX-License-Identifier: MIT
+ * SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
  *
  * Private BC250 bootstrap contract, not a registered Vulkan extension.
  * Both endpoints are built together against the same WDK and x64 ABI.

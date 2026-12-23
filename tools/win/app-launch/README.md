@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Time to the first window
 
 How soon Nagi Control App and the single-file setup show their first window on the lab, cold and warm, and whether a

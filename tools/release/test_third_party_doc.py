@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Positive and negative controls of third_party_doc.py on small git repositories."""
 import os
 import subprocess

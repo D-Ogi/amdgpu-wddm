@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Every variable a script reads must be written somewhere in that script.
 #
 # This is the check that would have caught the lab twin compiling nothing: the BD-167 branch hoisted the

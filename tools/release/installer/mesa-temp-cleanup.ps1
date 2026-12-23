@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-211: temporary files that earlier releases of the driver left behind.
 #
 # Mesa's u_memstream on Windows (src/util/memstream.c before the BD-211 fix) made one file with

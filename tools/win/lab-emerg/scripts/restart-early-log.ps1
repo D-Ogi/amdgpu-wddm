@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Control capture: disable and enable the display device on the deployed KMD (desktop on the CPU route first, by the
 # caller) and save the driver's log ring at about +0.2, +0.6, +1.2, +2.5 and +5 s after the enable, before the tail
 # wraps. The start is then confirmed by the caller (heartbeat + confirm-current). Elevated (target.py ps).

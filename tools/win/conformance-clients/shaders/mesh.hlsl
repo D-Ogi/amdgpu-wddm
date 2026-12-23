@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Mesh shader witness: the same eight triangles drawn three times, from a vertex program, from a mesh program, and
 // from an amplification program that dispatches the mesh program. The three images must be identical.
 //

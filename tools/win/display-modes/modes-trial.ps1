@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs modes.ps1 in the console session of unit A from an SSH session (session 0), and prints its output.
 # One call is one bounded step: the task gets
 # an execution limit, the wait has a bound, and the task is removed in every case. When the wait runs out, a second

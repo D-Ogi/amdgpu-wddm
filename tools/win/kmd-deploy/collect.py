@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """LAB: pull one attempt's whole remote directory (receipts, baseline, helper outputs) into its ops directory.
 
     python collect.py kmdRRR-deployNNN

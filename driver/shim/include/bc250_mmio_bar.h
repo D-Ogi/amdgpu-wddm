@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The register BAR of the GPU function: its index in the PCI configuration header and the length that is mapped.
  * driver/kmd/mmio.c maps it under Windows, and tools/efi/core-unlock reaches the same registers through the PCI I/O

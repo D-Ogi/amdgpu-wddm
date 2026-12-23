@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Bounded, named read-only observation. No raw register or write escape.
 // HardwareAccess idles GPU scheduling. These sequential reads are not atomic.
 #define WIN32_LEAN_AND_MEAN

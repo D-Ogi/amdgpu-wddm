@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Marker guard: keep the fixes that code comments name through merges and rebases.
 
 A fix or an optimisation in this project leaves a comment with its id (BD-075, C45, K184, M779, E52, or a

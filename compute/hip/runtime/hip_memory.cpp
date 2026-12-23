@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_memory.cpp - the allocation table and the memory entry points.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: hipMalloc asks for a device-local

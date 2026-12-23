@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The bytes baked into the driver must be the filler's honest blob, not a second transcription.
 #include <stdio.h>
 #include <stdint.h>

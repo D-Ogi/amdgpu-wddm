@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of BD-060 and BD-152: deferred driver-set staging (the GPU changes driver at shutdown), the legacy
 # pnputil outcomes used by rollback readers (only what the exit code establishes; the
 # BD-059 session marker stays the KMD's), the install inputs that the argument-free run after a restart takes from the

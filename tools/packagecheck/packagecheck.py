@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """packagecheck - read a finished bc250kmd driver package and say whether it is the package we think it is.
 
 Run it on the package directory before every install on the lab. It answers the questions that cost us

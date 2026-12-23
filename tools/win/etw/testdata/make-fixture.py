@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """make-fixture.py - trim an xperf dumper text down to a committable fixture for etw-present-mode-test.py.
 
     python make-fixture.py BIG-DUMP.txt --out base-composed-excerpt.txt --from 2.0 --to 3.0

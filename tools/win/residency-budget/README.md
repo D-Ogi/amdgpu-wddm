@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # residency-budget - D3D12 residency probe (BD-052)
 
 `residency-budget.exe` is a native D3D12 client. It checks whether the residency calls of an application change the

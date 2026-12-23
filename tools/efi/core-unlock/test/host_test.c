@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host tests of core-unlock: everything but src/main.c, with the firmware replaced by models. The SMU tests run the
  * shim's real transport and policy (driver/shim/bc250_smu.c, bc250_cpu.c) against a model of queue 3; the board

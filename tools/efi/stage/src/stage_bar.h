@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The identification of the register BAR (BAR5) of the GPU function, for every module that reads or writes a
  * register (docs/archive/design/efi-core-unlock.md, "The register BAR"). Pure code: no firmware call. stage_reg.c

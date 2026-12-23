@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Fixed BC-250 ABL block transport; this is not a provider authorization gate.
 #pragma once
 #include "bc250_uma.h"

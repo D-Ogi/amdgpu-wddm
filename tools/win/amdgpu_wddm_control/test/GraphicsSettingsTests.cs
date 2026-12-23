@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The graphics settings for games (src/GraphicsSettings.cs, the registry contract of 2026-10-08): every value of every
 // setting, the precedence of a game's own value over the one for all games, stored values outside the contract (shown,
 // never rewritten), the settings rule (no write for "Application decides", a game's empty key removed), the helper's

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Design note: the vkd3d-proton engine behind a native D3D12 UMD (M15)
 
 Date: 2026-09-28. Status: engine ABI 1.0 implemented, tested offline on the development PC and run standalone on

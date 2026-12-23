@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host-side checks for E11.
 
   compare.py writes <gfx plan or run log> [<the next call's log> ...] [--whole]

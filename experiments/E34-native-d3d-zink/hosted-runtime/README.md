@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Hosted runtime allocation and submission control
 
 Hypothesis: RADV can allocate memory, submit a GPU fill and observe its fence

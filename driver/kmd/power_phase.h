@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The phases of BC250_DEVICE.RetainedPowerPhase: the retained power transaction of a started full-WDDM adapter
 // (power.c, GpuSetPowerRetained). The field stays a LONG, because it is read and written with Interlocked calls.
 //

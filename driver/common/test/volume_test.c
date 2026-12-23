@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host test of the identity of a volume (volume.h). Part one is pure code: the parser of a device path, the bytes

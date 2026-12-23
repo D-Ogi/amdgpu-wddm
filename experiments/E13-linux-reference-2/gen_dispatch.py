@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate dispatch.json for dispatch.py: everything the Linux reference run of libdrm's gfx10 memset compute
 dispatch needs, parsed out of the original headers and the original libdrm test source. No ioctl number, struct
 offset, register offset, shader word or PM4 constant is typed in this file.

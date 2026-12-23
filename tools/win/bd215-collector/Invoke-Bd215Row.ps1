@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB only. Uses the existing row's unchanged evidence reader and bounded client launch.
 param(
   [switch]$Lab,

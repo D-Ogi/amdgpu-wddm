@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The app's own preferences: HKCU\Software\amdgpu-wddm\Control (docs/gui/interfaces.md section 5). App state
 // only; the installer never writes them, so they survive updates (WU-049, C19). Rule R4: every preference is worded so
 // that its default is "value absent"; checking a box writes one value, unchecking it removes the value, and reading

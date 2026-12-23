@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only test of the production lab gate, no hardware or operating-system policy changes.
 param([Parameter(Mandatory)][string]$Out,[Parameter(Mandatory)][string]$Kits)
 $ErrorActionPreference='Stop'

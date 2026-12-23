@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of "Record game logs" (src/GameLog.cs, the game-log-on and game-log-off actions): the range of the
 // recording time, the instant that is written, the countdown, the folder's prune and the report's choice of files,
 // the plans and their refusals, the plain sentences, and the contract with the sink that reads the value

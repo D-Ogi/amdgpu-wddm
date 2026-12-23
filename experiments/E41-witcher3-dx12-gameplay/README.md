@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E41: The Witcher 3 DX12 build, save load and 3D scene
 
 Question: after E40 (menu), does the DX12 build load a save and render the in-game 3D scene through

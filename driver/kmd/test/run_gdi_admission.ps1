@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\gdi_admission.h (BD-060): the standard-allocation decision, its request/answer counters
 # and the LB7A CreateAllocation/OpenAllocation admission with its rollback accounting, built and run with no WDK
 # header. The header is compiled with the kernel flags as part of wddm.c by driver\kmd\build.ps1, which is where its

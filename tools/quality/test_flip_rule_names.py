@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls for the DirectFlip refusal-table gate (audit finding K4).
 
 Each rule of flip_rule_names.py gets a fixture that breaks it alone, and one fixture that is the

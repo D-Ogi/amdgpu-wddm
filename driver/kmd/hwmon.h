@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The board's hardware monitor as the miniport keeps it (hwmon.c, docs/archive/design/fan.md): the EC window, the
 // identity the start proved, the sampler's own state and the published snapshot. The policy is
 // driver/shim/bc250_hwmon.c, which has no Windows in it; this is the part that does.

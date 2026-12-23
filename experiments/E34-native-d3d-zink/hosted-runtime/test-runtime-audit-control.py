@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Regression controls against the immutable measured client fixture."""
 import importlib.util
 from pathlib import Path

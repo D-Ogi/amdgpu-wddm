@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * <stdio.h>, <unistd.h>, <fcntl.h> and <sys/stat.h> of the stage C runtime. The stage TPM has no files: its NV
  * state goes through the callbacks of libtpms into memory (tpm/engine). The file functions are here because code

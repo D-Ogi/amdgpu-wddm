@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* hipmock_backend.c - the mock bc250hsa backend of the layer-2 tests (M16 route B).
  *
  * It implements bc250hsa.h over host memory. A dispatch is recorded and the fence retires at

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The two controls of the tuning card: the curve chart with its knots, and a stepper for one number out of a short
 // list. Both are plain WinForms and hold no driver state: the page gives them values and takes them back, so the
 // model and its rules stay in Tuner.cs and the driver stays the authority (docs/design/tuner.md).

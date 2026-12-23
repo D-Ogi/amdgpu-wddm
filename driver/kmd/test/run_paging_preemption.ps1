@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\paging-preemption",[ValidateSet('','--old-drain','--early-reject')][string]$Mutation='',[switch]$AnyRootNative,[switch]$AnyAlignNative,[switch]$ExpectFailure)
 # The paging DMA-boundary preemption host test (experiments/E27-m9-inference/generate-paging-preemption-test.py)
 # against this tree: the queue harness plus the actual WddmPreemptFence, WddmReportDpcPublish and

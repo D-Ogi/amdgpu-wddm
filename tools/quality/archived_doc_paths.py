@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 r"""No file names the old path of a record that moved to docs/archive.
 
 docs/archive/README.md: "Move a record here with `git mv`. Change every reference to its old path in the same

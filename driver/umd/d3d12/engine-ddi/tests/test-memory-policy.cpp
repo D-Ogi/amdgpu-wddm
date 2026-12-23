@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Memory architecture policy of GetCaps 1002 on the real engine: query_adapter_caps with the harness's create info
 // (one QueryAdapterCaps batch, a PRIVATE VkInstance of its own), then set_memory_architecture_policy and build_caps.
 // Without a policy 1002 is the engine's answer; each field overridden alone changes that field only; a policy whose

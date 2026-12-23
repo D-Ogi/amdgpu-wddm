@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // PROVENANCE: Linux amdgpu DC, MIT, 7d0a66e4bb90; original setup and tables
 // remain in ../shim/generated/dc_cnvc_color.inc.

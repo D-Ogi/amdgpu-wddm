@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host test of dpm_trace_summary.py (BD-329): run with `python -m unittest discover -s tools/win/bc250kmd_cli`."""
 import os
 import sys

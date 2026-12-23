@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate native window captures and process/module/rollback receipts.
 Not a whole-desktop GPU, no-copy or hardware-retirement proof.
 """

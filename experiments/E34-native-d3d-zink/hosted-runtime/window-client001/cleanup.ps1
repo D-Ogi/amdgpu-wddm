@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 . "$PSScriptRoot\common.ps1"
 if(!(Test-Path "$d\done.json") -or !(Test-Path "$d\watchdog-done.json")){throw 'Both workers must be terminal'}
 if((Get-Content "$d\watchdog-done.json" -Raw|ConvertFrom-Json).exit -ne 0){throw 'Watchdog restoration not successful'}

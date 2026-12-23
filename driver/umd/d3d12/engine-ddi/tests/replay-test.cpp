@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Deferred command-list replay (replay.h, set_replay_policy), linked against the native engine-ddi.lib (no harness
 // macro), the way the shell's DLL links it. No engine, no GPU: the engine list, device, descriptor heaps, allocators,
 // queue and state object properties are fakes. The fake list logs every call with its arguments as they are when it

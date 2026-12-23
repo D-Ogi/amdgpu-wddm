@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DDI map and frontend-copy attribution
 
 Mesa13e623af adds audit scopes under BC250_HOST_AUDIT around initial-data,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 . "$PSScriptRoot\common.ps1"
 $mutex=New-Object Threading.Mutex($false,'Global\BC250AuditClient003Restore')
 $locked=$false

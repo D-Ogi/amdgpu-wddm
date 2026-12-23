@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the installer's file replacement and re-run logic (installer\common.ps1), under Windows PowerShell 5.1
 # as the installer runs. Files stay inside -WorkRoot. Registry tests use temporary HKCU keys removed in finally.
 # No administrator rights, no MoveFileEx (ScheduleOldCopies off), no state file and no system registry changes.

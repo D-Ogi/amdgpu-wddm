@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Extract DCN201 CNVC setup and the DC input CSC tables for CPU preparation."""
 import argparse
 import hashlib

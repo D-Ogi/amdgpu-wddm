@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Conformance sweep for the BC-250 H.264 encoder MFT.
 #
 # Every case encodes a synthetic sequence, decodes it with the inbox H.264 decoder MFT and requires the

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-290 fault witness: runs one copy-eom case of vkfillcheck against one ICD and reports whether the KMD logged a
 # GPU VM fault in the page after the copy's source.
 #

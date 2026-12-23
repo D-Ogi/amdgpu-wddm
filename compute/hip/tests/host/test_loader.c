@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_loader.c - the code object loader, against the committed code object and against
  * a synthetic object built in this file.
  *

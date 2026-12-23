@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: query heaps (D68-D70) and the query slots of a command list (L20-L22).
 #include "internal.h"
 #include "markers.h"

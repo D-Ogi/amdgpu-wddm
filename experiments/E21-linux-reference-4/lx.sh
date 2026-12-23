@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Linux probe helper. Usage: lx.sh <shell command on the probe>   (or: lx.sh wait)
 # The ssh command line (key, known_hosts, address) comes from risky_run.sh line 4 and is never printed.
 cd /p/BC-250 || exit 1

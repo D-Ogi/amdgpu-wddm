@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # lab-emerg - the emergency channel to unit A when ssh fails
 
 Twice the lab's sshd stopped accepting connections while the machine itself was healthy (BD-051). A second way in

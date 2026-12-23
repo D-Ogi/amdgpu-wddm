@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the coupled Q10 state-space DPM/CPU governor host test (dpm_ss_test.c) and proves zero
 # floating-point code generation by compiling bc250_dpm_ss.c under BOTH WDK MSVC /kernel AND clang-cl
 # -mgeneral-regs-only. Host-side only: writes exclusively under -Out.

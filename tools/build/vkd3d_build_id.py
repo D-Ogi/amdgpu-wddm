@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The build id of a vkd3d-proton engine: what it must be before the build, and what the build gave.
 
 vkd3d-proton writes `vkd3d_build` into vkd3d_build.h with meson's vcs_tag: the output of

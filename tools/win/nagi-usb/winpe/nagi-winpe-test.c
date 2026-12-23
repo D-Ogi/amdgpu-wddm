@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Offline unit tests for nagi-winpe-core.c covering all BLOCKER, MUST-FIX, and SHOULD-FIX invariants. */
 #ifndef _CRT_SECURE_NO_WARNINGS

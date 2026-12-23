@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the paging journal of paging_journal.c for paging_journal_test.c (BD-235 Q3a).
 
     python generate_paging_journal_test.py <out .inc> [<source root>] [<mutation>]

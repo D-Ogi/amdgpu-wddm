@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Hold d3d11bench results of the system D3D path against the per-application DXVK path.
 
 The M14 bound (D004): on the same workload, settings, clocks and builds, the system path (Microsoft runtime plus

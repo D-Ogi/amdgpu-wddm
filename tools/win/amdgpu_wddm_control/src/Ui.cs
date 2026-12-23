@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Colours, fonts, one scale factor and the few widgets every page uses. The process is per-monitor DPI aware
 // (app.manifest) and the form does no automatic scaling, so every pixel size goes through S() and the fonts are sized
 // in pixels with the same factor; the text scale (Windows "Make text bigger", WU-069) multiplies the fonts only, so

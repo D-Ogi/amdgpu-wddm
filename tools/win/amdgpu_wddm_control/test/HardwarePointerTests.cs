@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the hardware mouse pointer switch of the Graphics page (src/HardwarePointerSetting.cs): the contract
 // with the KMD source and the state catalog, the raw route past the state client, when the switch is shown, the one
 // write of each action, the refusals, the line that shows the stored value, the plain sentences in every language,

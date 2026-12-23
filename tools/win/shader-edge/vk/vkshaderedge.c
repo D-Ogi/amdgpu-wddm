@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vkshaderedge: shader edge cases on a Vulkan driver, each one with a result that the GPU computes and the host
  * checks. The programs are HLSL compiled by DXC with -spirv. They use DXC's inline SPIR-V attributes to emit exact

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile/run the KMD object index (driver/kmd/object_index.h) against its host test."""
 import argparse, pathlib, subprocess
 p=argparse.ArgumentParser();p.add_argument('--out',required=True);a=p.parse_args()

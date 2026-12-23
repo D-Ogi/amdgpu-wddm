@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Programs of the record bench variant as DXBC containers, from recordbench.hlsl next to this file. Output of fxc
 // from the Windows SDK 10.0.26100 (bin\10.0.26100.0\x64\fxc.exe, SHA-256

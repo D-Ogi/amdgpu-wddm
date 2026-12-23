@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <stdlib.h> of the stage C runtime (crt.h). The memory functions use the arena of crt_init. */
 #ifndef CRT_STDLIB_H
 #define CRT_STDLIB_H

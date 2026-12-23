@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract one named C array from a reference-only import, verbatim.
 
 The imports in driver/amdgpu-import/ are byte-identical kernel files. Two of them, gfx_v10_0.c and

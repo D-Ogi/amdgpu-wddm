@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of spi_read.ps1 with the flashrom dummy programmer. No hardware, no device.
 # The dummy programmer emulates a 16 MiB chip (W25Q128FV) with a known content: a synthetic image, or a saved
 # read when -Image names one. It proves the logic of the read tool with a programmer that is not the CH341A:

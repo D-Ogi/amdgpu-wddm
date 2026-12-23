@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // BD-296 part (b): the compositor report of the router in dwm.exe (BC250_ESCAPE_SET_DESKTOP_COMPOSITOR,
 // driver/kmd/bc250kmd_escape.h). At each desktop decision the router tells the kernel driver which UMD composes:

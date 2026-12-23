@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // shader-container: DXBC container reconstruction from the D3D12 DDI shader payload, engine-ddi's native shader
 // intake; see shader-container.h for the contract and the provenance, README.md for the deviations from the D3D11
 // code.

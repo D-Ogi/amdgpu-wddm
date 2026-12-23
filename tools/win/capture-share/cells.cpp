@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // cells.cpp - the protocols of the shared-resource, keyed-mutex and fence cells (parent = creator, peer = opener),
 // the local wait controls, the harness cell, the headless capture-oracle check and the self-test.
 //

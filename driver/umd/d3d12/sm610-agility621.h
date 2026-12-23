@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Agility SDK 1.621 (D3D12SDKVersion=621) and Shader Model 6.10 DDI constants and POD capability payloads.
 //

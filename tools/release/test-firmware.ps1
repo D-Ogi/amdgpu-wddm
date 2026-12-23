@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the firmware download, under Windows PowerShell 5.1 like the installer (called by test-dryrun.ps1).
 # Uses the package's own common.ps1 and manifest.json; writes only under -WorkRoot, installs nothing.
 #   powershell -File tools\release\test-firmware.ps1 -Installer <package>\installer -Manifest <package>\manifest.json -WorkRoot <dir>

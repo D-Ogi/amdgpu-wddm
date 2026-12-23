@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The display-start state of one adapter start (BD-341). It says what the start found on the display side, and every
 // part of the driver that depends on it reads this one value: the start sequence (pnp.c), the memory layout (vram.c),
 // the connector and its child reports (connector.c), the DCN stop (dcn.c), the D0 restore (power.c), the PnP release

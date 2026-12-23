@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Focused offline host test for Agility SDK 1.621 DebugBreak flags in generic-programs.cpp, linked against the
 // native engine-ddi.lib (no GPU, fake ID3D12Device10 + fake partial-graphics engine functions):
 //   1. SO-to-PSO mapping (0x80 -> 0x20 ALWAYS_BREAK, 0x100 -> 0x40 FORCE_NOP) for generic graphics and compute.

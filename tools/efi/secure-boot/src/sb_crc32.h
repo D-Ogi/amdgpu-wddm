@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * CRC-32 of the UEFI tables (UEFI Specification 2.10, "EFI_TABLE_HEADER": CRC32 is the standard CRC-32 of the table
  * with the CRC32 field set to zero). The same algorithm as EFI_BOOT_SERVICES.CalculateCrc32; a pure function, so the

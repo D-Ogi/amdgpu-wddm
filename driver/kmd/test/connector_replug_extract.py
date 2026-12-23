@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the production replug request and its escape wrapper for a CPU-only test."""
 import argparse
 from pathlib import Path

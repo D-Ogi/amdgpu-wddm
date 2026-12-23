@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # compute/hip - HIP for gfx1013 on this driver
 
 Milestone M16, gate G5, route B of `docs/design/m16-hip-route-b.md`: our own thin HIP runtime on our

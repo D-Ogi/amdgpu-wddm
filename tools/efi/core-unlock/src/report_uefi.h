@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The UEFI binding of the read-only report (cu_report.h): it collects the input from the firmware, writes the text
  * to the report file beside the image and prints it on the console. It reads only. The one write is the report

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM029 - burst-capable BGP1, durable rollback
 
 Candidate exact164 source933f383, SYS9B9B99D3. Previous exact163 remains available;162 rollback retained. BGP1 uses bounded ready-or-busy admission (M660), only genuine GPU fences complete work. Before lab launch require exact artifact gates, current baseline health, independent review and exclusive slot.

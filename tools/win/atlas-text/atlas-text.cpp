@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-208 oracle: the glyph atlas of a Skia text renderer on the installed D3D11 driver, with no window. Chrome's GPU
 // process (CEF in the Steam client) draws text from an alpha-only atlas that it fills with many small uploads of glyph
 // images; ANGLE's D3D11 back end turns GL_R8 into DXGI_FORMAT_R8_UNORM and GL_ALPHA8 into DXGI_FORMAT_A8_UNORM, and a

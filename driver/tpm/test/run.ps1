@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Builds and runs the host test of the CRB state machine (crb_test.c) with the address and undefined-behaviour
 # sanitizers of the llvm-mingw clang of the workspace. The bridge test (crb_bridge_test.c) needs the TPM core and
 # is built by ..\core\build.ps1.

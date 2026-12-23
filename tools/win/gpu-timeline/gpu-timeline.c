@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // gpu-timeline.exe - GPU block activity and command-processor state over time, sampled through bc250rd.sys
 // (H12 instrument: how much of the GPU's "busy" time is the CP held in waits rather than shader work).
 //

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-181: the rule that tells a closure of the driver's own from a choice of a person, the notice card it feeds,
 // and the one action that reverts every such closure. The rule is compared with the release installer's own table
 // (tools/release/installer/common.ps1, $script:DriverClosures and Get-DriverClosure), so a value, a record or a

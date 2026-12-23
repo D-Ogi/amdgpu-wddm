@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Baseline DLLs and disabled router admission must precede this drain.
 function Stop-HostedDwmBeforeInterop {
  param([Parameter(Mandatory)][string]$Directory)

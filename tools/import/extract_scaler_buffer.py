@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Extract DCN20 line-buffer accounting used by DCN201, without MMIO code."""
 import argparse
 import hashlib

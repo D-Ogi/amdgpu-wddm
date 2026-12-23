@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // User mode only (installer worker). Transfer records of the state catalogs of earlier released packages
 // (driver/state/history, catalog_history.generated.h). The KMD never reads such a record: the worker maps it into a
 // record of the current catalog by setting name, as an update in place reads the generation of an earlier catalog.

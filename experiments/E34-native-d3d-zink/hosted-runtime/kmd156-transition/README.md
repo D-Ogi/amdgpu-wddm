@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD156 allocation identity diagnostic transition
 
 Status: staged and syntax/hash checked, but withheld before execution. The

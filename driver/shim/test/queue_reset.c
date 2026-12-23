@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host check of the per-queue resets of driver/shim/bc250_gfx.c (bc250_gfx_reset_kcq and

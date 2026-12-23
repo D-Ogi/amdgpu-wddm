@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The DXBC programs of d3d11shaderedge.cpp, one header per program from gen\ (build.ps1 -Regenerate makes them;
 // gen\shaders.txt records the compiler and command of each).
 #pragma once

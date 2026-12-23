@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of stick-env.ps1. No stick, no lab. Usage: stick-env.test.ps1 -Work <empty directory for test files>
 # It writes blocks into -Work so that a caller can compare them with `grub-editenv <file> list` (see README).
 param([Parameter(Mandatory)][string]$Work)

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DPM state of one adapter (dpm.c, docs/design/dpm.md). The policy is driver/shim/bc250_dpm.c; this is
 // what the miniport keeps around it: the governor thread, the busy accounting the submit path feeds, the
 // guard's persistence and the telemetry snapshot.

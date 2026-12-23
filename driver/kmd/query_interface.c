@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DxgkDdiQueryInterface of the full table (BD-410). The one place that decides which interface this adapter gives
 // to dxgkrnl and to other kernel clients. Today that is GUID_DEVINTERFACE_OPM version 1 (opm.c); every other
 // request is answered with STATUS_NOT_SUPPORTED, which the DDI requires for an interface the miniport does not

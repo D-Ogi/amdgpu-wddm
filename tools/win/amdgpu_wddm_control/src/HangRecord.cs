@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The driver's hang record, as a bug report shows it (BD-168, GitHub #40).
 //
 // The record is a SUBKEY of the driver's Parameters key (driver/kmd/guard.c GuardRecordHangRecovery), so a report

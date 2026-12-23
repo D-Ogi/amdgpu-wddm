@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The setup's support file (WU-067): a zip the user saves and decides whether to send. It holds the engine's events,
 // terminal results, console output and log of every run of this window, and a summary, all in English and passed
 // through the Redactor (no user or computer name). Nothing is uploaded.

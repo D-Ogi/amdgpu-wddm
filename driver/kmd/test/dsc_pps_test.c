@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for pure-integer VESA DSC 1.2a RC parameter solver, 128-byte PPS packer,
 // and DP 1.4 PPS SDP builder (driver/shim/bc250_dsc_pps.c).
 // Golden expectations match Linux v7.3 drm_dsc_compute_rc_parameters + drm_dsc_pps_payload_pack + rc_calc_fpu.c.

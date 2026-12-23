@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The running-release witness (GUI plan F-VER and G-VER; format: docs/gui/interfaces.md section 1): a record that the
 # driver started in THIS boot is the KMD of one named release package. Written by install.ps1's verify step and by the
 # start-confirm task, which runs from <install root>\tools; read by the control application. Windows PowerShell 5.1

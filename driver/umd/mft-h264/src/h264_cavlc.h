@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // CAVLC residual coding and the macroblock layer (ITU-T Rec. H.264 clauses 7.3.5 and 9.2).
 //

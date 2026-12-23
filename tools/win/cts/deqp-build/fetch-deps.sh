@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Fetch the external sources of VK-GL-CTS vulkan-cts-1.4.6.2 into <source tree>/external.
 #
 #   fetch-deps.sh <source tree> [seed dir]

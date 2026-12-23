@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Ask amdgpu what a user-mode driver asks it: every AMDGPU_INFO query of info.json (generated from the UAPI header by
 gen_info.py), raw. Read-only: the INFO ioctl changes nothing. Output: one line per query with the reply as hex words,
 trailing zero words cut. Decoding is left to the PC side, which has the header.

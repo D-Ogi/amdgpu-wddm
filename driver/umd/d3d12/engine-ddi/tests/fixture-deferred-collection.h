@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Ray tracing library fixtures of the deferred collection round trip (test-deferred-collection.h): three DXIL
 // containers (lib_6_3). Copied unchanged below this comment from the output of dxc from the Windows SDK 10.0.26100

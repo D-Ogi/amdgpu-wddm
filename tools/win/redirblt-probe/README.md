@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # redirblt-probe - the DWM redirected-blt handshake from a non-runtime client
 
 One user-mode tool for ADR 0018 Path B after E45, E46 and DWM035 (facts M598, M601, M677): the token-less

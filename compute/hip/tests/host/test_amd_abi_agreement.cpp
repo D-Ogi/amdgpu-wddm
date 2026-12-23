@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_amd_abi_agreement.cpp - our hip/hip_runtime.h against AMD's hip_runtime_api.h.
 //
 // amdhip64_7.def exports most entry points of this runtime unchanged under AMD's names. This test

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The state catalog of a staged package, read from its bytes (BD-322).
 
 Every state reader opens the store only with the catalog it was compiled with (driver/state/windows.c OpenState

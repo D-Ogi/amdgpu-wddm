@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E27: M9 Vulkan inference
 
 Current compute baseline (M414-M415, 2026-09-24):

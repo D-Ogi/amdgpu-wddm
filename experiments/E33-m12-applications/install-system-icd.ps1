@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root='C:\BC250\m12\system-icd')
 $ErrorActionPreference='Stop'
 $icd='C:\BC250\m10\wsi-final\radeon_icd.json'

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Exact-rational CPU analysis; normalization is a hypothesis, not a GPU witness.
 
 Limited-range inverse: Microsoft Recommended 8-Bit YUV Formats for Video

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* kmt_memory.c - allocation, GPU address, residency and the host mapping.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, section 3.3. The call order is our own

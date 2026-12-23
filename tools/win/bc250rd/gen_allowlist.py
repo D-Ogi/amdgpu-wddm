@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate allowlist.h and reglist.txt for bc250rd from the Linux reference sweep (experiment E03).
 
 Only registers that were read on unit A under Linux, before any driver, without harm are allowed:

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Development PC, read-only: the SYS and CAT of a package are signed by the certificate the package carries.
 # Chain trust is not asked for here (the lab test root need not be trusted on this PC); the signer identity is.
 # -Certificate defaults to the package's bc250-lab-test.cer; a release package passes its payload\cert file.

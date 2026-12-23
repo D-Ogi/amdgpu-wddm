@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Provenance gate of the release payload: every file says where it comes from, and a machine checks it.
 
 Each entry of `files` in release-sources.json carries exactly one of:

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The H.264 encoder Media Foundation transform of the package (M15.11): the file the installer puts on the computer
 # and the registry it writes, so that Game Bar, Windows Camera and Chromium find the transform.
 # driver/umd/mft-h264/INSTALL.md is the specification. This is its route A, machine wide, which is the shape

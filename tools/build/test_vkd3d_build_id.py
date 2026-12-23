@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The vkd3d build id gate: an engine whose git describe failed must not build, and the release must not take it.
 
 Each case makes a small git repository with the vcs_tag block of vkd3d-proton's meson.build. The negative

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$env:BC250_ROOT,[Parameter(Mandatory=$true)][string]$Out)
 # The commit of the display path on the connector route, through Bc250CommitVidPn, with the actual text of
 # display.c. The current text must pass. Each mutation of the commit branch of ConnectorVidPn must fail by a

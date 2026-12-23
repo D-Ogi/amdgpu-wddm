@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_kpack.cpp - the code objects of HIPK modules, out of .kpack archives (AMD ABI face only).
 //
 // A ROCm multi-architecture build (TheRock, RFC0008) keeps no device code in the host binary.

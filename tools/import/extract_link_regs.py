@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Generate the finite PHY-A/PLL0 ATOM register policy from original AMD names.
 
 PROVENANCE: Linux AMD display headers, MIT, 7d0a66e4.

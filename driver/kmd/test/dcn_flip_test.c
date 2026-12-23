@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual-source host test. MMIO model delays lock acknowledgement independently
 // of the request and latches HIGH on LOW. No claim about physical DCN timing.
 #include <stdio.h>

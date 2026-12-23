@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the sustained raise's lines in the driver log (dpm_sustain_log.h, BD-336). The log summary must show
  * whether the rule is on in every read, also before the rule chose anything, because the start line goes out of the
  * KMD log ring within seconds of the boot. The format strings are dpm.c's own: run_dpm_sustain_log.ps1 reads them

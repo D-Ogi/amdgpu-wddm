@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The FSR 4 identity answer: the kernel binding (docs/design/fsr4-identity.md).
 //

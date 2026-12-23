@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The case fan
 
 Unit A has one case fan. The board turns it, not our driver. A Nuvoton NCT6686D hardware monitor on the

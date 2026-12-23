@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prepares a folder for an installation without network (GUI plan WU-051, G-OFF; the setup window's --prepare-offline,
 # or prepare-offline.cmd): this package and the GPU firmware files, each SHA256 checked, in one folder. On the BC-250,
 # install.cmd (or the setup window) started from that folder takes the firmware from its firmware\ folder and needs no

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of a built package on a computer WITHOUT a BC-250 (the development PC): the dry runs of install and
 # uninstall must run every check, refuse cleanly and change nothing. Never run the real install here.
 #   pwsh -File tools\release\test-dryrun.ps1 -Package <unpacked package folder> [-WorkBase <dir>] [-Parallel <n>]

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Nagi wallpaper (after a successful install the wallpaper is set, unless the person cleared
 // the box of the installer). The installer only records the choice: HKLM\SOFTWARE\amdgpu-wddm\Release Wallpaper
 // (DWORD 1 or 0) and WallpaperStamp (REG_SZ, one value per install). This application sets the picture, in the

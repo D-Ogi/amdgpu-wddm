@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build driver/kmd/gdi_kernels.cl for gfx1013 and generate driver/kmd/gdi_kernels.generated.h.
 
 The seven GDI compute kernels (docs/design/gdi-hw-accel.md, increment 2) ship inside the miniport as

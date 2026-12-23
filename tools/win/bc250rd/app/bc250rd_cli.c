@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // bc250rd_cli - reads the registers listed in reglist.txt through bc250rd.sys and prints them in the format
 // of the Linux sweep logs ("<ip>.<name> <offset> <value>"), so that the two can be compared line by line.
 //

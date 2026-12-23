@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Requested map audit checkpoints
 
 BC250_HOST_AUDIT=1 enables the instrumented Zink path. Set BC250_AUDIT_MARKER to

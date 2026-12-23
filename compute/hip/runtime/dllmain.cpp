@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // dllmain.cpp - the entry point of amdhip64.dll.
 //
 // It does nothing on purpose. The device must not be closed here: DllMain runs under the

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract actual WddmStop cancellation/detach/flush order; inject a late DPC."""
 from pathlib import Path
 import sys

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Embedded 192x192 Nagi reactive portraits, 4-frame Setup idle animation,
  * 4-pose F9 Holiday reactive portraits, and 192x432 full-body pan strips

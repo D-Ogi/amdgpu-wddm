@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/contract/bc250_shared_resource.h - the one writer and the one reader of a shared resource in the
  * ENGINE LAYOUT form (BD-373 step 3).

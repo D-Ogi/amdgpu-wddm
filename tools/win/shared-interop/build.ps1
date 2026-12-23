@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds shared-interop.exe (BD-373, the D3D11-to-D3D12 shared resource probe) like tools\win\capture-share\build.ps1:
 # headers and import libraries from the SDK NuGet packages under -Kits, the C runtime of the installed Visual Studio,
 # temporary files under scratch\tmp. The compiler is clang-cl with lld-link of LLVM 23.1.4 (tools\build\umd-compiler.ps1:

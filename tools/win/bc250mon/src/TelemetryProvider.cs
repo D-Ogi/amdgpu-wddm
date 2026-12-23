@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The GPU telemetry line (2026-09-30): Tctl, GPU load, GFX clock and VRAM in use, cheap enough
 // to stay on the screen during a game. The desktop is composed on the CPU by DWM, so repaints are the expensive
 // part: a 230x22 heartbeat window repainted every 250 ms ran through trials 139/140 with DWM at 28 % of the

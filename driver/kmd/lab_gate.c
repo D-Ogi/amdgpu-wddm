@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-167. The runtime gate for the lab-only raw escapes (see lab_gate.h). Compiled to nothing in the release
 // flavour: the whole translation unit is behind AMDGPU_WDDM_LAB_FLAVOUR, which only driver\kmd\build.ps1 -Lab sets.

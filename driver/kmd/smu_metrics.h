@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The SMU metrics table as the miniport keeps it (smu_metrics.c, docs/design/dpm.md "Power reading"): the page the
 // firmware writes into, the gate, the reader and the published snapshot. The rules are driver/shim/bc250_smu_metrics.c,
 // which has no Windows in it; the messages go through the one SMU owner (smu.c SmuReadMetrics).

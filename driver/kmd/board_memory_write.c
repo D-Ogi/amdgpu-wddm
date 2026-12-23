@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BC-250 ABL memory setting. A runtime block self-check gates every transaction.
 #include "bc250kmd.h"
 #include "board_memory_detect.h"

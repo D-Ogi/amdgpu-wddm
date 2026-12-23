@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Merge the per-batch results of run-batch.ps1 and compare them with a reference run.
 
     python summarize.py RESULTS_RUN_DIR --cases lists/sparse-resources.txt [--reference REF_RUN_DIR]

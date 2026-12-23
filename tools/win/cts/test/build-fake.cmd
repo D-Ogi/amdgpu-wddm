@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem Builds fake-deqp.exe, the stand-in for deqp-vk.exe that run-tests.sh drives. The source is next to this
 rem script and the output goes where the caller says, which must be outside drive C: and outside this repository.

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The parts of the TPM engine that only its own files use. */
 #ifndef BC250_TPM_ENGINE_INTERNAL_H
 #define BC250_TPM_ENGINE_INTERNAL_H

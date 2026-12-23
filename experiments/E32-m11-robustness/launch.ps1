@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$RunId='control-01',[int]$DurationSeconds=86400,[int]$MaxCycles=0)
 $ErrorActionPreference='Stop'
 if(@(Get-ScheduledTask 'BC250-M11-*' -ErrorAction SilentlyContinue | Where-Object State -eq 'Running').Count){throw 'Another M11 task is active'}

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\wddm-level",[switch]$NoClamp,[switch]$WithLevel23)
 # Host control of wddm_level.h (ADR 0019 stage B4): the WDDMVersion of a start from the WddmVersionCap setting.
 # The header under test is copied next to the build, so that a negative control changes the copy and never the

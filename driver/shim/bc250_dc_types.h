@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Fixed-width types for portable DC planners in host and WDK builds.
 #pragma once
 #include "bc250_atom_types.h"

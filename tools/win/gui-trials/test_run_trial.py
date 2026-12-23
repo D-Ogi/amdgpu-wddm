@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline host-runner contract tests. No target, credentials, UI or network."""
 import importlib.util
 import json

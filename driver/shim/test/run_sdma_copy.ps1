@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the SDMA copy/fill packet check: does bc250_sdma_copy.c write exactly what
 # amdgpu's sdma_v5_0_emit_copy_buffer()/emit_fill_buffer() would (ADR 0013), dword for dword,
 # splitting where amdgpu_copy_buffer()/amdgpu_ttm_fill_mem() would split. Host-side only: nothing

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build-time metadata from the control application's pure catalog. No Windows settings are read.
 function New-SystemTuningManifest([string]$CoreModule) {
     Import-Module -Name $CoreModule -Force -Scope Local

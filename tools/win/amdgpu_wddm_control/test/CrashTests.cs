@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-174: the record a process-fatal exception leaves behind, and the background work items that no longer take
 // the window with them. The window had vanished once with no event anywhere (see Crash.cs for the exit paths that
 // were read), so what matters here is that the record is written whatever the exception does, and that a failing

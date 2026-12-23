@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // DDI entries of one device on several threads at once, without a GPU. DeviceEngineScope binds each
 // thread and excludes none of them; the hosted callbacks of those threads run through one bridge at the
 // same time, with runtime callbacks in flight on all of them; the heap imports admit owner scopes and

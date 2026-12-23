@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Settings and records use the common state ABI. No service paths are rebuilt.
 #pragma once
 #include "../../../driver/state/client.h"

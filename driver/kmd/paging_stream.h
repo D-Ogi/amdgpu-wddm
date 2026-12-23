@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Portable page-wise paging builder. Callback emits existing AMD packets; no opcodes here.
 #pragma once
 typedef unsigned long long PAGING_U64;

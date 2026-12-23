@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the two hardware-monitor host tests, and compile-checks the policy with the kernel flags.
 #
 #   hwmon_test.c         the policy (driver/shim/bc250_hwmon.c): the access sequence, the read allowlist, the

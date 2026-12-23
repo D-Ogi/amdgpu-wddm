@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Per-game compatibility settings in plain groups (WU-028) over the existing D3D12 switches (F-PROF), with the origin
 // of each value (WU-015: driver default, recommended by the installer, this game). A group the user does not touch
 // keeps its exact tokens, partial groups included, and names the app does not know are always kept (A6, G-PROF): an

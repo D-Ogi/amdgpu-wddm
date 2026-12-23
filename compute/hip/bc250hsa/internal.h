@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* internal.h - what the translation units of bc250hsa share.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md. Nothing here is public: the public

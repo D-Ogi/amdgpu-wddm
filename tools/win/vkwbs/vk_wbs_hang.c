@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* vk_wbs_hang: a timeline semaphore wait-before-signal test for a Vulkan ICD (BD-200).
    Usage: vk_wbs_hang_64.exe [--icd <absolute path of the ICD DLL>] [results file]
    With --icd the DLL is loaded directly through vk_icdGetInstanceProcAddr (interface version 5), without the

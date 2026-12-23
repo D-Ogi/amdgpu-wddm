@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure-integer VESA DSC 1.2a rate-control solver, PPS packer, and DP 1.4 PPS SDP builder.
 // Follows Linux v7.3 drm_dsc_helper.c, rc_calc_fpu.c, rc_calc_dpi.c, and dcn20_dsc.c (MIT).
 #include "bc250_dsc_pps.h"

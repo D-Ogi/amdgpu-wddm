@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // AMD DP MSA vectors and failure injection. MMIO and time are local models.
 #include <stdio.h>
 #include <string.h>

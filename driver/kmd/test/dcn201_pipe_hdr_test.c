@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for Wave D1b DCN 2.01 OPP/FMT0 10-bit, CM0/1+MPCC_OGAM0/1 bypass,
 // and PHYPLLA_PIXCLK_RESYNC_CNTL deep-color divider. Plain C, local MMIO model.
 #include <stdio.h>

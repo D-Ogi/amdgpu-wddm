@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # driver/
 
 The driver stack of this repository. State and limits of each part are in the top-level README's status table and

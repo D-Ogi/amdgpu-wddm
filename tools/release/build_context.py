@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Content-based build context. No persistent timestamp cache and no build/tool probes.
 
 The only optional executed probe is vswhere, bounded to 15 seconds. The receipt

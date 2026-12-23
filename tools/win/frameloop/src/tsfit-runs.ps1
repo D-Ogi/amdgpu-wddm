@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host check of --ts-hz and the fitted clock origin (BD-056 interim lever).
 #
 # The point of the check: on this machine the driver's own GetClockCalibration is sound, so a run with --ts-hz

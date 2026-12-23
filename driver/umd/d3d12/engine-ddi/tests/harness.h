@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // engine-ddi-harness: plays the D3D12 runtime and the native12 shell against the real engine DLL on the
 // development PC. It proves the positive paths the shell integration needs: table composition, heap and resource

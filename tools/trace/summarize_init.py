@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Turn the amdgpu register trace of experiment E03 into a readable, ordered init sequence.
 
     python tools/trace/summarize_init.py [evidence dir] > docs/init-sequence-unitA.md

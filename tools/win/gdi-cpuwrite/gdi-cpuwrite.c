@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // What the processor pays to reach the memory this driver gives a CPU-visible surface. Trial 5 of the GDI
 // hardware acceleration trials (evidence/windows/2026-10-26-gdi-c15-r6): the kernel GDI fallback and every staging
 // copy of the CDD run on the processor, so no document may call that memory "shared DRAM" without a number beside it.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #define BC250_GPU_PROBE_NO_MAIN
 #include "gpu-residency-probe.c"
 static unsigned checks,failures;

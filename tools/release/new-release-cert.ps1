@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Creates the release test-signing certificate for tester packages, once, outside the repository.
 # The private key stays in a private directory outside the repository and never enters a package or a commit: build-release.ps1
 # signs with the PFX there and copies only the public .cer into the package. The release certificate is separate from

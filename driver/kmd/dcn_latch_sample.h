@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Read-only brackets for the BD-223 lock experiment, not a retirement proof.
 #pragma once
 #include "display_io.h"

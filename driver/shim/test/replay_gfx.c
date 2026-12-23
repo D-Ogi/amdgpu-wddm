@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host replay of amdgpu's GFX10 CP/KIQ and SDMA bring-up on unit A (milestone M5 part B, ADR 0002).

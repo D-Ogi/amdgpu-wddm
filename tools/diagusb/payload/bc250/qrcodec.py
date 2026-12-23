@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Pack a diagnostic summary into QR-sized text chunks and back.
 
 Format of one chunk (all characters are in the QR alphanumeric set, so codes stay small):

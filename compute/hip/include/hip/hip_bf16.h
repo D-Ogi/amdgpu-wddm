@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_bf16.h - the bfloat16 type of the BC-250 HIP runtime (M16, route B, step 3).
 //
 // Why it exists: ggml-hip includes this header unconditionally (ggml/src/ggml-cuda/vendors/hip.h)

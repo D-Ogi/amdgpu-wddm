@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Pick a short smoke list for the first lab call: per sparse_resources group (buffer: per buffer subgroup)
 the fastest case that passed on the reference host, excluding device_group variants (one physical device
 on unit A). Mustpass order.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-223: the admission and the scaler plan of multiplane-overlay plane 0 (dcn_plane.h). No register access.
 #include "dcn_plane.h"
 #include "plane_format.h"

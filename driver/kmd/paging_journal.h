@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // The paging journal: the last BC250_PAGING_JOURNAL_ENTRIES page table updates, virtual fills and transfers,
 // TLB flushes and allocation destructions VidMm asked this driver for, in one fixed-layout nonpaged ring

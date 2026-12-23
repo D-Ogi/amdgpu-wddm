@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD153 diagnostic transition preparation
 
 Status: initial deployment and hosted GPU regression recorded in M603. The revised readiness/worker flow below has not repeated the installation; explicit rollback remains unexecuted.

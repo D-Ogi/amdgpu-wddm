@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Mutation controls over a preserved completed trial; no lab operations."""
 import importlib.util
 import json

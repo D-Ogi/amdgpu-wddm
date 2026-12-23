@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # amdgpu-wddm tester uninstaller, v0. Run uninstall.cmd as administrator (from the package folder or from the
 # install root). Removes everything install.ps1 added and puts the GPU back on Microsoft Basic Display Adapter.
 # -DryRun prints every change without making it. Nothing is asked: running this IS the answer,

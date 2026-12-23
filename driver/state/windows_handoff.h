@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include <windows.h>
 // Installer worker only. Requires LocalSystem; fixed DriverData hierarchy.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GFX10 CP DMA copy emitter
 
 Bc250EmitGfxCopy builds ME DMA_DATA packets for the presenting GFX node. It follows

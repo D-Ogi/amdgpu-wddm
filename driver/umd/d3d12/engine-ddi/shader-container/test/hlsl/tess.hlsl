@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hs_5_0/ds_5_0 with patch-constant signatures, compiled three times: /D TESS_TRI, /D TESS_QUAD, /D TESS_ISOLINE.
 // The patch constants carry SV_TessFactor and SV_InsideTessFactor (none for isolines) next to user data, and
 // the hull program's output control points use other registers than its input control points.

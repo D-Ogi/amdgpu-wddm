@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Recovery page's I/O: the snapshot the rules of Recovery.cs look at, and the elevated helper that executes one
 // plan. The helper is this exe started with --action <name> (one UAC prompt per action); it plans again from its own
 // snapshot, so the window's earlier check is never trusted, and then:

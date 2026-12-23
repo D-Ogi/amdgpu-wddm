@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* POSIX stand-in for the libtpms build on Windows: the TCG code asks a POSIX system for the byte-order helpers. The target is little endian
    and the helpers are pure arithmetic, so no system call is involved. */
 #ifndef BC250_POSIX_NETINET_IN_H

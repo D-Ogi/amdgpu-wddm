@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The parts of an X.509 certificate (RFC 5280, section 4.1) that the image check needs: the signed part, the
  * names, the serial number, an RSA public key, the signature, and the cA flag of the basic constraints (section

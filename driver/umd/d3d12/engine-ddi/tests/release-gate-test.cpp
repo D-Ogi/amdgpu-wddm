@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The release gate of heap memory, linked against the native engine-ddi.lib (no harness macro), the way the
 // shell's DLL links it. No engine, no GPU: the test builds a DeviceContext and one engine queue by hand and
 // drives the state word the way submit_locked does (queue.cpp:17-32), so that the retirement decisions can be

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* A model of the NCT6686D's EC window, for the two hardware-monitor host tests. Plain C: no Windows, so the
  * shim test and the native test share exactly one model of the chip.
  *

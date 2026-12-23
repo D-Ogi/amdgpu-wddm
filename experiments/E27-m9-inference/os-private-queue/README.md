@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Paging queue storage reserved by builders
 
 Plan2026-09-24, written before candidate133 hardware deployment/testing.

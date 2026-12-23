@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD161 diagnostic transition
 
 Exact source6c93d74/SYS40F7916F, version0.7.161.1; rollback160/SYS8E676C81.

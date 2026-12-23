@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds Microsoft's KMDOD sample (kernel-mode display-only WDDM driver) UNMODIFIED from a checkout outside this
 # repository, with our INF that matches only PCI\VEN_1002&DEV_13FE, and test-signs the package.
 # The sample is MS-PL licensed and is an instrument of this experiment, not part of our driver.

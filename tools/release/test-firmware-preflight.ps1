@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of firmware-preflight.ps1 (BD-325): the dry-run reading of the installer's GPU firmware preflight line.
 # The lines are in the form install.ps1 Add-Check 'GPU firmware' writes them. The hosts come from the firmware
 # url_templates of release-sources.json, the source of the package manifest. No network.

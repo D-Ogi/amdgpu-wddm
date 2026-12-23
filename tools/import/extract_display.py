@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reproduce the AMD MIT function extracts used by the HDMI shim (Linux v6.18).
 
 --import-linux PATH copies the named reference sources once. --check never writes.

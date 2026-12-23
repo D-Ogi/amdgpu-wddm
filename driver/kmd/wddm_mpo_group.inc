@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Included by wddm.c below the flip state machine block: the I/O half of the two-plane Check3 preflight (BD-223
 // Part Y). The translation of the two WDDM planes (WddmMpo3GroupDescribe) is in that block, where the flip host

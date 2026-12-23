@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build a device conformance client without executing it on the build host.
 # The operator runs the executable with a bounded lab supervisor.
 param(

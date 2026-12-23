@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One command for the standard validation set of a release train.
 
     python tools/win/train-validate/validate.py run --package <package dir> [--arms all] [--out <dir>]

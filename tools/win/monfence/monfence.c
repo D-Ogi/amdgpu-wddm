@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // monfence - positive control for a WDDM 2.0 monitored fence written by the GPU itself (stage A0 of
 // scratch\m15\offgpu\wddm-uplift\REPORT.md section 3), on our KMD, before the ICD relies on it (stage A2).
 //

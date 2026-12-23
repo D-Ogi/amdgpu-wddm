@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Interrupts (milestone M6, ADR 0007): the IH ring of the GPU's interrupt controller and the miniport's interrupt and
 // DPC routines.
 //

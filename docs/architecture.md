@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Architecture
 
 Nagi (`amdgpu-wddm`) is an open Windows 11 WDDM driver for AMD GPUs. Applications call the standard Windows Direct3D 12,

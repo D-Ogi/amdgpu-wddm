@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the host test of the 64 KiB page table code of vidmm.c (vidmm_64k_test.c): the production
 # functions, extracted, with the production shim translation linked in. Host only.
 #

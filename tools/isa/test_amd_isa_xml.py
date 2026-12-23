@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests for amd_isa_xml.py over a small file in the schema of AMD's machine-readable ISA.
 
 python -m unittest discover -s tools/isa

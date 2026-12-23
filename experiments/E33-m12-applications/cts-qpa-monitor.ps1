@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Incremental QPA state used by the prospective batch runner. No process launch here.
 function New-CtsQpaMonitor([string[]]$Cases,[long]$NowMs=0) {
  $expected=[Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // diag_collect.h - DxgkDdiCollectDiagnosticInfo of the full table (WDDM 2.6), included after the WDK headers.
 //
 // docs/design/collect-diagnostic-info.md is the design. wddm.c sets the member from WDDMVersion 2.6

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 CU mode: 24 compute units (the firmware's harvest, stock) or 40 (all five WGPs of every

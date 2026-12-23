@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Executes the production stored-choice reader, with only the OS query replaced.
 #include <stdio.h>
 #include <string.h>

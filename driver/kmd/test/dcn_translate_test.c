@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "../present_range.h"
 #include "gdi_private.h"
 // Host controls for the supplied DCN address geometry. All windows are synthetic,

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of set_timings.h: the decision of one path of DxgkDdiSetTimingsFromVidPn
  * (docs/archive/design/set-timings-from-vidpn.md, "The DDI adapter" and "The mapping of the path fields"). The decision
  * is plain C, so each row of the mapping table runs here with a made-up outcome of the commit interface.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M336 - Capture reservation runtime observation on 0.7.105.1
 
 Hypothesis: the existing shader eviction workload exercises successfully attached reserved capture plans; adapter-lifetime summary counters retain that witness after ring wrap.

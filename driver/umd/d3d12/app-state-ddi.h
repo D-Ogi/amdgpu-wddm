@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // The shell's DDI entries of the application-specific driver state (CORE 0113; app-state.h has the blob): the
 // three CORE 0113 slots, the type 1 answer of

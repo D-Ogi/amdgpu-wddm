@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The board's hardware monitor, read only (docs/archive/design/fan.md). The ASRock BC-250 carries a Nuvoton NCT6686D
 // Super I/O. Its embedded controller turns the case fan from the BIOS "Fan Setting" curve (Standard Mode), and
 // that setting stays as it is. Until this file existed nothing in Windows could read the

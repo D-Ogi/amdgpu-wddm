@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The signature of the user-mode files of a release (BD-160). Dot-sourced by build-release.ps1 and by
 # test-user-mode-signing.ps1.
 #

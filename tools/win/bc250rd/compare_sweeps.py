@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare a Windows bc250rd sweep with the Linux reference sweeps, register by register.
 
     python tools/win/bc250rd/compare_sweeps.py <windows evidence dir> [> comparison.txt]

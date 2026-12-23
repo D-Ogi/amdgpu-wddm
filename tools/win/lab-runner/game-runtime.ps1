@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([switch]$DryRun,[switch]$Offline,[string]$ProfilePath='',[string]$Api='',[ValidateSet('','steam','direct')][string]$Launch='')
 $ErrorActionPreference='Stop';$d=$PSScriptRoot
 if(!$DryRun){. "$d\durable.ps1"}

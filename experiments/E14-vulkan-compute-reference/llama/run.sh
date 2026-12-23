@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E14, the inference half: greedy generation (temperature 0, fixed seed) on the GPU through Vulkan and on the CPU, the
 # GPU run repeated to see whether its output is deterministic, llama-bench, and the amdgpu trace events around one short
 # GPU run (what a kernel driver is asked to do by a real Vulkan compute workload). Output under /tmp/e14/llama (RAM).

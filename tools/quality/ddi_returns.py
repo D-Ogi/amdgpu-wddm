@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The failure statuses a KMD DDI entry can return, checked in the sources against the DDI's return table.
 
     python tools/quality/ddi_returns.py --kmd driver/kmd [--self-test]

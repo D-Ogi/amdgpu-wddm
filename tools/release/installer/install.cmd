@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem amdgpu-wddm tester installer at the root of the package.
 rem   Double-click it:      the setup window opens (setup.exe). It asks for the administrator prompt itself and

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The review oracles (G-CU, G-VER, G-ART): oracle-cu.json, oracle-ver.json and oracle-art.json, written from the plan
 // alone by the reviewer and read where they lie (AMDGPU_WDDM_ORACLE, set by build.ps1 -Oracle); never copied into the
 // repository. The adapters below translate the oracles' field names and fixture vocabulary into this app's inputs and

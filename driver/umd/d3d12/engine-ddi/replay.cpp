@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: deferred command-list replay (replay.h), everything off the encode path: the thread's ring, the
 // worker, waits and drains, descriptor snapshots, set_replay_policy and teardown.
 #include "replay.h"

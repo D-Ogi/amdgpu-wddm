@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Extends the existing queue harness with the actual report/preempt functions.
 // These mocks represent scheduler callbacks; no GPU recovery is claimed.
 #define DXGK_INTERRUPT_DMA_COMPLETED 1

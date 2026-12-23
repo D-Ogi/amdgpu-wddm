@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generic KMD promotion on unit A: freeze an immutable attempt offline, then push it.
 
     python stage.py freeze --package DIR --rollback DIR [--rollback-build DIR] [--mode deploy|rehearsal] [--repo DIR]

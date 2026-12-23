@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # DxgkDdiCollectDiagnosticInfo as the kernel runs it (driver\kmd\diag_collect.c), on the host, with the real builder
 # (diag_info.c). docs/design/collect-diagnostic-info.md is the design; diag_collect_test.c says what the test holds.
 #

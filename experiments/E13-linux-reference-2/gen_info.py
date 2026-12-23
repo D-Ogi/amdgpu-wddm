@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate info.json for info.py from the amdgpu UAPI header: the AMDGPU_INFO query ids, the sub-queries of FW_VERSION,
 SENSOR, VRAM_GTT-like queries and the hardware IP types. No number is typed here; the header is Mesa's copy of the
 kernel's include/uapi/drm/amdgpu_drm.h (<BC250_ROOT>/ref/mesa/include/drm-uapi/amdgpu_drm.h). BC250_ROOT is the

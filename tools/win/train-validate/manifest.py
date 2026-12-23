@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The arm manifest of a release train validation, and the package it is run against.
 
 Nothing here starts a process or reaches the lab: this module reads `arms.json`, reads the package's own

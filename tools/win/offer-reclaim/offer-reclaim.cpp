@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // M14.8 oracle (BD-283): offer and reclaim on the installed D3D11 driver, with no window. Each cycle draws a colour
 // that only this cycle uses, offers the resource, trims the device, waits, reclaims it, and reads the colour back
 // when the reclaim says the content was kept. Three cases:

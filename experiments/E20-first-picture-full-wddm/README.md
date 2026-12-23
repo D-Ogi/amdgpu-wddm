@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E20: a picture under the full WDDM table
 
 Date: 2026-09-22. State: DONE (run 008, M84). Runs 001-008. Follows E19 (stage C, M77, M80).

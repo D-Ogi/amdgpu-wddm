@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* bc250tdr: a controlled TDR on the BC-250 adapter, for the TDR recovery trials.
  *
  * It sends one D3DKMT_ESCAPE_TDRDBGCTRL escape to the adapter with PCI 1002:13FE (D3DKMTEnumAdapters2 and

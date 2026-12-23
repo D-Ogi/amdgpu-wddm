@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host unit tests for shared EFI stage management (tools/release/installer/EfiStage.cs) and Control App
 // integration (EfiStageControl.cs). Uses fake ESP directories, fake BCD outputs, fake UEFI firmware variables,
 // fake TPM witness replies, and fake BitLocker state; never touches real ESP, BCD, NVRAM, or drivers.

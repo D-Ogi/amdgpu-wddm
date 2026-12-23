@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure UEFI boot order model, locale-independent parser, validation, immutable reordering,
 // mismatch/reminder diagnosis and rollback snapshot serialization for Nagi Control App.
 // No WinForms or Win32 calls here; all BCD mutations run through IEfiBcdRunner for offline host testing.

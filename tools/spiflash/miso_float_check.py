@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Negative control: the MISO level the CH341A reads while the flash does not drive SO.
 
 During the command phase of a transaction the flash keeps SO in high impedance, so the bytes read there are

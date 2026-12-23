@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-format.h"
 #include "ddi-video-caps.h"
 #include "../../contract/amdgpu_wddm_surface_format.h"

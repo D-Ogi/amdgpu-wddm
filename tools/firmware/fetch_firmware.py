@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Fetch, verify and push the BC-250's AMD PSP firmware files.
 
 The eight files are linux-firmware's amdgpu/cyan_skillfish2_*.bin. New KMD packages load them from their

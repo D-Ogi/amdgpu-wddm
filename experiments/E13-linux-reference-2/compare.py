@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare two tracefs captures of amdgpu's init (amdgpu_device_rreg / amdgpu_device_wreg events): E03's and E13's.
 
     python compare.py <E03 amdgpu-events.txt> <E13 amdgpu-events-load.txt>

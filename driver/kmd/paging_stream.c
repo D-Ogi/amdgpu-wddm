@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "paging_stream.h"
 
 int PagingStreamBuildEndpoints64(void* context, PAGING_RESOLVE sourceResolve,

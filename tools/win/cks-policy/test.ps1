@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of New-CksPolicy.ps1, Windows PowerShell 5.1 (the ConfigCI cmdlets):
 #   powershell -NoProfile -File tools\win\cks-policy\test.ps1 [-WorkRoot <dir>]
 # Two throwaway certificates are made in memory (no certificate store, no private key on disk). The tool must write a

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250hipblas.dll, its import library, the host test of the matrix multiply and the
 # device test program (M16, route B, step 3). Design docs/design/m16-hip-route-b.md section
 # 4.12; the route and the ten names are compute/hipblas/README.md.

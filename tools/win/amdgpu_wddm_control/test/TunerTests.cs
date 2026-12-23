@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the tuning page's pure parts: the two escape layouts against the header text, the parsers, the curve
 // and processor rules of Tuner.cs (which mirror the driver's), and every plan and refusal of TunerPlan.cs.
 //

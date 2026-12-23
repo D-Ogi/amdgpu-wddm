@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare two PE images byte for byte, apart from the fields a non-/Brepro MSVC link writes afresh on every build.
 
     python tools/build/pe_compare.py <reference.dll> <rebuilt.dll>

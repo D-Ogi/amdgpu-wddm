@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 hardware monitor (Nuvoton NCT6686D) read path. Pure policy: no OS call, no lock of its

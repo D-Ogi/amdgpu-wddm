@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual bounded restore and bugcheck display callbacks."""
 from pathlib import Path
 import argparse

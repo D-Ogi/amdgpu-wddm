@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-181: what the driver closed by itself after an unclean end, the plain-words notice about it, and the one
 // action that opens all of it again.
 //

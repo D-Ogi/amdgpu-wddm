@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* start_record.h - the start record and the AddDevice record of guard.c (BD-122 section), as a level-zero caller
  * reads them in memory.
  *

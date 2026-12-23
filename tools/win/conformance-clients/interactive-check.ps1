@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param(
     # Host check of the lab protocol: drives the client through create-device, create-queue, copy, status, exit with
     # the d3d12queue controller, as the lab runner does. WARP by default. -Mode Bc250 is for the lab only.

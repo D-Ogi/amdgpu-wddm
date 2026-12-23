@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate overlay-group-rerun: run_dcn_overlay.ps1 must give the same result when it runs again in the output
 # directory of an earlier run. The quality suite keeps one output directory for a work tree (the build playbook
 # says to keep the same -Out), so a runner that refuses a directory that it made itself fails the second build of

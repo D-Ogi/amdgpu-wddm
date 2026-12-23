@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // One window of Nagi Control App per person. The first start of the window owns a named mutex in the namespace of its own
 // session (Local\), so a person who is signed in twice through fast user switching still has one window in each
 // session. A later start finds the mutex taken, sets the named event of the first start and ends without a window.

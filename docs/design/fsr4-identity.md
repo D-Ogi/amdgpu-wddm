@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # FSR 4 identity answer
 
 This page is the contract of the per-process answer to AMD's 608-byte identity query. With this answer, a game

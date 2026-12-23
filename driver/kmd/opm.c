@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The Output Protection Manager (OPM) interface of the full table (BD-410 stage 1). dxgkrnl gets it through
 // DxgkDdiQueryInterface (query_interface.c) with GUID_DEVINTERFACE_OPM, version 1. The answers are in
 // opm_policy.h, which says why they are true: a protected output can be created for the one output, and every

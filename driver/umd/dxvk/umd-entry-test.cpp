@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "adapter-config.h"
 #include "../../contract/amdgpu_driver_package.h"
 #include "../../contract/bc250_adapter_identity.h"

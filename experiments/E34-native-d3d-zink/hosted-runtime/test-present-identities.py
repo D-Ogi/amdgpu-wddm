@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Synthetic positive/negative stream controls for runtime surface identity joins."""
 import importlib.util
 from pathlib import Path

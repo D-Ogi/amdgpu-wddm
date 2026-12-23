@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the waiting time for the graphics (src/TdrSetting.cs, the tdr-delay action and the reset): the range
 // and the clamp, the choice list, the one write, the refusals, the plain sentence of the write, and the rule that the
 // chosen number is written and never removed, so that the next installation keeps what the person chose (BD-079).

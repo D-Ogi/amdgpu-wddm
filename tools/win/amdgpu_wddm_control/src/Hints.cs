@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Hints before a disruptive action (WU-060, R5, B11): a recorded game running now (matched by its full path) and
 // Windows' own "busy" state (SHQueryUserNotificationState: a full-screen or Direct3D application, presentation mode).
 // They are hints, not proof: missing history or a process the app cannot inspect never authorizes anything. Every

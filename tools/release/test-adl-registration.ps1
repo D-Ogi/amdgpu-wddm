@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host-only ADL manifest/registry contract. No driver install, HKLM or system DLL writes.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'installer\common.ps1')

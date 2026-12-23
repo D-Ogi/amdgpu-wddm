@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The paging journal (paging_journal.h): who mapped, unmapped, filled, moved or destroyed what, and when, as
 // VidMm's operations reach this driver. Written for the 118/119/151 class of GPU page faults (game-recon
 // bsod-151, REPORT-151.md): a job faulted on 65 pages that a paging buffer had touched 0.3 ms earlier, and

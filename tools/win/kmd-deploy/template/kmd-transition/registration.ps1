@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Graphics registration in the adapter's software (class) key: every UserModeDriver*, Vulkan*, OpenGL*, OpenCL*,
 # D3D*, DXGI* and DirectX* value, captured before the transition and written back after each install in its
 # captured kind, complete, then compared entry by entry. An install writes its own UserModeDriverName (171: three

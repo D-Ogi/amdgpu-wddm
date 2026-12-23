@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile unchanged connector transactions against host boundary fakes."""
 import argparse
 import hashlib

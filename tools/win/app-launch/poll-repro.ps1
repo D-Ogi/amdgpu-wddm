@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The poll of start-confirm.ps1 (the logon task "amdgpu-wddm start confirm"), on its real schedule and read-only, with
 # the time of each step. measure-flash.ps1 runs it next to the start window, to see whether the window's flashes
 # follow the poll. Windows PowerShell 5.1:

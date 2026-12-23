@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # D3D12 cube and mip coverage
 
 This standalone client checks cube subresource copies and views. It uses the

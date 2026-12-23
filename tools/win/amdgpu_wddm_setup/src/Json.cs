@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Small readers over System.Web.Extensions' JavaScriptSerializer: objects come back as Dictionary<string, object>,
 // arrays as object[], numbers as int, long or decimal. Every reader returns null (or the default) for a missing key
 // or another type, never throws: a damaged record reads as "no record".

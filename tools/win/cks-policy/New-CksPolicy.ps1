@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Makes a custom kernel signers policy: a Code Integrity base policy that lets Windows load kernel drivers signed with
 # one certificate while Secure Boot is on. Microsoft Learn, "Custom kernel signers for App Control for Business",
 # https://learn.microsoft.com/windows/security/application-security/application-control/app-control-for-business/design/custom-kernel-signers

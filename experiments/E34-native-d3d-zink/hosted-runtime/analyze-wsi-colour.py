@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare the entire logged client rectangle; no inferred corner masks."""
 import argparse
 import hashlib

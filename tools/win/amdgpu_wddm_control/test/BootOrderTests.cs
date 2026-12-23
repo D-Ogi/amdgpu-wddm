@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host unit tests for UEFI boot order model, locale-independent parser, validation,
 // immutable reorder operations, mismatch/reminder diagnosis, Home status integration,
 // and rollback snapshot round-trip (src/BootOrder.cs). Never touches real BCD or NVRAM.

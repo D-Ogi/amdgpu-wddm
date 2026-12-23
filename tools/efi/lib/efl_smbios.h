@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The SMBIOS table of the firmware, in the form Windows hands the driver ('RSMB' of GetSystemFirmwareTable: an
  * eight-byte header with the version and the length, then the structures). The driver's own identity check,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # rapidcheck-lib.ps1 - builds the vendored RapidCheck library for the property gates, and caches the result.
 #
 # Dot-source it and call Build-Bc250RapidCheck. The property test runners of two components use it

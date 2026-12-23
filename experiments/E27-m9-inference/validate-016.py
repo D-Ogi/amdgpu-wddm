@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate the saved run016 without rerunning GPU work. No hardware access."""
 import hashlib
 import json

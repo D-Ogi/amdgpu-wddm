@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* co_msgpack.c - the MessagePack reader of the NT_AMDGPU_METADATA note.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, section 3.1. It reads maps, arrays,

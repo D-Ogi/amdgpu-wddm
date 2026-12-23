@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate the common state contract. --check is read-only and detects drift."""
 import argparse
 import hashlib

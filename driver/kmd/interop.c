@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GPU DWM interop switches: EnableGpuPresentBlit and EnableCddDwmInterop, on unless set to 0, closed by the
 // driver itself after a boot that died with the path in use.
 //

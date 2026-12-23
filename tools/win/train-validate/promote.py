@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The D3D12 triplet promotion of a train, as one idempotent step.
 
 The promotion itself belongs to `scratch/m15/native-caps001/promote-d3d12.py`, which owns the accepted

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the actual miniport binding of the fan control (driver/kmd/fan.c) and the reader it reads its inputs from
  * (driver/kmd/hwmon.c) on the host, replacing only the Windows kernel primitives, and drives both against the EC
  * model of hwmon_ec_mock.h with the M803 engine. What is under test here is the part the pure-shim test

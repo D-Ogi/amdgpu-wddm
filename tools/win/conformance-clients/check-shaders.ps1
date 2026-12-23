@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Checks the tracked shader headers against the compiler and the record that made them. No device, no lab
 # and no link step, so it belongs in the fast gate.
 #

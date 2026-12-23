@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # vkwbs
 
 A test of the timeline semaphore wait-before-signal contract of a Vulkan ICD (BD-200). One C file over core

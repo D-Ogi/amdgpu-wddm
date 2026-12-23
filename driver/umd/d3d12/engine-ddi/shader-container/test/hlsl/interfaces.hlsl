@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // ps_5_0 with class linkage (interfaces and classes): fxc emits interface declarations and fcall. The
 // reconstruction must refuse it. D3D12 has no class linkage; this is the unsupported-case control.
 

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Base caps template for DXGKQAITYPE_UMDRIVERPRIVATE. WDDM replaces its historical
 // firmware, CU and local memory fields with this session's metadata and geometry.
 //

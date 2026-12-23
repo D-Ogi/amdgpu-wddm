@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pipe 0's scaler and viewport for a desktop source mode smaller than the native timing (display modes, stage A).
 // Plain C over display_io.h: modeset.c runs it with BAR5, driver\kmd\test\dcn_scale_test.c with a register file.
 //

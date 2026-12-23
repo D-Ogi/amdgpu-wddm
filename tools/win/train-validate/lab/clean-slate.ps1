@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The clean-slate installer test (2026-10-06) as three calls: remove everything of amdgpu-wddm from the lab, then
 # install the release fresh from its package. The uninstaller is the INSTALLED one of the release on the lab
 # (lead, 2026-10-08). The C:\BC250 harness stays. Generic: the package name and the directory it was pushed to

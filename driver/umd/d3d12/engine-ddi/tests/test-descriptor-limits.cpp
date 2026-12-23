@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The highest advertised sampler descriptor must be addressable alongside a static sampler.
 #include "test-engine-limits.h"
 #include "fixture-limits-cs.h"

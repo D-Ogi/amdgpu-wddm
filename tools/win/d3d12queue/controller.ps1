@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Directory,
  [ValidateRange(1,64)][int]$Sequence,
  [ValidateSet('create-device','create-queue','copy','status','exit','abort')][string]$Command,

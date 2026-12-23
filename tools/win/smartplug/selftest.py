@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline checks of the plug tool. Touches no network and no real device.
 
     python tools/win/smartplug/selftest.py

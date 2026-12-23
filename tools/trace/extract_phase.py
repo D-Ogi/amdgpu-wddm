@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """List, in order, the register writes (and optionally reads) of one part of amdgpu's init trace, by name.
 
 summarize_init.py gives the big picture; this gives the exact recipe of one step, which is what a driver

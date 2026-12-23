@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Full release sparse section
 
 Use all 19078 cases in external/vulkancts/mustpass/main/vk-default/

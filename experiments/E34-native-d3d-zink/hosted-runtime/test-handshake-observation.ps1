@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\handshake-observation.ps1"
 $good="HANDSHAKE n=1 hr=0x00263005 fmt=87 handle=0x00000001 update=2 ms=12`nSUMMARY ordinal100=1 ordinal101=1 handshakes=1 handshake_hr=0x00263005 handle_kind=global destination_ready=0 first_success=none exit=0`n"

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-090: every register that a call of MmioDcnWrite or MmioDcnWriteEx names is on the list that function admits.
 
 MmioDcnWriteEx (mmio.c) admits g_MmioDcnWriteAllow, the flip registers of M87, and in the lab flavour also

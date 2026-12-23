@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs once, elevated, at the first logon of the lab account (FirstLogonCommands in unattend.xml).
 # Makes the machine reachable without a keyboard: Wi-Fi profile, OpenSSH server with key login, RDP.
 # Every step is independent: a failure is logged and the next step still runs.

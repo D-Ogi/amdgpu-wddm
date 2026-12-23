@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs compare.py over the evidence of run 001; its output is comparison.txt in the evidence directory.
 cd "$(dirname "$0")/../.." || exit 1
 E=evidence/windows/2026-09-21-E10-run-001

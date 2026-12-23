@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // setup.exe --apply <dir> [--wait-pid <n>]: installs one update that the control application downloaded and checked
 // (docs/design/self-update.md). The engine is installer\apply.ps1 of the package this setup.exe belongs to, which is
 // the installed release's kept repair set: the installed release checks the next one. This window asks no question:

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // The DXVK profile source of the per-application settings (app-settings-core.h, Source::Profile): the dxgi.* options
 // of DXVK's own configuration for this process (its app profiles, dxvk.conf, DXVK_CONFIG), as the DXVK engine reads

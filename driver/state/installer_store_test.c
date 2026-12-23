@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Production protected-file adapter with an in-memory Windows file API. Real
 // security-descriptor parsing checks the exact owner and ACEs, without touching
 // a host file, registry key or token. Each storage failure remains distinguishable.

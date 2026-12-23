@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Assert-M14Resize($Result,$Reference) {
  if($Result.result -ne 'measured' -or $Result.exit -ne 0 -or $Result.mode -ne 'window' -or $Result.width -ne 64 -or $Result.height -ne 64 -or $Result.scene_revision -ne 2){throw 'Resize result/settings failed'}
  if(@($Result.scenes).Count -ne 1){throw 'Resize scene missing or duplicated'}

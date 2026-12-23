@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-122: the start record of guard.c (StartRecord in the state store's Data key) and the start path that writes
 // it, compiled on the host against a registry model, a log-ring model and a pool that can refuse.
 //

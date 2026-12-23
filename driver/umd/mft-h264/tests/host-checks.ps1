@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host checks of the H.264 encoder MFT that need no GPU, no Media Foundation and no build: they read
 # the component's own sources and hold the conformance sweep against them.
 #

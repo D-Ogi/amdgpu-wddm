@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """E05, hypothesis H3: did the switch of display drivers change GPU registers?
 
     python compare.py <before> <before2> <after> [more sweeps ...]

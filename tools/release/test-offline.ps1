@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # G-OFF (GUI plan, section 9; WU-051): offline dependency resolution with networking unavailable and the original
 # download removed, on a computer WITHOUT a BC-250. prepare-offline.ps1 builds a prepared folder; install.ps1 dry runs
 # from that folder and from a kept repair set with every download and host probe failing as if the PC were offline

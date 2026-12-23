@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: device context, resolver, table filling with fail-safes and the release sequence.
 #include "internal.h"
 #include "markers.h"

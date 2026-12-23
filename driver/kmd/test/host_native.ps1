@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Bounded, windowless run of a native host test program (BD-235). Dot-source this file, then call Invoke-HostTest.
 # - The child starts without a window, with redirected output, and inherits an error mode without the Windows Error
 #   Reporting and critical-error dialogs (SetErrorMode is inherited by child processes).

@@ -33,6 +33,8 @@ Exit codes: 0 ok, 1 a check failed, 2 usage.
 pwsh -File tools\release\check-release-assets.ps1 -Package <set>\package\release\amdgpu-wddm-tester-<ver> -LocalDir <dist>
 pwsh -File tools\release\check-release-assets.ps1 -Package <set>\package\release\amdgpu-wddm-tester-<ver> -Download
 #>
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param(
     [Parameter(Mandatory)][string]$Package,
     [string]$LocalDir = '',

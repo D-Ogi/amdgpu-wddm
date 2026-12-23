@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // amd_abi_probe.inc - what both HIP headers must agree on, for test_amd_abi_agreement.
 //
 // amdhip64_7.dll exports these entry points of our runtime unchanged under AMD's names, so a

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Adversarial MPO schedules under an explicit double-buffered register model.
 
 This is not a DCN emulator or a hardware/HLK pass. Source checks establish the

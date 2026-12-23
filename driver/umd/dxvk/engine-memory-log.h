@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 #pragma once
 // BD-373: the UMD logging of the engine's own resources (engine ABI 1.8, IBc250DxvkDevice6). The engine keeps the

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // halfblock.hip - the two device-header contracts that no earlier sample covered: the directed
 // float-to-half conversions of hip/hip_fp16.h and the block collectives of hip/hip_runtime.h.
 //

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Shared stand-in for ConnectorCecRequest (connector_link.c), for the harnesses
  * that extract the escape dispatcher but not the CEC handler: dcn_observe_test.c
  * and connector_dispatch_test.c.

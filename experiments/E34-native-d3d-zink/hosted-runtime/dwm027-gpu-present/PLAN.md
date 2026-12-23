@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM027: determine the DWM026 BGP1 rejection predicate
 
 Exact KMD162 final002/58189FA6 source68fc8f2; baseline rollback is exact161/40F7916F.

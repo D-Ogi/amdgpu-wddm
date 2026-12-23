@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Drive run-batch.ps1 over a range of batch indices, one bounded call at a time.
 
     python sweep.py --run-id icd85077e29 --first 1 --last 147 [--max-calls 20] [-- extra runner args]

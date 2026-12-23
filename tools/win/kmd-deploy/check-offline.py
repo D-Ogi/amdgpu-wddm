@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline gates of the generic KMD transition tool, on the development PC only (no lab access).
 
     python check-offline.py            py_compile, PowerShell 5.1 parse, literal gates and every host test

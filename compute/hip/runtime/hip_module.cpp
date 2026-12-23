@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_module.cpp - the HIP registration interface that clang's module constructor calls.
 //
 // Design docs/design/m16-hip-route-b.md section 4.2. MEASURED facts that this file depends on:

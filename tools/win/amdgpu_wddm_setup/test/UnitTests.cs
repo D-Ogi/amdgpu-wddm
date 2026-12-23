@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Unit tests of the setup window's pure parts. Arguments: <repo root> <strings dir>. Exit 0 = all passed.
 // G-STR (string tables), G-NOINT (tables), the engine contract (every check id, stage and message id the engine
 // scripts emit has its words here), the event model and result binding (A2), the A3 texts, the settings-impact

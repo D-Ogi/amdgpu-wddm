@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual submit.c and PM4 builder, with only the Windows kernel calls replaced.
  * The test never opens a device or executes a GPU command. */
 #define D3DKMTEscape JournalTestEscape

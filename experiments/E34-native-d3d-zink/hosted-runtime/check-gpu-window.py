@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check the frozen native GPU client's full visible rectangle in a desktop capture.
 Image and heartbeat acquisition/ordering, module identity, GPU work and no-copy
 are external gates. This checker establishes pixels only, not those properties.

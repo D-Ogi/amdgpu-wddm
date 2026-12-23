@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # amdgpu-wddm tester installer, v0. Run install.cmd as administrator from the unpacked package folder.
 #
 # Three phases, resumed automatically from %ProgramData%\amdgpu-wddm\installer\state.json:

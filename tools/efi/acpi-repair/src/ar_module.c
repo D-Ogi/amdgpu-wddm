@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The ACPI repair as a module of the BC-250 stage (docs/design/efi-resident-stage.md, "The ACPI repair"). This file
  * is the UEFI binding: it reads the firmware's tables, asks ar_plan.c what to do, and installs the result through

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: event log entries between two UTC instants (DWM exit/respawn analysis, desktop-umd173-002).
 param([Parameter(Mandatory)][string]$FromUtc,[Parameter(Mandatory)][string]$ToUtc)
 $ErrorActionPreference = 'Stop'

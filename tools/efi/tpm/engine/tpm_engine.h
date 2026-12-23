@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TPM engine of the stage: libtpms (TPM 2.0) and OpenSSL, built for the stage target, behind one small C
  * interface (design: docs/design/tpm-preos.md, "The parts"). The same objects run in the UEFI binding

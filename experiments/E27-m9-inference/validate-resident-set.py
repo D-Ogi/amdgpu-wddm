@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate complete-set residency evidence against an independently specified size.
 Usage: python validate-resident-set.py path/to/name.out expected-bytes
 Requires the matching name.exit file. No allocation-size success-only acceptance.

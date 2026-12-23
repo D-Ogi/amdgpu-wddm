@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d11fl12: bounded witness for a D3D11 device at FL12 through the system runtime. It creates the device on one
 // hardware adapter, prints the feature level and the OPTIONS1/2/3 answers, and runs one tiled-resource sequence whose
 // every step is checked against an exact CPU expectation:

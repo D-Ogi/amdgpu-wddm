@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 static void reset(ULONG v){
  persisted=cached=v;irql=failOpen=failRead=failWrite=failFlush=opens=closes=writes=flushes=0;

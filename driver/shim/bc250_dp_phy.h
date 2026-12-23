@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DCN201 DP0 training-symbol control. PHY power and lane drive belong to ATOM.
 #pragma once
 #include "../kmd/display_io.h"

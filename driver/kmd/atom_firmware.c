@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* WDK 10.0.26100: AuxKlib ACPI table reads and PCI PDO properties at PASSIVE_LEVEL.
  * BDF is used only to match VFCT metadata. PCI reads use the adapter's DXGK callback. */
 #include "bc250kmd.h"

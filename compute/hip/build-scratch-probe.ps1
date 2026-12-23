@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compile and inspect the numeric fixed-private probe. This script never runs it.
 param(
     [Parameter(Mandatory)][string]$Root,

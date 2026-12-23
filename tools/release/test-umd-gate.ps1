@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate umd-gate: the rules of tools\release\umd-gate.ps1 (Resolve-Bc250UmdGate), checked with fixtures. Each
 # fixture is a small git repository with the two files that the user-mode gates read, a build directory with a
 # build database, and a plan.json of a set that names a row and a commit. No Mesa, no release set, no network.

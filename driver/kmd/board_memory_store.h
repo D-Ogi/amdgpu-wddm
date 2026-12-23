@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Durable identity-bound backup; caller serializes the platform transaction.
 #pragma once
 #include "board_memory_service.h"

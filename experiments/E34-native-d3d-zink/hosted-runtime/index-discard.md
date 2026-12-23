@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Index buffer binding after DISCARD
 
 Hypothesis: replacing a bound index buffer's VkBuffer on DISCARD leaves

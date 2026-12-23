@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-373 step 3: the ENGINE LAYOUT form of a shared resource (runtime-engine-resource.h, bc250_shared_resource.h,
 // bc250_shared_resource_alloc.h), with a mock Vulkan device and a mock engine. Creator and opener in one process:
 // the creator's record goes to the opener, which must make the same record or refuse with a named reason.

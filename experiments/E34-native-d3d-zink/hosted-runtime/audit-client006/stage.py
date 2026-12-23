@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build-independent local packaging. Does not connect to the lab."""
 import argparse
 import hashlib

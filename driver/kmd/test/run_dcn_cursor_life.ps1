@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\dcn_cursor.c: the life of the hardware pointer (prepare, caps, shapes before a pipe, in the
 # gap of a mode change and on a ready pipe, the two surfaces and the latch wait, the cursor TTU of the inherited pipe,
 # a failed register write, the stop, the quiet off and the release). The production

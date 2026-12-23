@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\present-contextless",[switch]$EveryLevel,[switch]$ServeWithoutContext)
 # Host control of present_contextless.h (BD-403): the level of SupportContextlessPresent and the route of a
 # DxgkDdiPresent call without a context. The header under test is copied next to the build, so that a negative

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs ops/fresh-dwm.ps1 on unit A through bounded-child.exe (Job, whole process tree) with one deadline below the
 # three-minute bound (review 829). The helpers come from a retained desktop-umd173 attempt directory, checked by hash
 # against the frozen copies; the pushed pre-step script is checked by hash too. A timeout or a nonzero exit is an

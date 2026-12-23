@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # fwinfo - the headers of AMD amdgpu firmware containers
 
 `amdgpu/cyan_skillfish2_*.bin` is a header followed by a payload. The driver reads four

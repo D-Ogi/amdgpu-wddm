@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-187 (GitHub #43): Task Manager with "Always on top" on, then the screen flashes and goes black. This trial turns
 # that option on and off on the lab, first over the plain desktop (arm A) and then over a borderless D3D12 flip client
 # (arm B), and reads the kernel driver's flip counters around each step. Windows PowerShell 5.1, over ssh (elevated,

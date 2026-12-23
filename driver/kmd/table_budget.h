@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-028: table memory budget computation (stage A of the elastic-pool design).
 // Pure helper, no side effects or kernel dependencies. The actual layout in
 // wddm.c still uses the old 1/32 policy until stages B-D pass.

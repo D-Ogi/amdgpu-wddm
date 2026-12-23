@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline end-to-end tests for CLI, Linux/macOS disk backends, and reproducible .pyz zipapp."""
 

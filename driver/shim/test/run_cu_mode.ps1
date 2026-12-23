@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the CU mode host test (cu_mode_test.c): the setting and boot guard, the register
 # values, the CU bitmap of the caps, and the register sequence against a banked model, with every
 # access checked against the miniport's Gfx allow table. Also compile-checks bc250_cu_mode.c with the

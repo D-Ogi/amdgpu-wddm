@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The memory admission of a game arm, read before the session starts. The game harness admits a session only
 # when the 'Memory\Available MBytes' counter reads NeedMB or more (game-runtime.ps1: 3500 MB, the
 # low-memory rule after session 101 paged at the menu). On this board the carve-out takes its share of the

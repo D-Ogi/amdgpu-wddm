@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\umd_blob.c: the private-blob reader CreateAllocation, CreateContext and
 # SubmitCommandVirtual share. The test includes the real contract header; the reader does not.
 #

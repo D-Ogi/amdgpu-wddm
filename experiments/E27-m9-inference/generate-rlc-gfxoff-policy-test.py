@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Compare actual shim RLC policy helpers with the original AMD helpers.
 PROVENANCE: Linux amdgpu reference functions, AMD MIT; supplied source is retained
 with experiment evidence. This is an MMIO model, not firmware execution.

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 CPU control policy (include/bc250_cpu.h, docs/design/tuner.md, ADR 0020). Pure: no locks, no time

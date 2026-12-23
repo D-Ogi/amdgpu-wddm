@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare the C geometry shim with exact rational arithmetic and boundary cases."""
 import argparse
 from fractions import Fraction as F

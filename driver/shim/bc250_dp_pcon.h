@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure DP 1.4 -> HDMI 2.1 PCON AUX protocol state machine (source-controlled sequential FRL,
 // pure/regulated autonomous FRL verification, optional RGB->YCbCr 4:2:0 DPCD control, and reset).
 // Zero WDK headers and zero MMIO access; all AUX I/O and delays go through caller callbacks.

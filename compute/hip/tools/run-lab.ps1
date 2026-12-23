@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # run-lab.ps1 - the lab side of the step-1 trial of milestone M16.
 #
 # It performs the six runs of section 6.2 of docs/design/m16-hip-route-b.md in one

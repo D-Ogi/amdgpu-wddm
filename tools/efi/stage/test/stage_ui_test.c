@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host tests for bc250-stage.cfg (stage_cfg.c), BC-250 ABL extended-CMOS UMA split
  * helper (stage_uma.c), and Nagi EFI GOP Loading Screen + Setup UI v2 (stage_ui.c).

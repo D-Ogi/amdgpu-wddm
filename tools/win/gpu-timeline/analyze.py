@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """analyze.py - GPU time split from a gpu-timeline.exe run (GTL1 file): idle, shader/fixed-function pipeline busy,
 command processor alone (and what it waits on), per second and per frame.
 

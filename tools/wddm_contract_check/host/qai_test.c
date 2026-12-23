@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host buffer tests for DxgkDdiQueryAdapterInfo of driver\kmd\wddm.c.
  *
  * Runs the real handler (see qai_bridge.c for how it is reached) against every query type the driver

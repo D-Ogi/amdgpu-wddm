@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile the production wave-access wrapper against a CPU-only fault model."""
 import argparse
 from pathlib import Path

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M8 WDDM address32 pointer expansion
 
 Hypothesis: the BC250 caps path copies Linux address32_hi (0xffff8000), but

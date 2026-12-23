@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Cross-check parity tests against Windows NagiUsb.cs, New-NagiUsb.ps1, EfiStage.cs, and winpe-launch.cmd."""
 

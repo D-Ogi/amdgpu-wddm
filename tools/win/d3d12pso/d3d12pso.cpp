@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amdgpu_wddm_d3d12pso: our own client for the pipeline-state path of the D3D12 driver (BD-158, asynchronous
 // pipeline compilation). It does what a game does at load time and nothing else: it creates N distinct pipeline
 // states in one loop on one thread, and then draws once with each of them and checks every pixel.

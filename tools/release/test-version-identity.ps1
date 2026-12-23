@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host-only version/ranking regressions. No registry, package install or hardware access.
 param()
 $ErrorActionPreference = 'Stop'

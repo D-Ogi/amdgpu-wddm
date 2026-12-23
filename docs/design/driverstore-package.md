@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # User-mode files in the driver package
 
 The INF owns the installed graphics binaries and their adapter registry entries.

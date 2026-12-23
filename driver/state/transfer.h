@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Bounded typed handoff, not an arbitrary registry export. All integers are LE.
 // Only the installer may supply this file. ACL/owner/path checks are performed
 // by the OS adapter; the checksum detects damage and does not grant authority.

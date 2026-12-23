@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The monitor's EDID: the parser, and the list of desktop source modes that display.c offers from it. Plain C and
 // plain integers with no WDK header, so that driver\kmd\test\edid_test.c compiles this file as the miniport does.
 //

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "selection.h"
 // Temporary system-UMD routing for one admitted process. The selected module
 // stays loaded until process exit because its DDI callbacks outlive OpenAdapter.

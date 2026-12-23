@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Stable CPU composition positive control
 
 M672 retained a failed CPU moving-shape control while the static regions passed.

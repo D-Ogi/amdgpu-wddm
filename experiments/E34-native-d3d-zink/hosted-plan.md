@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Hosted RADV integration after M534
 
 Decision: prototype a per-D3D-device hosted RADV winsys as the primary M13 path.

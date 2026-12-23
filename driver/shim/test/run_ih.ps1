@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the M6 shim replay test - the interrupt ring, its decode, and a fence that raises
 # one end-of-pipe interrupt - and compile-checks the same shim sources with the WDK kernel flags the
 # miniport uses. Host-side only: nothing here touches the lab machine.

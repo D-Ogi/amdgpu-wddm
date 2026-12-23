@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the extended-feature registry (extended-features.h), through the DDI tables that FillDDITable
 // publishes (fill_native_extended_table) and through fill_extended_feature_table.
 // 1. The driver's own table, which is empty: the answers that the shell gave before the registry.

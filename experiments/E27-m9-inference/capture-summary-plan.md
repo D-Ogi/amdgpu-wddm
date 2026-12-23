@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M335 - Persistent capture-path observation
 
 Hypothesis: adapter-lifetime counters can distinguish reserved storage from heap fallback after per-context logs wrap or contexts are destroyed.

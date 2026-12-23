@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 #pragma once
 #include <cstddef>

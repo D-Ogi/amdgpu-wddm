@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only comparison of the actual native mailbox transport with the old source.
 param([string]$Root='P:\BC-250', [Parameter(Mandatory)][string]$Out,
       [string]$Baseline='', [ValidateSet('', 'gpu-point')][string]$Mutation='')

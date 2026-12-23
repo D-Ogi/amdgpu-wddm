@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0006: M3 is a display-only miniport of our own, built for a lab without a kernel debugger
 
 Date: 2026-09-21. Status: **accepted** the same day. The condition was that experiment E05 proves that a

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // monfence_blobs.h - the three private-data blobs monfence hands the KMD, built in one place so that
 // monfence_host_test.c can run the exact bytes through the KMD's own reader (driver/kmd/umd_blob.c) on the
 // development PC. Shapes are those of experiments/E27-m9-inference (residency-probe.c, gpu-residency-probe.c),

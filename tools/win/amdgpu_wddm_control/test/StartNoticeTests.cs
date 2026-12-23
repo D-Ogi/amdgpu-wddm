@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the sign-in notice (src/StartNotice.cs), the sign-in script that starts it (start-window.ps1, no
 // window of its own since 2026-10-22) and the one-click repair (the enable-driver action of Recovery.cs, with its one
 // registry write under a stand-in). No driver, no window, no registry of this PC.

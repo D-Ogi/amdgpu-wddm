@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // dxc 1.8.2502.11: -T cs_6_7 -E main -Vn g_fixture_mandatory_formats  -Fh fixture-mandatory-formats.h fixture-mandatory-formats.hlsl
 #pragma once

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the user-mode signing route of a release (BD-160): tools\release\user-mode-signing.ps1 and the places
 # where build-release.ps1 uses it. No certificate store is opened and nothing is signed: the store, the signatures
 # and the files are given to the functions as script blocks and a folder under -WorkRoot. The real signing of a

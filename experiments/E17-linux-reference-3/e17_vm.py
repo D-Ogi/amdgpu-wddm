@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Map a set of buffers at known GPU virtual addresses with known flags, and hold them.
 
     python3 -u e17_vm.py --hold 900            map, print the table, sleep, unmap on exit

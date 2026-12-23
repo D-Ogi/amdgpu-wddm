@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Per-device PlayStation 5 (AMD Oberon) external display bridge platform adapter.
  * Allocates all mutable state from non-paged NX pool (ExAllocatePool2), reads settings

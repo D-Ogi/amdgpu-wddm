@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One monitored job; caller must inspect the control before requesting delayed.
 set -eu
 [ "$#" = 4 ] || { echo 'usage: run-sdma-reset-trace.sh control|delayed PROBE REFERENCE_DIR PACKETS'; exit 2; }

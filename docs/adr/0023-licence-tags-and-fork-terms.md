@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0023: licence tags in each file, and the terms of the forks
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Layouts, constants and names the operating-point and measurement-guard panels depend on.
 
 The overlay repeats parts of the driver: the CU mode escape structure, the DPM and start-health flag bits, the

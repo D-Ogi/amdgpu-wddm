@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """After an accepted promotion: move the deployed-KMD pins and print the STATE.md record.
 
     python accept.py kmdRRR-deployNNN            print the exact edits only

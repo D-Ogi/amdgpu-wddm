@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: command pools (D29-D32), command recorders (D92-D95), command lists (D36-D38) and the list slots
 // that open and close recording (L0, L1); the acceleration structure slots (D108, L60-L62), the ray dispatch
 // slots (L63, L64) and the mesh dispatch slot (L67).

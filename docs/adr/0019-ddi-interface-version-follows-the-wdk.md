@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0019: the kernel driver compiles and declares the newest WDDM DDI version the WDK offers
 
 Date: 2026-09-27. Status: accepted direction (decision of 2026-09-27: a higher

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate typed member walks from the checked WDK, never from slot offsets."""
 from pathlib import Path
 import re

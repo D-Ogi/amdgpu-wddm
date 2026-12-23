@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Per-application graphics settings: the reader that the D3D11 shell, the D3D12 shell and the router compile in.
 // Contract and per-setting status: docs/design/per-app-graphics-settings.md. The control application writes the

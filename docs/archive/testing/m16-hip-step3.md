@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M16 HIP step 3: threads and application records
 
 This page indexes the historical step-3 trials. It does not describe the current release's HIP acceptance.

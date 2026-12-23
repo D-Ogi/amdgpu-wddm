@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # EFI stage management for the BC-250 installer (docs/design/efi-stage-management.md).
 # Windows PowerShell 5.1 syntax only; pure ASCII.
 #

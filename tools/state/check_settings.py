@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The settings the kernel driver reads against driver/state/catalog.json (the 'driver-state-settings' gate).
 
 Every GuardReadSetting, GuardConsumeSetting and GuardQuerySetting call under driver/kmd (test/ excluded: the host

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The kernel backend of driver/shim (bc250_shim.h), shared by every bring-up sequence that runs AMD's imported
 // code inside the miniport (gart.c, psp.c). adev->backend points at the BC250_SEQUENCE of whoever runs at the
 // moment; the owners serialize through Device->GartLock, so there is one at a time.

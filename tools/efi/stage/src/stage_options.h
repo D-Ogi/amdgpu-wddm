@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The load options of the BC-250 stage: tokens of the form name=value, separated by spaces. The core parses them
  * once. Each module asks for its own names, and a name that no module asked for is reported on the console. Pure

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Native host unit test for BD-506 engine-ddi batched markers, ExecuteBundle expansion,
 // COPY/COMPUTE queue timestamp heap types, 32-bit sequence high-word splitting, and V10 history cleanup.
 #include "internal.h"

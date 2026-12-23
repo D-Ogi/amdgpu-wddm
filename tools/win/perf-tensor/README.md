@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Multilinear tensor performance analyzer
 
 `perf_tensor.py` plans and analyzes multi-factor GPU profiling campaigns with Python standard library code only.

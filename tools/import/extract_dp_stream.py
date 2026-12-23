@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract DCN201's DP SST stream setup, blank and unblank (AMD, MIT)."""
 import argparse
 import json

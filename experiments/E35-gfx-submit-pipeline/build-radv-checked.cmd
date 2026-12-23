@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem Run from the workspace root. The supplied build CMD must preserve its exit code.
 if "%~3"=="" (

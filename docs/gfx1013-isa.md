@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # What the gfx1013 silicon really does
 
 LLVM and Mesa describe gfx1013 as GFX10.1 plus ray tracing. That is a target definition. It is not

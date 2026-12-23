@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-289 second form: the kept mappings of the CPU present blit (driver/kmd/blit_map_cache.h).
 //
 // The model of the system PTE pool: a VA range of 4 KiB units, given out first fit, a 2 MiB aligned run for a

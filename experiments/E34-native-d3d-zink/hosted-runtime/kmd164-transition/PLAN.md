@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Exact164 transition
 
 Source933f383/SYS9B9B99D3, M661. Prior exact163B602D9A0 retained as hash-checked rollback. CPU baseline UMD8279AC7F/ICD93B1D1FD; both experimental gates remain0. Runtime settings and registration are preserved durably before disabling the adapter. Require prior health15/guard0, do not manually confirm a new start. Native SMU1000MHz/820mV, temperature below85C, legacy writer disabled.

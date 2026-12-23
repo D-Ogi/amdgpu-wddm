@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // monfence_host_test - development-PC checks for monfence, no D3DKMT call, no GPU.
 //
 // What can be proven without the lab, is proven here, against the sources and not against a retyped number:

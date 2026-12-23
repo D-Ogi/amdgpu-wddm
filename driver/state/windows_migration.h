@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Installer-only export. Legacy paths occur here solely to read the old schema;
 // they are never runtime fallbacks and this file is not linked into the KMD.
 #pragma once

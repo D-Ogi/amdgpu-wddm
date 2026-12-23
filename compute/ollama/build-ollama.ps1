@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build Ollama for this driver: the processor base, the Vulkan backend and the HIP backend for gfx1013.
 #
 # The build has five stages. Each one can run alone, and `all` runs them in order:

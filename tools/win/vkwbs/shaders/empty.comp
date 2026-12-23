@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // vkwbs case 4b, submit A: a dispatch without scratch memory.
 layout(local_size_x = 64) in;

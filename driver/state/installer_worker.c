@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Narrow SYSTEM service for state export. It has no shell, caller-selected path,
 // registry destination or arbitrary execution command. Never run in host tests.
 #define WIN32_LEAN_AND_MEAN

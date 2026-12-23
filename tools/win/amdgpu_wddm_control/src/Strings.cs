@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window's text in six languages (WU-003): one table per language, embedded in the exe as strings.<lang>.txt
 // (tools/win/amdgpu_wddm_control/strings/). Every visible sentence of the window, the recovery view and the help comes
 // from here; the support report and the command line stay English (they are for people who fix things).

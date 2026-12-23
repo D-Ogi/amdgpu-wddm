@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One page-flip run under the display register trace (wishlist L20, L23, L24). Read-only towards
 # registers except what amdgpu itself writes for the flip. Usage: flip_trace.sh <tag> [modetest args...]
 T=/sys/kernel/tracing

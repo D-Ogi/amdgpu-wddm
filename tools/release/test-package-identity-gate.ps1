@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of package-identity.ps1 (BD-342): the build-to-package identity gate. A small "build" holds one PE file and
 # one data file; a small "package" holds the PE signed by the run's publisher certificate and a copy of the data file.

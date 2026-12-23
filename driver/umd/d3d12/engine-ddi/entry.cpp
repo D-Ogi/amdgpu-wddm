@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: the entry path experiment's knobs, counting blocks and rows (entry.h; engine-ddi.h, "Entry path").
 //
 // Rows. The first thread that calls entry_frame (the shell's Present) is the presenter; it alone keeps the frame

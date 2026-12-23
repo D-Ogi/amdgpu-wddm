@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* hip_version.h - the HIP interface level of the BC-250 HIP runtime (M16, route B, step 3).
  *
  * Why it exists: clang's HIP runtime wrapper header (__clang_hip_runtime_wrapper.h) includes

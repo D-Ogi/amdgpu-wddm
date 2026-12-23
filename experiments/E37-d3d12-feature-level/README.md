@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E37: D3D12 feature level through vkd3d-proton on the WDDM RADV port
 
 Question: which D3D12 feature level and option tiers does vkd3d-proton report on our RADV, and what is

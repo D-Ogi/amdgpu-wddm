@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The receipt writer of build-release-set.ps1: a JSON document written to a part file and moved over the receipt, so
 # that a killed scheduler leaves either the preceding receipt or the complete new one. A module of its own so that its

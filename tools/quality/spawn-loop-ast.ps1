@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The PowerShell half of spawn_loop_lint.py (BD-051): finds the polling loops that start a process each round.
 # Input: -List, a UTF-8 file with one .ps1/.psm1 path a line. Output: one JSON document on stdout, a list of
 # {path, error, loops: [{line, kind, allowed, starts: [{line, what}]}]} with only the loops that both wait (a sleep)

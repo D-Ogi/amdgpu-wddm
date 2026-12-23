@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Install update (src/SelfUpdate.cs, docs/design/self-update.md): the manifest reader, the signature with its pinned
 // signer, the plan (the same cases as installer\nagi-update.ps1, tools/release/nagi-update-plan-cases.json), the
 // installed view, the download addresses and the words. Each rule has a negative control.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Data providers: each one owns a panel and refreshes it on its own period. To add a data source (our
 // future KMD's debug channel, ETW, TDR events ...) implement IProvider and register it in Program.cs.
 using System;

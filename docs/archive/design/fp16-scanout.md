@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # FP16 scan-out: the plan for a 64-bit primary
 
 BD-407. This page is a design. FP16 scan-out is not implemented, and no part of it is measured on a lab

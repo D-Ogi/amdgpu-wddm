@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # atlas-text - glyph atlas oracle (BD-208)
 
 A windowless D3D11 probe for the text path of a Skia renderer on ANGLE's D3D11 back end, as Chrome and CEF (the Steam

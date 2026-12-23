@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded active-console child
 
 `bounded-child --active-console DEADLINE_QPC STDOUT STDERR EXE [ARGS...]`

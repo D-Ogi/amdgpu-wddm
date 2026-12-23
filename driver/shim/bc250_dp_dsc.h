@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure DP 1.4a DSC 1.2a DPCD capability parser (0x060..0x06F, branch 0x0A0..0x0A2),
 // HDMI 2.1 HF-SCDS decoder capability builder, and AUX DPCD enable/FEC helpers (0x120, 0x160).
 // Zero WDK headers and zero MMIO access; compiled identically in kernel and host tests.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Exact166 diagnostic transition
 
 Candidate1798984/SYSAA77E8B3 derives from deployed b83a594 with five read-only

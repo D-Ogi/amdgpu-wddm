@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "../bc250_dml201.h"
 #include <stdio.h>
 #include <stdlib.h>

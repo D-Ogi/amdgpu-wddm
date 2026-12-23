@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Production table dispatch and owner initialization; controlled engine/kernel callbacks.
 // WARP supplies real COM devices/resources without a window. This is not a hosted-GPU rendering test.
 #include "ddi-wddm2.h"

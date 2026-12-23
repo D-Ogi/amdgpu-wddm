@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD navi10_sdma_pkt_open.h and libdrm deadlock_tests.c, MIT.
 #include <stdio.h>
 #include "navi10_sdma_pkt_open.h"

@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Test the Vulkan present route rules of the Mesa fork (radv_wddm2_wsi_route.h). Run via
 build-radv-wsi-route-test.ps1.
 

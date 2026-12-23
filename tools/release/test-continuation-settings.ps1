@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-175: execute the installer's real post-binding setting body with a memory-only CLI.
 # No worker, registry, SCM, process launch or reboot occurs.
 $ErrorActionPreference='Stop'

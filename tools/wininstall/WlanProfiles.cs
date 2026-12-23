@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // WLAN API declarations and layouts: Windows SDK 10.0.26100.0, wlanapi.h.
 // https://learn.microsoft.com/windows/win32/api/wlanapi/nf-wlanapi-wlangetprofilelist
 // Query profile names as Unicode data, never by parsing netsh's translated display text.

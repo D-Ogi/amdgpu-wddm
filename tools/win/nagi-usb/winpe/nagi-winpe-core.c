@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure testable core of nagi-winpe.exe: strict parsers, fail-closed edition CKS filter, fixed-internal bus
  * allowlist, diskpart/dism/bcdboot/live-bcdedit command builders, FIPS 180-4 SHA-256, and nagi-usb.json verifier. */

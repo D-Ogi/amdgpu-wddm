@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The desktop route's kill switch DwmForceCpu, and its one writer (BD-296).
 //
 // The switch has two copies, and both are REG_DWORD values with the same meaning: 0 or absent is the GPU route,

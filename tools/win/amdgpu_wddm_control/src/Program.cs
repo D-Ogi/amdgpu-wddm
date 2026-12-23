@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Nagi Control App: the tester's control application for the Nagi graphics driver (amdgpu-wddm) on the ASRock
 // BC-250. The display name is Nagi; the file, registry and folder names keep amdgpu-wddm.
 //

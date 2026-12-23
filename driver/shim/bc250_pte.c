@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * DXGK_PTE -> AMD page table entry. See include/bc250_pte.h for what this is, which parts are

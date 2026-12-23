@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Pins compare.py's decisions on synthetic d3d11bench results. Run by build.ps1 before the compiler."""
 
 import contextlib

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run null/equality controls against the actual Mesa surface helper."""
 import argparse
 from pathlib import Path

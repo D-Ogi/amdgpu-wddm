@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 static DWORD WINAPI GfxReader(void*p){if(!GfxFenceArrived(p,7))InterlockedIncrement(&errors);return 0;}
 static DWORD WINAPI PagingReader(void*p){if(!GfxPagingFenceArrived(p,7))InterlockedIncrement(&errors);return 0;}

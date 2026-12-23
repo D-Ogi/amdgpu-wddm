@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Offline gate for BD-286: a DXIL signature whose rows repeat one element on one register. No engine or GPU.
 //
 // An older dxc writes `out vertices float4 v[4] : SV_POSITION` as one metadata element of one row with the semantic

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\adapter-reset",[switch]$LastSampleOnly,[switch]$IgnoreSdmaIdle,[switch]$PartialBegin,[switch]$CompleteNonEmptyWindow,[switch]$ReorderWitnessTable,[switch]$CommitBeforeWitness,[switch]$PlanIgnoresMode,[switch]$PlanResetsRetired,[switch]$ReleaseInFlight,[switch]$QueueResetAfterWitness,[switch]$ReleaseBeforeBusyCheck)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path

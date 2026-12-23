@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C WDDM VRR / Adaptive-Sync admission policy, OPTC DRR VTotal math,
 // MPO3 Duration mapping, and extended-VBlank scan-line rules (Wave D2).

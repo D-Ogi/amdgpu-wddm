@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-029 host test: ADL page reading through Bc250DmaAdlPage.
 // Compile: cl /TC /W4 /WX /O2 /MT adl_test.c
 #include <stdio.h>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # End-to-end host test of setup --apply (installer\apply.ps1, docs/design/self-update.md) on a scratch install root:
 # signed update manifests of this run, apps packs with a small stand-in control application, and a stand-in release
 # package. apply.ps1 runs in Windows PowerShell 5.1 as setup.exe starts it, with -NoAdminCheck (no registry, no

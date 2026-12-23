@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # RunPhase owns a bounded child Job Object and returns typed success/closed.
 # Every file/registry-writing phase must be confirmed closed before another begins.
 function Invoke-M14RuntimeTrial {

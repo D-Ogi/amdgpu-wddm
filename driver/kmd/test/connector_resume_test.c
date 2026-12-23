@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-188: ConnectorResumeDisplay (connector.c), compiled unchanged against host fakes. A resume that cannot restore
  * the same sink must not fail the D0: it replays no timing, takes the link out of its suspended state without a
  * hardware access, and leaves the sink to the worker (Pending), so that the engines resume behind a black output. */

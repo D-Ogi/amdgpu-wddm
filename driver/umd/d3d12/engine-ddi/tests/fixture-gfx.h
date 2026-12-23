@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Graphics shader fixture of engine-ddi-harness: a vertex and a pixel program as DXBC containers (vs_5_0,
 // ps_5_0). The harness strips each to its SHEX part and nameless DDI signature entries (test-shaders.cpp) and

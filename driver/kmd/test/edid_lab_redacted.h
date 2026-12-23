@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The lab monitor's EDID (two blocks: E-EDID 1.4 and a CTA-861 extension), as amdgpu read it over I2C-over-AUX in
 // the E03 trace (evidence/linux/2026-09-21-E03-init-trace/amdgpu-events.txt, the reads of I2C address 0x50, the
 // probe byte before block 0 removed). Redacted for the repository: the 13 text bytes of the serial number

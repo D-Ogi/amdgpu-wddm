@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_error.cpp - the per-thread error state, the status translation and the error entry points.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: the translation is one table and no

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One frame from the USB camera attached to the development PC to watch the lab (2026-10-01): a one-shot
 # ffmpeg DirectShow capture, no window, no resident process. The camera warms up for ~1 s (auto exposure), so the
 # 30th frame is kept. The image is cropped hard: only unit A's monitor

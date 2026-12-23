@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH): admits the pushed package and prepares its directories. Changes nothing outside <Root>.
 #  - every SHA256SUMS.txt entry present and equal, app-route.json well formed;
 #  - logs\ (route lines of every application process): Users and both application-package groups may write, with a

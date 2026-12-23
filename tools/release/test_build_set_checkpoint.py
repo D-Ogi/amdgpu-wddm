@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Crash/retry checks of the production scheduler on local stub recipes, never a driver build."""
 import json
 import os

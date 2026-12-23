@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the FSR 4 identity policy (amd_identity_policy.c): the anti-cheat list match, the precedence, the
 // shell word of the escape (with the unset value) and the 608-byte reply. run_amd_identity.ps1 builds it with the policy source and runs it.

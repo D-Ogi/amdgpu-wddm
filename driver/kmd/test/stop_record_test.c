@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual guard.c recorder with the same registry fault model as StartRecord.
 #define main start_record_base_main
 #include "start_record_test.c"

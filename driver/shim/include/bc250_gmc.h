@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * GART bring-up for Cyan Skillfish: the hardware-independent part of amdgpu's GMC v10 path

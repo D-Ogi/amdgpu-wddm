@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of per-IP display capabilities and promotion gates in dcn_caps.h.
 // Compiled in both release and lab flavours (with/without AMDGPU_WDDM_LAB_FLAVOUR).
 #include <stdio.h>

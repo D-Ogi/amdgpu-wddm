@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compiles and runs fake WLAN API tests only. No network/profile query or Windows configuration change.
 param([Parameter(Mandatory)][string]$Out)
 $ErrorActionPreference = 'Stop'

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the monitor's and the application's exports (Bc250Dpm, Bc250VideoMemory, from 0.7.210
 // Bc250DpmCurve and Bc250Cpu, and Bc250Fan for the case fan control). test-telemetry.ps1 pastes the real block from bc250kmd_cli.c where the marker
 // below stands; the adapter-access helpers below replace the D3DKMT calls, so nothing here opens an

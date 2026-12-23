@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E09: GART and VM context 0 under Windows, with AMD's own code (milestone M4)
 
 State: **run 001 done: H1, H2, H3, H5 hold, H4 holds with a residue** (2026-09-21). Milestone M4 reached.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # wininstall - Windows on the BC-250's NVMe, prepared from another PC
 
 The BC-250 has no easy way to run Windows Setup (no TPM, keyboard-less bench, Wi-Fi only on our unit).

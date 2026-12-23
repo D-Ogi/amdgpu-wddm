@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The template must serve any revision: run test-identity.ps1 in scratch copies whose identity.ps1 names other
 # candidate/rollback revisions (as stage.py freeze generates it), and check a wrong directory pattern is refused.
 param([Parameter(Mandatory)][string]$Out)

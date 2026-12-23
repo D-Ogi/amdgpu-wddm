@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The monitor calls bc250control.dll by name, and build.ps1 ships the -ControlDll it is given beside the exe. A DLL
 # that lacks an entry point the source imports is found only at run time, as an EntryPointNotFoundException in one
 # panel: the lab overlay of 2026-10-11 was built against the lab's DLL of 2026-10-06 and its fan row said

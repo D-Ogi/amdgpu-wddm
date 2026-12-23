@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds d3d11bench.exe without a WDK or SDK installation: headers and import libraries come from the SDK NuGet
 # packages unpacked under -Kits, with an explicit compiler (clang-cl by default). Same flow as
 # tools\win\redirblt-probe\build.ps1. The tests of the Python tools run first; the build ends with --help and a SHA-256 of

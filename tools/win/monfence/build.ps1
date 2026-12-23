@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds monfence.exe and its host test without a WDK or SDK installation: headers and import libraries come from the
 # SDK NuGet packages under -Kits, the compiler from the installed Visual Studio (as tools\win\kmtprobe\build.ps1).
 # Then runs everything that can run on the development PC: the host test (packets against nvd.h / navi10_enum.h /

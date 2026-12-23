@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of SurfaceLayoutTable (surface-layout.h, engine ABI 1.12, V16, BD-430): equation-to-DESC_0022
 // conversion, deduplication, rejection of unsupported equations, LINEAR pattern, layout-to-swizzle mapping,
 // CheckSubresourceInfo derivation for 1D/2D/2D-array/3D/mip-tail/LINEAR surfaces, and SimpleSwizzle verification.

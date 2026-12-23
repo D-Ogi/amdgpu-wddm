@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Shares, denominators, modelled labels and mechanism labels in the facts rows of docs/facts/data.
 
     python claim_shares.py [--root <repo>] [--baseline <file>] [--out <dir>]

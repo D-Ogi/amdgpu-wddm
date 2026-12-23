@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BC-250 diagnostic probe. Runs from the diagnostic USB under Alpine Linux, as root.
 
 Phase A - raw BAR5 MMIO before any GPU driver has touched the device. This is the state

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Puts Windows on a disk attached to this PC so that the disk can then be moved into the BC-250.
 #
 #   1. default: shrink the existing data partition and create a new NTFS partition in the freed space

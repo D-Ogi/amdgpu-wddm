@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "transfer.h"
 // Structures have no pointers or compiler-dependent long fields. Untrusted input
 // is copied before inspection, so its address need not be aligned.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # build-blaslt-front.ps1 - libhipblaslt.dll, our front of AMD's hipBLASLt (compute\hip\blaslt).
 #
 # TheRock's libhipblaslt.dll for gfx1010 has no kernel library, so torch._int_mm (i8 x i8 -> i32)

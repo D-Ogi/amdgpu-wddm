@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline host tests of the lab game runner: the game profiles, and the session rules the runner carries.
 
     python -m unittest discover -s tools/win/lab-runner

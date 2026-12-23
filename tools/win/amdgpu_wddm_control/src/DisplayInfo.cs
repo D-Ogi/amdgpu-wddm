@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Display page's facts (WU-030, WU-031, WU-034 links, WU-036 window recovery): the current mode, the modes Windows
 // lists for a monitor (the same list as Windows' own display settings: the current colour depth, no interlaced
 // modes) and the GPU scaling choices. Nothing here changes a display setting; DisplayModes.cs does, with the 15 s

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trips and costs of the per-draw path a game drives hardest (Witcher 3, lab session 291: indexed draws, each
 // after vertex and index buffer sets, a root constant buffer view and a descriptor table, and the descriptor copies
 // that fill the tables).

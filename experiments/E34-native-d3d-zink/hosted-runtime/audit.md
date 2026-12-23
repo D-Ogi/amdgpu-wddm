@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded G0 audit counters
 
 Hypothesis: cumulative Zink image-map counters detect the known readback maps

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pipe 0's scaler and viewport for a smaller desktop source mode: see dcn_scale.h for the design and the Linux
 // functions this follows (MIT, v6.18 7d0a66e4bb9081d75c82ec4957c50034cb0ea449). Every register name comes from
 // gen_regs.py (regs.generated.h) and every field from dcn_2_0_1_sh_mask.h.

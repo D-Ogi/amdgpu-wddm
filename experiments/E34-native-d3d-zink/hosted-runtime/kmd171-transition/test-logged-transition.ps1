@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\logged-transition.ps1"
 foreach($mode in @('success','setup-failure','transition-failure','restore-failure')){

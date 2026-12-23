@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-235: the BuildPagingBuffer status rules of paging_ddi_status.h. No status becomes STATUS_SUCCESS unless the
 // builder returned STATUS_SUCCESS; the three statuses of the DDI pass unchanged.
 #include <stdio.h>

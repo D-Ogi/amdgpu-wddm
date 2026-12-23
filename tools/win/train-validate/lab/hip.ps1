@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The HIP runtime of the installed release: tools\hip on the machine PATH, vadd.exe from there, then a
 # llama.cpp benchmark and a text answer of the HIP backend through it (BD-110). Installs nothing and changes no

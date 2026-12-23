@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of driver\kmd\history_buffer.h (BD-506, WDDM History Buffer precision & formatting),
 # plus a compile-check with kernel flags (/kernel /W4 /WX).
 param(

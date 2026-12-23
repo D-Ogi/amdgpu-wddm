@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // BD-099: the fallback for the per-application VSync of the D3D11 shell, as vertical-blank waits.
 //

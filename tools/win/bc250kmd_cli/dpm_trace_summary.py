@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Summary of one `bc250kmd_cli dpm trace` file (BD-329).
 
 Reads the CSV that `bc250kmd_cli dpm trace SECONDS [MS]` prints and answers the questions BD-329 asks of a run:

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # amdgpu_wddm_d3d12pso - our own client for the pipeline-state path
 
 This client does what a game does when it loads, and nothing else: it creates pipeline states in one loop, then

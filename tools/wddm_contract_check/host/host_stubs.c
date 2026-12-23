@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The kernel underneath wddm.c, for the length of one host test run.
  *
  * wddm.c is compiled unmodified, so it still calls ExAllocatePool2, the Ke* spin lock, timer and DPC

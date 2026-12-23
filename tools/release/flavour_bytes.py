@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-167 byte check of the Mesa DLLs and the D3D11/D3D12 shells of a release and a lab package: a string that only
 the lab flavour may carry is absent from every release DLL, and every such string that the DLL's own tree holds is
 present in the lab DLL of the same slot. The tree of each slot is asked with git grep at the commit its

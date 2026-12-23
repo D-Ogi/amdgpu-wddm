@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Send debugger commands to the kd server started by `kd_server.py` and print what it answers.
 
     python kd_cmd.py "lm m bc250*" "!analyze -v"      run commands, leave the target broken in

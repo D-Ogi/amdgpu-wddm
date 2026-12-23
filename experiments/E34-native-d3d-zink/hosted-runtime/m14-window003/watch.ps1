@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$ManifestSha256)
 $ErrorActionPreference='Stop'
 $d='C:\BC250\m14\window003'

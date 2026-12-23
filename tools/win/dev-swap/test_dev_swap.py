@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of dev_swap.py and its lab script, on a fake lab directory tree. No lab, no ssh, no DriverStore.
 
 The fake transport runs lab\\dev-swap-lab.ps1 in Windows PowerShell 5.1 on this PC with -FakeRoot: the package,

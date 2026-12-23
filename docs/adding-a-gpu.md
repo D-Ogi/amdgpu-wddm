@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Adding an AMD GPU, APU, or board
 
 Nagi (`amdgpu-wddm`) targets every AMD GPU generation through per-IP capability tables.

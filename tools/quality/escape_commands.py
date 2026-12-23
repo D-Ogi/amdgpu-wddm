@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check private escape commands across KMD headers and the shared HIP ABI.
 
 Command definitions use BC250_ESCAPE_* or BC250_HIP_JOURNAL_COMMAND. MAGIC, STATUS_* and FLAG_* describe

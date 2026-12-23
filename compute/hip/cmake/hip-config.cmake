@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # hip-config.cmake - the CMake package of the BC-250 HIP runtime (M16, route B, step 3).
 #
 # Why it exists: a program that uses HIP finds it with find_package(hip), and llama.cpp's

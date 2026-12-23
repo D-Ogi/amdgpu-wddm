@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Dynamic graphics-state isolation for BD-043
 
 Hypothesis: an offscreen sequence of changing viewport, input layout/stride,

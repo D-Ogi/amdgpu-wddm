@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Real DML and scaler code. Source mapping controls are CPU-only. */
 #include "../bc250_dml201.c"
 #include <stdio.h>

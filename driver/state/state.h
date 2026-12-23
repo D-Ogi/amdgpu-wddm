@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure, bounded state contract shared by the kernel and x86/x64 user-mode adapters.
 // No OS handles, allocation, registry path reconstruction or CRT dependency.
 #pragma once

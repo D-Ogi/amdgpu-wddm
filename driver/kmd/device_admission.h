@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Step 0 of the device admission (ADR 0022): which PCI function this driver may start, decided from the text that
  * Windows gives and before any access to the function. Pure C and WDK-free, so the host test runs the same code.

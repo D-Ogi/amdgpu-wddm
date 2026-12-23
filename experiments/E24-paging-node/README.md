@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E24 - the paging node in the full table (stage D of ADR 0008, per ADR 0013)
 
 State: **the node answers real paging traffic correctly, and the driver was listening for the submission at the

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GPU Blt geometry contract
 
 The engine-present path needs allocation-relative byte ranges before it emits

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the release provenance gate (tools/release/provenance.py).
 
     python -m unittest discover -s tools/release -p test_provenance.py   # the 'release-provenance' gate of quick.ps1

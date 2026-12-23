@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of step 0 of the device admission: device_admission.h, and the kernel function of device_admission.c with
  * stand-ins for the four kernel calls it makes. The runner puts the real source in at ACTUAL_ADMISSION. A stand-in

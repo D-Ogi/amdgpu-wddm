@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Library of the ray pipeline variant (interactive-raypipeline.h), compiled with dxc into raypipeline-program.h;
 // the command is recorded at the top of that file. The rays are those of rayquery.hlsl, traced with TraceRay
 // instead of an inline query: one orthographic ray per dispatch index of an 8x8 grid, from z = -1 toward +z. The

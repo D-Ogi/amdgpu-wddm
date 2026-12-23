@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* AMD DML201 planning only. Caller owns floating-point state and heap workspace. */
 #ifndef BC250_DML201_H
 #define BC250_DML201_H

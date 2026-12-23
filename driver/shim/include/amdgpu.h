@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/include/amdgpu.h - the slice of the Linux/amdgpu API that our imported AMD IP-block
  * code needs (ADR 0002). It is deliberately the smallest thing the imports in

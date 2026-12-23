@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # System D3D10/11 UMD on DXVK
 
 ADR 0017 selects DXVK as the engine behind the system runtime DDI. This directory builds `amdgpu_wddm_d3d11.dll` (`tools/build/build-umd-dxvk.ps1`). This DLL is the system D3D10/11 UMD shell. It loads the DXVK engine `amdgpu_wddm_dxvk.dll` and the hosted ICD `amdgpu_wddm_radv.dll` that are next to it (see "Loadable UMD boundary"). In bounded lab trials, the system D3D11 runtime loads the shell through a per-process router in the registered UMD path. The shell then renders at FL11_1 on the GPU. Under its earlier name `bc250d3d11.dll`, it rendered an offscreen control (M736), a window with Present (M747) and resizes (M752). Under the new names, it rendered the error controls (M756), and the renamed engine and ICD pair passed admission separately (M755). Facts are in `docs/facts.md`. The shell is not deployed as the registered lab UMD. Full M14 acceptance, composition, performance and FL12_1 remain open. The working G0 Mesa/Zink driver remains the desktop control.

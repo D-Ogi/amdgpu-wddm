@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E18: the full WDDM table, stage B - VidMm's page tables in the hardware's format
 
 Date: 2026-09-21. State: DONE - stage B's exit criterion met in run 003 (M72, M73). ADR 0008 stage B; follows E16 (stage A, facts M71).

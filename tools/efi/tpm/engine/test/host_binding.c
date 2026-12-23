@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The host binding of the engine test: a Windows console program around the objects of tpm_engine.lib. It has no
  * C library of the host (lld-link /nodefaultlib): the engine's own C runtime formats the text, and this file calls

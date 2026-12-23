@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of kmd-reader.ps1 (BD-051): the in-process reader against a fake driver, with no adapter and no lab.
 
 test\\build-fake.ps1 compiles test\\fake_driver.c, which includes the unchanged bc250kmd_cli.c, into fake_cli.exe and a

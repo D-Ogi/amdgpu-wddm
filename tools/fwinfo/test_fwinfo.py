@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests for fwinfo. The containers are built here, byte by byte, so that the tests
 need no firmware blob (and none is in this repository).
 

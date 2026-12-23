@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure Display Stream Compression (DSC 1.2a) policy for DisplayPort SST and DP->HDMI 2.1 PCON.
 // Strictly gated on Bc250DcnCapsDsc(Caps) (always refused whenever Caps->DscCount == 0, such as DCN 2.01).
 // Header-only pure C, zero WDK headers, zero floating point; compiled identically in kernel and host tests.

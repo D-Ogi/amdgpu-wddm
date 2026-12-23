@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM042: desktop DDI attribution with OTG timing samples
 
 Prepared, not run. Preserve DWM041 timing/recovery: shared pre-mutation QPC,

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // User-mode adapter. Works without an active adapter, including Code 43.
 // Handles and paths remain private; callers cannot redirect the service store.
 #pragma once

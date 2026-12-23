@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The setup window's text in six languages (WU-003): one table per language, embedded in the exe as strings.<lang>.txt
 // (tools/win/amdgpu_wddm_setup/strings/). The same format and rules as the control app's tables (tools/win/
 // amdgpu_wddm_control/src/Strings.cs); every visible sentence comes from here, the support file stays English.

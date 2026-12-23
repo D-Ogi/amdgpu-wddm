@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <fcntl.h> of the stage C runtime (crt.h). There is no file system: open fails with ENOENT. */
 #ifndef CRT_FCNTL_H
 #define CRT_FCNTL_H

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the open ADL subset (driver/umd/adl): atiadlxx.dll for x64 or atiadlxy.dll for x86, the test builds next
 # to it, the host unit test and the AGS client, then runs the gates that need no GPU.
 #

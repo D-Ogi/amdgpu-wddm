@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E08: the VRAM carve-out is reachable by system physical address under Windows
 
 State: **run 001 done, H1-H6 hold, one finding about BAR0** (2026-09-21). Evidence: `evidence/windows/2026-09-21-E08-run-001/`.

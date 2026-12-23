@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-139: the timings of the field report and of the lab monitors through the real admission chain behind
 // connector_link.c's Plan: the EDID gate (edid.c), the DP rate ladder (bc250_dp_train.c), the DCN 2.0.1 display plan
 // with the input Plan builds (bc250_dml201.c) and the OPTC gate (bc250_optc.c). connector_link_test.c fakes the last

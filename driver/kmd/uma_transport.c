@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Fixed BC-250 extended-CMOS ports, not the RTC bank used by the x64 HAL.
 // PROVENANCE: fanoush/bc250_memcfg, MIT, 222420fb: ports and ABL block indices.
 #include <ntddk.h>

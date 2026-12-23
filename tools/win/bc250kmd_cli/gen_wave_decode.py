@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """Generate the GFX10 wave field table from the imported AMD mask header."""
 from pathlib import Path
 import argparse

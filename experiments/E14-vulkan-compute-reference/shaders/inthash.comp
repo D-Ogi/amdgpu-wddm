@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Per-element integer mixing: the "lowbias32" xorshift-multiply. Pure uint32 arithmetic, so the
  * result is defined to the bit by the language; any difference between two implementations is a

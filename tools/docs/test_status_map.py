@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of tools/docs/status_map.py: the verdict rule, the preprocessor and the treemap. Standard library only.
 
 python -m unittest discover -s tools/docs

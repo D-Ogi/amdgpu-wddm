@@ -1,3 +1,4 @@
+<!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the images of the README and of the installation guide, owned by the licensor named in `NOTICE` and published here
 by the licensor's decision.

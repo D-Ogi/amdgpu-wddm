@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Reuse the portable E14 Vulkan setup, shader and exact CPU oracle unchanged.
 #define main bc250_reference_main
 #define buf_create reference_buf_create

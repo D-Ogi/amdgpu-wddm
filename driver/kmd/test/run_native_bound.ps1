@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the host test of the bound of a native virtual fill or transfer (native_bound_test.c): wddm.c's
 # own WddmNativeAllocation, extracted, with the production size rule and range check (paging_window.c) linked in.
 # Host only.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate a patch recipe in RAM and emit a review report, never a firmware file."""
 import argparse
 import json

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline release pins for the native trial kit. This module never contacts a target.
 
 STATE.md's Current block is the local publication authority. A separately pinned

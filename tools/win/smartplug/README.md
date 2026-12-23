@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # smartplug - mains power for the lab unit, over the local network
 
 The lab unit hangs. Then ssh does not answer, the emergency channel does not answer, and the board has

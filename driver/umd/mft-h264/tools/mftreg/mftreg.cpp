@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Emits the registration data for the encoder transform, and - only with two explicit switches and
 // only on the lab - performs a machine-wide registration.
 //

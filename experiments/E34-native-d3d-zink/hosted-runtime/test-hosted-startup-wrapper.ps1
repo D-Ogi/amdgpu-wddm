@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Out,[ValidateSet("ready","no-process","module-retry","old-overlap","ambiguous")][string]$Mode="ready")
 $ErrorActionPreference='Stop'
 $d=$Out

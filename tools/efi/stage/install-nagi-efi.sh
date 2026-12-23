@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Standalone Linux installer for Nagi EFI (bc250-stage.efi).
 #
 # Installs, configures, inspects, or removes the BC-250 pre-OS EFI stage on a mounted EFI System

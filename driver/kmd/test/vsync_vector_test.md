@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Consumed VUPDATE dispatch control
 
 `run_vsync_vector.ps1` extracts actual DcnVsyncInterrupt, synchronized vector

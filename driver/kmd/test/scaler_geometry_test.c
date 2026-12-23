@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host contract checks and a numeric protocol for the independent rational oracle.
 #include "../../shim/bc250_scaler_geometry.h"
 #include "../../shim/bc250_scaler_buffer.h"

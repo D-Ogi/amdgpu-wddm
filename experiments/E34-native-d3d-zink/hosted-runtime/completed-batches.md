@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Reclaim completed global batches before runtime resource release
 
 PROVENANCE: Mesa (MIT), existing completed-batch reclamation in zink_batch.c.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Hosted GPU map-audit positive control
 
 Status: source and /W4 /WX host build prepared; no lab execution yet.

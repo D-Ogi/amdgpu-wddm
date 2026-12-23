@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E40: The Witcher 3 DX12 build through vkd3d-proton
 
 Question: does a real D3D12 title render on the WDDM RADV port through vkd3d-proton with DXVK's DXGI next

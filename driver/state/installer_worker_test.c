@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual worker orchestration with OS adapters replaced in memory. No registry,
 // service, device, file ACL, GPU or SYSTEM process is touched by this executable.
 #define WIN32_LEAN_AND_MEAN

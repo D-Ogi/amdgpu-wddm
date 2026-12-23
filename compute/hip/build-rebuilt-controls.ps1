@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Rebuild shipped HIP samples and HIPBLAS after a device-header change.
 # Runs only the independent HIPBLAS CPU core test. No GPU executable is run.
 # -Lab builds the lab flavour of the samples (BD-167): vadd --wait-total and the hipbench arms set the runtime's

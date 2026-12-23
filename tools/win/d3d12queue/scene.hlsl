@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Programs of the scene variant (interactive-scene.h). Compiled with fxc into scene-programs.h; the commands
 // are recorded at the top of that file.
 struct VSIn { float3 pos : POSITION; uint tag : TAG; };

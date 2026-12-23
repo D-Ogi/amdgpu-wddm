@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of BD-296: the installer's writer of the desktop route's kill switch DwmForceCpu.
 #
 # Contracts:

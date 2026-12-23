@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The controls and counters of the model engine (engine_model.c), for the host tests. */
 #ifndef ENGINE_MODEL_H
 #define ENGINE_MODEL_H

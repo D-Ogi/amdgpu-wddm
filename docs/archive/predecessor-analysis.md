@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Why the previous Windows driver attempt concluded "firmware-locked", and why that is most likely wrong
 
 Subject: `Keshas-dev/AMD-BC-250-Windows-Driver` @ `63f8956` (2026-09-16): `README.md`, `AGENTS.md`, `docs/WGP-UNLOCK-STATUS.md`, `docs/RING-INIT-STATUS.md`, `docs/REGISTER-MAP-BC250.md`, `docs/BC250-LINUX-IP-MAP.md`, `inc/amdbc250_dream_hw.h`, `inc/amdbc250_dream_kmd.h`, `third-party/EFI_Boot/psp/*.nsh`.

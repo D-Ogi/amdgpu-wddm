@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_SURFACE_FORMAT_H
 #define BC250_SURFACE_FORMAT_H
 #include "../contract/amdgpu_wddm_surface_format.h"

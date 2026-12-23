@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E23 - SDMA copy and fill as a positive control (stage D, ADR 0013)
 
 State: **run 001 done** (facts M95). Next: the paging node in the full table.

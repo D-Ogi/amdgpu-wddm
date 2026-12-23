@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of setup's start (src/StartSequence.cs, src/LoadingWindow.cs, the --loading-handover argument): the
 // loading window comes before every slow step, the administrator prompt and the unpacking come after it is drawn, a
 // problem is told before the loading window closes, the setup window opens before it closes, and a person who closes

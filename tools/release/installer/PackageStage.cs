@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-152: private package hydration. No driver install or certificate-store mutation.
 // Win32 declarations: SDK 10.0.26100, fileapi.h, mscat.h and mssip.h.
 using System;

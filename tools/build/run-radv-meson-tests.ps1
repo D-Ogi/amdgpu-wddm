@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The selected RADV meson host tests of a configured Mesa build directory (BD-567): radv_meson_tests.py in the Visual
 # Studio environment of the build's architecture, with ninja, glslangValidator, win_flex and win_bison on PATH and

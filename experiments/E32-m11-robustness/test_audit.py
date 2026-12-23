@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Regression controls for the audit against measured good/bad E32 artifacts."""
 import hashlib
 import json

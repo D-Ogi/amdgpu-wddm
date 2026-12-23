@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 struct Varyings {
     noperspective centroid float4 position : SV_Position;
     float2 clip : SV_ClipDistance;

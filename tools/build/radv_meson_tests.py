@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The selected RADV meson host tests of a configured Mesa build directory: build them, run them, judge them.
 
 Run it through run-radv-meson-tests.ps1, which sets up the Visual Studio environment and the tool paths. The build

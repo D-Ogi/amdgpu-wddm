@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M338 - Inference baseline after capture reservation
 
 Hypothesis: accepted105 retains the measured102 inference throughput within run variation for matched binaries/settings. This is a regression baseline, not an isolated causal A/B experiment or proof of Windows superiority.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The user-mode driver file names exist twice: in the driver package contract (driver/contract/amdgpu_driver_package.h,
 the names the shells and the router load from the DriverStore, x64 and x86) and in the graphics panel
 (tools/win/bc250mon/src/GraphicsApiProvider.cs), which reads them out of a process's module list to tell our GPU

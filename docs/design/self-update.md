@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Self-update of Nagi, stage 1
 
 This page describes how an installed release of Nagi installs the next release from inside the

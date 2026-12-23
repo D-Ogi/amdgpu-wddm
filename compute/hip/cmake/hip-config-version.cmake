@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # hip-config-version.cmake - the version half of the BC-250 HIP CMake package.
 #
 # The number is read from compute\hip\include\hip\hip_version.h, so that the package, the header

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GPU-visible memory and the doorbell aperture for the bring-up sequences (milestone M5 second part, ADR 0007): the
 // kernel side of bc250_shim_mem_alloc/free and bc250_shim_wdoorbell64 (driver/shim/include/bc250_shim.h).
 //

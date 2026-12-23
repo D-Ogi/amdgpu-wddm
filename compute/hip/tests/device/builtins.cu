@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Live-input builtin conformance, one 64-thread block (two wave32 waves).
 #include <hip/hip_runtime.h>
 #include <hip/hip_fp16.h>

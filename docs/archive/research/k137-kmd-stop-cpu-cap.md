@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # K137: a KMD stop leaves the CPU slower until a Windows restart
 
 This is an investigation record of 2026-10-07 (defect BD-093). Its measured rows are facts

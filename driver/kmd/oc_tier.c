@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The overclock tier of this start (include/bc250_oc.h, docs/design/dpm.md "Overclock tiers"). The policy is
 // driver/shim/bc250_oc.c and is host-tested; this file reads the two settings the control application writes after
 // its questionnaire, persists the reset of a tier that belongs to another board, and latches the result for the

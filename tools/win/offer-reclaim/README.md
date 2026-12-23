@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # offer-reclaim
 
 The M14.8 oracle for the DXGI Offer and Reclaim path of the D3D11 shell (BD-283). It is a console program with no

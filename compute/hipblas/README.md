@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # compute/hipblas - the BLAS that llama.cpp's HIP backend asks for
 
 Milestone M16, route B, step 3. llama.cpp's `ggml-hip` backend requires three CMake packages and

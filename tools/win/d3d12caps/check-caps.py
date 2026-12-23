@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Acceptance check on the allocation answers of one d3d12caps document.
 
 A zero exit of the dump tool only proves that the JSON was written. This check reads `device.allocations`

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Literature sweep: entropy coding and pipelining for the BC-250 H.264 compute encoder
 
 > This sweep has an independent re-check, [`h264-encoder-literature-entropy-pipelining-check.md`](h264-encoder-literature-entropy-pipelining-check.md). The check opened every source again

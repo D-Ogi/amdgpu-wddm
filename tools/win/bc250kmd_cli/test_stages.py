@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """bc250kmd_cli names the driver's stages, so it repeats enum BC250_STAGE (driver/kmd/bc250kmd.h) in a table
 of its own. This test parses both and fails if they drift apart. The monitor keeps a third copy and has its
 own test next to it (tools/win/bc250mon/test_stages.py).

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compliant Windows 11 ISO acquisition helper (1:1 security parity with NagiUsbIsoAcquire.cs).
 

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Sustained hosted DWM control
 
 After M562's bounded composition proof and M565-M567's sharing/lifetime and

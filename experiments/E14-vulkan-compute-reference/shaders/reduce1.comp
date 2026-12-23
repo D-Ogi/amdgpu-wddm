@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Reduction pass 1: one partial sum per workgroup over a contiguous block of p.per_group
  * elements. Each invocation first folds its strided slice into a register, then the workgroup

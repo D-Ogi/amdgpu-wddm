@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; The export list of bc250hipblas.dll (M16, route B, step 3). One name per line, no decoration:
 ; every entry point is extern "C", so the exported name equals the C name on x64 Windows.
 ;

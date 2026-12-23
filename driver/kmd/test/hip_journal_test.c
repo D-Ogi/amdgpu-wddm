@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* This harness includes the complete production hip_journal.c after removing
  * only its bc250kmd.h include. WDK scheduling/process primitives are mocked;
  * parsing, publication, admission, lifetime and ring transitions are production.

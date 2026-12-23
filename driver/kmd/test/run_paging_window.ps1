@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\paging_window.c: the VRAM physical-to-MC conversion the SDMA paging packets need,
 # and (paging_aperture_test.c) the start-time OS aperture size with paging_aperture_state.c at that size.
 #

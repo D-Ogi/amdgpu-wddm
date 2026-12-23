@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Decision rules of the logon start-confirm task (start-confirm.ps1), pure functions without I/O, host-tested by
 # tools\release\test-start-confirm.ps1. The task confirms the boot's own KMD start once the KMD's confirmation milestone is
 # met (start_health.c StartHealthRequest: flags FULL|READY|VISIBLE, completions, ready >= 60 s, last completion

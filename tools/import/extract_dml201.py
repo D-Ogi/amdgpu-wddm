@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reproduce the MIT AMD DML20 slice used by DCN201 from pinned originals."""
 import argparse
 import hashlib

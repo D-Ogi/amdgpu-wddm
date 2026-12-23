@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host tests for the actual portable page splitter and live-ring budget calculation.
 # No lab access. Per-buffer identities and exact-range validation before ring writes.
 # BC250_ROOT is the workspace root: the environment variable, else the parent directory of this repository.

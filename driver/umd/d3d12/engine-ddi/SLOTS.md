@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # engine-ddi slot ownership (boundary r3)
 
 The [DDI ladder](../../../../docs/archive/design/d3d12-ddi-ladder.md) lists the typed adapters and new callbacks above 0094.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual state_device.c and the StartDevice admission prefix, CPU only.
 // Kernel calls are bounded models; identity.c uses Windows' SHA-256 provider.
 #define WIN32_LEAN_AND_MEAN

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux 7d0a66e4; exact DCN201 hooks in pipe_*.inc.
 #include "bc250_dcn201_pipe.h"
 #include "bc250_atom_types.h"

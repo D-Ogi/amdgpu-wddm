@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of repack-notes.ps1 (BD-265, BD-294) on a small package of its own in the layout of a release: setup.exe
 # and files\ (manifest.json, the notes, a translation and two payload files), its zip and its signed single exe. The

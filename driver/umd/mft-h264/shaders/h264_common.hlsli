@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared declarations for the BC-250 H.264 encoder compute passes.
 //
 // The GPU side owns everything that is per-block independent: colour conversion, motion estimation,

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // amd_face.h - the bridge between the AMD ABI face (amd_abi.cpp) and this runtime.
 //
 // amdhip64_7.dll is this runtime with the entry points that the ROCm user libraries import

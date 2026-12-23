@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // Write bandwidth: element i of binding 1 becomes (4i, 4i+1, 4i+2, 4i+3) ^ seed. Grid-stride loop, so any
 // dispatch size covers the whole buffer and consecutive invocations store consecutive 16-byte elements.

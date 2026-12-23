@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // bc250kmd_cli - the lab's user-mode end of the M3 miniport (ADR 0006). It answers one open question of that
 // ADR ("does dxgkrnl route D3DKMTEscape to a display-only driver?") and reads the driver's breadcrumbs when
 // there is no kernel debugger to ask.

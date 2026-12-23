@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* SHA-256 (efl_sha256.h). The constants are those of FIPS 180-4 section 4.2.2, the functions those of section
  * 4.1.2, and the padding that of section 5.1.1. */
 #include <stddef.h>

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A deadline for a read-only diagnostic child. A blocked OS provider must not
 // leave a collector running after the report has returned to the window.
 using System;

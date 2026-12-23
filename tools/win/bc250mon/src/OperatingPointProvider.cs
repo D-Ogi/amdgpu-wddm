@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The operating point the lab actually runs at: compute units, the DPM governor, the start's health and the
 // GPU desktop interop switches. One panel, because an operator reads one glance, and because all four answer
 // the same question: is this machine in the state the measurement assumes?

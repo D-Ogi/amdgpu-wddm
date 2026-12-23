@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Deterministic interleavings of actual source, not a multicore test.
 //
 // BD-170 r7 (docs/design/vidpn-flip.md section 7.2): the flip DDI's transaction, the writers' sections, E5 and the

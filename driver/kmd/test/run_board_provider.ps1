@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only tests; the production provider operates on a mocked device, never hardware.
 param([Parameter(Mandatory)][string]$Root, [string]$Out = "$Root\scratch\device-separation\provider-host",
       [ValidateSet("none","admission")][string]$Mutation="none",[string]$VsInstall='')

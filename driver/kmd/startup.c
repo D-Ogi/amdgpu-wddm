@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Device-owned initialization. Sequences remain in the existing subsystem APIs.
 #include "bc250kmd.h"
 #include "startup.h"

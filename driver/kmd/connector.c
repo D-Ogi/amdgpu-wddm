@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Discovery is passive and generation-guarded. Windows callbacks run without the
 // operation mutex: IndicateChildStatus can cause another VidPN transaction.
 #include "bc250kmd.h"

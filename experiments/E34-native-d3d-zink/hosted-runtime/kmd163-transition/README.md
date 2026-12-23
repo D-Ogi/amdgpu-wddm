@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD163 transition: exact consumed BGP1 private span
 
 Candidate final001 source2c3849a/SYSB602D9A0,0.7.163.1/ABI0x000700A3.

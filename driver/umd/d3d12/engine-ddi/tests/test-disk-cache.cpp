@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip: the engine's disk shader cache in the inline queue mode. The engine keeps vkd3d-proton's stream archive
 // in %LOCALAPPDATA%\amdgpu-wddm\vkd3d (the harness points LOCALAPPDATA beside itself, harness.cpp) and, in INLINE,
 // runs it without a thread: the archive is parsed during CreateDevice and each new pipeline is appended by the thread

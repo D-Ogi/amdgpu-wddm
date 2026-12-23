@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Host test of driver/kmd/vm_flush_elide.h (Perf Wave 2B: per-ring VMID TLB-flush elision).
 #include <stdio.h>

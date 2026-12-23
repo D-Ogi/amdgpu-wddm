@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Read the registers, SFDP, protection bits and secured OTP of the SPI flash through a CH341A.
 
 Read-class opcodes only (ch341a.READ_OPCODES). Each check gates the next:

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Static checker for the WDDM start-up contract of driver/kmd/wddm.c.
 
 Four lab runs of E16 (2026-09-21) were spent finding start-up contract violations one at a time, each

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Protocol tests use only a fake common client. No registry or GPU access. */
 #include <windows.h>
 #include <stdio.h>

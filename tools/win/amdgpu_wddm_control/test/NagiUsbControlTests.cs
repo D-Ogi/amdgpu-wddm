@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Unit tests for Control App Nagi USB integration (NagiUsbControl.cs, Win32 quoting, cross-UAC TOCTOU,
 // localized refusal formatting across all 6 languages, and usb.* G-NOINT compliance).
 using System;

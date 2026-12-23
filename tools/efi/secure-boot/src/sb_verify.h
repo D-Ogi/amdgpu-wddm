@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The verdict on one PE image against an allowed database (db) and a forbidden database (dbx). The order of the
  * checks is that of the UEFI Specification for image authorization, compared with DxeImageVerificationHandler in

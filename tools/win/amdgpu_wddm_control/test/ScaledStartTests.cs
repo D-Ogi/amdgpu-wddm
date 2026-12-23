@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the full-resolution start (src/ScaledStart.cs, BD-196): the detection rule for each of its inputs, the
 // EDID native mode, the parsing of bcdedit /enum, the plan of the action (what it writes in each state of the boot
 // settings, and every refusal), the undo of it from a backup, the arguments a backup can and cannot reach, the

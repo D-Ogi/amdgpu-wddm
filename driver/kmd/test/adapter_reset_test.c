@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* TDR recovery S1 host control: the pure decisions behind DxgkDdiResetFromTimeout and DxgkDdiRestartFromTimeout
  * (adapter_reset.h). The register reads, the fence reads and the wave kill touch
  * hardware and run on the lab behind AdapterRecoveryMode; this test fixes the switch, the idle witnesses (every

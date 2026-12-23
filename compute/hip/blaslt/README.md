@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The hipBLASLt front
 
 `libhipblaslt.dll` of this directory replaces AMD's `libhipblaslt.dll` in a TheRock Python environment (a venv with

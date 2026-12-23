@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0021: separate board policy, chip mechanisms and adapter state
 
 Status: Accepted, 2026-10-10. Amended by [ADR 0022](0022-more-gpu-families-in-one-driver.md), 2026-12-22: the rules for the block files of a new family.

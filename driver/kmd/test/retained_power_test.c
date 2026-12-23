@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual-source retained-owner tests. Kernel operations are ordered mock events.
 #include <stdio.h>
 #include <string.h>

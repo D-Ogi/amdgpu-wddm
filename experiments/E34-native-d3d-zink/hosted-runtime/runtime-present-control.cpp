@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include <windows.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>

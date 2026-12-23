@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vkace: the compute queue family of the BC-250 Vulkan driver, step by step, on a real device.
  *

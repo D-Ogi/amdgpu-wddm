@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-309: the shell's copy of the hosted ICD's memory allocation query (engine-memory-allocation.h) against the
 // Mesa header it copies (src/amd/vulkan/radv_bc250_memory.h). The shell does not build against Mesa headers, so
 // this test is the only place where the two meet: name, revision, flag, struct layout and the query's signature.

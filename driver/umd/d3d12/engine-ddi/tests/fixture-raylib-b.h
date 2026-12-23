@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SPDX-License-Identifier: MIT
 // Second ray tracing library fixture of engine-ddi-harness: a DXIL container (lib_6_3) with the export miss_far.
 // Copied unchanged below this comment from the output of dxc from the Windows SDK 10.0.26100

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Normalize QPA files with the pinned upstream parser (Apache-2.0).
 
 Provenance: KhronosGroup/VK-GL-CTS scripts/log/log_parser.py, loaded in place.

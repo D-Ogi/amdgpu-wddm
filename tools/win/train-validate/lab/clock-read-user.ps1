@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-062 on hardware: the clock escape's READ answers a caller without administrator rights, and its SET still
 # does not (Windows PowerShell 5.1, SSH session, session 0).
 #

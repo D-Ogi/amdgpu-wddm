@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // What the installer does without asking.
 //
 // Pressing Install in the window, or running install.cmd on the command line, IS the consent for what an

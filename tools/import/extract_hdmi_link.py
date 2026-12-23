@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reproduce MIT AMD DCN10 HDMI stream/AVI code and ATOM argument layouts."""
 import argparse
 from pathlib import Path

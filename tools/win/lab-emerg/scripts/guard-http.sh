@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Game-session temperature guard over the emergency channel (HTTP, no held SSH session; BD-051): reads the KMD dpm
 # line every 30 s for SECONDS and ends the game by the stop rule of the lab levels (tools/win/lab-thermal, BD-376):
 # at the first reading at or above STOP_AT_ONCE_C, or when the readings stay at or above STOP_HELD_C for

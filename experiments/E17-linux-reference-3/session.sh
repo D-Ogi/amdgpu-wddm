@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E17 on the probe (Alpine from the diagnostic stick, running from RAM). One phase per call,
 # everything into /tmp/e17 (RAM) and echoed to stdout, so the PC has it as it happens.
 #

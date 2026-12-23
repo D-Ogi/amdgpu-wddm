@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # lab-thermal - the temperature levels of the lab tools
 
 `thermal-levels.json` is the one definition of the temperature levels that the lab tools use. Each tool that refuses

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native SMU handover, candidate 0.7.136.1
 
 Hypothesis: one KMD owner can establish 1000 MHz / 820 mV before GART, PSP and

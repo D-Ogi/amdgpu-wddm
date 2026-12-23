@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E11 on the target, one phase per call, everything logged under C:\BC250\e11\out. Runs elevated (SSH session).
 #
 #   -Phase install                  new package, gates closed by the INF

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E15: a compute dispatch under Windows, the SDMA ring test, a second bring-up (closes milestone M6)
 
 State: **runs 001 and 002 done (2026-09-21): the dispatch works, a second and a third bring-up work, and the SDMA

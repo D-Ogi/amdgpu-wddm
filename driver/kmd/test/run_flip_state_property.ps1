@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the flip state machine property test (driver\kmd\test\flip-state-property-test.cpp): the
 # invariants of driver\kmd\flip_state.h over generated command sequences, with RapidCheck.
 #

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The .cmd wrapper a frameloop run is started through, in one function so that the host can check it.
 #
 # Why a wrapper at all: a scheduled-task action cannot redirect output, and the client's text summary is worth

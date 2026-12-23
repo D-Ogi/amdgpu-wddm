@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # What amdgpu does to unit A during init, and what that means for our driver
 
 Source: the register trace of experiment E03 (`evidence/linux/2026-09-21-E03-init-trace/amdgpu-events.txt`),

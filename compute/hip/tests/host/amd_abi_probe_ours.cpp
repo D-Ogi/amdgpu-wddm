@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amd_abi_probe_ours.cpp - the probe of amd_abi_probe.inc under our hip/hip_runtime.h.
 #include <cstddef>
 #include <cstdint>

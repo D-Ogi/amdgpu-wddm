@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // One serialized connector discovery. No allocation, Windows calls or PHY writes.
 #pragma once
 #include "bc250_ddc.h"

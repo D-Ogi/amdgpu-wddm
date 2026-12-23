@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host tests for pure-C DP 1.4 VSC SDP and CTA-861.3 DRM InfoFrame packet builders.
 #include <stdio.h>
 #include <string.h>

@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Receipt-gated interactive probe planner; no transport, file or device access.
 
 Session completion is not process closure, restoration or GPU success. The

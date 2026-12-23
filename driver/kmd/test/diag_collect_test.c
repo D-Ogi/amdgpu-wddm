@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* diag_collect_test.c - DxgkDdiCollectDiagnosticInfo as the kernel runs it (driver/kmd/diag_collect.c), on the host.
  *
  * run_diag_collect.ps1 takes DiagSnapshot and Bc250CollectDiagnosticInfo out of diag_collect.c as they are and puts

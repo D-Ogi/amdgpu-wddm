@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Installing the H.264 encoder MFT
 
 What the installer has to put on the machine, and what it has to write, so that Game Bar, Windows

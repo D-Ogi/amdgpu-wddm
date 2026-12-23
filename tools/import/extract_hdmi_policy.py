@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate an exhaustive, fail-closed HDMI field policy from pinned AMD sources.
 
 Masks describe layout, not access semantics. REG_UPDATE/SET uses provide positive

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the record side of versionstamp.check_release (BD-166): which records a release must carry.
 
 The public gate decides from release-sources.json's own source mapping, not from what the package happens to

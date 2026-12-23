@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The flavour byte check must not read a Git error as the absence of a lab string, and it judges the lab log lines of
 the shells like the Mesa strings."""
 import contextlib

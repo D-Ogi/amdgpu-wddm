@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # G0 CPU-copy evidence coverage after M679
 
 This is a source-bound review and a plan for closing measurement gaps, not a new

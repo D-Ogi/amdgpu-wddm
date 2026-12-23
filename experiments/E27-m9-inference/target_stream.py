@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Stream an E27 remote script through Target, retaining output if the lab hangs.
 Usage: python target_stream.py SCRIPT.ps1 LOCAL_LOG
 This observes the launched job; a lost SSH connection does not cancel the remote script.

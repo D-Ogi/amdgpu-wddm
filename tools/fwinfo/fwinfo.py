@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """fwinfo - the headers of AMD amdgpu firmware containers, read on the host.
 
 The files in amdgpu/cyan_skillfish2_*.bin are a header followed by a payload. The

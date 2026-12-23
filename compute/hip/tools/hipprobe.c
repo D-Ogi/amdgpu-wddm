@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* hipprobe.c - the step-1 tool of milestone M16: one compute dispatch on the BC-250
  * through our own kernel driver, with the result checked on the processor.
  *

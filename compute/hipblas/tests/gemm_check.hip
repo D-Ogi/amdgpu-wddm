@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // gemm_check.hip - the program that checks bc250hipblas through its own interface.
 //
 // Milestone M16, route B, step 3. It is one program with two jobs, because the two machines can

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E15 on the target (bc250kmd 0.6.2: the undo's KIQ dequeue, SDMA fences, the compute dispatch), one phase per call,
 # everything logged under C:\BC250\e15\out. Runs elevated (SSH session). E12's script with the fence modes of 0.6.2.
 #

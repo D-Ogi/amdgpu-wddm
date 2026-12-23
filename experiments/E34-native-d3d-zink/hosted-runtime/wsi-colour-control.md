@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Known-content window for engine Present validation
 
 Status: CPU positive control measured in M674; GPU KMT route not yet run. This is a content and routing control for

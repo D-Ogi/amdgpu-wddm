@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Display modes, stage A: the EDID over DP AUX at start, the monitor descriptor, the
 // source modes, and the commit that puts a source mode on pipe 0 through the scaler at the unchanged native timing.
 // The register work is in plain C files that the host tests compile as they are: dpaux.c (AUX and EDID), edid.c

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of dpaux.c and display_io.c: the DP AUX engine sequence and the EDID read over I2C-over-AUX, driven
 // against a model of the DCN 2.0.1 software AUX engine (DP_AUX0) and of a DisplayPort sink with an E-DDC EDID
 // at I2C 0x50 (segment pointer 0x30) and a DPCD. Built with no WDK header by run_modeset.ps1.

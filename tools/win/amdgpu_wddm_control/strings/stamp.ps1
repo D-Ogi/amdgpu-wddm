@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Stamps NEW translations with the source hash of the English text they were made from (src/Strings.cs, A6).
 #
 #   pwsh tools\win\amdgpu_wddm_control\strings\stamp.ps1 [-Language pl,pt,es,ja,ko]

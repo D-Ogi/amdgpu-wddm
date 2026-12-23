@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the signature of the update manifest (docs/design/self-update.md): the signtool arguments that
 # build-release.ps1 signs it with, and the check that the installed release runs on it (installer\nagi-update.ps1,
 # Test-NagiManifestSignature, in Windows PowerShell 5.1 as the installer runs it). A code-signing certificate of this

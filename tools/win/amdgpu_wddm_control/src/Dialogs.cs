@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window's dialogs, all in the window's language and theme: Save / Discard / Keep editing (WU-011, Escape keeps
 // editing), the confirmation of a planned change (WU-053), the restart question (WU-060: hints, "Later"), the
 // Identify label on the monitor (WU-030, borderless, closes after 3 s), the report preview (WU-067) and the

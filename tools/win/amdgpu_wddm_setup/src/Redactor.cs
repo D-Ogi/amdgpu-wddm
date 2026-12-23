@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A copy of the control app's Redactor.cs. Removes personal data from support-file text before it is written: the
 // user name and profile path, the computer name, MAC addresses, serial numbers, machine ids and e-mail addresses.
 // Pure: the caller passes the names.

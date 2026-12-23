@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * sscanf of the stage C runtime: the conversions d i u x o (with hh h l ll z j), s, c and %, white space and literal
  * characters. That covers the calls in OpenSSL (OSSL_parse_url reads a port number with %u and %d). A conversion

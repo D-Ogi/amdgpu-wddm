@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Test the compiled hosted queue winsys objects. Run via build-radv-queue-tests.ps1.
 
 The scripted host exercises ownership and dispatch contracts, not a GPU or the

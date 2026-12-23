@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The D3D12 adapter of the ENGINE LAYOUT form (shared-resource.h), linked against the native engine-ddi.lib. No engine
 // is loaded: the adapter has no engine call. Checks the plan of a buffer open, the reason and the HRESULT of each
 // refusal in the documented order, the plan and the match of a texture open against an engine image, the opener's own

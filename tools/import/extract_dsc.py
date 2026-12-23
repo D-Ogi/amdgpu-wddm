@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract AMD DSC QP tables from qp_tables.h (MIT) as pure-integer C tables."""
 import argparse
 from pathlib import Path

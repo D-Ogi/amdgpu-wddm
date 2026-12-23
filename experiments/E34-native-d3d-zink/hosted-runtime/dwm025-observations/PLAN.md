@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM025: retained CDD Blt observation on KMD161
 
 KMD161 source6c93d74/SYS40F7916F; hosted UMD5C74BF98/ICD3508416F.

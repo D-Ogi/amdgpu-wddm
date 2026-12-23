@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The pre-OS TPM as a module of the BC-250 stage (docs/design/tpm-preos.md). This file is the UEFI binding. The
  * TPM itself is libtpms behind tools/efi/tpm/engine/tpm_engine.h. The event log, the TPM 2.0 commands, the

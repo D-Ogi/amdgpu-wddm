@@ -1,5 +1,6 @@
 /* PROVENANCE: AMD ATOM interpreter (MIT), Linux v6.18 7d0a66e4, checked extraction in atom_interpreter.inc.
  * Host/KMD code supplies only named register access and a serialized owner. No BIOS writes or allocations here. */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include "bc250_atom.h"
 #include <string.h>
 #if defined(BC250_SHIM_KERNEL)

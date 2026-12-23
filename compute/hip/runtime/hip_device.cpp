@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_device.cpp - the process state, the lazy device and the device entry points.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: hipInit and hipGetDeviceCount open the

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the picture on the start screen (src/BootLogoSetting.cs): the rule by which the driver reads the
 // value (driver/kmd/display.c) and the state catalog, the line under the check box, a value that the snapshot could
 // not read, a snapshot that read no value of the driver state, where the card stands, the one write of each action,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the optional components of the release (installer\components.ps1), under Windows PowerShell 5.1 like
 # the installer itself (called by test-dryrun.ps1).
 #   powershell -File tools\release\test-components.ps1 -Installer <package>\installer [-Source <repo>\tools\release\components.json] -WorkRoot <dir>

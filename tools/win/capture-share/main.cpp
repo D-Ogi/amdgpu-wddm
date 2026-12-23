@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // capshare.exe - M15.13 witness: desktop/window capture and cross-process, cross-API shared resources on the route
 // that serves the process (router -> CPU or GPU D3D11 UMD, native D3D12 UMD), with exact oracles.
 //

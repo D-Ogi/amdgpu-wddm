@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Test the instance-level part of the hosted ICD's bc250GetMemoryAllocation (BD-309).
 
 The test file is src/amd/vulkan/tests/radv_bc250_memory_query_test.c of the Mesa tree. It reaches the

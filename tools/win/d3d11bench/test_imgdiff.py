@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Pins imgdiff.py on synthetic images, in memory. Run by build.ps1 before the compiler."""
 
 import unittest

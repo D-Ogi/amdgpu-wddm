@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Decode what amdgpu wraps around a user IB, from the ring dumps we already have.
 
     python experiments/E17-linux-reference-3/offline/ring_wrapper.py <ring dump ...>

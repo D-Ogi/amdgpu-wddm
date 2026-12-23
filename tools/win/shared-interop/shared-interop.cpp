@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // shared-interop.exe: D3D11 creates shared resources, D3D12 opens them on the same adapter, in one process
 // (BD-373). The buffer part: D3D11 writes a pattern and D3D12 reads every byte, then D3D12 writes a second pattern and
 // D3D11 reads every byte, with a shared fence for the order in both directions. The texture part opens a shared

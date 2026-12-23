@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the record property test (driver\contract\test\record-property-test.cpp): the rules of the shared
 # linear surface records as properties, with RapidCheck.
 #

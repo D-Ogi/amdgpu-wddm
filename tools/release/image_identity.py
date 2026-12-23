@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Windows SHA-256 catalog image identity, also used by the D3D11 loader.
 
 This identifies code independently of its embedded certificate. It does not

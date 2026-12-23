@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Bounded offline summary of one process's mixed runtime.err and optional API trace.
 
 Only named event fields survive. DDI S_OK denotes normal return, including void

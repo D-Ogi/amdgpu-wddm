@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amdgpu_wddm_d3d12sm68: the shader model an application sees through the system D3D12 runtime, and whether shaders
 // of SM 6.7 and 6.8 run on it with exact results. One console run, plain "key value" lines on stdout, one
 // "result PASS|FAIL" line at the end.

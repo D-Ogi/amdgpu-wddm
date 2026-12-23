@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Deterministic interleavings over production recovery helpers. No kernel or GPU calls. */
 #include <stdio.h>
 #include <string.h>

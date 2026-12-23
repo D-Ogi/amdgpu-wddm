@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-155: real timing/pipe admission, inherited-only connector admission and
 // VidPN predicates. The three scaled tuples are synthetic host inputs based on
 // the observed source/target classes; no fixture is a hardware pass.

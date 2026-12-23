@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual-source reader/dispatcher test. MMIO model has no write entry points.
 #include <stdint.h>
 #include <stdio.h>

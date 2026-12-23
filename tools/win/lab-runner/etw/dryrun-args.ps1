@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline dry-run of the task's argument line, on the development PC, with no ETW session started and no lab.
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File dryrun-args.ps1

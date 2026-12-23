@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_hip_threads.cpp - layer 2 under several threads, over the mock bc250hsa backend.
 //
 // The project rule: multithreading is tested with our own clients before a

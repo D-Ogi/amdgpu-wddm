@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <unistd.h> of the stage C runtime (crt.h). File descriptors 1 and 2 write to the log sink; every other descriptor
  * fails with EBADF. */
 #ifndef CRT_UNISTD_H

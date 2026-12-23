@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0005: Vulkan first in user mode, Direct3D by translation
 
 Date: 2026-09-21. Status: accepted (direction only). The exit criteria that follow from it are M8, M10 and M12 in

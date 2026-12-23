@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure contract for the optional Windows settings. No registry, service, task or process access here.
 using System;
 using System.Collections.Generic;

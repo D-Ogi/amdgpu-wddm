@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Development file swap: new user-mode driver files into the active driver package of the lab, and back.
 
 A fix reaches the lab by a rebuild of the changed components and a swap of their files, with no release set and

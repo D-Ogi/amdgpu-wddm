@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_common.h - the three lines every host test of bc250hsa needs.
  *
  * Each test takes the directory of tests/data as its one argument, so the build

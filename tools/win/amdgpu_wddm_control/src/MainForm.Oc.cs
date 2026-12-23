@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The overclock unlock card of the tuning section (OcUnlock.cs): what this start runs, a button that asks for the
 // cooler and three warnings, and a button that takes the unlock away. The questions are the gate; the plan of the
 // oc-tier action and its confirmation dialog come after them, as for every other change.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* bc250hsa_mock.h - the knobs of the mock device half of bc250hsa.
  *
  * Layer 2 of docs/design/m16-hip-route-b.md links tests/host/bc250hsa_mock.c in place of

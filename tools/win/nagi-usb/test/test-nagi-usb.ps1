@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline host test suite for tools/win/nagi-usb (NagiUsb.cs C# unit tests + New-NagiUsb.ps1 PS 5.1 CLI tests).
 #
 #   pwsh tools\win\nagi-usb\test\test-nagi-usb.ps1 -Out P:\BC-250\scratch\t39\nagi-usb-installer\nagi-usb-test-out [-RealKitDir P:\BC-250\scratch\t39\build-efi-cks\efi-kit]

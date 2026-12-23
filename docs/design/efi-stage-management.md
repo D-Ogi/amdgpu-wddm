@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # EFI stage management in the Installer and the Control App
 
 The Installer and the Control App put the signed EFI stage and the pre-OS TPM state on the EFI System

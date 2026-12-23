@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E39: D3D12 feature level with the RADV sparse flag
 
 Question: is the D3D12 feature level 12_1 reachable on the WDDM RADV port today, before the full sparse

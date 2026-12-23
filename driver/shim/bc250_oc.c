@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 overclock tiers (include/bc250_oc.h, docs/design/dpm.md). Pure: the miniport (driver/kmd/oc_tier.c) reads

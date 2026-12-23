@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Motion estimation, P pictures only. One thread group per macroblock, three integer stages followed
 // by a half sample and a quarter sample refinement. The result is the only thing the macroblock pass
 // needs from here: it is written into MbInfo.mvx/mvy.

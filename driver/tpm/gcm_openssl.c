@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* AES-256-GCM over OpenSSL EVP. The contract is tpm_statefile_gcm in statefile.h. */
 #include <limits.h>
 #include <openssl/evp.h>

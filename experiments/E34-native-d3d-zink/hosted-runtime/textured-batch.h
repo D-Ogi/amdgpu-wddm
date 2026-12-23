@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 static void textured_batch(ID3D11Device* dev, ID3D11DeviceContext* ctx, bool separate) {
    const char source[]=R"(
 struct V { float4 p:SV_Position; float2 uv:TEXCOORD; };

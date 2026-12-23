@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Logon start-confirm of a tester PC: the scheduled task "amdgpu-wddm start confirm" (install.ps1 registers it from
 # the plan of common.ps1: at the logon of any user, as Local System, highest run level, -NoWindow) runs this once per
 # logon. The release variant of the lab's start-confirm.ps1; the decision rules are the lab's, unchanged, in

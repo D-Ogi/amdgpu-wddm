@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The border between the two halves of this harness.
  *
  * qai_bridge.c is compiled against the WDK kernel headers (ntifs.h, dispmprt.h) together with the real

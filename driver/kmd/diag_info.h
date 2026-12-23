@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* diag_info.h - the black box of DxgkDdiCollectDiagnosticInfo (WDDM 2.6), built from a plain snapshot.
  *
  * docs/design/collect-diagnostic-info.md is the design: the contract as read, the box format, the size rule, the
