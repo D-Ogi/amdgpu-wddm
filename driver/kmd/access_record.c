@@ -305,21 +305,31 @@ void AccessImage(ULONG* Stamp, ULONG* Bytes)
     *Bytes = nt->OptionalHeader.SizeOfImage;
 }
 
+// The writers that are still inside when no new one can come to the buffer (On is 0). It waits a second or more for them.
+static LONG WritersInside(void)
+{
+    LARGE_INTEGER wait;
+    LONG inside;
+    ULONG i;
+
+    wait.QuadPart = -10000;             // 1 ms, which Windows makes longer when its clock is slow
+    for (i = 0; (inside = InterlockedCompareExchange(&g_Access.Writers, 0, 0)) != 0 && i < 1000; i++)
+        (void)(KeDelayExecutionThread)(KernelMode, FALSE, &wait);
+    return inside;
+}
+
 static void RecordingEnd(const char* Entry, NTSTATUS Status)
 {
     BC250_ACCESS_HEADER header = {0};
-    LARGE_INTEGER wait;
     NTSTATUS written;
     LONG inside;
     KIRQL irql;
-    ULONG i, stamp, bytes;
+    ULONG stamp, bytes;
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)
     InterlockedExchange(&g_Access.On, 0);
     KeReleaseSpinLock(&g_Access.MapLock, irql);
-    wait.QuadPart = -10000;             // 1 ms, which Windows makes longer when its clock is slow
-    for (i = 0; (inside = InterlockedCompareExchange(&g_Access.Writers, 0, 0)) != 0 && i < 1000; i++)
-        (void)(KeDelayExecutionThread)(KernelMode, FALSE, &wait);
+    inside = WritersInside();
     header.Magic = BC250_ACCESS_MAGIC;
     header.Version = BC250_ACCESS_VERSION;
     header.RecordBytes = sizeof(BC250_ACCESS_RECORD);
@@ -338,8 +348,9 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     GuardLog("access: %s 0x%08X, %lu records, %lu lost, file 0x%08X", Entry, Status, header.Records, header.Lost,
              written);
     // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays until
-    // the unload of the driver, and with it the ownership: no later entry records.
-    if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) {
+    // the unload of the driver, and with it the ownership: no later entry records. The second wait is for a writer that
+    // came after the first one: it saw On before the end, and finds it 0 now.
+    if (WritersInside() != 0) {
         GuardLog("access: a thread stays in the recorder, no more recordings until the driver is loaded again");
         return;
     }

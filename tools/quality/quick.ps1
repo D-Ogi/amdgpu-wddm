@@ -591,6 +591,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'access-record-unload-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-unload-control" -Mutation unload }
  Check 'access-record-init-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-init-control" -Mutation init }
  Check 'access-record-name-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-name-control" -Mutation name }
+ Check 'access-record-late-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-late-control" -Mutation late }
  Check 'access-record-quiet-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-quiet-control" -Mutation quiet }
  Check 'adapter-owner-admission-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-admission-control" -Mutation admission }
  Check 'adapter-owner-cleanup-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-cleanup-control" -Mutation cleanup }

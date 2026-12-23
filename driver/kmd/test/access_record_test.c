@@ -71,7 +71,13 @@ static unsigned storesTotal;
 static volatile LONG clockGate;         /* 1: a caller of the performance counter waits in it */
 static volatile LONG clockWaits;
 static BOOL openWhenWaited;             /* the next wait for a lock or in KeDelayExecutionThread opens the gate */
-static void Waited(void) { if (openWhenWaited) { openWhenWaited = FALSE; clockGate = 0; } }
+static volatile LONG* writersInside;    /* the recorder's count of writers, to see a free under a writer */
+static enum { NO_ONE, COMES, INSIDE } late;     /* a writer that comes with the next line of the log, until the next wait */
+static void Waited(void)
+{
+    if (openWhenWaited) { openWhenWaited = FALSE; clockGate = 0; }
+    if (late == INSIDE) { late = NO_ONE; InterlockedDecrement(writersInside); }
+}
 
 static void Loaded(void) { recordedAtLoad = recorded ? *recorded : 0; }
 static UCHAR READ_REGISTER_UCHAR(volatile UCHAR* r) { Loaded(); return *r; }
@@ -112,7 +118,6 @@ static BOOL poolFails;
 static unsigned allocations, frees;
 static UCHAR* pool;
 static size_t poolBytes;
-static volatile LONG* writersInside;    /* the recorder's count of writers, to see a free under a writer */
 static BOOL freedUnderWriter;
 static void* PoolAllocate(size_t bytes)
 {
@@ -179,6 +184,7 @@ static void GuardLog(const char* format, ...)
 {
     va_list a;
     va_start(a, format); vsnprintf(lastLog, sizeof(lastLog), format, a); va_end(a);
+    if (late == COMES) { late = INSIDE; InterlockedIncrement(writersInside); }
 }
 
 #include "access_record.h"
@@ -799,6 +805,21 @@ static void MappingAtTheEnd(void)
     MmUnmapIoSpace((PVOID)mapped, 0x80000);
 }
 
+/* A writer that saw an open recording and counts itself after the end of it. It leaves at once, so the end waits for it
+ * and gives the buffer back, and the next entry records. */
+static void LateWriter(void)
+{
+    ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Writers;
+    startBody = NULL; late = COMES;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Lost == 0);
+    CHECK(late == NO_ONE && !freedUnderWriter && frees == 1);
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 2);
+    if (g_Access.Busy != 0) {                       /* the checks above failed. The next scenarios need a recorder */
+        late = NO_ONE; g_Access.Writers = 0; ExFreePoolWithTag(g_Access.Records, BC250_TAG); g_Access.Records = NULL; g_Access.Busy = 0;
+    }
+    writersInside = NULL;
+}
+
 /* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays until
  * the driver is unloaded. */
 static DWORD WINAPI Stuck(void* p) { (void)p; (void)READ_REGISTER_ULONG(&mapped[1]); return 0; }
@@ -870,6 +891,7 @@ int main(void)
     Threads();
     MappingsAtTheBegin();
     MappingAtTheEnd();
+    LateWriter();
     StuckWriter();
     CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0 && lockTooEarly == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);

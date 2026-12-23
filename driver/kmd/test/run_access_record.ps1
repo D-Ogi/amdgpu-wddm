@@ -26,9 +26,10 @@
 #   unload   the buffer that a thread still had goes back before the unload of the driver joined this thread
 #   init     the lock of the mappings gets its value with the switch, so after the first functions of DriverEntry
 #   name     a second recording of one entry in the same moment of the system clock wants the same file name
+#   late     a thread that enters the recorder after the end for one moment blocks all later recordings
 #   quiet    an entry without a recording says nothing in the log
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','quiet')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','quiet')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -65,6 +66,7 @@ switch($Mutation) {
     'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}
     'init'    {$source=Edit $source "    KeInitializeSpinLock(&g_Access.MapLock);`n}`n" "}`n"; $source=Edit $source "    g_LabAccessRecord = Value == 1;`n" "    KeInitializeSpinLock(&g_Access.MapLock);`n    g_LabAccessRecord = Value == 1;`n"}
     'name'    {$writer=Edit $writer '++tries < 32' '++tries < 1'}
+    'late'    {$source=Edit $source 'if (WritersInside() != 0) {' 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) {'}
     'quiet'   {$source=Edit $source "        GuardLog(`"access: no recording of %s, another one has the buffer`", Entry);`n" ''}
     'unload'  {$source=Edit $source "    Bc250Unload();`n    if (g_Access.Records != NULL" "    if (g_Access.Records != NULL"; $source=Edit $source "        g_Access.Records = NULL;`n    }`n}`n" "        g_Access.Records = NULL;`n    }`n    Bc250Unload();`n}`n"}
 }
