@@ -1,6 +1,6 @@
 {
  "base": "5544e4080ad9d13863be6c2809b627a183d99c6e",
- "head": "98ff8a8491d6975bc532d561412e6dbb60ec7fe5",
+ "head": "9eec9bafb9793f4455c046b2c34ca83ba240ec5c",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
@@ -10,8 +10,8 @@
  "added": 63,
  "changed": 38,
  "counts": {
-  "ours": 56,
-  "mixed": 45
+  "ours": 63,
+  "mixed": 38
  },
  "files": {
   ".github/pull_request_template.md": {
@@ -537,8 +537,8 @@
    "copied_from": {
     "reference/shaders/dxil-builtin/address-folding-edge-cases.comp": 19
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp": {
    "state": "added",
@@ -554,8 +554,8 @@
     "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.comp": 1,
     "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.i8dot.noglsl.comp": 1
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/raw-buffer-index-folding.comp": {
    "state": "added",
@@ -571,8 +571,8 @@
     "reference/shaders/dxil-builtin/wave-multi-prefix-op.partitioned.noglsl.comp": 14,
     "reference/shaders/dxil-builtin/buffer-load-feedback.frag": 1
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/raw-buffer-index-folding.ssbo.comp": {
    "state": "added",
@@ -588,8 +588,8 @@
     "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.i8dot.noglsl.comp": 7,
     "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.mixed-float-dot-product.noglsl.comp": 7
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/tbuffer.frag": {
    "state": "added",
@@ -602,8 +602,8 @@
    "copied_from": {
     "reference/shaders/resources/tbuffer.sm66.frag": 3
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/texture-buffer-heap.sm66.frag": {
    "state": "added",
@@ -619,8 +619,8 @@
     "reference/shaders/resources/srv-array-raw-buffer-nonuniform.frag": 4,
     "reference/shaders/resources/srv-array-structured-buffer-nonuniform.frag": 4
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "reference/shaders/resources/texture-buffer.frag": {
    "state": "added",
@@ -633,8 +633,8 @@
    "copied_from": {
     "reference/shaders/resources/tbuffer.sm66.frag": 3
    },
-   "class": "mixed",
-   "reason": "a block of lines comes from the upstream tree"
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
   },
   "shaders/asm/lib-unbound-cbv.refused.dxil": {
    "state": "added",
