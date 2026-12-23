@@ -927,7 +927,20 @@ class Gate(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(lt.document_text(DATA, entry["text"]), encoding="utf-8",
                               newline="\n")
-        self.records(root, records or {})
+        # Each program that compares a licence text with its hash: the gate keeps that line in step
+        # with the text, so the repository of this test carries the line and a record for the file.
+        pins = {}
+        for pin in MAIN.get("hash_pin", []):
+            target = root / pin["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            style = lt.style_of(pin["path"], DATA)
+            mark = style["prefix"]
+            tail = style["suffix"]
+            line = pin["line"].replace("{hash}", lt.text_hash(root / pin["of"]))
+            target.write_text(f"{mark}{OWN}{tail}\n{mark}{lt.TAG} {POLYFORM}{tail}\n{line}\n",
+                              encoding="utf-8", newline="\n")
+            pins[pin["path"]] = a_record("ours")
+        self.records(root, {**pins, **(records or {})})
         subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
                        stdout=subprocess.DEVNULL)
         return root
@@ -967,6 +980,37 @@ class Gate(unittest.TestCase):
             subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
                            stdout=subprocess.DEVNULL)
             self.assertEqual(self.check(root), 1)
+
+    def test_an_older_version_of_our_part_is_named_and_not_written_twice(self):
+        """Two sections of the same name leave the reader to guess which one holds."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            entry = next(entry for entry in MAIN.get("document", [])
+                         if entry["mode"] == "part")
+            target = root / entry["path"]
+            want = lt.document_text(DATA, entry["text"])
+            older = lt.part_marker(want) + "\n\nThe words of an earlier version.\n"
+            target.write_text(older, encoding="utf-8", newline="\n")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
+            lt.main(["apply", "--repo", "main", "--tree", str(root),
+                     "--main-root", str(MAIN_ROOT), "--origin", str(root / "origin.json")])
+            self.assertEqual(target.read_text(encoding="utf-8"), older)
+
+    def test_a_document_of_ours_with_the_line_endings_of_windows_passes(self):
+        """A checkout on Windows holds CRLF, and the same text is the same text."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            parts = [entry for entry in MAIN.get("document", []) if entry["mode"] == "part"]
+            self.assertTrue(parts, "the data file names no document that is written in part")
+            for entry in parts:
+                target = root / entry["path"]
+                target.write_bytes(target.read_text(encoding="utf-8").replace("\n", "\r\n")
+                                   .encode("utf-8"))
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 0)
 
     def test_a_new_file_of_ours_without_a_tag_fails(self):
         with tempfile.TemporaryDirectory() as temp:

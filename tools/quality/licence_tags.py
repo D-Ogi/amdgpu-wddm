@@ -999,6 +999,20 @@ def notice_text(data: dict, name: str, tree: str = "") -> str:
     ) + "\n"
 
 
+def part_marker(want: str) -> str:
+    """The line that says that our part of a document is in the file.
+
+    A document of another project carries a part of ours at its end. The heading of that part is the
+    line that a reader sees, so it is the line that answers whether the part is there, also when the
+    words under it are of an earlier version.
+    """
+    lines = [line.strip() for line in want.strip("\n").splitlines() if line.strip()]
+    for line in lines:
+        if line.startswith("#"):
+            return line
+    return lines[0] if lines else ""
+
+
 def document_text(data: dict, key: str) -> str:
     """The text of a document that the tool writes: the contribution terms and the pull request box."""
     body = data["document"][key]["body"].strip("\n")
@@ -1159,7 +1173,16 @@ def run(command: str, args) -> int:
                 problems.append(f"{entry['path']}: not the text of the data file")
             continue
         here = target.read_text(encoding="utf-8") if target.is_file() else ""
-        if want.strip() in here:
+        # A checkout on Windows holds CRLF where the tool writes LF, and both are the same text.
+        # Without this the tool reads its own text as missing and writes it a second time.
+        if want.strip().replace("\r\n", "\n") in here.replace("\r\n", "\n"):
+            continue
+        # An older version of our part stands in the file: adding the new one would leave the reader
+        # with two, and a person must read the two and say which one holds. A tool that writes the
+        # second one quietly is worse than a tool that stops.
+        if part_marker(want) and part_marker(want) in here:
+            problems.append(f"{entry['path']}: it holds an older version of our part "
+                            f"({part_marker(want)!r}): bring that part to the text of the data file")
             continue
         if command == "apply":
             target.parent.mkdir(parents=True, exist_ok=True)
