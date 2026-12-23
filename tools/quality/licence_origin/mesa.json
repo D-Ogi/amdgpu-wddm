@@ -1,0 +1,6698 @@
+{
+ "base": "3be3a5b074ded9af18d47c152ffccf92f831fa1c",
+ "head": "43e9d1024703979f89848408a05229e6f9bc0530",
+ "window": 10,
+ "min_substantial": 6,
+ "min_chars": 250,
+ "upstream_trees_read": {
+  "3be3a5b074de": 10878
+ },
+ "added": 264,
+ "changed": 267,
+ "counts": {
+  "ours": 175,
+  "mixed": 314,
+  "foreign": 42
+ },
+ "files": {
+  ".github/pull_request_template.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  ".gitlab-ci/windows/mesa_build.ps1": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  ".mr-label-maker.yml": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "NOTICE": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "README.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-23",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "REUSE.toml": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "bin/bitfield-overlay-unions-allow.txt": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "bin/check_bitfield_overlay_unions.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: # Copyright The Mesa 3D Graphics Library contributors"
+  },
+  "docs/sourcetree.rst": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/winddk/.gitignore": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "include/winddk/README.txt": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "include/winddk/winddk_compat.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "licenses/PolyForm-Noncommercial-1.0.0": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "meson.options": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/addrlib/src/core/addrswizzlersimd.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_cmdbuf.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_cmdbuf.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_descriptors.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_descriptors.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_gpu_info.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_gpu_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_ib_parser.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_parse_ib.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_pgp_so.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/common/ac_shader_util.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_surface.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/ac_surface.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/amd_family.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/amd_family.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/gfx10_format_table.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/common/nir/ac_nir_create_gs_copy_shader.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_helpers.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_legacy_gs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_legacy_vs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_ngg.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_ngg_gs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_ngg_mesh.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/common/nir/ac_nir_lower_ps_early.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_ps_late.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_lower_resinfo.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_meta.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_meta_cs_blit.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_meta_cs_clear_copy_buffer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_meta_ps_resolve.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/nir/ac_nir_prerast_utils.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/common/tools/bc250_shared_layout_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/compiler/aco_assembler.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_builder_h.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_disass.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "copied_from": {
+    "src/amd/compiler/aco_print_asm.cpp": 1
+   },
+   "licence": "MIT",
+   "licence_from": "src/amd/compiler/aco_print_asm.cpp",
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "src/amd/compiler/aco_ir.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_ir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_lower_to_hw_instr.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_opcodes.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_print_ir.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_scheduler.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_shader_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/aco_spill.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/instruction_selection/aco_isel_setup.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/instruction_selection/aco_select_nir_alu.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "dmorazasanchez"
+   ],
+   "foreign_authors": [
+    "dmorazasanchez"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/compiler/instruction_selection/aco_select_nir_intrinsics.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/instruction_selection/aco_select_ps_epilog.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/tests/test_insert_waitcnt.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/compiler/tools/aco_dot4_count.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/packets/cp_pm4_table_data_gfx11.json": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/packets/cp_pm4_table_data_gfx11.json.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "src/amd/packets/cp_pm4_table_data_gfx12.json": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/packets/cp_pm4_table_data_gfx12.json.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "src/amd/vulkan/00-radv-defaults.conf": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/bvh/bvh_defines.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/bvh_helpers.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/copy.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/copy_addrs.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/encode.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/encode.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/encode_gfx12.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/bvh/header.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/leaf.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/bvh/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/micromap_global_prefix_sum.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/micromap_local_prefix_sum.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/micromap_transcode.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/bvh/tools_decode.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/bvh/update.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/layers/radv_rra_layer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/meta/radv_meta.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/meta/radv_meta_blit.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_buffer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_bufimage.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_clear.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_copy.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_copy_overread.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/meta/radv_meta_copy_vrs_htile.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_cs_blit.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_decompress.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_fast_clear.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/radv_meta_resolve.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/meta/tests/radv_meta_copy_overread_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_meta_nir.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_meta_nir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_abi.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_cooperative_matrix.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_descriptors.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_fs_barycentric.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_hit_objects.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_intrinsics_early.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_null_shadow_tex.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_point_rounding.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_primitive_shading_rate.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_ray_queries.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/nir/radv_nir_lower_sw_vrs.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_no16.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_no16.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_ray_query_cull_mask.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/radv_nir_rt_common.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/nir/radv_nir_rt_common.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/nir/radv_nir_rt_stage_common.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_rt_stage_functions.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/nir/radv_nir_rt_traversal_shader.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/nir/tests/ray_query_cull_mask_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/nir/tests/ray_query_lowering_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_acceleration_structure.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_aco_shader_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_bc250.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_dgc.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_dgc.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_dgc_push.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_dgc_query.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_dgc_stages.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_dgc_table.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_dispatch.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_history.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_idx.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_idx.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_idx_cost.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_idx_cost.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_indirect.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_memory.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_mesh_contract.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_mesh_contract.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_pipeline_plan.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_primitive.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_bc250_route.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_surface.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_surface.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_timer.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_bc250_vrs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_buffer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_buffer.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_cmd_buffer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer",
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_cmd_buffer.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_constants.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_cp_dma.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_cs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_cs.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_device.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_device.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_device_memory.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_dgc.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_dgc.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_directmesh.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_drirc_gen.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_formats.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_host_import.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_image.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_image.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_image_view.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_image_view.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_instance.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_instance.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_no16.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_pgp_so.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_pgp_view.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_pgp_view_nir.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_physical_device.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_physical_device.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_pipeline.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_binary.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_binary.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_cache.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_cache.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_compute.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_compute.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_graphics.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_pipeline_graphics.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_pipeline_layout.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_layout.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_query_suspend.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_pipeline_rt.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_rt.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_pipeline_stage_cover.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_predicated_transfers.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_ps_front_face.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_query.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_query.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_queue.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_queue.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_radeon_winsys.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_rtas_tools_vis.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_s16f8_probe.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_sampler.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_sdma.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-19",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "dmorazasanchez",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "dmorazasanchez",
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_shader.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_shader_args.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_args.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_compute.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_graphics.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_graphics.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_info.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_object.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shader_object.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_shared_layout.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_tir.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/radv_tracepoints.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/radv_wsi.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/radv_wsi.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/tests/ac_sampler_prt_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/bc250_nir_interpreter.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_96bit_cs_blit_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_aco_fdiv64_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_aco_mad24_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_barrier_track_cp_write_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_dgc_push_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_dgc_query_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_dgc_table_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_dispatch_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_idx_cost_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_idx_prune_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_idx_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_indirect_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_memory_query_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_bc250_mesh_contract_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_primitive_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/amd/vulkan/tests/radv_bc250_surface_query_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_cmat_ip_table_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_cmd_buffer_create_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_compute_border_color_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_d3d11_stencil_tir_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_d3d_sample_shading_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_depth_1d_and_sparse_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-19",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_depth_copy_and_planar_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_descriptor_heap_reentry_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_dgc_rt_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_gs_multistream_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_mem_types_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_mesh_query_and_split_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_msaa_center_sample_locs_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_nggc_clip_cull_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_nir_null_shadow_tex_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_nir_perspective_offset_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_nir_point_rounding_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_pgp_so_table_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_pipeline_stage_cover_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_predicated_transfers_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_ps_front_face_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_push_data_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_rtas_tools_vis_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_spirv_fail_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_sw_vrs_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_tc_compat_htile_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_unbound_descriptor_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_unorm10_export_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/tests/radv_wddm2_history_buffer_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_bo.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/amd/vulkan/winsys/common/radv_winsys_bo.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 FIXME"
+  },
+  "src/amd/vulkan/winsys/common/radv_winsys_cs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "copied_from": {
+    "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c": 2
+   },
+   "licence": "MIT",
+   "licence_from": "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_cs.c",
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_app_settings.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_bc250.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_budget.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_cs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_cs_placement.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_mem_overflow.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_registry.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2016 Red Hat."
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_cache.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_winsys_public.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2026 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2026 Valve Corporation"
+  },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_wsi_route.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_app_settings_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_bo_lifetime_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_budget_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_cs_placement_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_hosted_sync_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_mem_overflow_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_queue_binding_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_registry_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_winsys_cache_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_wsi_route_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/c11/impl/threads_win32.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/meson.build": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/nir/nir.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir.h": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/nir/nir_builtin_builder.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_divergence_analysis.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_intrinsics.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_io_add_xfb_info.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_lower_gs_intrinsics.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_lower_printf.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/nir/nir_opt_access.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_opt_algebraic.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "dmorazasanchez"
+   ],
+   "foreign_authors": [
+    "dmorazasanchez"
+   ],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/nir/nir_opt_combine_stores.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_opt_copy_prop_vars.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_opt_dead_write_vars.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_opt_loop_fuse.c": {
+   "state": "added",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/nir/nir_opt_vectorize_io.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_print.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_range_analysis.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_search_helpers.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/nir_shader_compiler_options.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/compiler/nir/tests/divergence_analysis_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/compiler/nir/tests/opt_uub_tests.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/compiler/shader_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-23",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/nir_spirv.h": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/spirv2nir.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/spirv_to_nir.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira",
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_alu.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_cfg.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_cmat.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_constants.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_glsl450.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_opencl.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_private.h": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira",
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_structured_cfg.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_subgroup.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/compiler/spirv/vtn_variables.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/freedreno/vulkan/tu_acceleration_structure.cc": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/gallium/auxiliary/driver_trace/tr_screen.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/auxiliary/target-helpers/inline_sw_helper.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/auxiliary/target-helpers/sw_helper.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/drivers/d3d12/d3d12_dxgi_screen.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/drivers/zink/zink_kopper.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/drivers/zink/zink_screen.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/frontends/d3d10umd/Adapter.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/D3DKMT.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Debug.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Debug.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Device.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Device.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Draw.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Draw.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/DriverIncludes.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/DxgiFns.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/DxgiFns.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Format.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Format.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/InputAssembly.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/InputAssembly.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/OutputMerger.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/OutputMerger.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Query.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Query.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/README.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Rasterizer.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Rasterizer.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Resource.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Resource.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Shader.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/Shader.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/ShaderDump.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/ShaderDump.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/ShaderParse.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/ShaderParse.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/ShaderTGSI.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/State.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/d3d10umd/meson.build": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/frontends/lavapipe/lvp_acceleration_structure.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/gallium/frontends/wgl/stw_context.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/frontends/wgl/stw_framebuffer.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/frontends/wgl/stw_st.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/gallium/targets/d3d10umd/README.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/d3d10umd/d3d10.def.in": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/d3d10umd/d3d10_gdi.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright 2012-2021 VMware, Inc."
+  },
+  "src/gallium/targets/d3d10umd/meson.build": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/d3d10umd/tests/tri.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/d3d10umd/tests/tri_ps_4_0.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/d3d10umd/tests/tri_vs_4_0.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "restored_upstream_blob": true,
+   "class": "foreign",
+   "reason": "the bytes are an upstream version of the same path"
+  },
+  "src/gallium/targets/wgl/wgl.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/intel/compiler/brw/brw_nir.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/intel/vulkan/anv_physical_device.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/intel/vulkan/anv_shader_compile.c": {
+   "state": "changed",
+   "authors": [
+    "Caio Oliveira",
+    "D-Ogi"
+   ],
+   "foreign_authors": [
+    "Caio Oliveira"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/intel/vulkan/genX_acceleration_structure.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/loader/loader.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/mesa/main/shaderapi.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/microsoft/vulkan/dzn_device.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/microsoft/vulkan/dzn_dxcore.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/microsoft/vulkan/dzn_dxcore.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 Microsoft Corporation"
+  },
+  "src/microsoft/vulkan/dzn_private.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/microsoft/vulkan/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/amdgpu_wddm_release_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/amdgpu_wddm_stdio.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/bc250_env.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/bc250_env.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/bc250_host_bootstrap.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/bitscan.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/disk_cache.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/disk_cache_os.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/disk_cache_os.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/driconf_static.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/drirc_gen.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-01",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/fossilize_db.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/fossilize_db.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/log.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/memstream.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/os_misc.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/tests/bc250_env_sites.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi",
+    "lonewolf0622"
+   ],
+   "foreign_authors": [
+    "lonewolf0622"
+   ],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/util/tests/bc250_env_sites.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/bc250_env_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/cache_test.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/tests/cache_win32/build-tests.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/cache_win32_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/README.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/api-stack.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/build-offline.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/build-tests.ps1": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/offline-compile.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/offline-llvm.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/offline.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/run-api-case.ps1": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/stack.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/stack.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/stack.rgen": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack/stack.vert": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/compile_stack_win32.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/driconf_profile_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/driconf_profile_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/process_test.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/tests/radv_heap_defaults_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-01",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/u_ere_check.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/u_ere_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/u_queue_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/tests/xmlconfig.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_amdgpu_wddm_stdio.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_atomic.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_compile_stack.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_compile_stack.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_debug.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_driconf_file.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_driconf_file.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_ere.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_ere.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/u_process.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_queue.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_thread.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_thread.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/u_win32_library.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/xmlconfig.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/bvh/leaf.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/vulkan/runtime/bvh/vk_bvh_defines.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/vulkan/runtime/bvh/vk_bvh_helpers.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/vulkan/runtime/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/tests/README.dx-adapters.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/README.wddm-call-timing.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/README.wddm-fence.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/dx_adapters_mock/vk_wddm2_dispatch_table.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/dx_adapters_mock/wsl/winadapter.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/dx_adapters_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/run_dx_adapters.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/run_wddm_call_timing.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/run_wddm_fence_pending.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/wddm_call_timing_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/wddm_fence_pending_mock.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/tests/wddm_fence_pending_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-04",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_acceleration_structure.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/vulkan/runtime/vk_acceleration_structure.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi",
+    "Konstantin Seurer"
+   ],
+   "foreign_authors": [
+    "Konstantin Seurer"
+   ],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "a commit of another person touches the file"
+  },
+  "src/vulkan/runtime/vk_device.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_dx_adapter_info.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 Microsoft Corporation"
+  },
+  "src/vulkan/runtime/vk_dx_adapters.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_dx_adapters.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_dxcore.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright ?? Microsoft Corporation"
+  },
+  "src/vulkan/runtime/vk_dxcore.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright ?? 2020 Intel Corporation"
+  },
+  "src/vulkan/runtime/vk_dxgi.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "copied_from": {
+    "src/vulkan/wsi/wsi_common_win32.cpp": 5
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_dxgi.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 Microsoft Corporation"
+  },
+  "src/vulkan/runtime/vk_instance.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_instance.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_micromap.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_nir_lower_descriptor_heaps.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_queue.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_queue.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_semaphore.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_sync.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-03",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_sync_binary.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-02",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/runtime/vk_wddm2_call_timing.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_wddm2_call_timing.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/runtime/vk_wddm2_monitored_fence.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2021 Intel Corporation"
+  },
+  "src/vulkan/runtime/vk_wddm2_monitored_fence.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file itself names another author: * Copyright \u00a9 2021 Intel Corporation"
+  },
+  "src/vulkan/util/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/util/vk_dispatch_table_gen.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/util/vk_wddm2_dispatch_table_gen.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "copied_from": {
+    "src/kosmickrisp/util/kk_dispatch_cmd_gen.py": 16,
+    "src/kosmickrisp/util/kk_dispatch_trampolines_gen.py": 16,
+    "src/vulkan/util/vk_dispatch_trampolines_gen.py": 16,
+    "src/vulkan/util/vk_dispatch_table_gen.py": 15
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "src/vulkan/wsi/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/tests/wsi_win32_cpu_copy_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/tests/wsi_win32_formats_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/tests/wsi_win32_iflip_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/tests/wsi_win32_image_lifetime_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/tests/wsi_win32_shared_fence_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_common.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_display.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_drm.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_headless.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_metal.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_private.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_wayland.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_win32.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_common_x11.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-26",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/vulkan/wsi/wsi_win32_cpu_copy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_win32_deadline.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_win32_formats.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_win32_iflip.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_win32_present_policy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/vulkan/wsi/wsi_win32_shared_fence.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-21",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "subprojects/zstd.wrap": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  }
+ }
+}

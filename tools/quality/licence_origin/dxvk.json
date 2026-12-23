@@ -1,0 +1,1548 @@
+{
+ "base": "104cf5c72298db77b12e86bb5159b1b6c077c1dc",
+ "head": "4ddd7b2d20968fb3e6bff28179c83be05f43b1dc",
+ "window": 10,
+ "min_substantial": 6,
+ "min_chars": 250,
+ "upstream_trees_read": {
+  "104cf5c72298": 579
+ },
+ "added": 37,
+ "changed": 91,
+ "counts": {
+  "ours": 36,
+  "mixed": 92
+ },
+ "files": {
+  ".github/PULL_REQUEST_TEMPLATE/pull_request_template.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  ".gitmodules": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "LICENSE.PolyForm-Noncommercial-1.0.0": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "NOTICE": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "README.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-23",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "REUSE.toml": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "meson_options.txt": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_buffer.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_buffer.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_class_linkage.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_class_linkage.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_cmdlist.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_cmdlist.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context_def.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context_def.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context_imm.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context_imm.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_context_state.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_device.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_device.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_features.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_initializer.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-01",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_initializer.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_options.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_options.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_query.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_query.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_runtime_private.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-01",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/d3d11/d3d11_shader.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_shader.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_texture.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_texture.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_util.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_video.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_video.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/d3d11_video_csc.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/d3d11/d3d11_video_format.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/d3d11/d3d11_view_srv.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d11/shaders/d3d11_video_blit_frag.frag": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/d3d9/d3d9_options.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/ddi/SHADER_CACHE.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/amdgpu_wddm_dxvk.def": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/app_options_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/bc250_dxvk_engine.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/cache_quota_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/class_linkage_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/ddi_device.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "copied_from": {
+    "src/d3d11/d3d11_device.cpp": 1,
+    "src/d3d11/d3d11_interop.cpp": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "src/ddi/ddi_device.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/ddi_engine.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/ddi_memory_report.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/ddi_memory_report.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/ddi_shader.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/engine_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/meson.build": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/release_flavour_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/shader_cache_policy.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/shader_cache_policy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/shader_cache_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/video_csc_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-06",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/ddi/video_format_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-07",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_adapter.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_adapter.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_buffer.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_buffer.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_context.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_context.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_cs.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_cs.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_cs_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_descriptor_worker.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_device.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_device.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_device_info.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_device_info.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_graphics.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_graphics.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-30",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_hang.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_image.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_image.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_image_min_lod.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_image_min_lod_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_image_usage_policy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_image_usage_policy_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_instance.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_instance.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_memory.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_memory.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_options.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_options.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_pipemanager.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_pipemanager.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_queue.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_queue.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader_cache.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader_cache.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader_cache_quota.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/dxvk_shader_ir.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader_ir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_shader_spirv.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_signal.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-05",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_sparse.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-12",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/dxvk_tir.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/dxvk/hud/dxvk_hud.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/hud/dxvk_hud.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/hud/dxvk_hud_item.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/hud/dxvk_hud_item.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/dxvk/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-20",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/config/config.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/config/config.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/config/config_profile.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/config/config_profile_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/config/config_profile_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/util/log/log.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/log/log.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/util_env.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/util_error.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/util_file.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "src/util/util_file.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "subprojects/dxbc-spirv": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  }
+ }
+}

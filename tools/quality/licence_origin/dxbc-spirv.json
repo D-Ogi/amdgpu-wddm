@@ -1,0 +1,243 @@
+{
+ "base": "2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f",
+ "head": "c381440e5edc0171301f759ae3378794ada81e89",
+ "window": 10,
+ "min_substantial": 6,
+ "min_chars": 250,
+ "upstream_trees_read": {
+  "2ecf5bc90a18": 170
+ },
+ "added": 4,
+ "changed": 16,
+ "counts": {
+  "ours": 4,
+  "mixed": 16
+ },
+ "files": {
+  "LICENSE.LGPL-2.1": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "LICENSE.PolyForm-Noncommercial-1.0.0": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "NOTICE": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "README.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-23",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxbc/dxbc_io_map.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-30",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxbc/dxbc_io_map.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-30",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxbc/dxbc_parser.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxbc/dxbc_parser.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/ir.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/ir_builder.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/ir_builder.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/ir_container.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/passes/ir_pass_lower_io.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-30",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "ir/passes/ir_pass_lower_io.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-30",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "spirv/spirv_builder.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-30",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/dxbc/test_dxbc.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/dxbc/test_dxbc_common.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-08",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/dxbc/test_dxbc_parser.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-22",
+   "last_change": "2026-12-22",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "util/util_small_vector.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  }
+ }
+}

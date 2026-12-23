@@ -1,0 +1,681 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Unit tests of the licence tag tool.
+
+The tests give the tool bytes and read the bytes that come back. They cover each comment form, the
+bytes that must not change (a byte order mark, a line ending, a shebang), the second run that
+changes nothing, the run after a changed text, the forms that P008 r3 asks for, and each refusal of
+`check`.
+"""
+
+import contextlib
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import licence_tags as lt  # noqa: E402
+
+DATA = lt.load_data(lt.DATA)
+MAIN = DATA["repo"]["main"]
+MESA = DATA["repo"]["mesa"]
+VKD3D = DATA["repo"]["vkd3d-proton"]
+POLYFORM = DATA["identifier"]["polyform"]
+LGPL = DATA["identifier"]["lgpl"]
+MAIN_ROOT = HERE.parent.parent
+
+
+def style(name):
+    return DATA["style"][name]
+
+
+def a_record(kind, state=None):
+    """The classification record of one file, as licence_origin.py writes it."""
+    return {
+        "state": state or ("changed" if kind == "mixed" else "added"),
+        "class": kind,
+        "first_change": "2026-10-01",
+        "last_change": "2026-12-20",
+    }
+
+
+def apply_bytes(raw, kind, style_name, config=MAIN, record=None, path="a.c"):
+    return lt.rewrite(raw, kind, style(style_name), config, DATA, path,
+                      record or a_record(kind))
+
+
+def report_of(raw, kind, style_name, config=MAIN, record=None, path="a.c"):
+    return lt.file_report(raw, kind, style(style_name), config, DATA, path,
+                          record or a_record(kind))
+
+
+class HeaderForms(unittest.TestCase):
+    def test_c_header_takes_a_block_comment_on_the_first_line(self):
+        out = apply_bytes(b"#include <stdio.h>\n", "ours", "block_c")
+        self.assertEqual(
+            out,
+            f"/* SPDX-License-Identifier: {POLYFORM} */\n#include <stdio.h>\n".encode(),
+        )
+
+    def test_cpp_file_takes_a_line_comment(self):
+        out = apply_bytes(b"int main() {}\n", "ours", "line_cpp")
+        self.assertTrue(out.startswith(f"// SPDX-License-Identifier: {POLYFORM}\n".encode()))
+
+    def test_markdown_takes_an_html_comment(self):
+        out = apply_bytes(b"# Title\n", "ours", "html")
+        self.assertEqual(
+            out, f"<!-- SPDX-License-Identifier: {POLYFORM} -->\n# Title\n".encode()
+        )
+
+    def test_cmd_file_takes_at_rem_before_echo_off(self):
+        out = apply_bytes(b"@echo off\r\ndir\r\n", "ours", "rem")
+        self.assertEqual(out.split(b"\r\n")[0],
+                         f"@rem SPDX-License-Identifier: {POLYFORM}".encode())
+
+    def test_inf_file_takes_a_semicolon(self):
+        out = apply_bytes(b"[Version]\r\n", "ours", "semicolon")
+        self.assertTrue(out.startswith(b"; SPDX-License-Identifier:"))
+
+
+class BytesThatMustNotChange(unittest.TestCase):
+    def test_a_shebang_stays_first(self):
+        out = apply_bytes(b"#!/usr/bin/env python3\n'''Doc.'''\n", "ours", "hash")
+        self.assertEqual(out.splitlines()[0], b"#!/usr/bin/env python3")
+        self.assertIn(b"# SPDX-License-Identifier:", out.splitlines()[1])
+
+    def test_a_coding_line_stays_behind_the_shebang(self):
+        raw = b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nimport os\n"
+        out = apply_bytes(raw, "ours", "hash")
+        self.assertEqual(out.splitlines()[:2], raw.splitlines()[:2])
+        self.assertIn(b"SPDX-License-Identifier:", out.splitlines()[2])
+
+    def test_a_coding_line_without_a_shebang_stays_first(self):
+        out = apply_bytes(b"# coding=utf-8\nimport os\n", "ours", "hash")
+        self.assertEqual(out.splitlines()[0], b"# coding=utf-8")
+
+    def test_a_byte_order_mark_stays(self):
+        out = apply_bytes("\ufeffint a;\n".encode("utf-8"), "ours", "block_c")
+        self.assertTrue(out.startswith(b"\xef\xbb\xbf"))
+        self.assertIn(b"SPDX-License-Identifier:", out)
+
+    def test_crlf_stays_crlf(self):
+        out = apply_bytes(b"int a;\r\nint b;\r\n", "ours", "block_c")
+        self.assertNotIn(b"\n\n", out.replace(b"\r\n", b"\n\n")[:0] or b"")
+        self.assertTrue(out.startswith(b"/* SPDX-License-Identifier:"))
+        self.assertEqual(out.count(b"\r\n"), 3)
+
+    def test_a_file_without_a_last_newline_keeps_that(self):
+        out = apply_bytes(b"int a;", "ours", "block_c")
+        self.assertFalse(out.endswith(b"\n"))
+
+    def test_powershell_comment_based_help_stays_the_first_block(self):
+        raw = b"<#\n.SYNOPSIS\nDoes one thing.\n#>\nparam()\n"
+        out = apply_bytes(raw, "ours", "hash")
+        self.assertTrue(out.startswith(b"<#\n"))
+        self.assertIn(b"#>\n# SPDX-License-Identifier:", out)
+
+    def test_only_licence_lines_are_added(self):
+        raw = b"/* The volume identity. */\nint a;\n"
+        out = apply_bytes(raw, "ours", "block_c")
+        added = [line for line in out.split(b"\n") if line not in raw.split(b"\n")]
+        self.assertEqual(added, [f"/* SPDX-License-Identifier: {POLYFORM} */".encode()])
+
+
+class OwnFiles(unittest.TestCase):
+    """A file that we added: the copyright line of the licensor and one identifier (P008 r3)."""
+
+    def test_a_fork_file_of_ours_takes_the_copyright_line_and_one_identifier(self):
+        out = apply_bytes(b"int a;\n", "ours", "block_c", MESA).decode()
+        self.assertEqual(out.splitlines()[0], "/* Copyright (c) 2026 D-Ogi */")
+        self.assertEqual(out.splitlines()[1], f"/* SPDX-License-Identifier: {POLYFORM} */")
+        self.assertEqual(out.count("SPDX-License-Identifier"), 1)
+
+    def test_a_copyright_line_that_is_there_already_is_not_written_twice(self):
+        raw = b"/* Copyright (c) 2024 D-Ogi */\nint a;\n"
+        out = apply_bytes(raw, "ours", "block_c", MESA).decode()
+        self.assertEqual(out.count("Copyright"), 1)
+        self.assertIn("2024 D-Ogi", out)
+
+    def test_the_main_repository_writes_the_identifier_alone(self):
+        out = apply_bytes(b"int a;\n", "ours", "block_c", MAIN).decode()
+        self.assertNotIn("Copyright", out)
+
+    def test_a_file_of_ours_in_an_lgpl_fork_takes_the_lgpl_identifier(self):
+        out = apply_bytes(b"int a;\n", "ours", "block_c", VKD3D).decode()
+        self.assertIn(f"SPDX-License-Identifier: {LGPL}", out)
+        self.assertNotIn(POLYFORM, out)
+
+    def test_a_file_of_the_efi_loader_takes_the_additional_terms(self):
+        out = apply_bytes(b"int a;\n", "ours", "block_c", MAIN,
+                          path="tools/efi/stage/src/stage_ui.c").decode()
+        self.assertIn(DATA["identifier"]["efi_tpm"], out)
+
+    def test_a_file_outside_the_two_directories_keeps_the_project_identifier(self):
+        out = apply_bytes(b"int a;\n", "ours", "block_c", MAIN,
+                          path="driver/kmd/display.c").decode()
+        self.assertIn(f"SPDX-License-Identifier: {POLYFORM}", out)
+        self.assertNotIn("LicenseRef", out)
+
+
+class ChangedFilesOfTheOriginal(unittest.TestCase):
+    """A file of the original with our changes: its header stays, one line comes under it."""
+
+    def test_the_header_stays_and_one_line_comes_under_it(self):
+        raw = (b"/*\n * Copyright 2016 Red Hat.\n *\n * SPDX-License-Identifier: MIT\n */\n"
+               b"\n#include \"radv.h\"\n")
+        out = apply_bytes(raw, "mixed", "block_c", MESA).decode()
+        self.assertIn("Copyright 2016 Red Hat.", out)
+        self.assertIn("SPDX-License-Identifier: MIT", out)
+        self.assertEqual(out.count("SPDX-License-Identifier"), 1)
+        self.assertIn("/* Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. "
+                      "PolyForm Noncommercial License 1.0.0, see NOTICE. */", out)
+        self.assertEqual(raw.decode().split("*/")[0], out.split("*/")[0])
+
+    def test_an_lgpl_fork_writes_the_two_dates_of_that_file(self):
+        raw = b"/*\n * Copyright 2016 Jozef.\n */\n\nvoid f(void);\n"
+        out = apply_bytes(raw, "mixed", "block_c", VKD3D).decode()
+        self.assertIn("Changes for Nagi (amdgpu-wddm), 2026-10-01 to 2026-12-20: "
+                      "Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE.", out)
+        self.assertNotIn("SPDX-License-Identifier", out)
+
+    def test_a_repository_without_the_dates_of_a_file_stops_the_tool(self):
+        raw = b"/* Copyright 2016 Jozef. */\nvoid f(void);\n"
+        with self.assertRaises(lt.Problem) as caught:
+            apply_bytes(raw, "mixed", "block_c", VKD3D,
+                        record={"state": "changed", "class": "mixed"})
+        self.assertIn("no date", str(caught.exception))
+
+    def test_the_lines_of_the_first_version_are_replaced(self):
+        raw = (b"/* Copyright 2016 Red Hat. */\n"
+               b"/* Changes for Nagi (amdgpu-wddm), see NOTICE: Copyright (c) 2026 D-Ogi. */\n"
+               + f"/* SPDX-License-Identifier: {POLYFORM} */\n".encode()
+               + b"\nint a;\n")
+        out = apply_bytes(raw, "mixed", "block_c", MESA).decode()
+        self.assertEqual(out.count("Changes for Nagi"), 1)
+        self.assertEqual(out.count("SPDX-License-Identifier"), 0)
+        self.assertIn("PolyForm Noncommercial License 1.0.0, see NOTICE.", out)
+
+    def test_a_foreign_file_is_not_touched(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
+        self.assertEqual(apply_bytes(raw, "foreign", "block_c", MESA), raw)
+
+
+class OurFileWithAForeignBlock(unittest.TestCase):
+    """Our own file that carries a block of another author: one expression (P008 r3, line 148)."""
+
+    def test_the_identifier_of_the_other_author_joins_ours(self):
+        raw = b"/* Copyright 2016 AMD\n * SPDX-License-Identifier: MIT\n */\nint a;\n"
+        out = apply_bytes(raw, "mixed", "block_c", MAIN, record=a_record("mixed", "added")).decode()
+        self.assertIn(f"SPDX-License-Identifier: MIT AND {POLYFORM}", out)
+        self.assertEqual(out.count("SPDX-License-Identifier"), 1)
+        self.assertIn("Copyright 2016 AMD", out)
+
+    def test_the_grant_of_the_other_author_names_the_licence(self):
+        grant = DATA["text"]["mit"]["grant"].strip().splitlines()
+        body = "".join(f" * {line}\n" for line in grant)
+        raw = ("/*\n * Copyright 2020 Valve Corporation\n *\n" + body + " */\nint a;\n").encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, record=a_record("mixed", "added")).decode()
+        self.assertIn("Permission is hereby granted", out)
+        self.assertIn(f"SPDX-License-Identifier: MIT AND {POLYFORM}", out)
+
+    def test_a_file_that_names_no_licence_of_the_other_author_keeps_our_identifier(self):
+        raw = b"/* The order of the fields follows the Linux driver. */\nint a;\n"
+        out = apply_bytes(raw, "mixed", "block_c", MAIN, record=a_record("mixed", "added")).decode()
+        self.assertIn(f"SPDX-License-Identifier: {POLYFORM}", out)
+        self.assertIn("follows the Linux driver", out)
+
+    def test_the_classification_can_name_the_licence_by_hand(self):
+        raw = b"/* Tables from the AMD display code. */\nint a;\n"
+        record = a_record("mixed", "added")
+        record["licence"] = "MIT"
+        out = apply_bytes(raw, "mixed", "block_c", MAIN, record=record).decode()
+        self.assertIn(f"SPDX-License-Identifier: MIT AND {POLYFORM}", out)
+
+
+class SecondRun(unittest.TestCase):
+    def test_a_second_run_changes_nothing_for_a_file_of_ours(self):
+        once = apply_bytes(b"int a;\n", "ours", "block_c", MESA)
+        self.assertEqual(apply_bytes(once, "ours", "block_c", MESA), once)
+
+    def test_a_second_run_changes_nothing_for_a_changed_file(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\n/* Copyright 2016 Red Hat. */\n\nint a;\n"
+        once = apply_bytes(raw, "mixed", "block_c", MESA)
+        self.assertEqual(apply_bytes(once, "mixed", "block_c", MESA), once)
+
+    def test_a_second_run_changes_nothing_for_an_expression(self):
+        raw = b"/* Copyright 2016 AMD\n * SPDX-License-Identifier: MIT\n */\nint a;\n"
+        record = a_record("mixed", "added")
+        once = apply_bytes(raw, "mixed", "block_c", MAIN, record=record)
+        self.assertEqual(apply_bytes(once, "mixed", "block_c", MAIN, record=record), once)
+
+    def test_a_changed_text_replaces_the_line_of_the_run_before(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\n\nint a;\n"
+        once = apply_bytes(raw, "mixed", "block_c", MESA)
+        changed = dict(MESA)
+        changed["mixed_line"] = ("Changes for Nagi (amdgpu-wddm): Copyright (c) 2027 D-Ogi. "
+                                "PolyForm Noncommercial License 1.0.0, see NOTICE.")
+        twice = lt.rewrite(once, "mixed", style("block_c"), changed, DATA, "a.c", a_record("mixed"))
+        self.assertIn(b"2027", twice)
+        self.assertNotIn(b"2026 D-Ogi", twice)
+        self.assertEqual(twice.count(b"Changes for Nagi"), 1)
+
+    def test_a_wrong_identifier_of_an_earlier_run_is_corrected(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
+        out = apply_bytes(raw, "ours", "block_c")
+        self.assertEqual(out, f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode())
+
+
+class MixedLineEndings(unittest.TestCase):
+    """A file with both kinds of line ending keeps the ending of every line that stays."""
+
+    def test_only_the_new_line_takes_the_dominant_ending(self):
+        raw = (b"/* SPDX-License-Identifier: MIT */\r\n"
+               b"#ifndef GUARD\r\n"
+               b"#define GUARD\n"          # one line with a bare newline
+               b"int a;\r\n")
+        out = apply_bytes(raw, "ours", "block_c")
+        self.assertEqual(out.count(b"\r\n"), raw.count(b"\r\n"))
+        self.assertEqual(out.count(b"\n") - out.count(b"\r\n"), 1)
+        self.assertIn(f"/* SPDX-License-Identifier: {POLYFORM} */\r\n".encode(), out)
+
+    def test_a_file_of_bare_newlines_keeps_them(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
+        out = apply_bytes(raw, "ours", "block_c")
+        self.assertEqual(out.count(b"\r"), 0)
+
+
+class BlankLines(unittest.TestCase):
+    """The blank lines of the file itself, which a second run must not eat."""
+
+    def test_two_blank_lines_under_a_foreign_header_stay_two(self):
+        raw = (b"/* Copyright 2021 Another Author\n * SPDX-License-Identifier: MIT\n */\n"
+               b"\n\n#ifndef GUARD\n")
+        once = apply_bytes(raw, "mixed", "block_c")
+        twice = apply_bytes(once, "mixed", "block_c")
+        self.assertEqual(once, twice)
+        self.assertEqual(once.count(b"\n\n\n"), 1)
+        self.assertIn(b"*/\n/* Changes for Nagi", once)
+
+
+class MitGrant(unittest.TestCase):
+    def test_the_full_mit_text_of_a_file_of_ours_becomes_the_project_tag(self):
+        grant = DATA["text"]["mit"]["grant"].strip().splitlines()
+        body = "".join(f" * {line}\n" for line in grant)
+        raw = ("/*\n * Copyright (c) 2026 D-Ogi\n *\n" + body + " */\nint a;\n").encode()
+        out = apply_bytes(raw, "ours", "block_c").decode()
+        self.assertIn("Copyright (c) 2026 D-Ogi", out)
+        self.assertNotIn("Permission is hereby granted", out)
+        self.assertIn(f"SPDX-License-Identifier: {POLYFORM}", out)
+
+    def test_a_sentence_that_looks_like_one_grant_line_stays(self):
+        raw = (b"/* The above copyright notice and this permission notice shall be included in */"
+               b"\nint a;\n")
+        out = apply_bytes(raw, "ours", "block_c").decode()
+        self.assertIn("The above copyright notice", out)
+
+
+class Check(unittest.TestCase):
+    def test_a_file_of_ours_without_a_tag_fails(self):
+        self.assertEqual(
+            report_of(b"int a;\n", "ours", "block_c"),
+            [f"no licence identifier in the first {lt.HEAD_LINES} lines"],
+        )
+
+    def test_a_wrong_identifier_fails(self):
+        out = report_of(b"/* SPDX-License-Identifier: MIT */\n", "ours", "block_c")
+        self.assertEqual(len(out), 1)
+        self.assertIn("'MIT'", out[0])
+
+    def test_a_correct_file_passes(self):
+        raw = f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
+        self.assertEqual(report_of(raw, "ours", "block_c"), [])
+
+    def test_a_fork_file_of_ours_without_the_copyright_line_fails(self):
+        raw = f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
+        out = report_of(raw, "ours", "block_c", MESA)
+        self.assertEqual(len(out), 1)
+        self.assertIn("copyright line", out[0])
+
+    def test_a_changed_file_without_the_change_notice_fails(self):
+        raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
+        out = report_of(raw, "mixed", "block_c", MESA)
+        self.assertEqual(len(out), 1)
+        self.assertIn("the change notice is missing", out[0])
+
+    def test_a_changed_file_with_an_identifier_of_ours_fails(self):
+        raw = (b"/* Copyright 2016 Red Hat. */\n"
+               b"/* Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm "
+               b"Noncommercial License 1.0.0, see NOTICE. */\n"
+               + f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode())
+        out = report_of(raw, "mixed", "block_c", MESA)
+        self.assertEqual(len(out), 1)
+        self.assertIn("identifier of ours under its notice", out[0])
+
+    def test_a_date_older_than_our_last_change_fails(self):
+        raw = (b"/* Copyright 2016 Jozef. */\n"
+               b"/* Changes for Nagi (amdgpu-wddm), 2026-10-01 to 2026-11-02: Copyright (c) 2026 "
+               b"D-Ogi. GNU LGPL 2.1 or later, see NOTICE. */\nvoid f(void);\n")
+        out = report_of(raw, "mixed", "block_c", VKD3D)
+        self.assertEqual(len(out), 1)
+        self.assertIn("2026-12-20", out[0])
+
+    def test_a_foreign_file_with_our_lines_fails(self):
+        raw = b"/* Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. */\n"
+        self.assertEqual(len(report_of(raw, "foreign", "block_c", MESA)), 1)
+
+    def test_a_tag_deeper_than_the_window_fails(self):
+        raw = ((b"int a;\n" * (lt.HEAD_LINES + 1))
+               + f"/* SPDX-License-Identifier: {POLYFORM} */\n".encode())
+        self.assertEqual(len(report_of(raw, "ours", "block_c")), 1)
+
+
+class Patterns(unittest.TestCase):
+    def test_two_stars_cross_a_directory_and_one_star_does_not(self):
+        self.assertTrue(lt.matches_any("a/b/c.json", ["a/**"]))
+        self.assertFalse(lt.matches_any("a/b/c.json", ["a/*.json"]))
+        self.assertTrue(lt.matches_any("a/c.json", ["a/*.json"]))
+
+    def test_a_style_comes_from_the_suffix_or_the_name(self):
+        self.assertEqual(lt.style_of("x/y.ps1", DATA)["prefix"], "# ")
+        self.assertEqual(lt.style_of("x/meson.build", DATA)["prefix"], "# ")
+        self.assertIsNone(lt.style_of("x/data.json", DATA))
+        self.assertIsNone(lt.style_of("x/picture.png", DATA))
+
+
+class Sidecar(unittest.TestCase):
+    """A file whose format holds no comment: the line stands in <name>.license beside it."""
+
+    def test_a_file_of_ours_gets_the_copyright_line_and_the_identifier(self):
+        text = lt.sidecar_text("ours", MESA, DATA, "data.json", a_record("ours"))
+        self.assertEqual(text, f"Copyright (c) 2026 D-Ogi\nSPDX-License-Identifier: {POLYFORM}\n")
+
+    def test_a_changed_file_of_the_original_gets_the_change_line(self):
+        text = lt.sidecar_text("mixed", VKD3D, DATA, "x.json", a_record("mixed"))
+        self.assertEqual(
+            text,
+            "Changes for Nagi (amdgpu-wddm), 2026-10-01 to 2026-12-20: Copyright (c) 2026 D-Ogi. "
+            "GNU LGPL 2.1 or later, see NOTICE.\n",
+        )
+
+
+class EngineInputs(unittest.TestCase):
+    def test_a_file_under_the_project_licence_alone_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            alone = root / "alone.cpp"
+            alone.write_text(f"// SPDX-License-Identifier: {POLYFORM}\n", encoding="utf-8")
+            both = root / "both.cpp"
+            both.write_text(f"// SPDX-License-Identifier: {LGPL}\n", encoding="utf-8")
+            listing = root / "inputs.txt"
+            listing.write_text(f"{alone}\n{both}\n", encoding="utf-8")
+            out = lt.engine_check(listing, DATA)
+            self.assertEqual(len(out), 1)
+            self.assertIn("alone.cpp", out[0])
+
+    def test_a_file_of_another_author_with_a_noncommercial_change_fails(self):
+        """The identifier of such a file stays MIT, and the terms of our change stand in words.
+
+        The dxbc-spirv fork reaches the Direct3D 12 engine through dxil-spirv, so a change of ours
+        under the project licence lands in an LGPL binary without any wrong identifier.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mixed = root / "mixed.cpp"
+            mixed.write_text(
+                "// Copyright (c) 2024 Another Author\n"
+                "// SPDX-License-Identifier: MIT\n"
+                f"// {DATA['repo']['dxbc-spirv']['mixed_line']}\n",
+                encoding="utf-8")
+            listing = root / "inputs.txt"
+            listing.write_text(f"{mixed}\n", encoding="utf-8")
+            out = lt.engine_check(listing, DATA)
+            self.assertEqual(len(out), 1)
+            self.assertIn("the change line names", out[0])
+
+    def test_a_file_of_another_author_with_an_lgpl_change_passes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            mixed = root / "mixed.cpp"
+            line = DATA["repo"]["dxil-spirv"]["mixed_line"].format(first="2026-10-01",
+                                                                   last="2026-12-20")
+            mixed.write_text(
+                "// Copyright (c) 2024 Another Author\n"
+                "// SPDX-License-Identifier: MIT\n"
+                f"// {line}\n",
+                encoding="utf-8")
+            listing = root / "inputs.txt"
+            listing.write_text(f"{mixed}\n", encoding="utf-8")
+            self.assertEqual(lt.engine_check(listing, DATA), [])
+
+
+class Texts(unittest.TestCase):
+    def test_the_licence_text_is_the_plain_file_of_the_main_repository(self):
+        text = lt.licence_text(DATA, MAIN_ROOT, "polyform")
+        plain = MAIN_ROOT / "docs" / "licenses" / "PolyForm-Noncommercial-1.0.0.txt"
+        self.assertEqual(text, plain.read_text(encoding="utf-8"))
+
+    def test_the_licence_file_of_the_repository_begins_with_that_text(self):
+        """LICENSE.md may hold a note of ours under the licence, and nothing above or inside it."""
+        here = (MAIN_ROOT / "LICENSE.md").read_text(encoding="utf-8").replace("\r\n", "\n")
+        want = lt.licence_text(DATA, MAIN_ROOT, "polyform").replace("\r\n", "\n")
+        self.assertTrue(here.startswith(want))
+        self.assertIn("LICENSE-EFI-TPM.md", here[len(want):])
+
+    def test_the_efi_and_tpm_terms_come_from_the_data_file(self):
+        text = lt.licence_text(DATA, MAIN_ROOT, "efi_tpm")
+        self.assertIn("Additional terms for the Nagi EFI loader", text)
+        self.assertIn("Nagi EFI / TPM by D-Ogi, github.com/D-Ogi/amdgpu-wddm", text)
+
+    def test_every_notice_is_complete_and_names_the_project(self):
+        for name in DATA["notice"]:
+            with self.subTest(name=name):
+                text = lt.notice_text(DATA, name)
+                self.assertNotIn("{", text)
+                self.assertIn("Nagi (amdgpu-wddm)", text)
+
+    def test_the_main_notice_holds_the_texts_that_the_decision_names(self):
+        text = lt.notice_text(DATA, "main")
+        self.assertIn("Additional permission for the Direct3D 12 engine", text)
+        self.assertIn("amdgpu_wddm_vkd3d32.dll", text)
+        self.assertIn("https://github.com/D-Ogi", text)
+        self.assertIn("LICENSE-EFI-TPM.md", text)
+        self.assertIn("Name, logo and mascot", text)
+        self.assertNotIn("@", text.replace("github.com", ""))
+
+    def test_a_polyform_fork_notice_begins_with_the_scope(self):
+        for name in ("mesa", "dxvk", "dxbc-spirv"):
+            with self.subTest(name=name):
+                text = lt.notice_text(DATA, name)
+                self.assertIn("All other parts of this repository keep their own licenses", text)
+
+
+class Submodules(unittest.TestCase):
+    def test_the_notice_names_each_pointer_with_its_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            lt.git_init(root)
+            (root / "a.c").write_text("int a;\n", encoding="utf-8")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            lines = lt.submodule_lines(str(root))
+            self.assertEqual(lines, [])
+            self.assertIn("no submodule", lt.submodule_text(str(root)))
+
+
+class Gate(unittest.TestCase):
+    """The gate controls of quick.ps1, on a small repository that the test makes."""
+
+    def repository(self, temp, records=None):
+        root = Path(temp)
+        lt.git_init(root)
+        (root / "a.c").write_text(
+            f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n", encoding="utf-8"
+        )
+        (root / "data.json").write_text("{}\n", encoding="utf-8")
+        # The classification stays outside the tree of this test repository.
+        (root / ".git" / "info").mkdir(parents=True, exist_ok=True)
+        (root / ".git" / "info" / "exclude").write_text("origin.json\n", encoding="utf-8")
+        (root / "REUSE.toml").write_text(
+            'version = 1\n\n[[annotations]]\npath = ["data.json"]\n'
+            'SPDX-FileCopyrightText = "2026 D-Ogi"\n'
+            f'SPDX-License-Identifier = "{POLYFORM}"\n',
+            encoding="utf-8",
+        )
+        (root / "NOTICE").write_text(lt.notice_text(DATA, "main", str(root)),
+                                     encoding="utf-8", newline="\n")
+        (root / "LICENSE-EFI-TPM.md").write_text(
+            lt.licence_text(DATA, MAIN_ROOT, "efi_tpm"), encoding="utf-8", newline="\n"
+        )
+        # The licence file of the repository: the text of the licence and a note of ours under it.
+        (root / "LICENSE.md").write_text(
+            lt.licence_text(DATA, MAIN_ROOT, "polyform") + "\n---\n\nA note of ours.\n",
+            encoding="utf-8", newline="\n"
+        )
+        for entry in MAIN.get("document", []):
+            target = root / entry["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(lt.document_text(DATA, entry["text"]), encoding="utf-8",
+                              newline="\n")
+        self.records(root, records or {})
+        subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                       stdout=subprocess.DEVNULL)
+        return root
+
+    def records(self, root, extra):
+        files = {"a.c": a_record("ours"), "data.json": a_record("ours")}
+        files.update(extra)
+        (root / "origin.json").write_text(
+            json.dumps({"files": files}), encoding="utf-8", newline="\n"
+        )
+
+    def check(self, root):
+        return lt.main([
+            "check", "--repo", "main", "--tree", str(root), "--main-root", str(MAIN_ROOT),
+            "--origin", str(root / "origin.json"),
+        ])
+
+    def test_a_clean_repository_passes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(self.check(self.repository(temp)), 0)
+
+    def test_a_new_file_of_ours_without_a_tag_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp, {"b.c": a_record("ours")})
+            (root / "b.c").write_text("int b;\n", encoding="utf-8")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
+
+    def test_a_file_without_a_record_stops_the_tool(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            (root / "b.c").write_text(
+                f"/* SPDX-License-Identifier: MIT */\nint b;\n", encoding="utf-8"
+            )
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = self.check(root)
+            self.assertEqual(code, 2)
+            self.assertIn("no record in the classification", said.getvalue())
+
+    def test_a_file_without_a_comment_form_and_without_a_sidecar_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp, {"other.json": a_record("ours")})
+            (root / "other.json").write_text("{}\n", encoding="utf-8")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = self.check(root)
+            self.assertEqual(code, 1)
+            self.assertIn("other.json.license", said.getvalue())
+
+    def test_a_sidecar_without_its_file_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            (root / "gone.json.license").write_text(
+                f"SPDX-License-Identifier: {POLYFORM}\n", encoding="utf-8"
+            )
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
+
+    def test_an_entry_of_reuse_toml_without_a_file_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            with (root / "REUSE.toml").open("a", encoding="utf-8") as handle:
+                handle.write('\n[[annotations]]\npath = ["golden/*.bin"]\n'
+                             f'SPDX-License-Identifier = "{POLYFORM}"\n')
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
+
+    def test_a_notice_that_is_not_the_text_of_the_data_file_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            (root / "NOTICE").write_text("Something else.\n", encoding="utf-8", newline="\n")
+            self.assertEqual(self.check(root), 1)
+
+    def test_every_control_of_the_gate_fails_for_its_own_fault(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for name in lt.CONTROLS:
+                with self.subTest(control=name):
+                    said = io.StringIO()
+                    with contextlib.redirect_stdout(said):
+                        code = lt.control(name, Path(temp), DATA, MAIN_ROOT)
+                    self.assertEqual(code, 1, said.getvalue())
+                    self.assertIn(lt.CONTROLS[name], said.getvalue())
+
+    def test_apply_then_check_passes_and_apply_again_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp, {"b.c": a_record("ours"),
+                                          "other.json": a_record("ours")})
+            (root / "b.c").write_text("int b;\n", encoding="utf-8")
+            (root / "other.json").write_text("{}\n", encoding="utf-8")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            argv = ["apply", "--repo", "main", "--tree", str(root),
+                    "--main-root", str(MAIN_ROOT), "--origin", str(root / "origin.json")]
+            self.assertEqual(lt.main(argv), 0)
+            before = (root / "b.c").read_bytes()
+            self.assertTrue((root / "other.json.license").is_file())
+            self.assertEqual(lt.main(argv), 0)
+            self.assertEqual((root / "b.c").read_bytes(), before)
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 0)
+
+    def test_a_declared_file_keeps_its_bytes_even_with_a_comment_form(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp, {"golden.h": a_record("ours")})
+            golden = root / "golden.h"
+            golden.write_text("static const int data[] = { 1, 2 };\n", encoding="utf-8")
+            with (root / "REUSE.toml").open("a", encoding="utf-8") as handle:
+                handle.write('\n[[annotations]]\npath = ["golden.h"]\n'
+                             f'SPDX-License-Identifier = "{POLYFORM}"\n')
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            before = golden.read_bytes()
+            self.assertEqual(lt.main([
+                "apply", "--repo", "main", "--tree", str(root), "--main-root", str(MAIN_ROOT),
+                "--origin", str(root / "origin.json"),
+            ]), 0)
+            self.assertEqual(golden.read_bytes(), before)
+            self.assertEqual(self.check(root), 0)
+
+    def test_the_class_of_a_file_comes_from_the_origin_file(self):
+        origin = {"files": {"a.c": {"class": "foreign", "reason": "a test"}}}
+        self.assertEqual(lt.record_of(origin, "a.c")["class"], "foreign")
+        with self.assertRaises(lt.Problem):
+            lt.record_of(origin, "b.c")
+
+
+if __name__ == "__main__":
+    unittest.main()

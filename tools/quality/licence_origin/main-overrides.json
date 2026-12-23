@@ -1,0 +1,10 @@
+{
+  "compute/hip/patches/test-llama-build-options.ps1": {
+    "class": "ours",
+    "reason": "the match is a regular expression inside the script, not a statement about the script"
+  },
+  "driver/tpm/core/posix/signals.c": {
+    "class": "foreign",
+    "reason": "the bodies of src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c of libtpms without the TCP server, BSD-3-Clause"
+  }
+}
