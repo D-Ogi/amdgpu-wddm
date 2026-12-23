@@ -816,11 +816,17 @@ def reuse_paths(tree: Path) -> list[str]:
 
 
 def annotation_of(annotations: list[dict], path: str) -> dict | None:
-    """The annotation that covers one path, or None."""
+    """The annotation that covers one path, or None.
+
+    REUSE 3.3 gives a path to the last table of REUSE.toml that matches it. A tool of the REUSE
+    project reads the same file, so this check reads it the same way: the general entries stand
+    first and an entry of one directory or one path stands after them.
+    """
+    found = None
     for note in annotations:
         if matches_any(path, note["paths"]):
-            return note
-    return None
+            found = note
+    return found
 
 
 def annotation_report(path: str, note: dict | None, config: dict, data: dict,

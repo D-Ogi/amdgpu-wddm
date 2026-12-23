@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# The root of this repository: a test of REUSE.toml reads the real file.
+REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 
 import licence_tags as lt  # noqa: E402
@@ -786,6 +788,29 @@ class Annotations(unittest.TestCase):
         out = self.report(None)
         self.assertEqual(len(out), 1)
         self.assertIn("no annotation", out[0])
+
+    def test_the_last_table_that_matches_a_path_states_its_licence(self):
+        """REUSE 3.3: the last table wins, so the general entries of REUSE.toml stand first."""
+        general = {"paths": ["**.svg"], "copyright": "2026 D-Ogi", "identifier": POLYFORM}
+        one = {"paths": ["docs/media/nagi-*"], "copyright": "2026 D-Ogi",
+               "identifier": "LicenseRef-Nagi-Marks"}
+        found = lt.annotation_of([general, one], "docs/media/nagi-mark.svg")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["identifier"], "LicenseRef-Nagi-Marks")
+        self.assertIsNone(lt.annotation_of([general, one], "docs/other/picture.png"))
+
+    def test_the_real_file_of_this_repository_reads_the_same_way_as_a_reuse_tool(self):
+        """Each entry of REUSE.toml stands after every entry that its paths also match."""
+        notes = lt.reuse_annotations(REPO)
+        for later, note in enumerate(notes):
+            for path in note["paths"]:
+                if "*" in path:
+                    continue
+                for earlier, other in enumerate(notes):
+                    if earlier > later and lt.matches_any(path, other["paths"]):
+                        self.fail(f"{path}: the entry of line order {later + 1} states its licence, "
+                                  f"but the entry {earlier + 1} matches it as well and stands "
+                                  f"after it, so a REUSE tool reads another licence")
 
     def credit_report(self, text, record):
         return report_of(text.encode(), "mixed", "block_c", MAIN, record)
