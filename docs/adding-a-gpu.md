@@ -93,6 +93,7 @@ Use it also to prove that a first start writes nothing outside of its list.
 - The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
+- The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`.
 - Delete the value and the files after the trial. The driver does not delete them.
 
@@ -101,6 +102,7 @@ It also does not contain the packets of the rings, the queue descriptors, and th
 The mappings from before the recording are in it too, as context.
 The accesses of an interrupt have no thread. `compare` checks only their kinds and places, because their order changes from start to start.
 `tools/quality/access_forms.py` fails when a source uses an access function that the recorder does not see.
+It also fails when a source uses the pointer to the register file directly.
 
 ### 6. Promote capabilities only after hardware proof
 

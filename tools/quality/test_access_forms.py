@@ -76,10 +76,24 @@ class Rules(unittest.TestCase):
             self.assertEqual(bool(self.found_in(files)), refused, (first, second))
 
     def test_the_register_file_is_not_read_through_its_pointer(self):
-        for text in ("x = d->Mmio[4];", "d->Mmio[4] = x;", "x = c->Device->Mmio [n];", "x = (d->Mmio[4]);"):
+        for text in ("x = d->Mmio[4];", "d->Mmio[4] = x;", "x = c->Device->Mmio [n];", "x = (d->Mmio[4]);",
+                     "*(volatile ULONG*)(d->Mmio + 4) = 1;", "x = *(d->Mmio + 4);", "*d->Mmio = 1;", "x = *(d->Mmio);",
+                     "if (*d->Mmio == 3) return;", "x = ((volatile ULONG*)d->Mmio)[4];", "x = (d->Mmio)[4];",
+                     "x = READ_REGISTER_ULONG(d->Mmio[4]);", "x = READ_REGISTER_ULONG(d->Mmio + d->Mmio[2]);",
+                     "x = READ_REGISTER_ULONG((PULONG)*d->Mmio);"):
             self.assertTrue(self.found(a_c=KMD + text), text)
-        self.assertEqual(self.found(a_c=KMD + "x = READ_REGISTER_ULONG((PULONG)&c->Device->Mmio[n]);"), [])
-        self.assertEqual(self.found(a_c=KMD + "d->Mmio = NULL; if (d->Mmio == NULL) return;"), [])
+
+    def test_the_pointer_to_the_register_file_gets_no_other_name(self):
+        for text in ("p = d->Mmio;", "p = d->Mmio + 4;", "f(&d->Mmio[4]);", "f(&d->Mmio);", "return d->Mmio;"):
+            self.assertTrue(self.found(a_c=KMD + text), text)
+
+    def test_the_forms_of_the_driver_are_accepted(self):
+        for text in ("x = READ_REGISTER_ULONG((PULONG)&c->Device->Mmio[n]);", "x = READ_REGISTER_ULONG(d->Mmio + n);",
+                     "x = READ_REGISTER_ULONG((PULONG)(d->Mmio + n));", "x = READ_REGISTER_ULONG(&(d->Mmio[n]));",
+                     "x = READ_REGISTER_ULONG(d->Mmio);", "d->Mmio = NULL; if (d->Mmio == NULL) return;",
+                     "if (x) d->Mmio = NULL;", "if (!d->Mmio || d->Mmio != p) return;", "if (n && d->Mmio) return;",
+                     "return d->Mmio != NULL;", "SmuOwnerStart(&d->Smu, d->Mmio);"):
+            self.assertEqual(self.found(a_c=KMD + text), [], text)
 
     def test_a_line_number_is_the_one_of_the_file(self):
         self.assertIn("driver/kmd/a.c:4:", self.found(a_c=KMD + "/* two\nlines */\n__outbyte(1, 2);")[0])

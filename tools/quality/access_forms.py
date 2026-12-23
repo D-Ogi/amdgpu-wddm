@@ -9,10 +9,13 @@ goes past it:
            the macro of access_hook.h does not replace it
   order    a recorded function that the compiler reads before access_hook.h: in the source itself, or in a file that
            comes with an #include, through any number of other files
-  pointer  an access to the register file through the pointer itself, as in `Device->Mmio[n] = v`
+  pointer  the pointer to the register file, Mmio, in a form that can be an access past the recorder, as in
+           `Device->Mmio[n] = v` or `*(Device->Mmio + n)`. The driver gives it to a recorded function, tests it, sets
+           it, and hands it on as the last argument of a call. Each other form is a finding
 
 It reads the text of the production sources, all conditional branches; comments and strings do not count. A copy to
-or from a mapping of VRAM is not an access function: the recording has the mapping, not each word."""
+or from a mapping of VRAM is not an access function: the recording has the mapping, not each word. And it does not
+follow the pointer into a function that gets it, like SmuOwnerStart, which keeps it as Registers (smu.h)."""
 import argparse
 import re
 import sys
@@ -33,7 +36,8 @@ FAMILIES = re.compile(
 LEX = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'', re.S)
 
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
-POINTER = re.compile(r"&?[ \t]*(?:\b\w+(?:->|\.))+Mmio[ \t]*\[")
+POINTER = re.compile(r"(?:\b\w+(?:->|\.))+Mmio\b")
+AROUND = 200                            # characters before and after the pointer that known_form gets
 CALL = re.compile(r"\s*\(")
 
 
@@ -60,9 +64,23 @@ def sources(root):
                 yield path.relative_to(root).as_posix(), path.read_text(encoding="utf-8-sig")
 
 
+def known_form(given, before, after):
+    """Does the driver use the pointer to the register file in this form? `before` and `after`: the text around it."""
+    call = given.search(before)
+    if call:                                                    # &p[n], or p with or without an offset
+        return bool(re.match(r"\s*\[" if call[1] else r"\s*[+,)]", after))
+    if re.match(r"\s*(?:[=!]=|&&|\|\|)", after):                # a test
+        return not re.search(r"(?:[*)]|(?<!&)&)\s*$", before)
+    if re.match(r"\s*=", after):                                # an assignment to the pointer
+        return not re.search(r"\*\s*$", before)
+    return bool(re.match(r"\s*\)", after) and re.search(r"(?:!|,|&&|\|\|)\s*$", before))    # a test, or handed on
+
+
 def check(files):
     """`files`: path -> text. Returns the findings as lines of text."""
     names = recorded(files[HOOK])
+    # A recorded function whose first argument begins with the pointer, behind casts and parentheses, and perhaps an &.
+    given = re.compile(rf"\b(?:{'|'.join(sorted(names))})\s*\((?:[\s(]|\([\w\s]+\*?\s*\))*(&?)[\s(]*$")
     word = re.compile(rf"\b(?:{'|'.join(sorted(names))}|{FAMILIES.pattern})\b")
     # Only a file with one of these words or with an #include is read without its comments. The large register headers of
     # AMD have neither.
@@ -106,8 +124,8 @@ def check(files):
             elif not CALL.match(body, m.end()):
                 found.append(f"{line(m.start())}: bypass {m[0]} has no argument list")
         for m in POINTER.finditer(body):
-            if not m[0].startswith("&"):
-                found.append(f"{line(m.start())}: pointer {m[0].strip()} reads or writes the register file directly")
+            if not known_form(given, body[max(0, m.start() - AROUND):m.start()], body[m.end():m.end() + AROUND]):
+                found.append(f"{line(m.start())}: pointer {m[0]} is in a form that can be an access past {HOOK}")
         if not path.endswith(".c"):
             continue
         seen = {path}
