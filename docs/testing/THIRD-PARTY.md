@@ -68,6 +68,9 @@ and NOTICE in the package root).
 
 The Mesa, DXVK and vkd3d-proton licence texts are the same files at every commit of that repository in this release.
 
+The file CONTENTS.md of this package names every file of the package, with its version, the licence of the work
+of this project in it, and the commit it was built from.
+
 The Direct3D 12 engine `amdgpu_wddm_vkd3d.dll` stays under the GNU LGPL, version 2.1 or later. The `NOTICE` file of
 this project states an additional permission for it. The permission lets you link the engine with the other parts of
 this project and use the result under the terms of this project. You may replace the engine with a changed version of

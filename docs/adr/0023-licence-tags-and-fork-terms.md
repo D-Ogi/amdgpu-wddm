@@ -132,6 +132,23 @@ The contributor keeps the copyright.
 The pull request template of each repository holds one box that records this consent.
 A grant that nobody records is a grant that nobody can prove.
 
+### The table of the package
+
+The package carries `CONTENTS.md`, with one row for each file.
+A row names the role of the file and its version.
+It also names the licence of the work of this project in it, and the commit it was built from.
+`tools/release/package_contents.py` writes it out of two records that the release already holds.
+The first is `tools/release/release-sources.json`, which names the repository and the commit of each built file.
+The second is `manifest.json` of the package, which names the version, the role and the hash of each file.
+The licence names come from `licence_tags.toml` through the release name of each repository, so no second list of licence names exists.
+
+The check of that document reads nothing but the package.
+Each row must name a file that the package holds.
+Each licence text must be in `licenses/` of the package, and each commit must stand in the repository table of the same document.
+The commit is not asked of GitHub: a check that needs the network is a check that fails on a train.
+`build-release.ps1` runs the check on every package that it writes.
+The test of the tool breaks one link at a time, in a small package of its own.
+
 ### One tool, one data file, one gate
 
 `tools/quality/licence_tags.py` writes the headers, the `NOTICE` of each repository, the licence texts and the contribution documents.
@@ -179,6 +196,8 @@ A check that passes a broken tree is not a gate.
 | Two licences in one file, as `A OR B` | A reader must choose, and a tool that reads the tag cannot say what the file is. Each repository now names one licence for a file of ours. |
 | Tags only in `REUSE.toml`, no comment in any file | One table at the root is less work and fits REUSE. A file that travels alone then carries nothing. A header in a bug report, a vendored copy of one file, or a patch in a mail says nothing about its terms. The 602 wrong MIT tags would also stay, because nothing in the tree would contradict them. `REUSE.toml` stays for the files that cannot hold a comment. |
 | A tag in every file and no `REUSE.toml` | JSON has no comment, a picture has none, and a hash covers the bytes of a fixture. Those files would stay without a statement. |
+| The table of the package as more columns of `THIRD-PARTY.md` | One document, and that document already pairs each file of the package with the licence texts of the code of other projects inside it. Its question is another one. A reader who asks what the package holds would read a wide table of which most rows are about other people's code. The generator would also have to keep two kinds of row right at once. |
+| The table of the package in the repository only | A reader of the zip holds no repository. The table says what the files in their hands are, so it travels with them. |
 | A mail address as the contact for a paid licence | An address in a public repository is an address that every machine reads. The GitHub profile of the author is the one contact. |
 | The terms of the EFI loader and of the TPM module inside `LICENSE.md` | `LICENSE.md` holds the text of the PolyForm licence. A project that changes a licence text makes a licence that nobody knows. The additional terms are a file of their own, and `LICENSE.md` points at it under the text. |
 

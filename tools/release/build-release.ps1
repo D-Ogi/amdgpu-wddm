@@ -478,7 +478,7 @@ $stampInf = Join-Path $pkg 'payload\kmd\bc250kmd.inf'
 foreach ($f in Get-ChildItem -LiteralPath $SetupApp -File -Filter 'amdgpu_wddm_setup.exe.config') { Copy-Item -LiteralPath $f.FullName -Destination "$setupPkg.config" }
 $setupHash = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
 '  setup window: {0} -> {1} ({2})' -f $setupSrc, $setupPkg, $setupHash.Substring(0, 8)
-foreach ($f in 'LICENSE.md', 'NOTICE') { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $pkg }
+foreach ($f in 'LICENSE.md', 'LICENSE-EFI-TPM.md', 'NOTICE') { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $pkg }
 # The release's own third-party list (each bundled file and its licence file) and the licence texts, each from the
 # source that release-sources.json records (repository, path, commit) and refused unless its SHA256 matches.
 Copy-Item -LiteralPath (Join-Path $repo 'docs\testing\THIRD-PARTY.md') -Destination (Join-Path $pkg 'THIRD-PARTY.md')
@@ -1072,6 +1072,22 @@ $compat = New-CompatibilityRecord -PackageRoot $pkg -Version $Version -Firmware 
 if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_rebind.reboot_directive) { throw 'compatibility record: deferred driver-set contract missing' }
 [IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 6))
 '  compatibility record: engine {0}, {1}, {2} firmware files, settings table schema {3}' -f $compat.engine.contract, $compat.no_live_rebind.method, @($compat.firmware.files).Count, $compat.settings.table_schema
+# The table "what is in this package": one row for each file, with its role, its version, the licence of the work of
+# this project in it, and the commit it was built from. It comes from release-sources.json and from the records that
+# this build already holds. It is written before the file walk below, so manifest.json records it like every other
+# file of the package, and tools\release\package_contents.py check reads it back after the manifest is written.
+$contentsManifest = Join-Path $Out ("contents-manifest-$Flavour.json")
+[IO.File]::WriteAllText($contentsManifest, (([ordered]@{
+    name = $name; version = $Version; flavour = $Flavour; built_utc = [DateTime]::UtcNow.ToString('o')
+    components = $components
+    licenses = @($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref } })
+    sources = $sources.sources
+    files = @()
+}) | ConvertTo-Json -Depth 8))
+$r = & $pythonExe "$repo\tools\release\package_contents.py" write --package $pkg --manifest $contentsManifest --sources $sourcesPath --data "$repo\tools\quality\licence_tags.toml" --flavour $Flavour 2>&1
+$r | ForEach-Object { "  $_" }
+if ($LASTEXITCODE -ne 0) { throw 'tools\release\package_contents.py write failed (see above)' }
+
 $files = @()
 foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName) {
     $rel = $f.FullName.Substring($pkg.Length + 1) -replace '\\', '/'
@@ -1235,6 +1251,11 @@ $manifest = [ordered]@{
     files = $files
 }
 [IO.File]::WriteAllText((Join-Path $pkg 'manifest.json'), ($manifest | ConvertTo-Json -Depth 8))
+# Every link of CONTENTS.md against the finished manifest: each row names a file that the package holds, each licence
+# text is in licenses\, and each commit stands in the repository table of the same document. No network.
+$r = & $pythonExe "$repo\tools\release\package_contents.py" check --package $pkg 2>&1
+$r | ForEach-Object { "  $_" }
+if ($LASTEXITCODE -ne 0) { throw 'CONTENTS.md of the package has a link that the package does not hold (see above)' }
 # The archive read back against the package that ships, the way the version stamps are read back: every PE of
 # the package has its symbol file in the archive, and that file carries the identity the PE names.
 $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'symbols.py'), 'check',

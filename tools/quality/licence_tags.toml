@@ -348,6 +348,9 @@ body = '''
 #                  names each pointer with the commit that it has
 
 [repo.main]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "amdgpu-wddm"
 title = "amdgpu-wddm"
 ours = "polyform"
 # In this repository LICENSE.md and NOTICE stand next to every file and name the licensor. The
@@ -385,6 +388,9 @@ text = "pull_request"
 mode = "part"
 
 [repo.mesa]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "mesa-amdgpu-wddm"
 title = "mesa-amdgpu-wddm"
 ours = "polyform"
 own_copyright = "Copyright (c) 2026 D-Ogi"
@@ -410,6 +416,9 @@ text = "pull_request"
 mode = "part"
 
 [repo.dxvk]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxvk"
 title = "dxvk"
 ours = "polyform"
 own_copyright = "Copyright (c) 2026 D-Ogi"
@@ -436,6 +445,9 @@ text = "pull_request"
 mode = "part"
 
 [repo.vkd3d-proton]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "vkd3d-proton"
 title = "vkd3d-proton"
 ours = "lgpl"
 own_copyright = "Copyright (c) 2026 D-Ogi"
@@ -462,6 +474,9 @@ text = "pull_request"
 mode = "part"
 
 [repo.dxil-spirv]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxil-spirv"
 title = "dxil-spirv"
 ours = "lgpl"
 own_copyright = "Copyright (c) 2026 D-Ogi"
@@ -487,6 +502,9 @@ text = "pull_request"
 mode = "part"
 
 [repo.dxbc-spirv]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxbc-spirv"
 title = "dxbc-spirv"
 ours = "polyform"
 own_copyright = "Copyright (c) 2026 D-Ogi"

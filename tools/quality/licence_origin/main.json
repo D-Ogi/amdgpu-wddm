@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "2f1a0f3478294cb5bf49b2f71a481f08e26f1545",
+ "head": "7c803ff3f85fc93fff5dc262a0d5dfa43d331bbf",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5572,
+  "ours": 5574,
   "mixed": 68,
   "foreign": 116
  },
@@ -21807,6 +21807,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/release/package_contents.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/release/provenance.py": {
    "state": "tracked",
    "class": "ours",
@@ -22328,6 +22333,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test_nagi_update.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test_package_contents.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

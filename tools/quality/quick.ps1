@@ -255,6 +255,11 @@ Check 'kmd-contract' { & python "$repo\tools\quality\prototype_gate.py" --compil
  # 1.8x a second build on the machine costs would put that at 600 s exactly. Both are Python unit tests among the
  # 24 workers of the full profile, so they are hit by the same load at the same time.
  Check 'release-provenance' { $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\release-provenance").FullName; & python -m unittest discover -s "$repo\tools\release" -p 'test_provenance.py' }
+ # The table "what is in this package" and its check: each row names a file that the package holds, each licence text is
+ # in licenses\ of the package, and each commit stands in the repository table of the same document. The test builds a
+ # small package and breaks one link at a time. With BC250_TEST_PACKAGE_ZIP it also unpacks a finished package and reads
+ # its table back, which is the same check that build-release.ps1 runs on every package.
+ Check 'package-contents' { & python -B -m unittest discover -s "$repo\tools\release" -p 'test_package_contents.py' }
  # The release set build (tools/release/build-release-set.ps1) on stub recipes in temporary repositories: -MaxParallel and the
  # disk budget hold, -Plan builds nothing, an unpushed commit, an AI trailer and an implicit compiler are refused, and a
  # failed build fails the release set and keeps its log. Its end-to-end runs start pwsh processes, hence 600 s.
