@@ -119,6 +119,14 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DEBUG', '/MACHINE:X64', 
         "/OUT:$Out\bc250_caps_test.exe", "/PDB:$Out\bc250_caps_test.pdb") +
     (Get-ChildItem "$objUser\*.obj").FullName)
 
+Write-Host 'compile and link (Phoenix v3 UMD caps builder)'
+Invoke-Tool (Join-Path $bin 'cl.exe') (@('/nologo', '/TC', '/std:c11', '/W4', '/WX', '/Od', '/Zi',
+        '/D_CRT_SECURE_NO_WARNINGS') + $incOurs + $incSdk +
+    @("/Fo$objUser\phoenix_umd_caps_test.obj", "/Fd$objUser\phoenix_cl.pdb",
+      "/Fe$Out\phoenix_umd_caps_test.exe", (Join-Path $here 'phoenix_umd_caps_test.c'),
+      '/link', '/DEBUG', '/MACHINE:X64', '/SUBSYSTEM:CONSOLE',
+      "/LIBPATH:$sdklib\ucrt\x64", "/LIBPATH:$sdklib\um\x64", "/LIBPATH:$($msvc.FullName)\lib\x64"))
+
 # --- the contract header with the miniport's flags ---------------------------------------------
 # bc250_umd_private.h has to compile inside bc250kmd too, which is a different compiler mode: no
 # <stdint.h>, /kernel, /Zp8. The compile-time asserts in the header are the real payload here; if
@@ -134,6 +142,7 @@ $kernProbe = Join-Path $Out 'kernel_probe.c'
    probe is what makes that a gate rather than a sentence: it encodes and decodes one surface under
    the miniport's flags, so a C++ism or a missing kernel-mode header would fail the build here. */
 #include "bc250_umd_private.h"
+#include "bc250_umd_caps_phoenix.h"
 #include "bc250_umd_submit.h"
 #include "bc250_shared_surface.h"
 static struct bc250_umd_private probe;
@@ -146,6 +155,8 @@ unsigned long bc250_contract_kernel_probe(void)
     BC250_SHARED_SURFACE surface = {0}, decoded = {0};
     BC250_WDDM_ALLOCATION_PRIVATE allocation = {0};
     BC250_SURFACE_RESOURCE_PRIVATE resource = {0};
+    struct bc250_phoenix_caps_input phx_in = {0};
+    struct bc250_umd_private phx_out = {0};
     unsigned long shared = 0;
     surface.Width = 256; surface.Height = 256; surface.Pitch = 1024;
     surface.DxgiFormat = AMDGPU_WDDM_DXGI_B8G8R8A8_UNORM;
@@ -156,6 +167,8 @@ unsigned long bc250_contract_kernel_probe(void)
         Bc250SharedSurfaceDecode(&resource, (unsigned int)sizeof(resource), &allocation,
                                  (unsigned int)sizeof(allocation), &decoded) == BC250_SHARED_SURFACE_OK)
         shared = decoded.Pitch + decoded.Shared;
+    if (bc250_umd_caps_build_phoenix(&phx_in, &phx_out) == BC250_PHX_CAPS_OK)
+        shared += phx_out.size;
     return probe.size + (unsigned long)sizeof(probe) +
            alloc_probe.size + (unsigned long)sizeof(alloc_probe) +
            ctx_probe.size + (unsigned long)sizeof(ctx_probe) +
@@ -178,6 +191,11 @@ Write-Host ''
 $code = $LASTEXITCODE
 Write-Host ''
 Write-Host "bc250_caps_test.exe exit code $code"
+
+& "$Out\phoenix_umd_caps_test.exe"
+$phxCode = $LASTEXITCODE
+Write-Host "phoenix_umd_caps_test.exe exit code $phxCode"
+if ($code -eq 0 -and $phxCode -ne 0) { $code = $phxCode }
 
 # --- compare against the device ----------------------------------------------------------------
 # Everything above checks the blob against itself and against Mesa. This checks it against unit A:
