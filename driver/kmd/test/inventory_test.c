@@ -66,6 +66,7 @@ typedef struct {
     const BC250_DEVICE_PROFILE* Profile;
     BC250_SMU_OWNER Smu;
     volatile ULONG* Mmio;
+    ULONG MmioLength;
     BOOLEAN MmioWriteEnabled, MmioGartEnabled, MmioPspEnabled, MmioGfxEnabled, MmioIhEnabled, DcnWriteEnabled, VidPnFlipEnabled;
 } BC250_DEVICE;
 
@@ -390,10 +391,11 @@ static void TestStop(void)
     for (refused = 0; refused <= 1u; refused++) {
         Reset(); unmapFailsAt = refused;
         CHECK(MmioMap(&device, start, sizeof(windows[0]), &device.Mmio) == STATUS_SUCCESS && device.Mmio != NULL);
+        device.MmioLength = BC250_BAR5_LENGTH;
         device.MmioWriteEnabled = device.MmioGartEnabled = device.MmioPspEnabled = device.MmioGfxEnabled = TRUE;
         device.MmioIhEnabled = device.DcnWriteEnabled = device.VidPnFlipEnabled = TRUE;
         MmioStop(&device);
-        CHECK(device.Mmio == NULL && device.Smu.Stopped == 1u && unmaps == 1u);
+        CHECK(device.Mmio == NULL && device.MmioLength == 0 && device.Smu.Stopped == 1u && unmaps == 1u);
         CHECK(!device.MmioWriteEnabled && !device.MmioGartEnabled && !device.MmioPspEnabled && !device.MmioGfxEnabled);
         CHECK(!device.MmioIhEnabled && !device.DcnWriteEnabled && !device.VidPnFlipEnabled);
         CHECK((live.Base != NULL) == (refused != 0u) && (strstr(lastLog, "a mapping can stay") != NULL) == (refused != 0u));

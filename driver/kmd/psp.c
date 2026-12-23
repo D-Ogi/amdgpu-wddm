@@ -67,10 +67,12 @@ typedef struct _BC250_PSP {
     PUCHAR Pages;                   // mapping of ring, command buffer and fence, kept from LOAD to UNLOAD
     BOOLEAN RingUp;                 // the PSP has been told about our ring
     BOOLEAN TmrUp;                  // the PSP has been told about our TMR
-    BOOLEAN Loaded;                 // all eleven commands of a LOAD were accepted, and no unload since
+    BOOLEAN Loaded;                 // all commands of a LOAD were accepted, and no unload since
     BOOLEAN PowerSuspended;         // retained power transaction, distinct from final owner destruction
     struct _BC250_PSP_FIRMWARE* Retained; // exact nonpaged prepared images, held through D1-D3
     struct bc250_umd_firmware Firmware; // metadata from those exact staged file buffers
+    ULONG CommandCount;             // internal command list (>16); escape mirrors first BC250_PSP_MAX_COMMANDS
+    BC250_ESCAPE_PSP_COMMAND Commands[32];
 } BC250_PSP;
 
 typedef struct _BC250_PSP_FILES {
@@ -222,15 +224,25 @@ static int Setup(_Inout_ BC250_PSP* Psp, _In_ struct amdgpu_device* Adev, _In_ c
 }
 
 // Lay the images out the way amdgpu_ucode_init_bo() does. With Staging == NULL nothing is copied (PLAN).
-static NTSTATUS LayOut(_In_ const BC250_PSP_FILES* Files, _Inout_ BC250_ESCAPE_PSP* Data, _Out_writes_bytes_opt_(BC250_PSP_STAGING_LENGTH) PUCHAR Staging)
+// Uses checked 64-bit page-aligned staging arithmetic and fills the internal command list (>16 slots) while
+// mirroring the first BC250_PSP_MAX_COMMANDS (16) entries into the diagnostic escape struct.
+static NTSTATUS LayOut(_In_ const BC250_PSP_FILES* Files, _Inout_ BC250_ESCAPE_PSP* Data,
+                       _Out_writes_opt_(InternalMax) BC250_ESCAPE_PSP_COMMAND* Internal, ULONG InternalMax,
+                       _Out_opt_ ULONG* InternalCount,
+                       _Out_writes_bytes_opt_(StagingLength) PUCHAR Staging, ULONG StagingLength)
 {
-    ULONG i, used = 0;
+    ULONG i;
+    ULONGLONG used = 0;
 
+    if (InternalCount != NULL) *InternalCount = 0;
+    if (Internal != NULL && (ULONG)(BC250_FW_COUNT + 1) > InternalMax) return STATUS_BUFFER_OVERFLOW;
     for (i = 0; i < BC250_FW_COUNT; i++)
     {
         enum bc250_fw_file file = bc250_fw_file_of((enum bc250_fw_id)i);
         enum psp_gfx_fw_type type;
         u32 offset = 0, size = 0;
+        ULONGLONG rounded;
+        BC250_ESCAPE_PSP_COMMAND cmd;
 
         if ((ULONG)file >= BC250_FILE_COUNT) return STATUS_INVALID_PARAMETER;
         if (bc250_fw_locate((enum bc250_fw_id)i, Files->Data[file], Files->Size[file], &offset, &size, &type) != 0)
@@ -238,23 +250,36 @@ static NTSTATUS LayOut(_In_ const BC250_PSP_FILES* Files, _Inout_ BC250_ESCAPE_P
             GuardLog("psp: %s: header of %s not as expected", bc250_fw_name((enum bc250_fw_id)i), bc250_fw_file_name(file));
             return STATUS_INVALID_IMAGE_FORMAT;
         }
-        if (size > BC250_PSP_STAGING_LENGTH - used) return STATUS_BUFFER_OVERFLOW;
+        if (size == 0 || size > 0xFFFFF000ul) return STATUS_BUFFER_OVERFLOW;
+        rounded = ((ULONGLONG)size + (ULONGLONG)(PAGE_SIZE - 1)) & ~((ULONGLONG)(PAGE_SIZE - 1));
+        if (rounded > (ULONGLONG)StagingLength - used) return STATUS_BUFFER_OVERFLOW;
         if (Staging != NULL)
         {
             RtlCopyMemory(Staging + used, Files->Data[file] + offset, size);
             if (RtlCompareMemory(Staging + used, Files->Data[file] + offset, size) != size) return STATUS_DEVICE_DATA_ERROR;
         }
-        Data->Commands[i + 1].CommandId = GFX_CMD_ID_LOAD_IP_FW;
-        Data->Commands[i + 1].FirmwareType = (unsigned long)type;
-        Data->Commands[i + 1].Size = size;
-        Data->Commands[i + 1].McAddress = Data->StagingMc + used;
-        used += (size + PAGE_SIZE - 1) & ~(ULONG)(PAGE_SIZE - 1);
+        RtlZeroMemory(&cmd, sizeof(cmd));
+        cmd.CommandId = GFX_CMD_ID_LOAD_IP_FW;
+        cmd.FirmwareType = (unsigned long)type;
+        cmd.Size = size;
+        cmd.McAddress = Data->StagingMc + used;
+        if (Internal != NULL) Internal[i + 1] = cmd;
+        if (i + 1 < BC250_PSP_MAX_COMMANDS) Data->Commands[i + 1] = cmd;
+        used += rounded;
     }
-    Data->Commands[0].CommandId = GFX_CMD_ID_SETUP_TMR;
-    Data->Commands[0].Size = PSP_TMR_SIZE(0);
-    Data->Commands[0].McAddress = Data->TmrMc;
+    {
+        BC250_ESCAPE_PSP_COMMAND tmr;
+
+        RtlZeroMemory(&tmr, sizeof(tmr));
+        tmr.CommandId = GFX_CMD_ID_SETUP_TMR;
+        tmr.Size = PSP_TMR_SIZE(0);
+        tmr.McAddress = Data->TmrMc;
+        if (Internal != NULL) Internal[0] = tmr;
+        Data->Commands[0] = tmr;
+    }
+    if (InternalCount != NULL) *InternalCount = BC250_FW_COUNT + 1;
     Data->CommandCount = BC250_FW_COUNT + 1;
-    Data->StagingUsed = used;
+    Data->StagingUsed = (ULONG)used;
     return STATUS_SUCCESS;
 }
 
@@ -337,7 +362,7 @@ NTSTATUS PspPrepareFirmware(BC250_DEVICE* Device, BC250_ESCAPE_PSP* Report,
     }
     if (NT_SUCCESS(status)) {
         FillAddresses(Device,Report);
-        status=LayOut(&prepared->Files,Report,NULL);
+        status=LayOut(&prepared->Files,Report,NULL,0,NULL,NULL,BC250_PSP_STAGING_LENGTH);
     }
     if (NT_SUCCESS(status)) {
         prepared->Owner=Device;prepared->VramMcBase=Device->VramMcBase;prepared->VramLength=Device->VramLength;
@@ -483,7 +508,7 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
             // A plan is about a PSP we have not talked to. It also points the context at pool pages that go away with
             // this call, which a later UNLOAD must never find there.
             if (psp->RingUp || psp->TmrUp) { status = STATUS_INVALID_DEVICE_STATE; break; }
-            status = LayOut(&files, Data, NULL);
+            status = LayOut(&files, Data, psp->Commands, RTL_NUMBER_OF(psp->Commands), &psp->CommandCount, NULL, BC250_PSP_STAGING_LENGTH);
             if (!NT_SUCCESS(status)) break;
             // The ring create reads C2PMSG_64 for real and would write four registers. It does not touch the ring's
             // memory, but the setup wants pointers and clears the fence page: pool pages stand in for the VRAM ones.
@@ -501,7 +526,7 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
             if (staging == NULL || psp->Pages == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
             RtlZeroMemory(psp->Pages, BC250_PSP_PAGES_LENGTH);
             RtlZeroMemory(staging, BC250_PSP_STAGING_LENGTH);
-            status = LayOut(&files, Data, staging);
+            status = LayOut(&files, Data, psp->Commands, RTL_NUMBER_OF(psp->Commands), &psp->CommandCount, staging, BC250_PSP_STAGING_LENGTH);
             if (!NT_SUCCESS(status)) break;
             status = ReadFirmwareMetadata(&files,&firmware);
             if (!NT_SUCCESS(status)) break;
@@ -512,9 +537,9 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
             result = bc250_psp_ring_create(&psp->Context);
             if (Device->FullWddm) GfxTraceRlcState(Device,"after-psp-ring-create");
             if (result != 0 || !NT_SUCCESS(psp->Sequence.Fault)) break;
-            for (i = 0; i < Data->CommandCount; i++)
+            for (i = 0; i < psp->CommandCount; i++)
             {
-                BC250_ESCAPE_PSP_COMMAND* got = &Data->Commands[i];
+                BC250_ESCAPE_PSP_COMMAND* got = &psp->Commands[i];
                 struct psp_gfx_resp response;
 
                 RtlZeroMemory(&response, sizeof(response));
@@ -532,6 +557,7 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
                 got->Microseconds = Microseconds(start, frequency);
                 got->PspStatus = bc250_psp_last_status(&psp->Context);
                 got->TmrAddress = ((unsigned long long)response.fw_addr_hi << 32) | response.fw_addr_lo;
+                if (i < BC250_PSP_MAX_COMMANDS) Data->Commands[i] = *got;
                 Data->CommandsDone = i + 1;
                 GuardLog("psp: command %u (id %u, type %u, %u bytes): rc %d, status 0x%X, %u us, in TMR at 0x%llX", i + 1,
                          got->CommandId, got->FirmwareType, got->Size, got->Result, got->PspStatus, got->Microseconds, got->TmrAddress);
@@ -540,7 +566,7 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
                 if (Device->FullWddm) GfxTraceRlcState(Device,"after-psp-command");
                 if (got->Result != 0) { result = got->Result; break; }
             }
-            psp->Loaded = (result == 0 && Data->CommandsDone == Data->CommandCount && NT_SUCCESS(psp->Sequence.Fault));
+            psp->Loaded = (result == 0 && Data->CommandsDone == psp->CommandCount && NT_SUCCESS(psp->Sequence.Fault));
             if(psp->Loaded)psp->Firmware=firmware;
             break;
 

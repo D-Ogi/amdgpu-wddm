@@ -124,6 +124,142 @@ int bc250_fw_locate(enum bc250_fw_id id, const u8 *file, u32 file_size,
 	return *size != 0 ? 0 : -EINVAL;
 }
 
+static int rlc_push_part(struct bc250_fw_part *parts, u32 max_parts, u32 *count,
+			 u32 header_size, u32 file_size,
+			 enum psp_gfx_fw_type type, u32 offset, u32 size, int required)
+{
+	if (size == 0u)
+		return required ? -EINVAL : 0;
+	if (offset < header_size || offset > file_size || size > file_size - offset)
+		return -EINVAL;
+	if (*count >= max_parts)
+		return -EINVAL;
+	parts[*count].type = type;
+	parts[*count].offset = offset;
+	parts[*count].size = size;
+	(*count)++;
+	return 0;
+}
+
+int bc250_rlc_v2_enumerate(const u8 *file, u32 file_size,
+			   struct bc250_fw_part *parts, u32 max_parts,
+			   u32 *part_count)
+{
+	const struct common_firmware_header *common;
+	u16 major, minor;
+	u32 header_size, min_header, count = 0;
+
+	if (part_count != NULL)
+		*part_count = 0;
+	if (file == NULL || parts == NULL || part_count == NULL || max_parts == 0u)
+		return -EINVAL;
+	if (file_size < sizeof(struct rlc_firmware_header_v2_0))
+		return -EINVAL;
+
+	common = (const struct common_firmware_header *)file;
+	if (le32_to_cpu(common->size_bytes) != file_size)
+		return -EINVAL;
+	major = le16_to_cpu(common->header_version_major);
+	minor = le16_to_cpu(common->header_version_minor);
+	if (major != 2u || minor > 3u)
+		return -EINVAL;
+
+	switch (minor) {
+	case 0u: min_header = (u32)sizeof(struct rlc_firmware_header_v2_0); break;
+	case 1u: min_header = (u32)sizeof(struct rlc_firmware_header_v2_1); break;
+	case 2u: min_header = (u32)sizeof(struct rlc_firmware_header_v2_2); break;
+	case 3u: min_header = (u32)sizeof(struct rlc_firmware_header_v2_3); break;
+	default: return -EINVAL;
+	}
+
+	header_size = le32_to_cpu(common->header_size_bytes);
+	if (file_size < min_header || header_size < min_header || header_size > file_size)
+		return -EINVAL;
+
+	/* Emit companion RLC parts first and GFX_FW_TYPE_RLC_G last, matching Linux v7.3
+	 * enum AMDGPU_UCODE_ID and psp_load_non_psp_fw() so RLC autoload starts only after
+	 * all companion firmware images are loaded. */
+	if (minor >= 1u) {
+		const struct rlc_firmware_header_v2_1 *v21 = (const struct rlc_firmware_header_v2_1 *)file;
+
+		if (rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_CNTL,
+				  le32_to_cpu(v21->save_restore_list_cntl_offset_bytes),
+				  le32_to_cpu(v21->save_restore_list_cntl_size_bytes), 0) != 0 ||
+		    rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM,
+				  le32_to_cpu(v21->save_restore_list_gpm_offset_bytes),
+				  le32_to_cpu(v21->save_restore_list_gpm_size_bytes), 0) != 0 ||
+		    rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM,
+				  le32_to_cpu(v21->save_restore_list_srm_offset_bytes),
+				  le32_to_cpu(v21->save_restore_list_srm_size_bytes), 0) != 0)
+			return -EINVAL;
+	}
+
+	if (minor >= 2u) {
+		const struct rlc_firmware_header_v2_2 *v22 = (const struct rlc_firmware_header_v2_2 *)file;
+
+		if (rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_IRAM,
+				  le32_to_cpu(v22->rlc_iram_ucode_offset_bytes),
+				  le32_to_cpu(v22->rlc_iram_ucode_size_bytes), 0) != 0 ||
+		    rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_DRAM_BOOT,
+				  le32_to_cpu(v22->rlc_dram_ucode_offset_bytes),
+				  le32_to_cpu(v22->rlc_dram_ucode_size_bytes), 0) != 0)
+			return -EINVAL;
+	}
+
+	if (minor >= 3u) {
+		const struct rlc_firmware_header_v2_3 *v23 = (const struct rlc_firmware_header_v2_3 *)file;
+
+		if (rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_P,
+				  le32_to_cpu(v23->rlcp_ucode_offset_bytes),
+				  le32_to_cpu(v23->rlcp_ucode_size_bytes), 0) != 0 ||
+		    rlc_push_part(parts, max_parts, &count, header_size, file_size,
+				  GFX_FW_TYPE_RLC_V,
+				  le32_to_cpu(v23->rlcv_ucode_offset_bytes),
+				  le32_to_cpu(v23->rlcv_ucode_size_bytes), 0) != 0)
+			return -EINVAL;
+	}
+
+	if (rlc_push_part(parts, max_parts, &count, header_size, file_size,
+			  GFX_FW_TYPE_RLC_G,
+			  le32_to_cpu(common->ucode_array_offset_bytes),
+			  le32_to_cpu(common->ucode_size_bytes), 1) != 0)
+		return -EINVAL;
+
+	*part_count = count;
+	return 0;
+}
+
+int bc250_psp_staging_bytes(const u32 *section_sizes, u32 section_count,
+			    u64 *total_bytes)
+{
+	u64 sum = 0;
+	u32 i;
+
+	if (total_bytes != NULL)
+		*total_bytes = 0;
+	if (total_bytes == NULL || (section_count != 0u && section_sizes == NULL))
+		return -EINVAL;
+	for (i = 0; i < section_count; i++) {
+		u32 sz = section_sizes[i];
+		u64 rounded;
+
+		if (sz == 0u || sz > 0xFFFFF000u)
+			return -EINVAL;
+		rounded = ((u64)sz + (u64)(BC250_PAGE_SIZE - 1u)) & ~((u64)(BC250_PAGE_SIZE - 1u));
+		if (rounded > (~(u64)0) - sum)
+			return -EINVAL;
+		sum += rounded;
+	}
+	*total_bytes = sum;
+	return 0;
+}
+
 /* ---- what psp_v11_0_8.c needs from amdgpu_psp.c and amdgpu_object.c ---------------------------- */
 
 /* [amdgpu] amdgpu_psp.c, minus the `no_hw_access` early-out (a removed device; the owner of this

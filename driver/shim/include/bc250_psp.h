@@ -58,6 +58,28 @@ const char *bc250_fw_name(enum bc250_fw_id id);
 int bc250_fw_locate(enum bc250_fw_id id, const u8 *file, u32 file_size,
 		    u32 *offset, u32 *size, enum psp_gfx_fw_type *type);
 
+/* Multi-part RLC firmware parser for headers v2.0 through v2.3 (up to 204-byte header, up to 8
+ * PSP-loadable parts; follows Linux v7.3 amdgpu_gfx_rlc_init_microcode() + psp_get_fw_type()).
+ * Validates header version, header size, and every non-zero part's byte range against file_size.
+ * On failure sets *part_count = 0 and returns -EINVAL. */
+#define BC250_RLC_V2_MAX_PARTS 8u
+
+struct bc250_fw_part {
+	enum psp_gfx_fw_type type;
+	u32 offset;
+	u32 size;
+};
+
+int bc250_rlc_v2_enumerate(const u8 *file, u32 file_size,
+			   struct bc250_fw_part *parts, u32 max_parts,
+			   u32 *part_count);
+
+/* Checked 64-bit page-aligned sum of firmware section sizes for PSP staging allocation.
+ * Rejects zero-size sections, sections that overflow 32-bit page alignment (> 0xFFFFF000), and
+ * 64-bit sum overflow. On failure sets *total_bytes = 0 and returns -EINVAL. */
+int bc250_psp_staging_bytes(const u32 *section_sizes, u32 section_count,
+			    u64 *total_bytes);
+
 struct bc250_psp_inputs {
 	/* One page each, zeroed by the owner, reachable by the PSP under the MC address given. */
 	void *ring_mem;   u64 ring_mc;          /* 4 KB, PSP_RING_TYPE__KM */

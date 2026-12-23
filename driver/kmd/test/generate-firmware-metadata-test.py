@@ -12,7 +12,7 @@ psp=(root/'driver/kmd/psp.c').read_text()
 code=function(psp,'static NTSTATUS ReadFirmwareMetadata(')+function(psp,'NTSTATUS PspReadFirmware(')
 a=psp.index('            psp->Loaded = (result == 0 && Data->CommandsDone')
 b=psp.index('            break;',a)
-code+='static void CompleteLoad(BC250_PSP* psp, int result, unsigned done, unsigned total, struct bc250_umd_firmware firmware) {\n struct counters {unsigned CommandsDone,CommandCount;} counters={done,total};\n struct counters* Data=&counters;\n'+psp[a:b]+'}\n'
+code+='static void CompleteLoad(BC250_PSP* psp, int result, unsigned done, unsigned total, struct bc250_umd_firmware firmware) {\n struct counters {unsigned CommandsDone;} counters={done};\n struct counters* Data=&counters;\n psp->CommandCount=total;\n'+psp[a:b]+'}\n'
 # BD-197: the PLANE_FORMATS rule the branch asks, dcn.c's own, renamed so the fixture can count its questions.
 dcn=(root/'driver/kmd/dcn.c').read_text()
 open_rule=function(dcn,'BOOLEAN DcnPlaneFormatsOpen(')

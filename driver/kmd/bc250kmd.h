@@ -338,6 +338,7 @@ typedef struct _BC250_DEVICE {
     BC250_SMU_OWNER Smu;               // initialized at AddDevice; online only after explicit writer handover
     volatile ULONG* Mmio;
     PHYSICAL_ADDRESS MmioPhysical;
+    ULONG MmioLength;
     BOOLEAN MmioWriteEnabled;
     BOOLEAN MmioGartEnabled;
     BOOLEAN MmioPspEnabled;
@@ -1019,6 +1020,8 @@ NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device);   // before the fi
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device);
 _IRQL_requires_(PASSIVE_LEVEL) void MmioStop(_Inout_ BC250_DEVICE* Device);
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioFindRegisterBar(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start);
+_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioFindRegisterBarEx(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start,
+                                                              _Out_opt_ ULONG* Length);
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioMap(_In_ const BC250_DEVICE* Device, PHYSICAL_ADDRESS Address, ULONG Bytes,
                                                 _Out_ volatile ULONG** Registers);
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registers);

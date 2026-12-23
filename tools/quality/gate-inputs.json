@@ -2088,6 +2088,16 @@
       "inputs": [
         "host"
       ]
+    },
+    "hw-limits": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "hw-limits-controls": {
+      "inputs": [
+        "host"
+      ]
     }
   },
   "toolchain_environment": [

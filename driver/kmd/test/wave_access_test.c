@@ -53,6 +53,7 @@ typedef struct BC250_DEVICE {
     volatile LONG WaveRegisterAccess;
     void* PhysicalDeviceObject;
     volatile ULONG* Mmio;
+    ULONG MmioLength;
     int MmioGfxEnabled;
     int GfxPagingLock, GartLock;
 } BC250_DEVICE;
@@ -467,12 +468,12 @@ static void test_sampling_admission(void)
 static void test_global_write_filter(void)
 {
     reset(); memset(fakeBar, 0, sizeof(fakeBar));
-    device.Mmio = fakeBar; device.MmioGfxEnabled = TRUE;
+    device.Mmio = fakeBar; device.MmioLength = BC250_BAR5_LENGTH; device.MmioGfxEnabled = TRUE;
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_DATA, 7) == STATUS_ACCESS_DENIED);
     CHECK(model.HardwareWrites == 0);
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_INDEX, 7) == STATUS_SUCCESS);
     CHECK(model.HardwareWrites == 1 && fakeBar[BC250_REG_GC_SQ_IND_INDEX / sizeof(ULONG)] == 7);
-    device.Mmio = NULL; device.MmioGfxEnabled = FALSE;
+    device.Mmio = NULL; device.MmioLength = 0; device.MmioGfxEnabled = FALSE;
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_DATA, 7) == STATUS_ACCESS_DENIED);
     CHECK(model.HardwareWrites == 1);
 }

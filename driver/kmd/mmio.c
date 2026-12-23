@@ -41,22 +41,29 @@ static BOOLEAN InTable(_In_reads_(Count) const unsigned long* Table, ULONG Count
     return FALSE;
 }
 
-// Did Windows give this device a memory range that can be the register BAR? It has the length of BAR5, and it is below
-// 4 GiB because BAR5 has 32 bits. Address is where it must begin, 0 for any place. WDM gives exactly one full
-// descriptor (Microsoft, CM_RESOURCE_LIST). Another number is not a list that this driver knows, and a second
-// descriptor would not be at List[1], because each one has its own length.
-static BOOLEAN HasRegisterRange(_In_ const BC250_DEVICE* Device, ULONG Address)
+// Did Windows give this device a memory range that can be the register BAR? Its length is a power of two at least
+// BC250_BAR5_LENGTH (512 KiB) up to BC250_BAR5_MAX_LENGTH (16 MiB), and it lies below 4 GiB because BAR5 has 32 bits.
+// Address is where it must begin, 0 for any place. WDM gives exactly one full descriptor (Microsoft, CM_RESOURCE_LIST).
+// Another number is not a list that this driver knows, and a second descriptor would not be at List[1], because each
+// one has its own length.
+static BOOLEAN HasRegisterRange(_In_ const BC250_DEVICE* Device, ULONG Address, _Out_opt_ ULONG* Length)
 {
     const CM_RESOURCE_LIST* list = Device->DeviceInfo.TranslatedResourceList;
     ULONG i;
 
+    if (Length != NULL) *Length = 0;
     if (list == NULL || list->Count != 1) return FALSE;
     for (i = 0; i < list->List[0].PartialResourceList.Count; i++)
     {
         const CM_PARTIAL_RESOURCE_DESCRIPTOR* d = &list->List[0].PartialResourceList.PartialDescriptors[i];
-        if (d->Type == CmResourceTypeMemory && d->u.Memory.Length == BC250_BAR5_LENGTH &&
+        if (d->Type == CmResourceTypeMemory && Bc250Bar5LengthValid(d->u.Memory.Length) &&
             d->u.Memory.Start.HighPart == 0 && d->u.Memory.Start.LowPart != 0 &&
-            (Address == 0 || d->u.Memory.Start.LowPart == Address)) return TRUE;
+            (ULONGLONG)d->u.Memory.Start.LowPart + d->u.Memory.Length <= 0x100000000ull &&
+            (Address == 0 || d->u.Memory.Start.LowPart == Address))
+        {
+            if (Length != NULL) *Length = d->u.Memory.Length;
+            return TRUE;
+        }
     }
     return FALSE;
 }
@@ -65,13 +72,13 @@ static BOOLEAN HasRegisterRange(_In_ const BC250_DEVICE* Device, ULONG Address)
 // one of our table, whatever its hardware ID says. With a closed gate the driver maps no register and needs none.
 NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device)
 {
-    if (GuardReadSetting(L"EnableMmio", 0) != 1 || HasRegisterRange(Device, 0)) return STATUS_SUCCESS;
-    GuardLog("start: Windows gave no register range of 0x%X bytes, refused before any access", BC250_BAR5_LENGTH);
+    if (GuardReadSetting(L"EnableMmio", 0) != 1 || HasRegisterRange(Device, 0, NULL)) return STATUS_SUCCESS;
+    GuardLog("start: Windows gave no register range of at least 0x%X bytes, refused before any access", BC250_BAR5_LENGTH);
     return STATUS_DEVICE_CONFIGURATION_ERROR;
 }
 
 // The register BAR is identified twice, independently: by what PCI config space says BAR5 holds, and by a
-// memory resource of the expected length at that very address in the list PnP translated for us. If the two
+// memory resource of a valid register BAR length at that very address in the list PnP translated for us. If the two
 // do not agree, nothing is mapped.
 NTSTATUS MmioFindRegisterBar(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start)
 {
@@ -83,8 +90,25 @@ NTSTATUS MmioFindRegisterBar(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADD
                                                 PCI_BAR0_OFFSET + 4 * BC250_BAR5_INDEX, sizeof(bar), &read);
     if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
     if ((bar & 1) != 0 || (bar & ~0xFul) == 0) return STATUS_DEVICE_CONFIGURATION_ERROR;   // I/O space or empty
-    if (!HasRegisterRange(Device, bar & ~0xFul)) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (!HasRegisterRange(Device, bar & ~0xFul, NULL)) return STATUS_DEVICE_CONFIGURATION_ERROR;
     Start->LowPart = bar & ~0xFul;
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS MmioFindRegisterBarEx(_In_ const BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start, _Out_opt_ ULONG* Length)
+{
+    ULONG bar = 0, read = 0, foundLength = 0;
+    NTSTATUS status;
+
+    Start->QuadPart = 0;
+    if (Length != NULL) *Length = 0;
+    status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &bar,
+                                                PCI_BAR0_OFFSET + 4 * BC250_BAR5_INDEX, sizeof(bar), &read);
+    if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
+    if ((bar & 1) != 0 || (bar & ~0xFul) == 0) return STATUS_DEVICE_CONFIGURATION_ERROR;   // I/O space or empty
+    if (!HasRegisterRange(Device, bar & ~0xFul, &foundLength)) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    Start->LowPart = bar & ~0xFul;
+    if (Length != NULL) *Length = foundLength;
     return STATUS_SUCCESS;
 }
 
@@ -114,10 +138,13 @@ NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registe
 NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
 {
     PHYSICAL_ADDRESS start;
+    ULONG length = 0;
     volatile ULONG* registers;
     NTSTATUS status;
 
     Device->Mmio = NULL;
+    Device->MmioPhysical.QuadPart = 0;
+    Device->MmioLength = 0;
     Device->MmioWriteEnabled = FALSE;
     Device->MmioGartEnabled = FALSE;
     Device->MmioPspEnabled = FALSE;
@@ -187,15 +214,16 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     RtlZeroMemory(&Device->DcnBlitMaps, sizeof(Device->DcnBlitMaps));    // BD-289: released by DcnUnmapScanout too
     if (GuardReadSetting(L"EnableMmio", 0) != 1) return STATUS_SUCCESS;        // the gate is closed: M3 behaviour
 
-    status = MmioFindRegisterBar(Device, &start);
+    status = MmioFindRegisterBarEx(Device, &start, &length);
     if (!NT_SUCCESS(status))
     {
         GuardLog("mmio: register BAR not identified (0x%08X), staying without MMIO", status);
         return STATUS_SUCCESS;          // the display does not depend on it
     }
-    if (!NT_SUCCESS(MmioMap(Device, start, BC250_BAR5_LENGTH, &registers))) return STATUS_SUCCESS;
-    Device->Mmio = registers;
+    if (!NT_SUCCESS(MmioMap(Device, start, length, &registers))) return STATUS_SUCCESS;
     Device->MmioPhysical = start;
+    Device->MmioLength = length;
+    Device->Mmio = registers;
     Device->MmioWriteEnabled = (GuardReadSetting(L"EnableMmioWrite", 0) == 1);
     Device->MmioGartEnabled = (GuardReadSetting(L"EnableGart", 0) == 1);
     Device->MmioPspEnabled = Device->MmioGartEnabled && (GuardReadSetting(L"EnablePsp", 0) == 1);
@@ -211,6 +239,7 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     Device->VidPnFlipEnabled = Device->DcnWriteEnabled && (GuardReadSetting(L"EnableVidPnFlip", 0) == 1);
     GuardLog("mmio: BAR5 at 0x%08X mapped, writes %s, dcn writes %s, vidpn flip %s", start.LowPart, Device->MmioWriteEnabled ? "allowed" : "off",
              Device->DcnWriteEnabled ? "allowed" : "off", Device->VidPnFlipEnabled ? "allowed" : "off");
+    GuardLog("mmio: BAR5 length 0x%X", length);
     return STATUS_SUCCESS;
 }
 
@@ -221,6 +250,7 @@ void MmioStop(_Inout_ BC250_DEVICE* Device)
     // file reaches a register. A mapping that stays has no user then, and the next start makes its own.
     if (Device->Mmio != NULL) (void)MmioUnmap(Device, Device->Mmio);
     Device->Mmio = NULL;
+    Device->MmioLength = 0;
     Device->MmioWriteEnabled = FALSE;
     Device->MmioGartEnabled = FALSE;
     Device->MmioPspEnabled = FALSE;
@@ -234,7 +264,7 @@ NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Va
 {
     *Value = 0;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioReadAllow, BC250_MMIO_READ_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioReadAllow, BC250_MMIO_READ_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;        // the length check does not rely on what the generator put into the table
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
@@ -243,7 +273,7 @@ NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Va
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
     if (Device->Mmio == NULL || !Device->MmioWriteEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioWriteAllow, BC250_MMIO_WRITE_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioWriteAllow, BC250_MMIO_WRITE_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
@@ -256,7 +286,7 @@ NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG
 {
     *Value = 0;
     if (Device->Mmio == NULL || !Device->MmioGartEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH ||
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength ||
         (!InTable(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, Offset) && !InTable(g_MmioReadAllow, BC250_MMIO_READ_ALLOW_COUNT, Offset)))
         return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
@@ -266,7 +296,7 @@ NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG
 NTSTATUS MmioGartWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
     if (Device->Mmio == NULL || !Device->MmioGartEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
@@ -278,7 +308,7 @@ NTSTATUS MmioPspRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 {
     *Value = 0;
     if (Device->Mmio == NULL || !Device->MmioPspEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
@@ -287,7 +317,7 @@ NTSTATUS MmioPspRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 NTSTATUS MmioPspWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
     if (Device->Mmio == NULL || !Device->MmioPspEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
@@ -301,7 +331,7 @@ NTSTATUS MmioGfxRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 {
     *Value = 0;
     if (Device->Mmio == NULL || !Device->MmioGfxEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
@@ -313,7 +343,7 @@ NTSTATUS MmioGfxWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value
     // reads only; no GFX sequence may use it as a write destination.
     if (Offset == BC250_REG_GC_SQ_IND_DATA) return STATUS_ACCESS_DENIED;
     if (Device->Mmio == NULL || !Device->MmioGfxEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
@@ -333,7 +363,7 @@ NTSTATUS MmioIhRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* 
 {
     *Value = 0;
     if (Device->Mmio == NULL || !Device->MmioIhEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
@@ -342,7 +372,7 @@ NTSTATUS MmioIhRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* 
 NTSTATUS MmioIhWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
     if (Device->Mmio == NULL || !Device->MmioIhEnabled) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
@@ -356,7 +386,7 @@ NTSTATUS MmioDcnRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 {
     *Value = 0;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
-    if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !InTable(g_MmioDcnAllow, BC250_MMIO_DCN_ALLOW_COUNT, Offset))
+    if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioDcnAllow, BC250_MMIO_DCN_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
@@ -408,7 +438,7 @@ NTSTATUS MmioDcnWriteEx(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Val
     NTSTATUS status;
 
     if (Device->Mmio == NULL || !Device->DcnWriteEnabled) status = STATUS_DEVICE_NOT_READY;
-    else if ((Offset & 3) != 0 || Offset >= BC250_BAR5_LENGTH || !DcnWriteAllowed(Offset))
+    else if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !DcnWriteAllowed(Offset))
         status = STATUS_ACCESS_DENIED;
     else
     {

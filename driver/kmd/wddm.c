@@ -47,6 +47,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "flip_state.h"          // BD-170 r6: the decisions of the flip state machine
 #include "mpo3_track.h"          // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, its PresentId and its plane rule
 #include "amd_identity.h"        // the 608-byte AMD identity answer per process (FSR 4)
+#include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include <limits.h>               // UINT_MAX, ULLONG_MAX: the UNKNOWN values of shared/d3dkmdt.h (BD-170 E5)
 // shared/d3dkmdt.h writes DXGK_PRIMITIVE_API_SEQUENCE_NUMBER_UNKNOWN as ULONGLONG_MAX, a name of ntintsafe.h. That
 // header redefines stdint.h's UINT32_MAX in this file, so the name gets limits.h's value of the same type instead.
@@ -6753,7 +6754,13 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     // addressing, and a private-data slot big enough for the submit blob. CreateContext may fail.
     if (pCreateContext->PrivateDriverDataSize != 0)
     {
+        ULONG gcVersion = (parent->Device->Profile != NULL) ? parent->Device->Profile->GcVersion : 0u;
         umd = TRUE;
+        if (!Bc250UmdContextAdmitted(gcVersion, 1))
+        {
+            GuardLog("wddm: umd context refused, unsupported gc 0x%08X, node %u", gcVersion, pCreateContext->NodeOrdinal);
+            return STATUS_INVALID_PARAMETER;
+        }
         umdStatus = UmdBlobParseContext(pCreateContext->pPrivateDriverData, pCreateContext->PrivateDriverDataSize,
                                         pCreateContext->NodeOrdinal, &umdView);
         if (umdStatus != UMD_BLOB_OK || pCreateContext->Flags.GdiContext || !pCreateContext->Flags.VirtualAddressing)
@@ -9211,6 +9218,13 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
     BOOLEAN ringNode;
 
     C_ASSERT(UMD_BLOB_SUBMIT_MAX_IBS == BC250_GFX_SUBMIT_MAX_IBS);
+    if (Device == NULL || Device->Profile == NULL || !Bc250UmdSubmitFamilySupported(Device->Profile->GcVersion))
+    {
+        ULONG gcVersion = (Device != NULL && Device->Profile != NULL) ? Device->Profile->GcVersion : 0u;
+        GuardLog("wddm: virtual UMD submission fence %u refused, unsupported gc 0x%08X",
+                 Submit->SubmissionFenceId, gcVersion);
+        return STATUS_INVALID_PARAMETER;
+    }
     RtlZeroMemory(&ib, sizeof(ib));
     if (bytes != NULL && umdLen != 0 && umdLen <= bufLen)
         st = UmdBlobParseSubmit(bytes, umdLen, &ib);
@@ -9636,7 +9650,8 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     // Ready or busy, through the held submission, as a Present: the ring may hold another job (DWM's composition
     // or an earlier GDI buffer) when this packet arrives, and that is pressure to wait out, not a refusal.
     if (node == BC250_WDDM_NODE_3D && pSubmitCommand->DmaBufferSize != 0 && context != NULL && context->RootPhysical != 0 &&
-        device->Wddm != NULL && KeGetCurrentIrql() <= APC_LEVEL &&
+        device->Wddm != NULL && device->Profile != NULL &&
+        Bc250UmdSubmitFamilySupported(device->Profile->GcVersion) && KeGetCurrentIrql() <= APC_LEVEL &&
         WddmSubmitHeldHardware(device, (BC250_WDDM*)device->Wddm, context,
                                (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize,
                                pSubmitCommand->SubmissionFenceId, node, "kernel"))

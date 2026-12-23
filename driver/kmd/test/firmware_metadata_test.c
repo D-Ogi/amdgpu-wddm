@@ -40,7 +40,7 @@ static ULONG testSmuVersion=0x00580600u;
 static int KeGetCurrentIrql(void){return currentIrql;}
 static void ExAcquireFastMutex(int* lock){CHECK(!*lock);*lock=1;locks++;}
 static void ExReleaseFastMutex(int* lock){CHECK(*lock==1);*lock=0;}
-typedef struct {int Loaded,PowerSuspended;struct bc250_umd_firmware Firmware;struct {NTSTATUS Fault;} Sequence;} BC250_PSP;
+typedef struct {int Loaded,PowerSuspended;unsigned CommandCount;struct bc250_umd_firmware Firmware;struct {NTSTATUS Fault;} Sequence;} BC250_PSP;
 typedef struct {PUCHAR Data[BC250_FILE_COUNT];ULONG Size[BC250_FILE_COUNT];} BC250_PSP_FILES;
 typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     struct {struct {unsigned int LowPart; int HighPart;} AdapterLuid;} StartInfo;

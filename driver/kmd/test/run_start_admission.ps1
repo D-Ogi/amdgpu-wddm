@@ -35,7 +35,7 @@ $resources=(Body 'mmio.c' 'HasRegisterRange','MmioCheckResources','MmioFindRegis
 $identity=(Body 'pnp.c' 'PnpReadConfig','PnpReadIdentity') -join "`n"
 switch($Mutation) {
     'range' {$resources=Edit $resources 'GuardReadSetting(L"EnableMmio", 0) != 1 ||' 'GuardReadSetting(L"EnableMmio", 0) < 2 ||'}
-    'length' {$resources=Edit $resources 'd->u.Memory.Length == BC250_BAR5_LENGTH' 'd->u.Memory.Length != 0'}
+    'length' {$resources=Edit $resources 'Bc250Bar5LengthValid(d->u.Memory.Length)' '(d->u.Memory.Length != 0)'}
     'list'  {$resources=Edit $resources 'list->Count != 1' 'list->Count == 0'}
     'size'  {$identity=Edit $identity 'if (Bytes > sizeof(value)) return STATUS_INVALID_PARAMETER;' ''}
     'short' {$identity=Edit $identity 'if (NT_SUCCESS(status) && read != Bytes) status = STATUS_DEVICE_DATA_ERROR;' ''}

@@ -24,6 +24,7 @@
 #include "paging_window.h"
 #include "bc250_shim.h"
 #include "bc250_dma.h"
+#include "bc250_mmio_bar.h"
 
 #define BC250_GPUMEM_TAG 'mG2B'
 #define BC250_GPUMEM_POOL_BELOW     BC250_VRAM_POOL_BELOW   // the VRAM pool starts 32 MB below the end of VRAM
@@ -33,8 +34,6 @@
 #define BC250_GPUMEM_GTT_FIRST      0x400000ull         // first GART offset handed out: offset 0 stays unmapped
 #define BC250_GPUMEM_GTT_LIMIT      PAGING_DRIVER_GTT_LIMIT        // 64 MB of GART address space and of system memory
 #define BC250_GPUMEM_MAX            64
-#define BC250_DOORBELL_BAR_INDEX    2
-#define BC250_DOORBELL_LENGTH       0x200000ul          // facts M14
 // Dword index of the last doorbell amdgpu assigns on this family: AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT (0x18F,
 // amdgpu_doorbell.h) counts 64-bit doorbells, and SDMA uses its index shifted left by one (sdma_v5_0.c), so 0x31F.
 #define BC250_DOORBELL_LAST_INDEX   0x31Ful
@@ -62,6 +61,7 @@ typedef struct _BC250_GPUMEM {
     PUCHAR Table;                   // CPU mapping of the GART table, from the first GTT allocation on
     volatile ULONG* Doorbell;
     PHYSICAL_ADDRESS DoorbellPhysical;
+    ULONG DoorbellLength;
     ULONG DoorbellCount;            // doorbell writes of the running sequence
     BC250_ESCAPE_DOORBELL* Doorbells;
     ULONG MaxDoorbells;
@@ -71,7 +71,7 @@ typedef struct _BC250_GPUMEM {
 
 // ---- the doorbell BAR: identified the way mmio.c identifies the register BAR ----------------------------------------------
 
-static NTSTATUS FindDoorbellBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start)
+static NTSTATUS FindDoorbellBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRESS* Start, _Out_ ULONG* Length)
 {
     ULONG bar[2] = { 0, 0 }, read = 0;
     ULONGLONG address;
@@ -80,6 +80,7 @@ static NTSTATUS FindDoorbellBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRES
     ULONG i, j;
 
     Start->QuadPart = 0;
+    *Length = 0;
     status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, bar,
                                                 PCI_BAR0_OFFSET + 4 * BC250_DOORBELL_BAR_INDEX, sizeof(bar), &read);
     if (!NT_SUCCESS(status) || read != sizeof(bar)) return NT_SUCCESS(status) ? STATUS_DEVICE_DATA_ERROR : status;
@@ -94,10 +95,11 @@ static NTSTATUS FindDoorbellBar(_In_ BC250_DEVICE* Device, _Out_ PHYSICAL_ADDRES
         for (j = 0; j < partial->Count; j++)
         {
             PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &partial->PartialDescriptors[j];
-            if (d->Type == CmResourceTypeMemory && d->u.Memory.Length == BC250_DOORBELL_LENGTH &&
+            if (d->Type == CmResourceTypeMemory && Bc250DoorbellLengthValid(d->u.Memory.Length) &&
                 (ULONGLONG)d->u.Memory.Start.QuadPart == address)
             {
                 *Start = d->u.Memory.Start;
+                *Length = d->u.Memory.Length;
                 return STATUS_SUCCESS;
             }
         }
@@ -130,7 +132,7 @@ NTSTATUS GpuMemStart(_Inout_ BC250_DEVICE* Device)
     if (mem == NULL) return STATUS_SUCCESS;          // never fails the start
     mem->GttNext = BC250_GPUMEM_GTT_FIRST;
 
-    status = FindDoorbellBar(Device, &mem->DoorbellPhysical);
+    status = FindDoorbellBar(Device, &mem->DoorbellPhysical, &mem->DoorbellLength);
     if (NT_SUCCESS(status))
         mem->Doorbell = (volatile ULONG*)MmMapIoSpaceEx(mem->DoorbellPhysical, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (mem->Doorbell == NULL)
@@ -140,7 +142,7 @@ NTSTATUS GpuMemStart(_Inout_ BC250_DEVICE* Device)
         return STATUS_SUCCESS;
     }
     Device->GpuMem = mem;
-    GuardLog("gpumem: ready, doorbells at 0x%llX", mem->DoorbellPhysical.QuadPart);
+    GuardLog("gpumem: ready, doorbells at 0x%llX (0x%X B)", mem->DoorbellPhysical.QuadPart, mem->DoorbellLength);
     return STATUS_SUCCESS;
 }
 

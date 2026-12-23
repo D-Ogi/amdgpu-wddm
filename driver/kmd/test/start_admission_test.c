@@ -149,8 +149,12 @@ static void TestResources(void)
     Reset(); resources.Count = 2; ResourcesRefused(__LINE__);                           /* not a WDM list */
     Reset(); resources.List[0].PartialResourceList.Count = 0; ResourcesRefused(__LINE__);
     Reset(); resources.List[0].PartialResourceList.Count = 2; ResourcesRefused(__LINE__);  /* the range is behind the end */
+    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFE800000ull, BC250_BAR5_LENGTH * 2); CHECK(MmioCheckResources(&device) == STATUS_SUCCESS && reads == 0);
+    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFE000000ull, BC250_BAR5_MAX_LENGTH); CHECK(MmioCheckResources(&device) == STATUS_SUCCESS && reads == 0);
     Reset(); Range(2, CmResourceTypeMemory, 0, 0xFE800000ull, BC250_BAR5_LENGTH / 2); ResourcesRefused(__LINE__);
-    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFE800000ull, BC250_BAR5_LENGTH * 2); ResourcesRefused(__LINE__);
+    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFE800000ull, BC250_BAR5_LENGTH + 0x10000ul); ResourcesRefused(__LINE__);
+    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFC000000ull, BC250_BAR5_MAX_LENGTH * 2); ResourcesRefused(__LINE__);
+    Reset(); Range(2, CmResourceTypeMemory, 0, 0xFFFF0000ull, BC250_BAR5_LENGTH); ResourcesRefused(__LINE__);
     Reset(); Range(2, CmResourceTypePort, 0, 0xFE800000ull, BC250_BAR5_LENGTH); ResourcesRefused(__LINE__);
     Reset(); Range(2, CmResourceTypeMemoryLarge, 0, 0xFE800000ull, BC250_BAR5_LENGTH); ResourcesRefused(__LINE__);
     Reset(); Range(2, CmResourceTypeMemory, 0, 0x1FE800000ull, BC250_BAR5_LENGTH); ResourcesRefused(__LINE__);
