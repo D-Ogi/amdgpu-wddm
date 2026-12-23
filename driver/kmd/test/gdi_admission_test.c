@@ -389,6 +389,13 @@ static void GdiHwAccelRoute(void)
     // The release before BD-296 for the same start: kill switch not read, capability 1.
     feature = Bc250GdiHwAccelFeature(1, 1, 1, 0, &capability);
     CHECK(capability && feature == BC250_GDI_FEATURE_ON);
+    // Multi-GPU guard: precompiled GDI compute kernels target GC 10.1.3 only (non-GC-10.1.3 uses SW GDI).
+    CHECK(Bc250GdiKernelsSupportedForGc(BC250_IP_VERSION(10, 1, 3)) == 1);
+    CHECK(Bc250GdiKernelsSupportedForGc(BC250_IP_VERSION(11, 0, 1)) == 0);
+    CHECK(Bc250GdiKernelsSupportedForGc(BC250_IP_VERSION(10, 1, 0)) == 0);
+    CHECK(Bc250GdiKernelsSupportedForGc(0u) == 0);
+    feature = Bc250GdiHwAccelFeature(1, Bc250GdiKernelsSupportedForGc(BC250_IP_VERSION(11, 0, 1)), 1, 0, &capability);
+    CHECK(!capability && feature == BC250_GDI_FEATURE_IMPOSSIBLE);
 }
 
 // BD-296: the kill switch from one read, with the router's rules.

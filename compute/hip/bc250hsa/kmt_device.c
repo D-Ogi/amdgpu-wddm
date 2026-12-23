@@ -101,8 +101,7 @@ static NTSTATUS query_caps(D3DKMT_HANDLE adapter, uint8_t* caps)
 
 static int caps_are_ours(const uint8_t* caps)
 {
-    return caps_u32(caps, BC250HSA_CAPS_OFF_MAGIC) == BC250HSA_CAPS_MAGIC &&
-           caps_u32(caps, BC250HSA_CAPS_OFF_VERSION) >= 3u;
+    return bc250hsa_caps_is_gfx1013(caps);
 }
 
 static void close_adapter(D3DKMT_HANDLE adapter)

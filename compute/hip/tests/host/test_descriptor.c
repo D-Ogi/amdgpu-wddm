@@ -18,6 +18,7 @@
 #include "test_common.h"
 
 #include "internal.h"
+#include "kmt_blobs.h"
 
 /* The committed object loads .rodata at virtual address 0 with file offset 0, so the
  * descriptor file offsets are the symbol addresses of section 3.5. */
@@ -220,11 +221,56 @@ static void check_field_rules(void)
     }
 }
 
+static void put_u32_le(uint8_t* buf, uint32_t off, uint32_t v)
+{
+    buf[off] = (uint8_t)(v & 0xFFu);
+    buf[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+    buf[off + 2u] = (uint8_t)((v >> 16) & 0xFFu);
+    buf[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void check_caps_family_guard(void)
+{
+    uint8_t caps[BC250HSA_CAPS_BYTES];
+
+    CHECK(bc250hsa_caps_is_gfx1013(NULL) == 0);
+
+    /* Positive: Cyan Skillfish (GC 10.1.3) v3 BC25 blob. */
+    memset(caps, 0, sizeof(caps));
+    put_u32_le(caps, BC250HSA_CAPS_OFF_MAGIC, BC250HSA_CAPS_MAGIC);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 3u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, BC250HSA_CAPS_BYTES);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_HW_IP_MASK, 1u << BC250HSA_IP_GFX);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, BC250HSA_GFX1013_IP_DISC_VER);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 1);
+
+    /* Negative: Phoenix (GC 11.0.1, 0x000B0001) v3 BC25 blob must fail closed. */
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, 0x000B0001u);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 0);
+
+    /* Negative: missing GFX bit in hw_ip_mask. */
+    put_u32_le(caps, BC250HSA_CAPS_OFF_GFX_IP_DISC_VER, BC250HSA_GFX1013_IP_DISC_VER);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_HW_IP_MASK, 0u);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 0);
+
+    /* Negative: short size / old version / bad magic. */
+    put_u32_le(caps, BC250HSA_CAPS_OFF_HW_IP_MASK, 1u << BC250HSA_IP_GFX);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, BC250HSA_CAPS_BYTES - 4u);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 0);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_SIZE, BC250HSA_CAPS_BYTES);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 2u);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 0);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_VERSION, 3u);
+    put_u32_le(caps, BC250HSA_CAPS_OFF_MAGIC, 0x12345678u);
+    CHECK(bc250hsa_caps_is_gfx1013(caps) == 0);
+}
+
 int main(int argc, char** argv)
 {
     const char* dir = test_data_dir(argc, argv);
 
     check_real_descriptors(dir);
     check_field_rules();
+    check_caps_family_guard();
     return test_report("test_descriptor");
 }

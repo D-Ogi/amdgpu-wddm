@@ -7,6 +7,7 @@
 // the CPU counter so that the caller gets the pair with the smallest window, the CPU time taken at its middle.
 // Pure: no WDK header, so driver/kmd/test/gpu_clock_test.c checks it on the host.
 #pragma once
+#include "asic_ip.h"
 
 #define GPU_CLOCK_SAMPLES 3u        // pairs taken per calibration; the narrowest one is kept
 
@@ -63,6 +64,11 @@ static __inline int GpuClockCalibrate(void* Context, GPU_CLOCK_READ Read, GPU_CL
         }
     }
     return 0;
+}
+
+static __inline int GpuClockHasCyanSkillfishTsc(unsigned GcVersion)
+{
+    return GcVersion == BC250_IP_VERSION(10, 1, 3) ? 1 : 0;
 }
 
 // Ticks of a From Hz counter in a To Hz counter (the fallback: the CPU counter at 10 MHz into 100 MHz ticks). Exact,

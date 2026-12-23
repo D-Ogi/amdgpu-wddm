@@ -4942,16 +4942,21 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     {
         int capability = 0;
         const int killSwitch = GuardDesktopKillSwitch();
+        const int gdiKernels =
+            (Device->Profile != NULL && Bc250GdiKernelsSupportedForGc(Device->Profile->GcVersion))
+                ? Bc250GdiKernelsPresent()
+                : 0;
         // What this start can do with GDI acceleration, for the control app (the switch shows only where it has an
-        // effect): Features\GdiHwAccel, volatile, 1 on, 2 off by the switch alone, 0 not possible (no kernels, or
-        // the CPU desktop route). A failed write leaves the switch hidden; the capability does not depend on it.
-        ULONG feature = Bc250GdiHwAccelFeature(wddm->GdiHwAccelGate, Bc250GdiKernelsPresent(),
+        // effect): Features\GdiHwAccel, volatile, 1 on, 2 off by the switch alone, 0 not possible (no kernels, non-
+        // GC-10.1.3 family, or the CPU desktop route). A failed write leaves the switch hidden; the capability does
+        // not depend on it.
+        ULONG feature = Bc250GdiHwAccelFeature(wddm->GdiHwAccelGate, gdiKernels,
                                                wddm->GpuPresentGate && wddm->CddDwmInterop, killSwitch, &capability);
         NTSTATUS written;
 
         wddm->GdiHwAccel = (BOOLEAN)(capability != 0);
         GuardLog("wddm: GDI hardware acceleration gate %u, kernels %u, GPU desktop route %u, kill switch %u, capability %u",
-                 (UINT)wddm->GdiHwAccelGate, (UINT)Bc250GdiKernelsPresent(),
+                 (UINT)wddm->GdiHwAccelGate, (UINT)gdiKernels,
                  (UINT)(wddm->GpuPresentGate && wddm->CddDwmInterop), (UINT)(killSwitch != 0), (UINT)wddm->GdiHwAccel);
         written = GuardVolatileStore(L"Features", L"GdiHwAccel", feature);
 
@@ -10532,8 +10537,13 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
         !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
-    error = GpuClockCalibrate(device, CalibrateRead, CalibrateCpu, BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
-                              BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish, &pair);
+    if (device != NULL && device->Profile != NULL && GpuClockHasCyanSkillfishTsc(device->Profile->GcVersion)) {
+        error = GpuClockCalibrate(device, CalibrateRead, CalibrateCpu,
+                                  BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                                  BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish, &pair);
+    } else {
+        error = 3;
+    }
     pClockCalibration->GpuFrequency = gpuHz;
     if (error == 0) {
         pClockCalibration->GpuClockCounter = pair.Gpu;
@@ -10541,11 +10551,13 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     } else {
         LARGE_INTEGER qpcHz;
         LARGE_INTEGER qpc = KeQueryPerformanceCounter(&qpcHz);
-        pClockCalibration->GpuClockCounter = GpuClockScale((ULONGLONG)qpc.QuadPart, (ULONGLONG)qpcHz.QuadPart, gpuHz);
+        pClockCalibration->GpuClockCounter = (qpcHz.QuadPart > 0)
+            ? GpuClockScale((ULONGLONG)qpc.QuadPart, (ULONGLONG)qpcHz.QuadPart, gpuHz)
+            : (ULONGLONG)qpc.QuadPart;
         pClockCalibration->CpuClockCounter = (ULONGLONG)qpc.QuadPart;
         if (InterlockedCompareExchange(&g_CalibrateFallbackLogged, 1, 0) == 0)
-            GuardLog("wddm: CalibrateGpuClock: TSC read failed (%d: 1 refused, 2 all ones), the QPC scaled to %llu Hz "
-                     "stands in", error, gpuHz);
+            GuardLog("wddm: CalibrateGpuClock: TSC read skipped/failed (%d: 1 refused, 2 all ones, 3 non-GC10.1.3), "
+                     "the QPC scaled to %llu Hz stands in", error, gpuHz);
     }
     if (WddmFirstCalls(wddm, WddmDdiCalibrateGpuClock))
         GuardLog("wddm: CalibrateGpuClock node %u, frequency %llu, gpu %llu (tsc %08lX:%08lX%s), cpu %llu, window %llu",
