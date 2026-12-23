@@ -52,9 +52,9 @@ function New-SetFixture([string]$Name, [hashtable]$Row, [switch]$Kept) {
 # of the recipe. A resolver that reads the planned fields alone finds no commit in such a set.
 function KeptRow([string]$Id, [string]$Commit, [string]$Src, [string]$OutDir) {
     return @{ id = $Id; status = 'ok'
-              command = "P:\x\tools\build\build-mesa.ps1 -Config zink-umd -Source $Src -Build $OutDir -Arch x64 -Flavour release"
+              command = "P:\x\tools\build\build-mesa.ps1 -Config zink -Source $Src -Build $OutDir -Arch x64 -Flavour release"
               definition = @{ id = $Id; flavour = 'release'; arch = 'x64'; commit = $Commit
-                              args = @('-Config', 'zink-umd', '-Arch', 'x64') } }
+                              args = @('-Config', 'zink', '-Arch', 'x64') } }
 }
 
 function Accept([string]$Name, [string]$Set, [string]$FakeRoot, [string]$Source, [string]$Build) {
@@ -96,7 +96,7 @@ $setBuiltOut = New-BuildFixture (Join-Path $Out 'built\o')
 
 function Row([string]$Id, [string]$Commit, [string]$Src, [string]$OutDir, [string[]]$Arguments) {
     $row = @{ id = $Id; flavour = 'release'; arch = 'x64'; commit = $Commit
-              args = $(if ($Arguments) { $Arguments } else { @('-Config', 'zink-umd', '-Arch', 'x64') }) }
+              args = $(if ($Arguments) { $Arguments } else { @('-Config', 'zink', '-Arch', 'x64') }) }
     if ($Src) { $row['dirs'] = @{ src = $Src; out = $OutDir } }
     return $row
 }
@@ -108,13 +108,16 @@ Accept 'a prepared tree when the set is not built' `
 Accept 'the row of a built set, with the directories in its command line' `
     (New-SetFixture 'kept' (KeptRow 'zink-x64-rel' $built $setBuiltSrc $setBuiltOut) -Kept) $fake $setBuiltSrc $setBuiltOut
 Accept 'the row found by its arguments' `
-    (New-SetFixture 'byargs' (Row 'desktop-zink-release' $good '' '' @('-Config', 'zink-umd', '-Arch', 'x64'))) `
+    (New-SetFixture 'byargs' (Row 'desktop-zink-release' $good '' '' @('-Config', 'zink', '-Arch', 'x64'))) `
+    $fake (Join-Path $goodDir 'src') $goodBuild
+Accept 'the legacy zink-umd row found by its arguments' `
+    (New-SetFixture 'byargs-legacy' (Row 'desktop-zink-legacy' $good '' '' @('-Config', 'zink-umd', '-Arch', 'x64'))) `
     $fake (Join-Path $goodDir 'src') $goodBuild
 Refuse 'a commit that no tree holds' (New-SetFixture 'other' (Row 'zink-x64-rel' ('0' * 40) '' '')) $fake ('0' * 40)
 Refuse 'a tree without a build' (New-SetFixture 'nobuild' (Row 'zink-x64-rel' $nobuild '' '')) $fake 'no umd-gate tree'
 Refuse 'a tree without the file of the analysis gate' (New-SetFixture 'partial' (Row 'zink-x64-rel' $partial '' '')) $fake 'no umd-gate tree'
 Refuse 'a set with no zink row' `
-    (New-SetFixture 'nozink' (Row 'kmd-rel' $good '' '' @('-Flavour', 'release'))) $fake 'no release zink-umd row'
+    (New-SetFixture 'nozink' (Row 'kmd-rel' $good '' '' @('-Flavour', 'release'))) $fake 'no release zink row'
 Refuse 'a set with no plan' (Join-Path $Out 'set-absent') $fake 'no plan.json'
 
 Write-Output "umd-gate: $cases cases, $bad failures"

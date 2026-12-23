@@ -877,7 +877,7 @@ if (Test-Path -LiteralPath $Manifest) {
         $preUmdErrors = [Collections.Generic.List[string]]::new()
         foreach ($n in 'BC250_UMD_SOURCE', 'BC250_UMD_BUILD') {
             $v = [Environment]::GetEnvironmentVariable($n)
-            if (-not $v) { $preUmdErrors.Add("$n is not set: set it (or pass -UmdSource / -UmdBuild) to the umd-gate tree of the release (Mesa at the zink-umd row commit, and its configured build)") }
+            if (-not $v) { $preUmdErrors.Add("$n is not set: set it (or pass -UmdSource / -UmdBuild) to the umd-gate tree of the release (Mesa at the zink row commit, and its configured build)") }
             elseif (-not (Test-Path -LiteralPath $v -PathType Container)) { $preUmdErrors.Add("$n=$v is not a folder") }
         }
         if ($preUmdErrors.Count) {
@@ -1026,7 +1026,7 @@ if ($kmdRows.Count) {
     $umdLines = [Collections.Generic.List[string]]::new()
     foreach ($n in 'BC250_UMD_SOURCE', 'BC250_UMD_BUILD') {
         $v = [Environment]::GetEnvironmentVariable($n)
-        if (-not $v) { $umdLines.Add("$n is not set: set it to the umd-gate tree of the release (Mesa at the zink-umd row commit, and its configured build)") }
+        if (-not $v) { $umdLines.Add("$n is not set: set it to the umd-gate tree of the release (Mesa at the zink row commit, and its configured build)") }
         elseif (-not (Test-Path -LiteralPath $v -PathType Container)) { $umdLines.Add("$n=$v is not a folder") }
     }
     $gateList.Add([ordered]@{ name = 'umd-gate'; status = $(if ($umdLines.Count) { 'FAIL' } else { 'PASS' })

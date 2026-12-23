@@ -17,6 +17,9 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from driver_package import members  # noqa: E402
 
 STRINGS = ['BC250_PREAMBLE_NO_IDLE_WAIT', 'BC250_DEFERRED_LOG', 'queue wait skipped']
+# Scope the RADV winsys lab strings to RADV DLLs only: Zink (bc250d3d_zink.dll) and llvmpipe (bc250d3d.dll)
+# built from the same unified Mesa commit do not compile src/amd/vulkan/winsys/wddm2.
+RADV_FILES = ('amdgpu_wddm_radv.dll', 'vulkan_radeon.dll')
 # The lab log lines of driver/umd/app-settings/dxvk-profile.h: the DXVK profile options that do not apply on this
 # route. Only the lab flavour of log_once (app-settings.h) instantiates them.
 SHELL_STRINGS = ['DXVK profile option %s=%s not applied: %s', 'no DXVK profile options (engine result %08lx)']
@@ -51,6 +54,20 @@ def check(flavour, path, data, repo, commit, strings, pathspec):
     return failures
 
 
+def select_targets(src, mesa_repo, shells_repo):
+    """Select (row, checkout, strings, pathspec) pairs to check for a release-sources.json document."""
+    lines = []
+    for r in src['files']:
+        repo = (r.get('built_from') or {}).get('repo')
+        p = r['path'].lower()
+        name = p.rsplit('/', 1)[-1]
+        if repo == 'mesa-amdgpu-wddm' and name in RADV_FILES:
+            lines.append((r, mesa_repo, STRINGS, 'src'))
+        elif repo == 'amdgpu-wddm' and name in SHELL_FILES:
+            lines.append((r, shells_repo, SHELL_STRINGS, 'driver/umd'))
+    return lines
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--release', required=True)
@@ -60,15 +77,7 @@ def main():
     ap.add_argument('--shells', default=str(REPO), help='a checkout of amdgpu-wddm (default: this repository)')
     a = ap.parse_args()
     src = json.loads(pathlib.Path(a.sources).read_text(encoding='utf-8-sig'))
-    # (row, checkout, strings, pathspec of the tree lookup)
-    lines = []
-    for r in src['files']:
-        repo = (r.get('built_from') or {}).get('repo')
-        p = r['path'].lower()
-        if repo == 'mesa-amdgpu-wddm' and p.endswith('.dll'):
-            lines.append((r, a.mesa, STRINGS, 'src'))
-        elif repo == 'amdgpu-wddm' and p.rsplit('/', 1)[-1] in SHELL_FILES:
-            lines.append((r, a.shells, SHELL_STRINGS, 'driver/umd'))
+    lines = select_targets(src, a.mesa, a.shells)
     # A user-mode driver goes into the Driver Store package under its member name (payload/kmd/..., an x86 file with
     # a "32" suffix), so a row's path is looked up there first; any other file keeps its row path.
     packaged = {m['source']: m['path'] for m in members(src)}

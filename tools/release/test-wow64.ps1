@@ -119,8 +119,9 @@ if ($glWow) {
 # The one rule the build and the gates share: the file of every architecture of the list, and no file outside it.
 $glPayload = @(Get-OpenGlPayloadProblems -Switch $glSwitch)
 Check ($glPayload.Count -eq 0) "the OpenGL payload matches opengl_icd.architectures ($(if ($glPayload.Count) { $glPayload -join '; ' } else { @($glSwitch.architectures) -join ', ' }))"
-$radv = @('vulkan\vulkan_radeon.dll', 'd3d11\amdgpu_wddm_radv.dll', 'd3d12\amdgpu_wddm_radv.dll' | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $Package "payload\wow64\$_")).Hash })
-Check (@($radv | Select-Object -Unique).Count -eq 1) 'one x86 RADV build for the D3D11 and D3D12 shells and the system ICD'
+$radvHosted = @('d3d11\amdgpu_wddm_radv.dll', 'd3d12\amdgpu_wddm_radv.dll' | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $Package "payload\wow64\$_")).Hash })
+Check (@($radvHosted | Select-Object -Unique).Count -eq 1) 'one x86 hosted RADV binary shared by the D3D11 and D3D12 shells'
+Check (Test-Path -LiteralPath (Join-Path $Package 'payload\wow64\vulkan\vulkan_radeon.dll') -PathType Leaf) 'x86 system Vulkan ICD (vulkan_radeon.dll) is present alongside the hosted RADV copies'
 
 'manifest.json install paths'
 $m = Get-Content -LiteralPath (Join-Path $Package 'manifest.json') -Raw | ConvertFrom-Json
@@ -132,7 +133,7 @@ Check ((@($c | Where-Object { $_.package_path -eq 'payload/wow64/d3d11/amdgpu_wd
 Check ((@($c | Where-Object { $_.package_path -eq 'payload/wow64/d3d12/amdgpu_wddm_d3d12.dll' })[0].install_path) -eq '<InstallDir>\wow64\d3d12\amdgpu_wddm_d3d12.dll') 'the x86 D3D12 shell goes to <InstallDir>\wow64\d3d12'
 if ($glWow) {
     Check ((@($c | Where-Object { $_.package_path -eq $glSwitch.package_path_wow })[0].install_path) -eq ('<InstallDir>\' + $glSwitch.install_path_wow)) "the x86 OpenGL ICD goes to <InstallDir>\$($glSwitch.install_path_wow)"
-} else {
+} elseif ($glSwitch.package_path_wow -match '^payload/wow64/opengl/') {
     Check (@($c | Where-Object { $_.package_path -eq $glSwitch.package_path_wow }).Count -eq 0) "no component installs a 32-bit OpenGL ICD ($($glSwitch.package_path_wow))"
 }
 

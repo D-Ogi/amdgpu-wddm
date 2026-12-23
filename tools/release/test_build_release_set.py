@@ -380,6 +380,235 @@ class ReleaseSetPlanAndGates(unittest.TestCase):
         manifest = build_release_set.load_json(HERE / "release-tester.32.json")
         self.assertEqual(build_release_set.check_manifest(manifest), [])
 
+    def _mesa_row(self, rid, config, arch, flavour, commit, outputs, extra_args=()):
+        args = ["-Config", config, "-Source", "{src}", "-Build", "{out}", "-Arch", arch, "-Jobs", "{jobs}",
+                "-Compiler", "clang-cl", "-Temp", "{tmp}", "-Flavour", flavour, "-Variant", "release,isa",
+                "-Version", "{version}"]
+        if flavour == "lab":
+            args.append("-Lab")
+        args.extend(extra_args)
+        return {
+            "id": rid,
+            "component": "mesa",
+            "flavour": flavour,
+            "arch": arch,
+            "repo": "mesa-amdgpu-wddm",
+            "commit": commit,
+            "recipe": "tools/build/build-mesa.ps1",
+            "args": args,
+            "compiler": "clang-cl",
+            "kind": "user",
+            "deterministic": True,
+            "tree": "shared",
+            "disk_peak_gb": 2.0,
+            "outputs": outputs,
+        }
+
+    def _unified_mesa_manifest(self, commit):
+        rows = []
+        for arch in ("x64", "x86"):
+            pfx = "" if arch == "x64" else "wow64/"
+            for flavour in ("release", "lab"):
+                tag = "rel" if flavour == "release" else "lab"
+                radv_out = [
+                    {"file": "src/amd/vulkan/vulkan_radeon.dll", "path": f"payload/{pfx}vulkan/vulkan_radeon.dll"},
+                    {"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": f"payload/{pfx}d3d12/amdgpu_wddm_radv.dll"},
+                ]
+                rows.append(self._mesa_row(f"radv-{arch}-{tag}", "radv", arch, flavour, commit, radv_out))
+                rows.append(self._mesa_row(
+                    f"zink-{arch}-{tag}", "zink", arch, flavour, commit,
+                    [{"file": "src/gallium/targets/wgl/bc250d3d_zink.dll",
+                      "path": f"payload/{pfx}desktop/bc250d3d_zink.dll"}],
+                ))
+                rows.append(self._mesa_row(
+                    f"llvmpipe-{arch}-{tag}", "llvmpipe-umd", arch, flavour, commit,
+                    [{"file": "src/gallium/targets/d3d10umd/bc250d3d.dll",
+                      "path": f"payload/{pfx}desktop/bc250d3d.dll"}],
+                    extra_args=("-Llvm", "{tool:llvm}"),
+                ))
+        m = self.ws.manifest(rows)
+        m["release"] = "tester.40"
+        m["version"] = "0.7.216.123-tester.40"
+        m["repositories"]["mesa-amdgpu-wddm"] = {
+            "url": str(self.ws.remote), "checkouts": ["recipes"], "base": self.ws.base_commit
+        }
+        return m
+
+    def test_unity_gate_accepts_unified_mesa_manifest(self):
+        m = self._unified_mesa_manifest(self.ws.head)
+        self.assertEqual(build_release_set.check_manifest(m, repo=HERE.parents[1]), [])
+        plan, errors = self.ws.plan(m)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(plan["builds"]), 12)
+        params = {f"{r['commit']}:{r['recipe']}": {"params": ["Config", "Source", "Build", "Arch", "Jobs", "Compiler",
+                                                              "Temp", "Flavour", "Lab", "Variant", "Version", "Llvm"]}
+                  for r in plan["recipes"]}
+        result = build_release_set.run_gates(plan, params, allow_unpushed=True)
+        gates = {g["name"]: g for g in result["gates"]}
+        self.assertEqual(gates["release-unity"]["status"], "PASS", gates["release-unity"])
+
+    def test_unity_gate_rejects_duplicate_build_row_same_config(self):
+        m = self._unified_mesa_manifest(self.ws.head)
+        dup = self._mesa_row(
+            "radv-x64-rel-dup", "radv", "x64", "release", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        m["rows"].append(dup)
+        errors = build_release_set.check_manifest(m, repo=HERE.parents[1])
+        self.assertTrue(any("duplicate build row" in e and "radv-x64-rel-dup" in e for e in errors), errors)
+        # Still rejected even when --only filters out the duplicate row!
+        plan, plan_errors = self.ws.plan(m, only=["radv-x64-rel"])
+        self.assertIsNone(plan)
+        self.assertTrue(any("duplicate build row" in e for e in plan_errors), plan_errors)
+
+    def test_unity_gate_rejects_duplicate_build_row_with_aliased_config(self):
+        # Two different -Config names in mesa-configs.json that expand to identical Meson options (even reordered)
+        # must be rejected as duplicate build rows.
+        fake_repo = self.ws.base / "alias-repo"
+        (fake_repo / "tools" / "build").mkdir(parents=True)
+        cfg = json.loads((HERE.parents[1] / "tools" / "build" / "mesa-configs.json").read_text(encoding="utf-8"))
+        alias = copy.deepcopy(cfg["configs"]["radv"])
+        alias["options"] = list(reversed(alias["options"]))
+        cfg["configs"]["radv-system"] = alias
+        (fake_repo / "tools" / "build" / "mesa-configs.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+
+        m = self._unified_mesa_manifest(self.ws.head)
+        dup = self._mesa_row(
+            "radv-system-x64-rel", "radv-system", "x64", "release", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        m["rows"].append(dup)
+        errors = build_release_set.check_manifest(m, repo=fake_repo)
+        self.assertTrue(any("duplicate build row" in e and "radv-system-x64-rel" in e for e in errors), errors)
+
+    def test_unity_gate_rejects_two_mesa_commits_even_with_only(self):
+        second = self.ws.commit("second mesa commit", name="mesa2.txt")
+        m = self._unified_mesa_manifest(self.ws.head)
+        # Move one Zink row to a different Mesa commit
+        next(r for r in m["rows"] if r["id"] == "zink-x64-rel")["commit"] = second
+        errors = build_release_set.check_manifest(m, repo=HERE.parents[1])
+        self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e for e in errors), errors)
+        # Must fail even when --only selects only one RADV row or --flavour selects lab only!
+        for kw in ({"only": ["radv-x64-rel"]}, {"flavour": "lab"}):
+            plan, plan_errors = self.ws.plan(m, **kw)
+            self.assertIsNone(plan)
+            self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e for e in plan_errors), plan_errors)
+        # Also catches a second Mesa commit referenced only via a row's inputs (e.g. d3d12 shell).
+        m2 = self._unified_mesa_manifest(self.ws.head)
+        m2["rows"].append(self.ws.row(
+            "d3d12-shell-rel",
+            inputs={"mesa": {"repo": "mesa-amdgpu-wddm", "commit": second, "paths": ["src/util"]}},
+        ))
+        errors2 = build_release_set.check_manifest(m2, repo=HERE.parents[1])
+        self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e and "input mesa" in e
+                            for e in errors2), errors2)
+
+    def test_unity_gate_enforces_on_tester_39v11_and_exempts_39v10(self):
+        self.assertTrue(build_release_set.is_legacy_release({"release": "tester.39v10"}))
+        self.assertTrue(build_release_set.is_legacy_release({"release": "tester.39"}))
+        self.assertTrue(build_release_set.is_legacy_release({"release": "tester.38"}))
+        self.assertFalse(build_release_set.is_legacy_release({"release": "tester.39v11"}))
+        self.assertFalse(build_release_set.is_legacy_release({"release": "tester.40"}))
+        second = self.ws.commit("second mesa commit for 39v11", name="mesa39v11.txt")
+        m = self._unified_mesa_manifest(self.ws.head)
+        m["release"] = "tester.39v11"
+        m["version"] = "0.7.216.123-tester.39v11"
+        next(r for r in m["rows"] if r["id"] == "zink-x64-rel")["commit"] = second
+        errors = build_release_set.check_manifest(m, repo=HERE.parents[1])
+        self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e for e in errors), errors)
+
+    def test_unity_gate_closes_flag_variant_case_and_repo_alias_bypasses(self):
+        # 1. Reordered -Variant (isa,release vs release,isa), case-variant -Config/-Compiler, omitted default
+        #    -Arch/-Flavour, and -Lab vs -Flavour lab must all collide as duplicates.
+        m = self._unified_mesa_manifest(self.ws.head)
+        dup_rel = self._mesa_row(
+            "radv-x64-rel-tricky", "RADV", "x64", "release", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        # Drop default -Arch x64 and -Flavour release, reverse -Variant order, uppercase -Compiler.
+        dup_rel["args"] = [
+            "-Config", "RADV", "-Source", "{src}", "-Build", "{out}", "-Jobs", "{jobs}",
+            "-Compiler", "CLANG-CL", "-Temp", "{tmp}", "-Variant", "isa,release", "-Version", "{version}",
+        ]
+        m["rows"].append(dup_rel)
+        errors = build_release_set.check_manifest(m, repo=HERE.parents[1])
+        self.assertTrue(any("duplicate build row" in e and "radv-x64-rel-tricky" in e for e in errors), errors)
+
+        # 2. Lab row using -Flavour lab without -Lab vs row with -Flavour lab -Lab must collide.
+        m_lab = self._unified_mesa_manifest(self.ws.head)
+        dup_lab = self._mesa_row(
+            "radv-x64-lab-nolabflag", "radv", "x64", "lab", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        dup_lab["args"] = [a for a in dup_lab["args"] if a != "-Lab"]
+        m_lab["rows"].append(dup_lab)
+        errors_lab = build_release_set.check_manifest(m_lab, repo=HERE.parents[1])
+        self.assertTrue(any("duplicate build row" in e and "radv-x64-lab-nolabflag" in e for e in errors_lab), errors_lab)
+
+        # 3. Inline -Dc_args/-Dcpp_args in a config alias must collide with c_args coming from -Variant.
+        fake_repo = self.ws.base / "cargs-alias-repo"
+        (fake_repo / "tools" / "build").mkdir(parents=True)
+        cfg = json.loads((HERE.parents[1] / "tools" / "build" / "mesa-configs.json").read_text(encoding="utf-8"))
+        isa_c = " ".join(cfg["variants"]["isa"]["clang-cl"]["c_args"])
+        alias = copy.deepcopy(cfg["configs"]["radv"])
+        alias["options"].extend([f"-Dc_args={isa_c}", f"-Dcpp_args={isa_c}"])
+        cfg["configs"]["radv-inline-isa"] = alias
+        (fake_repo / "tools" / "build" / "mesa-configs.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        m_cargs = self._unified_mesa_manifest(self.ws.head)
+        dup_cargs = self._mesa_row(
+            "radv-x64-rel-inline-isa", "radv-inline-isa", "x64", "release", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        # Keep -Variant release only because isa c_args were inlined into the config options.
+        idx = dup_cargs["args"].index("release,isa")
+        dup_cargs["args"][idx] = "release"
+        m_cargs["rows"].append(dup_cargs)
+        errors_cargs = build_release_set.check_manifest(m_cargs, repo=fake_repo)
+        self.assertTrue(any("duplicate build row" in e and "radv-x64-rel-inline-isa" in e for e in errors_cargs), errors_cargs)
+
+        # 4. A Mesa repository alias key (e.g. mesa-alt pointing to .../mesa-amdgpu-wddm.git) must still be caught.
+        second = self.ws.commit("second mesa commit alias", name="mesa-alias.txt")
+        m_alias = self._unified_mesa_manifest(self.ws.head)
+        m_alias["repositories"]["mesa-alt"] = {
+            "url": "https://github.com/D-Ogi/mesa-amdgpu-wddm.git",
+            "checkouts": ["recipes"],
+            "base": self.ws.base_commit,
+        }
+        zink_row = next(r for r in m_alias["rows"] if r["id"] == "zink-x64-rel")
+        zink_row["repo"] = "mesa-alt"
+        zink_row["commit"] = second
+        errors_alias = build_release_set.check_manifest(m_alias, repo=HERE.parents[1])
+        self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e for e in errors_alias), errors_alias)
+
+        # 5. Local Windows backslash path URL (e.g. P:\BC-250\mesa-wddm) and same-commit duplicate across repo alias.
+        m_win = self._unified_mesa_manifest(self.ws.head)
+        m_win["repositories"]["mesa-local"] = {
+            "url": r"P:\BC-250\mesa-wddm",
+            "checkouts": ["recipes"],
+            "base": self.ws.base_commit,
+        }
+        zink_win = next(r for r in m_win["rows"] if r["id"] == "zink-x64-rel")
+        zink_win["repo"] = "mesa-local"
+        zink_win["commit"] = second
+        errors_win = build_release_set.check_manifest(m_win, repo=HERE.parents[1])
+        self.assertTrue(any("mesa-amdgpu-wddm must use one commit per release" in e for e in errors_win), errors_win)
+
+        m_dup_alias = self._unified_mesa_manifest(self.ws.head)
+        m_dup_alias["repositories"]["mesa-alt"] = {
+            "url": "https://github.com/D-Ogi/mesa-amdgpu-wddm.git",
+            "checkouts": ["recipes"],
+            "base": self.ws.base_commit,
+        }
+        dup_alias = self._mesa_row(
+            "radv-x64-rel-repo-alias", "radv", "x64", "release", self.ws.head,
+            [{"file": "src/amd/vulkan/amdgpu_wddm_radv.dll", "path": "payload/desktop/amdgpu_wddm_radv.dll"}],
+        )
+        dup_alias["repo"] = "mesa-alt"
+        m_dup_alias["rows"].append(dup_alias)
+        errors_dup_alias = build_release_set.check_manifest(m_dup_alias, repo=HERE.parents[1])
+        self.assertTrue(any("duplicate build row" in e and "radv-x64-rel-repo-alias" in e for e in errors_dup_alias),
+                        errors_dup_alias)
+
     def seed_success(self, manifest, **options):
         """Seed explicit byte receipts for planner tests; no compiler is needed."""
         plan, errors = self.ws.plan(manifest, **options)

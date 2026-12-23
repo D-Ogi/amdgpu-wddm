@@ -2706,8 +2706,8 @@ function Test-WowRegistration {
 # no other change: every function below works from the list, and the x86 half of them is tested either way
 # (tools\release\test-opengl-icd.ps1). The installer now brings the 32-bit loader (see "the Vulkan loader" above);
 # "x86" joins the list when the x86 ICD passes tools\win\gltest on that loader on the lab.
-$script:OpenGlPackagePath    = 'payload/opengl/amdgpu_wddm_gl.dll'
-$script:OpenGlPackagePathWow = 'payload/wow64/opengl/amdgpu_wddm_gl.dll'
+$script:OpenGlPackagePath    = 'payload/desktop/bc250d3d_zink.dll'
+$script:OpenGlPackagePathWow = 'payload/wow64/desktop/bc250d3d_zink.dll'
 $script:OpenGlVersion        = 1
 $script:OpenGlFlags          = 1
 $script:OpenGlValueType      = 'REG_MULTI_SZ'
@@ -2756,8 +2756,8 @@ function Get-OpenGlReleaseSwitch {
     if ($s -and $s.package_path) { $rel = [string]$s.package_path }
     $relWow = $script:OpenGlPackagePathWow
     if ($s -and $s.package_path_wow) { $relWow = [string]$s.package_path_wow }
-    if ($rel -notmatch '^payload/(?:kmd/)?opengl/[A-Za-z0-9_-]+\.dll$') { throw "invalid OpenGL package path: $rel" }
-    if ($relWow -notmatch '^payload/(?:kmd/)?wow64/opengl/[A-Za-z0-9_-]+\.dll$') { throw "invalid WoW64 OpenGL package path: $relWow" }
+    if ($rel -notmatch '^payload/(?:kmd/)?(?:desktop|opengl)/[A-Za-z0-9_-]+\.dll$') { throw "invalid OpenGL package path: $rel" }
+    if ($relWow -notmatch '^payload/(?:kmd/)?wow64/(?:desktop|opengl)/[A-Za-z0-9_-]+\.dll$') { throw "invalid WoW64 OpenGL package path: $relWow" }
     $version = $script:OpenGlVersion
     if ($s -and $null -ne $s.version) { $version = [int]$s.version }
     $flags = $script:OpenGlFlags
@@ -2852,7 +2852,9 @@ function Get-OpenGlPayloadProblems {
     foreach ($a in @($script:OpenGlArchitecturesKnown | Where-Object { @($Switch.architectures) -notcontains $_ })) {
         $path = $(if ($a -eq 'x64') { [string]$Switch.package_path } else { [string]$Switch.package_path_wow })
         $there = $(if ($a -eq 'x64') { [bool]$Switch.present } else { [bool]$Switch.present_wow })
-        if ($there) {
+        # Only a dedicated opengl/ DLL is exclusive to OpenGL; the unified Zink DLL in desktop/ (or wow64/desktop/)
+        # also serves the desktop D3D10 fallback UMD and is legitimately present regardless of opengl_icd.architectures.
+        if ($there -and ($path -match '^payload/(?:kmd/)?(?:wow64/)?opengl/')) {
             $problems += ("the package carries $path, and opengl_icd.architectures registers " + (@($Switch.architectures) -join ' and ') +
                 " only: add '$a' to that list, or drop the files row of that file")
         }

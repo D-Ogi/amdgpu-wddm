@@ -1134,9 +1134,21 @@ $glRelease = $null
 if ($sources.PSObject.Properties['opengl_icd']) {
     # The source slots keep their build provenance; only the release descriptor
     # changes to the catalog-covered package paths before payload verification.
+    # Resolve omitted package_path / package_path_wow to their unified Zink defaults first so a
+    # release descriptor that relies on defaults still maps onto its payload/kmd/ DriverStore member.
+    $defaultGlPaths = @{
+        package_path     = 'payload/desktop/bc250d3d_zink.dll'
+        package_path_wow = 'payload/wow64/desktop/bc250d3d_zink.dll'
+    }
     foreach ($property in 'package_path','package_path_wow') {
-        $oldGlPath = [string]$sources.opengl_icd.$property
-        if ($driverMembersBySource.ContainsKey($oldGlPath)) { $sources.opengl_icd.$property = [string]$driverMembersBySource[$oldGlPath].path }
+        $oldGlPath = if ($sources.opengl_icd.PSObject.Properties[$property] -and $sources.opengl_icd.$property) {
+            [string]$sources.opengl_icd.$property
+        } else {
+            $defaultGlPaths[$property]
+        }
+        if ($driverMembersBySource.ContainsKey($oldGlPath)) {
+            $sources.opengl_icd | Add-Member -NotePropertyName $property -NotePropertyValue ([string]$driverMembersBySource[$oldGlPath].path) -Force
+        }
     }
     $gl = Get-OpenGlReleaseSwitch -Manifest $sources -PackageRoot $pkg
     $glRelease = [ordered]@{ register = [bool]$gl.register; architectures = @($gl.architectures)

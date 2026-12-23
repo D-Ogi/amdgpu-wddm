@@ -39,7 +39,8 @@ NATIVE = (
 WOW = tuple(("wow64/" + src, "wow64/" + str(PurePosixPath(dst).with_name(
     PurePosixPath(dst).stem + "32" + PurePosixPath(dst).suffix)))
     for src, dst in NATIVE if src not in (
-        "desktop/bc250d3d_zink.dll", "desktop/amdgpu_wddm_radv.dll"))
+        "desktop/amdgpu_wddm_radv.dll",
+        "desktop/bc250d3d_zink.dll",))
 
 
 def relative(value: str) -> str:
@@ -72,10 +73,22 @@ def members(sources: dict) -> list[dict]:
     if gl.get("register"):
         if not arch:
             raise ValueError("OpenGL registration requires an architecture")
-        if "x64" in arch:
-            pairs.append(("opengl/amdgpu_wddm_gl.dll", "opengl/amdgpu_wddm_gl.dll"))
+        pkg_x64 = str(gl.get("package_path") or "payload/desktop/bc250d3d_zink.dll").replace("\\", "/")
+        pkg_x86 = str(gl.get("package_path_wow") or "payload/wow64/desktop/bc250d3d_zink.dll").replace("\\", "/")
+        # Unified Zink ships desktop/bc250d3d_zink.dll (already in NATIVE) and adds
+        # wow64/desktop/bc250d3d_zink32.dll only when x86 OpenGL is registered.
+        # Legacy packages (tester.39v10 and earlier) still declare separate opengl/ slots.
+        if "x64" in arch and pkg_x64.startswith("payload/opengl/"):
+            rel = pkg_x64.removeprefix("payload/")
+            pairs.append((rel, rel))
         if "x86" in arch:
-            pairs.append(("wow64/opengl/amdgpu_wddm_gl.dll", "wow64/opengl/amdgpu_wddm_gl32.dll"))
+            if pkg_x86.startswith("payload/wow64/opengl/"):
+                rel = pkg_x86.removeprefix("payload/")
+                stem = PurePosixPath(rel).stem
+                dst = str(PurePosixPath(rel).with_name(stem + "32" + PurePosixPath(rel).suffix))
+                pairs.append((rel, dst))
+            else:
+                pairs.append(("wow64/desktop/bc250d3d_zink.dll", "wow64/desktop/bc250d3d_zink32.dll"))
     if sources.get("mft_h264", {}).get("register"):
         pairs.append(("mft/amdgpu_wddm_mft_h264.dll", "mft/amdgpu_wddm_mft_h264.dll"))
     adl = sources.get("adl", {})
@@ -110,19 +123,37 @@ def registrations(rows: list[dict], sources: dict | None = None) -> dict:
         "VulkanDriverName": {"kind": "MultiString", "value": [root + "vulkan\\radeon_icd.json"]},
         "VulkanDriverNameWow": {"kind": "MultiString", "value": [root + "wow64\\vulkan\\radeon_icd32.json"]},
     }
-    for suffix, member in (("", "opengl/amdgpu_wddm_gl.dll"), ("Wow", "wow64/opengl/amdgpu_wddm_gl32.dll")):
-        if member in files:
-            gl = (sources or {}).get("opengl_icd", {})
-            kind = {"REG_MULTI_SZ": "MultiString", "REG_SZ": "String"}.get(gl.get("value_type", "REG_MULTI_SZ"))
-            if not kind:
-                raise ValueError("invalid OpenGL registry type")
-            value = root + member.replace("/", "\\")
-            result["OpenGLDriverName" + suffix] = {"kind": kind, "value": [value] if kind == "MultiString" else value}
-            for name, default in (("Version", 1), ("Flags", 1)):
-                value = gl.get(name.lower(), default)
-                if type(value) is not int or not 0 <= value <= 0xffffffff:
-                    raise ValueError("invalid OpenGL registry DWORD")
-                result["OpenGL" + name + suffix] = {"kind": "DWord", "value": value}
+    gl = (sources or {}).get("opengl_icd", {})
+    if sources is None:
+        gl_register = True
+        gl_arch = ["x64"]
+    else:
+        gl_register = bool(gl.get("register"))
+        gl_arch = gl.get("architectures", ["x64"] if gl_register else [])
+    if gl_register:
+        kind = {"REG_MULTI_SZ": "MultiString", "REG_SZ": "String"}.get(gl.get("value_type", "REG_MULTI_SZ"))
+        if not kind:
+            raise ValueError("invalid OpenGL registry type")
+        pkg_x64 = str(gl.get("package_path") or "payload/desktop/bc250d3d_zink.dll").replace("\\", "/")
+        pkg_x86 = str(gl.get("package_path_wow") or "payload/wow64/desktop/bc250d3d_zink.dll").replace("\\", "/")
+        mem_x64 = pkg_x64.removeprefix("payload/") if pkg_x64.startswith("payload/opengl/") else "desktop/bc250d3d_zink.dll"
+        if pkg_x86.startswith("payload/wow64/opengl/"):
+            rel_x86 = PurePosixPath(pkg_x86.removeprefix("payload/"))
+            mem_x86 = str(rel_x86.with_name(rel_x86.stem + "32" + rel_x86.suffix))
+        else:
+            mem_x86 = "wow64/desktop/bc250d3d_zink32.dll"
+        for arch_name, suffix, member in (
+            ("x64", "", mem_x64),
+            ("x86", "Wow", mem_x86),
+        ):
+            if arch_name in gl_arch and member in files:
+                value = root + member.replace("/", "\\")
+                result["OpenGLDriverName" + suffix] = {"kind": kind, "value": [value] if kind == "MultiString" else value}
+                for name, default in (("Version", 1), ("Flags", 1)):
+                    value = gl.get(name.lower(), default)
+                    if type(value) is not int or not 0 <= value <= 0xffffffff:
+                        raise ValueError("invalid OpenGL registry DWORD")
+                    result["OpenGL" + name + suffix] = {"kind": "DWord", "value": value}
     return result
 
 

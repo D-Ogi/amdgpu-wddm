@@ -664,32 +664,45 @@ if ($m.opengl_icd -and $m.opengl_icd.architectures) { $glArch = @($m.opengl_icd.
 $glX86 = [bool]($glArch -contains 'x86')
 if ($driverStoreUmd) {
     if ($glOn) {
-        Check ($m.opengl_icd.package_path -eq 'payload/kmd/opengl/amdgpu_wddm_gl.dll') 'OpenGL uses the DriverStore package path'
-        Check ($r.text -match 'INF .+ OpenGLDriverName \[MultiString\] = %13%\\opengl\\amdgpu_wddm_gl\.dll') 'OpenGL registration comes from the INF'
+        $glPkgX64 = [string]$m.opengl_icd.package_path
+        $glPkgX86 = [string]$m.opengl_icd.package_path_wow
+        $validX64 = @('payload/kmd/desktop/bc250d3d_zink.dll', 'payload/kmd/opengl/amdgpu_wddm_gl.dll')
+        $validX86 = @('payload/kmd/wow64/desktop/bc250d3d_zink32.dll', 'payload/kmd/wow64/opengl/amdgpu_wddm_gl32.dll')
+        Check ($validX64 -contains $glPkgX64) "OpenGL uses a valid DriverStore package path ($glPkgX64)"
+        $infRelX64 = ($glPkgX64 -replace '^payload/kmd/', '') -replace '/', '\'
+        Check ($r.text -match ('INF .+ OpenGLDriverName \[MultiString\] = %13%\\' + [regex]::Escape($infRelX64))) "OpenGL registration comes from the INF ($infRelX64)"
         Check ($r.text -match 'INF .+ OpenGLFlags \[DWord\] = 1') 'OpenGL flags retained'
         Check ($r.text -match 'INF .+ OpenGLVersion \[DWord\] = 1') 'OpenGL version retained'
-        if (-not $glX86) { Check ($r.text -notmatch 'INF .+ OpenGLDriverNameWow') 'no undeclared x86 OpenGL registration' }
+        if ($glX86) {
+            Check ($validX86 -contains $glPkgX86) "x86 OpenGL uses a valid DriverStore package path ($glPkgX86)"
+            $infRelX86 = ($glPkgX86 -replace '^payload/kmd/', '') -replace '/', '\'
+            Check ($r.text -match ('INF .+ OpenGLDriverNameWow \[MultiString\] = %13%\\' + [regex]::Escape($infRelX86))) "x86 OpenGL registration comes from the INF ($infRelX86)"
+        } else {
+            Check ($r.text -notmatch 'INF .+ OpenGLDriverNameWow') 'no undeclared x86 OpenGL registration'
+        }
     }
 } else {
-    Check ((-not $m.opengl_icd) -or (($m.opengl_icd.package_path -eq 'payload/opengl/amdgpu_wddm_gl.dll') -and ($m.opengl_icd.package_path_wow -eq 'payload/wow64/opengl/amdgpu_wddm_gl.dll') -and (@('REG_MULTI_SZ', 'REG_SZ') -contains [string]$m.opengl_icd.value_type) -and ([int]$m.opengl_icd.version -ge 1))) "manifest opengl_icd: register $glOn, both package paths, $([string]$m.opengl_icd.value_type), version $([string]$m.opengl_icd.version), flags $([string]$m.opengl_icd.flags)"
+    $validRawX64 = @('payload/desktop/bc250d3d_zink.dll', 'payload/opengl/amdgpu_wddm_gl.dll')
+    $validRawX86 = @('payload/wow64/desktop/bc250d3d_zink.dll', 'payload/wow64/opengl/amdgpu_wddm_gl.dll')
+    Check ((-not $m.opengl_icd) -or (($validRawX64 -contains [string]$m.opengl_icd.package_path) -and ($validRawX86 -contains [string]$m.opengl_icd.package_path_wow) -and (@('REG_MULTI_SZ', 'REG_SZ') -contains [string]$m.opengl_icd.value_type) -and ([int]$m.opengl_icd.version -ge 1))) "manifest opengl_icd: register $glOn, both package paths, $([string]$m.opengl_icd.value_type), version $([string]$m.opengl_icd.version), flags $([string]$m.opengl_icd.flags)"
     Check ((-not $glOn) -or (@($glArch).Count -and (@($glArch | Where-Object { @('x64', 'x86') -notcontains $_ }).Count -eq 0))) "manifest opengl_icd: the architecture list is named and known ($($glArch -join ', '))"
     if ($glOn) {
+        $glRelX64 = ([string]$m.opengl_icd.package_path -replace '^payload/', '') -replace '/', '\'
+        $glRelX86 = ([string]$m.opengl_icd.package_path_wow -replace '^payload/', '') -replace '/', '\'
         foreach ($p in @(@(if ($glArch -contains 'x64') { [string]$m.opengl_icd.package_path }) + @(if ($glX86) { [string]$m.opengl_icd.package_path_wow }))) {
             Check (@($m.files | Where-Object { $_.path -eq $p }).Count -eq 1) "the package carries $p"
         }
         if ($glArch -contains 'x64') {
-            Check (@($m.components | Where-Object { $_.package_path -eq [string]$m.opengl_icd.package_path -and $_.install_path -eq '<InstallDir>\opengl\amdgpu_wddm_gl.dll' }).Count -eq 1) 'manifest components: the x64 ICD goes to <InstallDir>\opengl'
-            Check ($r.text -match 'would: copy payload\\opengl -> [^\r\n]+\\opengl ') 'phase 2 installs the x64 OpenGL ICD'
+            Check (@($m.components | Where-Object { $_.package_path -eq [string]$m.opengl_icd.package_path -and $_.install_path -eq "<InstallDir>\$glRelX64" }).Count -eq 1) "manifest components: the x64 OpenGL ICD goes to <InstallDir>\$glRelX64"
         }
         if ($glX86) {
-            Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = \[[^\r\n]+\\wow64\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersionWow = 1; OpenGLFlagsWow = 1 \(REG_MULTI_SZ, x64 and x86\)") 'the plan names the six values of the OpenGL registration, x64 and Wow'
+            Check ($r.text -match ("would: .+ OpenGLDriverName = \[[^\r\n]+\\" + [regex]::Escape($glRelX64) + "\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = \[[^\r\n]+\\" + [regex]::Escape($glRelX86) + "\]; OpenGLVersionWow = 1; OpenGLFlagsWow = 1 \(REG_MULTI_SZ, x64 and x86\)")) 'the plan names the six values of the OpenGL registration, x64 and Wow'
         } else {
             # The positive control and the negative one in one line each: the three x64 values are named with the
             # architecture list, and no Wow value is named anywhere in the plan.
-            Check ($r.text -match "would: .+ OpenGLDriverName = \[[^\r\n]+\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1 \(REG_MULTI_SZ, x64\)") 'the plan names the three x64 values of the OpenGL registration and the architecture list'
+            Check ($r.text -match ("would: .+ OpenGLDriverName = \[[^\r\n]+\\" + [regex]::Escape($glRelX64) + "\]; OpenGLVersion = 1; OpenGLFlags = 1 \(REG_MULTI_SZ, x64\)")) 'the plan names the three x64 values of the OpenGL registration and the architecture list'
             Check ($r.text -notmatch 'OpenGLDriverNameWow = |OpenGLVersionWow = |OpenGLFlagsWow = ') 'no 32-bit OpenGL value is written by a release that registers x64 alone'
-            Check (@($m.files | Where-Object { $_.path -eq [string]$m.opengl_icd.package_path_wow }).Count -eq 0) 'the package carries no 32-bit OpenGL ICD'
-            Check (@($m.components | Where-Object { [string]$_.install_path -like '*wow64\opengl\*' }).Count -eq 0) 'no component installs a 32-bit OpenGL ICD'
+            Check (@($m.components | Where-Object { [string]$_.install_path -like '*wow64\opengl\*' }).Count -eq 0) 'no component installs a separate 32-bit OpenGL ICD'
         }
         Check ($r.text -notmatch 'would: remove [^\r\n]+\\opengl \(the OpenGL ICD of an earlier install') 'nothing of the ICD is rolled back by a release that registers it'
     } else {

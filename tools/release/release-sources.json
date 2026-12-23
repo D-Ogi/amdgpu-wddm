@@ -3873,6 +3873,14 @@
       "sha256": "845EFC77857D485D91FB3E0B884AAA929368C717AE8186B66FE1ED2495753243"
     },
     {
+      "file": "zstd-LICENSE.txt",
+      "source": "docs/testing/licenses/zstd-LICENSE.txt",
+      "repository": "facebook/zstd",
+      "path": "LICENSE",
+      "ref": "v1.5.7",
+      "sha256": "7055266497633C9025B777C78EB7235AF13922117480ED5C674677ADC381C9D8"
+    },
+    {
       "file": "LLVM-Apache-2.0-WITH-LLVM-exception.txt",
       "source": "docs/testing/licenses/LLVM-Apache-2.0-WITH-LLVM-exception.txt",
       "repository": "llvm/llvm-project",

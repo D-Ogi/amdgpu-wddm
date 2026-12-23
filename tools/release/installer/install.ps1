@@ -1922,12 +1922,12 @@ if ($mft.register) {
 # 32-bit Vulkan loader to run zink on, so a 32-bit program was better off with the renderer of Windows itself. The
 # loader step of phase 2 now brings that loader; the list gets "x86" after a lab pass of the x86 ICD on it.
 $gl = Get-OpenGlReleaseSwitch -Manifest $script:Manifest -PackageRoot $package
-$glDir = Split-Path (Join-Path $InstallRoot $gl.install_path)         # <install root>\opengl, the x64 ICD
-$glDirWow = Split-Path (Join-Path $InstallRoot $gl.install_path_wow)  # <install root>\wow64\opengl, the x86 ICD
+$glDir = Join-Path $InstallRoot 'opengl'               # legacy <install root>\opengl, never removes desktop\
+$glDirWow = Join-Path $InstallRoot 'wow64\opengl'      # legacy <install root>\wow64\opengl, never removes wow64\desktop\
 if ($gl.register) {
     $glMissing = @(@(Get-OpenGlArchFiles -Switch $gl) | Where-Object { -not $_.present } | ForEach-Object { $_.package_path })
     if ($glMissing.Count) { throw "manifest.json registers the OpenGL ICD for $(@($gl.architectures) -join ' and '), but this package has no $($glMissing -join ' and ')" }
-    if ($gl.register_x64 -and -not $driverStoreUmd) { $dirs += $gl.payload_dir }
+    if ($gl.register_x64 -and -not $driverStoreUmd -and ($gl.payload_dir -eq 'opengl')) { $dirs += $gl.payload_dir }
 }
 # BD-089: what the release installed here installed and this one does not, before the new payload goes in. The rows
 # come from the plan that this run printed before any change (above); each removal names the file and the release that

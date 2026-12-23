@@ -192,7 +192,253 @@ def validate(value, schema, root, where="$"):
     return errors
 
 
-def check_manifest(manifest):
+def _ci_get(mapping, key):
+    """Case-insensitive dictionary lookup (PowerShell switches and config/variant names are case-insensitive)."""
+    if not isinstance(mapping, dict) or key is None:
+        return None
+    if key in mapping:
+        return mapping[key]
+    low = str(key).lower()
+    for k, v in mapping.items():
+        if str(k).lower() == low:
+            return v
+    return None
+
+
+def _apply_meson_arguments(options, name, words):
+    """Append words to -D<name>=..., matching Add-MesonArguments in tools/build/common.ps1."""
+    prefix = f"-D{name}="
+    for i, existing in enumerate(options):
+        if existing.startswith(prefix):
+            options[i] = f"{existing} {words}"
+            return
+    options.append(f"{prefix}{words}")
+
+
+def _apply_meson_option_change(options, block):
+    """Apply one compiler or variant option block, matching Add-MesonOptionChange in tools/build/common.ps1."""
+    if not isinstance(block, dict):
+        return
+    for opt in block.get("options") or []:
+        if "=" in opt:
+            prefix = opt.split("=", 1)[0] + "="
+            replaced = False
+            for i, existing in enumerate(options):
+                if existing.startswith(prefix):
+                    options[i] = opt
+                    replaced = True
+                    break
+            if not replaced:
+                options.append(opt)
+        else:
+            options.append(opt)
+    for opt in block.get("default_options") or []:
+        if "=" in opt:
+            prefix = opt.split("=", 1)[0] + "="
+            if not any(existing.startswith(prefix) for existing in options):
+                options.append(opt)
+        elif opt not in options:
+            options.append(opt)
+    for key, names in (("c_args", ("c_args", "cpp_args")), ("link_args", ("c_link_args", "cpp_link_args"))):
+        words = " ".join(str(x) for x in (block.get(key) or []) if str(x).strip())
+        if words:
+            for name in names:
+                _apply_meson_arguments(options, name, words)
+
+
+CONFIG_RECIPES = {
+    "tools/build/build-mesa.ps1": "tools/build/mesa-configs.json",
+    "tools/build/build-dxvk.ps1": "tools/build/dxvk-configs.json",
+    "tools/build/build-vkd3d.ps1": "tools/build/vkd3d-configs.json",
+}
+LEGACY_TESTER_RX = re.compile(r"^tester\.(\d+)(?:v(\d+))?$", re.I)
+MESA_REPO_NAMES = frozenset({"mesa-amdgpu-wddm", "mesa-wddm"})
+MESA_REPO_TAILS = frozenset({"mesa-amdgpu-wddm", "mesa-wddm", "mesa"})
+
+
+def is_legacy_release(doc):
+    """Historical manifests up to tester.39v10 predate the One Mesa and duplicate-row unity rules."""
+    m = LEGACY_TESTER_RX.match(str((doc or {}).get("release") or ""))
+    if not m:
+        return False
+    major = int(m.group(1))
+    rev = int(m.group(2)) if m.group(2) is not None else 0
+    return major < 39 or (major == 39 and rev <= 10)
+
+
+def _normalize_repo_url(url):
+    text = str(url or "").strip().replace("\\", "/").lower().rstrip("/")
+    if text.endswith(".git"):
+        text = text[:-4]
+    return text
+
+
+def _is_mesa_repo(name, repositories=None):
+    """True when repository `name` is the Mesa repository (by name or normalized repository URL)."""
+    if not name:
+        return False
+    low = str(name).strip().lower()
+    if low in MESA_REPO_NAMES:
+        return True
+    spec = _ci_get(repositories, name)
+    if isinstance(spec, dict) and spec.get("url"):
+        url = _normalize_repo_url(spec["url"])
+        tail = url.rsplit("/", 1)[-1]
+        if tail in MESA_REPO_TAILS:
+            return True
+    return False
+
+
+def _canonical_repo_key(name, repositories=None):
+    """Canonical repository identity for duplicate-row detection across repository aliases."""
+    if _is_mesa_repo(name, repositories):
+        return "mesa-amdgpu-wddm"
+    spec = _ci_get(repositories, name)
+    if isinstance(spec, dict) and spec.get("url"):
+        norm = _normalize_repo_url(spec["url"])
+        if norm:
+            return norm
+    return str(name or "").strip().lower()
+
+
+def resolve_row_options(row, repo=None):
+    """Canonical build-option identity of a row, expanding -Config/-Variant through tools/build/*-configs.json."""
+    recipe = str(row.get("recipe") or "").replace("\\", "/").lower()
+    args = list(row.get("args") or [])
+    config_name = None
+    variants = []
+    has_lab = False
+    arg_arch = None
+    arg_flavour = None
+    arg_compiler = None
+    extra = []
+    i = 0
+    while i < len(args):
+        tok = str(args[i])
+        low = tok.lower()
+        if low == "-config" and i + 1 < len(args):
+            config_name = str(args[i + 1])
+            i += 2
+        elif low == "-variant" and i + 1 < len(args):
+            variants.extend(v.strip() for v in str(args[i + 1]).split(",") if v.strip())
+            i += 2
+        elif low == "-jobs" and i + 1 < len(args):
+            i += 2
+        elif low == "-lab":
+            has_lab = True
+            i += 1
+        elif low == "-arch" and i + 1 < len(args):
+            arg_arch = str(args[i + 1]).strip().lower()
+            i += 2
+        elif low == "-flavour" and i + 1 < len(args):
+            arg_flavour = str(args[i + 1]).strip().lower()
+            i += 2
+        elif low == "-compiler" and i + 1 < len(args):
+            arg_compiler = str(args[i + 1]).strip().lower()
+            i += 2
+        elif low.startswith("-") and i + 1 < len(args) and not str(args[i + 1]).startswith("-"):
+            extra.append((low, str(args[i + 1])))
+            i += 2
+        else:
+            extra.append((low, None))
+            i += 1
+    arch = arg_arch or str(row.get("arch") or "x64").strip().lower()
+    base_flavour = arg_flavour or str(row.get("flavour") or "release").strip().lower()
+    flavour = "lab" if (has_lab or base_flavour == "lab") else base_flavour
+    compiler = arg_compiler or str(row.get("compiler") or "").strip().lower()
+    repo_root = Path(repo) if repo is not None else HERE.parents[1]
+    cfg_rel = CONFIG_RECIPES.get(recipe)
+    if cfg_rel and config_name is not None:
+        cfg_path = repo_root / cfg_rel
+        if cfg_path.is_file():
+            doc = load_json(cfg_path)
+            entry = _ci_get(doc.get("configs"), config_name)
+            if isinstance(entry, dict):
+                options = list(entry.get("options") or [])
+                if flavour == "lab":
+                    options.append("-Damdgpu-wddm-lab-flavour=true")
+                    options.extend(entry.get("lab_options") or [])
+                else:
+                    options.extend(entry.get("release_options") or [])
+                comp_opts = _ci_get(entry.get("compiler_options"), compiler)
+                if comp_opts:
+                    options.extend(comp_opts)
+                _apply_meson_option_change(options, _ci_get(doc.get("compilers"), compiler))
+                wanted_variants = {v.lower() for v in variants}
+                matched_variants = set()
+                for vname, vblock in (doc.get("variants") or {}).items():
+                    if vname.lower() not in wanted_variants:
+                        continue
+                    matched_variants.add(vname.lower())
+                    if isinstance(vblock, dict):
+                        _apply_meson_option_change(options, vblock)
+                        _apply_meson_option_change(options, _ci_get(vblock, compiler))
+                unknown_variants = sorted(wanted_variants - matched_variants)
+                kv, positional = {}, []
+                for opt in options:
+                    if opt.startswith("-D") and "=" in opt:
+                        k, v = opt[2:].split("=", 1)
+                        if k in ("c_args", "cpp_args", "c_link_args", "cpp_link_args"):
+                            v = " ".join(sorted(v.split()))
+                        kv[k] = v
+                    else:
+                        positional.append(opt)
+                return json.dumps({
+                    "arch": arch,
+                    "flavour": flavour,
+                    "compiler": compiler,
+                    "meson": sorted(kv.items()),
+                    "positional": sorted(positional),
+                    "unknown_variants": unknown_variants,
+                    "extra": sorted(extra),
+                }, sort_keys=True)
+    fallback = list(extra)
+    if config_name is not None:
+        fallback.append(("-config", config_name.lower()))
+    if variants:
+        fallback.append(("-variant", ",".join(sorted({v.lower() for v in variants}))))
+    return json.dumps({
+        "arch": arch,
+        "flavour": flavour,
+        "compiler": compiler,
+        "raw_args": sorted(fallback),
+    }, sort_keys=True)
+
+
+def unity_findings(rows, repositories=None, repo=None):
+    """Enforce no duplicate build rows and one mesa-amdgpu-wddm commit across the full manifest row list."""
+    errors = []
+    seen = {}
+    mesa_commits = {}
+    for row in rows:
+        rid = row["id"]
+        recipe = str(row.get("recipe") or "").replace("\\", "/").lower()
+        inputs_key = json.dumps(row.get("inputs") or {}, sort_keys=True)
+        resolved = resolve_row_options(row, repo=repo)
+        arch = str(row.get("arch") or "x64").strip().lower()
+        flavour = str(row.get("flavour") or "release").strip().lower()
+        compiler = str(row.get("compiler") or "").strip().lower()
+        repo_key = _canonical_repo_key(row.get("repo"), repositories)
+        key = (repo_key, row["commit"], recipe, arch, flavour, compiler, inputs_key, resolved)
+        if key in seen:
+            errors.append(
+                f"row {rid}: duplicate build row of {seen[key]} (identical repo, commit, recipe, arch, flavour, "
+                f"compiler, inputs and resolved options)"
+            )
+        else:
+            seen[key] = rid
+        if _is_mesa_repo(row.get("repo"), repositories):
+            mesa_commits.setdefault(row["commit"], []).append(f"row {rid}")
+        for name, spec in (row.get("inputs") or {}).items():
+            if isinstance(spec, dict) and _is_mesa_repo(spec.get("repo"), repositories) and spec.get("commit"):
+                mesa_commits.setdefault(spec["commit"], []).append(f"row {rid} input {name}")
+    if len(mesa_commits) > 1:
+        detail = "; ".join(f"{c[:8]} ({', '.join(wheres)})" for c, wheres in sorted(mesa_commits.items()))
+        errors.append(f"mesa-amdgpu-wddm must use one commit per release, found {len(mesa_commits)}: {detail}")
+    return errors
+
+
+def check_manifest(manifest, repo=None):
     """The schema, then the rules that a schema cannot say."""
     schema = load_json(SCHEMA)
     errors = validate(manifest, schema, schema)
@@ -244,6 +490,8 @@ def check_manifest(manifest):
                     errors.append(f"{where}: {what} {text!r} names an input the row does not declare")
                 elif kind in ("input", "payload", "tool") and not arg:
                     errors.append(f"{where}: {what} {text!r}: {{{kind}}} needs a name")
+    if not is_legacy_release(manifest):
+        errors += unity_findings(manifest["rows"], repositories=manifest.get("repositories"), repo=repo)
     return errors
 
 
@@ -521,7 +769,7 @@ def import_kept(plan):
 def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None, version=None, max_parallel=3,
               jobs=0, logical=None, keep_from=None, rebuild=False, reuse_context=None, flavour="all"):
     manifest = load_json(manifest_path)
-    errors = check_manifest(manifest)
+    errors = check_manifest(manifest, repo=repo)
     if errors:
         return None, errors
     if flavour not in ("all", "release", "lab"):
@@ -924,6 +1172,10 @@ def make_plan(manifest_path, root, repo, out, work, sources_path=None, only=None
         "keep_from": str(Path(keep_from).resolve()) if keep_from else None, "shared_trees": list(shared.values()),
         "recipes": [{"repo": a, "commit": b, "recipe": c} for a, b, c in recipes],
         "rows_in_manifest": [r["id"] for r in rows],
+        "unity_rows": [
+            {k: r.get(k) for k in ("id", "repo", "commit", "recipe", "arch", "flavour", "compiler", "inputs", "args")}
+            for r in rows
+        ],
         # The fix commits of the release's rows and the commits of every manifest row (containment gate, G5).
         "containment": manifest.get("containment"), "containment_rows": containment.plan_rows(rows),
     }
@@ -1215,6 +1467,15 @@ def run_gates(plan, recipe_params, allow_unpushed=False):
         hist_failed = hist_failed or bool(failures)
     gates.append({"name": "state-history", "status": "FAIL" if hist_failed else "PASS",
                   "lines": hist or [f"no row builds the state worker ({STATE_WORKER_RECIPE})"]})
+    # Release unity: no duplicate build rows (after resolving -Config/-Variant) and one Mesa commit across all rows.
+    unity_rows = plan.get("unity_rows") if plan.get("unity_rows") is not None else admitted_rows(plan)
+    unity_errors = [] if is_legacy_release(plan) else unity_findings(
+        unity_rows, repositories=plan.get("repositories"), repo=plan.get("repo"))
+    gates.append({
+        "name": "release-unity",
+        "status": "FAIL" if unity_errors else "PASS",
+        "lines": unity_errors or [f"{len(unity_rows)} manifest row(s): unique builds and single Mesa commit"],
+    })
     # Every fix commit that the manifest names is an ancestor of each row commit that ships it (containment.py).
     gates.append(containment.check_plan(plan))
     status = "FAIL" if any(g["status"] == "FAIL" for g in gates) else "PASS"

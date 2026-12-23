@@ -49,7 +49,7 @@ class DriverPackageTests(unittest.TestCase):
             with patch.object(package, 'image_digest', return_value='A' * 64):
                 report = package.stage(root, sources, 'lab')
             self.assertEqual(report['flavour'], 'lab')
-            self.assertEqual(len(report['members']), 26)
+            self.assertEqual(len(report['members']), 25)
             self.assertEqual(sources, original)
 
     def sources(self):
@@ -115,7 +115,7 @@ class DriverPackageTests(unittest.TestCase):
                                    for r in source['files'] for f in ('release', 'lab')]
                 with patch.object(package, 'image_digest', return_value='A' * 64):
                     report = package.stage(root, source, flavour)
-                self.assertEqual(len(report['members']), 28)
+                self.assertEqual(len(report['members']), 27)
                 self.assertEqual(len(report['subkey_registration']), 2)
                 for member, original in (('adl/atiadlxx.dll', 'payload/adl/atiadlxx.dll'),
                                          ('wow64/adl/atiadlxy.dll', 'payload/wow64/adl/atiadlxy.dll')):
@@ -139,16 +139,32 @@ class DriverPackageTests(unittest.TestCase):
                 self.assertFalse((root / 'payload/kmd/adl').exists())
 
     def test_unique_basenames_and_explicit_architectures(self):
-        rows = package.members(self.sources())
+        source = self.sources()
+        rows = package.members(source)
         names = [Path(r["member"]).name.lower() for r in rows]
         self.assertEqual(len(names), len(set(names)))
-        self.assertEqual(len(rows), 26)
+        self.assertEqual(len(rows), 25)
         self.assertTrue(all(r["member"].startswith("wow64/") for r in rows if r["arch"] == "x86"))
+        self.assertNotIn("opengl/amdgpu_wddm_gl.dll", {r["member"] for r in rows})
+        self.assertIn("desktop/bc250d3d_zink.dll", {r["member"] for r in rows})
+        self.assertNotIn("wow64/desktop/bc250d3d_zink32.dll", {r["member"] for r in rows})
+        reg = package.registrations(rows, source)
+        self.assertEqual(reg["OpenGLDriverName"]["value"], ["%13%\\desktop\\bc250d3d_zink.dll"])
+        self.assertNotIn("OpenGLDriverNameWow", reg)
         self.assertNotIn("OpenGLDriverNameWow", package.registrations(rows))
-        source = self.sources()
         source["opengl_icd"]["architectures"].append("x86")
         rows = package.members(source)
-        self.assertEqual(package.registrations(rows)["OpenGLDriverNameWow"]["value"], ["%13%\\wow64\\opengl\\amdgpu_wddm_gl32.dll"])
+        self.assertEqual(len(rows), 26)
+        self.assertIn("wow64/desktop/bc250d3d_zink32.dll", {r["member"] for r in rows})
+        reg_both = package.registrations(rows, source)
+        self.assertEqual(reg_both["OpenGLDriverName"]["value"], ["%13%\\desktop\\bc250d3d_zink.dll"])
+        self.assertEqual(reg_both["OpenGLDriverNameWow"]["value"], ["%13%\\wow64\\desktop\\bc250d3d_zink32.dll"])
+        source["opengl_icd"]["register"] = False
+        rows_off = package.members(source)
+        self.assertEqual(len(rows_off), 25)
+        reg_off = package.registrations(rows_off, source)
+        self.assertNotIn("OpenGLDriverName", reg_off)
+        self.assertNotIn("OpenGLDriverNameWow", reg_off)
 
     def test_inf_preserves_kernel_and_state_and_has_each_copy(self):
         text = (REPO / "driver/kmd/bc250kmd.inf").read_text()
@@ -247,6 +263,45 @@ class DriverPackageTests(unittest.TestCase):
                 package.stage(root, sources)
             self.assertFalse((root / 'payload/kmd/desktop').exists())
             self.assertTrue((root / sources['files'][0]['path']).exists())
+
+    def test_build_release_remaps_omitted_opengl_icd_default_paths(self):
+        # build-release.ps1 must map omitted package_path / package_path_wow onto their
+        # payload/kmd/ DriverStore members (for both x64-only and x64+x86 manifests).
+        import os
+        import shutil
+        import subprocess
+        if not shutil.which("pwsh"):
+            self.skipTest("pwsh not on PATH")
+        here = Path(__file__).resolve().parent
+        br_text = (here / "build-release.ps1").read_text(encoding="utf-8")
+        marker_start = br_text.index("$defaultGlPaths = @{")
+        marker_end = br_text.index("$gl = Get-OpenGlReleaseSwitch", marker_start)
+        remap_block = br_text[marker_start:marker_end]
+        for archs, expect_x64, expect_x86 in (
+            (["x64"], "payload/kmd/desktop/bc250d3d_zink.dll", "payload/wow64/desktop/bc250d3d_zink.dll"),
+            (["x64", "x86"], "payload/kmd/desktop/bc250d3d_zink.dll", "payload/kmd/wow64/desktop/bc250d3d_zink32.dll"),
+        ):
+            rows = package.members({"opengl_icd": {"register": True, "architectures": archs}})
+            by_src = {r["source"]: r for r in rows}
+            cmd = (
+                "$ErrorActionPreference = 'Stop'; "
+                f". '{here / 'installer' / 'common.ps1'}'; "
+                "$driverMembersBySource = @{}; "
+                "foreach ($p in (ConvertFrom-Json $env:BY_SRC).PSObject.Properties) { $driverMembersBySource[$p.Name] = $p.Value }; "
+                "$sources = ConvertFrom-Json $env:SRC_JSON; "
+                + remap_block
+                + "$gl = Get-OpenGlReleaseSwitch -Manifest $sources -PackageRoot 'P:\\dummy'; "
+                "Write-Output ($gl.package_path + '|' + $gl.package_path_wow)"
+            )
+            env = dict(
+                os.environ,
+                BY_SRC=json.dumps(by_src),
+                SRC_JSON=json.dumps({"opengl_icd": {"register": True, "architectures": archs}}),
+            )
+            r = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-Command", cmd],
+                               env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.stdout.strip(), f"{expect_x64}|{expect_x86}", archs)
 
 
 if __name__ == "__main__":

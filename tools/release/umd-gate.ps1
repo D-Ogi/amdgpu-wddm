@@ -1,4 +1,4 @@
-# Finds the umd-gate tree of a release set: the Mesa tree at the commit of the set's zink-umd row, and the
+# Finds the umd-gate tree of a release set: the Mesa tree at the commit of the set's zink row, and the
 # configured build of that tree. Three gates of tools\quality\quick.ps1 (umd-contract, surface-control,
 # umd-analysis) read those two directories through BC250_UMD_SOURCE and BC250_UMD_BUILD, and the KMD recipe
 # refuses its gates when the two variables are absent. build-release-set.ps1 -Package gets the pair from its
@@ -67,17 +67,17 @@ function Resolve-Bc250UmdGate {
     $rows = @(@($plan.builds) + @($plan.kept) + @($plan.carried) | Where-Object { $_ } |
         ForEach-Object { ConvertTo-Bc250UmdGateRow $_ } | Where-Object { $_.Id })
 
-    # The row: the release zink-umd row for x64, by its identifier or by its own arguments. The gates read a
+    # The row: the release zink row for x64, by its identifier or by its own arguments. The gates read a
     # release build, and the x64 build is the one the desktop and the D3D10 front end use.
     $zink = if ($RowId) { @($rows | Where-Object { $_.Id -ceq $RowId }) } else {
         @($rows | Where-Object { $_.Id -ceq 'zink-x64-rel' }) +
         @($rows | Where-Object {
             $_.Flavour -ceq 'release' -and $_.Arch -ceq 'x64' -and
-            ($_.Args -contains 'zink-umd') -and ($_.Args -contains '-Config')
+            (($_.Args -contains 'zink') -or ($_.Args -contains 'zink-umd')) -and ($_.Args -contains '-Config')
         })
     }
     $zink = @($zink | Where-Object { $_.Commit })
-    if (-not $zink.Count) { throw "the set $Set has no release zink-umd row for x64, so there is no umd-gate commit" }
+    if (-not $zink.Count) { throw "the set $Set has no release zink row for x64, so there is no umd-gate commit" }
     $row = $zink[0]
     $commit = $row.Commit
     $arch = if ($row.Arch) { $row.Arch } else { 'x64' }

@@ -6,7 +6,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from flavour_bytes import SHELL_STRINGS, check, in_tree
+from flavour_bytes import RADV_FILES, SHELL_STRINGS, STRINGS, check, in_tree, select_targets
 
 
 def git(repo, *args):
@@ -76,6 +76,42 @@ class ShellStringTests(unittest.TestCase):
     def test_a_lab_shell_must_hold_the_line_of_its_tree(self):
         self.assertEqual(self.failures('lab', b'MZ' + self.lab_line), 0)
         self.assertEqual(self.failures('lab', b'MZ\0other\0'), 1)
+
+
+class RadvScopeTests(unittest.TestCase):
+    """RADV winsys lab strings apply only to RADV DLLs, not Zink or llvmpipe from the same Mesa commit."""
+
+    def test_only_radv_dlls_are_selected_for_radv_winsys_strings(self):
+        commit = 'a' * 40
+        src = {
+            'files': [
+                {'path': 'payload/vulkan/vulkan_radeon.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/d3d12/amdgpu_wddm_radv.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/desktop/amdgpu_wddm_radv.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/desktop/bc250d3d_zink.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/wow64/desktop/bc250d3d_zink.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/desktop/bc250d3d.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+                {'path': 'payload/wow64/desktop/bc250d3d.dll', 'flavour': 'lab',
+                 'built_from': {'repo': 'mesa-amdgpu-wddm', 'commit': commit}},
+            ]
+        }
+        selected = select_targets(src, 'mesa-dir', 'shells-dir')
+        paths = [row['path'] for row, _, _, _ in selected]
+        self.assertEqual(paths, [
+            'payload/vulkan/vulkan_radeon.dll',
+            'payload/d3d12/amdgpu_wddm_radv.dll',
+            'payload/desktop/amdgpu_wddm_radv.dll',
+        ])
+        for _, repo, strings, _ in selected:
+            self.assertEqual(repo, 'mesa-dir')
+            self.assertEqual(strings, STRINGS)
+        self.assertEqual(set(RADV_FILES), {'amdgpu_wddm_radv.dll', 'vulkan_radeon.dll'})
 
 
 if __name__ == '__main__':

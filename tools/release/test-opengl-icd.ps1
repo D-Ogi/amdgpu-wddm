@@ -39,8 +39,8 @@ Check (-not $off.register) 'a manifest without the switch registers nothing'
 $off = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $false })) -PackageRoot $null
 Check (-not $off.register) 'register false registers nothing'
 $on = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true })) -PackageRoot $null
-Check ($on.register -and ($on.package_path -eq 'payload/opengl/amdgpu_wddm_gl.dll') -and ($on.package_path_wow -eq 'payload/wow64/opengl/amdgpu_wddm_gl.dll')) "register true: the default package paths ($($on.package_path), $($on.package_path_wow))"
-Check (($on.payload_dir -eq 'opengl') -and ($on.install_path -eq 'opengl\amdgpu_wddm_gl.dll') -and ($on.install_path_wow -eq 'wow64\opengl\amdgpu_wddm_gl.dll')) "the install paths under the install root ($($on.install_path), $($on.install_path_wow))"
+Check ($on.register -and ($on.package_path -eq 'payload/desktop/bc250d3d_zink.dll') -and ($on.package_path_wow -eq 'payload/wow64/desktop/bc250d3d_zink.dll')) "register true: the default package paths ($($on.package_path), $($on.package_path_wow))"
+Check (($on.payload_dir -eq 'desktop') -and ($on.install_path -eq 'desktop\bc250d3d_zink.dll') -and ($on.install_path_wow -eq 'wow64\desktop\bc250d3d_zink.dll')) "the install paths under the install root ($($on.install_path), $($on.install_path_wow))"
 Check (($on.value_type -eq 'REG_MULTI_SZ') -and ($on.version -eq 1) -and ($on.flags -eq 1)) "the defaults: $($on.value_type), version $($on.version), flags $($on.flags)"
 # The architecture list. A switch that names none gets this release's own answer, x64 alone, and with it the
 # installer writes the three x64 values and no Wow value at all. The x86 half of every function stays in use and
@@ -74,17 +74,17 @@ $root = 'C:\Program Files\amdgpu-wddm'
 $plan = @(Get-OpenGlRegistrationPlan -Switch $on -InstallRoot $root)
 Check ((@($plan | ForEach-Object { $_.name }) -join ',') -eq 'OpenGLDriverName,OpenGLVersion,OpenGLFlags') "x64 alone: three values in order ($(@($plan | ForEach-Object { $_.name }) -join ', '))"
 Check (@($plan | Where-Object { $_.name -like '*Wow' }).Count -eq 0) 'x64 alone: no Wow value is written, so a 32-bit program keeps the renderer of Windows itself'
-Check ((@($plan | Where-Object { $_.name -eq 'OpenGLDriverName' })[0].value -join '|') -eq "$root\opengl\amdgpu_wddm_gl.dll") 'OpenGLDriverName names the x64 ICD under the install root'
-Check ((Format-OpenGlRegistrationPlan $plan) -eq "OpenGLDriverName = [$root\opengl\amdgpu_wddm_gl.dll]; OpenGLVersion = 1; OpenGLFlags = 1") "the dry run line of this release names its three values ($(Format-OpenGlRegistrationPlan $plan))"
+Check ((@($plan | Where-Object { $_.name -eq 'OpenGLDriverName' })[0].value -join '|') -eq "$root\desktop\bc250d3d_zink.dll") 'OpenGLDriverName names the x64 unified Zink ICD under the install root'
+Check ((Format-OpenGlRegistrationPlan $plan) -eq "OpenGLDriverName = [$root\desktop\bc250d3d_zink.dll]; OpenGLVersion = 1; OpenGLFlags = 1") "the dry run line of this release names its three values ($(Format-OpenGlRegistrationPlan $plan))"
 $planX86 = @(Get-OpenGlRegistrationPlan -Switch $x86only -InstallRoot $root)
 Check ((@($planX86 | ForEach-Object { $_.name }) -join ',') -eq 'OpenGLDriverNameWow,OpenGLVersionWow,OpenGLFlagsWow') "x86 alone: the three Wow values and nothing else ($(@($planX86 | ForEach-Object { $_.name }) -join ', '))"
-Check ((@($planX86 | Where-Object { $_.name -eq 'OpenGLDriverNameWow' })[0].value -join '|') -eq "$root\wow64\opengl\amdgpu_wddm_gl.dll") 'OpenGLDriverNameWow names the x86 ICD under the install root'
+Check ((@($planX86 | Where-Object { $_.name -eq 'OpenGLDriverNameWow' })[0].value -join '|') -eq "$root\wow64\desktop\bc250d3d_zink.dll") 'OpenGLDriverNameWow names the x86 unified Zink ICD under the install root'
 $planBoth = @(Get-OpenGlRegistrationPlan -Switch $both -InstallRoot $root)
 Check ((@($planBoth | ForEach-Object { $_.name }) -join ',') -eq 'OpenGLDriverName,OpenGLVersion,OpenGLFlags,OpenGLDriverNameWow,OpenGLVersionWow,OpenGLFlagsWow') "both: six values in order ($(@($planBoth | ForEach-Object { $_.name }) -join ', '))"
 Check ((@($planBoth | Where-Object { $_.type -eq 'MultiString' }).Count -eq 2) -and (@($planBoth | Where-Object { $_.type -eq 'DWord' }).Count -eq 4)) 'both: two REG_MULTI_SZ name values and four REG_DWORD numbers'
 $planSz = @(Get-OpenGlRegistrationPlan -Switch $sz -InstallRoot $root)
 Check (@($planSz | Where-Object { $_.type -eq 'String' }).Count -eq 2) 'with REG_SZ the two name values are single strings'
-Check ((Format-OpenGlRegistrationPlan $planBoth) -match 'OpenGLDriverName = \[C:\\Program Files\\amdgpu-wddm\\opengl\\amdgpu_wddm_gl\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = ') "the dry run line names every value of a both-architecture release ($(Format-OpenGlRegistrationPlan $planBoth))"
+Check ((Format-OpenGlRegistrationPlan $planBoth) -match 'OpenGLDriverName = \[C:\\Program Files\\amdgpu-wddm\\desktop\\bc250d3d_zink\.dll\]; OpenGLVersion = 1; OpenGLFlags = 1; OpenGLDriverNameWow = ') "the dry run line names every value of a both-architecture release ($(Format-OpenGlRegistrationPlan $planBoth))"
 # The files a release has to carry, and the values it has to take away again: one row per architecture of the list.
 $fOn = @(Get-OpenGlArchFiles -Switch $on)
 Check ((@($fOn).Count -eq 1) -and ($fOn[0].arch -eq 'x64') -and ($fOn[0].machine -eq 0x8664) -and ($fOn[0].package_path -eq $on.package_path)) "x64 alone: one file row, the x64 image ($($fOn[0].package_path), machine 0x$('{0:X}' -f $fOn[0].machine))"
@@ -104,9 +104,9 @@ $work = Join-Path $env:TEMP ('amdgpu-wddm-gl-test-' + [DateTime]::UtcNow.ToStrin
 $key = 'HKCU:\Software\amdgpu-wddm-installer-test-gl-' + [Guid]::NewGuid().ToString('N').Substring(0, 8)
 if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
 try {
-    [void][IO.Directory]::CreateDirectory((Join-Path $work 'opengl'))
-    [void][IO.Directory]::CreateDirectory((Join-Path $work 'wow64\opengl'))
-    $notImage = Join-Path $work 'opengl\amdgpu_wddm_gl.dll'
+    [void][IO.Directory]::CreateDirectory((Join-Path $work 'desktop'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $work 'wow64\desktop'))
+    $notImage = Join-Path $work 'desktop\bc250d3d_zink.dll'
     [IO.File]::WriteAllText($notImage, 'not a PE image')
     $p = @(Test-OpenGlIcdFile -Path $notImage -Machine 0x8664)
     Check (($p.Count -eq 1) -and ($p[0] -match 'missing or not an image')) "a file that is no image is a finding ($($p -join '; '))"
@@ -128,23 +128,45 @@ try {
     # carries a component row naming it. Two fake package roots, files only (the switch probes paths, not images).
     $pkgBoth = Join-Path $work 'pkg-both'
     $pkgX64 = Join-Path $work 'pkg-x64'
-    foreach ($r in @($pkgBoth, $pkgX64)) { [void][IO.Directory]::CreateDirectory((Join-Path $r 'payload\opengl')); [IO.File]::WriteAllText((Join-Path $r 'payload\opengl\amdgpu_wddm_gl.dll'), 'x') }
+    foreach ($r in @($pkgBoth, $pkgX64)) {
+        [void][IO.Directory]::CreateDirectory((Join-Path $r 'payload\desktop'))
+        [IO.File]::WriteAllText((Join-Path $r 'payload\desktop\bc250d3d_zink.dll'), 'x')
+        [void][IO.Directory]::CreateDirectory((Join-Path $r 'payload\opengl'))
+        [IO.File]::WriteAllText((Join-Path $r 'payload\opengl\amdgpu_wddm_gl.dll'), 'x')
+    }
+    [void][IO.Directory]::CreateDirectory((Join-Path $pkgBoth 'payload\wow64\desktop'))
+    [IO.File]::WriteAllText((Join-Path $pkgBoth 'payload\wow64\desktop\bc250d3d_zink.dll'), 'x')
     [void][IO.Directory]::CreateDirectory((Join-Path $pkgBoth 'payload\wow64\opengl'))
     [IO.File]::WriteAllText((Join-Path $pkgBoth 'payload\wow64\opengl\amdgpu_wddm_gl.dll'), 'x')
     $swX64inX64 = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64') })) -PackageRoot $pkgX64
-    Check ((@(Get-OpenGlPayloadProblems -Switch $swX64inX64)).Count -eq 0) 'x64 registered and the x64 file carried: the payload matches the list'
+    Check ((@(Get-OpenGlPayloadProblems -Switch $swX64inX64)).Count -eq 0) 'x64 registered and the x64 unified Zink file carried: the payload matches the list'
     $swBothinBoth = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64', 'x86') })) -PackageRoot $pkgBoth
-    Check ((@(Get-OpenGlPayloadProblems -Switch $swBothinBoth)).Count -eq 0) 'both registered and both files carried: the payload matches the list'
-    # The negative controls, one for each half of the rule.
+    Check ((@(Get-OpenGlPayloadProblems -Switch $swBothinBoth)).Count -eq 0) 'both registered and both unified Zink files carried: the payload matches the list'
+    # Unified Zink DLLs in desktop/ and wow64/desktop/ also serve the desktop D3D10 fallback UMD, so carrying x86
+    # while registering x64 alone must NOT be falsely rejected (including DriverStore kmd/ paths).
+    $swX64inBothZink = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64') })) -PackageRoot $pkgBoth
+    Check ((@(Get-OpenGlPayloadProblems -Switch $swX64inBothZink)).Count -eq 0) 'unified Zink: carrying wow64/desktop/bc250d3d_zink.dll when architectures is [x64] is accepted'
+    $pkgDs = Join-Path $work 'pkg-ds'
+    [void][IO.Directory]::CreateDirectory((Join-Path $pkgDs 'payload\kmd\desktop'))
+    [void][IO.Directory]::CreateDirectory((Join-Path $pkgDs 'payload\kmd\wow64\desktop'))
+    [IO.File]::WriteAllText((Join-Path $pkgDs 'payload\kmd\desktop\bc250d3d_zink.dll'), 'x')
+    [IO.File]::WriteAllText((Join-Path $pkgDs 'payload\kmd\wow64\desktop\bc250d3d_zink32.dll'), 'x')
+    $swDsX64 = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64'); package_path = 'payload/kmd/desktop/bc250d3d_zink.dll'; package_path_wow = 'payload/kmd/wow64/desktop/bc250d3d_zink32.dll' })) -PackageRoot $pkgDs
+    Check ((@(Get-OpenGlPayloadProblems -Switch $swDsX64)).Count -eq 0) 'unified Zink DriverStore: x64-only registration with wow64/desktop/bc250d3d_zink32.dll present is accepted'
+    $swDsBoth = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64', 'x86'); package_path = 'payload/kmd/desktop/bc250d3d_zink.dll'; package_path_wow = 'payload/kmd/wow64/desktop/bc250d3d_zink32.dll' })) -PackageRoot $pkgDs
+    Check ((@(Get-OpenGlPayloadProblems -Switch $swDsBoth)).Count -eq 0) 'unified Zink DriverStore: x64+x86 registration with both DLLs present is accepted'
+    # Negative controls: missing registered architecture, and legacy dedicated opengl/ DLL carried without registration.
     $swBothinX64 = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64', 'x86') })) -PackageRoot $pkgX64
     $pb = @(Get-OpenGlPayloadProblems -Switch $swBothinX64)
-    Check (($pb.Count -eq 1) -and ($pb[0] -match 'the package has no payload/wow64/opengl/amdgpu_wddm_gl\.dll') -and ($pb[0] -match 'drop that architecture from opengl_icd\.architectures')) "a list that names x86 without the x86 file is a finding ($($pb -join '; '))"
-    $swX64inBoth = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x64') })) -PackageRoot $pkgBoth
+    Check (($pb.Count -eq 1) -and ($pb[0] -match 'the package has no payload/wow64/desktop/bc250d3d_zink\.dll') -and ($pb[0] -match 'drop that architecture from opengl_icd\.architectures')) "a list that names x86 without the x86 file is a finding ($($pb -join '; '))"
+    $legacyTable = @{ register = $true; architectures = @('x64'); package_path = 'payload/opengl/amdgpu_wddm_gl.dll'; package_path_wow = 'payload/wow64/opengl/amdgpu_wddm_gl.dll' }
+    $swX64inBoth = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table $legacyTable)) -PackageRoot $pkgBoth
     $pb = @(Get-OpenGlPayloadProblems -Switch $swX64inBoth)
-    Check (($pb.Count -eq 1) -and ($pb[0] -match 'carries payload/wow64/opengl/amdgpu_wddm_gl\.dll') -and ($pb[0] -match "add 'x86' to that list, or drop the files row")) "a package that carries an x86 ICD it does not register is a finding, and the finding names both ways out ($($pb -join '; '))"
-    $swX86inX64 = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $true; architectures = @('x86') })) -PackageRoot $pkgX64
+    Check (($pb.Count -eq 1) -and ($pb[0] -match 'carries payload/wow64/opengl/amdgpu_wddm_gl\.dll') -and ($pb[0] -match "add 'x86' to that list, or drop the files row")) "a legacy opengl/ package that carries an x86 ICD it does not register is a finding ($($pb -join '; '))"
+    $legacyX86Table = @{ register = $true; architectures = @('x86'); package_path = 'payload/opengl/amdgpu_wddm_gl.dll'; package_path_wow = 'payload/wow64/opengl/amdgpu_wddm_gl.dll' }
+    $swX86inX64 = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table $legacyX86Table)) -PackageRoot $pkgX64
     $pb = @(Get-OpenGlPayloadProblems -Switch $swX86inX64)
-    Check (($pb.Count -eq 2) -and (@($pb | Where-Object { $_ -match 'has no payload/wow64/opengl' }).Count -eq 1) -and (@($pb | Where-Object { $_ -match "carries payload/opengl/amdgpu_wddm_gl\.dll" }).Count -eq 1)) "both halves of the rule are reported together ($($pb -join '; '))"
+    Check (($pb.Count -eq 2) -and (@($pb | Where-Object { $_ -match 'has no payload/wow64/opengl' }).Count -eq 1) -and (@($pb | Where-Object { $_ -match "carries payload/opengl/amdgpu_wddm_gl\.dll" }).Count -eq 1)) "both halves of the legacy opengl/ rule are reported together ($($pb -join '; '))"
     # The bisect lever (register false) is held to neither rule: it registers nothing, takes an earlier install away,
     # and its files rows stay as they are.
     $swOffBoth = Get-OpenGlReleaseSwitch -Manifest (New-Switch (New-Table @{ register = $false; architectures = @('x64') })) -PackageRoot $pkgBoth
@@ -161,12 +183,12 @@ try {
     Write-OpenGlRegistration -ClassKey "$key\class" -Plan $workPlan
     # The two ICD files: a copy of a real x64 and x86 image each. They are no ICD, so the file findings stay two; the
     # value findings have to be gone.
-    Copy-Item -LiteralPath $host64 -Destination (Join-Path $work 'opengl\amdgpu_wddm_gl.dll')
-    Copy-Item -LiteralPath (Join-Path $env:windir 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') -Destination (Join-Path $work 'wow64\opengl\amdgpu_wddm_gl.dll')
+    Copy-Item -LiteralPath $host64 -Destination (Join-Path $work 'desktop\bc250d3d_zink.dll')
+    Copy-Item -LiteralPath (Join-Path $env:windir 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') -Destination (Join-Path $work 'wow64\desktop\bc250d3d_zink.dll')
     $p = @(Test-OpenGlRegistration @args0)
     Check ((@($p | Where-Object { $_ -match '^OpenGL' }).Count -eq 0) -and (@($p | Where-Object { $_ -match 'does not export' }).Count -eq 2)) "a complete registration leaves no registry finding ($($p -join '; '))"
     $back = (Get-ItemProperty -LiteralPath "$key\class")
-    Check ((@($back.OpenGLDriverName) -join '|') -eq (Join-Path $work 'opengl\amdgpu_wddm_gl.dll')) 'OpenGLDriverName survives the registry round trip'
+    Check ((@($back.OpenGLDriverName) -join '|') -eq (Join-Path $work 'desktop\bc250d3d_zink.dll')) 'OpenGLDriverName survives the registry round trip'
     Check (($back.OpenGLVersion -eq 1) -and ($back.OpenGLFlags -eq 1) -and ($back.OpenGLVersionWow -eq 1) -and ($back.OpenGLFlagsWow -eq 1)) 'the four numbers read back as 1'
     Check ((Get-Item -LiteralPath "$key\class").GetValueKind('OpenGLDriverName') -eq 'MultiString') 'OpenGLDriverName is a REG_MULTI_SZ'
     Check ((Get-Item -LiteralPath "$key\class").GetValueKind('OpenGLVersion') -eq 'DWord') 'OpenGLVersion is a REG_DWORD'
@@ -193,10 +215,10 @@ try {
     New-ItemProperty -LiteralPath "$key\x64" -Name OpenGLDriverNameWow -Value ([string[]]@('C:\Windows\System32\foreign.dll')) -PropertyType MultiString -Force | Out-Null
     $p = @(Test-OpenGlRegistration @args64)
     Check (@($p | Where-Object { $_ -match 'Wow' }).Count -eq 0) "another vendor's 32-bit registration on the same key is no finding of ours ($($p -join '; '))"
-    Remove-Item -LiteralPath (Join-Path $work 'wow64\opengl\amdgpu_wddm_gl.dll') -Force
+    Remove-Item -LiteralPath (Join-Path $work 'wow64\desktop\bc250d3d_zink.dll') -Force
     $p = @(Test-OpenGlRegistration @args64)
     Check (@($p | Where-Object { $_ -match 'wow64' }).Count -eq 0) 'a missing 32-bit ICD file is no finding: this release names none'
-    Copy-Item -LiteralPath (Join-Path $env:windir 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') -Destination (Join-Path $work 'wow64\opengl\amdgpu_wddm_gl.dll')
+    Copy-Item -LiteralPath (Join-Path $env:windir 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe') -Destination (Join-Path $work 'wow64\desktop\bc250d3d_zink.dll')
 
     'the restore plan of the uninstaller'
     $prev = @(
@@ -225,15 +247,15 @@ try {
     Check ((@($rp | Where-Object { $_.name -eq 'OpenGLFlags' })[0].action -eq 'keep')) 'a value that is not the one this release wrote is kept'
     # No record at all (an older release, or a state file that is gone): a name value that names the install root is
     # ours, anything else is kept.
-    $noRecord = @{ OpenGLDriverName = @((Join-Path $work 'opengl\amdgpu_wddm_gl.dll')); OpenGLDriverNameWow = @('C:\Windows\System32\foreign.dll') }
+    $noRecord = @{ OpenGLDriverName = @((Join-Path $work 'desktop\bc250d3d_zink.dll')); OpenGLDriverNameWow = @('C:\Windows\System32\foreign.dll') }
     $rp = @(Get-OpenGlRestorePlan -Previous @() -Wrote @() -Current $noRecord -InstallRoot $work)
     Check ((@($rp | Where-Object { $_.name -eq 'OpenGLDriverName' })[0].action -eq 'remove') -and (@($rp | Where-Object { $_.name -eq 'OpenGLDriverNameWow' })[0].action -eq 'keep')) 'without a record only a value that names the install root is ours'
     Check ((@($rp | Where-Object { $_.action -eq 'none' }).Count -eq 4)) 'a value that is not there needs no change'
     Check ((Format-OpenGlRestorePlan @(Get-OpenGlRestorePlan -Previous @() -Wrote @() -Current @{} -InstallRoot $work)) -eq 'nothing of ours') 'an empty key: nothing of ours'
     # Without a record the four numbers go with the name value of their own half, so an uninstall is symmetrical with
     # the install: all six values of our own registration go, not the two name values alone. A number alone is kept.
-    $noRecord2 = @{ OpenGLDriverName = @((Join-Path $work 'opengl\amdgpu_wddm_gl.dll')); OpenGLVersion = 1; OpenGLFlags = 1
-        OpenGLDriverNameWow = @((Join-Path $work 'wow64\opengl\amdgpu_wddm_gl.dll')); OpenGLVersionWow = 1; OpenGLFlagsWow = 1 }
+    $noRecord2 = @{ OpenGLDriverName = @((Join-Path $work 'desktop\bc250d3d_zink.dll')); OpenGLVersion = 1; OpenGLFlags = 1
+        OpenGLDriverNameWow = @((Join-Path $work 'wow64\desktop\bc250d3d_zink.dll')); OpenGLVersionWow = 1; OpenGLFlagsWow = 1 }
     $rp2 = @(Get-OpenGlRestorePlan -Previous @() -Wrote @() -Current $noRecord2 -InstallRoot $work)
     Check ((@($rp2 | Where-Object { $_.action -eq 'remove' }).Count -eq 6)) "without a record, all six values of our own registration go ($(@($rp2 | ForEach-Object { "$($_.name)=$($_.action)" }) -join ' '))"
     $noRecord3 = @{ OpenGLDriverName = @('C:\Windows\System32\foreign.dll'); OpenGLVersion = 1; OpenGLFlags = 3 }
@@ -271,7 +293,7 @@ try {
     $afterN = Read-RegistryValues "$key\narrow"
     Check ((@($afterN['OpenGLDriverNameWow']) -join '|') -eq 'C:\Windows\System32\otherdriver.dll') 'the 32-bit registration from before the install is back on the key'
     Check ((-not $afterN.ContainsKey('OpenGLVersionWow')) -and (-not $afterN.ContainsKey('OpenGLFlagsWow'))) 'the 32-bit numbers of the earlier install are gone'
-    Check (((@($afterN['OpenGLDriverName']) -join '|') -eq (Join-Path $work 'opengl\amdgpu_wddm_gl.dll')) -and ($afterN['OpenGLVersion'] -eq 1) -and ($afterN['OpenGLFlags'] -eq 1)) 'the three x64 values of this release are untouched by that step'
+    Check (((@($afterN['OpenGLDriverName']) -join '|') -eq (Join-Path $work 'desktop\bc250d3d_zink.dll')) -and ($afterN['OpenGLVersion'] -eq 1) -and ($afterN['OpenGLFlags'] -eq 1)) 'the three x64 values of this release are untouched by that step'
     # The negative control: the same narrowing on a key where the 32-bit registration is somebody else's leaves it.
     [void](New-Item -Path "$key\narrow-foreign" -Force)
     New-ItemProperty -LiteralPath "$key\narrow-foreign" -Name OpenGLDriverNameWow -Value ([string[]]@('C:\Windows\System32\foreign.dll')) -PropertyType MultiString -Force | Out-Null
@@ -340,7 +362,7 @@ try {
     Write-OpenGlRestore -ClassKey "$key\record" -Plan $rpLost
     $afterLost = Read-RegistryValues "$key\record"
     Check ((@($script:OpenGlValueNames | Where-Object { ($_ -like '*Wow') -and $afterLost.ContainsKey($_) }).Count -eq 0)) 'no 32-bit value is left naming the file that run deletes'
-    Check ((@($afterLost['OpenGLDriverName']) -join '|') -eq (Join-Path $work 'opengl\amdgpu_wddm_gl.dll')) 'the x64 registration is untouched by that step'
+    Check ((@($afterLost['OpenGLDriverName']) -join '|') -eq (Join-Path $work 'desktop\bc250d3d_zink.dll')) 'the x64 registration is untouched by that step'
     # And the uninstaller of that install takes its own three x64 values away instead of restoring them.
     $rpLostUn = @(Get-OpenGlRestorePlan -Previous $recLost -Wrote @($plan64 | ForEach-Object { [pscustomobject]@{ name = $_.name; value = $_.value } }) -Current $afterLost -InstallRoot $work)
     Check ((@($rpLostUn | Where-Object { $_.action -eq 'remove' }).Count -eq 3) -and (@($rpLostUn | Where-Object { $_.action -eq 'none' }).Count -eq 3) -and (@($rpLostUn | Where-Object { $_.action -eq 'restore' }).Count -eq 0)) "the uninstaller of that install removes its own three values ($(Format-OpenGlRestorePlan $rpLostUn))"
@@ -369,7 +391,7 @@ $un = [IO.File]::ReadAllText((Join-Path $Installer 'uninstall.ps1'))
 Check ($src -match 'Get-OpenGlReleaseSwitch -Manifest \$script:Manifest -PackageRoot \$package') 'install.ps1 takes the switch from the manifest of the package'
 Check ($src -match 'throw "manifest\.json registers the OpenGL ICD for \$\(@\(\$gl\.architectures\) -join '' and ''\), but this package has no') 'install.ps1 refuses a package that registers an architecture without carrying its file'
 Check ($src -match 'Get-OpenGlArchFiles -Switch \$gl\) \| Where-Object \{ -not \$_\.present \}') 'the refusal walks the architecture list, so a package that lists x86 without the x86 file is refused'
-Check ($src -match 'if \(\$gl\.register_x64 -and -not \$driverStoreUmd\) \{ \$dirs \+= \$gl\.payload_dir \}') 'only a legacy x64 OpenGL package copies its ICD to Program Files'
+Check ($src -match 'if \(\$gl\.register_x64 -and -not \$driverStoreUmd -and \(\$gl\.payload_dir -eq ''opengl''\)\) \{ \$dirs \+= \$gl\.payload_dir \}') 'only a legacy x64 dedicated opengl/ package copies a separate opengl directory to Program Files'
 Check (($src -match 'Get-OpenGlUnregisteredValueNames -Switch \$gl') -and ($src -match '-Names \$glOff')) 'install.ps1 takes away the values of an architecture it does not register'
 # The record of the release installed here, read before this run replaces it: it is the only exact answer to
 # whether the values of the other architecture are ours.
@@ -423,7 +445,9 @@ if ($Package) {
             $p = @(Test-OpenGlIcdFile -Path $f.source -Machine $f.machine)
             Check ($p.Count -eq 0) "$($f.package_path): $($f.arch), machine and every Drv entry point ($($p -join '; '))"
         }
-        if (-not $s.register_x86) {
+        $pbPkg = @(Get-OpenGlPayloadProblems -Switch $s)
+        Check ($pbPkg.Count -eq 0) "package payload matches opengl_icd.architectures ($($pbPkg -join '; '))"
+        if ((-not $s.register_x86) -and ($s.package_path_wow -match '^payload/(?:kmd/)?wow64/opengl/')) {
             Check (-not (Test-Path -LiteralPath $s.source_wow)) "this release registers x64 alone, so the package carries no $($s.package_path_wow)"
         }
     }
