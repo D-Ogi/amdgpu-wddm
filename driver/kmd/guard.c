@@ -1476,33 +1476,45 @@ void GuardLogKeep(void)
 }
 
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-// One recording of access_record.c: access-<UTC>-<entry>.bin in the same directory, the header and then the records.
-// Each recording gets a file of its own, so a second start of a device is a second file. An existing name is an
-// error and never overwritten. The result goes to KeepStatus as well, for a driver that is unloaded right after.
-NTSTATUS GuardKeepAccessFile(_In_z_ const char* Entry, _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
-                             _In_reads_bytes_(RecordBytes) const void* Records, ULONG RecordBytes)
+// All the bytes, or an error: ZwWriteFile can end with success before it wrote all of them.
+static NTSTATUS KeepWriteAll(HANDLE File, LONGLONG Offset, _In_reads_bytes_(Bytes) const void* Data, ULONG Bytes)
+{
+    IO_STATUS_BLOCK io = {0};
+    LARGE_INTEGER offset;
+    NTSTATUS status;
+
+    offset.QuadPart = Offset;
+    status = ZwWriteFile(File, NULL, NULL, NULL, &io, (PVOID)Data, Bytes, &offset, NULL);
+    return NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status;
+}
+
+// One binary file in the same directory: <Kind>-<UTC>-<Entry>.bin, the header and then the body. Each call makes a
+// file of its own, so a second start of a device is a second file. An existing name is an error and never
+// overwritten. Success: all the bytes are written and flushed. After an error a part of the file can be there. The
+// result goes to KeepStatus as well, for a driver that is unloaded right after.
+NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
+                         _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
+                         _In_reads_bytes_opt_(BodyBytes) const void* Body, ULONG BodyBytes)
 {
     WCHAR name[80];
     IO_STATUS_BLOCK io;
     HANDLE directory, file = NULL;
-    LARGE_INTEGER now, offset;
+    LARGE_INTEGER now;
     TIME_FIELDS t;
     NTSTATUS status;
 
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     status = KeepOpenDirectory(&directory);
     if (NT_SUCCESS(status)) {
         KeQuerySystemTime(&now);
         RtlTimeToTimeFields(&now, &t);
-        status = RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"access-%04d%02d%02d-%02d%02d%02d-%03d-%hs.bin",
+        status = RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"%hs-%04d%02d%02d-%02d%02d%02d-%03d-%hs.bin", Kind,
                                      t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, t.Milliseconds, Entry);
         if (NT_SUCCESS(status)) status = KeepOpenFile(directory, name, FILE_CREATE, &file);
         ZwClose(directory);
         if (NT_SUCCESS(status)) {
-            offset.QuadPart = 0;
-            status = ZwWriteFile(file, NULL, NULL, NULL, &io, (PVOID)Header, HeaderBytes, &offset, NULL);
-            offset.QuadPart = HeaderBytes;
-            if (NT_SUCCESS(status) && RecordBytes != 0)
-                status = ZwWriteFile(file, NULL, NULL, NULL, &io, (PVOID)Records, RecordBytes, &offset, NULL);
+            status = KeepWriteAll(file, 0, Header, HeaderBytes);
+            if (NT_SUCCESS(status) && BodyBytes != 0) status = KeepWriteAll(file, HeaderBytes, Body, BodyBytes);
             if (NT_SUCCESS(status)) status = ZwFlushBuffersFile(file, &io);
             ZwClose(file);
         }

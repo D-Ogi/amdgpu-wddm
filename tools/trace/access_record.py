@@ -30,7 +30,8 @@ An access passes when one rule holds all of its bytes, so a rule with one place 
 unmaps, the memory ranges themselves and a mapping that is older than the recording need no rule. A recording that lost
 records, or that can miss an older mapping, never passes.
 
-`summary --image` takes the names of the functions from the PDB in the directory of the image. It starts the
+`summary --image` takes the names of the functions from the PDB in the directory of the image. The image must be the
+build that made the recording: the header of the file has its time stamp and its size. The command starts the
 llvm-symbolizer of the newest toolchain/llvm-<version> in the workspace (BC250_ROOT, or the directory that holds the
 repository), else the one on the PATH."""
 import argparse
@@ -44,7 +45,7 @@ from pathlib import Path
 
 MAGIC = 0x43434142
 VERSION = 1
-HEADER = struct.Struct("<8I Q 24s")
+HEADER = struct.Struct("<10I Q 24s")
 RECORD = struct.Struct("<I 4B 2I 2Q")
 KINDS = {1: "read", 2: "write", 3: "port-read", 4: "port-write", 5: "config-read", 6: "config-write", 7: "bus-data",
          8: "map", 9: "map-bytes", 10: "unmap", 11: "stall", 12: "sleep", 13: "physical-copy", 14: "range"}
@@ -54,7 +55,7 @@ RULED = ("read", "write", "map", "physical-copy", "config-read", "config-write",
 AMD_RANGES = ("BAR0", "BAR2", "BAR5")
 READS = ("read", "port-read", "config-read", "bus-data")
 
-Header = namedtuple("Header", "records lost maps_lost status driver begin entry")
+Header = namedtuple("Header", "records lost maps_lost status driver build begin entry")   # build: see build_of
 Access = namedtuple("Access", "index thread kind width irql processor time site place value")
 
 
@@ -65,13 +66,14 @@ class Recording:
         data = Path(path).read_bytes()
         if len(data) < HEADER.size:
             raise ValueError(f"{path}: {len(data)} bytes, no header")
-        magic, version, size, count, lost, maps_lost, status, driver, begin, entry = HEADER.unpack_from(data)
+        magic, version, size, count, lost, maps_lost, status, driver, stamp, image, begin, entry = HEADER.unpack_from(data)
         if magic != MAGIC or version != VERSION or size != RECORD.size:
             raise ValueError(f"{path}: not a recording of version {VERSION}")
         if len(data) != HEADER.size + count * RECORD.size:
             raise ValueError(f"{path}: {len(data)} bytes, {count} records need {HEADER.size + count * RECORD.size}")
         self.path = str(path)
-        self.header = Header(count, lost, maps_lost, status, driver, begin, entry.split(b"\0")[0].decode("ascii"))
+        self.header = Header(count, lost, maps_lost, status, driver, (stamp, image), begin,
+                             entry.split(b"\0")[0].decode("ascii"))
         self.ranges = []                        # (physical, bytes, name)
         self.older = []                         # (physical, bytes) of the mappings from before the recording
         self.mappings = []                      # the same for the ones of this entry, in their order
@@ -271,6 +273,15 @@ def symbolizer():
                key=lambda tool: [int(number) for number in re.findall(r"\d+", tool.parents[1].name)])
 
 
+def build_of(image):
+    """TimeDateStamp and SizeOfImage of a driver file. A recording has the ones of the driver that made it."""
+    data = Path(image).read_bytes()
+    at = struct.unpack_from("<I", data, 0x3C)[0] if data[:2] == b"MZ" and len(data) >= 0x40 else len(data)
+    if data[at:at + 4] != b"PE\0\0" or len(data) < at + 84:
+        raise ValueError(f"{image}: no driver image")
+    return struct.unpack_from("<I", data, at + 8) + struct.unpack_from("<I", data, at + 80)
+
+
 def functions(image, sites):
     """The function of each place, from the PDB in the directory of the image. No name at all: a line on stderr says why."""
     if not sites:
@@ -292,7 +303,10 @@ def functions(image, sites):
 
 def summary(recording, image=None):
     h = recording.header
-    yield f"{h.entry}: status 0x{h.status:08X}, {h.records} records, {holes(h)}, driver 0x{h.driver:X}"
+    if image and build_of(image) != h.build:
+        raise ValueError(f"{image}: not the build of the recording, so its functions are at other places")
+    yield (f"{h.entry}: status 0x{h.status:08X}, {h.records} records, {holes(h)}, driver 0x{h.driver:X}, "
+           f"image 0x{h.build[0]:X} of 0x{h.build[1]:X} bytes")
     for physical, size, name in recording.ranges:
         yield f"range {name}: 0x{physical:X}, 0x{size:X} bytes"
     for title, mappings in (("mapped before:", recording.older), ("mapping", recording.mappings),

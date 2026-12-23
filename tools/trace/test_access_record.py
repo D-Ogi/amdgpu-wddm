@@ -17,6 +17,7 @@ import access_record as ar  # noqa: E402
 
 KIND = {name: number for number, name in ar.KINDS.items()}
 CPU = 0xFFFFA00012340000
+BUILD = (0x9A3F0D21, 0x31C000)      # TimeDateStamp and SizeOfImage of the driver
 BAR5 = 0xFE800000
 AMD = [(0x880000000, 0x10000000), (0xFE600000, 0x200000), (BAR5, 0x80000)]
 
@@ -47,7 +48,7 @@ class File:
     def bytes(self):
         lost, maps_lost, status, entry = self.head
         head = ar.HEADER.pack(ar.MAGIC, ar.VERSION, ar.RECORD.size, len(self.rows), lost, maps_lost, status, 0x70D8,
-                              0x01DC000000000000, entry.encode())
+                              *BUILD, 0x01DC000000000000, entry.encode())
         return head + b"".join(self.rows)
 
 
@@ -81,7 +82,7 @@ class Format(Case):
         for other in ("magic", "version", "capacity", "maps"):
             named.pop(other, None)
         self.assertEqual(named, {name: number for number, name in ar.KINDS.items()})
-        self.assertEqual((ar.RECORD.size, ar.HEADER.size), (32, 64))
+        self.assertEqual((ar.RECORD.size, ar.HEADER.size), (32, 72))
 
     def test_a_damaged_file_is_refused(self):
         good = File().map().read(0).bytes()
@@ -344,13 +345,24 @@ class CommandLine(Case):
 class Names(Case):
     """The functions that `summary --image` prints. The tool is a stand-in: its path and its answer count here."""
 
-    def ask(self, answer, call=lambda: ar.functions("driver.sys", [0x1000, 0x2000]), root=""):
+    def image(self, stamp=BUILD[0], size=BUILD[1], cut=0x100):
+        """The begin of a driver file."""
+        data = bytearray(0x100)
+        data[:2], data[0x80:0x84] = b"MZ", b"PE\0\0"
+        struct.pack_into("<I", data, 0x3C, 0x80)
+        struct.pack_into("<I", data, 0x88, stamp)
+        struct.pack_into("<I", data, 0xD0, size)
+        path = Path(self.directory.name) / "built.sys"
+        path.write_bytes(data[:cut])
+        return str(path)
+
+    def ask(self, answer, call=lambda: ar.functions("driver.sys", [0x1000, 0x2000]), root="", image="driver.sys"):
         """What `call` returns and prints, stderr, and the path of the tool that it started."""
         out, error, tools = io.StringIO(), io.StringIO(), []
 
         def run(command, **more):
             tools.append(command[0])
-            self.assertEqual((command[1], more["input"]), ("--obj=driver.sys", "0x1000\n0x2000\n"))
+            self.assertEqual((command[1], more["input"]), (f"--obj={image}", "0x1000\n0x2000\n"))
             if isinstance(answer, Exception):
                 raise answer
             return subprocess.CompletedProcess(command, 0, *(answer if isinstance(answer, tuple) else (answer, "")))
@@ -388,12 +400,23 @@ class Names(Case):
             self.assertIn(reason, error)
 
     def test_summary_prints_the_names(self):
-        path = self.path(File().map().read(4, site=0x1000).write(8, site=0x2000))
+        path, image = self.path(File().map().read(4, site=0x1000).write(8, site=0x2000)), self.image()
         code, out, _, _ = self.ask("Bc250StartDevice\npnp.c:10:0\n\n??\n??:0:0\n\n",
-                                   lambda: ar.main(["summary", path, "--image", "driver.sys"]))
+                                   lambda: ar.main(["summary", path, "--image", image]), image=image)
         self.assertEqual(code, 0)
+        self.assertIn("driver 0x70D8, image 0x9A3F0D21 of 0x31C000 bytes\n", out)
         self.assertRegex(out, r"read32 BAR5\+0x4 .* from Bc250StartDevice\n")
         self.assertRegex(out, r"write32 BAR5\+0x8 .* from \+0x2000\n")
+
+    def test_the_names_of_another_build_are_refused(self):
+        path = self.path(File().map().read(4))
+        for wrong, reason in (({"stamp": BUILD[0] + 1}, "not the build of the recording"),
+                              ({"size": BUILD[1] + 0x1000}, "not the build of the recording"),
+                              ({"cut": 0xD3}, "no driver image"), ({"cut": 0x20}, "no driver image"), ({"cut": 0}, "no driver image")):
+            image = self.image(**wrong)
+            code, out, error, tools = self.ask("", lambda: ar.main(["summary", path, "--image", image]))
+            self.assertEqual((code, out, error.count("\n"), tools), (2, "", 1, []), wrong)
+            self.assertIn(reason, error)
 
 
 if __name__ == "__main__":

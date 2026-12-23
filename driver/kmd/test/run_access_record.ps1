@@ -1,4 +1,5 @@
-# The recorder of hardware accesses on the host: driver/kmd/access_record.c, access_record.h and access_hook.h.
+# The recorder of hardware accesses on the host: driver/kmd/access_record.c, access_record.h and access_hook.h, and the
+# writer of its files, GuardKeepBinary of driver/kmd/guard.c.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_access_record.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]
 #
@@ -19,13 +20,19 @@
 #   gone     an unmap of an address that is not in the table takes one off the count of the mappings without a place
 #   early    a copy of physical memory is recorded before Windows made it
 #   foreign  a start for another device object changes the interface of the adapter that runs
+#   short    a write that ends with success before its last byte counts as a complete one
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out=(Resolve-Path $Out).Path;$env:TEMP=$Out;$env:TMP=$Out
 $source=(Get-Content -Raw "$repo/driver/kmd/access_record.c").Replace("`r`n","`n")
+$guard=(Get-Content -Raw "$repo/driver/kmd/guard.c").Replace("`r`n","`n")
+$ordinal=[StringComparison]::Ordinal
+$first=$guard.IndexOf('static NTSTATUS KeepWriteAll(',$ordinal);$last=$guard.IndexOf("`nNTSTATUS GuardKeepBinary(",$ordinal)
+if($first -lt 0 -or $last -lt $first){throw 'guard.c has no KeepWriteAll with GuardKeepBinary after it'}
+$writer=$guard.Substring($first,$guard.IndexOf("`n}`n",$last,$ordinal)+3-$first)
 function Edit([string]$Text,[string]$Old,[string]$New) {
     if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}
     return $Text.Replace($Old,$New)
@@ -47,11 +54,14 @@ switch($Mutation) {
     'gone'    {$source=Edit $source 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;' 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0; else if (g_Access.MapsLost != 0) g_Access.MapsLost--;'}
     'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return status;`n" "    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
+    'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
-if($template.Split(@('/* ACTUAL_RECORDER */'),[StringSplitOptions]::None).Count -ne 2){throw 'The test has no single place for the source'}
-[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_RECORDER */',$source))
+foreach($place in '/* ACTUAL_RECORDER */','/* ACTUAL_WRITER */'){
+    if($template.Split(@($place),[StringSplitOptions]::None).Count -ne 2){throw "The test has no single place $place"}
+}
+[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_WRITER */',$writer).Replace('/* ACTUAL_RECORDER */',$source))
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"

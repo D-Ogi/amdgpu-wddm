@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* Host test of the recorder of hardware accesses: access_record.c and access_hook.h with stand-ins for the kernel.
- * The runner puts the real source in at ACTUAL_RECORDER. The stand-ins behind the hook hold a small machine: some
- * registers, ports and configuration words, so a wrong value or a wrong order of access and record shows here. */
+/* Host test of the recorder of hardware accesses: access_record.c, access_hook.h and the writer of its files in guard.c
+ * with stand-ins for the kernel. The runner puts the real source in at ACTUAL_RECORDER and ACTUAL_WRITER. The stand-ins
+ * behind the hook hold a small machine: some registers, ports and configuration words, so a wrong value or a wrong
+ * order of access and record shows here. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <intrin.h>
@@ -177,27 +178,89 @@ static void GuardLog(const char* format, ...)
 }
 
 #include "access_record.h"
-/* ---- the files ------------------------------------------------------------------------------------------------- */
-typedef struct { char Name[24]; BC250_ACCESS_HEADER Head; BC250_ACCESS_RECORD* Records; } SAVED;
+/* ---- the files: the calls of Windows below the writer of guard.c -------------------------------------------------- */
+typedef struct { NTSTATUS Status; ULONG_PTR Information; } IO_STATUS_BLOCK;
+typedef struct { SHORT Year, Month, Day, Hour, Minute, Second, Milliseconds, Weekday; } TIME_FIELDS;
+typedef struct {
+    WCHAR Path[80]; char Name[24];      /* of the file, and the entry in it */
+    BC250_ACCESS_HEADER Head; BC250_ACCESS_RECORD* Records;
+    unsigned Writes; BOOL Flushed;
+} SAVED;
+#define PASSIVE_LEVEL 0
+#define FILE_CREATE 2u
+#define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184L)
+#define STATUS_UNEXPECTED_IO_ERROR ((NTSTATUS)0xC00000E9L)
+#define LOGS ((HANDLE)(ULONG_PTR)0x10)
 static SAVED files[64];
 static unsigned fileCount;
-static NTSTATUS fileAnswer;
-static NTSTATUS GuardKeepAccessFile(const char* entry, const void* head, ULONG headBytes, const void* records, ULONG bytes)
-{
-    SAVED* f = &files[fileCount++ % 64];
-    CHECK(headBytes == sizeof(BC250_ACCESS_HEADER));
-    CHECK(records != NULL);             /* the buffer is still the one of this recording */
-    if (records == NULL) return fileAnswer;
-    strcpy_s(f->Name, sizeof(f->Name), entry);
-    f->Head = *(const BC250_ACCESS_HEADER*)head;
-    CHECK(bytes == f->Head.Records * sizeof(BC250_ACCESS_RECORD));
-    free(f->Records);
-    f->Records = (BC250_ACCESS_RECORD*)malloc(bytes + 1);
-    if (f->Records == NULL) abort();
-    memcpy(f->Records, records, bytes);
-    return fileAnswer;
-}
+static int openHandles;
+static NTSTATUS keptStatus;             /* the last value for the registry */
+static NTSTATUS directoryAnswer, createAnswer, flushAnswer;
+static unsigned badWrite;               /* 1 the header, 2 the records: this write ends with writeAnswer, */
+static NTSTATUS writeAnswer;            /* and with one byte less when that is a success */
 static void ForgetFiles(void) { fileCount = 0; }
+static NTSTATUS KeepOpenDirectory(HANDLE* directory)
+{
+    CHECK(irqlNow == PASSIVE_LEVEL);
+    if (!NT_SUCCESS(directoryAnswer)) return directoryAnswer;
+    *directory = LOGS; openHandles++;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS KeepOpenFile(HANDLE directory, PCWSTR name, ULONG disposition, HANDLE* file)
+{
+    SAVED* f = &files[fileCount % 64];
+    const WCHAR* entry = wcsrchr(name, L'-');
+    CHECK(directory == LOGS && disposition == FILE_CREATE && entry != NULL);
+    if (!NT_SUCCESS(createAnswer)) return createAnswer;
+    fileCount++; openHandles++;
+    free(f->Records); memset(f, 0, sizeof(*f));
+    wcscpy_s(f->Path, RTL_NUMBER_OF(f->Path), name);
+    if (entry != NULL) sprintf_s(f->Name, sizeof(f->Name), "%.*ls", (int)wcscspn(entry + 1, L"."), entry + 1);
+    *file = f;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS ZwWriteFile(HANDLE file, void* event, void* apc, void* apcContext, IO_STATUS_BLOCK* io, PVOID data,
+                            ULONG bytes, LARGE_INTEGER* offset, ULONG* key)
+{
+    SAVED* f = (SAVED*)file;
+    BOOL bad = ++f->Writes == badWrite;
+    ULONG came = bad ? bytes - 1 : bytes;
+    (void)event; (void)apc; (void)apcContext; (void)key;
+    if (bad && !NT_SUCCESS(writeAnswer)) return writeAnswer;
+    if (f->Writes == 1) {
+        CHECK(offset->QuadPart == 0 && bytes == sizeof(f->Head));
+        memcpy(&f->Head, data, came);
+    } else {
+        CHECK(f->Writes == 2 && offset->QuadPart == sizeof(f->Head) && data != NULL);
+        CHECK(bytes == f->Head.Records * sizeof(BC250_ACCESS_RECORD));
+        f->Records = (BC250_ACCESS_RECORD*)malloc(bytes);
+        if (f->Records == NULL) abort();
+        if (data != NULL) memcpy(f->Records, data, came);
+    }
+    io->Status = STATUS_SUCCESS; io->Information = came;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS ZwFlushBuffersFile(HANDLE file, IO_STATUS_BLOCK* io)
+{ (void)io; ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
+static NTSTATUS ZwClose(HANDLE handle) { (void)handle; openHandles--; return STATUS_SUCCESS; }
+static void KeepStatus(NTSTATUS status) { keptStatus = status; }
+static void RtlTimeToTimeFields(const LARGE_INTEGER* time, TIME_FIELDS* t)
+{
+    FILETIME file = {time->LowPart, (DWORD)time->HighPart};
+    SYSTEMTIME s;
+    CHECK(FileTimeToSystemTime(&file, &s));
+    t->Year = (SHORT)s.wYear; t->Month = (SHORT)s.wMonth; t->Day = (SHORT)s.wDay;
+    t->Hour = (SHORT)s.wHour; t->Minute = (SHORT)s.wMinute; t->Second = (SHORT)s.wSecond;
+    t->Milliseconds = (SHORT)s.wMilliseconds; t->Weekday = (SHORT)s.wDayOfWeek;
+}
+static NTSTATUS RtlStringCchPrintfW(WCHAR* to, size_t count, const WCHAR* format, ...)
+{
+    va_list a;
+    int n;
+    va_start(a, format); n = _vsnwprintf_s(to, count, _TRUNCATE, format, a); va_end(a);
+    return n < 0 ? (NTSTATUS)0x80000005L : STATUS_SUCCESS;
+}
+/* ACTUAL_WRITER */
 
 /* ---- the driver: entries that a scenario fills -------------------------------------------------------------------- */
 typedef void (*BODY)(void);
@@ -295,6 +358,7 @@ static void EveryForm(void)
     interval.QuadPart = -10000;
     CHECK(NT_SUCCESS(KeDelayExecutionThread(KernelMode, FALSE, &interval)));
 }
+static void EveryFormAtDispatch(void) { irqlNow = DISPATCH_LEVEL; EveryForm(); irqlNow = PASSIVE_LEVEL; }
 static void FailedReads(void)
 {
     MM_COPY_ADDRESS source;
@@ -371,7 +435,8 @@ static void RefusedAdd(void)
     CHECK(fileCount == 1 && strcmp(files[0].Name, "add") == 0 && strcmp(files[0].Head.Entry, "add") == 0);
     CHECK(files[0].Head.Records == 0 && files[0].Head.Lost == 0 && files[0].Head.Status == (ULONG)STATUS_NOT_SUPPORTED);
     CHECK(files[0].Head.Magic == BC250_ACCESS_MAGIC && files[0].Head.Version == BC250_ACCESS_VERSION &&
-          files[0].Head.RecordBytes == 32 && sizeof(BC250_ACCESS_RECORD) == 32 && sizeof(BC250_ACCESS_HEADER) == 64);
+          files[0].Head.RecordBytes == 32 && sizeof(BC250_ACCESS_RECORD) == 32 && sizeof(BC250_ACCESS_HEADER) == 72);
+    CHECK(wcscmp(files[0].Path, L"access-20250728-204131-427-add.bin") == 0 && files[0].Flushed && keptStatus == STATUS_SUCCESS);
 }
 
 static void EachForm(void)
@@ -384,12 +449,14 @@ static void EachForm(void)
     image = (const UCHAR*)GetModuleHandleA(NULL);
     nt = (IMAGE_NT_HEADERS*)(image + ((IMAGE_DOS_HEADER*)image)->e_lfanew);
     ForgetFiles(); recorded = &g_Access.Next;
-    config[4] = 0xFE80000C; irqlNow = DISPATCH_LEVEL;
-    startBody = EveryForm; startAnswer = STATUS_SUCCESS;
+    config[4] = 0xFE80000C;
+    startBody = EveryFormAtDispatch; startAnswer = STATUS_SUCCESS;
     CHECK(Start() == STATUS_SUCCESS);
-    recorded = NULL; irqlNow = 0;
+    recorded = NULL;
     CHECK(given != &interfaceOfWindows && given->Size == sizeof(DXGKRNL_INTERFACE) && given->Last == (void*)7);
     CHECK(fileCount == 1 && strcmp(files[0].Name, "start") == 0 && files[0].Head.MapsLost == 0);
+    CHECK(files[0].Head.ImageStamp == nt->FileHeader.TimeDateStamp && nt->FileHeader.TimeDateStamp != 0);
+    CHECK(files[0].Head.ImageBytes == nt->OptionalHeader.SizeOfImage);
     CHECK(IS(0, 0, BC250_ACCESS_RANGE, 0, 0x880000000ull, 0x10000000)); at++;
     CHECK(IS(0, 1, BC250_ACCESS_RANGE, 0, 0xFE600000, 0x200000)); at++;
     CHECK(IS(0, 2, BC250_ACCESS_RANGE, 0, BAR5, 0x80000)); at++;
@@ -532,10 +599,36 @@ static void Failures(void)
     CHECK(Start() == STATUS_SUCCESS && storesTotal == 5 && fileCount == 0);
     poolFails = FALSE; stopBody = Unmap; AccessStopDevice(NULL); stopBody = NULL;
     CHECK(fileCount == 1);
-    /* A file that is not written is in the log, and it changes no answer. */
-    fileAnswer = (NTSTATUS)0xC000007FL; startBody = NULL;
-    CHECK(Start() == STATUS_SUCCESS && strstr(lastLog, "0xC000007F") != NULL);
-    fileAnswer = STATUS_SUCCESS;
+}
+
+/* A file that is not complete is an error in the log and in the registry, also when Windows calls the short write a
+ * success. It changes no answer of the driver. */
+static void Unwritten(NTSTATUS result, unsigned written)
+{
+    char text[24];
+    ForgetFiles();
+    startBody = ReadOne;
+    CHECK(Start() == STATUS_SUCCESS);
+    sprintf_s(text, sizeof(text), "file 0x%08lX", result);
+    CHECK(strstr(lastLog, text) != NULL && keptStatus == result && openHandles == 0);
+    CHECK((fileCount == 0 ? 0 : files[0].Writes) == written && (fileCount == 0 || files[0].Flushed == NT_SUCCESS(result)));
+    directoryAnswer = createAnswer = flushAnswer = writeAnswer = STATUS_SUCCESS; badWrite = 0; startBody = NULL;
+}
+static void FilesThatFail(void)
+{
+    BC250_ACCESS_HEADER head = {0};
+    badWrite = 1; Unwritten(STATUS_UNEXPECTED_IO_ERROR, 1);
+    badWrite = 2; Unwritten(STATUS_UNEXPECTED_IO_ERROR, 2);
+    badWrite = 1; writeAnswer = (NTSTATUS)0xC000007FL; Unwritten(writeAnswer, 1);       /* STATUS_DISK_FULL */
+    badWrite = 2; writeAnswer = (NTSTATUS)0xC000007FL; Unwritten(writeAnswer, 2);
+    flushAnswer = (NTSTATUS)0xC0000185L; Unwritten(flushAnswer, 2);                     /* STATUS_IO_DEVICE_ERROR */
+    createAnswer = (NTSTATUS)0xC0000035L; Unwritten(createAnswer, 0);                   /* the name is there already */
+    directoryAnswer = STATUS_INVALID_DEVICE_STATE; Unwritten(directoryAnswer, 0);
+    Unwritten(STATUS_SUCCESS, 2);
+    ForgetFiles(); irqlNow = 1;
+    CHECK(GuardKeepBinary("access", "start", &head, sizeof(head), NULL, 0) == STATUS_INVALID_DEVICE_STATE);
+    irqlNow = PASSIVE_LEVEL;
+    CHECK(fileCount == 0 && openHandles == 0);
 }
 
 /* More mappings than the table holds. The count in the header has the older ones that a recording cannot name, and only
@@ -726,13 +819,14 @@ int main(void)
     ForeignStart();
     Nested();
     Failures();
+    FilesThatFail();
     MappingsBeyondTheTable();
     Full();
     Threads();
     MappingsAtTheBegin();
     MappingAtTheEnd();
     StuckWriter();
-    CHECK(dpcAskedBelow == 0);
+    CHECK(dpcAskedBelow == 0 && openHandles == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

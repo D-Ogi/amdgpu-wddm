@@ -882,10 +882,18 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject);
 void GuardLabReadAllocLog(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardLabAllocLogMiB(void);
 // Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
-// PnP entry leaves a file with its hardware accesses. GuardKeepAccessFile writes one such file, PASSIVE_LEVEL.
+// PnP entry leaves a file with its hardware accesses.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
-NTSTATUS GuardKeepAccessFile(_In_z_ const char* Entry, _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
-                             _In_reads_bytes_(RecordBytes) const void* Records, ULONG RecordBytes);
+// Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
+// Success only when all the bytes are written. Above PASSIVE_LEVEL it writes nothing and returns
+// STATUS_INVALID_DEVICE_STATE.
+_IRQL_requires_(PASSIVE_LEVEL)
+NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
+                         _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
+                         _In_reads_bytes_opt_(BodyBytes) const void* Body, ULONG BodyBytes);
+// Lab flavour only (access_record.c): the build of the running image, TimeDateStamp and SizeOfImage of its PE header.
+// The stamp comes from the content of the image (/Brepro), and a signature changes neither of the two. PASSIVE_LEVEL.
+void AccessImage(_Out_ ULONG* Stamp, _Out_ ULONG* Bytes);
 ULONGLONG GuardLabCommitPagingRingStart(void);
 extern unsigned long long bc250_sdma_lab_ring_start;    // shim/bc250_sdma.c, consumed at the SDMA0 bring-up
 extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 only in a lab control run

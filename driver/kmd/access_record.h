@@ -64,6 +64,7 @@ typedef struct _BC250_ACCESS_HEADER {
                                             /* still lives can be missing here, and its addresses then have no range */
     unsigned Status;                        /* the NTSTATUS that the entry returned */
     unsigned DriverVersion;
+    unsigned ImageStamp, ImageBytes;        /* TimeDateStamp and SizeOfImage of the driver image: which build it was */
     unsigned long long Begin;               /* system time, 100 ns units since 1601 (UTC) */
     char Entry[24];                         /* "add", "start", "stop", "remove", "release" */
 } BC250_ACCESS_HEADER;

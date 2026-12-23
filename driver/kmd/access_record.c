@@ -2,7 +2,7 @@
 //
 // access_hook.h sends each access of the driver through a function here. The table of a lab image names the Access*
 // entries at the end of this file in place of the PnP entries of pnp.c. Each of them opens a recording, calls the
-// entry of pnp.c, and writes what it did to a file in the Logs folder of the driver (guard.c GuardKeepAccessFile).
+// entry of pnp.c, and writes what it did to a file in the Logs folder of the driver (guard.c GuardKeepBinary).
 // One device life leaves the files add, start, stop and remove. A failed start that stops the device, and a remove
 // that does so, have the stop in their own file. While one recording is open, another entry gets no file, and its
 // accesses are in the open one.
@@ -16,6 +16,7 @@
 
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 #include <intrin.h>
+#include <ntimage.h>
 #include <ntstrsafe.h>
 #include "access_record.h"
 #include "adapter_owner.h"
@@ -44,8 +45,8 @@ static struct {
     DXGKCB_WRITE_DEVICE_SPACE WriteSpace;
 } g_Access;
 
-// Any IRQL: no lock, no wait. Microsoft documents KeQueryPerformanceCounter, PsGetCurrentThreadId and
-// KeGetCurrentProcessorNumberEx for any level, and KeIsExecutingDpc for DISPATCH_LEVEL.
+// Any IRQL: no lock, no wait. The WDK headers limit PsGetCurrentThreadId and KeIsExecutingDpc to DISPATCH_LEVEL and
+// below, so an interrupt calls neither. KeQueryPerformanceCounter and KeGetCurrentProcessorNumberEx have no limit.
 // Only while the buffer lives (AccessAddAt and RecordingBegin see to that).
 static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller, KIRQL Irql)
 {
@@ -284,6 +285,15 @@ static BOOLEAN RecordingBegin(void)
     return TRUE;
 }
 
+void AccessImage(ULONG* Stamp, ULONG* Bytes)
+{
+    const IMAGE_NT_HEADERS* nt =
+        (const IMAGE_NT_HEADERS*)(__ImageBase + ((const IMAGE_DOS_HEADER*)__ImageBase)->e_lfanew);
+
+    *Stamp = nt->FileHeader.TimeDateStamp;
+    *Bytes = nt->OptionalHeader.SizeOfImage;
+}
+
 static void RecordingEnd(const char* Entry, NTSTATUS Status)
 {
     BC250_ACCESS_HEADER header = {0};
@@ -291,7 +301,7 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     NTSTATUS written;
     LONG inside;
     KIRQL irql;
-    ULONG i;
+    ULONG i, stamp, bytes;
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)
     InterlockedExchange(&g_Access.On, 0);
@@ -307,10 +317,13 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     header.MapsLost = g_Access.MapsMissing;
     header.Status = (ULONG)Status;
     header.DriverVersion = BC250_KMD_VERSION;
+    AccessImage(&stamp, &bytes);
+    header.ImageStamp = stamp;
+    header.ImageBytes = bytes;
     header.Begin = (ULONGLONG)g_Access.Begin;
     (void)RtlStringCbCopyA(header.Entry, sizeof(header.Entry), Entry);
-    written = GuardKeepAccessFile(Entry, &header, sizeof(header), g_Access.Records,
-                                  header.Records * sizeof(BC250_ACCESS_RECORD));
+    written = GuardKeepBinary("access", Entry, &header, sizeof(header), g_Access.Records,
+                              header.Records * sizeof(BC250_ACCESS_RECORD));
     GuardLog("access: %s 0x%08X, %lu records, %lu lost, file 0x%08X", Entry, Status, header.Records, header.Lost,
              written);
     // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays, and
