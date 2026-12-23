@@ -1395,10 +1395,10 @@ def engine_inputs(listing: Path) -> list[tuple[str, str, str]]:
         chain = record.get("chain") or []
         commit = record.get("commit") or ""
         name = f"{record['repo']}/{rel}" + (f" ({'/'.join(chain)} pin {commit[:12]})" if chain else "")
-        if chain and not commit:
+        if not commit:
+            where = f"{'/'.join(chain)} is pinned at" if chain else "this build was made from"
             answers.append((name, "", f"engine input {name}: no tree holds the commit that "
-                                      f"{'/'.join(chain)} is pinned at, so the bytes in the binary "
-                                      f"are unknown"))
+                                      f"{where}, so the bytes in the binary are unknown"))
             continue
         if commit:
             shown = subprocess.run(["git", "-C", str(tree), "show", f"{commit}:{rel}"],
@@ -1451,9 +1451,13 @@ def engine_check(listing: Path, data: dict) -> list[str]:
         if not tags:
             continue
         cleaned = [tag.replace("*/", "").replace("-->", "").strip() for tag in tags]
-        if all(tag == alone for tag in cleaned):
+        # A member of an expression is enough. "MIT AND PolyForm-Noncommercial-1.0.0" says that the
+        # whole file is under both, and the noncommercial part is the one that point 2 of the LGPL
+        # refuses. A file of another author with a change of ours reads exactly like that.
+        if any(alone in tag for tag in cleaned):
+            said = next(tag for tag in cleaned if alone in tag)
             problems.append(
-                f"engine input {path}: {alone} alone cannot go into an LGPL binary"
+                f"engine input {path}: {said} holds {alone}, which cannot go into an LGPL binary"
             )
     return problems
 

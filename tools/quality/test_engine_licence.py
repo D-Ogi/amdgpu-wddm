@@ -57,38 +57,71 @@ def add_submodule(outer: Path, inner: Path, where: str) -> None:
 class Workspace:
     """A workspace with a sources record, a built engine and a work tree of each engine repository."""
 
-    def __init__(self, temp: str, *, with_pdb: bool = True, dxbc_line: str = ""):
+    def __init__(self, temp: str, *, with_pdb: bool = True, dxbc_line: str = "",
+                 dxbc_tag: str = "MIT", one_architecture: bool = False):
         self.root = Path(temp)
-        built = self.root / "artifacts" / "engine12-x64-rel"
-        built.mkdir(parents=True)
-        (built / el.ENGINE_DLL).write_bytes(b"MZ")
-        if with_pdb:
-            (built / el.ENGINE_PDB).write_bytes(b"PDB")
+        for name in ("engine12-x64-rel", "engine12-x86-rel", "engine11-x64-rel",
+                     "engine11-x86-rel"):
+            built = self.root / "artifacts" / name
+            built.mkdir(parents=True)
+            dll = el.ENGINE_DLL if name.startswith("engine12") else el.DXVK_DLL
+            pdb = el.ENGINE_PDB if name.startswith("engine12") else el.DXVK_PDB
+            (built / dll).write_bytes(b"MZ")
+            if with_pdb:
+                (built / pdb).write_bytes(b"PDB")
         self.trees = {}
-        for name in DATA["engine"]["repos"]:
+        names = sorted(set(DATA["engine"]["repos"]) | set(DATA["engine"]["dxvk_repos"]))
+        for name in names:
             files = {"src/main.cpp": f"// SPDX-License-Identifier: {POLYFORM}\n"}
             if name == "dxbc-spirv":
                 files = {"ir/ir.h": "// Copyright (c) 2024 Another Author\n"
-                                    "// SPDX-License-Identifier: MIT\n"
+                                    f"// SPDX-License-Identifier: {dxbc_tag}\n"
                                     + (f"// {dxbc_line}\n" if dxbc_line else "")}
             self.trees[name] = a_tree(self.root / "trees" / name, files)
         # The engine reaches dxbc-spirv through the submodule of dxil-spirv, and dxil-spirv through
         # the submodule of vkd3d-proton, as the real forks do. The gate reads each file at the pin.
         add_submodule(self.trees["dxil-spirv"], self.trees["dxbc-spirv"], "subprojects/dxbc-spirv")
         add_submodule(self.trees["vkd3d-proton"], self.trees["dxil-spirv"], "subprojects/dxil-spirv")
+        add_submodule(self.trees["dxvk"], self.trees["dxbc-spirv"], "subprojects/dxbc-spirv")
+        self.heads = {name: head_of(tree) for name, tree in self.trees.items()}
         self.sources = self.root / "selection.json"
+        files = [
+            {"component": "d3d12-engine", "path": "payload/d3d12/" + el.ENGINE_DLL,
+             "source": "artifacts/engine12-x64-rel/" + el.ENGINE_DLL,
+             "built_from": {"repo": "vkd3d-proton", "commit": self.heads["vkd3d-proton"]}},
+            {"component": "d3d12-engine", "path": "payload/wow64/d3d12/" + el.ENGINE_DLL,
+             "source": "artifacts/engine12-x86-rel/" + el.ENGINE_DLL,
+             "built_from": {"repo": "vkd3d-proton", "commit": self.heads["vkd3d-proton"]}},
+            {"component": "d3d11-engine", "path": "payload/d3d11/" + el.DXVK_DLL,
+             "source": "artifacts/engine11-x64-rel/" + el.DXVK_DLL,
+             "built_from": {"repo": "dxvk", "commit": self.heads["dxvk"]}},
+            {"component": "d3d11-engine", "path": "payload/wow64/d3d11/" + el.DXVK_DLL,
+             "source": "artifacts/engine11-x86-rel/" + el.DXVK_DLL,
+             "built_from": {"repo": "dxvk", "commit": self.heads["dxvk"]}},
+        ]
+        if one_architecture:
+            files = [entry for entry in files if "wow64" not in entry["path"]]
+        # The submodule map of a build record: which repository stands at which path of another.
+        # The gate walks it from the commit of the build to the commit of each submodule.
+        submodules = {
+            "vkd3d-proton": {"subprojects/dxil-spirv": "dxil-spirv"},
+            "dxil-spirv": {"subprojects/dxbc-spirv": "dxbc-spirv"},
+            "dxvk": {"subprojects/dxbc-spirv": "dxbc-spirv"},
+        }
         self.sources.write_text(json.dumps({
-            "repositories": {name: {"checkouts": [f"trees/{name}"]}
-                             for name in DATA["engine"]["repos"]},
-            "files": [{"component": "d3d12-engine",
-                       "path": "payload/d3d12/" + el.ENGINE_DLL,
-                       "source": "artifacts/engine12-x64-rel/" + el.ENGINE_DLL}],
+            "repositories": {name: {"checkouts": [f"trees/{name}"],
+                                    "submodules": submodules.get(name, {})} for name in names},
+            "files": files,
         }), encoding="utf-8")
 
-    def run(self, lines: list[str]) -> tuple[int, str]:
+    def run(self, lines: list[str] | dict[str, list[str]]) -> tuple[int, str]:
+        """Run the gate on a given dump: one list for every PDB, or one for each built directory."""
         said = io.StringIO()
         kept = ps.dump
-        ps.dump = lambda tool, pdb: lines  # noqa: ARG005 - the test gives the dump
+        if isinstance(lines, dict):
+            ps.dump = lambda tool, pdb: lines.get(pdb.parent.name, [])
+        else:
+            ps.dump = lambda tool, pdb: lines  # noqa: ARG005 - the test gives the dump
         try:
             with redirect_stdout(said):
                 code = el.main(["--sources", str(self.sources), "--workspace", str(self.root),
@@ -103,13 +136,30 @@ def source_line(path: str) -> str:
     return f"- (SHA-256: AB12) {path}"
 
 
+def a_dump() -> dict[str, list[str]]:
+    """What the linker of each binary took, as `llvm-pdbutil dump -files` says it.
+
+    The engine of Direct3D 12 reaches dxbc-spirv through dxil-spirv, and the engine of Direct3D 11
+    reaches it directly, as the forks of this project do.
+    """
+    twelve = [source_line(r"X:\b\engine12-x64-rel\s\subprojects\dxil-spirv\subprojects"
+                          r"\dxbc-spirv\ir\ir.h")]
+    eleven = [source_line(r"X:\b\engine11-x64-rel\s\subprojects\dxbc-spirv\ir\ir.h")]
+    return {"engine12-x64-rel": twelve, "engine12-x86-rel": twelve,
+            "engine11-x64-rel": eleven, "engine11-x86-rel": eleven}
+
+
+def head_of(tree: Path) -> str:
+    return subprocess.run(("git", "-C", str(tree), "rev-parse", "HEAD"),
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
 class TheGate(unittest.TestCase):
     def test_a_file_with_a_change_line_of_ours_is_refused_by_name(self):
         """The fault of P008 r3 check 3: our terms inside a binary under the GNU LGPL."""
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp, dxbc_line=DATA["repo"]["dxbc-spirv"]["mixed_line"])
-            code, said = work.run([source_line(
-                r"X:\b\engine12-x64-rel\s\subprojects\dxil-spirv\subprojects\dxbc-spirv\ir\ir.h")])
+            code, said = work.run(a_dump())
             self.assertEqual(code, 1)
             self.assertIn("ir/ir.h", said)
             self.assertIn("LGPL", said)
@@ -117,10 +167,9 @@ class TheGate(unittest.TestCase):
     def test_the_same_file_without_that_line_passes(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp)
-            code, said = work.run([source_line(
-                r"X:\b\engine12-x64-rel\s\subprojects\dxil-spirv\subprojects\dxbc-spirv\ir\ir.h")])
+            code, said = work.run(a_dump())
             self.assertEqual(code, 0, said)
-            self.assertIn("none under", said)
+            self.assertIn("none that holds", said)
 
     def test_a_missing_pdb_is_refused_by_name(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -150,14 +199,100 @@ class TheGate(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("nothing to read", said)
 
-    def test_an_input_of_a_submodule_without_a_pin_is_refused(self):
-        """A path of a submodule that no work tree records: the bytes in the binary are unknown."""
+    def test_a_submodule_path_that_the_commit_does_not_hold_is_refused(self):
+        """Without the pin of the build, nothing says which bytes of that repository are inside."""
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp)
-            code, said = work.run([source_line(
-                r"X:\b\engine12-x64-rel\s\subprojects\other\subprojects\dxbc-spirv\ir\ir.h")])
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            record["repositories"]["vkd3d-proton"]["submodules"] = {
+                "subprojects/elsewhere": "dxil-spirv"}
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
             self.assertEqual(code, 1)
-            self.assertIn("unknown", said)
+            self.assertIn("records no commit for subprojects/elsewhere", said)
+            self.assertIn("dxil-spirv", said)
+
+
+class BothArchitecturesAndTheCommitOfTheBuild(unittest.TestCase):
+    """The gate answers for the bytes of each binary of the release, and for no other revision."""
+
+    def test_one_architecture_alone_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp, one_architecture=True)
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("x86", said)
+            self.assertIn("a part of the release", said)
+
+    def test_a_record_that_names_one_level_of_submodules_still_reaches_the_second(self):
+        """The submodule of a submodule carries its path, and the path names the repository."""
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            record["repositories"]["dxil-spirv"]["submodules"] = {}
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 0, said)
+            self.assertIn("dxbc-spirv", said)
+
+    def test_a_build_record_without_a_commit_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            for entry in record["files"]:
+                entry.pop("built_from", None)
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("which bytes the engine was built from", said)
+
+    def test_a_checkout_that_does_not_hold_the_commit_of_the_build_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            for entry in record["files"]:
+                if entry.get("built_from", {}).get("repo") == "vkd3d-proton":
+                    entry["built_from"]["commit"] = "f" * 40
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("no checkout of it holds", said)
+
+    def test_a_binary_whose_list_holds_no_file_of_ours_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            code, said = work.run([source_line(r"C:\Program Files\WindowsKits\um\windows.h")])
+            self.assertEqual(code, 1)
+            self.assertIn("says nothing about the binary", said)
+
+    def test_a_path_of_ours_that_no_work_tree_answers_is_named(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            lines = a_dump()
+            lines["engine12-x64-rel"] = lines["engine12-x64-rel"] + [
+                source_line(r"X:\b\s\dxil-spirv\opcodes\gone.cpp")]
+            code, said = work.run(lines)
+            self.assertEqual(code, 1)
+            self.assertIn("no work tree of this run answers for it", said)
+
+    def test_an_expression_that_holds_the_project_licence_beside_mit_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp, dxbc_tag=f"MIT AND {POLYFORM}")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("cannot go into an LGPL binary", said)
+
+    def test_the_inventory_of_the_engine_of_direct3d_11_is_written(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 0, said)
+            listing = work.root / "inputs-d3d11.json"
+            self.assertTrue(listing.is_file(), said)
+            records = json.loads(listing.read_text(encoding="utf-8"))
+            self.assertTrue(records, "the inventory of the Direct3D 11 engine is empty")
+            self.assertTrue(all(record["commit"] for record in records), records)
+            self.assertIn(el.DXVK_DLL, said)
 
 
 @unittest.skipUnless(os.environ.get("BC250_ENGINE_SET"),

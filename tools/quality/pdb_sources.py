@@ -70,10 +70,21 @@ def dump(tool: str, pdb: Path) -> list[str]:
     return result.stdout.splitlines()
 
 
-def index_of(tree: Path) -> dict[str, list[Path]]:
-    """Every file of a work tree by its name, so a tail match needs no walk of the tree."""
-    listing = subprocess.run(["git", "-C", str(tree), "ls-files", "-z"],
-                             capture_output=True, text=True, encoding="utf-8", check=True)
+def index_of(tree: Path, commit: str = "") -> dict[str, list[Path]]:
+    """Every file of a repository by its name, so a tail match needs no walk of the tree.
+
+    With a commit the index is the index of that commit, which is what a binary built from it
+    holds. Without one it is the index of the work tree, for a reader who asks about the branch of
+    today. The two differ: a file that the branch renamed or removed after the build is in the
+    binary and not in the work tree, and a list made from the work tree loses it.
+    """
+    if commit:
+        listing = subprocess.run(["git", "-C", str(tree), "ls-tree", "-r", "-z", "--name-only",
+                                  commit],
+                                 capture_output=True, text=True, encoding="utf-8", check=True)
+    else:
+        listing = subprocess.run(["git", "-C", str(tree), "ls-files", "-z"],
+                                 capture_output=True, text=True, encoding="utf-8", check=True)
     index: dict[str, list[Path]] = defaultdict(list)
     for rel in [name for name in listing.stdout.split("\0") if name]:
         index[rel.rsplit("/", 1)[-1].lower()].append(Path(rel))
@@ -87,17 +98,24 @@ def tail_match(path: str, trees: list[tuple[Path, dict[str, list[Path]]]]) -> Pa
         return None
     name = parts[-1].lower()
     best: Path | None = None
-    best_depth = 1
+    best_depth = 0
     for tree, index in trees:
         for rel in index.get(name, []):
             want = rel.as_posix().split("/")
             depth = len(want)
             if depth <= best_depth or depth > len(parts):
                 continue
+            # A file at the root of a repository has a path of one segment, which is the name of the
+            # file alone and matches too easily. Such a file counts only where the directory over it
+            # in the build path is the directory of that repository: `subprojects/dxil-spirv/
+            # dxil_parser.cpp` is the parser of dxil-spirv, and `s/main.cpp` of a build tree is not.
+            if depth == 1 and parts[-2].lower() != tree.name.lower():
+                continue
             if [part.lower() for part in parts[-depth:]] == [part.lower() for part in want]:
-                full = tree / rel
-                if full.is_file():
-                    best, best_depth = full, depth
+                # The index says which files the repository holds. A file of a commit that the
+                # work tree does not have is still a file of the binary, so the answer comes from
+                # the index and not from the disk.
+                best, best_depth = tree / rel, depth
     return best
 
 
@@ -136,20 +154,66 @@ def submodule_pin(tree: Path, commit: str, name: str) -> str:
     return ""
 
 
-def pin_of(chain: list[str], trees: list[tuple[Path, dict[str, list[Path]]]]) -> str:
+def looks_ours(path: str, names: list[str]) -> bool:
+    """Whether a source path of a PDB lies in a repository of this project.
+
+    A path of the Windows SDK, of the C runtime or of a build machine holds none of our repository
+    names. A path that holds one and that no work tree answers is a gap in the list, and the caller
+    says so instead of passing over it.
+    """
+    parts = [part.lower() for part in re.split(r"[\\/]+", path) if part]
+    return any(name in parts for name in names)
+
+
+def gitlinks_of(tree: Path, commit: str) -> list[tuple[str, str]]:
+    """Every submodule of a commit: the path in it and the commit that it stands at."""
+    out = []
+    for row in git(tree, "ls-tree", "-r", commit).splitlines():
+        meta, _, path = row.partition("\t")
+        fields = meta.split()
+        if len(fields) == 3 and fields[1] == "commit" and path.strip():
+            out.append((path.strip(), fields[2]))
+    return out
+
+
+def submodule_pin_at(tree: Path, commit: str, where: str) -> str:
+    """The commit that a tree records at this commit for the submodule at this path.
+
+    The path is the one that the build record names, such as `subprojects/dxil-spirv`. A name alone
+    would answer for any submodule that carries it, and two repositories of a build can hold a
+    submodule of the same name at other commits.
+    """
+    row = git(tree, "ls-tree", commit, where)
+    meta, _, _ = row.partition("\t")
+    fields = meta.split()
+    if len(fields) == 3 and fields[1] == "commit":
+        return fields[2]
+    return ""
+
+
+def pin_of(chain: list[str], trees: list[tuple[Path, dict[str, list[Path]]]],
+           head: str = "", root: str = "") -> str:
     """The commit of the last submodule of the chain, read from the branches of the work trees.
 
     The first name of the chain is a submodule of the repository that the binary belongs to, so the
-    walk starts at the work tree that records a submodule of that name, and then follows the chain.
-    An empty answer means that the walk stopped: the check must not fall back on another revision of
-    the same path.
+    walk starts at the commit of that repository that the build was made from, and then follows the
+    chain. Without such a commit the walk starts at the branch of the work tree, which answers for
+    the branch of today and not for the binary. An empty answer means that the walk stopped: the
+    check must not fall back on another revision of the same path.
     """
     if not chain:
         return ""
     by_name = {tree.name.lower(): tree for tree, _ in trees}
     commit = ""
     holder = None
-    for tree, _ in trees:
+    start = head or "HEAD"
+    if root and head:
+        tree = by_name.get(root.lower())
+        if tree is not None:
+            found = submodule_pin(tree, start, chain[0])
+            if found:
+                holder, commit = tree, found
+    for tree, _ in trees if not commit else ():
         found = submodule_pin(tree, "HEAD", chain[0])
         if found:
             holder, commit = tree, found

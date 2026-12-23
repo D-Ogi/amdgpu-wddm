@@ -59,6 +59,21 @@ class TailMatch(unittest.TestCase):
             trees = [(tree, ps.index_of(tree))]
             self.assertIsNone(ps.tail_match("ir.h", trees))
 
+    def test_a_file_at_the_root_of_a_repository_is_found_under_its_directory(self):
+        """The engine of a release holds such files, and a list without them is not the list."""
+        with tempfile.TemporaryDirectory() as temp:
+            tree = a_tree(Path(temp) / "dxil-spirv", ["dxil_parser.cpp"])
+            trees = [(tree, ps.index_of(tree))]
+            hit = ps.tail_match(r"X:\b\engine-x64\s\subprojects\dxil-spirv\dxil_parser.cpp", trees)
+            self.assertEqual(hit, tree / "dxil_parser.cpp")
+
+    def test_a_file_at_the_root_under_another_directory_is_no_match(self):
+        """A name under a directory of the build machine says nothing about the repository."""
+        with tempfile.TemporaryDirectory() as temp:
+            tree = a_tree(Path(temp) / "dxil-spirv", ["dxil_parser.cpp"])
+            trees = [(tree, ps.index_of(tree))]
+            self.assertIsNone(ps.tail_match(r"X:\b\engine-x64\s\dxil_parser.cpp", trees))
+
 
 class Lines(unittest.TestCase):
     def test_the_module_line_and_the_source_line_of_the_dump(self):

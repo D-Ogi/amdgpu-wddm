@@ -33,6 +33,15 @@ noncommercial_repos = ["mesa", "dxvk", "dxbc-spirv"]
 # The repositories that amdgpu_wddm_vkd3d.dll is built from, directly or through a submodule. The
 # licence gate of a release build reads a work tree of each one (tools/quality/engine_licence.py).
 repos = ["vkd3d-proton", "dxil-spirv", "dxbc-spirv"]
+# The repository that the engine of Direct3D 12 belongs to. The gate starts at the commit that
+# the build record names for it and walks the submodule pins from there, so a work tree of
+# another revision cannot answer for the bytes of the binary.
+root_repo = "vkd3d-proton"
+# The engine of Direct3D 11 and the repositories it is built from. Its files may carry the
+# project licence, because the terms of DXVK allow it, so the gate writes the inventory of its
+# inputs and does not refuse them. One list for each architecture, as for Direct3D 12.
+dxvk_repos = ["dxvk", "dxbc-spirv"]
+dxvk_root_repo = "dxvk"
 
 [identifier]
 polyform = "PolyForm-Noncommercial-1.0.0"

@@ -42,7 +42,10 @@
       "url": "https://github.com/D-Ogi/dxil-spirv",
       "checkouts": [
         "scratch/forksync/dxil-spirv"
-      ]
+      ],
+      "submodules": {
+        "subprojects/dxbc-spirv": "dxbc-spirv"
+      }
     },
     "dxbc-spirv": {
       "url": "https://github.com/D-Ogi/dxbc-spirv",
