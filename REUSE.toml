@@ -125,6 +125,16 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
 
+# Test data: the fixed output of a shader compiler, which the tests read byte for byte. P008 asks
+# that the project does not change a measurement or a test datum and that one list states the
+# licence of such a file. Each of these files already carries the MIT line of the revision that made
+# it, and that is the licence of it.
+[[annotations]]
+path = ["driver/umd/d3d12/engine-ddi/tests/fixture-*.h"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "MIT"
+
 # The provenance notes of the import directories and the platform adapters that stand beside an
 # import. D-Ogi wrote them, and the imported files around them keep the terms of their authors. The
 # entries stand over the entries of those directories, because the first entry that matches a path

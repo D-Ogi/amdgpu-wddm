@@ -1,5 +1,4 @@
-/* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+// SPDX-License-Identifier: MIT
 // DXC 26100: fixture-mandatory-states.hlsl, -T {vs,ps}_6_0 -E {vs,ps} -O3.
 #pragma once
 static const BYTE g_mandatory_vs[] = {

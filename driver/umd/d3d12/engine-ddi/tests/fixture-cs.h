@@ -1,5 +1,4 @@
-/* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+// SPDX-License-Identifier: MIT
 // Compute shader fixture of engine-ddi-harness: a DXIL container (cs_6_0) with its root signature embedded as an
 // RTS0 part. Copied unchanged below this comment from the engine test of the vkd3d-proton fork
 // (libs/ddi/engine_test_cs.h), which dxc from the Windows SDK 10.0.26100 (1.8.2502.11) generated from:

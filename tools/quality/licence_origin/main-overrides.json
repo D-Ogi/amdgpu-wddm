@@ -84,6 +84,101 @@
     "class": "foreign",
     "reason": "the bodies of src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c of libtpms without the TCP server, BSD-3-Clause"
   },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-cs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-collection.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-rdat.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-added.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-gfx.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-cs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats-legacy.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-states.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-raylib-b.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-raylib.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-rayquery.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-tables.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
   "tools/quality/third_party/ste_lint.py": {
     "class": "foreign",
     "reason": "the vendored ASD-STE100 linter of Dustin Yuchen Teng, MIT, with its licence text next to it"

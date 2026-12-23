@@ -787,6 +787,25 @@ class Annotations(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertIn("no annotation", out[0])
 
+    def kept_record(self):
+        """Test data: a file of ours that keeps the terms that it was published under."""
+        record = a_record("ours")
+        record["licence"] = "MIT"
+        return record
+
+    def test_a_file_that_keeps_its_old_terms_passes_with_those_terms(self):
+        self.assertEqual(self.report(self.an_annotation("MIT"), MAIN, self.kept_record()), [])
+
+    def test_such_a_file_fails_with_the_licence_of_the_project(self):
+        out = self.report(self.an_annotation(POLYFORM), MAIN, self.kept_record())
+        self.assertEqual(len(out), 1)
+        self.assertIn("keeps 'MIT'", out[0])
+
+    def test_such_a_file_still_needs_the_licensor(self):
+        out = self.report(self.an_annotation("MIT", "2026 somebody"), MAIN, self.kept_record())
+        self.assertEqual(len(out), 1)
+        self.assertIn("SPDX-FileCopyrightText", out[0])
+
 
 class Gate(unittest.TestCase):
     """The gate controls of quick.ps1, on a small repository that the test makes."""

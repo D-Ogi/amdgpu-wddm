@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "f9ccdb8d0c410c0081f3492c8a1c95afe0589835",
+ "head": "dbd1ea455a126725b28080d8a33b1ae851d8f73c",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5561,
+  "ours": 5563,
   "mixed": 81,
   "foreign": 120
  },
@@ -558,7 +558,8 @@
   "compute/hip/patches/test-llama-build-options.ps1": {
    "state": "tracked",
    "class": "ours",
-   "reason": "the match is a regular expression inside the script, not a statement about the script (reviewed by hand)"
+   "reason": "the match is a regular expression inside the script, not a statement about the script (reviewed by hand)",
+   "licence": "MIT"
   },
   "compute/hip/patches/test-pack-llama-asset.ps1": {
    "state": "tracked",
@@ -2733,7 +2734,8 @@
   "driver/kmd/chip_table_gen.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the generator reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the generator reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/kmd/connection_change.c": {
    "state": "tracked",
@@ -3743,7 +3745,8 @@
   "driver/kmd/scl_filter_4tap_64p_upscale.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/kmd/sequence.c": {
    "state": "tracked",
@@ -6778,7 +6781,8 @@
   "driver/shim/dp_phy_pattern.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/dp_stream.inc": {
    "state": "tracked",
@@ -6793,7 +6797,8 @@
   "driver/shim/dp_stream_registers.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/dp_stream_registers.json": {
    "state": "tracked",
@@ -6884,7 +6889,8 @@
   "driver/shim/generated/smu_registers.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are AMD register offsets, which regcalc reads from the AMD headers of the IP (reviewed by hand)"
+   "reason": "the rows are AMD register offsets, which regcalc reads from the AMD headers of the IP (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/hdmi_audio.inc": {
    "state": "tracked",
@@ -6909,7 +6915,8 @@
   "driver/shim/hdmi_link_policy.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/hdmi_link_policy.json": {
    "state": "tracked",
@@ -7142,7 +7149,8 @@
   "driver/shim/link_clock_ports.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/link_command_layouts.inc": {
    "state": "tracked",
@@ -7152,7 +7160,8 @@
   "driver/shim/link_control_masks.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/link_detection.inc": {
    "state": "tracked",
@@ -7168,7 +7177,8 @@
   "driver/shim/optc_registers.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/optc_registers.json": {
    "state": "tracked",
@@ -7193,7 +7203,8 @@
   "driver/shim/pipe_did.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/pipe_encoder.inc": {
    "state": "tracked",
@@ -7233,12 +7244,14 @@
   "driver/shim/pipe_hubp_remap.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/pipe_layouts.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/pipe_mpc201.inc": {
    "state": "tracked",
@@ -7258,7 +7271,8 @@
   "driver/shim/pipe_registers.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)"
+   "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/shim/pipe_registers.json": {
    "state": "tracked",
@@ -8700,12 +8714,14 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-cs.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-collection.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-collection.hlsl": {
    "state": "tracked",
@@ -8715,7 +8731,8 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-rdat.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-rdat.hlsl": {
    "state": "tracked",
@@ -8730,17 +8747,20 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-generic-added.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-generic-ps.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-generic-vs.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-generic.hlsl": {
    "state": "tracked",
@@ -8750,22 +8770,26 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-gfx.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-limits-cs.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-limits-ps.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-limits-vs.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-draw.hlsl": {
    "state": "tracked",
@@ -8775,12 +8799,14 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats-legacy.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats.hlsl": {
    "state": "tracked",
@@ -8790,12 +8816,14 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-ps.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-states.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-states.hlsl": {
    "state": "tracked",
@@ -8805,12 +8833,14 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-vs.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-raylib-b.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-raylib-b.hlsl": {
    "state": "tracked",
@@ -8820,7 +8850,8 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-raylib.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-raylib.hlsl": {
    "state": "tracked",
@@ -8830,7 +8861,8 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-rayquery.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-rayquery.hlsl": {
    "state": "tracked",
@@ -8840,7 +8872,8 @@
   "driver/umd/d3d12/engine-ddi/tests/fixture-tables.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/tests/fixture-tables.hlsl": {
    "state": "tracked",
@@ -21091,6 +21124,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/licence_origin/dxvk-overrides.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/licence_origin/dxvk.json": {
    "state": "tracked",
    "class": "ours",
@@ -21362,6 +21400,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_kmd_tidy.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_licence_origin.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

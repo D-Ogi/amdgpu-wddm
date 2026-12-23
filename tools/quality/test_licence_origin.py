@@ -102,5 +102,40 @@ class MergeDates(unittest.TestCase):
         self.assertEqual(dates["both.txt"], ("2026-02-01", "2026-04-01"))
 
 
+class HandDecisions(unittest.TestCase):
+    """A repository without an upstream, where a person decides about single paths.
+
+    The scan reads the text of each file. It cannot read which terms a file of fixed test data
+    keeps, so a hand decision says the class and the licence, and both reach the record.
+    """
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.root = root
+        run(root, "init", "-q")
+        run(root, "symbolic-ref", "HEAD", "refs/heads/main")
+        run(root, "config", "commit.gpgsign", "false")
+        write(root, "fixture.h", "// SPDX-License-Identifier: MIT\nstatic const int data[] = {1};\n")
+        run(root, "add", "-A")
+        run(root, "commit", "-q", "-m", "the test data", day="2026-05-01", author="D-Ogi")
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_a_decision_carries_the_licence_into_the_record(self):
+        overrides = {"fixture.h": {"class": "ours", "licence": "MIT", "reason": "test data"}}
+        out = lo.scan_tracked(str(self.root), [], overrides)
+        record = out["files"]["fixture.h"]
+        self.assertEqual(record["class"], "ours")
+        self.assertEqual(record.get("licence"), "MIT")
+        self.assertIn("reviewed by hand", record["reason"])
+
+    def test_a_decision_that_reaches_no_file_stops_the_scan(self):
+        overrides = {"absent.h": {"class": "ours", "reason": "test data"}}
+        with self.assertRaises(SystemExit):
+            lo.scan_tracked(str(self.root), [], overrides)
+
+
 if __name__ == "__main__":
     unittest.main()

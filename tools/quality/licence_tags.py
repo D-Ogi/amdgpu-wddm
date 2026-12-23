@@ -805,6 +805,16 @@ def annotation_report(path: str, note: dict | None, config: dict, data: dict,
             return [f"the annotation gives it {said!r}, and the file holds no content of ours"]
         return []
     want = identifier_of(config, data, path)
+    kept = str(record.get("licence", "")) if kind == "ours" else ""
+    if kept:
+        # A hand decision says that this file keeps the terms that it was published under. Test
+        # data and a measurement are such files: the project does not change their bytes, so the
+        # licence line that each of them already carries is the licence that the annotation states.
+        if said != kept:
+            return [f"the annotation says the licence is {said!r}, and this file keeps {kept!r}"]
+        if name and name not in note["copyright"]:
+            return [f"the annotation does not name {name} in SPDX-FileCopyrightText"]
+        return []
     other = str(record.get("licence", "")) if kind == "mixed" else ""
     if other:
         want = f"{other} AND {want}"

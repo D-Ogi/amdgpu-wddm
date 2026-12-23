@@ -662,10 +662,6 @@ def scan_tracked(repo: str, exclude: list[str], overrides: dict) -> dict:
         if b"\0" in raw[:4096]:
             continue
         kind, reason = classify_tracked(raw.decode("utf-8", "replace"), path)
-        if path in overrides:
-            kind = overrides[path]["class"]
-            reason = overrides[path]["reason"] + " (reviewed by hand)"
-        counts[kind] = counts.get(kind, 0) + 1
         # Every file gets a record, the files of ours as well. licence_tags.py stops with an error
         # on a file that has no record, so that no file ever takes the licence of this project
         # because the scan did not look at it.
@@ -675,6 +671,11 @@ def scan_tracked(repo: str, exclude: list[str], overrides: dict) -> dict:
             if said:
                 record["licence"] = said
         files[path] = record
+    # One place reads the hand decisions, for a repository with an upstream and for this one: a
+    # decision names a class, it can name a licence, and it stops the tool when it reaches no file.
+    apply_overrides(files, overrides)
+    for record in files.values():
+        counts[record["class"]] = counts.get(record["class"], 0) + 1
     return {
         "base": "",
         "head": git(repo, "rev-parse", "HEAD").strip(),
