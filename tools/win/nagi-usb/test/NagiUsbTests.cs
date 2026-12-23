@@ -478,8 +478,9 @@ static class NagiUsbTests
         Check(planWim.ManifestJson.Contains("bc250-stage.efi") &&
               planWim.ManifestJson.Contains("bc250-stage.cfg") &&
               planWim.ManifestJson.Contains("bc250-stage.json") &&
+              planWim.ManifestJson.Contains(EfiStageConstants.TermsFileName) &&
               planWim.ManifestJson.Contains(NagiUsbConstants.DefaultCksPolicyFileName),
-              "nagi-usb.json manifest contains stage, cfg, metadata, and CKS policy");
+              "nagi-usb.json manifest contains stage, cfg, metadata, the additional terms, and CKS policy");
 
         var planEsdBig = NagiUsbPlanner.BuildPlan(
             MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Esd, 4500000000UL, true, "Windows 11 Enterprise"), payload, false);

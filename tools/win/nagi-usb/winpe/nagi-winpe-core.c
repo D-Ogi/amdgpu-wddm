@@ -865,11 +865,14 @@ static int manifest_has_file(const struct nagi_manifest *m, const char *name)
     return 0;
 }
 
-/* SHOULD-FIX-2: Require all 7 core EFI files + CKS .cip policy in manifest, and verify exact byte size + SHA-256. */
+/* Require all 7 core EFI files, the additional terms of the loader and the CKS .cip policy in the
+   manifest, and verify exact byte size + SHA-256. Whoever gets a copy of the loader gets the terms,
+   so a payload that does not name them does not reach an ESP. */
 int nagi_verify_manifest_directory(const char *efi_dir, const struct nagi_manifest *manifest, char *err, size_t err_cap)
 {
     static const char *const kRequired[] = {
-        "bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl", "bc250-stage.cfg", "bc250-stage.json"
+        "bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl", "bc250-stage.cfg", "bc250-stage.json",
+        "LICENSE-EFI-TPM.md"
     };
     size_t i;
 

@@ -1162,6 +1162,9 @@ namespace AmdgpuWddm
             byte[] metaBytes = new UTF8Encoding(false).GetBytes(nvmeStageMetaJson ?? "");
             entries.Add(new[] { EfiStageConstants.MetadataFileName, EfiStage.Sha256Bytes(metaBytes), metaBytes.Length.ToString(CultureInfo.InvariantCulture) });
             entries.Add(new[] { cksName, EfiStage.Sha256File(payload.CksPolicyPath), new FileInfo(payload.CksPolicyPath).Length.ToString(CultureInfo.InvariantCulture) });
+            // The additional terms of the loader travel with it, so the manifest names them too: the
+            // deployer copies every file of the manifest to the ESP and compares it with its record.
+            entries.Add(new[] { EfiStageConstants.TermsFileName, EfiStage.Sha256File(payload.TermsFilePath), new FileInfo(payload.TermsFilePath).Length.ToString(CultureInfo.InvariantCulture) });
 
             var sb = new StringBuilder();
             sb.Append("{\n");

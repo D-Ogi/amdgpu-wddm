@@ -263,6 +263,7 @@ def build_manifest_json(
     """Exact nagi-usb.json matching NagiUsbPlanner.BuildManifestJson() and nagi-winpe-core.c."""
     assert payload.stage_file_path and payload.pk_esl_path and payload.kek_esl_path
     assert payload.db_esl_path and payload.dbx_esl_path and payload.cks_policy_path
+    assert payload.terms_file_path
 
     cks_name = payload.cks_policy_filename or os.path.basename(payload.cks_policy_path)
     cfg_bytes = (nvme_stage_cfg_text or "").encode("ascii")
@@ -277,6 +278,9 @@ def build_manifest_json(
         (STAGE_CFG_FILENAME, sha256_bytes(cfg_bytes), len(cfg_bytes)),
         (STAGE_META_FILENAME, sha256_bytes(meta_bytes), len(meta_bytes)),
         (cks_name, sha256_file(payload.cks_policy_path), os.path.getsize(payload.cks_policy_path)),
+        # The additional terms of the loader travel with it, so the manifest names them too: the
+        # deployer copies every file of the manifest to the ESP and compares it with its record.
+        (TERMS_FILENAME, sha256_file(payload.terms_file_path), os.path.getsize(payload.terms_file_path)),
     ]
 
     lines = [
@@ -813,6 +817,7 @@ def verify_staged_manifest(usb_root: str) -> Tuple[bool, str]:
         DBX_ESL_FILENAME,
         STAGE_CFG_FILENAME,
         STAGE_META_FILENAME,
+        TERMS_FILENAME,
         cks_policy,
     )
     for req in required:

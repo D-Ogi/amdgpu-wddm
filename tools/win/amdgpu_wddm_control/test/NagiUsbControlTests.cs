@@ -12,7 +12,7 @@ using AmdgpuWddmControl;
 
 static partial class UnitTests
 {
-    static void NagiUsbControlTests()
+    static void NagiUsbControlTests(string repo)
     {
         // 1. MUST-FIX-5: Win32 CommandLineToArgvW quoting (trailing backslashes and embedded quotes).
         Equal("\"\"", NagiUsbControl.QuoteWin32Arg(""), "nagi-usb: QuoteWin32Arg empty");
@@ -86,9 +86,10 @@ static partial class UnitTests
             File.WriteAllBytes(db, esl);
             File.WriteAllBytes(dbx, new byte[76]);
             File.WriteAllBytes(cip, Encoding.ASCII.GetBytes("CIP"));
-            // The additional terms of the loader, which the stick must carry next to it.
+            // The additional terms of the loader, which the stick must carry next to it. The text itself
+            // comes from the repository: a title alone is not the terms, and the preflight reads the bytes.
             string terms = Path.Combine(tmpDir, EfiStageConstants.TermsFileName);
-            File.WriteAllText(terms, "# Additional terms for the Nagi EFI loader and the Nagi TPM module\n");
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName), terms, true);
 
             var payload = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
             var disk = NagiUsbControl.FixtureDisks()[0];
@@ -117,7 +118,14 @@ static partial class UnitTests
             var noTermsSum = NagiUsbControl.SummarizePreflight(disk, iso, noTerms, false);
             Check(!noTermsSum.Ok && noTermsSum.RefusalCode == "efi-kit-missing",
                   "nagi-usb: preflight refuses a kit without the additional terms of the loader");
+            // A file with the name of the terms and a title alone: the preflight reads the bytes, so it
+            // refuses that as well.
             File.WriteAllText(terms, "# Additional terms for the Nagi EFI loader and the Nagi TPM module\n");
+            var stubTerms = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
+            var stubTermsSum = NagiUsbControl.SummarizePreflight(disk, iso, stubTerms, false);
+            Check(!stubTermsSum.Ok && stubTermsSum.RefusalCode == "efi-kit-missing",
+                  "nagi-usb: preflight refuses a title in place of the additional terms");
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName), terms, true);
 
             // Verify localized refusal text never leaks raw English technical strings (BD-386 / db.esl) in Polish.
             string savedLang = Strings.Language;

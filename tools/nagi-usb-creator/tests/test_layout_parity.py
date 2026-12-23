@@ -314,12 +314,22 @@ class TestWindowsContractParity(unittest.TestCase):
             self.assertEqual((usb_out / "CONTENTS.md").read_text(encoding="utf-8"),
                              "# What is in this package\n")
 
-            # Verify manifest JSON matches nagi-winpe-core.c 8-file verifier!
+            # Verify manifest JSON matches the verifier of nagi-winpe-core.c: the seven core files, the
+            # additional terms of the loader and the signed policy.
             ok_v, msg_v = verify_staged_manifest(str(usb_out))
             self.assertTrue(ok_v, msg_v)
             manifest = json.loads((usb_out / "nagi-usb" / "nagi-usb.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema"], 1)
-            self.assertEqual(len(manifest["files"]), 8)
+            self.assertEqual(len(manifest["files"]), 9)
+            self.assertIn("LICENSE-EFI-TPM.md", [f["name"] for f in manifest["files"]])
+
+            # A stick whose terms somebody took away does not pass the check of the manifest.
+            kept = (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").read_bytes()
+            (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").unlink()
+            gone_ok, gone_msg = verify_staged_manifest(str(usb_out))
+            self.assertFalse(gone_ok)
+            self.assertIn("LICENSE-EFI-TPM.md", gone_msg)
+            (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").write_bytes(kept)
 
             # Negative controls: bad dbx (< 76 bytes) and malformed CKS filename refused.
             bad_dbx = load_efi_payload(str(_make_synthetic_efi_kit(root / "kit-baddbx", dbx_len=75)))

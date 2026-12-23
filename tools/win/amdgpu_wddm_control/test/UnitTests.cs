@@ -1464,7 +1464,7 @@ static partial class UnitTests
         BootLogoTests(args[0]);
         RouteSwitchTests(args[0]);
         EfiStageTests(args[0]);
-        NagiUsbControlTests();
+        NagiUsbControlTests(args[0]);
         BootOrderTests();
         ScaledStartTests(args[0]);
         GameLogTests(args[0]);

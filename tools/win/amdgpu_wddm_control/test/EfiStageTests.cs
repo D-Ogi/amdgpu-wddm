@@ -147,7 +147,26 @@ static partial class UnitTests
             string stateA = Path.Combine(tpmDir, "state-a.bin");
             File.WriteAllBytes(stateA, Encoding.ASCII.GetBytes("SEALED-TPM-STATE-A"));
 
+            // Every kit carries the additional terms of the loader, and the staging reads their bytes, so
+            // the kit of this test holds the text of the repository.
+            string srcTerms = Path.Combine(pkgDir, EfiStageConstants.TermsFileName);
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName), srcTerms, true);
+
             var payload = new EfiStagePayload
+            {
+                Version = "0.7.250-test",
+                StageFilePath = srcStage,
+                StageSha256 = EfiStage.Sha256File(srcStage),
+                DbEslPath = srcDb,
+                DbxEslPath = srcDbx,
+                TermsFilePath = srcTerms
+            };
+
+            // A kit without those terms: the loader is not staged, and nothing of this system changes
+            // for it. The state of BitLocker is one of the things that stay as they were.
+            int noTermsSuspends = 0;
+            var noTermsBl = new DelegateBitLockerSuspender(() => "on", r => { noTermsSuspends++; return ""; });
+            var noTerms = new EfiStagePayload
             {
                 Version = "0.7.250-test",
                 StageFilePath = srcStage,
@@ -155,6 +174,10 @@ static partial class UnitTests
                 DbEslPath = srcDb,
                 DbxEslPath = srcDbx
             };
+            var noTermsRes = EfiStage.ApplyLayer1Files(fakeEsp, noTerms, new EfiStageOptions(), "gpt-nvme", false, true, noTermsBl, "", null, null, false);
+            Check(!noTermsRes.Ok && !noTermsRes.Mutated && noTermsSuspends == 0 &&
+                  !File.Exists(Path.Combine(fakeEsp, @"EFI\BC250\bc250-stage.efi")),
+                  "efi-stage: a kit without the additional terms is refused before anything changes");
 
             // Dry run writes nothing.
             var dry = EfiStage.ApplyLayer1Files(fakeEsp, payload, new EfiStageOptions(), "gpt-nvme", true, false, null, "", null, null, false);
@@ -173,8 +196,10 @@ static partial class UnitTests
             Check(l1Upd.Ok && blSuspendCount == 1, "efi-stage: active stage update suspends BitLocker for PCR 0");
 
             // Bad manifest hash refuses before touching disk.
-            var badPayload = new EfiStagePayload { Version = "0.7.251", StageFilePath = srcStage, StageSha256 = new string('0', 64) };
-            Check(!EfiStage.ApplyLayer1Files(fakeEsp, badPayload, new EfiStageOptions(), "gpt-nvme", false, false, null, "", null, null, false).Ok, "efi-stage: manifest SHA-256 mismatch refused");
+            // The terms are in this kit, so the refusal below can only be the hash of the loader.
+            var badPayload = new EfiStagePayload { Version = "0.7.251", StageFilePath = srcStage, StageSha256 = new string('0', 64), TermsFilePath = srcTerms };
+            var badRes = EfiStage.ApplyLayer1Files(fakeEsp, badPayload, new EfiStageOptions(), "gpt-nvme", false, false, null, "", null, null, false);
+            Check(!badRes.Ok && badRes.Refusal.IndexOf("SHA-256", StringComparison.OrdinalIgnoreCase) >= 0, "efi-stage: manifest SHA-256 mismatch refused");
 
             // Revert Layer 1 removes stage files but PRESERVES \EFI\BC250\tpm\state-a.bin!
             var rev = EfiStage.RevertLayer1Files(fakeEsp, false);
@@ -450,6 +475,9 @@ static partial class UnitTests
             File.WriteAllBytes(Path.Combine(actSrc, "dbx.esl"), Encoding.ASCII.GetBytes("DBX-ESL"));
             File.WriteAllBytes(Path.Combine(actSrc, cipGuidName), Encoding.ASCII.GetBytes("SIGNED-CKS-POLICY"));
             File.WriteAllBytes(Path.Combine(actSrc, "{not-a-guid}.cip"), Encoding.ASCII.GetBytes("IGNORE-INVALID"));
+            // A kit of the Control App carries the additional terms of the loader, as every kit does.
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName),
+                Path.Combine(actSrc, EfiStageConstants.TermsFileName), true);
 
             var loadedPayload = EfiStageControl.LoadPayloadFromDirectory(actSrc, "0.7.216.116-tester.39v4");
             Check(loadedPayload != null &&
