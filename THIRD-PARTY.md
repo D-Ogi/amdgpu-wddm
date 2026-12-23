@@ -49,6 +49,13 @@ bank selection and power operations, and explicitly disables XRGB alpha.
 | `segno` (pure-Python QR encoder) | `tools/diagusb` payload | BSD-3-Clause |
 | AMD GPU Services (AGS) SDK 6.3.0: `amd_ags.h`, `amd_ags_x64.dll`, `amd_ags_x86.dll` (GPUOpen-LibrariesAndSDKs/AGS_SDK, tag v6.3.0) | `tools/build/build-umd-adl.ps1` (`-AgsSdk`, the header of the test client) and `tools/build/test-umd-adl-ags.ps1` (the libraries) | MIT |
 
+## Built from the forks of this project
+
+The release builds the Direct3D 12 engine from the vkd3d-proton fork of this project, and the
+package list docs/testing/THIRD-PARTY.md names the commit of each build.
+
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
+
 ## Referenced, never copied
 
 | What | Why not |

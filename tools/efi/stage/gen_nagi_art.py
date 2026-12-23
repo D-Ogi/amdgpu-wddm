@@ -356,7 +356,10 @@ def generate_header(
     fb_pal, fb_comp = fullbody
     hfb_pal, hfb_comp = holiday_fullbody
     parts = [
-        "/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */",
+        # The generated file stands in the area of the EFI loader, so it carries the licensor and
+        # the additional terms of LICENSE-EFI-TPM.md, as every file of ours there does.
+        "/* Copyright (c) 2026 D-Ogi */",
+        "/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */",
         "/*",
         " * Embedded 192x192 Nagi reactive portraits, 4-frame Setup idle animation,",
         " * 4-pose F9 Holiday reactive portraits, and 192x432 full-body pan strips",

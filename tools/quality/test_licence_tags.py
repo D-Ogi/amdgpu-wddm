@@ -834,6 +834,33 @@ class Annotations(unittest.TestCase):
         self.assertIn("SPDX-FileCopyrightText", out[0])
 
 
+class TheGeneratorsAndTheFilesTheyWrite(unittest.TestCase):
+    """A generated file states a licence, and its generator writes those words.
+
+    A correction of the file alone does not hold: the next run of the generator writes the old
+    words again. The check reads the two lines at the start of each generated file and asks the
+    generator for them.
+    """
+
+    GENERATORS = {
+        "tools/build/gen-ddi-ladder.py": "driver/umd/d3d12/ddi-ladder.h",
+        "driver/umd/d3d12/engine-ddi/format-list.py":
+            "driver/umd/d3d12/engine-ddi/format-list.h",
+        "tools/efi/stage/gen_nagi_art.py": "tools/efi/stage/src/stage_ui_art.generated.h",
+    }
+
+    def test_each_generator_writes_the_lines_of_its_file(self):
+        for generator, generated in self.GENERATORS.items():
+            with self.subTest(generator=generator):
+                source = (MAIN_ROOT / generator).read_text(encoding="utf-8", errors="replace")
+                head = (MAIN_ROOT / generated).read_text(
+                    encoding="utf-8", errors="replace").splitlines()[:2]
+                for line in head:
+                    words = line.strip().strip("/*").strip()
+                    self.assertTrue(words in source,
+                                    f"{generator} does not write {words!r} into {generated}")
+
+
 class TheEffectiveLicenceOfAPath(unittest.TestCase):
     """Which licence the rules give one path of the main repository.
 
@@ -888,9 +915,11 @@ class Gate(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(lt.licence_text(DATA, MAIN_ROOT, key), encoding="utf-8",
                               newline="\n")
-        # The licence file of the repository: the text of the licence and a note of ours under it.
+        # The licence file of the repository: the text of the licence, and under it a note of ours
+        # that names every other text of terms that the repository carries.
+        pointers = "".join(f"See {name}.\n" for name in MAIN.get("licence_files", {}))
         (root / "LICENSE.md").write_text(
-            lt.licence_text(DATA, MAIN_ROOT, "polyform") + "\n---\n\nA note of ours.\n",
+            lt.licence_text(DATA, MAIN_ROOT, "polyform") + "\n---\n\nA note of ours.\n" + pointers,
             encoding="utf-8", newline="\n"
         )
         for entry in MAIN.get("document", []):
@@ -919,6 +948,25 @@ class Gate(unittest.TestCase):
     def test_a_clean_repository_passes(self):
         with tempfile.TemporaryDirectory() as temp:
             self.assertEqual(self.check(self.repository(temp)), 0)
+
+    def test_a_licence_file_without_a_pointer_to_the_other_terms_fails(self):
+        """The note about the additional terms of the loader and of the TPM module must stay."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            text = (root / "LICENSE.md").read_text(encoding="utf-8")
+            (root / "LICENSE.md").write_text(
+                text.replace("See LICENSE-EFI-TPM.md.\n", ""), encoding="utf-8", newline="\n")
+            self.assertEqual(self.check(root), 1)
+
+    def test_a_contribution_document_without_the_grant_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            target = root / "CONTRIBUTING.md"
+            target.write_text("# Contributing\n\nSend a pull request.\n", encoding="utf-8",
+                              newline="\n")
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
 
     def test_a_new_file_of_ours_without_a_tag_fails(self):
         with tempfile.TemporaryDirectory() as temp:

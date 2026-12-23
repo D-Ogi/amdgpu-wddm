@@ -128,7 +128,7 @@ The same terms cover the changes of this project in the Mesa and DXVK forks. The
 
 The license covers the code. It gives no right to the name `Nagi`, the name `amdgpu-wddm`, the logo or the pictures of the mascot (`docs/media/nagi-*` and `tools/win/amdgpu_wddm_control/art`). An unchanged copy may carry them. A changed version says who changed it, for example "Nagi, changed by `<name>`". It does not use the logo or the mascot as its own mark.
 
-Third-party code keeps its own license (`THIRD-PARTY.md`). AMD firmware blobs are not part of this repo. Every file of this project names its license on its own first line, and `REUSE.toml` names the license of the files whose format holds no comment.
+Third-party code keeps its own license (`THIRD-PARTY.md`). AMD firmware blobs are not part of this repo. Every file of this project names its licensor and its license at its start. For the files whose format holds no comment there, `REUSE.toml` names both.
 
 ## Mention Nagi
 

@@ -20,12 +20,10 @@ Every pull request must meet these engineering gates before review:
 
 The project uses the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with D-Ogi as licensor.
 By submitting a contribution, you confirm that you wrote it or have the right to submit it.
-You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense your contribution, under any license terms.
-"Relicense" includes paid commercial licenses: the author sells such licenses for commercial use of this project, and your contribution can be part of what a paying customer receives.
-It also includes the licenses of the upstream projects, such as Mesa or the Linux kernel, so that a change can go to them.
+You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense
+your contribution, under any license terms. This includes paid commercial licenses and the licenses of upstream projects.
+You keep the copyright in your contribution. Write in the pull request that you accept these terms.
 The same grant applies to a contribution to a fork of this project, such as the Mesa, DXVK or vkd3d-proton fork.
-You keep the copyright in your contribution.
-Write in the pull request that you accept these terms; the pull request template holds one box for that.
 
 Declare any code copied from another project in the pull request and add its license to `THIRD-PARTY.md`.
 Code without an open-source license cannot be accepted, however good it is.
@@ -35,7 +33,7 @@ Code without an open-source license cannot be accepted, however good it is.
 This repository is licensed under the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with required notices in `NOTICE`.
 
 - **License and notice requirement:** keep both `Required Notice` lines from `NOTICE` attached to every copy or derivative of this software, modified or not. Keep `LICENSE.md` and `THIRD-PARTY.md` intact as well.
-- **Origin and attribution:** state clearly in your README and release notes when a fork, port, or derivative builds on Nagi (`amdgpu-wddm`) or its patches. Link to `https://github.com/D-Ogi/amdgpu-wddm`.
+- **Origin (a request, not a condition):** please say in your README and your release notes when your work builds on Nagi (`amdgpu-wddm`). Link to `https://github.com/D-Ogi/amdgpu-wddm`. The licence asks only for the two `Required Notice` lines above. This mention is a request of the author.
 - **No impersonation:** forks must use a different name (`SECURITY.md`). Do not strip Nagi origin notices, hide provenance, or present modified builds as official D-Ogi releases.
 
 ## What is especially welcome

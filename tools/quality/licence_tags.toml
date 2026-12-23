@@ -350,8 +350,27 @@ Write to the GitHub profile of the author, https://github.com/D-Ogi, about a pai
 terms that your employer needs.
 '''
 
+[document.contributor_terms]
+# The paragraph of CONTRIBUTING.md about the terms of a contribution, for a file that says more
+# than this paragraph. The grant itself comes from the one sentence that every repository uses.
+body = '''
+The project uses the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with D-Ogi as licensor.
+By submitting a contribution, you confirm that you wrote it or have the right to submit it.
+{contributor_grant}
+The same grant applies to a contribution to a fork of this project, such as the Mesa, DXVK or vkd3d-proton fork.
+'''
+
+[document.engine_credit]
+# The credit of the Direct3D 12 engine, word for word from P008. Every text that a reader of a
+# release sees holds it: NOTICE, the third-party lists and the table of the package.
+body = '''
+{engine_notice}
+'''
+
 [document.pull_request]
 body = '''
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 ## License of this contribution
 
 - [ ] I accept the contribution terms of this project: D-Ogi may use, change, distribute and
@@ -418,6 +437,23 @@ ours = "marks"
 [[repo.main.document]]
 path = ".github/pull_request_template.md"
 text = "pull_request"
+mode = "part"
+
+# The grant that a contribution carries. CONTRIBUTING.md of this repository says more than this
+# paragraph, so the entry asks for the paragraph and leaves the rest of that file alone.
+[[repo.main.document]]
+path = "THIRD-PARTY.md"
+text = "engine_credit"
+mode = "part"
+
+[[repo.main.document]]
+path = "docs/testing/THIRD-PARTY.md"
+text = "engine_credit"
+mode = "part"
+
+[[repo.main.document]]
+path = "CONTRIBUTING.md"
+text = "contributor_terms"
 mode = "part"
 
 [repo.mesa]
@@ -582,6 +618,8 @@ Under the license these two lines must travel with every copy of any part of thi
 {efi_tpm_pointer}
 
 {additional_permission}
+
+{engine_notice}
 
 {media_permission}
 

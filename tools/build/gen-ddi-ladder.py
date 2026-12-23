@@ -19,7 +19,9 @@ for m in re.finditer(r'typedef struct (D3D12DDI_(DEVICE_FUNCS_CORE|COMMAND_LIST_
     if (m[2]=='DEVICE_FUNCS_CORE' and v>=88) or (m[2]=='COMMAND_LIST_FUNCS_3D' and v>=92):
         tables[m[1]]=(v,m[2],re.findall(r'\w+\s+(pfn\w+)\s*;',m[4]))
 names=sorted(set(n for _,_,fs in tables.values() for n in fs))
-lines=['// SPDX-License-Identifier: MIT','#pragma once','#include <windows.h>','#include <d3d12umddi.h>','#include <type_traits>',
+# The generated header is a file of this project: the member walks are its own text, and the names
+# of the members come from the WDK header, which the line below names.
+lines=['/* Copyright (c) 2026 D-Ogi */','/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */','#pragma once','#include <windows.h>','#include <d3d12umddi.h>','#include <type_traits>',
        '// Typed member walks derived from WDK 10.0.28000.2526 d3d12umddi.h.',
        '// Each specialization names every member; sizeof gates detect additions in another header.',
        'namespace native12 {','template<class T> struct DdiMembers;']

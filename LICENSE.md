@@ -80,3 +80,9 @@ The work of D-Ogi in `tools/efi` and `driver/tpm` carries the additional terms o
 [LICENSE-EFI-TPM.md](LICENSE-EFI-TPM.md) together with the license above. This note is not part of the PolyForm
 Noncommercial License 1.0.0; the plain text of that license is
 [docs/licenses/PolyForm-Noncommercial-1.0.0.txt](docs/licenses/PolyForm-Noncommercial-1.0.0.txt).
+
+## Name, logo and mascot
+
+The license above covers the code of this project. It gives no right to the name "Nagi", the name "amdgpu-wddm", the
+logo or the pictures of the mascot. Their terms are
+[docs/licenses/LicenseRef-Nagi-Marks.txt](docs/licenses/LicenseRef-Nagi-Marks.txt), which [NOTICE](NOTICE) repeats.

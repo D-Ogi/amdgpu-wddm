@@ -64,9 +64,7 @@ The same notes settled what comes after M13
 6. **Licensing.** No relicensing for this plan. vkd3d-proton (LGPL) is loaded as a separate DLL. The AGPL
    virtio-d3d11 prototype stays read-only prior art. Any reuse of its code is a new, specific decision. The
    project's Mesa-side changes are offered under Mesa's MIT terms in the public fork so that upstream can take
-   them. **Superseded by [ADR 0023](0023-licence-tags-and-fork-terms.md):** the project's changes in the Mesa fork
-   are under the project licence from the revision that adds `NOTICE` to that fork. Every earlier revision keeps
-   the MIT terms, and a single change can still go to upstream under MIT after a decision of the licensor.
+   them.
 7. **Performance bounds (project decision).** The system D3D path (Microsoft runtime plus our DDI user-mode
    driver) is bounded at 5 % of the per-application DXVK/vkd3d-proton path on the same title, settings, clocks
    and builds. This is the regression target for proposed M14. Proposed M15 gets no numeric bound until its

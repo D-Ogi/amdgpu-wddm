@@ -990,7 +990,8 @@ def notice_text(data: dict, name: str, tree: str = "") -> str:
 def document_text(data: dict, key: str) -> str:
     """The text of a document that the tool writes: the contribution terms and the pull request box."""
     body = data["document"][key]["body"].strip("\n")
-    return body.format(contributor_grant=data["sentence"]["contributor_grant"].strip("\n")) + "\n"
+    sentences = {name: text.strip("\n") for name, text in data["sentence"].items()}
+    return body.format(**sentences) + "\n"
 
 
 def sidecar_text(kind: str, config: dict, data: dict, path: str, record: dict) -> str:
@@ -1164,9 +1165,14 @@ def run(command: str, args) -> int:
         want = licence_text(data, main_root, key)
         target = tree / rel
         here = target.read_text(encoding="utf-8") if target.is_file() else ""
-        if here.replace("\r\n", "\n").lstrip("\ufeff").startswith(want.replace("\r\n", "\n")):
-            continue
-        problems.append(f"{rel}: does not begin with the text of {licence_source(data, key)}")
+        if not here.replace("\r\n", "\n").lstrip("\ufeff").startswith(want.replace("\r\n", "\n")):
+            problems.append(f"{rel}: does not begin with the text of {licence_source(data, key)}")
+        # A reader of the licence file learns about every other text of terms that the repository
+        # carries: the additional terms of the loader and of the TPM module, and the terms of the
+        # name, the logo and the mascot. A note that falls out of this file leaves them unseen.
+        for name in config.get("licence_files", {}):
+            if name not in here:
+                problems.append(f"{rel}: does not name {name}")
 
     for rel, key in config.get("licence_files", {}).items():
         want = licence_text(data, main_root, key)

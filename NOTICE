@@ -19,6 +19,8 @@ for your own use, and reverse engineer them to debug such changes.
 This permission has the scope of section 6 of the GNU LGPL 2.1. It gives no other right to the rest of the project, and
 no permission for commercial use.
 
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
+
 Additional permission of the licensor
 
 You may show this software in a video, a stream, a review or a benchmark, and you may earn money with that work. This

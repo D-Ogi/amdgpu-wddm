@@ -82,6 +82,8 @@ this project states an additional permission for it. The permission lets you lin
 this project and use the result under the terms of this project. You may replace the engine with a changed version of
 your own. The engine keeps its own terms in each case.
 
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
+
 The RADV files of the system, hosted and wow64 lines contain the gfx1013 lowering of signed packed 4x8 dot products
 (INT8). This code is ported from dmorazasanchez/bc250-fsr4 (https://github.com/dmorazasanchez/bc250-fsr4), commit
 `2f0a283815dc863f8b9c365b984877b64d2b5963`, file `bc250-fsr4-v3.patch`. The ported commits keep their author. The
