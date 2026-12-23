@@ -12,6 +12,8 @@ goes past it:
   pointer  the pointer to the register file, Mmio, in a form that can be an access past the recorder, as in
            `Device->Mmio[n] = v` or `*(Device->Mmio + n)`. The driver gives it to a recorded function, tests it, sets
            it, and hands it on as the last argument of a call. Each other form is a finding
+  first    a DriverEntry whose first call is not AccessRecordInit: a mapping before it would take a lock of the recorder
+           that has no value yet
 
 It reads the text of the production sources, all conditional branches; comments and strings do not count. A copy to
 or from a mapping of VRAM is not an access function: the recording has the mapping, not each word. And it does not
@@ -23,6 +25,7 @@ from pathlib import Path
 
 HOOK = "driver/kmd/access_hook.h"
 RECORDER = "driver/kmd/access_record.c"
+ENTRY = "driver/kmd/entry.c"
 ROOTS = ("driver/kmd", "driver/shim", "driver/common", "driver/state", "driver/amdgpu-import", "third_party/linux-amdgpu",
          "third_party/libdrm")          # the directories that driver/kmd/build.ps1 compiles or includes
 PARTS = (".h", ".inc")                  # a file that another one includes
@@ -37,6 +40,7 @@ LEX = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'
 
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*[<"]([^>"]+)[>"]', re.M)
 POINTER = re.compile(r"(?:\b\w+(?:->|\.))+Mmio\b")
+FIRST_CALL = re.compile(r"\bDriverEntry\s*\([^;{]*\)\s*\{[^(]*?(\w+)\s*\(")
 AROUND = 200                            # characters before and after the pointer that known_form gets
 CALL = re.compile(r"\s*\(")
 
@@ -115,6 +119,9 @@ def check(files):
         return used[0] if used else HOOK if answers and None not in answers else None
 
     found = []
+    entry = FIRST_CALL.search(code(files[ENTRY]))
+    if not entry or entry[1] != "AccessRecordInit":
+        found.append(f"{ENTRY}: first, DriverEntry begins with {entry[1] if entry else 'no call'}")
     for path, body in text.items():
         def line(offset):
             return f"{path}:{files[path].count(chr(10), 0, offset) + 1}"
@@ -145,7 +152,7 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args(argv)
     files = dict(sources(args.root))
-    if HOOK not in files or RECORDER not in files or len(files) < 50:
+    if not {HOOK, RECORDER, ENTRY} <= files.keys() or len(files) < 50:
         print(f"incomplete source tree: {len(files)} files")
         return 1
     found = check(files)

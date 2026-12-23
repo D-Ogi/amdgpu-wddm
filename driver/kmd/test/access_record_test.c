@@ -161,9 +161,13 @@ static unsigned dpcAskedBelow;          /* Microsoft gives DISPATCH_LEVEL for Ke
 static BOOL DpcNow(void) { if (irqlNow != DISPATCH_LEVEL) dpcAskedBelow++; return dpcNow; }
 #define KeIsExecutingDpc() DpcNow()
 #define KeGetCurrentProcessorNumberEx(p) GetCurrentProcessorNumber()
-#define KeInitializeSpinLock(l) (*(l) = 0)
+static volatile LONG lockReady, lockTooEarly;       /* a lock that is taken before KeInitializeSpinLock */
+#define KeInitializeSpinLock(l) (*(l) = 0, lockReady = 1)
 static void LockTake(KSPIN_LOCK* l, KIRQL* old)
-{ *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) { Waited(); YieldProcessor(); } }
+{
+    if (!lockReady) InterlockedIncrement(&lockTooEarly);
+    *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) { Waited(); YieldProcessor(); }
+}
 #define KeAcquireSpinLock(l, old) LockTake(l, old)
 #define KeReleaseSpinLock(l, old) (void)(old, InterlockedExchange((volatile LONG*)(l), 0))
 #define RtlStringCbCopyA(to, bytes, from) strcpy_s(to, bytes, from)
@@ -840,6 +844,8 @@ int main(void)
     resources.List[0].PartialResourceList.PartialDescriptors[3].Start = BAR5;
     resources.List[0].PartialResourceList.PartialDescriptors[3].Length = 0x80000;
 
+    AccessRecordInit();
+    MapBar5(); MmUnmapIoSpace((PVOID)mapped, 0x80000);      /* before DriverEntry reads the switch */
     SwitchOff(0);
     SwitchOff(2);
     AccessRecordEnable(1);
@@ -859,7 +865,7 @@ int main(void)
     MappingsAtTheBegin();
     MappingAtTheEnd();
     StuckWriter();
-    CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0);
+    CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0 && lockTooEarly == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

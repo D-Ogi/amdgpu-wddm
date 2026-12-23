@@ -1932,6 +1932,7 @@ void BoardProviderCaps(BC250_DEVICE* Device, void* Data, ULONG Bytes, ULONG Flag
 // unload, which frees what a recording left. The two tables (entry.c, wddm.c) name the entries of pnp.c;
 // ACCESS_HOOK_ENTRIES then puts these in their place.
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
+void AccessRecordInit(void);                                             // the first call of DriverEntry
 void AccessRecordEnable(ULONG Value);                                    // once, in DriverEntry
 DXGKDDI_ADD_DEVICE AccessAddDevice;
 DXGKDDI_START_DEVICE AccessStartDevice;

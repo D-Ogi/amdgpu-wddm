@@ -246,9 +246,15 @@ static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info
 
 static ULONG g_LabAccessRecord;         // the switch, set once in DriverEntry
 
-void AccessRecordEnable(ULONG Value)
+// The first call of DriverEntry, and tools/quality/access_forms.py checks that: each mapping of the driver takes this
+// lock, also while the switch is off.
+void AccessRecordInit(void)
 {
     KeInitializeSpinLock(&g_Access.MapLock);
+}
+
+void AccessRecordEnable(ULONG Value)
+{
     g_LabAccessRecord = Value == 1;
 }
 

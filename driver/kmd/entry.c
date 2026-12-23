@@ -80,6 +80,9 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
 {
     NTSTATUS status;
 
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    AccessRecordInit();     // access_record.c: before anything that can map a device
+#endif
     status = GuardInit(DriverObject);
     if (!NT_SUCCESS(status)) return status;
     status = PspDriverInit(DriverObject);

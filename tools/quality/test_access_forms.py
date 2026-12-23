@@ -9,6 +9,7 @@ import access_forms as af  # noqa: E402
 
 HOOK = '#define READ_REGISTER_ULONG(Register) AccessReadUlong(Register)\n#define KeStallExecutionProcessor(Us) S(Us)\n'
 KMD = '#include "bc250kmd.h"\n'
+ENTRY = "NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT D, P R)\n{\n    NTSTATUS s;\n#ifdef LAB\n    AccessRecordInit();\n#endif\n    s = G(D);\n}\n"
 
 
 class Rules(unittest.TestCase):
@@ -16,7 +17,7 @@ class Rules(unittest.TestCase):
         return self.found_in({"driver/kmd/" + ".".join(name.rsplit("_", 1)): text for name, text in files.items()})
 
     def found_in(self, files):
-        return af.check({af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);",
+        return af.check({af.HOOK: HOOK, af.RECORDER: "(READ_REGISTER_USHORT)(p);", af.ENTRY: ENTRY,
                          "driver/kmd/bc250kmd.h": '#include "access_hook.h"\n', **files})
 
     def test_a_recorded_function_behind_the_hook_is_accepted(self):
@@ -95,12 +96,19 @@ class Rules(unittest.TestCase):
                      "return d->Mmio != NULL;", "SmuOwnerStart(&d->Smu, d->Mmio);"):
             self.assertEqual(self.found(a_c=KMD + text), [], text)
 
+    def test_the_recorder_is_ready_before_the_rest_of_the_driver(self):
+        ready = "    AccessRecordInit();\n"
+        for text in (ENTRY.replace(ready, ""), ENTRY.replace(ready, "    s = Map(D);\n" + ready),
+                     ENTRY.replace(ready, "    // AccessRecordInit();\n"), ENTRY.replace("DriverEntry", "Entry")):
+            self.assertIn("first", self.found_in({af.ENTRY: text})[0], text)
+        self.assertEqual(self.found_in({af.ENTRY: "NTSTATUS Other(void)\n{\n    Map(0);\n}\n" + ENTRY}), [])
+
     def test_a_line_number_is_the_one_of_the_file(self):
         self.assertIn("driver/kmd/a.c:4:", self.found(a_c=KMD + "/* two\nlines */\n__outbyte(1, 2);")[0])
 
     def test_a_hook_without_functions_is_an_error(self):
         with self.assertRaises(ValueError):
-            af.check({af.HOOK: "/* empty */", af.RECORDER: ""})
+            af.check({af.HOOK: "/* empty */", af.RECORDER: "", af.ENTRY: ENTRY})
 
 
 class Tree(unittest.TestCase):
