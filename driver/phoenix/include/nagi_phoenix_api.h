@@ -35,7 +35,7 @@ typedef _Bool bool;
 extern "C" {
 #endif
 
-#define NAGI_PHX_API_VERSION 1u
+#define NAGI_PHX_API_VERSION 2u
 
 /* Target family constants (Phoenix / Lenovo Legion Go 1002:15BF rev 0x04). */
 #define NAGI_PHX_PCI_VENDOR_AMD      0x1002u
@@ -90,6 +90,20 @@ extern "C" {
 /* Hub identifiers matching Linux AMDGPU_GFXHUB(0) and AMDGPU_MMHUB0(0). */
 #define NAGI_PHX_HUB_GFX0  0u
 #define NAGI_PHX_HUB_MM0   8u
+
+/* IH client / IRQ source IDs verified at compile time against Linux v7.3 headers
+ * (soc15_ih_clientid.h & ivsrcid/gfx/irqsrcs_gfx_11_0_0.h). */
+#define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX */
+#define NAGI_PHX_IRQSRC_SDMA_TRAP      49u   /* GFX_11_0_0__SRCID__SDMA_TRAP (0x31) */
+#define NAGI_PHX_IRQSRC_SDMA_FENCE     67u   /* GFX_11_0_0__SRCID__SDMA_FENCE (0x43) */
+
+/* Partial sub-stage bitmasks recorded in NagiPhxAcquireJournal.last_substage_mask. */
+#define NAGI_PHX_SUBSTAGE_NBIO_HDP_REMAPPED     (1u << 0)
+#define NAGI_PHX_SUBSTAGE_NBIO_MC_ENABLED       (1u << 1)
+#define NAGI_PHX_SUBSTAGE_NBIO_DOORBELL_ENABLED (1u << 2)
+#define NAGI_PHX_SUBSTAGE_IH_RING0_INIT         (1u << 0)
+#define NAGI_PHX_SUBSTAGE_IH_SOFT_INIT          (1u << 1)
+#define NAGI_PHX_SUBSTAGE_IH_IRQ_ENABLED        (1u << 2)
 
 /* Limits. */
 #define NAGI_PHX_MAX_BASES         8u
@@ -176,8 +190,8 @@ typedef struct NagiPhxInventory {
     bool     enable_uni_mes;
     bool     enable_umsch_mm;
     bool     has_dc_support;
-    bool     gart_pd_in_system; /* true: gart_pd_addr is host system DMA/PA (sets SYSTEM|SNOOPED|VALID); false: VRAM PA (sets VALID) */
-    bool     reserved_bool[1];
+    bool     gart_pd_in_system;       /* true: gart_pd_addr is host system DMA/PA (sets SYSTEM|SNOOPED|VALID); false: VRAM PA (sets VALID) */
+    bool     require_m4_memory_proof; /* true: enforce strict M4 pre-create memory, extent, reserved-range & DMU proof */
 
     /* Aperture and VM geometry (ADR 0022).
      * gart_pd_addr is a raw 4 KiB-aligned physical address (bits [63:48] and [11:0] must be 0);
@@ -189,8 +203,11 @@ typedef struct NagiPhxInventory {
     uint64_t gart_size;
     uint64_t rmmio_remap_offset;
     uint64_t dummy_page_pa;
+    uint64_t dummy_page_size;
     uint64_t mem_scratch_gpu_addr;
+    uint64_t mem_scratch_size;
     uint64_t gart_pd_addr;
+    uint64_t gart_pd_size;
     uint32_t vm_num_level;
     uint32_t vm_block_size;
     uint64_t vm_max_pfn;
@@ -300,12 +317,23 @@ typedef enum NagiPhxStepId {
 typedef struct NagiPhxAcquireJournal {
     uint32_t acquired_mask;
     uint32_t unwound_mask;
+    uint32_t unwind_failed_mask;
     uint32_t acquire_order[NAGI_PHX_MAX_JOURNAL_STEPS];
     uint32_t acquire_count;
     uint32_t unwind_order[NAGI_PHX_MAX_JOURNAL_STEPS];
     uint32_t unwind_count;
-    int32_t  failed_step;     /* -1 if none */
-    int32_t  last_error;
+    int32_t  failed_step;              /* -1 if none */
+    int32_t  last_error;               /* Original failure error (preserved across unwind) */
+    int32_t  first_cleanup_step;       /* -1 if none */
+    int32_t  first_cleanup_error;      /* 0 if none */
+    int32_t  last_substage_step;       /* -1 if none */
+    uint32_t last_substage_mask;       /* Partial sub-stage effects achieved before failure */
+    bool     gpu_halt_confirmed;
+    bool     same_boot_rebind_forbidden;
+    uint8_t  reserved_pad[2];
+    uint32_t live_resources;
+    uint32_t quarantined_resources;
+    uint32_t completed_releases;
 } NagiPhxAcquireJournal;
 
 /* Graphics core power / readability state (ADR 0022: "not readable now" != "idle"). */
@@ -353,6 +381,12 @@ typedef struct NagiPhxServiceDesc {
 typedef struct NagiPhxStatus {
     bool                 started;
     bool                 trapped;
+    bool                 dmu_present;
+    bool                 vcn_row_present;
+    bool                 gpu_halt_confirmed;
+    bool                 same_boot_rebind_forbidden;
+    uint8_t              reserved_pad[2];
+    int32_t              first_error;
     int32_t              last_error;
     uint32_t             trap_count;
     uint32_t             active_allocs;
@@ -361,21 +395,52 @@ typedef struct NagiPhxStatus {
     uint32_t             hdp_direct_flushes;
     uint32_t             gart_recover_calls;
     int32_t              gart_recover_error;
+    uint32_t             sdma_instances;
+    uint32_t             doorbell_sdma0;
+    uint32_t             doorbell_ih;
+    uint32_t             doorbell_max_assignment;
+    uint32_t             doorbell_sdma_range;
+    uint32_t             live_resources;
+    uint32_t             quarantined_resources;
+    uint32_t             completed_releases;
+    NagiPhxHarvestState  vcn_state;
     NagiPhxGfxPowerState gfx_power_state;
     char                 last_trap_symbol[NAGI_PHX_TRAP_NAME_MAX];
 } NagiPhxStatus;
 
+/* Single-outstanding-job SDMA copy boundary & trap correlation structures (M4 r2). */
+typedef struct NagiPhxSdmaCopyBoundary {
+    uint64_t rptr;
+    uint64_t wptr;
+    uint32_t wb_val;
+    uint32_t expected_wb_val;
+    uint64_t min_iv_timestamp; /* 48-bit IH timestamp baseline from prior drained job (0 if first) */
+    uint64_t out_armed_gen;    /* populated on arm */
+} NagiPhxSdmaCopyBoundary;
+
+typedef struct NagiPhxSdmaTrapEvent {
+    uint32_t msi_msg_num;
+    uint32_t client_id;
+    uint32_t src_id;
+    uint32_t ring_id;
+    uint64_t iv_timestamp;
+    uint64_t observed_rptr;
+} NagiPhxSdmaTrapEvent;
+
 /* ---- 1. Lifecycle & Inventory ---- */
-/* Max IRQL: PASSIVE (create/destroy), DIRQL (validate/adapter_size/get_status/get_journal).
- * May wait: yes (destroy), no (create/validate/adapter_size/get_status/get_journal). */
+/* Max IRQL: PASSIVE (create/destroy/confirm_gpu_halt), DIRQL (validate/validate_m4/adapter_size/get_status/get_journal/report_host_fault).
+ * May wait: yes (destroy), no (create/validate/adapter_size/get_status/get_journal/report_host_fault). */
 size_t nagi_phx_adapter_size(void);
 int    nagi_phx_validate_inventory(const NagiPhxInventory *inv);
+int    nagi_phx_validate_m4_inventory(const NagiPhxInventory *inv);
 int    nagi_phx_adapter_create(const NagiPhxInventory *inv,
                                const NagiPhxHostOps *ops,
                                NagiPhxAdapter **out_adapter);
 void   nagi_phx_adapter_destroy(NagiPhxAdapter *adapter);
 int    nagi_phx_get_status(const NagiPhxAdapter *adapter, NagiPhxStatus *out_status);
 int    nagi_phx_get_journal(const NagiPhxAdapter *adapter, NagiPhxAcquireJournal *out_journal);
+int    nagi_phx_report_host_fault(NagiPhxAdapter *adapter, const char *op_name, int error_code);
+int    nagi_phx_confirm_gpu_halt(NagiPhxAdapter *adapter);
 
 /* ---- 2. Order Owner (ADR 0022) ---- */
 /* Max IRQL: PASSIVE_LEVEL. May wait: yes (bounded). */
@@ -445,6 +510,37 @@ int    nagi_phx_irq_decode_iv(const uint32_t raw_iv[8],
                               uint32_t *out_ring_id,
                               uint32_t *out_vmid,
                               uint64_t *out_timestamp);
+int    nagi_phx_irq_classify_sdma_trap(const NagiPhxAdapter *adapter,
+                                       uint32_t client_id,
+                                       uint32_t src_id,
+                                       uint32_t ring_id,
+                                       uint32_t *out_instance,
+                                       uint32_t *out_queue);
+int    nagi_phx_sdma_arm_copy_boundary(NagiPhxAdapter *adapter,
+                                       NagiPhxSdmaCopyBoundary *boundary);
+int    nagi_phx_sdma_record_trap_irq(NagiPhxAdapter *adapter,
+                                     const NagiPhxSdmaTrapEvent *ev,
+                                     uint64_t *out_irq_gen);
+int    nagi_phx_sdma_verify_copy_proof(NagiPhxAdapter *adapter,
+                                       uint32_t observed_wb_val,
+                                       uint64_t observed_rptr,
+                                       uint64_t expected_wptr,
+                                       uint64_t observed_irq_gen);
+int    nagi_phx_sdma_reset_copy_boundary(NagiPhxAdapter *adapter);
+
+/* ---- 5b. M4 Dual-IH, SDMA IB Quarantine & Microcode Bring-Up Helpers (PASSIVE_LEVEL) ---- */
+int    nagi_phx_ih_sw_init(NagiPhxAdapter *adapter);
+int    nagi_phx_ih_sw_fini(NagiPhxAdapter *adapter);
+int    nagi_phx_sdma_exercise_ib(NagiPhxAdapter *adapter,
+                                 uint32_t timeout_ms,
+                                 bool complete_fence,
+                                 bool halt_before_cleanup,
+                                 uint32_t *out_wb_val);
+int    nagi_phx_fw_init_m4_microcode(NagiPhxAdapter *adapter,
+                                     bool load_sdma,
+                                     bool load_rlc,
+                                     bool load_cp);
+int    nagi_phx_check_pci_master(NagiPhxAdapter *adapter);
 
 /* ---- 6. Closed Service Contract & Negative-Path Verification ---- */
 /* Read-only service catalog (all 18-block external imports, ADR 0021 line 72). */

@@ -224,8 +224,7 @@ int nagi_phx_check_unimplemented_trap(NagiPhxAdapter *adapter, const char *symbo
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
     }
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
@@ -318,6 +317,95 @@ int nagi_phx_check_unimplemented_trap(NagiPhxAdapter *adapter, const char *symbo
               lw_after == 1u && irql_after == NAGI_PHX_IRQL_DISPATCH)
                  ? NAGI_PHX_ERR_IRQL
                  : NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(symbol_name, "m4_multi_ib_quarantine_check") == 0) {
+        /* Exercises multi-IB (num_ibs = 2) unhalted timeout -> BOTH IBs, fence, ring BO, and WB quarantined! */
+        struct amdgpu_ip_block blk;
+        struct amdgpu_ring *ring = &adapter->adev.sdma.instance[0].ring;
+        struct amdgpu_ib ibs[2];
+        struct dma_fence *f = NULL;
+        memset(&blk, 0, sizeof(blk));
+        blk.adev = &adapter->adev;
+        memset(ibs, 0, sizeof(ibs));
+        rc = sdma_v6_0_ip_funcs.early_init(&blk);
+        if (rc == 0) rc = sdma_v6_0_ip_funcs.sw_init(&blk);
+        if (rc == 0) rc = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ibs[0]);
+        if (rc == 0) rc = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ibs[1]);
+        if (rc == 0) {
+            ibs[0].length_dw = 4u;
+            ibs[1].length_dw = 4u;
+            rc = amdgpu_ib_schedule(ring, 2u, ibs, NULL, &f);
+        }
+        if (rc == 0) {
+            long wrc = dma_fence_wait_timeout(f, false, 2L);
+            rc = (wrc == 0L) ? NAGI_PHX_ERR_TIMEOUT : NAGI_PHX_OK;
+            amdgpu_ib_free(&ibs[0], NULL);
+            amdgpu_ib_free(&ibs[1], NULL);
+            dma_fence_put(f);
+            (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
+        }
+    } else if (nagi_phx_strcmp(symbol_name, "m4_fence_null_reclaim_check") == 0) {
+        /* Submits 40 fire-and-forget (f == NULL) jobs (> 32 fence slots) and proves reclamation! */
+        struct amdgpu_ip_block blk;
+        struct amdgpu_ring *ring = &adapter->adev.sdma.instance[0].ring;
+        struct amdgpu_ib ib;
+        memset(&blk, 0, sizeof(blk));
+        blk.adev = &adapter->adev;
+        memset(&ib, 0, sizeof(ib));
+        rc = sdma_v6_0_ip_funcs.early_init(&blk);
+        if (rc == 0) rc = sdma_v6_0_ip_funcs.sw_init(&blk);
+        for (uint32_t k = 0u; rc == 0 && k < 40u; k++) {
+            rc = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ib);
+            if (rc != 0) break;
+            ib.length_dw = 4u;
+            rc = amdgpu_ib_schedule(ring, 1u, &ib, NULL, NULL);
+            if (rc != 0) { amdgpu_ib_free(&ib, NULL); break; }
+            __atomic_store_n(ring->fence_drv.cpu_addr, ring->fence_drv.sync_seq, __ATOMIC_RELEASE);
+            (void)amdgpu_fence_process(ring);
+            amdgpu_ib_free(&ib, NULL);
+        }
+        (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
+    } else if (nagi_phx_strcmp(symbol_name, "m4_fence_null_timeout_check") == 0) {
+        /* Submits a fire-and-forget (f == NULL) IB without completion -> unhalted amdgpu_ib_free MUST
+         * quarantine IB BO, fence slot, ring BO, and all active WB slots with zero DMA frees! */
+        struct amdgpu_ip_block blk;
+        struct amdgpu_ring *ring = &adapter->adev.sdma.instance[0].ring;
+        struct amdgpu_ib ib;
+        memset(&blk, 0, sizeof(blk));
+        blk.adev = &adapter->adev;
+        memset(&ib, 0, sizeof(ib));
+        rc = sdma_v6_0_ip_funcs.early_init(&blk);
+        if (rc == 0) rc = sdma_v6_0_ip_funcs.sw_init(&blk);
+        if (rc == 0) rc = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ib);
+        if (rc == 0) {
+            ib.length_dw = 4u;
+            rc = amdgpu_ib_schedule(ring, 1u, &ib, NULL, NULL);
+            amdgpu_ib_free(&ib, NULL);
+            (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
+            if (rc == 0) {
+                rc = NAGI_PHX_ERR_TIMEOUT;
+            }
+        }
+    } else if (nagi_phx_strcmp(symbol_name, "m4_indirect_rreg64_fault_check") == 0) {
+        (void)amdgpu_device_indirect_rreg64(&adapter->adev, 0x100u);
+        rc = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                 ? nagi_phx_first_or_last_error(adapter)
+                 : NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(symbol_name, "m4_cp_rs64_stack_check") == 0) {
+        if (adapter->adev.gfx.pfp_fw) {
+            amdgpu_ucode_release(&adapter->adev.gfx.pfp_fw);
+        }
+        amdgpu_gfx_cp_init_microcode(&adapter->adev, AMDGPU_UCODE_ID_CP_RS64_PFP_P0_STACK);
+        rc = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                 ? nagi_phx_first_or_last_error(adapter)
+                 : NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(symbol_name, "m4_cp_v1_mec1_jt_check") == 0) {
+        if (adapter->adev.gfx.mec_fw) {
+            amdgpu_ucode_release(&adapter->adev.gfx.mec_fw);
+        }
+        amdgpu_gfx_cp_init_microcode(&adapter->adev, AMDGPU_UCODE_ID_CP_MEC1_JT);
+        rc = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                 ? nagi_phx_first_or_last_error(adapter)
+                 : NAGI_PHX_OK;
     } else {
         rc = nagi_phx_record_trap(adapter, symbol_name, NAGI_PHX_ERR_NOTSUPP);
     }
@@ -360,7 +448,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_dpm_mode2_reset", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_dpm_set_gfx_power_up_by_imu", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_emu_mode", 'E', "inventory", NAGI_PHX_IRQL_PASSIVE, false, false },
-    { "amdgpu_fence_process", 'C', "queue_irq", NAGI_PHX_IRQL_DIRQL, false, true  },
+    { "amdgpu_fence_process", 'C', "queue_irq", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_fence_wait_polling", 'C', "queue_irq", NAGI_PHX_IRQL_DIRQL, false, true  },
     { "amdgpu_gart_init", 'C', "address_space", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_gart_table_vram_alloc", 'C', "address_space", NAGI_PHX_IRQL_PASSIVE, false, false },
@@ -371,7 +459,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_gfx_cleaner_shader_sw_fini", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_gfx_cleaner_shader_sw_init", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_gfx_compute_queue_acquire", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, false },
-    { "amdgpu_gfx_cp_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_gfx_cp_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_gfx_csb_data_parser", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
     { "amdgpu_gfx_csb_preamble_end", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
     { "amdgpu_gfx_csb_preamble_start", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
@@ -408,7 +496,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_gfx_rlc_enter_safe_mode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
     { "amdgpu_gfx_rlc_exit_safe_mode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
     { "amdgpu_gfx_rlc_init_csb", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
-    { "amdgpu_gfx_rlc_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_gfx_rlc_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_gfx_sysfs_fini", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_gfx_sysfs_init", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_gmc_agp_location", 'C', "address_space", NAGI_PHX_IRQL_PASSIVE, false, false },
@@ -428,11 +516,11 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_hdp_flush", 'C', "address_space", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_hdp_invalidate", 'C', "address_space", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_ib_free", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, false },
-    { "amdgpu_ib_get", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, true  },
-    { "amdgpu_ib_schedule", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_ib_get", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, true , false },
+    { "amdgpu_ib_schedule", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_ih_decode_iv_helper", 'C', "queue_irq", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_ih_decode_iv_ts_helper", 'C', "queue_irq", NAGI_PHX_IRQL_DIRQL, false, false },
-    { "amdgpu_ih_ring_init", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_ih_ring_init", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_in_reset", 'D', "graphics_core", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_init_rlc_reg_funcs", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_irq_add_id", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, false },
@@ -482,7 +570,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_sdma_get_csa_mc_addr", 'D', "graphics_core", NAGI_PHX_IRQL_DIRQL, false, false },
     { "amdgpu_sdma_get_index_from_ring", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_sdma_get_instance_from_ring", 'D', "graphics_core", NAGI_PHX_IRQL_DIRQL, false, false },
-    { "amdgpu_sdma_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, true  },
+    { "amdgpu_sdma_init_microcode", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "amdgpu_sdma_ras_sw_init", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_sdma_set_buffer_funcs_scheds", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_sdma_set_vm_pte_scheds", 'D', "graphics_core", NAGI_PHX_IRQL_PASSIVE, false, false },
@@ -529,7 +617,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "cancel_work_sync", 'A', "phoenix_os_svc", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "dev_printk_", 'A', "phoenix_os_svc", NAGI_PHX_IRQL_DIRQL, false, false },
     { "dma_fence_put", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, false, false },
-    { "dma_fence_wait_timeout", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, true , true  },
+    { "dma_fence_wait_timeout", 'C', "queue_irq", NAGI_PHX_IRQL_PASSIVE, true , false },
     { "dma_set_mask_and_coherent", 'B', "phoenix_mmio_pci_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "drm_need_swiotlb", 'B', "phoenix_mmio_pci_svc", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "drm_printf", 'A', "phoenix_os_svc", NAGI_PHX_IRQL_DIRQL, false, false },

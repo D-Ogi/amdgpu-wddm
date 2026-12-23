@@ -30,23 +30,72 @@ int amdgpu_bo_init(struct amdgpu_device *adev)
     return 0;
 }
 
+void nagi_phx_quarantine_tracked_bo(NagiPhxAdapter *a, struct amdgpu_bo *bo)
+{
+    uint64_t tok;
+    if (!a || !bo) {
+        return;
+    }
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    for (uint32_t i = 0u; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
+        if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE) && &a->bos[i].bo == bo) {
+            a->bos[i].quarantined = true;
+            break;
+        }
+    }
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+}
+
+void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a)
+{
+    if (!a) {
+        return;
+    }
+    for (uint32_t i = 0u; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
+        NagiPhxDmaBo dma_copy;
+        bool do_free = false;
+        uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+        if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE) && a->bos[i].quarantined) {
+            a->bos[i].quarantined = false;
+            if (a->bos[i].free_deferred) {
+                dma_copy = a->bos[i].dma;
+                a->bos[i].free_deferred = false;
+                __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
+                do_free = true;
+            }
+        }
+        a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+        if (do_free && a->ops.free_dma_bo) {
+            a->ops.free_dma_bo(a->ops.ctx, &dma_copy);
+        }
+    }
+}
+
 void amdgpu_bo_fini(struct amdgpu_device *adev)
 {
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    bool halt_ok;
     if (!a) {
         return;
     }
     if (nagi_phx_require_irql(a, "amdgpu_bo_fini", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return;
     }
+    halt_ok = __atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE);
     for (uint32_t i = 0; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
         NagiPhxDmaBo dma_copy;
         bool had_bo = false;
         uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
         if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE)) {
-            dma_copy = a->bos[i].dma;
-            __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
-            had_bo = true;
+            if (!a->bos[i].quarantined || halt_ok) {
+                dma_copy = a->bos[i].dma;
+                a->bos[i].quarantined = false;
+                a->bos[i].free_deferred = false;
+                __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
+                had_bo = true;
+            } else {
+                a->bos[i].free_deferred = true;
+            }
         }
         a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
         if (had_bo && a->ops.free_dma_bo) {
@@ -147,9 +196,16 @@ void amdgpu_bo_free_kernel(struct amdgpu_bo **bo, u64 *gpu_addr, void **cpu_addr
         tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
         for (uint32_t i = 0; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
             if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE) && &a->bos[i].bo == *bo) {
-                dma_copy = a->bos[i].dma;
-                __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
-                had_bo = true;
+                if (a->bos[i].quarantined && !__atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE)) {
+                    /* Quarantined ring/engine BO: defer free_dma_bo until confirmed GPU halt! */
+                    a->bos[i].free_deferred = true;
+                } else {
+                    dma_copy = a->bos[i].dma;
+                    a->bos[i].quarantined = false;
+                    a->bos[i].free_deferred = false;
+                    __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
+                    had_bo = true;
+                }
                 break;
             }
         }
@@ -295,7 +351,16 @@ void amdgpu_wb_free(struct amdgpu_device *adev, u32 wb)
     }
     if ((wb & 7u) == 0u && slot < 64u) {
         tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
-        a->wb_used_mask &= ~(1ULL << slot);
+        /* Respect quarantine: defer WB slot release until confirmed GPU halt, tracking deferred mask
+         * separately so confirm_gpu_halt never frees still-live ring WB slots! */
+        if ((a->wb_quarantined_mask & (1ULL << slot)) == 0ULL ||
+            __atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE)) {
+            a->wb_used_mask &= ~(1ULL << slot);
+            a->wb_quarantined_mask &= ~(1ULL << slot);
+            a->wb_free_deferred_mask &= ~(1ULL << slot);
+        } else {
+            a->wb_free_deferred_mask |= (1ULL << slot);
+        }
         a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
     }
 }
@@ -723,27 +788,26 @@ int nagi_phx_addr_init_nbio_mmhub(NagiPhxAdapter *adapter)
     if (!adapter->adev.gart.bo) {
         return NAGI_PHX_ERR_INVALID;
     }
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
     adapter->adev.nbio.funcs->remap_hdp_registers(&adapter->adev);
-    if (!adapter->trapped) {
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         adapter->adev.nbio.funcs->mc_access_enable(&adapter->adev, true);
     }
-    if (!adapter->trapped) {
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         adapter->adev.nbio.funcs->enable_doorbell_aperture(&adapter->adev, true);
     }
-    if (!adapter->trapped) {
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         adapter->adev.mmhub.funcs->init(&adapter->adev);
     }
-    if (!adapter->trapped) {
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         rc = adapter->adev.mmhub.funcs->gart_enable(&adapter->adev);
     }
     nagi_phx_scope_leave(adapter);
-    return adapter->trapped ? adapter->last_error : rc;
+    return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
 }
 
 int nagi_phx_addr_init_gfxhub(NagiPhxAdapter *adapter)
@@ -762,18 +826,17 @@ int nagi_phx_addr_init_gfxhub(NagiPhxAdapter *adapter)
     if (!adapter->adev.gart.bo) {
         return NAGI_PHX_ERR_INVALID;
     }
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
     adapter->adev.gfxhub.funcs->init(&adapter->adev);
-    if (!adapter->trapped) {
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         rc = adapter->adev.gfxhub.funcs->gart_enable(&adapter->adev);
     }
     nagi_phx_scope_leave(adapter);
-    return adapter->trapped ? adapter->last_error : rc;
+    return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
 }
 
 int nagi_phx_addr_gmc_hw_init(NagiPhxAdapter *adapter)
@@ -792,8 +855,7 @@ int nagi_phx_addr_gmc_hw_init(NagiPhxAdapter *adapter)
     }
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
@@ -802,18 +864,20 @@ int nagi_phx_addr_gmc_hw_init(NagiPhxAdapter *adapter)
     adapter->gart_recover_error = NAGI_PHX_OK;
     adapter->adev.mmhub.funcs->init(&adapter->adev);
     rc = gmc_v11_0_ip_funcs.hw_init(&blk);
-    if (rc == 0 && (adapter->pci_dev.tlb_flush_err != 0 || adapter->trapped)) {
-        bool was_trapped = adapter->trapped;
-        int first_err = was_trapped ? adapter->last_error : NAGI_PHX_ERR_TIMEOUT;
-        if (adapter->gart_recover_error == NAGI_PHX_OK) {
+    if (rc == 0 && (adapter->pci_dev.tlb_flush_err != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE))) {
+        int first_err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                            ? nagi_phx_first_or_last_error(adapter)
+                            : NAGI_PHX_ERR_TIMEOUT;
+        if (adapter->gart_recover_error == NAGI_PHX_OK && !nagi_phx_hw_access_lost(adapter)) {
+            nagi_phx_unwind_enter(adapter);
             (void)gmc_v11_0_ip_funcs.hw_fini(&blk);
+            nagi_phx_unwind_leave(adapter);
         }
-        adapter->trapped = was_trapped;
-        __atomic_store_n(&adapter->last_error, first_err, __ATOMIC_RELEASE);
-        rc = first_err;
+        nagi_phx_scope_leave(adapter);
+        return first_err;
     }
     nagi_phx_scope_leave(adapter);
-    return adapter->trapped ? adapter->last_error : rc;
+    return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
 }
 
 int nagi_phx_addr_gmc_resume(NagiPhxAdapter *adapter)
@@ -832,8 +896,7 @@ int nagi_phx_addr_gmc_resume(NagiPhxAdapter *adapter)
     }
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
@@ -845,18 +908,20 @@ int nagi_phx_addr_gmc_resume(NagiPhxAdapter *adapter)
     adapter->pci_dev.tlb_flush_err = 0;
     adapter->gart_recover_error = NAGI_PHX_OK;
     rc = gmc_v11_0_ip_funcs.resume(&blk);
-    if (rc == 0 && (adapter->pci_dev.tlb_flush_err != 0 || adapter->trapped)) {
-        bool was_trapped = adapter->trapped;
-        int first_err = was_trapped ? adapter->last_error : NAGI_PHX_ERR_TIMEOUT;
-        if (adapter->gart_recover_error == NAGI_PHX_OK) {
+    if (rc == 0 && (adapter->pci_dev.tlb_flush_err != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE))) {
+        int first_err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                            ? nagi_phx_first_or_last_error(adapter)
+                            : NAGI_PHX_ERR_TIMEOUT;
+        if (adapter->gart_recover_error == NAGI_PHX_OK && !nagi_phx_hw_access_lost(adapter)) {
+            nagi_phx_unwind_enter(adapter);
             (void)gmc_v11_0_ip_funcs.hw_fini(&blk);
+            nagi_phx_unwind_leave(adapter);
         }
-        adapter->trapped = was_trapped;
-        __atomic_store_n(&adapter->last_error, first_err, __ATOMIC_RELEASE);
-        rc = first_err;
+        nagi_phx_scope_leave(adapter);
+        return first_err;
     }
     nagi_phx_scope_leave(adapter);
-    return adapter->trapped ? adapter->last_error : rc;
+    return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
 }
 
 int nagi_phx_addr_gmc_sw_fini(NagiPhxAdapter *adapter)
@@ -872,15 +937,14 @@ int nagi_phx_addr_gmc_sw_fini(NagiPhxAdapter *adapter)
     }
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
-    adapter->trapped = false;
-    adapter->last_error = NAGI_PHX_OK;
+    nagi_phx_clear_trap_state(adapter);
     rc = nagi_phx_scope_enter(adapter);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
     rc = gmc_v11_0_ip_funcs.sw_fini(&blk);
     nagi_phx_scope_leave(adapter);
-    return adapter->trapped ? adapter->last_error : rc;
+    return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
 }
 
 /* DIRQL-safe: atomic trap detection, never touches g_phx_scope! */
@@ -893,10 +957,13 @@ int nagi_phx_addr_flush_hdp_device(NagiPhxAdapter *adapter)
     if (nagi_phx_hw_access_lost(adapter)) {
         return NAGI_PHX_ERR_NOT_READY;
     }
+    if (nagi_phx_forward_op_blocked(adapter)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
     before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
     amdgpu_device_flush_hdp(&adapter->adev, NULL);
     return (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps)
-               ? __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE)
+               ? nagi_phx_first_or_last_error(adapter)
                : NAGI_PHX_OK;
 }
 
@@ -910,10 +977,13 @@ int nagi_phx_addr_flush_hdp_direct(NagiPhxAdapter *adapter)
     if (nagi_phx_hw_access_lost(adapter)) {
         return NAGI_PHX_ERR_NOT_READY;
     }
+    if (nagi_phx_forward_op_blocked(adapter)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
     before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
     amdgpu_hdp_flush(&adapter->adev, NULL);
     return (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps)
-               ? __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE)
+               ? nagi_phx_first_or_last_error(adapter)
                : NAGI_PHX_OK;
 }
 
@@ -1017,6 +1087,9 @@ int nagi_phx_addr_flush_gpu_tlb(NagiPhxAdapter *adapter, uint32_t vmid, uint32_t
     if (nagi_phx_hw_access_lost(adapter)) {
         return NAGI_PHX_ERR_NOT_READY;
     }
+    if (nagi_phx_forward_op_blocked(adapter)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
     if (vmhub == NAGI_PHX_HUB_GFX0 && nagi_phx_get_power_state(adapter) != NAGI_PHX_GFX_POWER_ON) {
         return NAGI_PHX_ERR_NOT_READY;
     }
@@ -1052,11 +1125,15 @@ int nagi_phx_addr_flush_gpu_tlb(NagiPhxAdapter *adapter, uint32_t vmid, uint32_t
             held_host_lock = true;
         }
 
-        /* Re-validate power fence on every attempt (especially after PASSIVE sleep_ms between retries)
-         * so D3/HIBERNATE armed during a retry sleep exits cleanly with zero MMIO and zero trap. */
+        /* Re-validate power fence & forward-op barrier on every attempt (especially after PASSIVE sleep_ms
+         * between retries) so D3/HIBERNATE or a concurrent host fault exits cleanly with zero MMIO. */
         if (nagi_phx_hw_access_lost(adapter) ||
             (vmhub == NAGI_PHX_HUB_GFX0 && nagi_phx_get_power_state(adapter) != NAGI_PHX_GFX_POWER_ON)) {
             rc = NAGI_PHX_ERR_NOT_READY;
+            goto unlock_attempt;
+        }
+        if (nagi_phx_forward_op_blocked(adapter)) {
+            rc = nagi_phx_first_or_last_error(adapter);
             goto unlock_attempt;
         }
 

@@ -578,8 +578,10 @@ def main() -> int:
         # All DIRQL-documented public APIs (nagi_phoenix_api.h)
         "nagi_phx_adapter_size",
         "nagi_phx_validate_inventory",
+        "nagi_phx_validate_m4_inventory",
         "nagi_phx_get_status",
         "nagi_phx_get_journal",
+        "nagi_phx_report_host_fault",
         "nagi_phx_addr_flush_gpu_tlb",
         "nagi_phx_addr_flush_hdp_device",
         "nagi_phx_addr_flush_hdp_direct",
@@ -594,6 +596,11 @@ def main() -> int:
         "nagi_phx_queue_mes_build_reset_legacy",
         "nagi_phx_irq_validate_msi",
         "nagi_phx_irq_decode_iv",
+        "nagi_phx_irq_classify_sdma_trap",
+        "nagi_phx_sdma_arm_copy_boundary",
+        "nagi_phx_sdma_record_trap_irq",
+        "nagi_phx_sdma_verify_copy_proof",
+        "nagi_phx_sdma_reset_copy_boundary",
         "nagi_phx_check_doorbell_bounds",
         # DIRQL AMD block functions & ring/IH vtable callbacks
         "hdp_v5_2_flush_hdp",

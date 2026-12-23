@@ -126,14 +126,25 @@ void amdgpu_ucode_release(const struct firmware **fw)
 {
     NagiPhxFwWrap *wrap;
     NagiPhxAdapter *a;
+    const struct firmware *old_fw;
     if (!fw || !*fw) {
         return;
     }
-    wrap = container_of((struct firmware *)(uintptr_t)(*fw), NagiPhxFwWrap, fw);
+    old_fw = *fw;
+    wrap = container_of((struct firmware *)(uintptr_t)old_fw, NagiPhxFwWrap, fw);
     a = wrap->owner;
     if (a && a->magic == NAGI_PHX_ADAPTER_MAGIC) {
         if (nagi_phx_require_irql(a, "amdgpu_ucode_release", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
             return;
+        }
+        /* Clear any matching ucode[] references so no dangling firmware pointer remains. */
+        for (uint32_t i = 0u; i < (uint32_t)AMDGPU_UCODE_ID_MAXIMUM; i++) {
+            if (a->adev.firmware.ucode[i].fw == old_fw) {
+                a->adev.firmware.ucode[i].fw = NULL;
+            }
+        }
+        if (a->adev.gfx.rlc_fw == old_fw) {
+            nagi_phx_clear_rlc_fw_ptrs(&a->adev);
         }
         if (a->ops.release_firmware && wrap->fw.data) {
             a->ops.release_firmware(a->ops.ctx, wrap->fw.data);

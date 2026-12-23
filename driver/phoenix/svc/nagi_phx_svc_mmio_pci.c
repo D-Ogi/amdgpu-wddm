@@ -12,9 +12,15 @@ static bool check_mmio_access(NagiPhxAdapter *a, uint32_t reg, bool is_write, co
         (void)nagi_phx_record_trap(NULL, sym, NAGI_PHX_ERR_TRAP);
         return false;
     }
-    /* ADR 0022: after lost access (D3 / HIBERNATE), zero MMIO reads or writes are permitted. */
+    /* ADR 0022: after lost access (D3 / HIBERNATE), zero MMIO reads or writes are permitted
+     * even during unwind. */
     if (nagi_phx_hw_access_lost(a)) {
         (void)nagi_phx_record_trap(a, sym, NAGI_PHX_ERR_NOT_READY);
+        return false;
+    }
+    /* M4 r2 forward-write barrier: once trapped during forward execution (not in reviewed unwind),
+     * refuse every further forward write immediately with zero host callbacks. */
+    if (is_write && nagi_phx_forward_op_blocked(a)) {
         return false;
     }
     uint64_t byte_off = (uint64_t)reg << 2;
@@ -58,6 +64,9 @@ static bool check_aux_reg_access(NagiPhxAdapter *a, const char *sym)
     }
     if (nagi_phx_hw_access_lost(a)) {
         (void)nagi_phx_record_trap(a, sym, NAGI_PHX_ERR_NOT_READY);
+        return false;
+    }
+    if (nagi_phx_forward_op_blocked(a)) {
         return false;
     }
     return true;
@@ -109,6 +118,9 @@ u64 amdgpu_device_indirect_rreg64(struct amdgpu_device *adev, u32 reg_addr)
     }
     /* Indirect register addresses are byte-addressed: upper dword is reg_addr + 4 (amdgpu_reg_access.c:848). */
     u64 lo = (u64)a->ops.indirect_rreg32(a->ops.ctx, reg_addr);
+    if (nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a)) {
+        return ~0ULL;
+    }
     u64 hi = (u64)a->ops.indirect_rreg32(a->ops.ctx, reg_addr + 4u);
     return lo | (hi << 32);
 }
@@ -132,6 +144,9 @@ void amdgpu_device_indirect_wreg64(struct amdgpu_device *adev, u32 reg_addr, u64
         return;
     }
     a->ops.indirect_wreg32(a->ops.ctx, reg_addr, (u32)(reg_data & 0xFFFFFFFFULL));
+    if (nagi_phx_forward_op_blocked(a)) {
+        return;
+    }
     a->ops.indirect_wreg32(a->ops.ctx, reg_addr + 4u, (u32)(reg_data >> 32));
 }
 
@@ -240,7 +255,7 @@ void soc15_program_register_sequence(struct amdgpu_device *adev,
     }
 }
 
-/* ---- Doorbells: bounds-checked strictly against adapter Bar2Length (ADR 0022) ---- */
+/* ---- Doorbells: bounds-checked strictly against BOTH Bar2Length AND soc21 max_assignment ---- */
 void amdgpu_mm_wdoorbell(struct amdgpu_device *adev, u32 index, u32 v)
 {
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
@@ -252,8 +267,12 @@ void amdgpu_mm_wdoorbell(struct amdgpu_device *adev, u32 index, u32 v)
         (void)nagi_phx_record_trap(a, "amdgpu_mm_wdoorbell", NAGI_PHX_ERR_NOT_READY);
         return;
     }
+    if (nagi_phx_forward_op_blocked(a)) {
+        return;
+    }
     uint64_t byte_off = (uint64_t)index << 2;
-    if (byte_off + 4ULL > a->inv.bar2_doorbell_len) {
+    if ((adev->doorbell_index.max_assignment > 0u && index > adev->doorbell_index.max_assignment) ||
+        byte_off + 4ULL > a->inv.bar2_doorbell_len) {
         (void)nagi_phx_record_trap(a, "amdgpu_mm_wdoorbell", NAGI_PHX_ERR_ALLOWLIST);
         return;
     }
@@ -275,8 +294,13 @@ void amdgpu_mm_wdoorbell64(struct amdgpu_device *adev, u32 index, u64 v)
         (void)nagi_phx_record_trap(a, "amdgpu_mm_wdoorbell64", NAGI_PHX_ERR_NOT_READY);
         return;
     }
+    if (nagi_phx_forward_op_blocked(a)) {
+        return;
+    }
     uint64_t byte_off = (uint64_t)index << 2;
-    if (byte_off + 8ULL > a->inv.bar2_doorbell_len) {
+    if ((index & 1u) != 0u ||
+        (adev->doorbell_index.max_assignment > 0u && index > adev->doorbell_index.max_assignment) ||
+        byte_off + 8ULL > a->inv.bar2_doorbell_len) {
         (void)nagi_phx_record_trap(a, "amdgpu_mm_wdoorbell64", NAGI_PHX_ERR_ALLOWLIST);
         return;
     }
@@ -350,11 +374,33 @@ void pci_set_master(struct pci_dev *pdev)
     if (nagi_phx_require_irql(a, "pci_set_master", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return;
     }
-    if (!a->ops.pci_set_master) {
+    if (nagi_phx_hw_access_lost(a)) {
+        (void)nagi_phx_record_trap(a, "pci_set_master", NAGI_PHX_ERR_NOT_READY);
+        return;
+    }
+    if (nagi_phx_forward_op_blocked(a)) {
+        return;
+    }
+    if (!a->ops.pci_set_master && !a->ops.pci_read_config32) {
         (void)nagi_phx_record_trap(a, "pci_set_master", NAGI_PHX_ERR_NOTSUPP);
         return;
     }
-    a->ops.pci_set_master(a->ops.ctx);
+    if (a->ops.pci_set_master) {
+        a->ops.pci_set_master(a->ops.ctx);
+        if (__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+            return;
+        }
+    }
+    if (a->ops.pci_read_config32) {
+        uint32_t cmd = 0u;
+        int crc = a->ops.pci_read_config32(a->ops.ctx, PCI_COMMAND, &cmd);
+        if (crc != NAGI_PHX_OK || (cmd & PCI_COMMAND_MASTER) == 0u) {
+            if (!__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+                (void)nagi_phx_record_trap(a, "pci_set_master", (crc < 0) ? crc : NAGI_PHX_ERR_IO);
+            }
+            return;
+        }
+    }
 }
 
 int pci_domain_nr(struct pci_bus *bus)
@@ -408,16 +454,45 @@ struct amdgpu_ip_block *amdgpu_device_ip_get_ip_block(struct amdgpu_device *adev
     return NULL;
 }
 
-/* Public negative-test boundary helper for doorbell BAR2 bounds enforcement (zero global scope). */
+/* Public negative-test boundary helper for doorbell BAR2 & max_assignment bounds enforcement. */
 int nagi_phx_check_doorbell_bounds(NagiPhxAdapter *adapter, uint32_t index, uint32_t val)
 {
     uint32_t before_traps;
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
     }
+    if (nagi_phx_hw_access_lost(adapter)) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (nagi_phx_forward_op_blocked(adapter)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
     before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
     amdgpu_mm_wdoorbell(&adapter->adev, index, val);
     return (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps)
-               ? __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE)
+               ? nagi_phx_first_or_last_error(adapter)
                : NAGI_PHX_OK;
+}
+
+/* Public PASSIVE-level PCI Bus Master read-verify & fault-barrier check. */
+int nagi_phx_check_pci_master(NagiPhxAdapter *adapter)
+{
+    int rc;
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_check_pci_master", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (nagi_phx_hw_access_lost(adapter)) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    /* Clear stale trap state before executing a fresh standalone PCI Bus Master verify. */
+    nagi_phx_clear_trap_state(adapter);
+    pci_set_master(&adapter->pci_dev);
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    return NAGI_PHX_OK;
 }
