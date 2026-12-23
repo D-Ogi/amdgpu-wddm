@@ -178,12 +178,29 @@ A check that reads the work tree instead reports a change of ours that the binar
 
 The step that reads the real inputs is `tools/quality/engine_licence.py`, and `tools/release/build-release.ps1`
 runs it on every release.
-It takes the sources record of the build, which names each built file and the directory it came from.
-The PDB of the engine stands next to its DLL, so the step reads one for each architecture.
-It refuses a missing PDB, a sources record with no engine in it, a repository of the engine without a checkout, and
-an input whose pinned commit no work tree holds.
+It takes the sources record of the build, which names each built file, the directory it came from, and the commit of
+the repository that it was built from.
+That commit is where the step starts: it reads the submodule map of the build record and follows the gitlinks from
+that commit, so the commit of each repository is the commit that this binary holds and not the branch of today.
+The files of each repository are the files of that commit, because a branch that renames or removes a file after the
+build still holds it in the binary.
+The PDB of the engine stands next to its DLL, and the step reads the PDB of each architecture of the release.
+It writes the same inventory for the engine of Direct3D 11, which the terms of DXVK allow to carry the project
+licence, so that inventory is a list and not a refusal.
+
+The step refuses a missing PDB, a sources record with no engine in it or with one architecture of it, a repository of
+the engine whose commit no checkout holds, a build record without the commit of the engine, a binary whose list holds
+no file of ours, and a source path that lies in a repository of ours that no checkout of the run answers for.
+The last two keep the list honest: a list that is not the list of the binary says nothing about the licence of what
+the linker took.
 A gate run has no release build and therefore no such PDB, which is why the planted faults of the step stand in its
 own tests.
+
+`tools/quality/fork_licences.py` answers the other half of that question.
+The classification of a fork is written at one commit, and nothing made that commit the commit of the package.
+The step holds the commit of the build against the checkout and against the classification, and refuses a checkout
+that stands elsewhere, a change that is not committed, and a classification of another commit.
+Then it runs the check of that fork on that checkout.
 
 The `licence-tags` gate of `tools/quality/quick.ps1` fails on:
 
@@ -219,14 +236,18 @@ A check that passes a broken tree is not a gate.
 
 ## Consequences
 
-4,941 files of the main repository and 807 files of the five forks carry licence lines.
+4,989 files of the main repository and 863 files of the five forks carry a licence line in their own text.
+883 more files have an entry in `REUSE.toml`, because their format holds no comment: 785 in the main repository and 98 in the forks.
+The check of each repository prints these counts, and the numbers above are the counts of its last run.
 Only comment lines change: a diff of the mechanical commit against its base holds no other line, for each repository.
 
 A reader of a single file now sees its terms.
 A company reading the Mesa fork sees that the user-mode driver of this project is not free for it.
 The earlier MIT tag said the other way round.
 
-The gate costs two more rows in `quick.ps1`.
+The gate costs two more rows in `quick.ps1` and three more steps in a release build.
+The steps of the release read what the package holds: the inputs of the two engines, for both architectures, the
+licence check of each fork at the commit that the package is built from, and the table of the package itself.
 A new file without a tag stops a build, which is the point.
 
 The classification of each file is a record.
