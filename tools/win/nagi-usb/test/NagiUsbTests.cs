@@ -78,6 +78,8 @@ static class NagiUsbTests
         for (int i = 0; i < dbxLen; i++) dbxData[i] = (byte)(0xA0 + (i & 0x0F));
         File.WriteAllBytes(dbx, dbxData);
         File.WriteAllBytes(cip, Encoding.ASCII.GetBytes("SIGNED_CKS_POLICY_BYTES"));
+        // Every kit carries the table of what is in it, which a stick of the kit alone takes to its root.
+        File.WriteAllText(Path.Combine(dir, "CONTENTS.md"), "# What is in this kit\r\n");
 
         return new EfiStagePayload
         {

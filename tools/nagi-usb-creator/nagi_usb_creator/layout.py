@@ -370,6 +370,35 @@ def find_package_contents(package_dir: Optional[str]) -> Optional[str]:
     return None
 
 
+def resolve_contents_source(
+    package_dir: Optional[str], kit_dir: Optional[str]
+) -> Tuple[Optional[str], Optional[str]]:
+    """The table that goes to the root of the stick, and a reason when there is none.
+
+    A reader of a stick sees what is on it and under which terms (D020 C.5). With a driver package
+    the table of that package answers for the whole stick; a stick of the kit alone carries the
+    table of the kit. The answer comes before the first write, so a stick is never erased for a
+    source set that cannot make a complete stick.
+    """
+    if package_dir:
+        found = find_package_contents(package_dir)
+        if not found:
+            return None, (
+                f"the driver package {package_dir} holds no {CONTENTS_FILENAME}: a stick says "
+                f"what is on it and under which terms, so the table of the package goes onto it"
+            )
+        return found, None
+    if kit_dir:
+        candidate = os.path.join(kit_dir, CONTENTS_FILENAME)
+        if os.path.isfile(candidate):
+            return candidate, None
+        return None, (
+            f"the EFI kit {kit_dir} holds no {CONTENTS_FILENAME}: a stick says what is on it and "
+            f"under which terms, so the table of the kit goes onto it"
+        )
+    return None, "no EFI kit and no driver package: a stick needs a table of what is on it"
+
+
 def validate_efi_payload(payload: Optional[EfiStagePayload]) -> Tuple[bool, Optional[str], Optional[str]]:
     """Validate EFI stage payload (exact NagiUsbPlanner.ValidateEfiPayload parity)."""
     if payload is None:
@@ -824,6 +853,13 @@ def stage_usb_tree(
         raise FileNotFoundError(f"WinPE deployer binary not found: {winpe_exe_path}")
     assert payload.stage_file_path and payload.pk_esl_path and payload.kek_esl_path
     assert payload.db_esl_path and payload.dbx_esl_path and payload.cks_policy_path
+    # Every source of a complete stick is in hand before the first write to it: the table that the
+    # root of the stick carries is one of them.
+    contents_source, contents_refusal = resolve_contents_source(
+        driver_package_dir, os.path.dirname(payload.stage_file_path)
+    )
+    if contents_refusal:
+        raise RuntimeError(contents_refusal)
 
     def _run_wimlib(args: List[str]) -> None:
         if wimlib_runner is not None:
@@ -921,16 +957,9 @@ def stage_usb_tree(
     _write_bytes_to_usb(os.path.join(usb_payload, USB_MANIFEST_FILENAME), plan.manifest_json.encode("utf-8"))
     _write_bytes_to_usb(os.path.join(usb_root, AUTOUNATTEND_FILENAME), plan.autounattend_xml.encode("utf-8"))
 
-    # The table of the package travels with it: a reader of the stick sees every file on it, its
-    # version and the licence of the work of this project in it.
-    contents = find_package_contents(driver_package_dir)
-    if driver_package_dir and not contents:
-        raise RuntimeError(
-            f"the driver package {driver_package_dir} holds no {CONTENTS_FILENAME}: a stick says "
-            f"what is on it and under which terms, so the table of the package goes onto it"
-        )
-    if contents:
-        _copy_file_to_usb(contents, os.path.join(usb_root, CONTENTS_FILENAME))
+    # The table travels with the files: a reader of the stick sees every file on it, its version
+    # and the licence of the work of this project in it. The source was read before the first write.
+    _copy_file_to_usb(contents_source, os.path.join(usb_root, CONTENTS_FILENAME))
 
     # 5. Stage /nagi-usb/amdgpu-wddm-setup/ driver package when present.
     if driver_package_dir and os.path.isdir(driver_package_dir):

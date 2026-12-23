@@ -1323,7 +1323,9 @@ namespace AmdgpuWddm
             plan.Steps.Add("Stage \\nagi-usb\\efi\\* (NVMe bc250-stage.cfg unlock=1 tpm=1, CKS " + cksName + "), \\nagi-usb\\nagi-usb.json, and \\nagi-usb\\nagi-winpe.exe");
             plan.Steps.Add("Stage \\nagi-usb\\amdgpu-wddm-setup\\ driver package and \\autounattend.xml");
             plan.Steps.Add("Write " + EfiStageConstants.TermsFileName + " next to the loader in \\EFI\\Boot and \\nagi-usb\\efi");
-            plan.Steps.Add("Write CONTENTS.md of the driver package in the root of the stick");
+            // The table of what is on the stick. With a driver package it is the table of that package,
+            // and for a stick of the EFI kit alone it is the table of the kit.
+            plan.Steps.Add("Write CONTENTS.md, the table of what is on the stick, in its root");
 
             plan.Ok = true;
             return plan;

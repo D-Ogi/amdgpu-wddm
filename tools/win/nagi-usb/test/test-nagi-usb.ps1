@@ -163,6 +163,29 @@ Write-Host "PS5.1 CLI -DryRun (NVMe Disk 0): PASS (refused with exit 3)"
 & '$cliScript' -IsoPath 'X:\Win11_Home.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$homeJson -TestHooks `$hooks | Out-Null
 if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on Home-only ISO expected exit 3, got `$LASTEXITCODE" }
 Write-Host "PS5.1 CLI -DryRun (Home-only ISO): PASS (refused with exit 3)"
+
+# Test F: a kit that holds no table of its own -> exit 3 (contents-missing), before any write
+`$hooks['InspectIso'] = { param(`$p, `$db) Make-Iso @('Windows 11 Home', 'Windows 11 Pro') `$true (5GB) }
+`$noTableKit = Join-Path '$tmpDir' 'kit-no-table'
+if (Test-Path -LiteralPath `$noTableKit) { Remove-Item -LiteralPath `$noTableKit -Recurse -Force }
+Copy-Item -LiteralPath '$kitFixtureDir' -Destination `$noTableKit -Recurse -Force
+Remove-Item -LiteralPath (Join-Path `$noTableKit 'CONTENTS.md') -Force
+`$noTableJson = Join-Path '$Out' 'cli-no-table.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir `$noTableKit -DryRun -JsonOut `$noTableJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on a kit without CONTENTS.md expected exit 3, got `$LASTEXITCODE" }
+`$noTableObj = Get-Content -LiteralPath `$noTableJson -Raw | ConvertFrom-Json
+if (`$noTableObj.RefusalCode -ne 'contents-missing') { throw "CLI kit without a table: refusal code `$(`$noTableObj.RefusalCode)" }
+Write-Host "PS5.1 CLI -DryRun (kit without CONTENTS.md): PASS (refused with exit 3, contents-missing)"
+
+# Test G: a stick of the kit alone takes the table of the kit, and the plan names where it comes from
+`$kitTableJson = Join-Path '$Out' 'cli-kit-table.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$kitTableJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -DryRun with the table of the kit failed (`$LASTEXITCODE)" }
+`$kitTableObj = Get-Content -LiteralPath `$kitTableJson -Raw | ConvertFrom-Json
+if (`$kitTableObj.ContentsSource -ne (Join-Path '$kitFixtureDir' 'CONTENTS.md')) {
+    throw "the plan of a stick of the kit alone does not name the table of the kit: `$(`$kitTableObj.ContentsSource)"
+}
+Write-Host "PS5.1 CLI -DryRun (kit alone): PASS (the plan names the table of the kit)"
 "@
 
 [IO.File]::WriteAllText($psDriver, $driverBody, [Text.Encoding]::ASCII)

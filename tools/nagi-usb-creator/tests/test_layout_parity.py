@@ -65,6 +65,8 @@ def _make_synthetic_efi_kit(kit_dir: Path, dbx_len: int = 76, cks_name: str = DE
     (kit_dir / "kit-manifest.json").write_text('{"version":"39v5"}\n', encoding="utf-8")
     # The additional terms of the loader belong in the kit: the plan refuses a kit without them.
     shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", kit_dir / "LICENSE-EFI-TPM.md")
+    # Every kit holds the table of what is in it, which a stick of the kit alone carries.
+    (kit_dir / "CONTENTS.md").write_text("# What is in this kit\n", encoding="utf-8")
     return kit_dir
 
 
@@ -432,6 +434,77 @@ class TestWindowsContractParity(unittest.TestCase):
                 for p in (ro_boot, ro_wim, usb_out / "EFI" / "Boot" / "bootx64.efi"):
                     if p.exists():
                         os.chmod(p, 0o644)
+
+
+class TestTheTableOfTheStick(unittest.TestCase):
+    """A stick says what is on it and under which terms, and it says so before it is written."""
+
+    def _sources(self, root: Path):
+        kit_dir = _make_synthetic_efi_kit(root / "efi-kit")
+        payload = load_efi_payload(str(kit_dir))
+        assert payload is not None
+        iso_dir = root / "iso"
+        (iso_dir / "EFI" / "Boot").mkdir(parents=True)
+        (iso_dir / "sources").mkdir(parents=True)
+        (iso_dir / "EFI" / "Boot" / "bootx64.efi").write_bytes(b"ISO_BOOTX64")
+        (iso_dir / "sources" / "install.wim").write_bytes(b"SMALL_INSTALL_WIM")
+        winpe_exe = root / "nagi-winpe.exe"
+        winpe_exe.write_bytes(b"MZ_WINPE")
+        usb_disk = UsbDiskInfo(
+            device_path="/dev/sdb", name="sdb", model="SanDisk",
+            size_bytes=16 * GIB, bus_type="USB", removable=True,
+        )
+        iso_info = IsoInfo(
+            iso_path=str(iso_dir),
+            has_boot_wim=True,
+            boot_efi_path=str(iso_dir / "EFI" / "Boot" / "bootx64.efi"),
+            install_image_path=str(iso_dir / "sources" / "install.wim"),
+            install_image_kind="Wim",
+            install_image_bytes=len(b"SMALL_INSTALL_WIM"),
+            editions=[EditionInfo(index=1, name="Windows 11 Pro", edition_id="Professional",
+                                  version="10.0.26100", build_number=26100)],
+            bootloader_trust_checked=True,
+            bootloader_trusted_by_db=True,
+        )
+        plan = plan_build(usb_disk, iso_info, payload)
+        self.assertTrue(plan.ok, plan.refusal)
+        usb_out = root / "usb-out"
+        usb_out.mkdir()
+        return kit_dir, iso_dir, payload, plan, winpe_exe, usb_out
+
+    def test_a_stick_of_the_kit_alone_carries_the_table_of_the_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                           payload=payload, winpe_exe_path=str(winpe_exe))
+            self.assertEqual((usb_out / "CONTENTS.md").read_text(encoding="utf-8"),
+                             (kit_dir / "CONTENTS.md").read_text(encoding="utf-8"))
+
+    def test_a_kit_without_a_table_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            (kit_dir / "CONTENTS.md").unlink()
+            with self.assertRaises(RuntimeError) as caught:
+                stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                               payload=payload, winpe_exe_path=str(winpe_exe))
+            self.assertIn("CONTENTS.md", str(caught.exception))
+            self.assertEqual(sorted(path.name for path in usb_out.iterdir()), [])
+
+    def test_a_package_without_a_table_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            package = root / "package"
+            (package / "files").mkdir(parents=True)
+            (package / "setup.exe").write_bytes(b"MZ_SETUP")
+            with self.assertRaises(RuntimeError) as caught:
+                stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                               payload=payload, winpe_exe_path=str(winpe_exe),
+                               driver_package_dir=str(package))
+            self.assertIn("CONTENTS.md", str(caught.exception))
+            self.assertEqual(sorted(path.name for path in usb_out.iterdir()), [])
 
 
 if __name__ == "__main__":
