@@ -109,7 +109,7 @@ def fork_licence(data: dict, manifest: dict, repo: str, commit: str, entry: dict
         if named == repo and PurePosixPath(text.get("path", "")).name == "NOTICE":
             if str(text.get("ref", "")) == commit:
                 return data["identifier"][entry["ours"]]
-    return data["identifier"][entry["terms_before"]]
+    return data["other_identifier"][entry["terms_before"]]
 
 
 def repo_entry(data: dict, repo: str) -> dict:

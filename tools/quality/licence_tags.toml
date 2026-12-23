@@ -53,6 +53,12 @@ efi_tpm = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"
 # no right to them, so their identifier is not the identifier of the code. NOTICE holds the rule and
 # docs/licenses/LicenseRef-Nagi-Marks.txt holds the same words, which the tool writes from NOTICE.
 marks = "LicenseRef-Nagi-Marks"
+
+# The identifiers of other people, which this table must not hold: everything in [identifier] is an
+# identifier of ours, and the tool reads that table to tell a line of ours from the line of an
+# author. MIT in [identifier] made the tool read the MIT line of an author as a line of ours and
+# write the licence of this project over it.
+[other_identifier]
 # The terms that a fork of this project stated before the change of terms. A release that
 # builds a fork at an earlier commit says these terms for the work of this project in it,
 # because the fork stated nothing else then.
