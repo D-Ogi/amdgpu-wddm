@@ -9,7 +9,9 @@
  *   - nagi_phx_order_hibernate (graphics reset before MP1 unload; state unknown after transition)
  *   - nagi_phx_order_mode2_reset (MP1 13.0.4 Mode 2 reset; state unknown until rechecked)
  */
+#define SWSMU_CODE_LAYER_L2
 #include "nagi_phx_internal.h"
+#include "smu_cmn.h"
 
 void nagi_phx_sync_journal_quarantine(NagiPhxAdapter *a)
 {
@@ -46,6 +48,85 @@ static void journal_record_acquire(NagiPhxAcquireJournal *j, NagiPhxStepId step)
     }
 }
 
+static void m5_sw_fini_engines(NagiPhxAdapter *a)
+{
+    struct amdgpu_ip_block blk;
+    if (!a || !a->m5_sw_initialized) {
+        return;
+    }
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = &a->adev;
+
+    if (a->adev.ip_blocks[7].status.sw && sdma_v6_0_ip_funcs.sw_fini) {
+        (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
+        a->adev.ip_blocks[7].status.sw = false;
+    }
+    if (a->adev.ip_blocks[6].status.sw && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->sw_fini) {
+        (void)mes_v11_0_ip_block.funcs->sw_fini(&blk);
+        a->adev.ip_blocks[6].status.sw = false;
+    }
+    if (a->adev.ip_blocks[5].status.sw && gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->sw_fini) {
+        (void)gfx_v11_0_ip_block.funcs->sw_fini(&blk);
+        a->adev.ip_blocks[5].status.sw = false;
+    }
+    nagi_phx_gfx_rlc_fini(&a->adev);
+    amdgpu_gfx_cleaner_shader_sw_fini(&a->adev);
+    amdgpu_gfx_mqd_sw_fini(&a->adev, 0);
+    amdgpu_mes_fini(&a->adev);
+    /* Release any microcode blobs loaded during early_init or a partially failed sw_init. */
+    amdgpu_ucode_release(&a->adev.mes.fw[AMDGPU_MES_SCHED_PIPE]);
+    amdgpu_ucode_release(&a->adev.mes.fw[AMDGPU_MES_KIQ_PIPE]);
+    amdgpu_ucode_release(&a->adev.gfx.pfp_fw);
+    amdgpu_ucode_release(&a->adev.gfx.me_fw);
+    amdgpu_ucode_release(&a->adev.gfx.mec_fw);
+    amdgpu_ucode_release(&a->adev.gfx.rlc_fw);
+    amdgpu_ucode_release(&a->adev.gfx.imu_fw);
+    amdgpu_ucode_release(&a->adev.sdma.instance[0].fw);
+    if (a->adev.ip_blocks[2].status.sw && ih_v6_0_ip_block.funcs && ih_v6_0_ip_block.funcs->sw_fini) {
+        (void)ih_v6_0_ip_block.funcs->sw_fini(&blk);
+        a->adev.ip_blocks[2].status.sw = false;
+    }
+    a->m5_sw_initialized = false;
+}
+
+static int m5_sw_init_engines(NagiPhxAdapter *a)
+{
+    struct amdgpu_ip_block blk;
+    int rc;
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = &a->adev;
+
+    /* 1. SDMA 6.0.1 early_init + sw_init (loads sdma_6_0_1.bin TH0/TH1 + ring). */
+    rc = sdma_v6_0_ip_funcs.early_init(&blk);
+    if (rc != 0) goto err;
+    rc = sdma_v6_0_ip_funcs.sw_init(&blk);
+    if (rc != 0) goto err;
+    a->adev.ip_blocks[7].status.sw = true;
+
+    /* 2. MES 11.0 early_init (loads gc_11_0_1_mes_2.bin + mes1.bin BEFORE gfx_v11_0_sw_init). */
+    rc = mes_v11_0_ip_block.funcs->early_init(&blk);
+    if (rc != 0) goto err;
+
+    /* 3. GC 11.0.1 early_init + sw_init (loads PFP/ME/MEC/RLC/IMU, sets queue topology, rings, MQDs, CSB, cleaner shader). */
+    rc = gfx_v11_0_ip_block.funcs->early_init(&blk);
+    if (rc != 0) goto err;
+    rc = gfx_v11_0_ip_block.funcs->sw_init(&blk);
+    if (rc != 0) goto err;
+    a->adev.ip_blocks[5].status.sw = true;
+
+    /* 4. MES 11.0 sw_init (runs AFTER gfx_v11_0_sw_init so gfx/compute HQD masks are non-zero!). */
+    rc = mes_v11_0_ip_block.funcs->sw_init(&blk);
+    if (rc != 0) goto err;
+    a->adev.ip_blocks[6].status.sw = true;
+
+    a->m5_sw_initialized = true;
+    return NAGI_PHX_OK;
+err:
+    a->m5_sw_initialized = true;
+    m5_sw_fini_engines(a);
+    return rc;
+}
+
 static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_access_lost)
 {
     struct amdgpu_ip_block blk;
@@ -56,6 +137,34 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
     blk.adev = &a->adev;
 
     switch (step) {
+    case NAGI_PHX_STEP_SDMA:
+        if (!lost && sdma_v6_0_ip_funcs.hw_fini) {
+            rc = sdma_v6_0_ip_funcs.hw_fini(&blk);
+            if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+        }
+        a->adev.ip_blocks[7].status.hw = false;
+        break;
+    case NAGI_PHX_STEP_MES:
+        if (!lost && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->hw_fini) {
+            rc = mes_v11_0_ip_block.funcs->hw_fini(&blk);
+            if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+        }
+        a->adev.ip_blocks[6].status.hw = false;
+        break;
+    case NAGI_PHX_STEP_GFX:
+        a->adev.no_hw_access = lost;
+        if (!lost && gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->hw_fini) {
+            rc = gfx_v11_0_ip_block.funcs->hw_fini(&blk);
+            if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+        }
+        a->adev.ip_blocks[5].status.hw = false;
+        break;
     case NAGI_PHX_STEP_GFXHUB:
         if (!lost && nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON &&
             a->adev.gfxhub.funcs && a->adev.gfxhub.funcs->gart_disable) {
@@ -79,11 +188,29 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
         if (!lost && !nagi_phx_hw_access_lost(a)) {
             nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_UNKNOWN);
         }
+        a->smu_gfxoff_disallowed = false;
         a->adev.gfx.is_poweron = false;
+        a->adev.ip_blocks[4].status.hw = false;
+        break;
+    case NAGI_PHX_STEP_PSP:
+        rc = nagi_phx_psp_hw_fini(a, lost);
+        if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        a->adev.ip_blocks[3].status.hw = false;
         break;
     case NAGI_PHX_STEP_IH:
+        if (!lost && a->adev.ip_blocks[2].status.hw &&
+            ih_v6_0_ip_block.funcs && ih_v6_0_ip_block.funcs->hw_fini) {
+            rc = ih_v6_0_ip_block.funcs->hw_fini(&blk);
+            if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+        }
+        a->adev.ip_blocks[2].status.hw = false;
         /* Pure software teardown (safe even when hw_access_lost / D3). */
         amdgpu_irq_fini_sw(&a->adev);
+        a->adev.ip_blocks[2].status.sw = false;
         break;
     case NAGI_PHX_STEP_GMC:
         if (!lost) {
@@ -92,12 +219,22 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
         }
+        a->adev.ip_blocks[1].status.hw = false;
         break;
     case NAGI_PHX_STEP_MMHUB:
         /* STEP_MMHUB acquire runs pure-SW mmhub->init; gart_disable belongs strictly to STEP_GMC. */
         break;
     case NAGI_PHX_STEP_NBIO:
         if (!lost && a->adev.nbio.funcs) {
+            if (!nagi_phx_hw_access_lost(a) &&
+                (a->nbio_substage_mask & NAGI_PHX_SUBSTAGE_NBIO_SELFRING_ENABLED) != 0u &&
+                a->adev.nbio.funcs->enable_doorbell_selfring_aperture) {
+                a->adev.nbio.funcs->enable_doorbell_selfring_aperture(&a->adev, false);
+                if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                    rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+                    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+                }
+            }
             if (!nagi_phx_hw_access_lost(a) && a->adev.nbio.funcs->enable_doorbell_aperture) {
                 a->adev.nbio.funcs->enable_doorbell_aperture(&a->adev, false);
                 if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
@@ -189,6 +326,8 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     nagi_phx_unwind_leave(a);
+    /* Tear down M5 engine SW objects (rings, MQDs, CSB, cleaner shader, MES, SDMA) with 0 BO/WB leaks. */
+    m5_sw_fini_engines(a);
     a->started = false;
     a->adev.in_s0ix = false;
     a->gfxoff_refcount = 0u;
@@ -232,6 +371,15 @@ static int fail_start_at(NagiPhxAdapter *a, NagiPhxStepId step, int err)
         uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
         int sub_rc = NAGI_PHX_OK;
         nagi_phx_unwind_enter(a);
+        if (!nagi_phx_hw_access_lost(a) &&
+            (a->nbio_substage_mask & NAGI_PHX_SUBSTAGE_NBIO_SELFRING_ENABLED) != 0u &&
+            a->adev.nbio.funcs && a->adev.nbio.funcs->enable_doorbell_selfring_aperture) {
+            a->adev.nbio.funcs->enable_doorbell_selfring_aperture(&a->adev, false);
+            if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps && sub_rc == NAGI_PHX_OK) {
+                sub_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+                before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+            }
+        }
         if (!nagi_phx_hw_access_lost(a) &&
             (a->nbio_substage_mask & NAGI_PHX_SUBSTAGE_NBIO_DOORBELL_ENABLED) != 0u &&
             a->adev.nbio.funcs && a->adev.nbio.funcs->enable_doorbell_aperture) {
@@ -360,6 +508,27 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     }
     adapter->nbio_substage_mask |= NAGI_PHX_SUBSTAGE_NBIO_DOORBELL_ENABLED;
     adapter->journal.last_substage_mask = adapter->nbio_substage_mask;
+
+    if (adapter->inv.enable_m5_runtime) {
+        if (adapter->adev.nbio.funcs->enable_doorbell_selfring_aperture) {
+            adapter->adev.nbio.funcs->enable_doorbell_selfring_aperture(&adapter->adev, true);
+            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                rc = fail_start_at(adapter, NAGI_PHX_STEP_NBIO, nagi_phx_first_or_last_error(adapter));
+                goto out;
+            }
+            adapter->nbio_substage_mask |= NAGI_PHX_SUBSTAGE_NBIO_SELFRING_ENABLED;
+            adapter->journal.last_substage_mask = adapter->nbio_substage_mask;
+        }
+        if (adapter->adev.nbio.funcs->init_registers) {
+            adapter->adev.nbio.funcs->init_registers(&adapter->adev);
+            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                rc = fail_start_at(adapter, NAGI_PHX_STEP_NBIO, nagi_phx_first_or_last_error(adapter));
+                goto out;
+            }
+            adapter->nbio_substage_mask |= NAGI_PHX_SUBSTAGE_NBIO_INIT_REGS;
+            adapter->journal.last_substage_mask = adapter->nbio_substage_mask;
+        }
+    }
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_NBIO);
 
     /* Step 2: MMHUB 3.0.1 init (unmodified AMD, outside GC power domain). */
@@ -407,20 +576,65 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         goto out;
     }
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_GMC);
+    adapter->adev.ip_blocks[1].status.hw = true;
 
-    /* Step 4: IH 6.0 / IRQ single-MSI setup. */
-    rc = amdgpu_irq_init(&adapter->adev);
-    if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-        int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
-                      ? nagi_phx_first_or_last_error(adapter)
-                      : rc;
-        rc = fail_start_at(adapter, NAGI_PHX_STEP_IH, err);
-        goto out;
+    /* Step 4: IH 6.0 / IRQ single-MSI setup (full ih_v6_0 sw/hw_init when enable_m5_runtime). */
+    if (adapter->inv.enable_m5_runtime) {
+        rc = ih_v6_0_ip_block.funcs->early_init(&blk);
+        if (rc == 0) {
+            rc = ih_v6_0_ip_block.funcs->sw_init(&blk);
+        }
+        if (rc == 0) {
+            adapter->adev.ip_blocks[2].status.sw = true;
+            rc = ih_v6_0_ip_block.funcs->hw_init(&blk);
+        }
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            amdgpu_irq_fini_sw(&adapter->adev);
+            adapter->adev.ip_blocks[2].status.sw = false;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_IH, err);
+            goto out;
+        }
+        adapter->adev.ip_blocks[2].status.hw = true;
+    } else {
+        rc = amdgpu_irq_init(&adapter->adev);
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_IH, err);
+            goto out;
+        }
     }
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_IH);
 
-    /* Step 5: SMU 13.0.4 IMU GFX power-up (powers GC domain BEFORE GFXHUB!). */
+    /* Step 5 (M5): Engine SW init (SDMA, MES, GFX microcode + rings/MQDs) + PSP 13.0.4 FW load & AUTOLOAD_RLC. */
+    if (adapter->inv.enable_m5_runtime) {
+        rc = m5_sw_init_engines(adapter);
+        if (rc == NAGI_PHX_OK && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            rc = nagi_phx_psp_hw_init(adapter);
+        }
+        if (rc != NAGI_PHX_OK || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_PSP, err);
+            goto out;
+        }
+        adapter->adev.ip_blocks[3].status.hw = true;
+        journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_PSP);
+    }
+
+    /* Step 6: SMU 13.0.4 IMU GFX power-up + direct DisallowGfxOff (M5 R2-M1/C11, BEFORE GFXHUB!). */
     rc = amdgpu_dpm_set_gfx_power_up_by_imu(&adapter->adev);
+    if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) && adapter->inv.enable_m5_runtime) {
+        rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
+        if (rc == 0) {
+            adapter->smu_gfxoff_disallowed = true;
+        }
+    }
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
                       ? nagi_phx_first_or_last_error(adapter)
@@ -428,9 +642,10 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         rc = fail_start_at(adapter, NAGI_PHX_STEP_SMU, err);
         goto out;
     }
+    adapter->adev.ip_blocks[4].status.hw = true;
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_SMU);
 
-    /* Step 6: GFXHUB 3.0 init & gart_enable (unmodified AMD, now that GC power domain is ON). */
+    /* Step 7: GFXHUB 3.0 init & gart_enable (unmodified AMD, now that GC power domain is ON). */
     adapter->adev.gfxhub.funcs->init(&adapter->adev);
     rc = adapter->adev.gfxhub.funcs->gart_enable(&adapter->adev);
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
@@ -455,6 +670,42 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         goto out;
     }
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_GFXHUB);
+
+    /* Steps 8..10 (M5): GC 11.0.1 hw_init -> MES 11.0 hw_init -> SDMA 6.0.1 hw_init. */
+    if (adapter->inv.enable_m5_runtime) {
+        rc = gfx_v11_0_ip_block.funcs->hw_init(&blk);
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, err);
+            goto out;
+        }
+        adapter->adev.ip_blocks[5].status.hw = true;
+        journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_GFX);
+
+        rc = mes_v11_0_ip_block.funcs->hw_init(&blk);
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_MES, err);
+            goto out;
+        }
+        adapter->adev.ip_blocks[6].status.hw = true;
+        journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_MES);
+
+        rc = sdma_v6_0_ip_funcs.hw_init(&blk);
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : rc;
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_SDMA, err);
+            goto out;
+        }
+        adapter->adev.ip_blocks[7].status.hw = true;
+        journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_SDMA);
+    }
 
     adapter->started = true;
     rc = NAGI_PHX_OK;
@@ -544,7 +795,7 @@ int nagi_phx_order_modern_standby_enter(NagiPhxAdapter *adapter)
     }
     nagi_phx_clear_trap_state(adapter);
     adapter->adev.in_s0ix = true;
-    rc = adapter->smu.ppt_funcs->gfx_off_control(&adapter->smu, true);
+    rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_AllowGfxOff, NULL);
     nagi_phx_scope_leave(adapter);
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
@@ -583,7 +834,7 @@ int nagi_phx_order_modern_standby_exit(NagiPhxAdapter *adapter)
         return rc;
     }
     nagi_phx_clear_trap_state(adapter);
-    rc = adapter->smu.ppt_funcs->gfx_off_control(&adapter->smu, false);
+    rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
     adapter->adev.in_s0ix = false;
     nagi_phx_scope_leave(adapter);
     if (!nagi_phx_hw_access_lost(adapter)) {

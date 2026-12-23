@@ -589,8 +589,11 @@ def main() -> int:
         "nagi_phx_fw_list",
         "nagi_phx_fw_enumerate_rlc",
         "nagi_phx_fw_plan_staging",
+        "nagi_phx_gfx_get_config",
         "nagi_phx_gfx_set_power_state",
         "nagi_phx_gfx_check_readable",
+        "nagi_phx_queue_read_fence",
+        "nagi_phx_psp_get_load_trace",
         "nagi_phx_queue_mes_build_map_legacy",
         "nagi_phx_queue_mes_build_unmap_legacy",
         "nagi_phx_queue_mes_build_reset_legacy",
@@ -657,6 +660,7 @@ def main() -> int:
         "ih_v6_0_set_rptr",
     }
     dispatch_roots = dispatch_catalog_syms | {
+        "nagi_phx_irq_drain_dpc",
         # ALL indirect IRQ .set and .process vtable callbacks (DISPATCH-callable via amdgpu_irq_*/IH DPC)
         "gmc_v11_0_vm_fault_interrupt_state",
         "gmc_v11_0_process_interrupt",
@@ -864,6 +868,29 @@ def main() -> int:
     tres = run([str(test_exe)])
     print(tres.stdout.strip())
 
+    print("=== 9. Build & run M5 Wave 1 host test suite (test_phoenix_m5.exe linked to SAME nagi_phoenix.lib) ===")
+    m5_obj = out / "test_phoenix_m5.obj"
+    m5_exe = out / "test_phoenix_m5.exe"
+    run([
+        str(cl_exe), "/nologo", "/c", "/TC", "/W4", "/WX", "/O2", "/Zp8",
+        "/D_CRT_SECURE_NO_WARNINGS",
+        f"/I{phx_dir / 'include'}",
+        f"/I{sdk}\\Include\\{kit_ver}\\ucrt",
+        f"/I{sdk}\\Include\\{kit_ver}\\shared",
+        f"/I{sdk}\\Include\\{kit_ver}\\um",
+        f"/I{msvc_bin.parent.parent.parent}\\include",
+        f"/Fo{m5_obj}",
+        str(phx_dir / "tests" / "test_phoenix_m5.c"),
+    ])
+    run([
+        str(link_exe), "/nologo", "/SUBSYSTEM:CONSOLE", "/MACHINE:X64",
+        f"/LIBPATH:{vc_lib}", f"/LIBPATH:{ucrt_lib}", f"/LIBPATH:{um_lib}",
+        f"/OUT:{m5_exe}",
+        str(m5_obj), str(lib_path),
+    ])
+    m5res = run([str(m5_exe)])
+    print(m5res.stdout.strip())
+
     report = {
         "lib_bytes": lib_path.stat().st_size,
         "sys_bytes": sys_out.stat().st_size,
@@ -874,9 +901,10 @@ def main() -> int:
         "external_undef": iso_info["external_undef"],
         "simd": simd,
         "test_rc": tres.returncode,
+        "m5_test_rc": m5res.returncode,
     }
     (out / "m2_gate_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("\nALL M2 PHOENIX LIBRARY GATES PASSED!")
+    print("\nALL M2 + M5 PHOENIX LIBRARY GATES PASSED!")
     return 0
 
 

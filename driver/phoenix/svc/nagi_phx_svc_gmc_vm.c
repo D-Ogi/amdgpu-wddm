@@ -341,7 +341,9 @@ int amdgpu_wb_get(struct amdgpu_device *adev, u32 *wb)
 void amdgpu_wb_free(struct amdgpu_device *adev, u32 wb)
 {
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
-    u32 slot = wb >> 3;
+    bool force_quarantine = (wb & NAGI_PHX_WB_QUARANTINE_FLAG) != 0u;
+    u32 raw_wb = wb & ~NAGI_PHX_WB_QUARANTINE_FLAG;
+    u32 slot = raw_wb >> 3;
     uint64_t tok;
     if (!a) {
         return;
@@ -349,8 +351,22 @@ void amdgpu_wb_free(struct amdgpu_device *adev, u32 wb)
     if (nagi_phx_require_irql(a, "amdgpu_wb_free", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return;
     }
-    if ((wb & 7u) == 0u && slot < 64u) {
+    if ((raw_wb & 7u) == 0u && slot < 64u) {
         tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+        if (force_quarantine && !__atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE)) {
+            /* M5 C3: MES poll timed out while firmware may still write to this status WB slot!
+             * Quarantine the slot permanently until confirmed GPU halt so it is never reused. */
+            if ((a->wb_quarantined_mask & (1ULL << slot)) == 0ULL) {
+                a->wb_quarantined_mask |= (1ULL << slot);
+                a->mes_timeout_quarantines++;
+                a->quarantined_resources++;
+                __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+            }
+            a->wb_free_deferred_mask |= (1ULL << slot);
+            a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+            nagi_phx_sync_journal_quarantine(a);
+            return;
+        }
         /* Respect quarantine: defer WB slot release until confirmed GPU halt, tracking deferred mask
          * separately so confirm_gpu_halt never frees still-live ring WB slots! */
         if ((a->wb_quarantined_mask & (1ULL << slot)) == 0ULL ||
@@ -684,13 +700,19 @@ void amdgpu_gmc_set_vm_fault_masks(struct amdgpu_device *adev, int hub_type, boo
 void amdgpu_gmc_fw_reg_write_reg_wait(struct amdgpu_device *adev, u32 reg0, u32 reg1,
                                       u32 ref, u32 mask, u32 xcc_inst)
 {
-    /* Fail-closed until M5 MES WRM_OPERATION__WR_WAIT_WR_REG is wired (never fake via raw MMIO). */
-    (void)reg0;
-    (void)reg1;
-    (void)ref;
-    (void)mask;
-    (void)xcc_inst;
-    (void)nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gmc_fw_reg_write_reg_wait", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    if (!a || !adev) {
+        (void)nagi_phx_record_trap(a, "amdgpu_gmc_fw_reg_write_reg_wait", NAGI_PHX_ERR_INVALID);
+        return;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gmc_fw_reg_write_reg_wait", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return;
+    }
+    if (!adev->mes.ring[0].sched.ready) {
+        (void)nagi_phx_record_trap(a, "amdgpu_gmc_fw_reg_write_reg_wait", NAGI_PHX_ERR_NOT_READY);
+        return;
+    }
+    (void)nagi_phx_mes_reg_write_reg_wait(adev, reg0, reg1, ref, mask, xcc_inst);
 }
 
 int amdgpu_gmc_handle_retry_fault(struct amdgpu_device *adev,
@@ -698,12 +720,19 @@ int amdgpu_gmc_handle_retry_fault(struct amdgpu_device *adev,
                                   u64 addr, u32 cam_index,
                                   u32 node_id, bool write_fault)
 {
+    /* M5 H6: non-trapping DPC handler (noretry=1 disables retry faults, but if hardware ever
+     * delivers one, log and return 0 cleanly without bugchecking the system). */
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     (void)entry;
     (void)addr;
     (void)cam_index;
     (void)node_id;
     (void)write_fault;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gmc_handle_retry_fault", NAGI_PHX_ERR_NOTSUPP);
+    if (a) {
+        (void)__atomic_add_fetch(&a->retry_fault_count, 1u, __ATOMIC_ACQ_REL);
+        nagi_phx_log(a, 2u, "amdgpu_gmc_handle_retry_fault: unexpected retry fault ignored (noretry=1)");
+    }
+    return 0;
 }
 
 void amdgpu_vm_adjust_size(struct amdgpu_device *adev, u32 min_vm_size,
@@ -799,6 +828,10 @@ int nagi_phx_addr_init_nbio_mmhub(NagiPhxAdapter *adapter)
     }
     if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         adapter->adev.nbio.funcs->enable_doorbell_aperture(&adapter->adev, true);
+    }
+    if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) &&
+        adapter->adev.nbio.funcs->enable_doorbell_selfring_aperture) {
+        adapter->adev.nbio.funcs->enable_doorbell_selfring_aperture(&adapter->adev, true);
     }
     if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         adapter->adev.mmhub.funcs->init(&adapter->adev);

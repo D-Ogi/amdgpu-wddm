@@ -57,6 +57,7 @@ extern "C" {
 #define NAGI_PHX_ERR_IO         -5    /* -EIO */
 #define NAGI_PHX_ERR_NODEV      -19   /* -ENODEV */
 #define NAGI_PHX_ERR_BUSY       -16   /* -EBUSY */
+#define NAGI_PHX_ERR_NOSPC      -28   /* -ENOSPC */
 #define NAGI_PHX_ERR_TIMEOUT    -110  /* -ETIMEDOUT */
 #define NAGI_PHX_ERR_NOTSUPP    -95   /* -EOPNOTSUPP */
 #define NAGI_PHX_ERR_OVERFLOW   -75   /* -EOVERFLOW */
@@ -93,17 +94,33 @@ extern "C" {
 
 /* IH client / IRQ source IDs verified at compile time against Linux v7.3 headers
  * (soc15_ih_clientid.h & ivsrcid/gfx/irqsrcs_gfx_11_0_0.h). */
-#define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX */
+#define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX (UTCL2 + SDMA6) */
+#define NAGI_PHX_IH_CLIENTID_VMC       0x12u /* SOC21_IH_CLIENTID_VMC (MMHUB VM fault) */
+#define NAGI_PHX_IH_CLIENTID_GRBM_CP   0x14u /* SOC21_IH_CLIENTID_GRBM_CP (CP EOP & CP faults) */
+#define NAGI_PHX_IH_CLIENTID_DF        0x17u /* SOC21_IH_CLIENTID_DF (DF fault) */
+#define NAGI_PHX_IRQSRC_VM_FAULT       0u    /* UTCL2 / VMC / DF fault src_id */
 #define NAGI_PHX_IRQSRC_SDMA_TRAP      49u   /* GFX_11_0_0__SRCID__SDMA_TRAP (0x31) */
 #define NAGI_PHX_IRQSRC_SDMA_FENCE     67u   /* GFX_11_0_0__SRCID__SDMA_FENCE (0x43) */
+#define NAGI_PHX_IRQSRC_CP_EOP         181u  /* GFX_11_0_0__SRCID__CP_EOP_INTERRUPT (0xB5) */
+#define NAGI_PHX_IRQSRC_CP_BAD_OP      183u  /* GFX_11_0_0__SRCID__CP_BAD_OPCODE_ERROR (0xB7) */
+#define NAGI_PHX_IRQSRC_CP_PRIV_REG    184u  /* GFX_11_0_0__SRCID__CP_PRIV_REG_FAULT (0xB8) */
+#define NAGI_PHX_IRQSRC_CP_PRIV_INST   185u  /* GFX_11_0_0__SRCID__CP_PRIV_INSTR_FAULT (0xB9) */
 
 /* Partial sub-stage bitmasks recorded in NagiPhxAcquireJournal.last_substage_mask. */
 #define NAGI_PHX_SUBSTAGE_NBIO_HDP_REMAPPED     (1u << 0)
 #define NAGI_PHX_SUBSTAGE_NBIO_MC_ENABLED       (1u << 1)
 #define NAGI_PHX_SUBSTAGE_NBIO_DOORBELL_ENABLED (1u << 2)
+#define NAGI_PHX_SUBSTAGE_NBIO_SELFRING_ENABLED (1u << 3)
+#define NAGI_PHX_SUBSTAGE_NBIO_INIT_REGS        (1u << 4)
 #define NAGI_PHX_SUBSTAGE_IH_RING0_INIT         (1u << 0)
 #define NAGI_PHX_SUBSTAGE_IH_SOFT_INIT          (1u << 1)
 #define NAGI_PHX_SUBSTAGE_IH_IRQ_ENABLED        (1u << 2)
+
+/* Queue types for M5 multi-IB submission, fence readback, and legacy reset. */
+#define NAGI_PHX_QUEUE_GFX     0u
+#define NAGI_PHX_QUEUE_COMPUTE 1u
+#define NAGI_PHX_QUEUE_SDMA    2u
+#define NAGI_PHX_MAX_SUBMIT_IBS 16u
 
 /* Limits. */
 #define NAGI_PHX_MAX_BASES         8u
@@ -192,6 +209,8 @@ typedef struct NagiPhxInventory {
     bool     has_dc_support;
     bool     gart_pd_in_system;       /* true: gart_pd_addr is host system DMA/PA (sets SYSTEM|SNOOPED|VALID); false: VRAM PA (sets VALID) */
     bool     require_m4_memory_proof; /* true: enforce strict M4 pre-create memory, extent, reserved-range & DMU proof */
+    bool     enable_m5_runtime;       /* true: run full M5 IH+PSP+SMU+GFX+MES+SDMA runtime bring-up in order_start */
+    uint8_t  reserved_m5_pad[7];
 
     /* Aperture and VM geometry (ADR 0022).
      * gart_pd_addr is a raw 4 KiB-aligned physical address (bits [63:48] and [11:0] must be 0);
@@ -493,10 +512,87 @@ typedef struct NagiPhxMesLegacyQueue {
     bool     reserved[7];
 } NagiPhxMesLegacyQueue;
 
+/* M5 GFX 11.0.1 hardware configuration & capability snapshot (plain C, DIRQL-safe). */
+typedef struct NagiPhxGfxConfig {
+    uint32_t ip_discovery_version;   /* 0x0B0001u (GC 11.0.1 >> 8) */
+    uint32_t gb_addr_config;         /* 0x00000242u default / live regGB_ADDR_CONFIG */
+    uint32_t vmid_mask_driver;       /* 0x00FAu (VMIDs 1,3..7; 8..15 MES) */
+    uint32_t num_se;                 /* 1 */
+    uint32_t num_sa_per_se;          /* 2 */
+    uint32_t num_cu_per_sh;          /* 6 */
+    uint32_t num_rb;                 /* 4 */
+    uint32_t num_tcc;                /* 4 */
+    uint32_t gl2c_kib;               /* 2048 */
+    uint32_t vram_type;              /* 12 (AMDGPU_VRAM_TYPE_LPDDR5) */
+    uint32_t vram_bit_width;         /* 128 */
+    uint32_t ids_flags;              /* 0x09u (AMDGPU_IDS_FLAGS_FUSION | ...) */
+    uint32_t pfp_fw_version;
+    uint32_t me_fw_version;
+    uint32_t mec_fw_version;
+    uint32_t rlc_fw_version;
+    uint32_t mes_fw_version;
+    uint32_t mes_kiq_fw_version;
+    uint32_t sdma_fw_version;
+    uint32_t imu_fw_version;
+    uint32_t max_ibs_per_submit;     /* 16 */
+    uint32_t vm_num_ids_gfxhub;      /* 16 */
+    uint32_t vm_num_ids_mmhub;       /* 16 */
+    uint32_t mes_db_start_dw_offset; /* strictly > max_assignment and < BAR2/4 */
+    uint32_t mes_gfx_hqd_mask;
+    uint32_t mes_compute_hqd_mask;
+    uint32_t gfx_num_fences_mask;
+    uint32_t compute_num_fences_mask;
+    uint32_t mes_num_fences_mask;
+    uint32_t reserved_pad;
+} NagiPhxGfxConfig;
+
+/* M5 Indirect Buffer descriptor (plain C). */
+typedef struct NagiPhxIbDesc {
+    uint64_t gpu_mc_addr;
+    uint32_t length_dw;
+    uint32_t flags;
+} NagiPhxIbDesc;
+
+/* M5 IH 6.0 DPC drain counters (plain C, DISPATCH-safe, 0 GC MMIO). */
+typedef struct NagiPhxIrqDrainStats {
+    uint32_t drained;
+    uint32_t cp_eop_count;
+    uint32_t cp_fault_count;
+    uint32_t sdma_trap_count;
+    uint32_t sdma_fence_count;
+    uint32_t gfxhub_vm_fault_count;
+    uint32_t mmhub_vm_fault_count;
+    uint32_t df_fault_count;
+    uint32_t unhandled_count;
+} NagiPhxIrqDrainStats;
+
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
+int    nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
 int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);
+int    nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
+                                 uint32_t queue_type,
+                                 uint32_t vmid,
+                                 uint64_t vm_pd_addr,
+                                 const NagiPhxIbDesc *ibs,
+                                 uint32_t ib_count,
+                                 uint32_t *out_fence_seq);
+int    nagi_phx_queue_read_fence(const NagiPhxAdapter *adapter,
+                                 uint32_t queue_type,
+                                 uint32_t *out_completed_seq,
+                                 uint32_t *out_submitted_seq);
+int    nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
+                                   uint32_t queue_type,
+                                   uint32_t vmid);
+int    nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
+                              uint32_t max_entries,
+                              NagiPhxIrqDrainStats *out_stats);
+int    nagi_phx_psp_get_load_trace(const NagiPhxAdapter *adapter,
+                                   uint32_t *out_fw_types,
+                                   uint32_t max_entries,
+                                   uint32_t *out_count,
+                                   bool *out_autoload_issued);
 int    nagi_phx_queue_mes_build_map_legacy(const NagiPhxMesLegacyQueue *q,
                                            uint32_t out_dwords[64]);
 int    nagi_phx_queue_mes_build_unmap_legacy(const NagiPhxMesLegacyQueue *q,
@@ -550,6 +646,11 @@ int    nagi_phx_check_sleep_irql(NagiPhxAdapter *adapter, uint32_t msec);
 int    nagi_phx_check_doorbell_bounds(NagiPhxAdapter *adapter, uint32_t index, uint32_t val);
 int    nagi_phx_check_unimplemented_trap(NagiPhxAdapter *adapter, const char *symbol_name);
 int    nagi_phx_check_workitem_reclaim(NagiPhxAdapter *adapter, uint32_t iterations);
+int    nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
+                                 const char *case_name,
+                                 uint32_t arg0,
+                                 uint32_t arg1,
+                                 uint32_t *out_val);
 
 #ifdef __cplusplus
 }

@@ -6,8 +6,10 @@
  */
 #include "nagi_phx_internal.h"
 
-static bool check_mmio_access(NagiPhxAdapter *a, uint32_t reg, bool is_write, const char *sym)
+static bool check_mmio_access(NagiPhxAdapter *a, uint32_t reg, bool is_write,
+                              const char *sym, bool *out_use_pcie)
 {
+    *out_use_pcie = false;
     if (!a) {
         (void)nagi_phx_record_trap(NULL, sym, NAGI_PHX_ERR_TRAP);
         return false;
@@ -23,12 +25,20 @@ static bool check_mmio_access(NagiPhxAdapter *a, uint32_t reg, bool is_write, co
     if (is_write && nagi_phx_forward_op_blocked(a)) {
         return false;
     }
-    uint64_t byte_off = (uint64_t)reg << 2;
-    if (byte_off + 4ULL > a->inv.bar5_mmio_len) {
+    if (a->ops.allow_mmio && !a->ops.allow_mmio(a->ops.ctx, reg, is_write)) {
         (void)nagi_phx_record_trap(a, sym, NAGI_PHX_ERR_ALLOWLIST);
         return false;
     }
-    if (a->ops.allow_mmio && !a->ops.allow_mmio(a->ops.ctx, reg, is_write)) {
+    uint64_t byte_off = (uint64_t)reg << 2;
+    if (byte_off + 4ULL > a->inv.bar5_mmio_len) {
+        /* Registers above 512 KiB BAR5 (e.g. regBIF0_PCIE_MST_CTRL_3 in nbio_v7_7_init_registers)
+         * route over host PCIE SMN indirect callbacks when supplied (M5 H7), else trap ALLOWLIST. */
+        if (byte_off <= (uint64_t)UINT32_MAX - 4ULL &&
+            ((is_write && a->ops.pcie_wreg32 != NULL) ||
+             (!is_write && a->ops.pcie_rreg32 != NULL))) {
+            *out_use_pcie = true;
+            return true;
+        }
         (void)nagi_phx_record_trap(a, sym, NAGI_PHX_ERR_ALLOWLIST);
         return false;
     }
@@ -38,8 +48,12 @@ static bool check_mmio_access(NagiPhxAdapter *a, uint32_t reg, bool is_write, co
 u32 amdgpu_device_rreg(struct amdgpu_device *adev, uint32_t reg, uint32_t acc_flags)
 {
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
-    if (!check_mmio_access(a, reg, false, "amdgpu_device_rreg")) {
+    bool use_pcie = false;
+    if (!check_mmio_access(a, reg, false, "amdgpu_device_rreg", &use_pcie)) {
         return 0xFFFFFFFFu;
+    }
+    if (use_pcie) {
+        return a->ops.pcie_rreg32(a->ops.ctx, reg << 2);
     }
     return a->ops.rreg32(a->ops.ctx, reg, acc_flags);
 }
@@ -47,7 +61,12 @@ u32 amdgpu_device_rreg(struct amdgpu_device *adev, uint32_t reg, uint32_t acc_fl
 void amdgpu_device_wreg(struct amdgpu_device *adev, uint32_t reg, uint32_t v, uint32_t acc_flags)
 {
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
-    if (!check_mmio_access(a, reg, true, "amdgpu_device_wreg")) {
+    bool use_pcie = false;
+    if (!check_mmio_access(a, reg, true, "amdgpu_device_wreg", &use_pcie)) {
+        return;
+    }
+    if (use_pcie) {
+        a->ops.pcie_wreg32(a->ops.ctx, reg << 2, v);
         return;
     }
     a->ops.wreg32(a->ops.ctx, reg, v, acc_flags);

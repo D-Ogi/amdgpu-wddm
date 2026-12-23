@@ -19,11 +19,12 @@ typedef struct NagiPhxAllocHeader {
 /* ---- Freestanding string helpers (zero CRT import) ---- */
 size_t nagi_phx_strlen(const char *s)
 {
+    const volatile char *p = s;
     size_t n = 0;
-    if (!s) {
+    if (!p) {
         return 0;
     }
-    while (s[n] != '\0') {
+    while (p[n] != '\0') {
         n++;
     }
     return n;
@@ -1058,82 +1059,152 @@ void drm_printf(struct drm_printer *p, const char *fmt, ...)
     (void)fmt;
 }
 
-/* Bounded freestanding sprintf for upstream AMD ring->name[16] formatting (no CRT dependency). */
-int sprintf(char *buf, const char *fmt, ...)
+/* Bounded freestanding vsnprintf/snprintf/sprintf (no CRT dependency; respects full caller size, M5 M3). */
+int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
 {
-    enum { PHX_SPRINTF_CAP = 16u };
     size_t pos = 0u;
-    va_list ap;
-    if (!buf || !fmt) {
+    size_t total = 0u;
+    if (!fmt) {
+        if (buf && size > 0u) {
+            buf[0] = '\0';
+        }
         return 0;
     }
-    buf[0] = '\0';
-    va_start(ap, fmt);
-    for (const char *p = fmt; *p && (pos + 1u) < PHX_SPRINTF_CAP; p++) {
+    if (buf && size > 0u) {
+        buf[0] = '\0';
+    }
+    for (const char *p = fmt; *p; p++) {
         if (*p == '%' && p[1] != '\0') {
+            bool is_long = false;
+            bool is_longlong = false;
             p++;
+            /* Skip optional flags/width digits (e.g. %08x). */
+            while (*p == '0' || *p == '-' || *p == '+' || (*p >= '1' && *p <= '9')) {
+                p++;
+            }
+            if (*p == 'l') {
+                is_long = true;
+                p++;
+                if (*p == 'l') {
+                    is_longlong = true;
+                    p++;
+                }
+            }
             if (*p == 's') {
                 const char *s = va_arg(ap, const char *);
-                if (s) {
-                    while (*s && (pos + 1u) < PHX_SPRINTF_CAP) {
-                        buf[pos++] = *s++;
+                if (!s) {
+                    s = "";
+                }
+                while (*s) {
+                    if (buf && size > 0u && (pos + 1u) < size) {
+                        buf[pos++] = *s;
                     }
+                    total++;
+                    s++;
                 }
             } else if (*p == 'd' || *p == 'u') {
-                unsigned int uval;
+                uint64_t uval;
                 if (*p == 'd') {
-                    int sval = va_arg(ap, int);
-                    if (sval < 0 && (pos + 1u) < PHX_SPRINTF_CAP) {
-                        buf[pos++] = '-';
-                        uval = (unsigned int)(-(sval + 1)) + 1u;
+                    int64_t sval = is_longlong ? va_arg(ap, long long)
+                                               : (is_long ? (int64_t)va_arg(ap, long)
+                                                          : (int64_t)va_arg(ap, int));
+                    if (sval < 0) {
+                        if (buf && size > 0u && (pos + 1u) < size) {
+                            buf[pos++] = '-';
+                        }
+                        total++;
+                        uval = (uint64_t)(-(sval + 1)) + 1ULL;
                     } else {
-                        uval = (unsigned int)sval;
+                        uval = (uint64_t)sval;
                     }
                 } else {
-                    uval = va_arg(ap, unsigned int);
+                    uval = is_longlong ? va_arg(ap, unsigned long long)
+                                       : (is_long ? (uint64_t)va_arg(ap, unsigned long)
+                                                  : (uint64_t)va_arg(ap, unsigned int));
                 }
-                char rev[16];
+                char rev[24];
                 size_t n = 0u;
-                if (uval == 0u) {
+                if (uval == 0ULL) {
                     rev[n++] = '0';
                 } else {
-                    while (uval > 0u && n < sizeof(rev)) {
-                        rev[n++] = (char)('0' + (uval % 10u));
-                        uval /= 10u;
+                    while (uval > 0ULL && n < sizeof(rev)) {
+                        rev[n++] = (char)('0' + (uval % 10ULL));
+                        uval /= 10ULL;
                     }
                 }
-                while (n > 0u && (pos + 1u) < PHX_SPRINTF_CAP) {
-                    buf[pos++] = rev[--n];
+                while (n > 0u) {
+                    if (buf && size > 0u && (pos + 1u) < size) {
+                        buf[pos++] = rev[n - 1u];
+                    }
+                    n--;
+                    total++;
                 }
             } else if (*p == 'x' || *p == 'X') {
-                unsigned int uval = va_arg(ap, unsigned int);
+                uint64_t uval = is_longlong ? va_arg(ap, unsigned long long)
+                                            : (is_long ? (uint64_t)va_arg(ap, unsigned long)
+                                                       : (uint64_t)va_arg(ap, unsigned int));
                 const char *hex = (*p == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";
-                char rev[16];
+                char rev[24];
                 size_t n = 0u;
-                if (uval == 0u) {
+                if (uval == 0ULL) {
                     rev[n++] = '0';
                 } else {
-                    while (uval > 0u && n < sizeof(rev)) {
+                    while (uval > 0ULL && n < sizeof(rev)) {
                         rev[n++] = hex[uval & 0xFu];
                         uval >>= 4;
                     }
                 }
-                while (n > 0u && (pos + 1u) < PHX_SPRINTF_CAP) {
-                    buf[pos++] = rev[--n];
+                while (n > 0u) {
+                    if (buf && size > 0u && (pos + 1u) < size) {
+                        buf[pos++] = rev[n - 1u];
+                    }
+                    n--;
+                    total++;
                 }
             } else if (*p == '%') {
-                buf[pos++] = '%';
+                if (buf && size > 0u && (pos + 1u) < size) {
+                    buf[pos++] = '%';
+                }
+                total++;
             } else {
                 /* Fail closed on unknown format specifier so va_arg never desyncs. */
                 break;
             }
         } else {
-            buf[pos++] = *p;
+            if (buf && size > 0u && (pos + 1u) < size) {
+                buf[pos++] = *p;
+            }
+            total++;
         }
     }
-    buf[pos] = '\0';
+    if (buf && size > 0u) {
+        buf[pos] = '\0';
+    }
+    return (int)total;
+}
+
+int snprintf(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap;
+    int ret;
+    va_start(ap, fmt);
+    ret = vsnprintf(buf, size, fmt, ap);
     va_end(ap);
-    return (int)pos;
+    return ret;
+}
+
+int sprintf(char *buf, const char *fmt, ...)
+{
+    enum { PHX_SPRINTF_CAP = 16u };
+    va_list ap;
+    int ret;
+    if (!buf || !fmt) {
+        return 0;
+    }
+    va_start(ap, fmt);
+    ret = vsnprintf(buf, PHX_SPRINTF_CAP, fmt, ap);
+    va_end(ap);
+    return (ret < (int)(PHX_SPRINTF_CAP - 1u)) ? ret : (int)(PHX_SPRINTF_CAP - 1u);
 }
 
 int printk_ratelimit(void)

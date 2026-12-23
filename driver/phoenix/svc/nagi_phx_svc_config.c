@@ -6,12 +6,13 @@
  */
 #include "nagi_phx_internal.h"
 
-/* Immutable module parameter constants (Linux amdgpu.h declares non-const externs; never written after init). */
+/* Immutable module parameter constants (Linux amdgpu.h declares non-const externs; never written after init).
+ * Mask PP_GFXOFF_MASK (0x8000u) off for M5 bring-up so RLC_PG_CNTL disables SMU GFXOFF handshake (C11/R2-M1). */
 int amdgpu_agp = 0;
 int amdgpu_async_gfx_ring = 1;
 int amdgpu_dpm = 1;
 int amdgpu_emu_mode = 0;
-uint amdgpu_pp_feature_mask = 0xfff7bfffu;
+uint amdgpu_pp_feature_mask = 0xfff7bfffu & ~0x8000u;
 int amdgpu_reset_method = -1;
 int amdgpu_smu_pptable_id = 0;
 int amdgpu_user_queue = 0;

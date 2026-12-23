@@ -67,7 +67,7 @@ typedef struct NagiPhxIbSlot {
     NagiPhxDmaBo           dma;
 } NagiPhxIbSlot;
 
-#define NAGI_PHX_MAX_IBS_PER_SUBMIT 4u
+#define NAGI_PHX_MAX_IBS_PER_SUBMIT 16u
 
 typedef struct NagiPhxFenceSlot {
     struct dma_fence       fence;  /* MUST be first for container_of(f, NagiPhxFenceSlot, fence) */
@@ -200,6 +200,21 @@ struct NagiPhxAdapter {
 
     /* Per-adapter workitem tracking. */
     NagiPhxWorkItem        works[NAGI_PHX_MAX_WORKITEMS];
+
+    /* M5 off-stack PSP command buffer, MQD prop scratch, PSP load trace, ring drained WPTR, & fault counters. */
+    struct psp_gfx_cmd_resp psp_cmd_buf;
+    struct amdgpu_mqd_prop  mqd_prop_scratch;
+    uint32_t                psp_load_log[NAGI_PHX_MAX_PSP_CMDS];
+    uint32_t                psp_load_count;
+    bool                    psp_autoload_issued;
+    bool                    psp_ring_active;
+    bool                    m5_sw_initialized;
+    bool                    smu_gfxoff_disallowed;
+    uint64_t                ring_drained_wptr[AMDGPU_MAX_RINGS];
+    uint32_t                priv_fault_count;
+    uint32_t                retry_fault_count;
+    uint32_t                userq_eop_count;
+    uint32_t                mes_timeout_quarantines;
 
     /* Wrapped MMHUB ops enforcing pre-hub GART recovery refusal without modifying gmc_v11_0.c. */
     struct amdgpu_mmhub_funcs        mmhub_funcs_wrapped;
@@ -364,12 +379,27 @@ const NagiPhxIpRow *nagi_phx_find_ip_row(const NagiPhxInventory *inv,
 /* Internal GART/range check helper. */
 bool nagi_phx_range_conflicts_reserved(const NagiPhxInventory *inv, uint64_t start, uint64_t size);
 
-/* Internal M4 resource/quarantine cleanup helpers (called on destroy / confirm_gpu_halt). */
+/* Internal M4/M5 resource, PSP, and MES helpers. */
 void nagi_phx_release_ib_fence_pools(NagiPhxAdapter *a, bool respect_quarantine);
 void nagi_phx_quarantine_tracked_bo(NagiPhxAdapter *a, struct amdgpu_bo *bo);
 void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a);
 void nagi_phx_sync_journal_quarantine(NagiPhxAdapter *a);
 void nagi_phx_clear_rlc_fw_ptrs(struct amdgpu_device *adev);
+int  nagi_phx_psp_hw_init(NagiPhxAdapter *a);
+int  nagi_phx_psp_hw_fini(NagiPhxAdapter *a, bool hw_access_lost);
+int  nagi_phx_mes_map_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring, uint32_t xcc_id);
+int  nagi_phx_mes_suspend(struct amdgpu_device *adev, u32 xcc_id);
+int  nagi_phx_mes_detect_and_reset_hung_queues(struct amdgpu_device *adev,
+                                               int queue_type,
+                                               bool detect_only,
+                                               unsigned int *hung_db_num,
+                                               u32 *hung_db_array,
+                                               uint32_t xcc_id);
+int  nagi_phx_mes_reg_write_reg_wait(struct amdgpu_device *adev,
+                                     uint32_t reg0, uint32_t reg1,
+                                     uint32_t ref, uint32_t mask,
+                                     uint32_t xcc_id);
+void nagi_phx_gfx_rlc_fini(struct amdgpu_device *adev);
 
 /* Internal string/format helpers (freestanding, zero CRT dependency). */
 size_t nagi_phx_strlen(const char *s);

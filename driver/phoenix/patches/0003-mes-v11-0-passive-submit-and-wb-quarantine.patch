@@ -1,0 +1,55 @@
+# Reason: ADR 0022 and WDK IRQL rules forbid holding a spinlock (DISPATCH/DIRQL)
+# across amdgpu_fence_wait_polling() (which can poll up to 2.1 s), and forbid
+# freeing a timed-out MES status WB slot while MES firmware may still write it.
+# Serialize mes_v11_0_submit_pkt_and_poll_completion() at PASSIVE_LEVEL using the
+# per-adapter adev->pdev->mes_ring_mutex (never mes->mutex_hidden which callers
+# already hold via amdgpu_mes_lock), and mark timed-out status WB slots with
+# NAGI_PHX_WB_QUARANTINE_FLAG so amdgpu_wb_free() quarantines them until halt.
+--- a/drivers/gpu/drm/amd/amdgpu/mes_v11_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/mes_v11_0.c
+@@ -184,7 +184,6 @@
+ 	struct MES_API_STATUS *api_status;
+ 	union MESAPI__MISC *x_pkt = pkt;
+ 	const char *op_str, *misc_op_str;
+-	unsigned long flags;
+ 	u64 status_gpu_addr;
+ 	u32 seq, status_offset;
+ 	u64 *status_ptr;
+@@ -209,7 +208,8 @@
+ 	status_ptr = (u64 *)&adev->wb.wb[status_offset];
+ 	*status_ptr = 0;
+ 
+-	spin_lock_irqsave(&mes->ring_lock[0], flags);
++	/* Nagi ADR 0022 patch: serialize MES ring at PASSIVE_LEVEL so waits never trip DIRQL/50us cap. */
++	mutex_lock(&adev->pdev->mes_ring_mutex);
+ 	r = amdgpu_ring_alloc(ring, (size + sizeof(mes_status_pkt)) / 4);
+ 	if (r)
+ 		goto error_unlock_free;
+@@ -239,7 +239,7 @@
+ 				   sizeof(mes_status_pkt) / 4);
+ 
+ 	amdgpu_ring_commit(ring);
+-	spin_unlock_irqrestore(&mes->ring_lock[0], flags);
++	mutex_unlock(&adev->pdev->mes_ring_mutex);
+ 
+ 	op_str = mes_v11_0_get_op_string(x_pkt);
+ 	misc_op_str = mes_v11_0_get_misc_op_string(x_pkt);
+@@ -270,7 +270,8 @@
+ 			schedule();
+ 
+ 		r = -ETIMEDOUT;
+-		goto error_wb_free;
++		amdgpu_wb_free(adev, status_offset | NAGI_PHX_WB_QUARANTINE_FLAG);
++		return r;
+ 	}
+ 
+ 	amdgpu_wb_free(adev, status_offset);
+@@ -281,7 +282,7 @@
+ 	amdgpu_ring_undo(ring);
+ 
+ error_unlock_free:
+-	spin_unlock_irqrestore(&mes->ring_lock[0], flags);
++	mutex_unlock(&adev->pdev->mes_ring_mutex);
+ 
+ error_wb_free:
+ 	amdgpu_wb_free(adev, status_offset);

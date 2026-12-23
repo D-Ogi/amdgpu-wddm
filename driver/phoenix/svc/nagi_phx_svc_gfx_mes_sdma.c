@@ -6,8 +6,12 @@
  * (no hand-typed dword offsets). Unimplemented runtime helpers fail-stop naming the symbol
  * and NEVER return false success (ADR 0021 line 72).
  */
+#define SWSMU_CODE_LAYER_L2
 #include "nagi_phx_internal.h"
 #include "mes_v11_api_def.h"
+#include "nvd.h"
+#include "smu_cmn.h"
+#include "v11_structs.h"
 
 /* ---- SMU 13.0.4 / GFXOFF / Mode 2 Reset (real compiled AMD smu_v13_0_4_ppt + smu_cmn MP1 mailbox) ---- */
 int amdgpu_dpm_set_gfx_power_up_by_imu(struct amdgpu_device *adev)
@@ -98,7 +102,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     if (!enable) {
         if (a->gfxoff_refcount == 0u) {
-            rc = a->smu.ppt_funcs->gfx_off_control(&a->smu, false);
+            /* M5 R2-M1/C11: PP_GFXOFF_MASK is cleared in amdgpu_pp_feature_mask; send the
+             * MP1 13.0.4 DisallowGfxOff message directly via smu_cmn_send_smc_msg. */
+            rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_DisallowGfxOff, NULL);
             if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
@@ -120,7 +126,7 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
             return nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_INVALID);
         }
         if (a->gfxoff_refcount == 1u) {
-            rc = a->smu.ppt_funcs->gfx_off_control(&a->smu, true);
+            rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_AllowGfxOff, NULL);
             if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
@@ -355,21 +361,145 @@ int amdgpu_gfx_rlc_init_microcode(struct amdgpu_device *adev, uint16_t version_m
     return 0;
 }
 
+void nagi_phx_gfx_rlc_fini(struct amdgpu_device *adev)
+{
+    if (!adev) {
+        return;
+    }
+    if (adev->gfx.rlc.save_restore_obj) {
+        amdgpu_bo_free_kernel(&adev->gfx.rlc.save_restore_obj,
+                              &adev->gfx.rlc.save_restore_gpu_addr,
+                              (void **)&adev->gfx.rlc.sr_ptr);
+    }
+    if (adev->gfx.rlc.clear_state_obj) {
+        amdgpu_bo_free_kernel(&adev->gfx.rlc.clear_state_obj,
+                              &adev->gfx.rlc.clear_state_gpu_addr,
+                              (void **)&adev->gfx.rlc.cs_ptr);
+    }
+    if (adev->gfx.rlc.cp_table_obj) {
+        amdgpu_bo_free_kernel(&adev->gfx.rlc.cp_table_obj,
+                              &adev->gfx.rlc.cp_table_gpu_addr,
+                              (void **)&adev->gfx.rlc.cp_table_ptr);
+    }
+}
+
 int amdgpu_gfx_rlc_init_csb(struct amdgpu_device *adev)
 {
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_rlc_init_csb", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    u32 dws;
+    int r;
+
+    if (!a || !adev) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_rlc_init_csb", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (!adev->gfx.rlc.funcs || !adev->gfx.rlc.funcs->get_csb_size) {
+        return -EINVAL;
+    }
+    dws = adev->gfx.rlc.funcs->get_csb_size(adev);
+    if (dws == 0u) {
+        return 0;
+    }
+    adev->gfx.rlc.clear_state_size = dws;
+    if (adev->gfx.rlc.clear_state_obj) {
+        return 0;
+    }
+    r = amdgpu_bo_create_kernel(adev, (unsigned long)dws * 4UL, PAGE_SIZE,
+                                AMDGPU_GEM_DOMAIN_VRAM | AMDGPU_GEM_DOMAIN_GTT,
+                                &adev->gfx.rlc.clear_state_obj,
+                                &adev->gfx.rlc.clear_state_gpu_addr,
+                                (void **)&adev->gfx.rlc.cs_ptr);
+    if (r != 0) {
+        nagi_phx_gfx_rlc_fini(adev);
+        return r;
+    }
+    memset(adev->gfx.rlc.cs_ptr, 0, (size_t)dws * 4u);
+    return 0;
 }
 
 void amdgpu_gfx_rlc_enter_safe_mode(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    (void)nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_rlc_enter_safe_mode", NAGI_PHX_ERR_NOTSUPP);
+    if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return;
+    }
+    if (adev->gfx.rlc.in_safe_mode[xcc_id]) {
+        return;
+    }
+    if (!adev->gfx.rlc.funcs || !adev->gfx.rlc.funcs->is_rlc_enabled ||
+        !adev->gfx.rlc.funcs->is_rlc_enabled(adev)) {
+        return;
+    }
+    if ((adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) != 0u &&
+        adev->gfx.rlc.funcs->set_safe_mode) {
+        adev->gfx.rlc.funcs->set_safe_mode(adev, xcc_id);
+        adev->gfx.rlc.in_safe_mode[xcc_id] = true;
+    }
 }
 
 void amdgpu_gfx_rlc_exit_safe_mode(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    (void)nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_rlc_exit_safe_mode", NAGI_PHX_ERR_NOTSUPP);
+    if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return;
+    }
+    if (!adev->gfx.rlc.in_safe_mode[xcc_id]) {
+        return;
+    }
+    if (!adev->gfx.rlc.funcs || !adev->gfx.rlc.funcs->is_rlc_enabled ||
+        !adev->gfx.rlc.funcs->is_rlc_enabled(adev)) {
+        return;
+    }
+    if ((adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) != 0u &&
+        adev->gfx.rlc.funcs->unset_safe_mode) {
+        adev->gfx.rlc.funcs->unset_safe_mode(adev, xcc_id);
+        adev->gfx.rlc.in_safe_mode[xcc_id] = false;
+    }
+}
+
+/* ---- M5 C4: Cleaner Shader BO lifecycle (matches Linux v7.3 amdgpu_gfx.c:2467-2500) ---- */
+int amdgpu_gfx_cleaner_shader_sw_init(struct amdgpu_device *adev, unsigned int cleaner_shader_size)
+{
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    if (!a || !adev) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_cleaner_shader_sw_init", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (!adev->gfx.enable_cleaner_shader || cleaner_shader_size == 0u) {
+        return -EOPNOTSUPP;
+    }
+    if (adev->gfx.cleaner_shader_obj) {
+        return 0;
+    }
+    return amdgpu_bo_create_kernel(adev, cleaner_shader_size, PAGE_SIZE,
+                                   AMDGPU_GEM_DOMAIN_VRAM | AMDGPU_GEM_DOMAIN_GTT,
+                                   &adev->gfx.cleaner_shader_obj,
+                                   &adev->gfx.cleaner_shader_gpu_addr,
+                                   (void **)&adev->gfx.cleaner_shader_cpu_ptr);
+}
+
+void amdgpu_gfx_cleaner_shader_sw_fini(struct amdgpu_device *adev)
+{
+    if (!adev || !adev->gfx.cleaner_shader_obj) {
+        return;
+    }
+    amdgpu_bo_free_kernel(&adev->gfx.cleaner_shader_obj,
+                          &adev->gfx.cleaner_shader_gpu_addr,
+                          (void **)&adev->gfx.cleaner_shader_cpu_ptr);
+}
+
+void amdgpu_gfx_cleaner_shader_init(struct amdgpu_device *adev,
+                                    unsigned int cleaner_shader_size,
+                                    const void *cleaner_shader_ptr)
+{
+    if (!adev || !adev->gfx.enable_cleaner_shader || cleaner_shader_size == 0u) {
+        return;
+    }
+    if (adev->gfx.cleaner_shader_cpu_ptr && cleaner_shader_ptr) {
+        memcpy_toio(adev->gfx.cleaner_shader_cpu_ptr, cleaner_shader_ptr, cleaner_shader_size);
+    }
 }
 
 static bool fw_span_valid(size_t fw_size, uint32_t min_off, uint32_t off, uint32_t sz)
@@ -548,15 +678,108 @@ void amdgpu_gfx_cp_init_microcode(struct amdgpu_device *adev, uint32_t ucode_id)
 
 int amdgpu_gfx_mqd_sw_init(struct amdgpu_device *adev, unsigned mqd_size, int xcc_id)
 {
-    (void)mqd_size;
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_mqd_sw_init", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct amdgpu_ring *ring;
+    u32 domain = AMDGPU_GEM_DOMAIN_GTT | AMDGPU_GEM_DOMAIN_VRAM;
+    unsigned gfx_mqd_size, compute_mqd_size;
+    int i, j, r;
+
+    if (!a || !adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_mqd_sw_init", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    gfx_mqd_size = adev->mqds[AMDGPU_HW_IP_GFX].mqd_size ? adev->mqds[AMDGPU_HW_IP_GFX].mqd_size : mqd_size;
+    compute_mqd_size = adev->mqds[AMDGPU_HW_IP_COMPUTE].mqd_size ? adev->mqds[AMDGPU_HW_IP_COMPUTE].mqd_size : mqd_size;
+
+    if (amdgpu_async_gfx_ring) {
+        for (i = 0; i < adev->gfx.num_gfx_rings && i < AMDGPU_MAX_GFX_RINGS; i++) {
+            ring = &adev->gfx.gfx_ring[i];
+            if (!ring->mqd_obj) {
+                r = amdgpu_bo_create_kernel(adev, AMDGPU_MQD_SIZE_ALIGN(gfx_mqd_size),
+                                            PAGE_SIZE, domain, &ring->mqd_obj,
+                                            &ring->mqd_gpu_addr, &ring->mqd_ptr);
+                if (r != 0) {
+                    amdgpu_gfx_mqd_sw_fini(adev, xcc_id);
+                    return r;
+                }
+                ring->mqd_size = gfx_mqd_size;
+                adev->gfx.me.mqd_backup[i] = nagi_phx_alloc_for(a, gfx_mqd_size, "amdgpu_gfx_mqd_sw_init");
+                if (!adev->gfx.me.mqd_backup[i]) {
+                    amdgpu_gfx_mqd_sw_fini(adev, xcc_id);
+                    return -ENOMEM;
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < adev->gfx.num_compute_rings; i++) {
+        j = i + xcc_id * adev->gfx.num_compute_rings;
+        if (j >= AMDGPU_MAX_COMPUTE_RINGS * AMDGPU_MAX_GC_INSTANCES) {
+            break;
+        }
+        ring = &adev->gfx.compute_ring[j];
+        if (!ring->mqd_obj) {
+            r = amdgpu_bo_create_kernel(adev, AMDGPU_MQD_SIZE_ALIGN(compute_mqd_size),
+                                        PAGE_SIZE, domain, &ring->mqd_obj,
+                                        &ring->mqd_gpu_addr, &ring->mqd_ptr);
+            if (r != 0) {
+                amdgpu_gfx_mqd_sw_fini(adev, xcc_id);
+                return r;
+            }
+            ring->mqd_size = compute_mqd_size;
+            adev->gfx.mec.mqd_backup[j] = nagi_phx_alloc_for(a, compute_mqd_size, "amdgpu_gfx_mqd_sw_init");
+            if (!adev->gfx.mec.mqd_backup[j]) {
+                amdgpu_gfx_mqd_sw_fini(adev, xcc_id);
+                return -ENOMEM;
+            }
+        }
+    }
+    return 0;
 }
 
 void amdgpu_gfx_mqd_sw_fini(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)adev;
-    (void)xcc_id;
+    struct amdgpu_ring *ring;
+    struct amdgpu_kiq *kiq;
+    int i, j;
+
+    if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return;
+    }
+    for (i = 0; i < AMDGPU_MAX_GFX_RINGS; i++) {
+        ring = &adev->gfx.gfx_ring[i];
+        if (adev->gfx.me.mqd_backup[i]) {
+            kfree(adev->gfx.me.mqd_backup[i]);
+            adev->gfx.me.mqd_backup[i] = NULL;
+        }
+        if (ring->mqd_obj) {
+            amdgpu_bo_free_kernel(&ring->mqd_obj, &ring->mqd_gpu_addr, &ring->mqd_ptr);
+        }
+    }
+    for (i = 0; i < AMDGPU_MAX_COMPUTE_RINGS; i++) {
+        j = i + xcc_id * AMDGPU_MAX_COMPUTE_RINGS;
+        if (j >= AMDGPU_MAX_COMPUTE_RINGS * AMDGPU_MAX_GC_INSTANCES) {
+            break;
+        }
+        ring = &adev->gfx.compute_ring[j];
+        if (adev->gfx.mec.mqd_backup[j]) {
+            kfree(adev->gfx.mec.mqd_backup[j]);
+            adev->gfx.mec.mqd_backup[j] = NULL;
+        }
+        if (ring->mqd_obj) {
+            amdgpu_bo_free_kernel(&ring->mqd_obj, &ring->mqd_gpu_addr, &ring->mqd_ptr);
+        }
+    }
+    kiq = &adev->gfx.kiq[xcc_id];
+    if (kiq->mqd_backup) {
+        kfree(kiq->mqd_backup);
+        kiq->mqd_backup = NULL;
+    }
+    if (kiq->ring.mqd_obj) {
+        amdgpu_bo_free_kernel(&kiq->ring.mqd_obj, &kiq->ring.mqd_gpu_addr, &kiq->ring.mqd_ptr);
+    }
 }
 
 /* Exact bounded Linux v7.3 amdgpu_gfx.c:532-579 WGP-paired symmetric CU mask mapper. */
@@ -638,35 +861,71 @@ int amdgpu_gfx_get_num_kcq(struct amdgpu_device *adev)
     return 1;
 }
 
+/* M5 C7: preserve hardware queue topology (me.num_queue_per_pipe=2, mec.num_pipe_per_mec=4,
+ * mec.num_queue_per_pipe=4) and only populate active kernel queue bitmaps so amdgpu_mes_init()
+ * computes non-zero gfx_hqd_mask and compute_hqd_mask! */
+static int gfx_me_queue_to_bit(const struct amdgpu_device *adev, int me, int pipe, int queue)
+{
+    int bit = 0;
+    bit += me * (int)adev->gfx.me.num_pipe_per_me * (int)adev->gfx.me.num_queue_per_pipe;
+    bit += pipe * (int)adev->gfx.me.num_queue_per_pipe;
+    bit += queue;
+    return bit;
+}
+
+static int gfx_mec_queue_to_bit(const struct amdgpu_device *adev, int mec, int pipe, int queue)
+{
+    int bit = 0;
+    bit += mec * (int)adev->gfx.mec.num_pipe_per_mec * (int)adev->gfx.mec.num_queue_per_pipe;
+    bit += pipe * (int)adev->gfx.mec.num_queue_per_pipe;
+    bit += queue;
+    return bit;
+}
+
 void amdgpu_gfx_graphics_queue_acquire(struct amdgpu_device *adev)
 {
-    if (adev) {
-        adev->gfx.me.num_me = 1u;
-        adev->gfx.me.num_pipe_per_me = 1u;
-        adev->gfx.me.num_queue_per_pipe = 1u;
+    if (!adev) {
+        return;
     }
+    bitmap_zero(adev->gfx.me.queue_bitmap, AMDGPU_MAX_GFX_QUEUES);
+    /* Enable 1 KGQ (me=0, pipe=0, queue=0) while leaving me.num_queue_per_pipe=2 intact! */
+    set_bit(0, adev->gfx.me.queue_bitmap);
 }
 
 void amdgpu_gfx_compute_queue_acquire(struct amdgpu_device *adev)
 {
-    if (adev) {
-        adev->gfx.mec.num_mec = 1u;
-        adev->gfx.mec.num_pipe_per_mec = 1u;
-        adev->gfx.mec.num_queue_per_pipe = 1u;
+    if (!adev) {
+        return;
     }
+    bitmap_zero(adev->gfx.mec_bitmap[0].queue_bitmap, AMDGPU_MAX_COMPUTE_QUEUES);
+    /* Enable 1 KCQ (mec=0, pipe=0, queue=0) while leaving mec 4x4 topology intact! */
+    set_bit(0, adev->gfx.mec_bitmap[0].queue_bitmap);
 }
 
 bool amdgpu_gfx_is_me_queue_enabled(struct amdgpu_device *adev, int me, int pipe, int queue)
 {
-    (void)adev;
-    return (me == 0 && pipe == 0 && queue == 0);
+    int bit;
+    if (!adev || me < 0 || pipe < 0 || queue < 0) {
+        return false;
+    }
+    bit = gfx_me_queue_to_bit(adev, me, pipe, queue);
+    if (bit < 0 || bit >= AMDGPU_MAX_GFX_QUEUES) {
+        return false;
+    }
+    return test_bit(bit, adev->gfx.me.queue_bitmap) != 0;
 }
 
 bool amdgpu_gfx_is_mec_queue_enabled(struct amdgpu_device *adev, int xcc_id, int mec, int pipe, int queue)
 {
-    (void)adev;
-    (void)xcc_id;
-    return (mec == 0 && pipe == 0 && queue == 0);
+    int bit;
+    if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES || mec < 0 || pipe < 0 || queue < 0) {
+        return false;
+    }
+    bit = gfx_mec_queue_to_bit(adev, mec, pipe, queue);
+    if (bit < 0 || bit >= AMDGPU_MAX_COMPUTE_QUEUES) {
+        return false;
+    }
+    return test_bit(bit, adev->gfx.mec_bitmap[xcc_id].queue_bitmap) != 0;
 }
 
 bool amdgpu_gfx_is_high_priority_graphics_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring)
@@ -685,26 +944,143 @@ bool amdgpu_gfx_is_high_priority_compute_queue(struct amdgpu_device *adev, struc
 
 int amdgpu_gfx_enable_kgq(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_enable_kgq", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct amdgpu_kiq *kiq;
+    struct amdgpu_ring *kiq_ring;
+    int r = 0, i, j;
+
+    if (!a || !adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_enable_kgq", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    amdgpu_device_flush_hdp(adev, NULL);
+
+    if (adev->mes.enable_legacy_queue_map || adev->enable_mes) {
+        for (i = 0; i < adev->gfx.num_gfx_rings; i++) {
+            j = i + xcc_id * adev->gfx.num_gfx_rings;
+            r = nagi_phx_mes_map_legacy_queue(adev, &adev->gfx.gfx_ring[j], (uint32_t)xcc_id);
+            if (r != 0) {
+                return r;
+            }
+        }
+        return 0;
+    }
+
+    kiq = &adev->gfx.kiq[xcc_id];
+    kiq_ring = &kiq->ring;
+    if (!kiq->pmf || !kiq->pmf->kiq_map_queues) {
+        return -EINVAL;
+    }
+    spin_lock(&kiq->ring_lock);
+    r = amdgpu_ring_alloc(kiq_ring, kiq->pmf->map_queues_size * (unsigned)adev->gfx.num_gfx_rings);
+    if (r != 0) {
+        spin_unlock(&kiq->ring_lock);
+        return r;
+    }
+    for (i = 0; i < adev->gfx.num_gfx_rings; i++) {
+        j = i + xcc_id * adev->gfx.num_gfx_rings;
+        kiq->pmf->kiq_map_queues(kiq_ring, &adev->gfx.gfx_ring[j]);
+    }
+    amdgpu_ring_commit(kiq_ring);
+    /* M5 C9: release kiq->ring_lock BEFORE PASSIVE-only amdgpu_ring_test_helper! */
+    spin_unlock(&kiq->ring_lock);
+    return amdgpu_ring_test_helper(kiq_ring);
 }
 
 int amdgpu_gfx_disable_kgq(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_disable_kgq", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    int i, j, r = 0;
+    if (!a || !adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_disable_kgq", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (adev->enable_mes) {
+        for (i = 0; i < adev->gfx.num_gfx_rings; i++) {
+            j = i + xcc_id * adev->gfx.num_gfx_rings;
+            int ur = amdgpu_mes_unmap_legacy_queue(adev, &adev->gfx.gfx_ring[j],
+                                                   PREEMPT_QUEUES, 0ULL, 0ULL, (uint32_t)xcc_id);
+            if (ur != 0 && r == 0) {
+                r = ur;
+            }
+        }
+        return r;
+    }
+    return 0;
 }
 
 int amdgpu_gfx_enable_kcq(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_enable_kcq", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct amdgpu_kiq *kiq;
+    struct amdgpu_ring *kiq_ring;
+    int r = 0, i, j;
+
+    if (!a || !adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_enable_kcq", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    amdgpu_device_flush_hdp(adev, NULL);
+
+    if (adev->mes.enable_legacy_queue_map || adev->enable_mes) {
+        kiq = &adev->gfx.kiq[xcc_id];
+        kiq_ring = &kiq->ring;
+        if (!adev->enable_uni_mes && kiq->pmf && kiq->pmf->kiq_set_resources && kiq_ring->ring) {
+            spin_lock(&kiq->ring_lock);
+            r = amdgpu_ring_alloc(kiq_ring, kiq->pmf->set_resources_size);
+            if (r != 0) {
+                spin_unlock(&kiq->ring_lock);
+                return r;
+            }
+            kiq->pmf->kiq_set_resources(kiq_ring, ~0ULL);
+            amdgpu_ring_commit(kiq_ring);
+            /* M5 C9: drop kiq->ring_lock BEFORE PASSIVE-only amdgpu_ring_test_helper! */
+            spin_unlock(&kiq->ring_lock);
+            r = amdgpu_ring_test_helper(kiq_ring);
+            if (r != 0) {
+                return r;
+            }
+        }
+        for (i = 0; i < adev->gfx.num_compute_rings; i++) {
+            j = i + xcc_id * adev->gfx.num_compute_rings;
+            r = nagi_phx_mes_map_legacy_queue(adev, &adev->gfx.compute_ring[j], (uint32_t)xcc_id);
+            if (r != 0) {
+                return r;
+            }
+        }
+        return 0;
+    }
+    return -EINVAL;
 }
 
 int amdgpu_gfx_disable_kcq(struct amdgpu_device *adev, int xcc_id)
 {
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_disable_kcq", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    int i, j, r = 0;
+    if (!a || !adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_disable_kcq", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (adev->enable_mes) {
+        for (i = 0; i < adev->gfx.num_compute_rings; i++) {
+            j = i + xcc_id * adev->gfx.num_compute_rings;
+            int ur = amdgpu_mes_unmap_legacy_queue(adev, &adev->gfx.compute_ring[j],
+                                                   RESET_QUEUES, 0ULL, 0ULL, (uint32_t)xcc_id);
+            if (ur != 0 && r == 0) {
+                r = ur;
+            }
+        }
+        return r;
+    }
+    return 0;
 }
 
 /* Exact Linux v7.3 amdgpu_gfx.c:1364-1396 per-ring HDP flush mask & engine selector. */
@@ -743,47 +1119,157 @@ void amdgpu_gfx_get_hdp_flush_mask(struct amdgpu_ring *ring,
 
 u32 amdgpu_gfx_csb_preamble_start(u32 *buffer)
 {
-    (void)buffer;
-    (void)nagi_phx_record_trap(nagi_phx_scope_current(), "amdgpu_gfx_csb_preamble_start", NAGI_PHX_ERR_NOTSUPP);
-    return 0u;
+    u32 count = 0u;
+    if (!buffer) {
+        return 0u;
+    }
+    buffer[count++] = cpu_to_le32(PACKET3(PACKET3_PREAMBLE_CNTL, 0));
+    buffer[count++] = cpu_to_le32(PACKET3_PREAMBLE_BEGIN_CLEAR_STATE);
+    buffer[count++] = cpu_to_le32(PACKET3(PACKET3_CONTEXT_CONTROL, 1));
+    buffer[count++] = cpu_to_le32(0x80000000u);
+    buffer[count++] = cpu_to_le32(0x80000000u);
+    return count;
 }
+
 u32 amdgpu_gfx_csb_data_parser(struct amdgpu_device *adev, u32 *buffer, u32 count)
 {
-    (void)buffer;
-    (void)count;
-    (void)nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_csb_data_parser", NAGI_PHX_ERR_NOTSUPP);
-    return 0u;
+    const struct cs_section_def *sect;
+    const struct cs_extent_def *ext;
+    if (!adev || !buffer || !adev->gfx.rlc.cs_data) {
+        return count;
+    }
+    for (sect = adev->gfx.rlc.cs_data; sect->section != NULL; ++sect) {
+        for (ext = sect->section; ext->extent != NULL; ++ext) {
+            if (sect->id == SECT_CONTEXT) {
+                buffer[count++] = cpu_to_le32(PACKET3(PACKET3_SET_CONTEXT_REG, ext->reg_count));
+                buffer[count++] = cpu_to_le32(ext->reg_index - PACKET3_SET_CONTEXT_REG_START);
+                for (u32 i = 0u; i < ext->reg_count; i++) {
+                    buffer[count++] = cpu_to_le32(ext->extent[i]);
+                }
+            }
+        }
+    }
+    return count;
 }
+
 void amdgpu_gfx_csb_preamble_end(u32 *buffer, u32 count)
 {
-    (void)buffer;
-    (void)count;
-    (void)nagi_phx_record_trap(nagi_phx_scope_current(), "amdgpu_gfx_csb_preamble_end", NAGI_PHX_ERR_NOTSUPP);
+    if (!buffer) {
+        return;
+    }
+    buffer[count++] = cpu_to_le32(PACKET3(PACKET3_PREAMBLE_CNTL, 0));
+    buffer[count++] = cpu_to_le32(PACKET3_PREAMBLE_END_CLEAR_STATE);
+    buffer[count++] = cpu_to_le32(PACKET3(PACKET3_CLEAR_STATE, 0));
+    buffer[count++] = cpu_to_le32(0u);
 }
+
+/* DISPATCH-safe non-trapping privileged-fault handler (zero global scope touch). */
 void amdgpu_gfx_handle_priv_fault(struct amdgpu_device *adev, struct amdgpu_iv_entry *entry,
                                   u8 me_id, u8 pipe_id, u8 queue_id)
 {
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     (void)entry;
     (void)me_id;
     (void)pipe_id;
     (void)queue_id;
-    (void)nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_handle_priv_fault", NAGI_PHX_ERR_IO);
+    if (a) {
+        (void)__atomic_add_fetch(&a->priv_fault_count, 1u, __ATOMIC_ACQ_REL);
+        nagi_phx_log(a, 3u, "amdgpu_gfx_handle_priv_fault: CP privileged fault logged");
+    }
 }
 
 int amdgpu_gfx_ring_preempt_ib(struct amdgpu_ring *ring)
 {
-    NagiPhxAdapter *a = (ring && ring->adev) ? nagi_phx_from_adev(ring->adev) : NULL;
-    return nagi_phx_record_trap(a, "amdgpu_gfx_ring_preempt_ib", NAGI_PHX_ERR_NOTSUPP);
+    if (!ring || !ring->adev) {
+        return -EINVAL;
+    }
+    if (ring->adev->enable_mes) {
+        return -EINVAL; /* MES manages preemption; legacy KIQ path inactive */
+    }
+    return -EOPNOTSUPP;
+}
+
+static void phx_gfx_mqd_reset_restore(struct amdgpu_ring *ring)
+{
+    struct amdgpu_device *adev;
+    if (!ring || !ring->adev || !ring->mqd_ptr || !ring->funcs) {
+        return;
+    }
+    adev = ring->adev;
+    if (ring->funcs->type == AMDGPU_RING_TYPE_GFX) {
+        int idx = (int)(ring - &adev->gfx.gfx_ring[0]);
+        if (idx >= 0 && idx < AMDGPU_MAX_GFX_RINGS && adev->gfx.me.mqd_backup[idx]) {
+            memcpy_toio(ring->mqd_ptr, adev->gfx.me.mqd_backup[idx], ring->mqd_size);
+        }
+    } else if (ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE) {
+        int idx = (int)(ring - &adev->gfx.compute_ring[0]);
+        if (idx >= 0 && idx < (AMDGPU_MAX_COMPUTE_RINGS * AMDGPU_MAX_GC_INSTANCES) &&
+            adev->gfx.mec.mqd_backup[idx]) {
+            memcpy_toio(ring->mqd_ptr, adev->gfx.mec.mqd_backup[idx], ring->mqd_size);
+        }
+    }
+    ring->wptr = 0ULL;
+    if (ring->wptr_cpu_addr) {
+        atomic64_set((atomic64_t *)ring->wptr_cpu_addr, 0);
+    }
+    if (ring->ring) {
+        memset32(ring->ring, ring->funcs->nop, ring->ring_size / 4u);
+    }
+}
+
+static int phx_gfx_mes_reset_queue_start(struct amdgpu_ring *ring, unsigned int vmid,
+                                         struct amdgpu_fence *timedout_fence, bool use_mmio)
+{
+    struct amdgpu_device *adev = ring ? ring->adev : NULL;
+    bool reinit_queue;
+    int r;
+
+    if (!adev || !ring || !ring->funcs) {
+        return -EINVAL;
+    }
+    if (ring->funcs->type == AMDGPU_RING_TYPE_COMPUTE && adev->mes.compute_pipe_reset_enabled) {
+        reinit_queue = true;
+    } else if (ring->funcs->type == AMDGPU_RING_TYPE_GFX && adev->mes.gfx_pipe_reset_enabled) {
+        reinit_queue = true;
+    } else {
+        reinit_queue = use_mmio;
+    }
+
+    amdgpu_ring_reset_helper_begin(ring, timedout_fence);
+    r = amdgpu_mes_reset_legacy_queue(adev, ring, vmid, use_mmio, 0u);
+    if (r != 0) {
+        return r;
+    }
+    if (reinit_queue) {
+        r = amdgpu_mes_unmap_legacy_queue(adev, ring, RESET_QUEUES, 0ULL, 0ULL, 0u);
+        if (r != 0) {
+            return r;
+        }
+        phx_gfx_mqd_reset_restore(ring);
+        r = nagi_phx_mes_map_legacy_queue(adev, ring, 0u);
+        if (r != 0) {
+            return r;
+        }
+    }
+    return 0;
 }
 
 int amdgpu_gfx_mes_reset_queue(struct amdgpu_ring *ring, unsigned int vmid,
                                struct amdgpu_fence *timedout_fence, bool use_mmio)
 {
     NagiPhxAdapter *a = (ring && ring->adev) ? nagi_phx_from_adev(ring->adev) : NULL;
-    (void)vmid;
-    (void)timedout_fence;
-    (void)use_mmio;
-    return nagi_phx_record_trap(a, "amdgpu_gfx_mes_reset_queue", NAGI_PHX_ERR_NOTSUPP);
+    int r;
+    if (!a || !ring) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_mes_reset_queue", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    r = phx_gfx_mes_reset_queue_start(ring, vmid, timedout_fence, use_mmio);
+    if (r != 0) {
+        return r;
+    }
+    return amdgpu_ring_reset_helper_end(ring, timedout_fence);
 }
 
 int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev, struct amdgpu_ring *ring,
@@ -792,12 +1278,48 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev, struct amdgpu_ring 
                                  unsigned int *hung_queue_count,
                                  void *faulty_queue_input)
 {
-    (void)ring;
-    (void)guilty_fence;
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    unsigned int num_hung = 0u;
+    bool use_mmio;
+    int r = 0, end_r = 0;
+
     (void)uq;
-    (void)hung_queue_count;
     (void)faulty_queue_input;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_gfx_reset_mes_compute", NAGI_PHX_ERR_NOTSUPP);
+    if (!a || !adev) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_gfx_reset_mes_compute", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    /* M5 H2: KCQ reset on GC 11.0.1 uses MMIO + suspend/resume path (use_mmio_for_reset = true). */
+    use_mmio = adev->gfx.mec.use_mmio_for_reset;
+    mutex_lock(&adev->gfx.mec.reset_mutex);
+
+    r = nagi_phx_mes_suspend(adev, 0u);
+    if (r != 0 && adev->gfx.mec.mes_hung_db_array) {
+        r = nagi_phx_mes_detect_and_reset_hung_queues(adev, AMDGPU_RING_TYPE_COMPUTE, true,
+                                                      &num_hung, adev->gfx.mec.mes_hung_db_array, 0u);
+        if (r != 0) {
+            goto out_resume;
+        }
+        if (hung_queue_count) {
+            *hung_queue_count = num_hung;
+        }
+    }
+    if (ring) {
+        r = phx_gfx_mes_reset_queue_start(ring, 0u, guilty_fence, use_mmio);
+    }
+
+out_resume:
+    (void)amdgpu_mes_resume(adev, 0u);
+    if (ring && r == 0) {
+        end_r = amdgpu_ring_reset_helper_end(ring, guilty_fence);
+        if (end_r != 0) {
+            r = end_r;
+        }
+    }
+    mutex_unlock(&adev->gfx.mec.reset_mutex);
+    return r;
 }
 
 /* ---- SDMA 6.0.1 single-instance helpers ---- */
@@ -949,65 +1471,528 @@ void amdgpu_sdma_set_vm_pte_scheds(struct amdgpu_device *adev,
     }
 }
 
-/* ---- MES 11.0 helpers (fail-closed traps until M5 runtime bring-up) ---- */
-int amdgpu_mes_init(struct amdgpu_device *adev)
+/* ---- M5 MES 11.0 Promoted Runtime Services (matches Linux v7.3 amdgpu_mes.c) ---- */
+static u32 phx_mes_get_hqd_mask(u32 num_pipe, u32 num_hqd_per_pipe, u32 num_reserved_hqd)
 {
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_init", NAGI_PHX_ERR_NOTSUPP);
+    u32 total_mask, reserved_mask;
+    if (num_pipe == 0u || num_hqd_per_pipe == 0u || num_hqd_per_pipe > 32u) {
+        return 0u;
+    }
+    total_mask = (num_hqd_per_pipe == 32u) ? 0xFFFFFFFFu : ((1u << num_hqd_per_pipe) - 1u);
+    u32 per_pipe_res = (num_reserved_hqd + num_pipe - 1u) / num_pipe;
+    if (per_pipe_res >= 32u) {
+        return 0u;
+    }
+    reserved_mask = (1u << per_pipe_res) - 1u;
+    return total_mask & ~reserved_mask;
 }
 
-void amdgpu_mes_fini(struct amdgpu_device *adev) { (void)adev; }
+static bool phx_mes_suspend_resume_all_supported(const struct amdgpu_device *adev)
+{
+    uint32_t mes_rev = adev->mes.sched_version & AMDGPU_MES_VERSION_MASK;
+    return (mes_rev >= 0x63u);
+}
+
+int amdgpu_mes_init(struct amdgpu_device *adev)
+{
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    u32 total_vmid_mask, reserved_vmid_mask;
+    u32 gfx_hqd_mask, compute_hqd_mask;
+    int i, r, num_pipes, num_queues = 0;
+
+    if (!a || !adev) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_init", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    /* M5 C8: enforce non-colliding MES dynamic doorbell aperture strictly past max_assignment
+     * and inside BAR2 length. */
+    if (adev->mes.db_start_dw_offset <= adev->doorbell_index.max_assignment ||
+        (((uint64_t)adev->mes.db_start_dw_offset + 16ULL) * 4ULL) > a->inv.bar2_doorbell_len) {
+        return -EINVAL;
+    }
+
+    adev->mes.adev = adev;
+    spin_lock_init(&adev->mes.queue_id_lock);
+    adev->mes.queue_id_lock.owner = a;
+    mutex_init(&adev->mes.mutex_hidden);
+    for (i = 0; i < AMDGPU_MAX_MES_PIPES; i++) {
+        spin_lock_init(&adev->mes.ring_lock[i]);
+        adev->mes.ring_lock[i].owner = a;
+    }
+
+    gfx_hqd_mask = phx_mes_get_hqd_mask(adev->gfx.me.num_pipe_per_me,
+                                        adev->gfx.me.num_queue_per_pipe,
+                                        adev->gfx.disable_kq ? 0u : (u32)adev->gfx.num_gfx_rings);
+    compute_hqd_mask = phx_mes_get_hqd_mask(adev->gfx.mec.num_pipe_per_mec,
+                                            adev->gfx.mec.num_queue_per_pipe,
+                                            adev->gfx.disable_kq ? 0u : (u32)adev->gfx.num_compute_rings);
+
+    adev->mes.total_max_queue = 0x3FFu;
+    total_vmid_mask = 0xFFFFu;
+    reserved_vmid_mask = (1u << adev->vm_manager.first_kfd_vmid) - 1u;
+    adev->mes.vmid_mask_mmhub = 0xFF00u;
+    adev->mes.vmid_mask_gfxhub = total_vmid_mask & ~reserved_vmid_mask;
+
+    num_pipes = (int)(adev->gfx.me.num_pipe_per_me * adev->gfx.me.num_me);
+    for (i = 0; i < AMDGPU_MES_MAX_GFX_PIPES && i < num_pipes; i++) {
+        adev->mes.gfx_hqd_mask[i] = gfx_hqd_mask;
+    }
+    num_pipes = (int)adev->gfx.mec.num_pipe_per_mec;
+    for (i = 0; i < AMDGPU_MES_MAX_COMPUTE_PIPES && i < num_pipes; i++) {
+        adev->mes.compute_hqd_mask[i] = compute_hqd_mask;
+    }
+    num_pipes = adev->sdma.num_instances > 0 ? adev->sdma.num_instances : 1;
+    for (i = 0; i < AMDGPU_MES_MAX_SDMA_PIPES && i < num_pipes; i++) {
+        adev->mes.sdma_hqd_mask[i] = 0xFCu;
+    }
+
+    for (i = 0; i < AMDGPU_MAX_MES_PIPES; i++) {
+        r = amdgpu_wb_get(adev, &adev->mes.sch_ctx_offs[i]);
+        if (r != 0) {
+            goto err_out;
+        }
+        adev->mes.sch_ctx_gpu_addr[i] = adev->wb.gpu_addr + ((u64)adev->mes.sch_ctx_offs[i] * 4ULL);
+        adev->mes.sch_ctx_ptr[i] = (uint64_t *)&adev->wb.wb[adev->mes.sch_ctx_offs[i]];
+
+        r = amdgpu_wb_get(adev, &adev->mes.query_status_fence_offs[i]);
+        if (r != 0) {
+            goto err_out;
+        }
+        adev->mes.query_status_fence_gpu_addr[i] = adev->wb.gpu_addr + ((u64)adev->mes.query_status_fence_offs[i] * 4ULL);
+        adev->mes.query_status_fence_ptr[i] = (uint64_t *)&adev->wb.wb[adev->mes.query_status_fence_offs[i]];
+    }
+
+    /* Doorbell bitmap & aggregated doorbells strictly after max_assignment (M5 C8). */
+    adev->mes.doorbell_bitmap = (unsigned long *)nagi_phx_alloc_for(
+        a, BITS_TO_LONGS(PAGE_SIZE / sizeof(u32)) * sizeof(unsigned long), "amdgpu_mes_init");
+    if (!adev->mes.doorbell_bitmap) {
+        r = -ENOMEM;
+        goto err_out;
+    }
+    adev->mes.num_mes_dbs = PAGE_SIZE / 8u;
+    for (i = 0; i < AMDGPU_MES_PRIORITY_NUM_LEVELS; i++) {
+        adev->mes.aggregated_doorbells[i] = adev->mes.db_start_dw_offset + (uint32_t)(i * 2);
+        set_bit(i, adev->mes.doorbell_bitmap);
+    }
+
+    for (i = 0; i < AMDGPU_MES_MAX_GFX_PIPES; i++) {
+        num_queues += (int)hweight32(adev->mes.gfx_hqd_mask[i]);
+    }
+    for (i = 0; i < AMDGPU_MES_MAX_COMPUTE_PIPES; i++) {
+        num_queues += (int)hweight32(adev->mes.compute_hqd_mask[i]);
+    }
+    for (i = 0; i < AMDGPU_MES_MAX_SDMA_PIPES; i++) {
+        num_queues += (int)hweight32(adev->mes.sdma_hqd_mask[i]);
+    }
+    adev->mes.hung_queue_hqd_info_offset = num_queues;
+    adev->mes.hung_queue_db_array_size = num_queues * 2;
+
+    if (adev->mes.hung_queue_db_array_size > 0) {
+        for (i = 0; i < AMDGPU_MAX_MES_PIPES; i++) {
+            r = amdgpu_bo_create_kernel(adev,
+                                        (unsigned long)adev->mes.hung_queue_db_array_size * sizeof(u32),
+                                        PAGE_SIZE, AMDGPU_GEM_DOMAIN_GTT,
+                                        &adev->mes.hung_queue_db_array_gpu_obj[i],
+                                        &adev->mes.hung_queue_db_array_gpu_addr[i],
+                                        &adev->mes.hung_queue_db_array_cpu_addr[i]);
+            if (r != 0) {
+                goto err_out;
+            }
+        }
+        adev->gfx.mec.mes_hung_db_array = (u32 *)nagi_phx_alloc_for(
+            a, (size_t)adev->mes.hung_queue_db_array_size * sizeof(u32), "amdgpu_mes_init");
+        if (!adev->gfx.mec.mes_hung_db_array) {
+            r = -ENOMEM;
+            goto err_out;
+        }
+    }
+    return 0;
+
+err_out:
+    amdgpu_mes_fini(adev);
+    return r;
+}
+
+void amdgpu_mes_fini(struct amdgpu_device *adev)
+{
+    int i;
+    if (!adev) {
+        return;
+    }
+    if (adev->gfx.mec.mes_hung_db_array) {
+        kfree(adev->gfx.mec.mes_hung_db_array);
+        adev->gfx.mec.mes_hung_db_array = NULL;
+    }
+    if (adev->mes.event_log_gpu_obj) {
+        amdgpu_bo_free_kernel(&adev->mes.event_log_gpu_obj,
+                              &adev->mes.event_log_gpu_addr,
+                              &adev->mes.event_log_cpu_addr);
+    }
+    for (i = 0; i < AMDGPU_MAX_MES_PIPES; i++) {
+        if (adev->mes.hung_queue_db_array_gpu_obj[i]) {
+            amdgpu_bo_free_kernel(&adev->mes.hung_queue_db_array_gpu_obj[i],
+                                  &adev->mes.hung_queue_db_array_gpu_addr[i],
+                                  &adev->mes.hung_queue_db_array_cpu_addr[i]);
+        }
+        if (adev->mes.sch_ctx_ptr[i]) {
+            amdgpu_wb_free(adev, adev->mes.sch_ctx_offs[i]);
+            adev->mes.sch_ctx_ptr[i] = NULL;
+            adev->mes.sch_ctx_gpu_addr[i] = 0ULL;
+        }
+        if (adev->mes.query_status_fence_ptr[i]) {
+            amdgpu_wb_free(adev, adev->mes.query_status_fence_offs[i]);
+            adev->mes.query_status_fence_ptr[i] = NULL;
+            adev->mes.query_status_fence_gpu_addr[i] = 0ULL;
+        }
+    }
+    if (adev->mes.doorbell_bitmap) {
+        kfree(adev->mes.doorbell_bitmap);
+        adev->mes.doorbell_bitmap = NULL;
+    }
+}
 
 int amdgpu_mes_init_microcode(struct amdgpu_device *adev, int pipe)
 {
-    (void)pipe;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_init_microcode", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    const struct mes_firmware_header_v1_0 *mes_hdr;
+    struct amdgpu_firmware_info *info;
+    char ucode_prefix[32];
+    char fw_name[64];
+    uint32_t u_off, u_sz, d_off, d_sz;
+    int r;
+
+    if (!a || !adev || pipe < 0 || pipe >= AMDGPU_MAX_MES_PIPES) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_init_microcode", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (adev->mes.fw[pipe]) {
+        amdgpu_ucode_release(&adev->mes.fw[pipe]);
+    }
+    amdgpu_ucode_ip_version_decode(adev, GC_HWIP, ucode_prefix, (int)sizeof(ucode_prefix));
+    snprintf(fw_name, sizeof(fw_name), "amdgpu/%s_mes%s.bin", ucode_prefix,
+             (pipe == AMDGPU_MES_SCHED_PIPE) ? "_2" : "1");
+    r = amdgpu_ucode_request(adev, &adev->mes.fw[pipe], AMDGPU_UCODE_REQUIRED, "%s", fw_name);
+    if (r != 0 && pipe == AMDGPU_MES_SCHED_PIPE) {
+        r = amdgpu_ucode_request(adev, &adev->mes.fw[pipe], AMDGPU_UCODE_REQUIRED,
+                                 "amdgpu/%s_mes.bin", ucode_prefix);
+    }
+    if (r != 0) {
+        amdgpu_ucode_release(&adev->mes.fw[pipe]);
+        return r;
+    }
+    if (!adev->mes.fw[pipe] || !adev->mes.fw[pipe]->data ||
+        adev->mes.fw[pipe]->size < sizeof(*mes_hdr)) {
+        amdgpu_ucode_release(&adev->mes.fw[pipe]);
+        return -EINVAL;
+    }
+    mes_hdr = (const struct mes_firmware_header_v1_0 *)adev->mes.fw[pipe]->data;
+    u_off = le32_to_cpu(mes_hdr->mes_ucode_offset_bytes);
+    u_sz  = le32_to_cpu(mes_hdr->mes_ucode_size_bytes);
+    d_off = le32_to_cpu(mes_hdr->mes_ucode_data_offset_bytes);
+    d_sz  = le32_to_cpu(mes_hdr->mes_ucode_data_size_bytes);
+    if (u_sz == 0u || d_sz == 0u ||
+        !fw_span_valid(adev->mes.fw[pipe]->size, (uint32_t)sizeof(*mes_hdr), u_off, u_sz) ||
+        !fw_span_valid(adev->mes.fw[pipe]->size, (uint32_t)sizeof(*mes_hdr), d_off, d_sz)) {
+        amdgpu_ucode_release(&adev->mes.fw[pipe]);
+        return -EINVAL;
+    }
+    adev->mes.uc_start_addr[pipe] =
+        (uint64_t)le32_to_cpu(mes_hdr->mes_uc_start_addr_lo) |
+        ((uint64_t)le32_to_cpu(mes_hdr->mes_uc_start_addr_hi) << 32);
+    adev->mes.data_start_addr[pipe] =
+        (uint64_t)le32_to_cpu(mes_hdr->mes_data_start_addr_lo) |
+        ((uint64_t)le32_to_cpu(mes_hdr->mes_data_start_addr_hi) << 32);
+    if (adev->mes.fw[pipe]->size >= sizeof(union amdgpu_firmware_header) + 25u * 4u) {
+        const u32 *ucode_ptr = (const u32 *)(adev->mes.fw[pipe]->data + sizeof(union amdgpu_firmware_header));
+        adev->mes.fw_version[pipe] = le32_to_cpu(ucode_ptr[24]) & AMDGPU_MES_VERSION_MASK;
+    } else {
+        adev->mes.fw_version[pipe] = le32_to_cpu(mes_hdr->header.ucode_version) & AMDGPU_MES_VERSION_MASK;
+    }
+    if (adev->firmware.load_type == AMDGPU_FW_LOAD_PSP) {
+        enum AMDGPU_UCODE_ID u_id = (pipe == AMDGPU_MES_SCHED_PIPE) ? AMDGPU_UCODE_ID_CP_MES : AMDGPU_UCODE_ID_CP_MES1;
+        enum AMDGPU_UCODE_ID d_id = (pipe == AMDGPU_MES_SCHED_PIPE) ? AMDGPU_UCODE_ID_CP_MES_DATA : AMDGPU_UCODE_ID_CP_MES1_DATA;
+        info = &adev->firmware.ucode[u_id];
+        info->ucode_id = u_id;
+        info->fw = adev->mes.fw[pipe];
+        info = &adev->firmware.ucode[d_id];
+        info->ucode_id = d_id;
+        info->fw = adev->mes.fw[pipe];
+    }
+    return 0;
+}
+
+int nagi_phx_mes_suspend(struct amdgpu_device *adev, u32 xcc_id)
+{
+    struct mes_suspend_gang_input input;
+    int r;
+    if (!adev || !adev->mes.funcs || !adev->mes.funcs->suspend_gang) {
+        return -EINVAL;
+    }
+    if (!phx_mes_suspend_resume_all_supported(adev)) {
+        return 0;
+    }
+    memset(&input, 0, sizeof(input));
+    input.suspend_all_gangs = true;
+    input.xcc_id = xcc_id;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->suspend_gang(&adev->mes, &input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
 }
 
 int amdgpu_mes_resume(struct amdgpu_device *adev, u32 xcc_id)
 {
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_resume", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct mes_resume_gang_input input;
+    int r;
+    if (!a || !adev || !adev->mes.funcs || !adev->mes.funcs->resume_gang) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_resume", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (!phx_mes_suspend_resume_all_supported(adev)) {
+        return 0;
+    }
+    memset(&input, 0, sizeof(input));
+    input.resume_all_gangs = true;
+    input.xcc_id = xcc_id;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->resume_gang(&adev->mes, &input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
 }
 
 int amdgpu_mes_rs64mem_init(struct amdgpu_mes *mes)
 {
-    NagiPhxAdapter *a = (mes && mes->adev) ? nagi_phx_from_adev(mes->adev) : NULL;
-    return nagi_phx_record_trap(a, "amdgpu_mes_rs64mem_init", NAGI_PHX_ERR_NOTSUPP);
+    if (mes) {
+        mes->use_rs64mem = false;
+    }
+    /* M5 Rev 3 section 4.1: RS64 local-memory context arrays are not used on Phoenix;
+     * returning -EOPNOTSUPP causes mes_v11_0_hw_init to fall back cleanly. */
+    return -EOPNOTSUPP;
 }
 
 int amdgpu_mes_rs64mem_setup_bitmaps(struct amdgpu_mes *mes)
 {
-    NagiPhxAdapter *a = (mes && mes->adev) ? nagi_phx_from_adev(mes->adev) : NULL;
-    return nagi_phx_record_trap(a, "amdgpu_mes_rs64mem_setup_bitmaps", NAGI_PHX_ERR_NOTSUPP);
+    if (!mes || !mes->use_rs64mem) {
+        return 0;
+    }
+    mes->use_rs64mem = false;
+    return 0;
 }
 
 void amdgpu_mes_validate_fw_version(struct amdgpu_device *adev) { (void)adev; }
+
+int nagi_phx_mes_map_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring, uint32_t xcc_id)
+{
+    struct mes_map_legacy_queue_input input;
+    int r;
+    if (!adev || !ring || !ring->funcs || !adev->mes.funcs || !adev->mes.funcs->map_legacy_queue) {
+        return -EINVAL;
+    }
+    memset(&input, 0, sizeof(input));
+    input.xcc_id = xcc_id;
+    input.queue_type = (uint32_t)ring->funcs->type;
+    input.doorbell_offset = ring->doorbell_index;
+    input.pipe_id = ring->pipe;
+    input.queue_id = ring->queue;
+    input.mqd_addr = ring->mqd_obj ? amdgpu_bo_gpu_offset(ring->mqd_obj) : ring->mqd_gpu_addr;
+    input.wptr_addr = ring->wptr_gpu_addr;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->map_legacy_queue(&adev->mes, &input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
+}
 
 int amdgpu_mes_unmap_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring,
                                   enum amdgpu_unmap_queues_action action,
                                   u64 gpu_addr, u64 seq, uint32_t xcc_id)
 {
-    (void)ring;
-    (void)action;
-    (void)gpu_addr;
-    (void)seq;
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_unmap_legacy_queue", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct mes_unmap_legacy_queue_input input;
+    int r;
+    if (!a || !adev || !ring || !ring->funcs || !adev->mes.funcs || !adev->mes.funcs->unmap_legacy_queue) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_unmap_legacy_queue", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    memset(&input, 0, sizeof(input));
+    input.xcc_id = xcc_id;
+    input.action = action;
+    input.queue_type = (uint32_t)ring->funcs->type;
+    input.doorbell_offset = ring->doorbell_index;
+    input.pipe_id = ring->pipe;
+    input.queue_id = ring->queue;
+    input.trail_fence_addr = gpu_addr;
+    input.trail_fence_data = seq;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->unmap_legacy_queue(&adev->mes, &input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
 }
 
 int amdgpu_mes_reset_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring,
                                   unsigned int vmid, bool use_mmio, uint32_t xcc_id)
 {
-    (void)ring;
-    (void)vmid;
-    (void)use_mmio;
-    (void)xcc_id;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_reset_legacy_queue", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct mes_reset_queue_input input;
+    int r;
+    if (!a || !adev || !ring || !ring->funcs || !adev->mes.funcs || !adev->mes.funcs->reset_hw_queue) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_reset_legacy_queue", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    memset(&input, 0, sizeof(input));
+    input.xcc_id = xcc_id;
+    input.queue_type = (uint32_t)ring->funcs->type;
+    input.doorbell_offset = ring->doorbell_index;
+    input.me_id = ring->me;
+    input.pipe_id = ring->pipe;
+    input.queue_id = ring->queue;
+    input.mqd_addr = ring->mqd_obj ? amdgpu_bo_gpu_offset(ring->mqd_obj) : ring->mqd_gpu_addr;
+    input.wptr_addr = ring->wptr_gpu_addr;
+    input.vmid = vmid;
+    input.use_mmio = use_mmio;
+    input.is_kq = true;
+    if (ring->funcs->type == AMDGPU_RING_TYPE_GFX) {
+        input.legacy_gfx = true;
+    }
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->reset_hw_queue(&adev->mes, &input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
+}
+
+int nagi_phx_mes_detect_and_reset_hung_queues(struct amdgpu_device *adev,
+                                              int queue_type,
+                                              bool detect_only,
+                                              unsigned int *hung_db_num,
+                                              u32 *hung_db_array,
+                                              uint32_t xcc_id)
+{
+    struct mes_detect_and_reset_queue_input input;
+    u32 *db_array;
+    int hqd_info_offset, r, i;
+
+    if (!adev || !hung_db_num || !hung_db_array || !adev->mes.funcs ||
+        !adev->mes.funcs->detect_and_reset_hung_queues || xcc_id >= AMDGPU_MAX_MES_INST_PIPES) {
+        return -EINVAL;
+    }
+    db_array = (u32 *)adev->mes.hung_queue_db_array_cpu_addr[xcc_id];
+    if (!db_array || adev->mes.hung_queue_db_array_size <= 0) {
+        return -EINVAL;
+    }
+    hqd_info_offset = adev->mes.hung_queue_hqd_info_offset;
+    memset(db_array, 0xFF, (size_t)adev->mes.hung_queue_db_array_size * sizeof(u32));
+    memset(&input, 0, sizeof(input));
+    input.queue_type = (u32)queue_type;
+    input.detect_only = detect_only;
+    input.xcc_id = xcc_id;
+    r = adev->mes.funcs->detect_and_reset_hung_queues(&adev->mes, &input);
+    *hung_db_num = 0u;
+    for (i = 0; i < hqd_info_offset; i++) {
+        if (db_array[i] != AMDGPU_MES_INVALID_DB_OFFSET) {
+            hung_db_array[*hung_db_num] = db_array[i];
+            (*hung_db_num)++;
+        }
+    }
+    for (i = hqd_info_offset; i < hqd_info_offset + (int)(*hung_db_num) && i < adev->mes.hung_queue_db_array_size; i++) {
+        hung_db_array[i] = db_array[i];
+    }
+    return r;
+}
+
+int nagi_phx_mes_reg_write_reg_wait(struct amdgpu_device *adev,
+                                    uint32_t reg0, uint32_t reg1,
+                                    uint32_t ref, uint32_t mask,
+                                    uint32_t xcc_id)
+{
+    struct mes_misc_op_input op_input;
+    int r;
+    if (!adev || !adev->mes.funcs || !adev->mes.funcs->misc_op) {
+        return -EINVAL;
+    }
+    memset(&op_input, 0, sizeof(op_input));
+    op_input.xcc_id = xcc_id;
+    op_input.op = MES_MISC_OP_WRM_REG_WR_WAIT;
+    op_input.wrm_reg.reg0 = reg0;
+    op_input.wrm_reg.reg1 = reg1;
+    op_input.wrm_reg.ref = ref;
+    op_input.wrm_reg.mask = mask;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->misc_op(&adev->mes, &op_input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
 }
 
 int amdgpu_mes_update_enforce_isolation(struct amdgpu_device *adev)
 {
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_mes_update_enforce_isolation", NAGI_PHX_ERR_NOTSUPP);
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    struct mes_misc_op_input op_input;
+    int r = 0;
+    if (!a || !adev) {
+        return -EINVAL;
+    }
+    if (nagi_phx_require_irql(a, "amdgpu_mes_update_enforce_isolation", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return NAGI_PHX_ERR_IRQL;
+    }
+    if (!adev->enable_mes || !adev->gfx.enable_cleaner_shader) {
+        return 0;
+    }
+    if (!adev->mes.funcs || !adev->mes.funcs->misc_op) {
+        return 0;
+    }
+    memset(&op_input, 0, sizeof(op_input));
+    op_input.op = MES_MISC_OP_CHANGE_CONFIG;
+    op_input.change_config.option.limit_single_process =
+        (adev->enforce_isolation[0] == AMDGPU_ENFORCE_ISOLATION_ENABLE) ? 1u : 0u;
+    mutex_lock(&adev->mes.mutex_hidden);
+    r = adev->mes.funcs->misc_op(&adev->mes, &op_input);
+    mutex_unlock(&adev->mes.mutex_hidden);
+    return r;
+}
+
+int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
+                                uint32_t queue_type,
+                                uint32_t vmid)
+{
+    int rc;
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || vmid > 7u) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_queue_reset_legacy", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (nagi_phx_hw_access_lost(adapter)) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+    if (queue_type == NAGI_PHX_QUEUE_GFX) {
+        /* KGQ reset: MES MESAPI__RESET (use_mmio = false). */
+        rc = amdgpu_gfx_mes_reset_queue(&adapter->adev.gfx.gfx_ring[0], vmid, NULL, false);
+    } else if (queue_type == NAGI_PHX_QUEUE_COMPUTE) {
+        /* KCQ reset (M5 H2): MMIO + MES suspend/resume (use_mmio_for_reset = true). */
+        rc = amdgpu_gfx_reset_mes_compute(&adapter->adev, &adapter->adev.gfx.compute_ring[0],
+                                          NULL, NULL, NULL, NULL);
+    } else if (queue_type == NAGI_PHX_QUEUE_SDMA) {
+        rc = amdgpu_mes_reset_legacy_queue(&adapter->adev, &adapter->adev.sdma.instance[0].ring,
+                                           vmid, false, 0u);
+    } else {
+        rc = NAGI_PHX_ERR_INVALID;
+    }
+    nagi_phx_scope_leave(adapter);
+    return rc;
 }
 
 /* ---- Public MES 11.0 256-byte packet builders using real Linux v7.3 mes_v11_api_def.h ---- */

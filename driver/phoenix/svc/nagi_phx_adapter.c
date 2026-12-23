@@ -30,6 +30,38 @@ typedef struct NagiPhxThreadScope {
 static NagiPhxThreadScope g_phx_thread_scopes[NAGI_PHX_MAX_THREAD_SCOPES];
 static uint64_t (*g_phx_tid_fn)(void) = NULL;
 
+static const struct amdgpu_ip_block_version g_phx_gmc_ip_ver = {
+    .type = AMD_IP_BLOCK_TYPE_GMC,
+    .major = 11,
+    .minor = 0,
+    .rev = 0,
+    .funcs = &gmc_v11_0_ip_funcs,
+};
+
+static const struct amdgpu_ip_block_version g_phx_psp_ip_ver = {
+    .type = AMD_IP_BLOCK_TYPE_PSP,
+    .major = 13,
+    .minor = 0,
+    .rev = 4,
+    .funcs = NULL,
+};
+
+static const struct amdgpu_ip_block_version g_phx_smc_ip_ver = {
+    .type = AMD_IP_BLOCK_TYPE_SMC,
+    .major = 13,
+    .minor = 0,
+    .rev = 4,
+    .funcs = NULL,
+};
+
+static const struct amdgpu_ip_block_version g_phx_sdma_ip_ver = {
+    .type = AMD_IP_BLOCK_TYPE_SDMA,
+    .major = 6,
+    .minor = 0,
+    .rev = 1,
+    .funcs = &sdma_v6_0_ip_funcs,
+};
+
 /* Anchors all 18 compiled Phoenix AMD block files in the library so link.exe /WHOLEARCHIVE
  * and the M2 KMD link gate always inspect every single AMD block for stack, PE, and SIMD/FPU. */
 const void *const nagi_phx_int_block_registry[18] = {
@@ -983,9 +1015,13 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     }
     adev->usec_timeout = 100000u; /* 100 ms bounded poll timeout for upstream AMD loops */
     adev->enable_mes = inv->enable_mes;
+    adev->enable_mes_kiq = inv->enable_mes;
     adev->enable_uni_mes = inv->enable_uni_mes;
     adev->enable_umsch_mm = inv->enable_umsch_mm;
     adev->psp.adev = adev;
+    adev->psp.autoload_supported = true;
+    adev->psp.boot_time_tmr = false;
+    adev->psp.cmd = &a->psp_cmd_buf;
     adev->mes.adev = adev;
     a->smu.adev = adev;
     adev->powerplay.pp_handle = &a->smu;
@@ -994,6 +1030,53 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     set_bit(AMDGPU_GFXHUB(0), adev->vmhubs_mask);
     set_bit(AMDGPU_MMHUB0(0), adev->vmhubs_mask);
     adev->gfx.is_poweron = false;
+
+    /* Phoenix GC 11.0.1 hardware configuration tables (M5 C1: prevent div-by-zero in
+     * gfx_v11_0_setup_rb and program all 16 VMIDs in gfx_v11_0_constants_init). */
+    adev->gfx.xcc_mask = 1u;
+    adev->gfx.disable_kq = false;
+    adev->gfx.disable_uq = true;
+    adev->gfx.cp_gfx_shadow = false;
+    adev->gfx.rs64_enable = true;
+    adev->gfx.me.num_me = 1u;
+    adev->gfx.me.num_pipe_per_me = 1u;
+    adev->gfx.me.num_queue_per_pipe = 2u;
+    adev->gfx.mec.num_mec = 1u;
+    adev->gfx.mec.num_pipe_per_mec = 4u;
+    adev->gfx.mec.num_queue_per_pipe = 4u;
+    adev->gfx.me.use_mmio_for_reset = false;
+    adev->gfx.mec.use_mmio_for_reset = true;
+    adev->gfx.config.max_shader_engines = 1u;
+    adev->gfx.config.max_sh_per_se = 2u;
+    adev->gfx.config.max_cu_per_sh = 6u;
+    adev->gfx.config.max_backends_per_se = 4u;
+    adev->gfx.config.max_texture_channel_caches = 4u;
+    adev->gfx.config.max_tile_pipes = 4u;
+    adev->gfx.config.num_tile_pipes = 4u;
+    adev->gfx.config.max_hw_contexts = 8u;
+    adev->gfx.config.max_gprs = 256u;
+    adev->gfx.config.max_gs_threads = 32u;
+    adev->gfx.config.sc_prim_fifo_size_frontend = 0x20u;
+    adev->gfx.config.sc_prim_fifo_size_backend = 0x100u;
+    adev->gfx.config.sc_hiz_tile_fifo_size = 0x80u;
+    adev->gfx.config.sc_earlyz_tile_fifo_size = 0x300u;
+    adev->gfx.config.gb_addr_config = 0x00000242u;
+    adev->gfx.config.gb_addr_config_fields.num_pipes = 4u;
+    adev->gfx.config.gb_addr_config_fields.num_rb_per_se = 4u;
+    adev->gfx.config.gb_addr_config_fields.num_se = 1u;
+    adev->gfx.config.gb_addr_config_fields.num_pkrs = 2u;
+    adev->gfx.config.gb_addr_config_fields.max_compress_frags = 4u;
+    adev->gfx.config.gb_addr_config_fields.pipe_interleave_size = 256u;
+    adev->gfx.config.backend_enable_mask = 0xFu;
+    adev->gfx.config.num_rbs = 4u;
+    adev->gfx.cu_info.number = 12u;
+    adev->gfx.cu_info.ao_cu_mask = 0x0FFFu;
+    adev->gfx.cu_info.bitmap[0][0][0] = 0x3Fu;
+    adev->gfx.cu_info.bitmap[0][0][1] = 0x3Fu;
+    adev->gmc.vram_type = AMDGPU_VRAM_TYPE_LPDDR5;
+    adev->gmc.vram_width = 128;
+    adev->vm_manager.id_mgr[AMDGPU_GFXHUB(0)].num_ids = 16u;
+    adev->vm_manager.id_mgr[AMDGPU_MMHUB0(0)].num_ids = 16u;
 
     for (int i = 0; i < MAX_HWIP; i++) {
         adev->reg_offset[i][0] = a->reg_bases[i];
@@ -1018,9 +1101,16 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     /* Linux v7.3 amdgpu_gmc_noretry_set(): GC >= 10.1.0 disables XNACK retry fault storms (noretry = 1). */
     adev->gmc.noretry = 1;
     adev->gmc.invalidate_lock.owner = a;
+    adev->gfx.kiq[0].ring_lock.owner = a;
+    adev->mes.queue_id_lock.owner = a;
     for (uint32_t i = 0u; i < AMDGPU_MAX_MES_INST_PIPES; i++) {
         adev->mes.ring_lock[i].owner = a;
     }
+    mutex_init(&a->pci_dev.mes_ring_mutex);
+    mutex_init(&adev->srbm_mutex);
+    mutex_init(&adev->mes.mutex_hidden);
+    mutex_init(&adev->gfx.mec.reset_mutex);
+    mutex_init(&adev->enforce_isolation_mutex);
     /* Pre-bind adapter-embedded workitems so schedule_work/schedule_delayed_work from IRQ
      * .process DPCs resolve their owning adapter directly with zero thread-scope dependency. */
     adev->irq.ih1_work.owner = a;
@@ -1030,6 +1120,8 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     a->smu.swctf_delayed_work.work.owner = a;
     a->smu.throttling_logging_work.owner = a;
     adev->gfx.gfx_off_delay_work.work.owner = a;
+    adev->gfx.idle_work.work.owner = a;
+    adev->gfx.userq_priv_fault_work.owner = a;
     adev->reg.didt.lock.owner = a;
     adev->gmc.vram_start = inv->vram_start;
     adev->gmc.vram_end = (inv->vram_size > 0u) ? (inv->vram_start + inv->vram_size - 1u) : inv->vram_start;
@@ -1106,6 +1198,40 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     adev->doorbell_index.max_assignment      = AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT << 1;
     adev->doorbell_index.sdma_doorbell_range = 20u;
 
+    /* Populate BAR2 doorbell geometry and place MES dynamic doorbells strictly past max_assignment (M5 C8). */
+    adev->doorbell.base = inv->bar2_doorbell_start;
+    adev->doorbell.size = (size_t)inv->bar2_doorbell_len;
+    adev->doorbell.num_kernel_doorbells =
+        (inv->bar2_doorbell_len >= 0x40000000ULL) ? 0x10000000u : (u32)(inv->bar2_doorbell_len / 4ULL);
+    adev->mes.db_start_dw_offset = (inv->bar2_doorbell_len >= 0x2000ULL)
+                                       ? 0x400u /* 4 KiB-aligned, strictly > max_assignment (0x320) */
+                                       : ((adev->doorbell_index.max_assignment + 2u) & ~1u);
+
+    /* Populate adapter IP block registry (M5 C6) so amdgpu_device_ip_get_ip_block(MES) succeeds. */
+    {
+        static const struct amdgpu_ip_block_version *const ip_vers[8] = {
+            &soc21_common_ip_block,
+            &g_phx_gmc_ip_ver,
+            &ih_v6_0_ip_block,
+            &g_phx_psp_ip_ver,
+            &g_phx_smc_ip_ver,
+            &gfx_v11_0_ip_block,
+            &mes_v11_0_ip_block,
+            &g_phx_sdma_ip_ver,
+        };
+        for (int i = 0; i < 8; i++) {
+            adev->ip_blocks[i].adev = adev;
+            adev->ip_blocks[i].version = ip_vers[i];
+            adev->ip_blocks[i].status.valid = true;
+            adev->ip_blocks[i].status.sw = false;
+            adev->ip_blocks[i].status.hw = false;
+        }
+        adev->num_ip_blocks = 8;
+    }
+
+    /* Wire PSP 13.0.4 function table (zero MMIO on create). */
+    psp_v13_0_4_set_psp_funcs(&adev->psp);
+
     /* Wire real compiled GMC 11.0 early_init FIRST (sets gmc_funcs + vm_fault.funcs, zero MMIO). */
     {
         struct amdgpu_ip_block gmc_blk;
@@ -1168,6 +1294,19 @@ void nagi_phx_adapter_destroy(NagiPhxAdapter *adapter)
     if (adapter->adev.psp.ta_fw) {
         amdgpu_ucode_release(&adapter->adev.psp.ta_fw);
     }
+    if (adapter->adev.gfx.imu_fw) {
+        amdgpu_ucode_release(&adapter->adev.gfx.imu_fw);
+    }
+    for (int pipe = 0; pipe < AMDGPU_MAX_MES_PIPES; pipe++) {
+        if (adapter->adev.mes.fw[pipe]) {
+            amdgpu_ucode_release(&adapter->adev.mes.fw[pipe]);
+        }
+    }
+    /* Release any remaining GFX/RLC/MES/cleaner/MQD BOs and heap buffers cleanly. */
+    nagi_phx_gfx_rlc_fini(&adapter->adev);
+    amdgpu_gfx_cleaner_shader_sw_fini(&adapter->adev);
+    amdgpu_gfx_mqd_sw_fini(&adapter->adev, 0);
+    amdgpu_mes_fini(&adapter->adev);
     /* Release any remaining tracked DMA BOs and writeback BO (respecting WB quarantine!). */
     amdgpu_irq_fini_sw(&adapter->adev);
     amdgpu_bo_fini(&adapter->adev);
@@ -1247,6 +1386,55 @@ int nagi_phx_get_status(const NagiPhxAdapter *adapter, NagiPhxStatus *out_status
     out_status->completed_releases = __atomic_load_n(&adapter->completed_releases, __ATOMIC_ACQUIRE);
     out_status->vcn_state = adapter->vcn_state;
     out_status->gfx_power_state = nagi_phx_get_power_state(adapter);
+    return NAGI_PHX_OK;
+}
+
+int nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg)
+{
+    const struct amdgpu_device *adev;
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || !out_cfg) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    adev = &adapter->adev;
+    memset(out_cfg, 0, sizeof(*out_cfg));
+    out_cfg->ip_discovery_version = (adev->ip_versions[GC_HWIP][0] >> 8) & 0xFFFFFFu;
+    if (out_cfg->ip_discovery_version == 0u) {
+        out_cfg->ip_discovery_version = 0x0B0001u;
+    }
+    out_cfg->gb_addr_config = adev->gfx.config.gb_addr_config ? adev->gfx.config.gb_addr_config : 0x00000242u;
+    out_cfg->vmid_mask_driver = 0x00FAu; /* VMIDs 1, 3..7 (0=GART, 2 reserved, 8..15 MES) */
+    out_cfg->num_se = adev->gfx.config.max_shader_engines;
+    out_cfg->num_sa_per_se = adev->gfx.config.max_sh_per_se;
+    out_cfg->num_cu_per_sh = adev->gfx.config.max_cu_per_sh;
+    out_cfg->num_rb = adev->gfx.config.max_backends_per_se;
+    out_cfg->num_tcc = adev->gfx.config.max_texture_channel_caches;
+    out_cfg->gl2c_kib = 2048u;
+    out_cfg->vram_type = (uint32_t)adev->gmc.vram_type;
+    out_cfg->vram_bit_width = (uint32_t)adev->gmc.vram_width;
+    out_cfg->ids_flags = 0x09u;
+    out_cfg->pfp_fw_version = adev->gfx.pfp_fw_version;
+    out_cfg->me_fw_version = adev->gfx.me_fw_version;
+    out_cfg->mec_fw_version = adev->gfx.mec_fw_version;
+    out_cfg->rlc_fw_version = adev->gfx.rlc_fw_version;
+    out_cfg->mes_fw_version = adev->mes.sched_version ? adev->mes.sched_version : adev->mes.fw_version[0];
+    out_cfg->mes_kiq_fw_version = adev->mes.kiq_version ? adev->mes.kiq_version : adev->mes.fw_version[1];
+    out_cfg->sdma_fw_version = adev->sdma.instance[0].fw_version;
+    out_cfg->imu_fw_version = adev->gfx.imu_fw_version;
+    if (out_cfg->imu_fw_version == 0u && adev->gfx.imu_fw && adev->gfx.imu_fw->data &&
+        adev->gfx.imu_fw->size >= sizeof(struct common_firmware_header)) {
+        const struct common_firmware_header *ih =
+            (const struct common_firmware_header *)adev->gfx.imu_fw->data;
+        out_cfg->imu_fw_version = le32_to_cpu(ih->ucode_version);
+    }
+    out_cfg->max_ibs_per_submit = NAGI_PHX_MAX_IBS_PER_SUBMIT;
+    out_cfg->vm_num_ids_gfxhub = adev->vm_manager.id_mgr[AMDGPU_GFXHUB(0)].num_ids;
+    out_cfg->vm_num_ids_mmhub = adev->vm_manager.id_mgr[AMDGPU_MMHUB0(0)].num_ids;
+    out_cfg->mes_db_start_dw_offset = adev->mes.db_start_dw_offset;
+    out_cfg->mes_gfx_hqd_mask = adev->mes.gfx_hqd_mask[0];
+    out_cfg->mes_compute_hqd_mask = adev->mes.compute_hqd_mask[0];
+    out_cfg->gfx_num_fences_mask = adev->gfx.gfx_ring[0].fence_drv.num_fences_mask;
+    out_cfg->compute_num_fences_mask = adev->gfx.compute_ring[0].fence_drv.num_fences_mask;
+    out_cfg->mes_num_fences_mask = adev->mes.ring[0].fence_drv.num_fences_mask;
     return NAGI_PHX_OK;
 }
 
