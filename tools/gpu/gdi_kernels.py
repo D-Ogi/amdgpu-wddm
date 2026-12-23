@@ -431,6 +431,7 @@ def render(kernels, code, compiler):
     """The generated header, as text. Deterministic: nothing but the inputs enters it."""
     dwords = struct.unpack(f"<{len(code) // 4}I", code)
     lines = [
+        "/* Copyright (c) 2026 D-Ogi */",
         "/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */",
         "#ifndef BC250_GDI_KERNELS_GENERATED_H",
         "#define BC250_GDI_KERNELS_GENERATED_H",
