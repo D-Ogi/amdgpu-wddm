@@ -202,6 +202,12 @@ static void TestScale(void)
         for (t = 0; t < 2000000ull; t += 7919u)
             CHECK(GpuClockScale(t, 3579545ull, 100000000ull) == t * 100000000ull / 3579545ull);
     }
+    CHECK(GpuClockHasCyanSkillfishTsc(BC250_IP_VERSION(10, 1, 3)) == 1);
+    CHECK(GpuClockHasCyanSkillfishTsc(BC250_IP_VERSION(11, 0, 1)) == 0);
+    CHECK(GpuClockHasCyanSkillfishTsc(BC250_IP_VERSION(10, 1, 0)) == 0);
+    CHECK(GpuClockHasCyanSkillfishTsc(0x000A0103u) == 0);
+    CHECK(GpuClockHasCyanSkillfishTsc(BC250_IP_VERSION_FULL(10, 1, 3, 0, 1)) == 0);
+    CHECK(GpuClockHasCyanSkillfishTsc(0u) == 0);
 }
 
 int main(void)

@@ -159,7 +159,44 @@ static __inline uint32_t bc250hsa_pdata_checksum(const uint32_t* data, uint32_t 
 #define BC250HSA_CAPS_OFF_VIS_VRAM_TOTAL   (BC250HSA_CAPS_OFF_MEMORY + 32u)
 #define BC250HSA_CAPS_OFF_GTT_TOTAL        (BC250HSA_CAPS_OFF_MEMORY + 64u)
 #define BC250HSA_CAPS_OFF_HW_IP            560u
+#define BC250HSA_CAPS_OFF_GFX_IP_DISC_VER  (BC250HSA_CAPS_OFF_HW_IP + 28u)
 #define BC250HSA_CAPS_OFF_HW_IP_MASK       960u
+#define BC250HSA_GFX1013_IP_DISC_VER       0x000A0103u
+
+/* Guard the GFX10.1.3 PM4 compute backend against non-GFX10.1.3 adapters (for example
+ * Phoenix GC 11.0.1, ip_discovery_version 0x000B0001) that also serve a v3 BC25 blob. */
+static __inline int bc250hsa_caps_is_gfx1013(const uint8_t* caps)
+{
+    uint32_t magic, version, size, hw_ip_mask, gfx_ver;
+    if (caps == 0) {
+        return 0;
+    }
+    magic = (uint32_t)caps[BC250HSA_CAPS_OFF_MAGIC] |
+            ((uint32_t)caps[BC250HSA_CAPS_OFF_MAGIC + 1u] << 8) |
+            ((uint32_t)caps[BC250HSA_CAPS_OFF_MAGIC + 2u] << 16) |
+            ((uint32_t)caps[BC250HSA_CAPS_OFF_MAGIC + 3u] << 24);
+    version = (uint32_t)caps[BC250HSA_CAPS_OFF_VERSION] |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_VERSION + 1u] << 8) |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_VERSION + 2u] << 16) |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_VERSION + 3u] << 24);
+    size = (uint32_t)caps[BC250HSA_CAPS_OFF_SIZE] |
+           ((uint32_t)caps[BC250HSA_CAPS_OFF_SIZE + 1u] << 8) |
+           ((uint32_t)caps[BC250HSA_CAPS_OFF_SIZE + 2u] << 16) |
+           ((uint32_t)caps[BC250HSA_CAPS_OFF_SIZE + 3u] << 24);
+    if (magic != BC250HSA_CAPS_MAGIC || version < 3u || size < BC250HSA_CAPS_BYTES) {
+        return 0;
+    }
+    hw_ip_mask = (uint32_t)caps[BC250HSA_CAPS_OFF_HW_IP_MASK] |
+                 ((uint32_t)caps[BC250HSA_CAPS_OFF_HW_IP_MASK + 1u] << 8) |
+                 ((uint32_t)caps[BC250HSA_CAPS_OFF_HW_IP_MASK + 2u] << 16) |
+                 ((uint32_t)caps[BC250HSA_CAPS_OFF_HW_IP_MASK + 3u] << 24);
+    gfx_ver = (uint32_t)caps[BC250HSA_CAPS_OFF_GFX_IP_DISC_VER] |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_GFX_IP_DISC_VER + 1u] << 8) |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_GFX_IP_DISC_VER + 2u] << 16) |
+              ((uint32_t)caps[BC250HSA_CAPS_OFF_GFX_IP_DISC_VER + 3u] << 24);
+    return (hw_ip_mask & (1u << BC250HSA_IP_GFX)) != 0u &&
+           gfx_ver == BC250HSA_GFX1013_IP_DISC_VER;
+}
 /* struct bc250_umd_kernel */
 #define BC250HSA_CAPS_OFF_DRM_MAJOR        1272u
 #define BC250HSA_CAPS_OFF_PCI_DOMAIN       1288u

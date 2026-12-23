@@ -1,5 +1,6 @@
 #ifndef BC250_GDI_ADMISSION_H
 #define BC250_GDI_ADMISSION_H
+#include "asic_ip.h"
 #include "gdi_private.h"
 
 // BD-060: the answer of DxgkDdiGetStandardAllocationDriverData, and what dxgkrnl asked for, per adapter start.
@@ -301,6 +302,13 @@ static __inline void Bc250GdiMasks(const BC250_STDALLOC_COUNTERS* C, BC250_GDI_M
 //   BD-296: the router's kill switch DwmForceCpu also sends the compositor to the CPU UMD, whatever the two KMD
 // switches say. KillSwitch is that switch as Bc250DesktopKillSwitch reads it at WddmStart; on, the start is on the
 // CPU route, and the answer is the one of the CPU route above (capability 0, record 0).
+/* The precompiled GDI compute kernels in gdi_kernels.generated.h target GFX10.1.3 ISA and
+ * GC 10.1.3 SH registers. Non-GC-10.1.3 GPUs use the Windows software GDI path. */
+static __inline int Bc250GdiKernelsSupportedForGc(unsigned GcVersion)
+{
+    return GcVersion == BC250_IP_VERSION(10, 1, 3) ? 1 : 0;
+}
+
 #define BC250_GDI_FEATURE_IMPOSSIBLE 0ul
 #define BC250_GDI_FEATURE_ON 1ul
 #define BC250_GDI_FEATURE_OFF_BY_SWITCH 2ul

@@ -5,6 +5,7 @@
 
 #include "../umd_caps.h"
 #include "../../contract/bc250_umd_private.h"
+#include "../../../compute/hip/bc250hsa/kmt_blobs.h"
 #include "bc250_caps_test.h"
 
 static int g_failures;
@@ -75,6 +76,21 @@ int main(void)
     CHECK(offsetof(struct bc250_umd_private, device.gpu_counter_freq) == UMD_CAPS_GPU_COUNTER_FREQ_OFFSET);
     CHECK(baked->device.gpu_counter_freq == 100000u);
     CHECK(UmdCapsGpuCounterHz() == (unsigned long long)baked->device.gpu_counter_freq * 1000ull);
+
+    // Cross-check bc250hsa restated GC 10.1.3 family-guard offsets and predicate against the real baked BC-250 blob.
+    CHECK(offsetof(struct bc250_umd_private, hw_ip[AMDGPU_HW_IP_GFX].ip_discovery_version) ==
+          BC250HSA_CAPS_OFF_GFX_IP_DISC_VER);
+    CHECK(offsetof(struct bc250_umd_private, hw_ip_mask) == BC250HSA_CAPS_OFF_HW_IP_MASK);
+    CHECK(baked->hw_ip[AMDGPU_HW_IP_GFX].ip_discovery_version == BC250HSA_GFX1013_IP_DISC_VER);
+    CHECK((baked->hw_ip_mask & (1u << AMDGPU_HW_IP_GFX)) != 0u);
+    CHECK(bc250hsa_caps_is_gfx1013(umd_caps_blob) == 1);
+    {
+        static unsigned char copy[UMD_CAPS_BYTES];
+        struct bc250_umd_private* view = (struct bc250_umd_private*)copy;
+        memcpy(copy, umd_caps_blob, UMD_CAPS_BYTES);
+        view->hw_ip[AMDGPU_HW_IP_GFX].ip_discovery_version = 0x000B0001u;
+        CHECK(bc250hsa_caps_is_gfx1013(copy) == 0);
+    }
 
     if (g_failures == 0) { printf("umd_caps_test: all cases passed\n"); return 0; }
     fprintf(stderr, "umd_caps_test: %d case(s) failed\n", g_failures);
