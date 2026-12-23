@@ -1086,8 +1086,8 @@ namespace AmdgpuWddm
             if (string.IsNullOrEmpty(payload.TermsFilePath) || !File.Exists(payload.TermsFilePath))
             {
                 refusalCode = "efi-kit-missing";
-                refusal = EfiStageConstants.TermsFileName + " was not found in the EFI kit, in the driver package " +
-                    "or in the repository. The loader goes onto a stick only together with its additional terms.";
+                refusal = EfiStageConstants.TermsFileName + " is not in the EFI kit. The loader goes onto a " +
+                    "stick only together with its additional terms, which the kit carries beside it.";
                 return false;
             }
             if (!EfiStage.TermsFileIsTheTerms(payload.TermsFilePath))

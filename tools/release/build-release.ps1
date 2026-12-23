@@ -82,7 +82,11 @@ function Assert-EfiKitDir([string]$Dir) {
     $badKit = @(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
     if ($badKit.Count) { throw "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
     $missingKit = @()
-    foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
+    # LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module, CONTENTS.md says
+    # what the kit holds, and kit-manifest.json holds the hash of each file. Whoever gets a copy of the
+    # loader gets those texts, so a kit without them is not a kit (package-efi-kit.ps1 writes all three).
+    foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl',
+                          'LICENSE-EFI-TPM.md', 'CONTENTS.md', 'kit-manifest.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Dir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
     }
     $cipRx = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$'
@@ -99,6 +103,25 @@ function Assert-EfiKitDir([string]$Dir) {
     $dbxSize = (Get-Item -LiteralPath (Join-Path $Dir 'dbx.esl')).Length
     if ($dbxSize -lt 76) {
         throw "-EfiKitDir dbx.esl is smaller than 76 bytes ($dbxSize bytes; BD-386 non-empty invariant violated)"
+    }
+    # The terms in the kit are the text of this repository. The comparison takes the line endings out of
+    # the question, as EfiStage.TermsFileIsTheTerms does, so a checkout on either system passes.
+    $termsRepo = Join-Path $repo 'LICENSE-EFI-TPM.md'
+    if (-not (Test-Path -LiteralPath $termsRepo -PathType Leaf)) { throw "LICENSE-EFI-TPM.md not found: $termsRepo" }
+    $saidTerms = @{}
+    foreach ($pair in @(@('kit', (Join-Path $Dir 'LICENSE-EFI-TPM.md')), @('repository', $termsRepo))) {
+        $bytes = [IO.File]::ReadAllBytes($pair[1])
+        $lf = New-Object System.Collections.Generic.List[byte]
+        for ($bi = 0; $bi -lt $bytes.Length; $bi++) {
+            if ($bytes[$bi] -eq 13 -and $bi + 1 -lt $bytes.Length -and $bytes[$bi + 1] -eq 10) { continue }
+            $lf.Add($bytes[$bi])
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $saidTerms[$pair[0]] = [BitConverter]::ToString($sha.ComputeHash($lf.ToArray())).Replace('-', '') }
+        finally { $sha.Dispose() }
+    }
+    if ($saidTerms['kit'] -ne $saidTerms['repository']) {
+        throw "-EfiKitDir LICENSE-EFI-TPM.md does not hold the terms of this repository ($Dir)"
     }
     $stageSrc = Join-Path $Dir 'bc250-stage.efi'
     $stageSig = Get-AuthenticodeSignature -LiteralPath $stageSrc
@@ -986,16 +1009,32 @@ if ($EfiKitDir) {
         $stageFailures = @(Get-EfiStageFailures -KitDir $EfiKitDir -PinnedStage $existingStage -Python $pythonExe)
         if ($stageFailures.Count) { throw ($stageFailures -join "`n") }
     }
+    # The manifest of the kit names every file of the kit, and the package carries them all: the loader,
+    # its settings, the key files, the policy, the additional terms, the table of the kit and the manifest
+    # itself. One list, written when the kit was packed, so a new file of a kit needs no change here.
+    $kitManifestName = 'kit-manifest.json'
+    $kitManifest = Get-Content -LiteralPath (Join-Path $EfiKitDir $kitManifestName) -Raw | ConvertFrom-Json
+    $kitRecords = @($kitManifest.files)
+    if (-not $kitRecords.Count) { throw "-EfiKitDir $kitManifestName names no file ($EfiKitDir)" }
     $efiCopied = @()
-    foreach ($efiName in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {
+    foreach ($rec in $kitRecords) {
+        $efiName = [string]$rec.name
         $sp = Join-Path $EfiKitDir $efiName
-        if (Test-Path -LiteralPath $sp -PathType Leaf) {
-            Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $efiName) -Force
-            $efiCopied += $efiName
+        if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) {
+            throw "-EfiKitDir $kitManifestName names $efiName, which is not in the kit ($EfiKitDir)"
         }
+        $said = (Get-FileHash -LiteralPath $sp -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($said -ne ([string]$rec.sha256).ToUpperInvariant()) {
+            throw "-EfiKitDir $efiName does not match its record in $kitManifestName ($EfiKitDir)"
+        }
+        Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $efiName) -Force
+        $efiCopied += $efiName
     }
-    Copy-Item -LiteralPath $kitCip.FullName -Destination (Join-Path $efiDest $kitCip.Name) -Force
-    $efiCopied += $kitCip.Name
+    Copy-Item -LiteralPath (Join-Path $EfiKitDir $kitManifestName) -Destination (Join-Path $efiDest $kitManifestName) -Force
+    $efiCopied += $kitManifestName
+    if ($efiCopied -notcontains $kitCip.Name) {
+        throw "-EfiKitDir $kitManifestName does not name the policy $($kitCip.Name) ($EfiKitDir)"
+    }
     $sourcePaths = @{}
     foreach ($sf in $sources.files) { $sourcePaths[[string]$sf.path] = $true }
     foreach ($efiName in $efiCopied) {

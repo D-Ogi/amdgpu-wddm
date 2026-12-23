@@ -64,9 +64,10 @@ KEK_ESL_FILENAME = "kek.esl"
 DB_ESL_FILENAME = "db.esl"
 DBX_ESL_FILENAME = "dbx.esl"
 # The additional terms of the loader and of the TPM module travel with every copy of the
-# loader, so this wizard puts the file beside it and reads the bytes first. The hash is of
-# the text with LF line endings, and tools/quality/licence_tags.py keeps the line in step
-# with LICENSE-EFI-TPM.md of the repository.
+# loader, so this wizard puts the file beside it and reads the bytes first. The kit carries
+# the file and is the one source of it (EfiStage.TermsFileInKit parity). The hash is of the
+# text with LF line endings, and tools/quality/licence_tags.py keeps the line in step with
+# LICENSE-EFI-TPM.md of the repository.
 TERMS_FILENAME = "LICENSE-EFI-TPM.md"
 TERMS_SHA256 = "f9d2f1556e84698bb55998ecaf16811f1ff3c6622fec6ebd3b5d90ad5538ac58"
 # The table of the package: a reader of the stick sees what is on it and under which terms.
@@ -91,7 +92,7 @@ class EfiStagePayload:
     dbx_esl_path: Optional[str] = None
     cks_policy_path: Optional[str] = None
     cks_policy_filename: Optional[str] = None
-    # The additional terms of the loader and of the TPM module (EfiStage.FindTermsFile parity).
+    # The additional terms of the loader and of the TPM module (EfiStage.TermsFileInKit parity).
     terms_file_path: Optional[str] = None
 
 
@@ -322,7 +323,7 @@ def load_efi_payload(kit_dir: Optional[str], explicit_version: Optional[str] = N
         return cand if os.path.isfile(cand) else None
 
     p.stage_file_path = _opt(STAGE_FILENAME)
-    p.terms_file_path = find_terms_file(kit_dir)
+    p.terms_file_path = _opt(TERMS_FILENAME)
     p.pk_esl_path = _opt(PK_ESL_FILENAME)
     p.kek_esl_path = _opt(KEK_ESL_FILENAME)
     p.db_esl_path = _opt(DB_ESL_FILENAME)
@@ -336,17 +337,6 @@ def load_efi_payload(kit_dir: Optional[str], explicit_version: Optional[str] = N
         p.cks_policy_filename = cips[0]
         p.cks_policy_path = os.path.join(kit_dir, cips[0])
     return p
-
-
-def find_terms_file(kit_dir: Optional[str]) -> Optional[str]:
-    """The additional terms of the loader: in the kit, or above it in a package (EfiStage parity)."""
-    if not kit_dir:
-        return None
-    for ups in ("", "..", os.path.join("..", ".."), os.path.join("..", "..", "..")):
-        candidate = os.path.abspath(os.path.join(kit_dir, ups, TERMS_FILENAME))
-        if os.path.isfile(candidate):
-            return candidate
-    return None
 
 
 def terms_file_is_the_terms(path: Optional[str]) -> bool:
@@ -401,8 +391,8 @@ def validate_efi_payload(payload: Optional[EfiStagePayload]) -> Tuple[bool, Opti
         return (
             False,
             "efi-kit-missing",
-            f"{TERMS_FILENAME} was not found in the EFI kit, in the driver package or in the "
-            f"repository. The loader goes onto a stick only together with its additional terms",
+            f"{TERMS_FILENAME} is not in the EFI kit. The loader goes onto a stick only together "
+            f"with its additional terms, which the kit carries beside it",
         )
     if not terms_file_is_the_terms(payload.terms_file_path):
         return (

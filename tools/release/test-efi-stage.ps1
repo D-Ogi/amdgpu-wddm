@@ -84,15 +84,18 @@ try {
     Check ($null -ne $payload -and $payload.DbEslPath -eq $srcDb -and $payload.DbxEslPath -eq $srcDbx) 'Get-EfiStagePayload loads stage and databases'
     Check ($payload.TermsFilePath -eq $srcTerms) 'Get-EfiStagePayload finds the additional terms in the kit'
 
-    # A kit of a package holds no copy of its own: the terms lie above it, in the root of the package.
+    # The terms come from the kit and from no other place. A copy in the root of a package, above a kit
+    # that holds none, says nothing about the loader of that kit, so the loader does not go to a medium.
     $cleanPkg = Join-Path $work 'clean-package\files\payload\efi'
     [void][IO.Directory]::CreateDirectory($cleanPkg)
     Copy-Item -LiteralPath $srcStage -Destination (Join-Path $cleanPkg 'bc250-stage.efi') -Force
     Copy-Item -LiteralPath $termsSource -Destination (Join-Path $work 'clean-package\files\LICENSE-EFI-TPM.md') -Force
     $cleanPayload = Get-EfiStagePayload -EfiStageDir $cleanPkg
-    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($cleanPayload.TermsFilePath)) 'a kit under a package finds the terms above it'
+    Check ([string]::IsNullOrEmpty($cleanPayload.TermsFilePath)) 'the terms above a kit are not the terms of that kit'
+    Check ([AmdgpuWddm.EfiStage]::TermsFileInKit((Join-Path $work 'clean-package\files')) -eq
+        (Join-Path $work 'clean-package\files\LICENSE-EFI-TPM.md')) 'the terms of a directory are the file in it'
 
-    # A kit with no terms anywhere above it: the loader does not go onto a medium.
+    # A kit with no terms in it: the loader does not go onto a medium.
     $bareKit = Join-Path $work 'bare-kit'
     [void][IO.Directory]::CreateDirectory($bareKit)
     Copy-Item -LiteralPath $srcStage -Destination (Join-Path $bareKit 'bc250-stage.efi') -Force

@@ -122,27 +122,11 @@ function Load-EfiPayload([string]$KitDir, [string]$ExplicitVersion) {
         $p.CksPolicyPath = $cips[0].FullName
         $p.CksPolicyFileName = $cips[0].Name
     }
-    $p.TermsFilePath = Resolve-EfiTermsFile $KitDir
+    # LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module. The kit carries
+    # that file beside the loader, with a record in the manifest of the kit, and it is the one source of
+    # it: a stick gets the text that travelled with the loader that goes onto it.
+    $p.TermsFilePath = [AmdgpuWddm.EfiStage]::TermsFileInKit($KitDir)
     return $p
-}
-
-# LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module. EfiStage.FindTermsFile
-# looks in the kit and in the directories above it, which covers the root of a driver package. This script
-# also knows the driver package of the run and its own place in the repository.
-function Resolve-EfiTermsFile([string]$KitDir) {
-    $found = [AmdgpuWddm.EfiStage]::FindTermsFile($KitDir)
-    if (-not [string]::IsNullOrWhiteSpace($found)) { return $found }
-    $name = [AmdgpuWddm.EfiStageConstants]::TermsFileName
-    $candidates = @()
-    if (-not [string]::IsNullOrWhiteSpace($PackageDir)) {
-        $candidates += (Join-Path $PackageDir $name)
-        $candidates += (Join-Path $PackageDir "files\$name")
-    }
-    $candidates += (Join-Path $here "..\..\..\$name")
-    foreach ($c in $candidates) {
-        if (Test-Path -LiteralPath $c -PathType Leaf) { return (Resolve-Path -LiteralPath $c).Path }
-    }
-    return ''
 }
 
 function Parse-DismWimEditions([string]$ImageFile) {

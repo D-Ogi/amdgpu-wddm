@@ -88,16 +88,18 @@ class TestTheTermsOfTheLoader(unittest.TestCase):
             self.assertFalse(ok)
             self.assertIn("are not the text", said or "")
 
-    def test_the_terms_above_the_kit_in_a_package_are_found(self) -> None:
+    def test_the_terms_above_the_kit_are_not_the_terms_of_the_kit(self) -> None:
+        """A copy in the root of a package says nothing about the loader of the kit under it."""
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "package" / "files"
             kit = _make_synthetic_efi_kit(root / "payload" / "efi")
             (kit / "LICENSE-EFI-TPM.md").unlink()
             shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", root / "LICENSE-EFI-TPM.md")
             payload = load_efi_payload(str(kit))
-            self.assertTrue(terms_file_is_the_terms(payload.terms_file_path))
+            self.assertIsNone(payload.terms_file_path)
             ok, _, said = validate_efi_payload(payload)
-            self.assertTrue(ok, said)
+            self.assertFalse(ok)
+            self.assertIn("LICENSE-EFI-TPM.md", said or "")
 
     def test_the_same_text_with_lf_line_endings_is_the_terms(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

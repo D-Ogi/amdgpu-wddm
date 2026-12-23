@@ -742,7 +742,7 @@ namespace AmdgpuWddm
         // The additional terms of the loader and of the TPM module. Whoever gets a copy of the loader must also
         // get that file, so every tool that reads a kit of the loader reads the terms with it. The file sits in
         // the root of the repository and of the driver package, and the kit of a package is under
-        // files\payload\efi of it. A kit that somebody built by hand can hold its own copy.
+        // files\payload\efi of it. Every kit holds its own copy of the terms.
         // Whether a file holds the terms themselves. A file with the right name says nothing: a title
         // alone, a part of the text or a file of another version would leave the reader of a medium
         // without the terms that the loader needs. The bytes are compared with the hash of the text,
@@ -769,22 +769,21 @@ namespace AmdgpuWddm
             }
         }
 
-        public static string FindTermsFile(string kitDir)
+        // The terms are a file of the kit, which package-efi-kit.ps1 puts there and the manifest of the
+        // kit holds with its hash. A program of this project takes them from the kit and from no other
+        // place: a copy that somebody left in a directory above the kit says nothing about the loader
+        // that this kit holds, and a reader of a medium gets the file that travelled with the loader.
+        public static string TermsFileInKit(string kitDir)
         {
             if (string.IsNullOrEmpty(kitDir)) return null;
-            string[] ups = { "", "..", @"..\..", @"..\..\.." };
-            for (int i = 0; i < ups.Length; i++)
+            try
             {
-                try
-                {
-                    string candidate = Path.GetFullPath(Path.Combine(kitDir, ups[i],
-                        EfiStageConstants.TermsFileName));
-                    if (File.Exists(candidate)) return candidate;
-                }
-                catch (ArgumentException) { }
-                catch (NotSupportedException) { }
-                catch (PathTooLongException) { }
+                string candidate = Path.GetFullPath(Path.Combine(kitDir, EfiStageConstants.TermsFileName));
+                if (File.Exists(candidate)) return candidate;
             }
+            catch (ArgumentException) { }
+            catch (NotSupportedException) { }
+            catch (PathTooLongException) { }
             return null;
         }
 
@@ -1471,7 +1470,7 @@ namespace AmdgpuWddm
             if (!TermsFileIsTheTerms(payload.TermsFilePath))
             {
                 res.Refusal = string.IsNullOrEmpty(payload.TermsFilePath)
-                    ? EfiStageConstants.TermsFileName + " was not found in the EFI kit or above it; the loader is " +
+                    ? EfiStageConstants.TermsFileName + " is not in the EFI kit; the loader is " +
                       "staged only together with its additional terms"
                     : EfiStageConstants.TermsFileName + " does not hold the additional terms of the loader (" +
                       payload.TermsFilePath + ")";

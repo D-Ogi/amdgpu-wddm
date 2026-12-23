@@ -51,7 +51,8 @@ consented step on P6 firmware.
 
 ### Layer 1: the stage files and CKS policy on the ESP
 
-Layer 1 copies the signed `bc250-stage.efi`, its database files (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`) and load
+Layer 1 copies the signed `bc250-stage.efi`, its database files (`pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`), the
+additional terms of the loader (`LICENSE-EFI-TPM.md`, from the kit that holds the loader) and load
 options to `\EFI\BC250\` on the ESP, and copies the embedded signed CKS policy
 `{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip` to `\EFI\Microsoft\Boot\CiPolicies\Active\`. By itself, Layer 1 writes no
 firmware boot entry and is reversible. The Installer applies, updates and reverts these files. The Control App shows

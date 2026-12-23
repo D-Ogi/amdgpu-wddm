@@ -65,7 +65,7 @@ static class NagiUsbTests
         string db = Path.Combine(dir, "db.esl");
         string dbx = Path.Combine(dir, "dbx.esl");
         string cip = Path.Combine(dir, cksName);
-        // A real kit of a package has the additional terms of the loader two directories above it. A kit of a
+        // Every kit carries the additional terms of the loader beside it. A kit of a
         // test holds its own copy, because the planner refuses a kit without them.
         string terms = Path.Combine(dir, EfiStageConstants.TermsFileName);
 

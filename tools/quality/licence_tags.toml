@@ -490,6 +490,11 @@ of = "LICENSE-EFI-TPM.md"
 path = "tools/nagi-usb-creator/nagi_usb_creator/layout.py"
 line = 'TERMS_SHA256 = "{hash}"'
 
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/efi/stage/install-nagi-efi.sh"
+line = 'TERMS_SHA256="{hash}"'
+
 [[repo.main.document]]
 path = "THIRD-PARTY.md"
 text = "engine_credit"
