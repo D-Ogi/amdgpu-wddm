@@ -560,8 +560,12 @@ def scan(repo: str, base: str, head: str, ours: list[str], extra_trees: list[str
             # over it. The history alone cannot say this, because a run of the licence tool is a
             # commit of ours over every file that it touches.
             record["class"] = "foreign"
-            record["reason"] = ("the content comes from another person and no commit of ours "
-                                "changes the substance of the file")
+            came = imports.get(path)
+            where = f", {came['commit']} of {came['author']}," if came else ""
+            if came:
+                record["content_from"] = f"{came['commit']} of {came['author']}"
+            record["reason"] = (f"the content comes from another person{where} and no commit of "
+                                "ours changes the substance of the file")
         elif theirs:
             record["class"] = "mixed"
             record["reason"] = "a commit of another person touches the file"
