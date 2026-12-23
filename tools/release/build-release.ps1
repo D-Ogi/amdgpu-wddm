@@ -229,6 +229,17 @@ $r = Invoke-Headless -File $pythonExe -Arguments $engineArgs -TimeoutSeconds 900
 $r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|engine-licence|\s+\S+:)' } | ForEach-Object { "  $($_.Trim())" }
 if ($r.code -ne 0) { throw 'the Direct3D 12 engine holds a source file whose terms the GNU LGPL 2.1 forbids, or its inputs cannot be read (see above)' }
 
+# Licence gate of the forks (P008 revision 3, check 5; tools\quality\fork_licences.py). The scope of a fork is the
+# difference against its upstream base, and the classification of each file of that difference is written at one
+# commit. This step holds that commit against the commit that this package is built from: a checkout that stands
+# elsewhere, a change that is not committed, or a classification of another commit all mean that the licence
+# statements of the fork answer for other bytes than the ones in the package.
+Write-Host 'fork licences'
+$r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $repo 'tools\quality\fork_licences.py'),
+    '--sources', $sourcesPath, '--workspace', $Root, '--repo', $repo) -TimeoutSeconds 900
+$r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|fork-licences|licence_tags)' } | ForEach-Object { "  $($_.Trim())" }
+if ($r.code -ne 0) { throw 'a fork of this package is not classified at the commit that the package is built from (see above; tools\quality\licence_origin.py writes the classification)' }
+
 # Work ledger gate: a release must not ship a component whose finished fix is still unlanded,
 # and must not be cut over a ledger that hides new work or claims a landing nobody can verify
 # (the checker runs every rule in release mode). The ledger is a local file of the workspace
