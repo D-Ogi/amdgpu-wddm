@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // blaslt_abi.h - the part of the hipBLASLt and rocBLAS C interfaces that the hipBLASLt front calls.
 //
 // The values and the two structures come from these AMD headers (MIT), at ROCm/rocm-libraries

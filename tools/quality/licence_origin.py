@@ -393,6 +393,10 @@ def apply_overrides(files: dict[str, dict], overrides: dict) -> None:
                              "scan does not hold")
         if "class" in note:
             record["class"] = note["class"]
+            # The decision replaces the answer of the scan for this path, so a licence that the
+            # scan read for another class does not stay behind it.
+            record.pop("licence", None)
+            record.pop("licence_from", None)
         if "licence" in note:
             record["licence"] = note["licence"]
         record["reason"] = note.get("reason", record.get("reason", "")) + " (reviewed by hand)"
@@ -567,11 +571,16 @@ GRANT_WORDS = (
     "GNU General Public License",
     "Apache License",
 )
-PROVENANCE_LICENCE = re.compile(
-    r"(PROVENANCE|ported from|derived from|copied from|taken from)[^\n]*"
-    r"\b(MIT|CC-BY|zlib|Apache|BSD|GPL|LGPL)\b",
+# The words of a comment that says where a block of a file comes from. A sentence that denies a
+# source ("it is not copied from ...") says the opposite and is not one of them.
+PROVENANCE_WORDS = re.compile(
+    r"(?<!not )(?<!never )\b(PROVENANCE|ported from|derived from|copied from|taken from|"
+    r"imported from|adapted from|copied unchanged from|come from|comes from)",
     re.I,
 )
+PROVENANCE_LICENCE = re.compile(r"\b(MIT|CC-BY|zlib|Apache|BSD|GPL|LGPL)\b")
+# How far from those words the terms of the source can stand, in characters of the comment.
+PROVENANCE_REACH = 240
 COPYRIGHT_LINE = re.compile(r"^\W*copyright\b", re.I)
 
 
@@ -602,16 +611,41 @@ SPDX_NAMES = {"MIT": "MIT", "ZLIB": "Zlib", "APACHE": "Apache-2.0", "BSD": "BSD-
               "CC-BY": "CC-BY-4.0", "GPL": "GPL-2.0-only", "LGPL": "LGPL-2.1-or-later"}
 
 
-def stated_in_provenance(text: str) -> str:
-    """The licence that a provenance line of a file names, in the SPDX spelling, or an empty string.
+def in_a_string(line: str) -> bool:
+    """Whether the words of this line stand inside a string of code and not in a comment.
 
-    The line says where a block comes from and under which terms. The tool never invents such a
-    name: when the line names no licence, the file goes on the list for a person to read.
+    A line of a comment is prose, whatever punctuation it holds: "AMD's header" is not a string. A
+    line of code with a quote on it is the line of a generator that writes words into another file.
     """
-    found = PROVENANCE_LICENCE.search(text[:4000])
-    if not found:
-        return ""
-    return SPDX_NAMES.get(found.group(2).upper(), "")
+    stripped = line.strip()
+    if stripped.startswith(COMMENT_STARTS):
+        return False
+    return "'" in stripped or '"' in stripped
+
+
+def copied_block(text: str) -> tuple[str, str]:
+    """What the comment at the head of a file says about a block that comes from somewhere else.
+
+    The answer is the licence in the SPDX spelling and the words that say it. The comment of a
+    person runs over several lines, and the words that say where the block comes from and the words
+    that name the terms of it often stand on different lines, so the check reads the comment as one
+    sentence. A generator writes such a comment into the file that it makes, and those words stand
+    inside a string of the generator, where they say nothing about the generator itself.
+
+    Prose alone cannot say whether a file holds a copy. The two statements together, where a block
+    comes from and under which terms, are the signal that this check reads. Everything else that a
+    comment says about another project is a question for a person, who writes the answer and the
+    reason into the file of hand decisions.
+    """
+    flat = " ".join(line.strip().strip("*/#;-") for line in text.splitlines()
+                    if not in_a_string(line))
+    for found in PROVENANCE_WORDS.finditer(flat):
+        window = flat[max(0, found.start() - PROVENANCE_REACH):found.end() + PROVENANCE_REACH]
+        said = PROVENANCE_LICENCE.search(window)
+        if said:
+            return (SPDX_NAMES.get(said.group(1).upper(), ""),
+                    " ".join(flat[found.start():found.end() + PROVENANCE_REACH].split())[:120])
+    return "", ""
 
 
 def classify_tracked(text: str, path: str = "") -> tuple[str, str]:
@@ -629,10 +663,12 @@ def classify_tracked(text: str, path: str = "") -> tuple[str, str]:
         return "foreign", f"the notice and the grant of another author: {foreign_copyright[0][:70]}"
     if foreign_copyright:
         return "mixed", f"a copyright line of another author: {foreign_copyright[0][:70]}"
+    # A record names its sources, and that says nothing about the licence of the record, so the
+    # comment of a document says nothing here.
     if not path.endswith(DOCUMENT_SUFFIXES):
-        found = PROVENANCE_LICENCE.search(head)
-        if found:
-            return "mixed", f"the file names another project as a source: {found.group(0)[:70]}"
+        _, words = copied_block(head)
+        if words:
+            return "mixed", f"a comment names the source of a block and its terms: {words[:70]}"
     return "ours", "no sign of content of another author"
 
 
@@ -667,7 +703,7 @@ def scan_tracked(repo: str, exclude: list[str], overrides: dict) -> dict:
         # because the scan did not look at it.
         record = {"state": "tracked", "class": kind, "reason": reason}
         if kind == "mixed":
-            said = stated_in_provenance(raw.decode("utf-8", "replace"))
+            said, _ = copied_block(raw.decode("utf-8", "replace")[:4000])
             if said:
                 record["licence"] = said
         files[path] = record

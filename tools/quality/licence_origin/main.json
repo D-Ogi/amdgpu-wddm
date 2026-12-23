@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "dbd1ea455a126725b28080d8a33b1ae851d8f73c",
+ "head": "1aedd48f86538a7b9eb4498d2bd71e32fb15b984",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,8 +9,8 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5563,
-  "mixed": 81,
+  "ours": 5566,
+  "mixed": 78,
   "foreign": 120
  },
  "files": {
@@ -22,7 +22,7 @@
   ".gitattributes": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the rules name the pinned third-party trees and their provenance notes; no content of another project is in this file (reviewed by hand)"
   },
   ".github/ISSUE_TEMPLATE/bug-report.yml": {
    "state": "tracked",
@@ -197,7 +197,7 @@
   "compute/hip/bc250hsa/pm4_regs.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: every number is Linux amdgpu, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: every number is Linux amdgpu, MIT, as vendored in this rep",
    "licence": "MIT"
   },
   "compute/hip/bc250hsa/status.c": {
@@ -217,8 +217,9 @@
   },
   "compute/hip/blaslt/blaslt_abi.h": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: come from these AMD headers (MIT), at ROCm/rocm-libraries db2d71e08153",
+   "licence": "MIT"
   },
   "compute/hip/blaslt/hipblaslt_front.cpp": {
    "state": "tracked",
@@ -558,8 +559,7 @@
   "compute/hip/patches/test-llama-build-options.ps1": {
    "state": "tracked",
    "class": "ours",
-   "reason": "the match is a regular expression inside the script, not a statement about the script (reviewed by hand)",
-   "licence": "MIT"
+   "reason": "the match is a regular expression inside the script, not a statement about the script (reviewed by hand)"
   },
   "compute/hip/patches/test-pack-llama-asset.ps1": {
    "state": "tracked",
@@ -2354,12 +2354,13 @@
   "driver/contract/bc250_umd_private.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the comment says that the structures are not retyped here: they stay in the imported header driver/contract/third_party/amdgpu_drm.h (reviewed by hand)"
   },
   "driver/contract/bc250_umd_private_fields.h": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: come from driver/contract/third_party/amdgpu_drm.h (Linux UAPI, MIT). ",
+   "licence": "MIT"
   },
   "driver/contract/bc250_umd_submit.h": {
    "state": "tracked",
@@ -2825,7 +2826,7 @@
   "driver/kmd/dcn_cnvc_color.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT, 7d0a66e4bb90; original setup and tab",
    "licence": "MIT"
   },
   "driver/kmd/dcn_cnvc_color.h": {
@@ -2836,7 +2837,7 @@
   "driver/kmd/dcn_coeff.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT, v6.18 7d0a66e4bb90, dcn10_dpp_dscl.c",
    "licence": "MIT"
   },
   "driver/kmd/dcn_coeff.h": {
@@ -2857,7 +2858,7 @@
   "driver/kmd/dcn_geometry.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: register sequence from Linux amdgpu DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: register sequence from Linux amdgpu DC (MIT), v6.18 7d0a66",
    "licence": "MIT"
   },
   "driver/kmd/dcn_geometry.h": {
@@ -2893,7 +2894,7 @@
   "driver/kmd/dcn_mpc.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: imported DCN201 defaults and blend packing remain AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: imported DCN201 defaults and blend packing remain AMD MIT ",
    "licence": "MIT"
   },
   "driver/kmd/dcn_mpc.h": {
@@ -2904,7 +2905,7 @@
   "driver/kmd/dcn_overlay.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT, revision 7d0a66e4bb9081d75c82ec4957c",
    "licence": "MIT"
   },
   "driver/kmd/dcn_overlay.h": {
@@ -2930,7 +2931,7 @@
   "driver/kmd/dcn_scale.c": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the register data of this file comes from a generator of this project and not from another project (reviewed by hand)"
   },
   "driver/kmd/dcn_scale.h": {
    "state": "tracked",
@@ -2940,7 +2941,7 @@
   "driver/kmd/dcn_surface_layout.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: the selected DCN201 HUBP1 functions remain AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: the selected DCN201 HUBP1 functions remain AMD MIT in ../s",
    "licence": "MIT"
   },
   "driver/kmd/dcn_surface_layout.h": {
@@ -2951,7 +2952,7 @@
   "driver/kmd/dcn_surface_write.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: original AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: original AMD MIT HUBP1 functions in dc_surface_sequence.in",
    "licence": "MIT"
   },
   "driver/kmd/dcn_surface_write.h": {
@@ -3052,7 +3053,7 @@
   "driver/kmd/display_timing.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD display code (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD display code (MIT), v6.18 7d0a66e4bb9081d75c82ec",
    "licence": "MIT"
   },
   "driver/kmd/display_timing_refused.h": {
@@ -3068,7 +3069,7 @@
   "driver/kmd/display_tmds.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD display (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD display (MIT), v6.18 7d0a66e4bb9081d75c82ec4957c",
    "licence": "MIT"
   },
   "driver/kmd/dpaudio.c": {
@@ -3094,7 +3095,7 @@
   "driver/kmd/dpaux.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD display code (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD display code (MIT), v6.18 7d0a66e4bb9081d75c82ec",
    "licence": "MIT"
   },
   "driver/kmd/dpaux.h": {
@@ -3305,7 +3306,8 @@
   "driver/kmd/gfx_copy_fields.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "a copyright line of another author: /* Copyright 2026 Advanced Micro Devices, Inc."
+   "reason": "a copyright line of another author: /* Copyright 2026 Advanced Micro Devices, Inc.",
+   "licence": "MIT"
   },
   "driver/kmd/gpu_capabilities.h": {
    "state": "tracked",
@@ -4791,7 +4793,7 @@
   "driver/kmd/test/mpo_update_class_probe.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT. The extracted function is unchanged.",
    "licence": "MIT"
   },
   "driver/kmd/test/native_bound_test.c": {
@@ -5812,7 +5814,7 @@
   "driver/kmd/uma_transport.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: fanoush/bc250_memcfg, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: fanoush/bc250_memcfg, MIT, 222420fb: ports and ABL block i",
    "licence": "MIT"
   },
   "driver/kmd/uma_transport.h": {
@@ -5938,7 +5940,7 @@
   "driver/shim/bc250_atom.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD ATOM interpreter (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD ATOM interpreter (MIT), Linux v6.18 7d0a66e4, checked ",
    "licence": "MIT"
   },
   "driver/shim/bc250_atom.h": {
@@ -5959,7 +5961,7 @@
   "driver/shim/bc250_atom_image.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD ATOM/VFCT layouts (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD ATOM/VFCT layouts (MIT), Linux v6.18 7d0a66e4. Unlike ",
    "licence": "MIT"
   },
   "driver/shim/bc250_atom_image.h": {
@@ -5970,7 +5972,7 @@
   "driver/shim/bc250_atom_preflight.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: operand and control-flow grammar from AMD atom.c (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: operand and control-flow grammar from AMD atom.c (MIT), Li",
    "licence": "MIT"
   },
   "driver/shim/bc250_atom_preflight.h": {
@@ -5996,7 +5998,7 @@
   "driver/shim/bc250_clock.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD MIT clock commit body, Linux v6.18 cyan_skillfish_ppt.",
    "licence": "MIT"
   },
   "driver/shim/bc250_cpu.c": {
@@ -6017,7 +6019,7 @@
   "driver/shim/bc250_dcn201_pipe.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux 7d0a66e4; exact DCN201 hooks in pipe_*",
    "licence": "MIT"
   },
   "driver/shim/bc250_dcn201_pipe.h": {
@@ -6028,7 +6030,7 @@
   "driver/shim/bc250_ddc.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD display DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD display DC (MIT), v6.18 7d0a66e4; dce_i2c_hw.c. ",
    "licence": "MIT"
   },
   "driver/shim/bc250_ddc.h": {
@@ -6038,13 +6040,14 @@
   },
   "driver/shim/bc250_dispatch.c": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE.md). The file declares `static const` arrays, so like clear",
+   "licence": "MIT"
   },
   "driver/shim/bc250_dml201.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux 7d0a66e4, DML20 and DCN201 resource bo",
    "licence": "MIT"
   },
   "driver/shim/bc250_dml201.h": {
@@ -6085,7 +6088,7 @@
   "driver/shim/bc250_dp_phy.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), dcn10_link_encoder.c via extract_connector.p",
    "licence": "MIT"
   },
   "driver/shim/bc250_dp_phy.h": {
@@ -6096,7 +6099,7 @@
   "driver/shim/bc250_dp_stream.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux 7d0a66e4, dcn10 DP stream methods used",
    "licence": "MIT"
   },
   "driver/shim/bc250_dp_stream.h": {
@@ -6107,7 +6110,7 @@
   "driver/shim/bc250_dp_train.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD DC (MIT) training loops; drm_dp.h (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD DC (MIT) training loops; drm_dp.h (MIT/X11) cons",
    "licence": "MIT"
   },
   "driver/shim/bc250_dp_train.h": {
@@ -6138,7 +6141,7 @@
   "driver/shim/bc250_dual_mode.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux v6.18, link_detection.c query_dp_dual_",
    "licence": "MIT"
   },
   "driver/shim/bc250_fan.c": {
@@ -6164,7 +6167,7 @@
   "driver/shim/bc250_hdmi_audio.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4. The original ACR table",
    "licence": "MIT"
   },
   "driver/shim/bc250_hdmi_audio.h": {
@@ -6175,7 +6178,7 @@
   "driver/shim/bc250_hdmi_link.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4; generated stream/AVI f",
    "licence": "MIT"
   },
   "driver/shim/bc250_hdmi_link.h": {
@@ -6196,7 +6199,7 @@
   "driver/shim/bc250_hpd.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4; hpd0_ack is extracted ",
    "licence": "MIT"
   },
   "driver/shim/bc250_hpd.h": {
@@ -6207,7 +6210,7 @@
   "driver/shim/bc250_hwmon.c": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "register numbers and behaviour are facts from the Linux hwmon driver and the comment says that no code is copied from it (reviewed by hand)"
   },
   "driver/shim/bc250_ih.c": {
    "state": "tracked",
@@ -6222,7 +6225,7 @@
   "driver/shim/bc250_link_atom.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), command_table2.c and DCE112 command helpers,",
    "licence": "MIT"
   },
   "driver/shim/bc250_link_atom.h": {
@@ -6238,7 +6241,7 @@
   "driver/shim/bc250_link_regs.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD Linux 7d0a66e4 register names/layouts, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD Linux 7d0a66e4 register names/layouts, MIT. include \"b",
    "licence": "MIT"
   },
   "driver/shim/bc250_link_regs.h": {
@@ -6259,7 +6262,7 @@
   "driver/shim/bc250_optc.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD DC (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD DC (MIT), Linux 7d0a66e4, optc1 timing and optc2 enabl",
    "licence": "MIT"
   },
   "driver/shim/bc250_optc.h": {
@@ -6269,8 +6272,9 @@
   },
   "driver/shim/bc250_psp.c": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: copied from there, the others name the function they follow and say wh",
+   "licence": "MIT"
   },
   "driver/shim/bc250_pte.c": {
    "state": "tracked",
@@ -6285,18 +6289,18 @@
   "driver/shim/bc250_scaler_buffer.c": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the imported functions stand in generated/dc_scaler_buffer.inc, which keeps the terms of its author; this file is the platform adapter (reviewed by hand)"
   },
   "driver/shim/bc250_scaler_buffer.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT, v6.18 7d0a66e4bb9081d75c82ec4957c500",
    "licence": "MIT"
   },
   "driver/shim/bc250_scaler_filter.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: generated/dc_scaler_filters.inc is Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: generated/dc_scaler_filters.inc is Linux amdgpu DC, MIT, v",
    "licence": "MIT"
   },
   "driver/shim/bc250_scaler_filter.h": {
@@ -6307,12 +6311,12 @@
   "driver/shim/bc250_scaler_geometry.c": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the imported algorithm stands in generated/dc_scaler_geometry.inc, which keeps the terms of its author; this file is the platform adapter (reviewed by hand)"
   },
   "driver/shim/bc250_scaler_geometry.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT, v6.18 7d0a66e4bb9081d75c82ec4957c500",
    "licence": "MIT"
   },
   "driver/shim/bc250_scaler_plan.c": {
@@ -6358,7 +6362,7 @@
   "driver/shim/bc250_smu.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: torvalds/linux v6.18 AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: torvalds/linux v6.18 AMD MIT SMU command/response bodies. ",
    "licence": "MIT"
   },
   "driver/shim/bc250_smu_metrics.c": {
@@ -6369,7 +6373,7 @@
   "driver/shim/bc250_uma.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: fanoush/bc250_memcfg, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: fanoush/bc250_memcfg, MIT, 222420fb: block layout, signatu",
    "licence": "MIT"
   },
   "driver/shim/bc250_vrr_packet.c": {
@@ -6385,7 +6389,7 @@
   "driver/shim/bc250_wave.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu gfx_v10_0.c, v6.18 7d0a66e4bb90, AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu gfx_v10_0.c, v6.18 7d0a66e4bb90, AMD MIT UMR ",
    "licence": "MIT"
   },
   "driver/shim/cta_target_modes.inc": {
@@ -6823,7 +6827,8 @@
   "driver/shim/dpcd_constants.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "a copyright line of another author: * Copyright \u00a9 2008 Keith Packard"
+   "reason": "an extract of the DisplayPort constants of the Linux DRM headers, whose notice and grant the file keeps; the selection is the work of a generator of this project (reviewed by hand)",
+   "licence": "HPND"
   },
   "driver/shim/dsc_qp_tables.inc": {
    "state": "tracked",
@@ -6878,7 +6883,7 @@
   "driver/shim/generated/rlc_cg_flags.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux v6.18.52 amd_shared.h, AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux v6.18.52 amd_shared.h, AMD MIT; extracted unchanged ",
    "licence": "MIT"
   },
   "driver/shim/generated/sdma5_golden_cyan_skillfish.inc": {
@@ -6942,13 +6947,13 @@
   "driver/shim/include/amdgpu_psp.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: copied from drivers/gpu/drm/amd/amdgpu/amdgpu_psp.h, MIT",
+   "reason": "a comment names the source of a block and its terms: copied from drivers/gpu/drm/amd/amdgpu/amdgpu_psp.h, MIT, kernel tag v",
    "licence": "MIT"
   },
   "driver/shim/include/amdgpu_ucode.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: copied from drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h, MIT",
+   "reason": "a comment names the source of a block and its terms: copied from drivers/gpu/drm/amd/amdgpu/amdgpu_ucode.h, MIT, kernel tag",
    "licence": "MIT"
   },
   "driver/shim/include/bc250_board_envelope.h": {
@@ -6974,7 +6979,7 @@
   "driver/shim/include/bc250_dispatch.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the shader words are not retyped here: third_party/libdrm/shader_code_gfx10.h holds them with the notice of their author (reviewed by hand)"
   },
   "driver/shim/include/bc250_dpm.h": {
    "state": "tracked",
@@ -7019,7 +7024,7 @@
   "driver/shim/include/bc250_hwmon.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the register numbers are facts from the Linux hwmon driver, and no code of it is in this file, as bc250_hwmon.c says (reviewed by hand)"
   },
   "driver/shim/include/bc250_ih.h": {
    "state": "tracked",
@@ -7171,7 +7176,7 @@
   "driver/shim/link_registers.inc": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD Linux 7d0a66e4, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD Linux 7d0a66e4, MIT. DWORD offsets calculated with reg",
    "licence": "MIT"
   },
   "driver/shim/optc_registers.inc": {
@@ -7292,7 +7297,7 @@
   "driver/shim/shim.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: copied from amdgpu_gmc.c (MIT",
+   "reason": "a comment names the source of a block and its terms: copied from amdgpu_gmc.c (MIT), unchanged: return mc_addr - adev->gmc.",
    "licence": "MIT"
   },
   "driver/shim/test/README.md": {
@@ -7447,14 +7452,13 @@
   },
   "driver/shim/test/generate-sdma-ib-reference.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: imported AMD Linux v6.18 sdma_v5_0.c, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "driver/shim/test/generate-sdma-vm-reference.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux v6.18 AMD amdgpu, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux v6.18 AMD amdgpu, MIT. define amdgpu_ring_emit_wreg ",
    "licence": "MIT"
   },
   "driver/shim/test/gfx_vm_flush.c": {
@@ -7945,7 +7949,7 @@
   "driver/tpm/core/build.ps1": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "libtpms and OpenSSL are build inputs that this repository does not hold; the script only names their revisions (reviewed by hand)"
   },
   "driver/tpm/core/espstate.c": {
    "state": "tracked",
@@ -8119,8 +8123,9 @@
   },
   "driver/umd/adl/adl-abi.h": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: layouts, constants and signatures follow GPUOpen-Libraries",
+   "licence": "MIT"
   },
   "driver/umd/adl/adl-discover.cpp": {
    "state": "tracked",
@@ -8150,7 +8155,7 @@
   "driver/umd/adl/tests/adl-sdk-layout-test.cpp": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: compares against GPUOpen-LibrariesAndSDKs/display-library ",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: compares against GPUOpen-LibrariesAndSDKs/display-library ",
    "licence": "MIT"
   },
   "driver/umd/adl/tests/adl-system-probe.cpp": {
@@ -8386,7 +8391,7 @@
   "driver/umd/d3d12/engine-ddi/byte-offset-view.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Microsoft DirectX-Specs, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Microsoft DirectX-Specs, MIT, D3D12RevisedCreateViews.md, ",
    "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/caps.cpp": {
@@ -8457,7 +8462,7 @@
   "driver/umd/d3d12/engine-ddi/format-list.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: github.com/microsoft/DirectX-Specs d3d/archive/images/d3d1",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: github.com/microsoft/DirectX-Specs d3d/archive/images/d3d1",
    "licence": "CC-BY-4.0"
   },
   "driver/umd/d3d12/engine-ddi/format-list.py": {
@@ -8508,7 +8513,7 @@
   "driver/umd/d3d12/engine-ddi/partial-programs.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Microsoft DirectX-Specs, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Microsoft DirectX-Specs, MIT, PartialGraphicsPrograms.md, ",
    "licence": "MIT"
   },
   "driver/umd/d3d12/engine-ddi/partial-specialization.h": {
@@ -8584,7 +8589,7 @@
   "driver/umd/d3d12/engine-ddi/shader-container/dxil-metadata.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the comment names the LLVM 3.7 bitcode format as the source of facts about the format, and no code of it is in this file (reviewed by hand)"
   },
   "driver/umd/d3d12/engine-ddi/shader-container/shader-container.cpp": {
    "state": "tracked",
@@ -8594,7 +8599,7 @@
   "driver/umd/d3d12/engine-ddi/shader-container/shader-container.h": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the comment names our own engine code in the DXVK fork as the source, so the content is of this project (reviewed by hand)"
   },
   "driver/umd/d3d12/engine-ddi/shader-container/test/generic-signature-test.cpp": {
    "state": "tracked",
@@ -10117,8 +10122,9 @@
   },
   "driver/umd/dxvk/runtime-bridge.cpp": {
    "state": "tracked",
-   "class": "foreign",
-   "reason": "the notice and the grant of another author: * Copyright 2012-2021 VMware, Inc."
+   "class": "mixed",
+   "reason": "the file starts from the Mesa device bridge of VMware, whose notice and grant it keeps, and this project wrote the runtime state and the entry points that stand there now (reviewed by hand)",
+   "licence": "MIT"
   },
   "driver/umd/dxvk/runtime-bridge.h": {
    "state": "tracked",
@@ -11513,7 +11519,7 @@
   "experiments/E27-m9-inference/gen-sdma-reset-packets.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: AMD navi10_sdma_pkt_open.h and libdrm deadlock_tests.c, MI",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: AMD navi10_sdma_pkt_open.h and libdrm deadlock_tests.c, MI",
    "licence": "MIT"
   },
   "experiments/E27-m9-inference/generate-clock-check-test.py": {
@@ -11619,7 +11625,7 @@
   "experiments/E27-m9-inference/generate-rlc-gfxoff-policy-test.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu reference functions, AMD MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu reference functions, AMD MIT; supplied source",
    "licence": "MIT"
   },
   "experiments/E27-m9-inference/generate-startup-coordinator-test.py": {
@@ -11665,7 +11671,7 @@
   "experiments/E27-m9-inference/gpu-copy-packets.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu nvd.h (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu nvd.h (MIT), verbatim DMA_DATA definitions. d",
    "licence": "MIT"
   },
   "experiments/E27-m9-inference/gpu-residency-gate-test.c": {
@@ -11676,7 +11682,7 @@
   "experiments/E27-m9-inference/gpu-residency-probe.c": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: DMA_DATA packet order follows Mesa radv_cp_dma.c (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: DMA_DATA packet order follows Mesa radv_cp_dma.c (MIT). Fu",
    "licence": "MIT"
   },
   "experiments/E27-m9-inference/ih-publish-test-prefix.c": {
@@ -12002,7 +12008,7 @@
   "experiments/E27-m9-inference/sdma-reset-probe.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: poll sequence from libdrm deadlock_tests.c (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: poll sequence from libdrm deadlock_tests.c (MIT), E13 DRM ",
    "licence": "MIT"
   },
   "experiments/E27-m9-inference/sdma-reset-probes.txt": {
@@ -12478,7 +12484,7 @@
   "experiments/E33-m12-applications/normalize_cts_qpa.py": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the upstream parser is loaded at run time from a checkout and no part of it is in this file (reviewed by hand)"
   },
   "experiments/E33-m12-applications/opencl-control-worker.ps1": {
    "state": "tracked",
@@ -20418,7 +20424,7 @@
   "tools/efi/tpm/engine/build.ps1": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "libtpms and OpenSSL are build inputs that this repository does not hold; the script only names their revisions (reviewed by hand)"
   },
   "tools/efi/tpm/engine/openssl/bc250-uefi.conf": {
    "state": "tracked",
@@ -20597,8 +20603,9 @@
   },
   "tools/fwinfo/fwinfo.py": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: the structure definitions and the meaning of every field f",
+   "licence": "MIT"
   },
   "tools/fwinfo/test_fwinfo.py": {
    "state": "tracked",
@@ -20622,9 +20629,8 @@
   },
   "tools/import/extract_cnvc_color.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_connector.py": {
    "state": "tracked",
@@ -20674,14 +20680,13 @@
   "tools/import/extract_link_regs.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD display headers, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD display headers, MIT, 7d0a66e4. PHY_FUSE0..3 are",
    "licence": "MIT"
   },
   "tools/import/extract_mpc_blend.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_optc.py": {
    "state": "tracked",
@@ -20690,39 +20695,33 @@
   },
   "tools/import/extract_scaler_buffer.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_scaler_filters.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_scaler_geometry.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_scaler_taps.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_surface_layout.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_surface_sequence.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux amdgpu DC, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/import/extract_table.py": {
    "state": "tracked",
@@ -21456,8 +21455,8 @@
   },
   "tools/quality/third_party/LICENSE-asd-ste100-skill.txt": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "foreign",
+   "reason": "the licence text of another project, which the import keeps word for word (reviewed by hand)"
   },
   "tools/quality/third_party/PROVENANCE.md": {
    "state": "tracked",
@@ -21592,7 +21591,7 @@
   "tools/release/driver_package.py": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: MicrosoftDocs/windows-driver-docs (CC-BY",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: MicrosoftDocs/windows-driver-docs (CC-BY-4.0), develop/run",
    "licence": "CC-BY-4.0"
   },
   "tools/release/firmware-preflight.ps1": {
@@ -23952,9 +23951,8 @@
   },
   "tools/win/bc250kmd_cli/gen_wave_decode.py": {
    "state": "tracked",
-   "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD register headers, MIT",
-   "licence": "MIT"
+   "class": "ours",
+   "reason": "no sign of content of another author"
   },
   "tools/win/bc250kmd_cli/log_test.c": {
    "state": "tracked",
@@ -24089,7 +24087,7 @@
   "tools/win/bc250kmd_cli/wave_fields.generated.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: Linux AMD register headers, MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux AMD register headers, MIT, third_party/linux-amdgpu.",
    "licence": "MIT"
   },
   "tools/win/bc250kmd_cli/waves_command.h": {
@@ -25600,7 +25598,7 @@
   "tools/win/cts/deqp-build/build-cts.cmd": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the comment says where the build inputs come from on disk; no content of another project is in this script (reviewed by hand)"
   },
   "tools/win/cts/deqp-build/build-direct.cmd": {
    "state": "tracked",
@@ -25615,7 +25613,7 @@
   "tools/win/cts/deqp-build/fetch-deps.sh": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the comment says where the build inputs come from on disk; no content of another project is in this script (reviewed by hand)"
   },
   "tools/win/cts/faults/k97-fault-check.ps1": {
    "state": "tracked",
@@ -27850,7 +27848,7 @@
   "tools/win/monfence/monfence_packets.h": {
    "state": "tracked",
    "class": "mixed",
-   "reason": "the file names another project as a source: PROVENANCE: packet numbers and bit fields are Linux amdgpu nvd.h (MIT",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE: packet numbers and bit fields are Linux amdgpu nvd.h (MIT)",
    "licence": "MIT"
   },
   "tools/win/monfence/run-lab.ps1": {
@@ -28851,7 +28849,8 @@
   "tools/win/wsi-dxgi/presenttest.cpp": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "tools/win/wsi-dxgi/run-presenttest.ps1": {
    "state": "tracked",
@@ -28866,7 +28865,8 @@
   "tools/win/wsi-dxgi/shadowtest.cpp": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "tools/win/wsi-dxgi/sharecell-common.h": {
    "state": "tracked",
@@ -28881,12 +28881,14 @@
   "tools/win/wsi-dxgi/sharecell12.cpp": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "tools/win/wsi-dxgi/sharecellvk.cpp": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it (reviewed by hand)",
+   "licence": "MIT"
   },
   "tools/wininstall/README.md": {
    "state": "tracked",

@@ -46,6 +46,10 @@ import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# The scan and the gate read the same words of a comment that says where a block comes from. One
+# definition of them stands in the scan, and the gate uses it.
+import licence_origin  # noqa: E402
 DATA = HERE / "licence_tags.toml"
 ORIGIN_DIR = HERE / "licence_origin"
 
@@ -396,6 +400,29 @@ def foreign_licence(lines: list[str], start: int, end: int, text: str, data: dic
     return ""
 
 
+def names_other_party(lines: list[str], start: int, end: int, text: str, own_name: str,
+                      data: dict, record: dict) -> bool:
+    """Whether a file that holds a block of another project credits that project in its own bytes.
+
+    P008 asks that such a file names this project and the author of the other part. The credit is
+    the notice of that author, the grant of that author, or a comment that says where the block
+    comes from. One of the three is in the file; which one depends on what the other project gives.
+
+    A person who sends a change to a fork of ours is not the other party of this rule. What they
+    send stays under the terms of the file, as CONTRIBUTING.md says, and NOTICE credits them. The
+    rule holds where the classification shows content of another project: a licence of that project
+    or the upstream file that a block comes from.
+    """
+    if not record.get("licence") and not record.get("copied_from"):
+        return True
+    for index in range(start, end):
+        if "Copyright" in lines[index] and own_name not in lines[index]:
+            return True
+    if holds_mit_grant(text, data):
+        return True
+    return bool(licence_origin.PROVENANCE_WORDS.search(plain_words(text[:4000])))
+
+
 def plain_words(text: str) -> str:
     """The text of a comment without its marks, its line breaks and its case."""
     out = []
@@ -718,6 +745,8 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
                         else f"no licence identifier in the first {HEAD_LINES} lines"]
             if not named:
                 return [f"no copyright line of ours in the first {HEAD_LINES} lines"]
+            if not names_other_party(doc.lines, start, end, text, name or "D-Ogi", data, record):
+                return ["a file with a block of another project does not name the author of it"]
             stale = stale_identifier(text, path, want)
             if stale:
                 return [f"the file states {stale!r} further down and {want!r} at its start"]
@@ -892,6 +921,10 @@ def licence_text(data: dict, main_root: Path, key: str) -> str:
     entry = data["text"][key]
     if "source" in entry:
         return (main_root / entry["source"]).read_text(encoding="utf-8")
+    if "sentence" in entry:
+        # The terms stand in NOTICE as well, and NOTICE is built from the same sentence. One
+        # sentence in the data file is the only place where these words are written.
+        return data["sentence"][entry["sentence"]].strip("\n") + "\n"
     return entry["body"].strip("\n") + "\n"
 
 

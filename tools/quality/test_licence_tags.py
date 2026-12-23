@@ -787,6 +787,33 @@ class Annotations(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertIn("no annotation", out[0])
 
+    def credit_report(self, text, record):
+        return report_of(text.encode(), "mixed", "block_c", MAIN, record)
+
+    def test_a_mixed_file_without_the_credit_of_the_other_author_fails(self):
+        record = a_record("mixed", "tracked")
+        record["licence"] = "MIT"
+        out = self.credit_report(
+            f"/* {OWN} */\n/* SPDX-License-Identifier: MIT AND {POLYFORM} */\nint a;\n", record)
+        self.assertEqual(len(out), 1)
+        self.assertIn("does not name the author", out[0])
+
+    def test_such_a_file_passes_when_a_comment_names_the_source(self):
+        record = a_record("mixed", "tracked")
+        record["licence"] = "MIT"
+        out = self.credit_report(
+            "/* The queue functions are copied from amdgpu_ring.c (MIT). */\n"
+            f"/* {OWN} */\n/* SPDX-License-Identifier: MIT AND {POLYFORM} */\nint a;\n", record)
+        self.assertEqual(out, [])
+
+    def test_a_change_of_another_person_asks_for_no_credit_of_a_project(self):
+        """A person who sends a change to a fork of ours is not another project."""
+        record = a_record("mixed", "tracked")
+        record["foreign_authors"] = ["somebody"]
+        out = self.credit_report(
+            f"/* {OWN} */\n/* SPDX-License-Identifier: MIT AND {POLYFORM} */\nint a;\n", record)
+        self.assertEqual(out, [])
+
     def kept_record(self):
         """Test data: a file of ours that keeps the terms that it was published under."""
         record = a_record("ours")
@@ -805,6 +832,32 @@ class Annotations(unittest.TestCase):
         out = self.report(self.an_annotation("MIT", "2026 somebody"), MAIN, self.kept_record())
         self.assertEqual(len(out), 1)
         self.assertIn("SPDX-FileCopyrightText", out[0])
+
+
+class TheEffectiveLicenceOfAPath(unittest.TestCase):
+    """Which licence the rules give one path of the main repository.
+
+    The logo and the pictures of the mascot stand outside the licence of the code, as decision D020
+    point C.4 says, and a datum of the project stands under it.
+    """
+
+    def identifier(self, path):
+        return lt.identifier_of(MAIN, DATA, path)
+
+    def test_the_mark_is_not_under_the_licence_of_the_code(self):
+        self.assertEqual(self.identifier("docs/media/nagi-mark.svg"), "LicenseRef-Nagi-Marks")
+
+    def test_a_picture_of_the_mascot_is_not_either(self):
+        self.assertEqual(
+            self.identifier("tools/win/amdgpu_wddm_control/art/nagi/sheet-happy.png"),
+            "LicenseRef-Nagi-Marks")
+
+    def test_a_datum_of_the_project_is_under_the_licence_of_the_code(self):
+        self.assertEqual(self.identifier("docs/status/status.json"), POLYFORM)
+
+    def test_a_file_of_the_loader_carries_the_additional_terms(self):
+        self.assertEqual(self.identifier("tools/efi/stage/src/stage_bar.c"),
+                         f"{POLYFORM} AND LicenseRef-Nagi-EFI-TPM")
 
 
 class Gate(unittest.TestCase):
@@ -829,9 +882,12 @@ class Gate(unittest.TestCase):
         )
         (root / "NOTICE").write_text(lt.notice_text(DATA, "main", str(root)),
                                      encoding="utf-8", newline="\n")
-        (root / "LICENSE-EFI-TPM.md").write_text(
-            lt.licence_text(DATA, MAIN_ROOT, "efi_tpm"), encoding="utf-8", newline="\n"
-        )
+        # Every licence text that the repository carries, by the data file and not by a name here.
+        for name, key in MAIN.get("licence_files", {}).items():
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(lt.licence_text(DATA, MAIN_ROOT, key), encoding="utf-8",
+                              newline="\n")
         # The licence file of the repository: the text of the licence and a note of ours under it.
         (root / "LICENSE.md").write_text(
             lt.licence_text(DATA, MAIN_ROOT, "polyform") + "\n---\n\nA note of ours.\n",

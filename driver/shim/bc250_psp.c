@@ -1,5 +1,3 @@
-/* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/bc250_psp.c - firmware loading through the PSP, see include/bc250_psp.h.
  *
@@ -12,6 +10,8 @@
  * The host test driver/shim/test/replay_psp.c runs this file against a model of the PSP and
  * compares the register traffic with amdgpu's own on unit A (E03 trace).
  */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include <string.h>
 
 #include "bc250_psp.h"

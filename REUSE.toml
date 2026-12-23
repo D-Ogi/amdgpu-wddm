@@ -6,59 +6,68 @@
 # they are a measurement that nobody may edit. tools/quality/licence_tags.py reads this file. It never
 # changes a file that an entry here matches, and its gate fails when an entry matches no file.
 #
-# A later entry wins over an earlier one, as the REUSE specification says. The first entry states the
-# project licence for data of this project. The entries after it name the imported trees and their own
-# terms, which docs/testing/THIRD-PARTY.md records with the commit of each import.
+# The first entry that matches a path states the licence of it, so the entries run from the one path
+# or the one directory to the general rule of a file type. The entries that name an imported tree and
+# its own terms stand at the end, and docs/testing/THIRD-PARTY.md records the commit of each import.
 
 version = 1
 SPDX-PackageName = "amdgpu-wddm"
 SPDX-PackageSupplier = "D-Ogi <6542335+D-Ogi@users.noreply.github.com>"
 SPDX-PackageDownloadLocation = "https://github.com/D-Ogi/amdgpu-wddm"
-
-# Data of this project: lists that a tool reads, generated tables, test fixtures that a hash pins,
-# patches that git apply reads byte for byte, pictures, and signatures.
+# The rule files of git and of the editors. One of them stands inside a directory of imported
+# files, and it is a file of this project there as well.
 [[annotations]]
 path = [
-  "**.json",
-  "**.txt",
-  "**.tsv",
-  "**.patch",
-  "**.yaml",
-  "**.yml",
-  "**.cfg",
-  "**.cdf",
-  "**.manifest",
-  "**.xml",
-  "**.png",
-  "**.svg",
-  "**.webp",
-  "**.ico",
-  "**.bin",
-  "**.spv",
-  "**.fatbin",
-  "**.co",
-  "**.out",
-  "**.p7s",
-  "**.nwp",
   "**.gitignore",
   "**.gitattributes",
   "**.gitkeep",
   "**.editorconfig",
   "**.clang-tidy",
-  "tools/diagusb/overlay/etc/inittab",
-  "tools/diagusb/overlay/etc/bc250/launch",
-  "tools/diagusb/overlay/etc/bc250/net",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
+
+# Test data: the fixed output of a shader compiler, which the tests read byte for byte. P008 asks
+# that the project does not change a measurement or a test datum and that one list states the
+# licence of such a file. Each of these files already carries the MIT line of the revision that made
+# it, and that is the licence of it.
+[[annotations]]
+path = [
+  "driver/umd/d3d12/engine-ddi/tests/fixture-*.h",
+  "tools/win/wsi-dxgi/*.cpp",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "MIT"
+
+# The logo, the wordmark and the pictures of the mascot. NOTICE, under "Name, logo and mascot",
+# holds the terms of them, and docs/licenses/LicenseRef-Nagi-Marks.txt holds the same words: the
+# licence of the code gives no right to them. docs/media/PROVENANCE.md and
+# tools/win/amdgpu_wddm_control/art/nagi/PROVENANCE.md say where each picture comes from.
+[[annotations]]
+path = [
+  "docs/media/nagi-*",
+  "tools/win/amdgpu_wddm_control/art/**",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "LicenseRef-Nagi-Marks"
+
+# An extract of the DisplayPort configuration constants of the Linux DRM headers. The file carries
+# the notice and the grant of its author, and the selection of the constants is the work of a
+# generator of this project.
+[[annotations]]
+path = ["driver/shim/dpcd_constants.inc"]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2008 Keith Packard, and 2026 D-Ogi for the selection of the constants"
+SPDX-License-Identifier = "HPND AND PolyForm-Noncommercial-1.0.0"
 
 # Source files whose bytes a hash or a signature covers: a receipt, a manifest or a test records the
 # SHA-256 of each one, and a comment at its start would break that sum on every machine.
 [[annotations]]
 path = [
   "compute/hip/tests/data/**",
-  "tools/win/wsi-dxgi/*.cpp",
   "tools/win/kmd-deploy/template/kmd168-transition/**",
   "tools/release/test-data/nagi-update/**",
 ]
@@ -125,16 +134,6 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"
 
-# Test data: the fixed output of a shader compiler, which the tests read byte for byte. P008 asks
-# that the project does not change a measurement or a test datum and that one list states the
-# licence of such a file. Each of these files already carries the MIT line of the revision that made
-# it, and that is the licence of it.
-[[annotations]]
-path = ["driver/umd/d3d12/engine-ddi/tests/fixture-*.h"]
-precedence = "aggregate"
-SPDX-FileCopyrightText = "2026 D-Ogi"
-SPDX-License-Identifier = "MIT"
-
 # The provenance notes of the import directories and the platform adapters that stand beside an
 # import. D-Ogi wrote them, and the imported files around them keep the terms of their authors. The
 # entries stand over the entries of those directories, because the first entry that matches a path
@@ -144,6 +143,8 @@ path = [
   "driver/amdgpu-import/PROVENANCE.md",
   "driver/contract/third_party/PROVENANCE.md",
   "driver/shim/dml201/PROVENANCE.md",
+  "driver/shim/dml201/reference/manifest.json",
+  "driver/shim/dml201/reference/pipe/manifest.json",
   "driver/shim/dml201/dm_services.h",
   "driver/shim/dml201/os_types.h",
   "third_party/libdrm/PROVENANCE.md",
@@ -190,3 +191,36 @@ path = ["docs/testing/licenses/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "the authors that each text names"
 SPDX-License-Identifier = "LicenseRef-license-text-of-another-project"
+
+# Data of this project: lists that a tool reads, generated tables, test fixtures that a hash pins,
+# patches that git apply reads byte for byte, pictures, and signatures.
+[[annotations]]
+path = [
+  "**.json",
+  "**.txt",
+  "**.tsv",
+  "**.patch",
+  "**.yaml",
+  "**.yml",
+  "**.cfg",
+  "**.cdf",
+  "**.manifest",
+  "**.xml",
+  "**.png",
+  "**.svg",
+  "**.webp",
+  "**.ico",
+  "**.bin",
+  "**.spv",
+  "**.fatbin",
+  "**.co",
+  "**.out",
+  "**.p7s",
+  "**.nwp",
+  "tools/diagusb/overlay/etc/inittab",
+  "tools/diagusb/overlay/etc/bc250/launch",
+  "tools/diagusb/overlay/etc/bc250/net",
+]
+precedence = "aggregate"
+SPDX-FileCopyrightText = "2026 D-Ogi"
+SPDX-License-Identifier = "PolyForm-Noncommercial-1.0.0"

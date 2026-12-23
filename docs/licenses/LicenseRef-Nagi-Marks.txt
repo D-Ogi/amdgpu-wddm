@@ -1,0 +1,7 @@
+Name, logo and mascot
+
+The license covers the code of this project. It does not give a right to the name "Nagi", the name "amdgpu-wddm", the
+logo (docs/media/nagi-*) or the pictures of the mascot (docs/media/nagi-* and tools/win/amdgpu_wddm_control/art). An
+unchanged copy of the project may carry them. A changed version says who changed it, for example "Nagi, changed by
+<name>", and does not use the logo or the mascot as the mark of that version. SECURITY.md, "Use of the project name",
+has the rule for the name.

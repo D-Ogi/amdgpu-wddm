@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /*
  * A compute dispatch on a kernel-owned MEC queue. See include/bc250_dispatch.h for what this is
  * for, what it deliberately does differently from its reference, and why it is safe in VMID 0.

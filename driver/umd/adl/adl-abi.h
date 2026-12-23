@@ -1,5 +1,5 @@
 /* Copyright (c) 2026 D-Ogi */
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // The part of the AMD Display Library (ADL) binary interface that the open ADL subset implements: return codes,
 // the allocation callback, the context handle and the structures of the exported functions.
 //

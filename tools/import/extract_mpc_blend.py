@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 D-Ogi
-# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Retain DCN201 blend defaults and register packing without hardware access."""
 import argparse
 import hashlib

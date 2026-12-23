@@ -1,5 +1,5 @@
 # Copyright (c) 2026 D-Ogi
-# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 from pathlib import Path
 import hashlib, json, sys
 source = Path(sys.argv[1])

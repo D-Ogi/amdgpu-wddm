@@ -40,6 +40,10 @@ lgpl = "LGPL-2.1-or-later"
 # The EFI loader and the TPM module carry the additional terms of LICENSE-EFI-TPM.md with the
 # project licence. LicenseRef-Nagi-EFI-TPM is the SPDX form of a licence that no list holds.
 efi_tpm = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"
+# The name, the logo and the pictures of the mascot. The project licence covers the code and gives
+# no right to them, so their identifier is not the identifier of the code. NOTICE holds the rule and
+# docs/licenses/LicenseRef-Nagi-Marks.txt holds the same words, which the tool writes from NOTICE.
+marks = "LicenseRef-Nagi-Marks"
 
 # ---------------------------------------------------------------------------
 # Comment forms
@@ -156,6 +160,11 @@ starts = [".."]
 # one note about the additional terms of the EFI loader and the TPM module under it; `licence_prefix`
 # of that repository is the check that LICENSE.md still begins with the licence itself.
 source = "docs/licenses/PolyForm-Noncommercial-1.0.0.txt"
+
+[text.marks]
+# The terms of the name, the logo and the pictures of the mascot. NOTICE holds the same words,
+# because both come from one sentence of this data file.
+sentence = "name_and_marks"
 
 [text.lgpl]
 # GNU Lesser General Public License, version 2.1. The project holds one copy, the byte copy of the
@@ -388,6 +397,7 @@ exclude = [
 
 [repo.main.licence_files]
 "LICENSE-EFI-TPM.md" = "efi_tpm"
+"docs/licenses/LicenseRef-Nagi-Marks.txt" = "marks"
 
 # A file that must begin with a licence text and may hold a note of ours under it.
 [repo.main.licence_prefix]
@@ -398,6 +408,12 @@ exclude = [
 [[repo.main.area]]
 paths = ["tools/efi/**", "driver/tpm/**"]
 ours = "efi_tpm"
+
+# The logo and the pictures of the mascot. D020 point C.4 keeps them outside the licence of the
+# code, so the general rule of the data files, which gives the project licence, is not their rule.
+[[repo.main.area]]
+paths = ["docs/media/nagi-*", "tools/win/amdgpu_wddm_control/art/**"]
+ours = "marks"
 
 [[repo.main.document]]
 path = ".github/pull_request_template.md"

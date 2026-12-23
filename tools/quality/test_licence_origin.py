@@ -102,6 +102,41 @@ class MergeDates(unittest.TestCase):
         self.assertEqual(dates["both.txt"], ("2026-02-01", "2026-04-01"))
 
 
+class ACommentAboutAnotherProject(unittest.TestCase):
+    """What the comment at the head of a file says about the origin of the content in it.
+
+    Two statements together, where a block comes from and under which terms, say that the file
+    holds a copy. One statement alone, or a sentence that denies the copy, does not.
+    """
+
+    def classify(self, text, path="a.c"):
+        return lo.classify_tracked(text, path)[0]
+
+    def test_a_comment_that_says_where_a_block_comes_from_and_its_terms(self):
+        text = ("/* Copyright (c) 2026 D-Ogi */\n"
+                "/*\n * The ring functions are copied from amdgpu_ring.c of the Linux kernel\n"
+                " * at tag v6.18 (MIT, Copyright Advanced Micro Devices, Inc.).\n */\n"
+                "int a;\n")
+        self.assertEqual(self.classify(text), "mixed")
+        self.assertEqual(lo.copied_block(text)[0], "MIT")
+
+    def test_a_sentence_with_no_copy_in_it_leaves_the_file_ours(self):
+        text = ("/* Copyright (c) 2026 D-Ogi */\n"
+                "/* The structures are not copied from the MIT header of another project. */\n"
+                "int a;\n")
+        self.assertEqual(self.classify(text), "ours")
+
+    def test_the_words_of_a_generator_say_nothing_about_the_generator(self):
+        text = ("# Copyright (c) 2026 D-Ogi\n"
+                "out.write('// SPDX-License-Identifier: MIT\\n')\n"
+                "out.write('// PROVENANCE: the table of another project (MIT).\\n')\n")
+        self.assertEqual(self.classify(text, "gen.py"), "ours")
+
+    def test_a_document_that_names_a_source_stays_ours(self):
+        text = "# A note\n\nThe tables are copied from the MIT headers of another project.\n"
+        self.assertEqual(self.classify(text, "notes.md"), "ours")
+
+
 class HandDecisions(unittest.TestCase):
     """A repository without an upstream, where a person decides about single paths.
 
