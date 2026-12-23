@@ -21,15 +21,17 @@
 #define regRLC_RLCS_BOOTLOAD_STATUS_gc_11_0_1          0x4e7eu
 #define regRLC_RLCS_BOOTLOAD_STATUS_gc_11_0_1_BASE_IDX 1u
 
-/* C-327: Read-back verify written VMID0 (GART) & VMID1 context registers on MMHUB / GFXHUB
- * right after gart_enable so any single-field corruption fails closed BEFORE CP starts! */
+/* C-327 + C-338: Read-back verify written VMID0 (GART) AND ALL VMIDs 1..15 (driver 1..7 + MES 8..15)
+ * context registers on MMHUB / GFXHUB right after gart_enable so any single-field corruption fails
+ * closed BEFORE CP starts! */
 static int verify_mmhub_vm_context_readback(NagiPhxAdapter *a)
 {
     struct amdgpu_device *adev = &a->adev;
+    struct amdgpu_vmhub *hub = &adev->vmhub[AMDGPU_MMHUB0(0)];
     uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     uint64_t expected_ptb;
     uint32_t cntl0, ptb_lo, ptb_hi, start_lo, start_hi, end_lo, end_hi;
-    uint32_t cntl1, c1_start_lo, c1_start_hi, c1_end_lo, c1_end_hi;
+    uint32_t expect_retry = adev->gmc.noretry ? 0u : 1u;
 
     if (!adev->gart.bo) {
         return NAGI_PHX_ERR_INVALID;
@@ -46,12 +48,6 @@ static int verify_mmhub_vm_context_readback(NagiPhxAdapter *a)
     end_lo   = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32);
     end_hi   = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32);
 
-    cntl1       = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT1_CNTL);
-    c1_start_lo = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32);
-    c1_start_hi = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32);
-    c1_end_lo   = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32);
-    c1_end_hi   = RREG32_SOC15(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32);
-
     if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
         return nagi_phx_first_or_last_error(a);
     }
@@ -67,13 +63,24 @@ static int verify_mmhub_vm_context_readback(NagiPhxAdapter *a)
         end_hi != (u32)(adev->gmc.gart_end >> 44)) {
         return NAGI_PHX_ERR_IO;
     }
-    if (REG_GET_FIELD(cntl1, MMVM_CONTEXT1_CNTL, ENABLE_CONTEXT) != 1u ||
-        REG_GET_FIELD(cntl1, MMVM_CONTEXT1_CNTL, PAGE_TABLE_DEPTH) != adev->vm_manager.num_level ||
-        REG_GET_FIELD(cntl1, MMVM_CONTEXT1_CNTL, PAGE_TABLE_BLOCK_SIZE) != (adev->vm_manager.block_size - 9u) ||
-        c1_start_lo != 0u || c1_start_hi != 0u ||
-        c1_end_lo != lower_32_bits(adev->vm_manager.max_pfn - 1ULL) ||
-        c1_end_hi != upper_32_bits(adev->vm_manager.max_pfn - 1ULL)) {
-        return NAGI_PHX_ERR_IO;
+    for (uint32_t i = 0u; i <= 14u; i++) {
+        uint32_t cntl_i       = RREG32_SOC15_OFFSET(MMHUB, 0, regMMVM_CONTEXT1_CNTL, i * hub->ctx_distance);
+        uint32_t ci_start_lo  = RREG32_SOC15_OFFSET(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32, i * hub->ctx_addr_distance);
+        uint32_t ci_start_hi  = RREG32_SOC15_OFFSET(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32, i * hub->ctx_addr_distance);
+        uint32_t ci_end_lo    = RREG32_SOC15_OFFSET(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32, i * hub->ctx_addr_distance);
+        uint32_t ci_end_hi    = RREG32_SOC15_OFFSET(MMHUB, 0, regMMVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32, i * hub->ctx_addr_distance);
+        if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            return nagi_phx_first_or_last_error(a);
+        }
+        if (REG_GET_FIELD(cntl_i, MMVM_CONTEXT1_CNTL, ENABLE_CONTEXT) != 1u ||
+            REG_GET_FIELD(cntl_i, MMVM_CONTEXT1_CNTL, PAGE_TABLE_DEPTH) != adev->vm_manager.num_level ||
+            REG_GET_FIELD(cntl_i, MMVM_CONTEXT1_CNTL, PAGE_TABLE_BLOCK_SIZE) != (adev->vm_manager.block_size - 9u) ||
+            REG_GET_FIELD(cntl_i, MMVM_CONTEXT1_CNTL, RETRY_PERMISSION_OR_INVALID_PAGE_FAULT) != expect_retry ||
+            ci_start_lo != 0u || ci_start_hi != 0u ||
+            ci_end_lo != lower_32_bits(adev->vm_manager.max_pfn - 1ULL) ||
+            ci_end_hi != upper_32_bits(adev->vm_manager.max_pfn - 1ULL)) {
+            return NAGI_PHX_ERR_IO;
+        }
     }
     return NAGI_PHX_OK;
 }
@@ -81,10 +88,11 @@ static int verify_mmhub_vm_context_readback(NagiPhxAdapter *a)
 static int verify_gfxhub_vm_context_readback(NagiPhxAdapter *a)
 {
     struct amdgpu_device *adev = &a->adev;
+    struct amdgpu_vmhub *hub = &adev->vmhub[AMDGPU_GFXHUB(0)];
     uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     uint64_t expected_ptb;
     uint32_t cntl0, ptb_lo, ptb_hi, start_lo, start_hi, end_lo, end_hi;
-    uint32_t cntl1, c1_start_lo, c1_start_hi, c1_end_lo, c1_end_hi;
+    uint32_t expect_retry = adev->gmc.noretry ? 0u : 1u;
 
     if (!adev->gart.bo) {
         return NAGI_PHX_ERR_INVALID;
@@ -101,12 +109,6 @@ static int verify_gfxhub_vm_context_readback(NagiPhxAdapter *a)
     end_lo   = RREG32_SOC15(GC, 0, regGCVM_CONTEXT0_PAGE_TABLE_END_ADDR_LO32);
     end_hi   = RREG32_SOC15(GC, 0, regGCVM_CONTEXT0_PAGE_TABLE_END_ADDR_HI32);
 
-    cntl1       = RREG32_SOC15(GC, 0, regGCVM_CONTEXT1_CNTL);
-    c1_start_lo = RREG32_SOC15(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32);
-    c1_start_hi = RREG32_SOC15(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32);
-    c1_end_lo   = RREG32_SOC15(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32);
-    c1_end_hi   = RREG32_SOC15(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32);
-
     if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
         return nagi_phx_first_or_last_error(a);
     }
@@ -122,13 +124,24 @@ static int verify_gfxhub_vm_context_readback(NagiPhxAdapter *a)
         end_hi != (u32)(adev->gmc.gart_end >> 44)) {
         return NAGI_PHX_ERR_IO;
     }
-    if (REG_GET_FIELD(cntl1, GCVM_CONTEXT1_CNTL, ENABLE_CONTEXT) != 1u ||
-        REG_GET_FIELD(cntl1, GCVM_CONTEXT1_CNTL, PAGE_TABLE_DEPTH) != adev->vm_manager.num_level ||
-        REG_GET_FIELD(cntl1, GCVM_CONTEXT1_CNTL, PAGE_TABLE_BLOCK_SIZE) != (adev->vm_manager.block_size - 9u) ||
-        c1_start_lo != 0u || c1_start_hi != 0u ||
-        c1_end_lo != lower_32_bits(adev->vm_manager.max_pfn - 1ULL) ||
-        c1_end_hi != upper_32_bits(adev->vm_manager.max_pfn - 1ULL)) {
-        return NAGI_PHX_ERR_IO;
+    for (uint32_t i = 0u; i <= 14u; i++) {
+        uint32_t cntl_i       = RREG32_SOC15_OFFSET(GC, 0, regGCVM_CONTEXT1_CNTL, i * hub->ctx_distance);
+        uint32_t ci_start_lo  = RREG32_SOC15_OFFSET(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_LO32, i * hub->ctx_addr_distance);
+        uint32_t ci_start_hi  = RREG32_SOC15_OFFSET(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_START_ADDR_HI32, i * hub->ctx_addr_distance);
+        uint32_t ci_end_lo    = RREG32_SOC15_OFFSET(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_LO32, i * hub->ctx_addr_distance);
+        uint32_t ci_end_hi    = RREG32_SOC15_OFFSET(GC, 0, regGCVM_CONTEXT1_PAGE_TABLE_END_ADDR_HI32, i * hub->ctx_addr_distance);
+        if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            return nagi_phx_first_or_last_error(a);
+        }
+        if (REG_GET_FIELD(cntl_i, GCVM_CONTEXT1_CNTL, ENABLE_CONTEXT) != 1u ||
+            REG_GET_FIELD(cntl_i, GCVM_CONTEXT1_CNTL, PAGE_TABLE_DEPTH) != adev->vm_manager.num_level ||
+            REG_GET_FIELD(cntl_i, GCVM_CONTEXT1_CNTL, PAGE_TABLE_BLOCK_SIZE) != (adev->vm_manager.block_size - 9u) ||
+            REG_GET_FIELD(cntl_i, GCVM_CONTEXT1_CNTL, RETRY_PERMISSION_OR_INVALID_PAGE_FAULT) != expect_retry ||
+            ci_start_lo != 0u || ci_start_hi != 0u ||
+            ci_end_lo != lower_32_bits(adev->vm_manager.max_pfn - 1ULL) ||
+            ci_end_hi != upper_32_bits(adev->vm_manager.max_pfn - 1ULL)) {
+            return NAGI_PHX_ERR_IO;
+        }
     }
     return NAGI_PHX_OK;
 }
@@ -207,7 +220,11 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
         a->adev.ip_blocks[2].status.sw = false;
     }
     a->adev.ip_blocks[1].status.sw = false;
-    a->eop_irq_enabled = false;
+    a->gfx_eop_irq_enabled = false;
+    a->compute_eop_irq_enabled = false;
+    for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+        __atomic_store_n(&a->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+    }
     a->vm_fault_irq_enabled = false;
     a->m5_sw_initialized = false;
 }
@@ -290,27 +307,82 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
 
     switch (step) {
     case NAGI_PHX_STEP_SDMA:
-        if (!lost && sdma_v6_0_ip_funcs.hw_fini) {
+        if (lost) {
+            /* H4: hw_access_lost while SDMA was active -> quarantine SDMA ring BO & WB slots,
+             * forbid same-boot rebind, and record STEP_SDMA unwind failure! */
+            if (a->adev.ip_blocks[7].status.hw) {
+                if (a->adev.sdma.instance[0].ring.ring_obj) {
+                    nagi_phx_quarantine_tracked_bo(a, a->adev.sdma.instance[0].ring.ring_obj);
+                }
+                {
+                    uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+                    a->wb_quarantined_mask |= a->wb_used_mask;
+                    __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+                    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+                }
+                nagi_phx_sync_journal_quarantine(a);
+                rc = NAGI_PHX_ERR_NOT_READY;
+            }
+        } else if (sdma_v6_0_ip_funcs.hw_fini) {
             rc = sdma_v6_0_ip_funcs.hw_fini(&blk);
             if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+            if (rc != NAGI_PHX_OK) {
+                if (a->adev.sdma.instance[0].ring.ring_obj) {
+                    nagi_phx_quarantine_tracked_bo(a, a->adev.sdma.instance[0].ring.ring_obj);
+                }
+                {
+                    uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+                    a->wb_quarantined_mask |= a->wb_used_mask;
+                    __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+                    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+                }
+                nagi_phx_sync_journal_quarantine(a);
             }
         }
         a->adev.ip_blocks[7].status.hw = false;
         break;
     case NAGI_PHX_STEP_MES:
-        if (!lost && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->hw_fini) {
+        if (lost) {
+            /* H4: hw_access_lost while MES was active -> quarantine MES DMA BOs & WB slots,
+             * forbid same-boot rebind, and record STEP_MES unwind failure! */
+            if (a->adev.ip_blocks[6].status.hw) {
+                nagi_phx_quarantine_mes_dma(a);
+                rc = NAGI_PHX_ERR_NOT_READY;
+            }
+        } else if (mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->hw_fini) {
             rc = mes_v11_0_ip_block.funcs->hw_fini(&blk);
             if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+            if (rc != NAGI_PHX_OK) {
+                nagi_phx_quarantine_mes_dma(a);
             }
         }
         a->adev.ip_blocks[6].status.hw = false;
         break;
     case NAGI_PHX_STEP_GFX:
         a->adev.no_hw_access = lost;
-        a->eop_irq_enabled = false;
+        if (!lost) {
+            /* H1: cleanly disable GFX EOP (type 0), Compute KCQ EOP (type 2), and VM fault IRQs
+             * via amdgpu_irq_put BEFORE tearing down GC hardware! */
+            if (a->compute_eop_irq_enabled && a->adev.gfx.eop_irq.funcs && a->adev.gfx.eop_irq.funcs->set) {
+                (void)amdgpu_irq_put(&a->adev, &a->adev.gfx.eop_irq, (unsigned)AMDGPU_CP_IRQ_COMPUTE_MEC1_PIPE0_EOP);
+            }
+            if (a->gfx_eop_irq_enabled && a->adev.gfx.eop_irq.funcs && a->adev.gfx.eop_irq.funcs->set) {
+                (void)amdgpu_irq_put(&a->adev, &a->adev.gfx.eop_irq, (unsigned)AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP);
+            }
+            if (a->vm_fault_irq_enabled && a->adev.gmc.vm_fault.funcs && a->adev.gmc.vm_fault.funcs->set) {
+                (void)amdgpu_irq_put(&a->adev, &a->adev.gmc.vm_fault, 0u);
+            }
+        }
+        a->gfx_eop_irq_enabled = false;
+        a->compute_eop_irq_enabled = false;
         a->vm_fault_irq_enabled = false;
+        for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+            __atomic_store_n(&a->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+        }
         if (lost) {
             /* M5 Rev 4 (H4/H8): hw_access_lost while GFX queues were active -> quarantine ring/MQD/WB
              * DMA BOs, forbid same-boot rebind, and record STEP_GFX unwind failure! */
@@ -382,10 +454,16 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
         break;
     case NAGI_PHX_STEP_GMC:
         if (!lost) {
+            if (a->vm_fault_irq_enabled && a->adev.gmc.vm_fault.funcs && a->adev.gmc.vm_fault.funcs->set) {
+                (void)amdgpu_irq_put(&a->adev, &a->adev.gmc.vm_fault, 0u);
+            }
+            a->vm_fault_irq_enabled = false;
             rc = gmc_v11_0_ip_funcs.hw_fini(&blk);
             if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
+        } else {
+            a->vm_fault_irq_enabled = false;
         }
         a->adev.ip_blocks[1].status.hw = false;
         break;
@@ -759,13 +837,25 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         rc = fail_start_at(adapter, NAGI_PHX_STEP_GMC, err);
         goto out;
     }
-    /* C-327: Read-back verify written MMHUB VMID0/VMID1 context registers before proceeding! */
+    /* C-327 + M4: Read-back verify written MMHUB VMID0/VMID1 context registers before proceeding;
+     * check cleanup hw_fini status and traps into unwind_failed_mask on failure! */
     rc = verify_mmhub_vm_context_readback(adapter);
     if (rc != NAGI_PHX_OK) {
         if (!nagi_phx_hw_access_lost(adapter)) {
+            uint32_t before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
             nagi_phx_unwind_enter(adapter);
-            (void)gmc_v11_0_ip_funcs.hw_fini(&blk);
+            int fini_rc = gmc_v11_0_ip_funcs.hw_fini(&blk);
             nagi_phx_unwind_leave(adapter);
+            if (fini_rc == NAGI_PHX_OK && __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                fini_rc = __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE);
+            }
+            if (fini_rc != NAGI_PHX_OK) {
+                adapter->journal.unwind_failed_mask |= (1u << (uint32_t)NAGI_PHX_STEP_GMC);
+                if (adapter->journal.first_cleanup_step < 0) {
+                    adapter->journal.first_cleanup_step = (int32_t)NAGI_PHX_STEP_GMC;
+                    adapter->journal.first_cleanup_error = fini_rc;
+                }
+            }
         }
         rc = fail_start_at(adapter, NAGI_PHX_STEP_GMC, rc);
         goto out;
@@ -843,7 +933,8 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     adapter->adev.ip_blocks[4].status.hw = true;
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_SMU);
 
-    /* Step 7: GFXHUB 3.0 init & gart_enable (once, with readback + VMID0 TLB flush check BEFORE CP start!). */
+    /* Step 7: GFXHUB 3.0 init & gart_enable (once, with readback + direct VMID0 ENG17 TLB flush
+     * check BEFORE CP start for BOTH M4 and M5 modes per C-327 & Rev 5 s. 1.1!). */
     adapter->pci_dev.tlb_flush_err = 0;
     adapter->pci_dev.gfxhub_gart_enabled = false;
     adapter->adev.gfxhub.funcs->init(&adapter->adev);
@@ -852,6 +943,13 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         adapter->pci_dev.gfxhub_gart_enabled = true;
         /* C-327: Read-back verify written GFXHUB VMID0/VMID1 context registers before CP starts! */
         rc = verify_gfxhub_vm_context_readback(adapter);
+    }
+    if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        /* H2 (C-327 / Rev 5 s. 1.1): direct GFXHUB VMID0 ENG17 TLB flush verified BEFORE CP start! */
+        rc = nagi_phx_addr_flush_gpu_tlb(adapter, 0u, NAGI_PHX_HUB_GFX0, 17u);
+        if (rc == NAGI_PHX_OK && adapter->pci_dev.tlb_flush_err != 0) {
+            rc = NAGI_PHX_ERR_TIMEOUT;
+        }
     }
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         bool was_trapped = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE);
@@ -879,14 +977,16 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
 
     /* Steps 8..10 (M5): GC 11.0.1 hw_init -> MES 11.0 hw_init -> SDMA 6.0.1 hw_init. */
     if (adapter->inv.enable_m5_runtime) {
-        /* M5 Rev 5 (L1): Verify RLC BOOTLOAD_COMPLETE == 1 AND idle CP (regCP_STAT == 0)
-         * separately after PSP AUTOLOAD_RLC + SMU IMU power-up, BEFORE starting CP! */
+        /* M5 Rev 5 (L1) + M1: Verify RLC BOOTLOAD_COMPLETE == 1 AND idle CP (regCP_STAT == 0)
+         * separately after PSP AUTOLOAD_RLC + SMU IMU power-up using bounded PASSIVE ms-scale
+         * polling (~100 ms with sleep_ms(1) after initial 16 us spin), BEFORE starting CP! */
         {
             struct amdgpu_device *adev = &adapter->adev;
             uint32_t before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
             uint32_t boot_st = 0u;
             bool boot_ok = false;
-            for (uint32_t poll = 0u; poll < 16u; poll++) {
+            bool cp_idle = false;
+            for (uint32_t poll = 0u; poll < 116u; poll++) {
                 boot_st = RREG32_SOC15(GC, 0, regRLC_RLCS_BOOTLOAD_STATUS_gc_11_0_1);
                 if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                     rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, nagi_phx_first_or_last_error(adapter));
@@ -896,18 +996,38 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
                     boot_ok = true;
                     break;
                 }
-                udelay(1);
+                if (poll < 16u) {
+                    udelay(1);
+                } else if (adapter->ops.sleep_ms) {
+                    adapter->ops.sleep_ms(adapter->ops.ctx, 1u);
+                } else {
+                    udelay(1);
+                }
             }
             if (!boot_ok) {
                 rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, NAGI_PHX_ERR_TIMEOUT);
                 goto out;
             }
-            if (RREG32_SOC15(GC, 0, regCP_STAT) != 0u) {
-                rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, NAGI_PHX_ERR_BUSY);
-                goto out;
+            for (uint32_t poll = 0u; poll < 66u; poll++) {
+                uint32_t cp_st = RREG32_SOC15(GC, 0, regCP_STAT);
+                if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                    rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, nagi_phx_first_or_last_error(adapter));
+                    goto out;
+                }
+                if (cp_st == 0u) {
+                    cp_idle = true;
+                    break;
+                }
+                if (poll < 16u) {
+                    udelay(1);
+                } else if (adapter->ops.sleep_ms) {
+                    adapter->ops.sleep_ms(adapter->ops.ctx, 1u);
+                } else {
+                    udelay(1);
+                }
             }
-            if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
-                rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, nagi_phx_first_or_last_error(adapter));
+            if (!cp_idle) {
+                rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, NAGI_PHX_ERR_BUSY);
                 goto out;
             }
         }
@@ -919,11 +1039,28 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         }
         rc = gfx_v11_0_ip_block.funcs->hw_init(&blk);
         if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-            /* M5 Rev 4 (H7/H6): enable & verify EOP + VM fault IRQs right after GC hw_init! */
+            /* M5 Rev 4/5 (H1/H7/H6): enable & verify BOTH GFX (type 0) AND Compute KCQ (type 2)
+             * EOP IRQs plus VM fault IRQs right after GC hw_init, tracking per-ring state! */
             if (adapter->adev.gfx.eop_irq.funcs && adapter->adev.gfx.eop_irq.funcs->set) {
-                rc = amdgpu_irq_get(&adapter->adev, &adapter->adev.gfx.eop_irq, 0u);
+                rc = amdgpu_irq_get(&adapter->adev, &adapter->adev.gfx.eop_irq,
+                                    (unsigned)AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP);
                 if (rc == 0) {
-                    adapter->eop_irq_enabled = true;
+                    adapter->gfx_eop_irq_enabled = true;
+                    if (adapter->adev.gfx.gfx_ring[0].idx < AMDGPU_MAX_RINGS) {
+                        __atomic_store_n(&adapter->ring_irq[adapter->adev.gfx.gfx_ring[0].idx].eop_irq_enabled,
+                                         true, __ATOMIC_RELEASE);
+                    }
+                }
+                if (rc == 0 && adapter->adev.gfx.num_compute_rings > 0) {
+                    rc = amdgpu_irq_get(&adapter->adev, &adapter->adev.gfx.eop_irq,
+                                        (unsigned)AMDGPU_CP_IRQ_COMPUTE_MEC1_PIPE0_EOP);
+                    if (rc == 0) {
+                        adapter->compute_eop_irq_enabled = true;
+                        if (adapter->adev.gfx.compute_ring[0].idx < AMDGPU_MAX_RINGS) {
+                            __atomic_store_n(&adapter->ring_irq[adapter->adev.gfx.compute_ring[0].idx].eop_irq_enabled,
+                                             true, __ATOMIC_RELEASE);
+                        }
+                    }
                 }
             }
             if (rc == 0 && adapter->adev.gmc.vm_fault.funcs && adapter->adev.gmc.vm_fault.funcs->set) {
@@ -937,6 +1074,25 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
             int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
                           ? nagi_phx_first_or_last_error(adapter)
                           : rc;
+            if (!nagi_phx_hw_access_lost(adapter)) {
+                if (adapter->compute_eop_irq_enabled && adapter->adev.gfx.eop_irq.funcs && adapter->adev.gfx.eop_irq.funcs->set) {
+                    (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.gfx.eop_irq,
+                                         (unsigned)AMDGPU_CP_IRQ_COMPUTE_MEC1_PIPE0_EOP);
+                }
+                if (adapter->gfx_eop_irq_enabled && adapter->adev.gfx.eop_irq.funcs && adapter->adev.gfx.eop_irq.funcs->set) {
+                    (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.gfx.eop_irq,
+                                         (unsigned)AMDGPU_CP_IRQ_GFX_ME0_PIPE0_EOP);
+                }
+                if (adapter->vm_fault_irq_enabled && adapter->adev.gmc.vm_fault.funcs && adapter->adev.gmc.vm_fault.funcs->set) {
+                    (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.gmc.vm_fault, 0u);
+                }
+            }
+            adapter->gfx_eop_irq_enabled = false;
+            adapter->compute_eop_irq_enabled = false;
+            adapter->vm_fault_irq_enabled = false;
+            for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+                __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+            }
             rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, err);
             goto out;
         }
@@ -1194,6 +1350,8 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
+    /* M3: drain any deferred vm_fault_work BEFORE taking gfxoff_lock for Mode 2 reset! */
+    nagi_phx_drain_all_works(adapter);
     gfxoff_lock(adapter);
     /* ADR 0022: zero MMIO reads or writes while adapter has lost hardware access (D3 / HIBERNATE). */
     if (nagi_phx_hw_access_lost(adapter)) {
@@ -1214,8 +1372,12 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     adapter->started = false;
     adapter->smu_gfxoff_disallowed = false;
     adapter->gfxoff_refcount = 0u;
-    adapter->eop_irq_enabled = false;
+    adapter->gfx_eop_irq_enabled = false;
+    adapter->compute_eop_irq_enabled = false;
     adapter->vm_fault_irq_enabled = false;
+    for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+        __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+    }
     adapter->pci_dev.gfxhub_gart_enabled = false;
     if (!nagi_phx_hw_access_lost(adapter)) {
         nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_UNKNOWN);

@@ -1090,6 +1090,7 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
             bool is_longlong = false;
             bool is_size_t = false;
             bool is_short = false;
+            bool is_char = false;
             bool has_prec = false;
             size_t prec = 0u;
             p++;
@@ -1120,10 +1121,12 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
                 is_size_t = true;
                 p++;
             } else if (*p == 'h') {
-                is_short = true;
                 p++;
                 if (*p == 'h') {
+                    is_char = true;
                     p++;
+                } else {
+                    is_short = true;
                 }
             }
             if (*p == 's') {
@@ -1153,7 +1156,9 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
                                                : (is_size_t ? (int64_t)va_arg(ap, ssize_t)
                                                             : (is_long ? (int64_t)va_arg(ap, long)
                                                                        : (int64_t)va_arg(ap, int)));
-                    if (is_short) {
+                    if (is_char) {
+                        sval = (int8_t)sval;
+                    } else if (is_short) {
                         sval = (int16_t)sval;
                     }
                     if (sval < 0) {
@@ -1170,7 +1175,9 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
                                        : (is_size_t ? (uint64_t)va_arg(ap, size_t)
                                                     : (is_long ? (uint64_t)va_arg(ap, unsigned long)
                                                                : (uint64_t)va_arg(ap, unsigned int)));
-                    if (is_short) {
+                    if (is_char) {
+                        uval &= 0xFFULL;
+                    } else if (is_short) {
                         uval &= 0xFFFFULL;
                     }
                 }
@@ -1206,7 +1213,9 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap)
                                        : (is_size_t ? (uint64_t)va_arg(ap, size_t)
                                                     : (is_long ? (uint64_t)va_arg(ap, unsigned long)
                                                                : (uint64_t)va_arg(ap, unsigned int)));
-                    if (is_short) {
+                    if (is_char) {
+                        uval &= 0xFFULL;
+                    } else if (is_short) {
                         uval &= 0xFFFFULL;
                     }
                     hex = (*p == 'X') ? "0123456789ABCDEF" : "0123456789abcdef";

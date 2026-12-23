@@ -586,6 +586,7 @@ def main() -> int:
         "nagi_phx_addr_flush_hdp_device",
         "nagi_phx_addr_flush_hdp_direct",
         "nagi_phx_addr_mc2pa",
+        "nagi_phx_addr_validate_contiguous_dma_pages",
         "nagi_phx_fw_list",
         "nagi_phx_fw_enumerate_rlc",
         "nagi_phx_fw_plan_staging",

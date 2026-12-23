@@ -841,6 +841,14 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     /* 3. Create KM ring via compiled psp_v13_0_4_ring_create. */
     rc = psp->funcs->ring_create(psp, PSP_RING_TYPE__KM);
     if (rc != 0) {
+        /* H4: ring_create may have programmed C2PMSG_69/70/64 with adev->firmware.rbuf before
+         * timing out/failing — quarantine rbuf and forbid same-boot rebind instead of freeing it
+         * while PSP hardware may still read it! */
+        if (adev->firmware.rbuf) {
+            nagi_phx_quarantine_tracked_bo(a, adev->firmware.rbuf);
+            __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+            nagi_phx_sync_journal_quarantine(a);
+        }
         goto err_fail;
     }
     a->psp_ring_active = true;

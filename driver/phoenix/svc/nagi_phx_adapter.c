@@ -1150,6 +1150,7 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     mutex_init(&a->queue_submit_mutex[0]);
     mutex_init(&a->queue_submit_mutex[1]);
     mutex_init(&a->queue_submit_mutex[2]);
+    mutex_init(&a->queue_submit_mutex[3]);
     mutex_init(&adev->srbm_mutex);
     mutex_init(&adev->mes.mutex_hidden);
     mutex_init(&adev->gfx.mec.reset_mutex);

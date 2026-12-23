@@ -1014,27 +1014,33 @@ void nagi_phx_vm_fault_work_handler(struct work_struct *w)
     if (drained == 0u || nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a)) {
         return;
     }
-    if (saw_gfxhub && nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON) {
-        struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_GFXHUB(0)];
-        if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
-            (void)amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
-            a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
-            if (!nagi_phx_forward_op_blocked(a)) {
-                u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
-                amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
+    /* M3: Serialize GFXOFF / Mode 2 / stop power-state transitions against deferred GC/GFXHUB MMIO
+     * by holding nagi_phx_gfxoff_lock across the power check and fault register read/clear! */
+    nagi_phx_gfxoff_lock(a);
+    if (!nagi_phx_hw_access_lost(a) && !nagi_phx_forward_op_blocked(a)) {
+        if (saw_gfxhub && nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON) {
+            struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_GFXHUB(0)];
+            if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
+                (void)amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+                a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+                if (!nagi_phx_forward_op_blocked(a)) {
+                    u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
+                    amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
+                }
+            }
+        }
+        if (saw_mmhub && !nagi_phx_hw_access_lost(a) && !nagi_phx_forward_op_blocked(a)) {
+            struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_MMHUB0(0)];
+            if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
+                a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+                if (!nagi_phx_forward_op_blocked(a)) {
+                    u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
+                    amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
+                }
             }
         }
     }
-    if (saw_mmhub && !nagi_phx_hw_access_lost(a) && !nagi_phx_forward_op_blocked(a)) {
-        struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_MMHUB0(0)];
-        if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
-            a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
-            if (!nagi_phx_forward_op_blocked(a)) {
-                u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
-                amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
-            }
-        }
-    }
+    nagi_phx_gfxoff_unlock(a);
 }
 
 /* ---- Public Address Space Owner boundary API (nagi_phoenix_api.h) ---- */

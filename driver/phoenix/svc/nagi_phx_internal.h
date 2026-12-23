@@ -43,7 +43,8 @@ typedef struct NagiPhxRingIrqState {
     uint32_t last_matched_epoch;
     uint64_t last_irq_ts;
     bool     has_last_irq_ts;
-    uint8_t  pad[7];
+    bool     eop_irq_enabled;
+    uint8_t  pad[6];
 } NagiPhxRingIrqState;
 
 typedef struct NagiPhxVmFaultRecord {
@@ -226,16 +227,18 @@ struct NagiPhxAdapter {
     /* M5 off-stack PSP command buffer, MQD prop scratch, PSP load trace, ring drained WPTR, & fault counters. */
     struct psp_gfx_cmd_resp psp_cmd_buf;
     struct amdgpu_mqd_prop  mqd_prop_scratch;
+    struct amdgpu_job       submit_job[3];
     struct mutex            mqd_prop_mutex;
     struct mutex            kiq_producer_mutex;
-    struct mutex            queue_submit_mutex[3];
+    struct mutex            queue_submit_mutex[4];
     uint32_t                psp_load_log[NAGI_PHX_MAX_PSP_CMDS];
     uint32_t                psp_load_count;
     bool                    psp_autoload_issued;
     bool                    psp_ring_active;
     bool                    m5_sw_initialized;
     bool                    smu_gfxoff_disallowed;
-    bool                    eop_irq_enabled;
+    bool                    gfx_eop_irq_enabled;
+    bool                    compute_eop_irq_enabled;
     bool                    vm_fault_irq_enabled;
     bool                    mes_cap_legacy_map;
     bool                    mes_cap_hw_rsrc_1;
@@ -245,6 +248,7 @@ struct NagiPhxAdapter {
     uint32_t                external_rev_id;
     uint32_t                mes_doorbell_reserved_bytes;
     uint32_t                quarantined_bos;
+    uint64_t                ring_committed_wptr[AMDGPU_MAX_RINGS];
     uint64_t                ring_drained_wptr[AMDGPU_MAX_RINGS];
     NagiPhxRingIrqState     ring_irq[AMDGPU_MAX_RINGS];
     NagiPhxVmFaultRecord    vm_faults[NAGI_PHX_MAX_VM_FAULTS];
@@ -269,6 +273,15 @@ struct NagiPhxAdapter {
     /* Wrapped MMHUB ops enforcing pre-hub GART recovery refusal without modifying gmc_v11_0.c. */
     struct amdgpu_mmhub_funcs        mmhub_funcs_wrapped;
     const struct amdgpu_mmhub_funcs *mmhub_funcs_orig;
+
+    /* Per-adapter scratch for C-346 emit_fence sequence-flicker verification (zero globals, zero stack). */
+    struct amdgpu_ring_funcs         c346_ring_funcs;
+    void (*c346_orig_emit_fence)(struct amdgpu_ring *ring, u64 addr, u64 seq, unsigned flags);
+    uint32_t                         c346_queue_type;
+    uint32_t                         c346_seen_seq;
+    bool                             c346_called;
+    bool                             c346_inject_trap;
+    uint8_t                          c346_pad[6];
 };
 
 /* Recover adapter from struct amdgpu_device * (always valid when adev belongs to an adapter). */
@@ -313,6 +326,25 @@ static inline bool nagi_phx_hw_access_lost(const NagiPhxAdapter *a)
 }
 
 /* Reviewed unwind scope brackets (PASSIVE_LEVEL thread-scoped, zero scope_syms dependency). */
+static inline void nagi_phx_gfxoff_lock(NagiPhxAdapter *a)
+{
+    uint32_t expected = 0u;
+    while (!__atomic_compare_exchange_n(&a->gfxoff_busy, &expected, 1u,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+        expected = 0u;
+        if (a->ops.sleep_ms) {
+            a->ops.sleep_ms(a->ops.ctx, 1u);
+        } else {
+            __asm__ __volatile__("pause" : : : "memory");
+        }
+    }
+}
+
+static inline void nagi_phx_gfxoff_unlock(NagiPhxAdapter *a)
+{
+    __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+}
+
 static inline void nagi_phx_unwind_enter(NagiPhxAdapter *a)
 {
     uint64_t tid;

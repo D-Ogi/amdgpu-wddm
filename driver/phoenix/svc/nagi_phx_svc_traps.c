@@ -408,6 +408,30 @@ int nagi_phx_check_unimplemented_trap(NagiPhxAdapter *adapter, const char *symbo
     return rc;
 }
 
+/* C-346 probe wrapper: observes public nagi_phx_queue_read_fence() DURING emit_fence
+ * (before commit) and optionally injects a pre-commit trap to prove zero 1->2->1 flicker! */
+static void c346_probe_emit_fence(struct amdgpu_ring *ring, u64 addr, u64 seq, unsigned flags)
+{
+    NagiPhxAdapter *a = (ring && ring->adev) ? nagi_phx_from_adev(ring->adev) : NULL;
+    if (a) {
+        uint32_t comp = 0u, sub = 0u;
+        (void)nagi_phx_queue_read_fence(a, a->c346_queue_type, &comp, &sub);
+        a->c346_seen_seq = sub;
+        a->c346_called = true;
+        if (a->c346_orig_emit_fence) {
+            a->c346_orig_emit_fence(ring, addr, seq, flags);
+        }
+        if (a->c346_inject_trap) {
+            (void)nagi_phx_record_trap(a, "c346_emit_fence_precommit_fault", NAGI_PHX_ERR_IO);
+        }
+    }
+}
+
+static u64 c352_mock_get_rptr(struct amdgpu_ring *ring)
+{
+    return ring ? (u64)ring->rptr_offs : 0ULL;
+}
+
 /* Public M5 runtime verification hook for internal promoted services (host tests only). */
 int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                               const char *case_name,
@@ -877,9 +901,12 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         adapter->adev.gfx.is_poweron = saved_on;
         adapter->pci_dev.gfxoff_ctrl_err = 0;
     } else if (nagi_phx_strcmp(case_name, "test_paired_ib_gate") == 0) {
-        /* H7/H6: arg0==0 -> GFX ring paired IB gate; arg0==1 -> poll-wins-first + EOP IRQ sets signaled_by_irq. */
+        /* H1/H7/M2: arg0==0 -> GFX KGQ paired IB gate; arg0==2 -> Compute KCQ paired IB gate;
+         * arg0==1 -> poll-wins-first + EOP IRQ sets signaled_by_irq. */
         if (arg0 == 0u) {
             rc = nagi_phx_ring_test_ib_paired(adapter, &adapter->adev.gfx.gfx_ring[0], 50L);
+        } else if (arg0 == 2u) {
+            rc = nagi_phx_ring_test_ib_paired(adapter, &adapter->adev.gfx.compute_ring[0], 50L);
         } else {
             struct amdgpu_ring *ring = &adapter->adev.gfx.gfx_ring[0];
             struct amdgpu_ib ib;
@@ -951,15 +978,215 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
             int r_sched = amdgpu_ib_schedule(ring, 1u, &ib, NULL, NULL);
             ring->max_dw = saved_max_dw;
             bool ok3 = (r_sched == -ENOMEM && ring->wptr == saved_wptr && ring->fence_drv.sync_seq == saved_seq);
-            rc = (ok1 && ok2 && ok3) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+            /* 4. C1 + H5: Verify post-16-IB-commit count_dw == 0 so subsequent alloc+undo NEVER rewinds
+             *    past committed GFX frames, AND verify 0-dword drift across circular ring wrap! */
+            struct amdgpu_ring *gring = &adapter->adev.gfx.gfx_ring[0];
+            bool ok4 = false;
+            if (gring->ring && gring->buf_mask >= 63u) {
+                uint64_t g_saved_wptr = gring->wptr;
+                uint64_t g_saved_drained = (gring->idx < AMDGPU_MAX_RINGS) ? adapter->ring_drained_wptr[gring->idx] : 0ULL;
+                uint32_t g_saved_seq = gring->fence_drv.sync_seq;
+                bool post_commit_zero = (gring->count_dw == 0);
+                /* Alloc + write + undo right after prior 16-IB commit: must keep wptr == g_saved_wptr! */
+                if (gring->idx < AMDGPU_MAX_RINGS) {
+                    adapter->ring_drained_wptr[gring->idx] = gring->wptr;
+                }
+                int r_post = amdgpu_ring_alloc(gring, 16u);
+                amdgpu_ring_insert_nop(gring, 6u);
+                amdgpu_ring_undo(gring);
+                bool ok_post_undo = (r_post == 0 && gring->wptr == g_saved_wptr && gring->count_dw == 0);
+
+                /* Circular ring wrap test: position wptr 4 dwords before buf_mask boundary! */
+                uint64_t wrap_wptr = (uint64_t)gring->buf_mask - 3ULL;
+                gring->wptr = wrap_wptr;
+                if (gring->idx < AMDGPU_MAX_RINGS) {
+                    adapter->ring_drained_wptr[gring->idx] = wrap_wptr;
+                }
+                int r_wrap_fail = amdgpu_ring_alloc(gring, gring->max_dw + 64u);
+                bool ok_wrap_refuse = (r_wrap_fail == -ENOMEM && gring->wptr == wrap_wptr &&
+                                       gring->fence_drv.sync_seq == g_saved_seq);
+                int r_wrap_ok = amdgpu_ring_alloc(gring, 16u);
+                amdgpu_ring_insert_nop(gring, 10u); /* Crosses buf_mask boundary! */
+                amdgpu_ring_undo(gring);
+                bool ok_wrap_undo = (r_wrap_ok == 0 && gring->wptr == wrap_wptr &&
+                                     gring->count_dw == 0 && gring->fence_drv.sync_seq == g_saved_seq);
+
+                gring->wptr = g_saved_wptr;
+                if (gring->idx < AMDGPU_MAX_RINGS) {
+                    adapter->ring_drained_wptr[gring->idx] = g_saved_drained;
+                }
+                ok4 = (post_commit_zero && ok_post_undo && ok_wrap_refuse && ok_wrap_undo);
+            }
+            rc = (ok1 && ok2 && ok3 && ok4) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_sync_seq_no_flicker") == 0) {
+        /* C-346: prove public sequence reader NEVER sees uncommitted 1->2->1 during emit_fence
+         * or on pre-commit abort on BOTH job submit (nagi_phx_queue_submit_ibs) AND self-test
+         * (amdgpu_ib_schedule) paths, and sees prev+1 ONLY after clean commit! */
+        struct amdgpu_ring *gring = &adapter->adev.gfx.gfx_ring[0];
+        struct amdgpu_ring *cring = &adapter->adev.gfx.compute_ring[0];
+        if (!gring->ring || !gring->funcs || !cring->ring || !cring->funcs) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            bool ok_submit_abort = false, ok_submit_commit = false, ok_ib_abort = false;
+            const struct amdgpu_ring_funcs *orig_gf = gring->funcs;
+            const struct amdgpu_ring_funcs *orig_cf = cring->funcs;
+            NagiPhxIbDesc ibd = { 0x000000F405000000ULL, 8u, 0u };
+            uint32_t comp = 0u, sub_before = 0u, sub_after = 0u, out_seq = 0u;
+            uint64_t w_before;
+
+            /* Path A1: nagi_phx_queue_submit_ibs pre-commit trap during emit_fence */
+            if (gring->idx < AMDGPU_MAX_RINGS) {
+                adapter->ring_drained_wptr[gring->idx] = gring->wptr;
+            }
+            w_before = gring->wptr;
+            (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_GFX, &comp, &sub_before);
+            adapter->c346_ring_funcs = *orig_gf;
+            adapter->c346_orig_emit_fence = orig_gf->emit_fence;
+            adapter->c346_ring_funcs.emit_fence = c346_probe_emit_fence;
+            adapter->c346_queue_type = NAGI_PHX_QUEUE_GFX;
+            adapter->c346_seen_seq = 0xFFFFFFFFu;
+            adapter->c346_called = false;
+            adapter->c346_inject_trap = true;
+            gring->funcs = &adapter->c346_ring_funcs;
+            int r_sa = nagi_phx_queue_submit_ibs(adapter, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ibd, 1u, &out_seq);
+            gring->funcs = orig_gf;
+            nagi_phx_clear_trap_state(adapter);
+            (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_GFX, &comp, &sub_after);
+            ok_submit_abort = (r_sa < 0 && adapter->c346_called &&
+                               adapter->c346_seen_seq == sub_before &&
+                               sub_after == sub_before &&
+                               gring->wptr == w_before);
+
+            /* Path A2: nagi_phx_queue_submit_ibs normal commit (uncommitted during emit_fence, +1 after commit!) */
+            adapter->c346_seen_seq = 0xFFFFFFFFu;
+            adapter->c346_called = false;
+            adapter->c346_inject_trap = false;
+            gring->funcs = &adapter->c346_ring_funcs;
+            int r_sc = nagi_phx_queue_submit_ibs(adapter, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ibd, 1u, &out_seq);
+            gring->funcs = orig_gf;
+            (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_GFX, &comp, &sub_after);
+            ok_submit_commit = (r_sc == NAGI_PHX_OK && adapter->c346_called &&
+                                adapter->c346_seen_seq == sub_before &&
+                                sub_after == (sub_before + 1u) && out_seq == sub_after);
+
+            /* Path B: amdgpu_ib_schedule (self-test / direct IB path) pre-commit trap during emit_fence */
+            if (cring->idx < AMDGPU_MAX_RINGS) {
+                adapter->ring_drained_wptr[cring->idx] = cring->wptr;
+            }
+            w_before = cring->wptr;
+            uint32_t live_before = adapter->live_resources;
+            (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_COMPUTE, &comp, &sub_before);
+            adapter->c346_ring_funcs = *orig_cf;
+            adapter->c346_orig_emit_fence = orig_cf->emit_fence;
+            adapter->c346_ring_funcs.emit_fence = c346_probe_emit_fence;
+            adapter->c346_queue_type = NAGI_PHX_QUEUE_COMPUTE;
+            adapter->c346_seen_seq = 0xFFFFFFFFu;
+            adapter->c346_called = false;
+            adapter->c346_inject_trap = true;
+            cring->funcs = &adapter->c346_ring_funcs;
+            {
+                struct amdgpu_ib ib;
+                struct dma_fence *f = NULL;
+                memset(&ib, 0, sizeof(ib));
+                ib.gpu_addr = 0x000000F405000000ULL;
+                ib.length_dw = 8u;
+                int r_ib = amdgpu_ib_schedule(cring, 1u, &ib, NULL, &f);
+                cring->funcs = orig_cf;
+                nagi_phx_clear_trap_state(adapter);
+                (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_COMPUTE, &comp, &sub_after);
+                ok_ib_abort = (r_ib < 0 && f == NULL && adapter->c346_called &&
+                               adapter->c346_seen_seq == sub_before &&
+                               sub_after == sub_before &&
+                               cring->wptr == w_before &&
+                               adapter->live_resources == live_before);
+            }
+            rc = (ok_submit_abort && ok_submit_commit && ok_ib_abort) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_ring_alloc_rptr_32bit_wrap") == 0) {
+        /* C-352: 32-bit wrapped hw_rptr >= ring_dw (e.g. wptr=drained=(1ULL<<32)+2048, hw_rptr=2048,
+         * ring_dw=2048, ndw=256) MUST succeed with used_dw==0, while full-ring boundary delta32==ring_dw
+         * MUST fail closed with -ENOSPC! */
+        struct amdgpu_ring *gring = &adapter->adev.gfx.gfx_ring[0];
+        if (!gring->ring || !gring->funcs || gring->idx >= AMDGPU_MAX_RINGS) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            const struct amdgpu_ring_funcs *orig_gf = gring->funcs;
+            uint64_t s_wptr = gring->wptr, s_wptr_old = gring->wptr_old, s_ptr_mask = gring->ptr_mask;
+            uint64_t s_drained = adapter->ring_drained_wptr[gring->idx];
+            int s_count_dw = gring->count_dw;
+            unsigned s_ring_size = gring->ring_size, s_buf_mask = gring->buf_mask;
+            unsigned s_max_dw = gring->max_dw;
+            uint32_t s_rptr_offs = gring->rptr_offs;
+
+            adapter->c346_ring_funcs = *orig_gf;
+            adapter->c346_ring_funcs.get_rptr = c352_mock_get_rptr;
+            adapter->c346_ring_funcs.align_mask = 0u;
+            adapter->c346_ring_funcs.begin_use = NULL;
+            adapter->c346_ring_funcs.end_use = NULL;
+            gring->funcs = &adapter->c346_ring_funcs;
+            gring->ring_size = 2048u * 4u;
+            gring->buf_mask = 2047u;
+            gring->ptr_mask = ~0ULL;
+            gring->max_dw = 1024u;
+            gring->count_dw = 0;
+
+            /* 1. Exact C-352 empty ring after 32-bit wrap: hw_rptr == ring_dw == 2048 -> MUST succeed! */
+            gring->wptr = (1ULL << 32) + 2048ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], (1ULL << 32) + 2048ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 2048u;
+            int r1 = amdgpu_ring_alloc(gring, 256u);
+            if (r1 == 0) amdgpu_ring_undo(gring);
+
+            /* 2. Full-ring boundary: delta32 == ring_dw (2048) -> MUST reject with -ENOSPC! */
+            gring->wptr = (1ULL << 32) + 6144ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], (1ULL << 32) + 5120ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 4096u;
+            int r2 = amdgpu_ring_alloc(gring, 1u);
+
+            /* 3. Near-full boundary: delta32 == 1792 -> ndw=256 fails (-ENOSPC), ndw=255 succeeds! */
+            gring->wptr = (1ULL << 32) + 5888ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], (1ULL << 32) + 5120ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 4096u;
+            int r3_full = amdgpu_ring_alloc(gring, 256u);
+            int r3_ok = amdgpu_ring_alloc(gring, 255u);
+            if (r3_ok == 0) amdgpu_ring_undo(gring);
+
+            /* 4. Modular [0, ring_dw) hw_rptr after 32-bit wrap -> used_dw clamped >= wptr-drained. */
+            gring->wptr = (1ULL << 32) + 2060ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], (1ULL << 32) + 2050ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 10u;
+            int r4 = amdgpu_ring_alloc(gring, 256u);
+            if (r4 == 0) amdgpu_ring_undo(gring);
+
+            /* 5. Stale/invalid hw_rptr >= ring_dw with delta32 > ring_dw -> fail closed (-ENOSPC). */
+            gring->wptr = (1ULL << 32) + 2048ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], (1ULL << 32) + 2048ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 4096u;
+            int r5 = amdgpu_ring_alloc(gring, 1u);
+
+            gring->funcs = orig_gf;
+            gring->wptr = s_wptr;
+            gring->wptr_old = s_wptr_old;
+            gring->count_dw = s_count_dw;
+            gring->ring_size = s_ring_size;
+            gring->buf_mask = s_buf_mask;
+            gring->ptr_mask = s_ptr_mask;
+            gring->max_dw = s_max_dw;
+            gring->rptr_offs = s_rptr_offs;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], s_drained, __ATOMIC_RELEASE);
+            rc = (r1 == 0 && r2 == -ENOSPC && r3_full == -ENOSPC && r3_ok == 0 &&
+                  r4 == 0 && r5 == -ENOSPC) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
         }
     } else if (nagi_phx_strcmp(case_name, "test_vsnprintf_ext") == 0) {
-        /* M7: verify %p, %zu, %hu, %.3s in freestanding vsnprintf. */
+        /* M7 + L2: verify %p, %zu, %hu, %.3s, AND distinct 8-bit %hhd/%hhu/%hhx in freestanding vsnprintf! */
         char buf[128];
         void *ptr = (void *)(uintptr_t)0x1234ABCDu;
-        int n = snprintf(buf, sizeof(buf), "p=%p zu=%zu hu=%hu s=%.3s",
-                         ptr, (size_t)4096u, (unsigned short)65000u, "phoenix");
-        bool ok = (n > 0 && nagi_phx_strcmp(buf, "p=0x1234abcd zu=4096 hu=65000 s=pho") == 0);
+        int n = snprintf(buf, sizeof(buf), "p=%p zu=%zu hu=%hu s=%.3s hhd=%hhd hhu=%hhu hhx=%hhx",
+                         ptr, (size_t)4096u, (unsigned short)65000u, "phoenix",
+                         0x1FF, 0x1ABu, 0x1ABu);
+        bool ok = (n > 0 &&
+                   nagi_phx_strcmp(buf, "p=0x1234abcd zu=4096 hu=65000 s=pho hhd=-1 hhu=171 hhx=ab") == 0);
         if (out_val) {
             *out_val = (uint32_t)n;
         }

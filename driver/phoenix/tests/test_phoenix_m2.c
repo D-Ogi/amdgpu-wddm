@@ -44,6 +44,7 @@ typedef struct FakeHost {
     uint32_t  smu_msg_reg;
     uint32_t  smu_resp_reg;
     uint32_t  mmhub_base1;
+    uint32_t  gc_base0;
     uint32_t  smu_msg_writes;
     bool      smu_fail;
     uint64_t  fake_ns;
@@ -279,6 +280,12 @@ static uint32_t host_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
     /* MMHUB ENG17 GART flush ACK (used inside gmc_v11_0_gart_enable for VMID 0): respond to bit 0 once written. */
     if (!h->tlb_ack_enable && !h->withhold_tlb_ack && dword_off == (h->mmhub_base1 + 0x0786u) &&
         (h->regs[h->mmhub_base1 + 0x0774u] & 0x00F80001u) == 0x00F80001u) {
+        val |= 1u;
+    }
+    /* GFXHUB ENG17 GART flush ACK (used in STEP_GFXHUB direct VMID0 TLB flush before CP start): respond once written. */
+    if (!h->tlb_ack_enable && !h->withhold_tlb_ack && h->gc_base0 != 0u &&
+        dword_off == (h->gc_base0 + 0x16CEu) &&
+        (h->regs[h->gc_base0 + 0x16BCu] & 0x00F80001u) == 0x00F80001u) {
         val |= 1u;
     }
     /* Strict TLB ACK: only respond on the exact expected ACK register after a real PTE/PDE invalidation write. */
@@ -667,6 +674,7 @@ static void init_host_ops(FakeHost *h, NagiPhxHostOps *ops)
     h->smu_msg_reg  = 0x00016400u + 0x0282u;
     h->smu_resp_reg = 0x00016400u + 0x029Au;
     h->mmhub_base1  = 0x00024080u;
+    h->gc_base0     = 0x00001260u;
     h->regs[h->smu_resp_reg] = 1u; /* SMU idle/ready (SMU_RESP_OK) */
     ops->ctx = h;
     ops->alloc_zero = host_alloc_zero;
@@ -695,6 +703,7 @@ static void host_set_mp1_delta(FakeHost *h, uint32_t base_delta)
     h->smu_msg_reg  = 0x00016400u + base_delta + 0x0282u;
     h->smu_resp_reg = 0x00016400u + base_delta + 0x029Au;
     h->mmhub_base1  = 0x00024080u + base_delta;
+    h->gc_base0     = 0x00001260u + base_delta;
     h->regs[h->smu_resp_reg] = 1u;
 }
 
