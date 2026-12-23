@@ -12,8 +12,10 @@
 #   owner    an entry inside another one opens a second recording
 #   maps     the mappings of an earlier entry are missing in the recording
 #   begin    a recording takes the mappings over, and records the new ones a moment later
-#   end      a recording ends without the lock of the mappings, so between the two records of a new one
-#   unmap    an unmap is recorded before the lock, so a recording can begin with a mapping that is gone
+#   end      the two records of a mapping go into the recorder one by one, so a recording can end between them
+#   map      a mapping that a recording overtook is not in it
+#   again    a mapping that a recording overtook counts nowhere for a moment, so the recording can end without it
+#   unmap    an unmap that a recording overtook is not in it, so the mapping lives on in the recording
 #   borrow   an access of an interrupt or a DPC has the number of the thread below it
 #   count    the value of a read has as many bytes as Windows says, and not at most the length of the buffer
 #   place    the slot and the offset of a bus data read are one number
@@ -26,10 +28,14 @@
 #   unload   the unload of the driver does not wait for a thread of Windows that is still in the recorder
 #   init     the lock of the mappings gets its value with the switch, so after the first functions of DriverEntry
 #   name     a second recording of one entry in the same moment of the system clock wants the same file name
-#   late     a thread that enters the recorder after the end for one moment blocks all later recordings
+#   late     a read enters the recorder when the device answered, so a recording can end without it
+#   out      a write leaves the recorder before it goes out, so it can reach the device after the end of its recording
+#   after    an access that comes after the end keeps the buffer of the recording
+#   before   an entry runs while an access from before its recording still goes on
+#   missed   an access from before the recording that does not end in time does not count as a lost record
 #   quiet    an entry without a recording says nothing in the log
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','quiet')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -46,29 +52,35 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 }
 switch($Mutation) {
     'lost'    {$source=Edit $source '{ InterlockedIncrement(&g_Access.Lost); return; }' '{ return; }'}
-    'order'   {$source=Edit $source "    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
+    'order'   {$source=Edit $source "    AccessAdd(one, BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(one, BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
     'writers' {$source=Edit $source "until the driver is loaded again`");`n        return;`n" "until the driver is loaded again`");`n"}
     'inside'  {$source=Edit $source '(ULONG)(g_Access.Lost + inside)' '(ULONG)g_Access.Lost'}
     'kind'    {$source=Edit $source "    now = KeQueryPerformanceCounter(NULL);`n    record = &g_Access.Records[at];`n" "    record = &g_Access.Records[at];`n    record->Kind = Kind;`n    now = KeQueryPerformanceCounter(NULL);`n"}
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
     'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
-    'begin'   {$source=Edit $source "    InterlockedExchange(&g_Access.On, 1);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedExchange(&g_Access.On, 1);`n"}
-    'end'     {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)`n    InterlockedExchange(&g_Access.On, 0);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    InterlockedExchange(&g_Access.On, 0);`n"}
-    'unmap'   {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n    AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);`n" "    AccessAdd(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress());`n    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n"}
+    'begin'   {$source=Edit $source "    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n"}
+    'end'     {$source=Edit $source "        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress(), irql);`n" "        AccessLeave(one); one = AccessEnter();`n        AccessAdd(one, BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress());`n"}
+    'unmap'   {$source=Edit $source "    one = AccessEnterAgain(one);`n    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP," "    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP,"}
     'borrow'  {$source=Edit $source "Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())`n                         ? 0 : HandleToULong(PsGetCurrentThreadId())" 'HandleToULong(PsGetCurrentThreadId())'}
     'count'   {$source=Edit $source 'min(Came, Bytes)' 'Came'}
     'place'   {$source=Edit $source '(ULONGLONG)min(Slot, 0xFFFFu) << 16 | min(Offset, 0xFFFFu)' '(Slot + Offset)'}
     'gone'    {$source=Edit $source 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;' 'if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0; else if (g_Access.MapsLost != 0) g_Access.MapsLost--;'}
-    'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return status;`n" "    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    return (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
+    'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n" "    NTSTATUS status;`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
     'apcs'    {$writer=Edit $writer ' || KeAreAllApcsDisabled()' ''}
     'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}
     'init'    {$source=Edit $source "    KeInitializeSpinLock(&g_Access.MapLock);`n}`n" "}`n"; $source=Edit $source "    g_LabAccessRecord = Value == 1;`n" "    KeInitializeSpinLock(&g_Access.MapLock);`n    g_LabAccessRecord = Value == 1;`n"}
     'name'    {$writer=Edit $writer '++tries < 32' '++tries < 1'}
-    'late'    {$source=Edit $source 'if (WritersInside() != 0) {' 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) {'}
+    'late'    {$source=Edit $source "    LONG one = AccessEnter();`n    ULONG value = (READ_REGISTER_ULONG)(Register);`n" "    ULONG value = (READ_REGISTER_ULONG)(Register);`n    LONG one = AccessEnter();`n"}
+    'out'     {$source=Edit $source "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessLeave(one);`n" "    AccessLeave(one);`n    (WRITE_REGISTER_ULONG)(Register, Value);`n"}
+    'after'   {$source=Edit $source '& GATE_ALL_IN) != 0) {' '& (GATE_ALL_IN | GATE_ALL_OUT)) != 0) {'}
+    'before'  {$source=Edit $source "    InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);`n" ''}
+    'missed'  {$source=Edit $source 'InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);' '(void)StillGoingOn(GATE_ALL_OUT);'}
+    'map'     {$source=Edit $source "    one = AccessEnterAgain(one);`n    if (base != NULL) {`n" "    if (base != NULL) {`n"}
+    'again'   {$source=Edit $source "    again = AccessEnter();`n    AccessLeave(One);`n" "    AccessLeave(One);`n    again = AccessEnter();`n"}
     'quiet'   {$source=Edit $source "        GuardLog(`"access: no recording of %s, another one has the buffer`", Entry);`n" ''}
-    'unload'  {$source=Edit $source "    while (WritersInside() != 0) {}`n" ''}
+    'unload'  {$source=Edit $source "    while (StillGoingOn(GATE_ALL_IN | GATE_ALL_OUT) != 0) {}`n" ''}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"

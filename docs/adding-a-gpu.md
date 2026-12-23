@@ -103,7 +103,7 @@ Use it also to prove that a first start writes nothing outside of its list.
 | The file of a call | A different recording is open. The accesses of the call are in that recording. | `access: no recording of <call>, another one has the buffer` |
 | The file of a call | The driver gets no memory for the recording. | `access: no recording of <call>, no memory for it` |
 | The file of a call, or a part of it | The write of the file fails. | `access: <call> ...`, and the status after `file` is not 0 |
-| Accesses in a file | The recording has more than 262144 records, or a thread is still in the recorder a second or more after the end. | The same line, and the number before `lost` is not 0 |
+| Accesses in a file | The recording has more than 262144 records. Or an access from before the recording, or one of its own, does not end in a second or more. | The same line, and the number before `lost` is not 0 |
 | The address range of an older mapping | More than 128 mappings existed at the same time before the recording. | The same line, and the number before `mappings without a place` is not 0 |
 | The files of all later calls | A thread does not leave the recorder. | `access: a thread stays in the recorder, no more recordings until the driver is loaded again`. Each later call then has the first line of this table. |
 

@@ -70,20 +70,36 @@ static LONG recordedAtLoad;             /* the count when the last read came bac
 static unsigned storesTotal;
 static volatile LONG clockGate;         /* 1: a caller of the performance counter waits in it */
 static volatile LONG clockWaits;
-static BOOL openWhenWaited;             /* the next wait for a lock or in KeDelayExecutionThread opens the gate */
-static volatile LONG* writersInside;    /* the recorder's count of writers, to see a free under a writer */
-static enum { NO_ONE, COMES, INSIDE } late;     /* a writer that comes with the next line of the log, until the next wait */
-static void Waited(void)
+static volatile LONG deviceGate;        /* 1: an access waits at the device */
+static volatile LONG deviceWaits;
+static BOOL openWhenWaited;             /* the next wait for a lock or in KeDelayExecutionThread opens both gates */
+static BOOL atLog;                      /* an access comes to the device with the next line of the log */
+static void HoldRead(void);
+static volatile LONG* writersInside;    /* the recorder's count of accesses, to see a free under one of them */
+static void Waited(void) { if (openWhenWaited) { openWhenWaited = FALSE; clockGate = 0; deviceGate = 0; } }
+static void (*atClock)(void);           /* runs with the next record, before the recorder reads the clock for it */
+static void (*atLeave)(void);           /* runs when the next access has left the recorder */
+static LONG ExchangeAdd(volatile LONG* to, LONG value)
 {
-    if (openWhenWaited) { openWhenWaited = FALSE; clockGate = 0; }
-    if (late == INSIDE) { late = NO_ONE; InterlockedDecrement(writersInside); }
+    LONG before = InterlockedExchangeAdd(to, value);
+    if (atLeave != NULL && value < 0) { void (*body)(void) = atLeave; atLeave = NULL; body(); }
+    return before;
+}
+#undef InterlockedExchangeAdd
+#define InterlockedExchangeAdd(to, value) ExchangeAdd(to, value)
+static volatile LONG lockWaits;         /* 1: a thread came to a lock that another one has */
+static void AtTheDevice(void)
+{
+    if (!deviceGate) return;
+    InterlockedIncrement(&deviceWaits);
+    while (deviceGate) Sleep(0);
 }
 
-static void Loaded(void) { recordedAtLoad = recorded ? *recorded : 0; }
+static void Loaded(void) { AtTheDevice(); recordedAtLoad = recorded ? *recorded : 0; }
 static UCHAR READ_REGISTER_UCHAR(volatile UCHAR* r) { Loaded(); return *r; }
 static ULONG READ_REGISTER_ULONG(volatile ULONG* r) { Loaded(); return *r; }
 static ULONG64 READ_REGISTER_ULONG64(volatile ULONG64* r) { Loaded(); return *r; }
-static void Stored(void) { storesTotal++; recordedAtStore = recorded ? *recorded : 0; }
+static void Stored(void) { AtTheDevice(); storesTotal++; recordedAtStore = recorded ? *recorded : 0; }
 static void WRITE_REGISTER_UCHAR(volatile UCHAR* r, UCHAR v) { Stored(); *r = v; }
 static void WRITE_REGISTER_ULONG(volatile ULONG* r, ULONG v) { Stored(); *r = v; }
 static void WRITE_REGISTER_ULONG64(volatile ULONG64* r, ULONG64 v) { Stored(); *r = v; }
@@ -111,7 +127,7 @@ static NTSTATUS MmCopyMemory(PVOID target, MM_COPY_ADDRESS source, SIZE_T bytes,
 { (void)target; (void)source; (void)flags; Loaded(); copies++; *copied = NT_SUCCESS(copyAnswer) ? bytes : 0; return copyAnswer; }
 static void KeStallExecutionProcessor(ULONG us) { (void)us; stalls++; }
 static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode, BOOLEAN alertable, PLARGE_INTEGER interval)
-{ (void)mode; (void)alertable; (void)interval; sleeps++; Waited(); Sleep(clockGate ? 0 : 1); return STATUS_SUCCESS; }
+{ (void)mode; (void)alertable; (void)interval; sleeps++; Waited(); Sleep(clockGate || deviceGate ? 0 : 1); return STATUS_SUCCESS; }
 
 /* ---- the rest of the kernel ------------------------------------------------------------------------------------- */
 static BOOL poolFails;
@@ -147,6 +163,7 @@ static void PoolFree(void* p)
 static LARGE_INTEGER CounterRead(LARGE_INTEGER* frequency)
 {
     LARGE_INTEGER now;
+    if (atClock != NULL && frequency == NULL) { void (*body)(void) = atClock; atClock = NULL; body(); }
     if (clockGate && frequency == NULL) {
         InterlockedIncrement(&clockWaits);
         while (clockGate) Sleep(0);
@@ -171,7 +188,7 @@ static volatile LONG lockReady, lockTooEarly;       /* a lock that is taken befo
 static void LockTake(KSPIN_LOCK* l, KIRQL* old)
 {
     if (!lockReady) InterlockedIncrement(&lockTooEarly);
-    *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) { Waited(); YieldProcessor(); }
+    *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) { lockWaits = 1; Waited(); YieldProcessor(); }
 }
 #define KeAcquireSpinLock(l, old) LockTake(l, old)
 #define KeReleaseSpinLock(l, old) (void)(old, InterlockedExchange((volatile LONG*)(l), 0))
@@ -184,7 +201,7 @@ static void GuardLog(const char* format, ...)
 {
     va_list a;
     va_start(a, format); vsnprintf(lastLog, sizeof(lastLog), format, a); va_end(a);
-    if (late == COMES) { late = INSIDE; InterlockedIncrement(writersInside); }
+    if (atLog) { atLog = FALSE; HoldRead(); openWhenWaited = FALSE; }
 }
 
 #include "access_record.h"
@@ -447,7 +464,7 @@ static void SwitchOff(ULONG value)
     CHECK(Add() == STATUS_SUCCESS && Start() == STATUS_SUCCESS);
     CHECK(given == &interfaceOfWindows);        /* the driver gets the interface of Windows itself */
     startBody = NULL; stopBody = Unmap; AccessStopDevice(NULL); stopBody = NULL; AccessRemoveDevice(NULL);
-    CHECK(allocations == 0 && fileCount == 0);
+    CHECK(allocations == 0 && fileCount == 0 && g_Access.Gate == 0);
 }
 
 static void RefusedAdd(void)
@@ -784,6 +801,49 @@ static void MappingsAtTheBegin(void)
     for (i = 0; i < MAPPERS; i++) CloseHandle(h[i]);
 }
 
+/* Until a thread comes to its gate. When a check above failed, there can be no recording, and it does not come there. */
+static void WaitForOne(volatile LONG* waits)
+{
+    ULONGLONG begin = GetTickCount64();
+    while (*waits == 0 && GetTickCount64() - begin < 5000) Sleep(0);
+    CHECK(*waits != 0);
+}
+
+/* A recording begins with a record of each older mapping, under the lock. A thread that comes with a new mapping or with
+ * an unmap waits for this lock then. It was in the recorder before the recording, and its call is in it. */
+static HANDLE other;
+static DWORD WINAPI Late(void* unmap) { if (unmap) UnmapOne(1); else MapOne(2); return 0; }
+static void ComeToTheLock(BOOL unmap)
+{
+    lockWaits = 0;
+    other = CreateThread(NULL, 0, Late, (void*)(ULONG_PTR)unmap, 0, NULL);
+    WaitForOne(&lockWaits);
+}
+static void LateMap(void) { ComeToTheLock(FALSE); }
+static void LateUnmap(void) { ComeToTheLock(TRUE); }
+static void LetItEnd(void) { WaitForSingleObject(other, INFINITE); CloseHandle(other); }
+static void FreeIt(void) { openWhenWaited = FALSE; deviceGate = 0; LetItEnd(); }
+static void OpenAtTheEnd(void) { openWhenWaited = TRUE; }
+static void MappingOvertaken(void)
+{
+    MapOne(1);
+    ForgetFiles(); atClock = LateMap; startBody = LetItEnd;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 4 && files[0].Head.Lost == 0);
+    CHECK(IS(0, 0, BC250_ACCESS_MAP, 0, (UCHAR*)registers + 1, BAR5 + 1) && Record(0, 0)->Site == 0);
+    CHECK(IS(0, 2, BC250_ACCESS_MAP, 0, (UCHAR*)registers + 2, BAR5 + 2) && Record(0, 2)->Site != 0);
+    ForgetFiles(); atClock = LateUnmap;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 5 && files[0].Head.Lost == 0);
+    CHECK(IS(0, 4, BC250_ACCESS_UNMAP, 0, (UCHAR*)registers + 1, 1) && Record(0, 4)->Site != 0);
+    ForgetFiles(); startBody = NULL;
+    CHECK(Start() == STATUS_SUCCESS && files[0].Head.Records == 2 && Record(0, 0)->Value == BAR5 + 2);
+    /* The thread stands still when it is no longer one from before the recording. The recording is not over without it. */
+    ForgetFiles(); atClock = LateMap; atLeave = AtTheDevice; deviceGate = 1; startBody = OpenAtTheEnd;
+    CHECK(Start() == STATUS_SUCCESS && !openWhenWaited);
+    FreeIt(); startBody = NULL;
+    CHECK(fileCount == 1 && files[0].Head.Records == 4 && files[0].Head.Lost == 0 && Record(0, 2)->Site != 0);
+    UnmapOne(2); UnmapOne(2);
+}
+
 /* A recording that ends while a mapping is between its two records has both of them. The clock holds the mapping in the
  * first one, and the wait at the end of the recording lets it go. */
 static HANDLE mapper;
@@ -792,7 +852,7 @@ static void LeaveMapper(void)
 {
     clockGate = 1; clockWaits = 0;
     mapper = CreateThread(NULL, 0, MapOnce, NULL, 0, NULL);
-    while (clockWaits == 0) Sleep(0);
+    WaitForOne(&clockWaits);
     openWhenWaited = TRUE;
 }
 static void MappingAtTheEnd(void)
@@ -807,19 +867,65 @@ static void MappingAtTheEnd(void)
     MmUnmapIoSpace((PVOID)mapped, 0x80000);
 }
 
-/* A writer that saw an open recording and counts itself after the end of it. It leaves at once, so the end waits for it
- * and gives the buffer back, and the next entry records. */
-static void LateWriter(void)
+/* One access in a thread of its own. It stands still at the device until a wait of the recorder lets it go on. */
+static DWORD WINAPI Touch(void* write)
 {
-    ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Writers;
-    startBody = NULL; late = COMES;
-    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Lost == 0);
-    CHECK(late == NO_ONE && !freedUnderWriter && frees == 1);
-    CHECK(Start() == STATUS_SUCCESS && fileCount == 2);
-    if (g_Access.Busy != 0) {                       /* the checks above failed. The next scenarios need a recorder */
-        late = NO_ONE; g_Access.Writers = 0; ExFreePoolWithTag(g_Access.Records, BC250_TAG); g_Access.Records = NULL; g_Access.Busy = 0;
+    if (write) WRITE_REGISTER_ULONG(&mapped[1], 1);
+    else (void)READ_REGISTER_ULONG(&mapped[1]);
+    return 0;
+}
+static void HoldAtTheDevice(BOOL write)
+{
+    deviceGate = 1; deviceWaits = 0; mapped = registers;
+    other = CreateThread(NULL, 0, Touch, (void*)(ULONG_PTR)write, 0, NULL);
+    WaitForOne(&deviceWaits);
+    openWhenWaited = TRUE;
+}
+static void HoldRead(void) { HoldAtTheDevice(FALSE); }
+static void HoldWrite(void) { HoldAtTheDevice(TRUE); }
+
+/* The recording ends while an access is at the device. It began in the recording, so the recording waits for it and has
+ * its record, and no access of one recording reaches the device in the next one. */
+static void AccessesAtTheEnd(void)
+{
+    unsigned write;
+    for (write = 0; write < 2; write++) {
+        ForgetFiles(); startBody = write ? HoldWrite : HoldRead;
+        CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
+        startBody = NULL;
+        CHECK(!openWhenWaited);                     /* the end did wait */
+        FreeIt();
+        CHECK(files[0].Head.Records == 1 && files[0].Head.Lost == 0);
+        CHECK(Record(0, 0)->Kind == (write ? BC250_ACCESS_WRITE : BC250_ACCESS_READ));
     }
-    writersInside = NULL;
+}
+
+/* An access that begins after the end of a recording has no record, and the recording gives its buffer back. */
+static void AccessAfterTheEnd(void)
+{
+    ForgetFiles(); frees = 0; atLog = TRUE;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 0 && files[0].Head.Lost == 0);
+    CHECK(!atLog && frees == 1 && g_Access.Busy == 0 && strstr(lastLog, "no more recordings") == NULL);
+    FreeIt();
+}
+
+/* An access is at the device when a recording begins. The entry runs when it is done, and the recording does not have it.
+ * One that takes longer than this wait can reach the device while the entry runs, so the recording is not complete. */
+static BOOL waitedBefore;
+static void DidItWait(void) { waitedBefore = !openWhenWaited; }
+static void AccessesAtTheBegin(void)
+{
+    ForgetFiles(); startBody = DidItWait; waitedBefore = FALSE;
+    HoldRead();
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && waitedBefore);
+    FreeIt();
+    CHECK(files[0].Head.Records == 0 && files[0].Head.Lost == 0);
+    ForgetFiles(); startBody = NULL;
+    HoldRead(); openWhenWaited = FALSE;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && files[0].Head.Records == 0 && files[0].Head.Lost == 1);
+    CHECK(strstr(lastLog, " 1 lost, ") != NULL);
+    FreeIt();
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 2 && files[1].Head.Lost == 0);
 }
 
 /* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays until
@@ -830,12 +936,12 @@ static void LeaveStuck(void)
 {
     clockGate = 1; clockWaits = 0;
     stuck = CreateThread(NULL, 0, Stuck, NULL, 0, NULL);
-    while (clockWaits == 0) Sleep(0);
+    WaitForOne(&clockWaits);
 }
 static void LetGo(void) { clockGate = 0; WaitForSingleObject(stuck, INFINITE); CloseHandle(stuck); }
 static void StuckWriter(void)
 {
-    ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Writers;
+    ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Gate;
     startBody = LeaveStuck;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
     CHECK(files[0].Head.Records == 1 && files[0].Head.Lost == 1 && Record(0, 0)->Kind == 0);
@@ -855,7 +961,7 @@ static void StuckInAThreadOfWindows(void)
     AccessRecordEnable(1); g_Access.Busy = 0;
     startBody = LeaveStuck; CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && frees == 0); startBody = NULL;
     openWhenWaited = TRUE; AccessUnload();
-    CHECK(!openWhenWaited && g_Access.Writers == 0);            /* it did wait, and no thread is inside the image */
+    CHECK(!openWhenWaited && g_Access.Gate == 0);               /* it did wait, and no thread is inside the image */
     CHECK(!freedUnderWriter && frees == 1 && unloads == 3);
     LetGo();
     writersInside = NULL;
@@ -903,8 +1009,11 @@ int main(void)
     Full();
     Threads();
     MappingsAtTheBegin();
+    MappingOvertaken();
     MappingAtTheEnd();
-    LateWriter();
+    AccessesAtTheEnd();
+    AccessAfterTheEnd();
+    AccessesAtTheBegin();
     StuckWriter();
     StuckInAThreadOfWindows();
     CHECK(dpcAskedBelow == 0 && openHandles == 0 && keepLogStatuses == 0 && lockTooEarly == 0);

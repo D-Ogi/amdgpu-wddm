@@ -58,8 +58,9 @@ typedef struct _BC250_ACCESS_HEADER {
     unsigned Magic, Version;
     unsigned RecordBytes, Records;
     unsigned Lost;                          /* Not 0: the recording is not complete. The accesses after the buffer was */
-                                            /* full, and the ones that were still being recorded a second or more after */
-                                            /* the end. A place that one of those took and did not fill has Kind 0 */
+                                            /* full, the ones from before the recording that did not end in a second or */
+                                            /* more, and the ones that still went on a second or more after its end. A */
+                                            /* place that one of those took and did not fill has Kind 0 */
     unsigned MapsLost;                      /* mappings from before the recording that found no place among the */
                                             /* BC250_ACCESS_MAPS, since the load of the driver. Not 0: a mapping that */
                                             /* still lives can be missing here, and its addresses then have no range */

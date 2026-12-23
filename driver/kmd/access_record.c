@@ -8,8 +8,8 @@
 // accesses are in the open one. The log then has a line about it.
 //
 // LabAccessRecord (REG_DWORD, Parameters, read at DriverEntry): 1 records. Any other value: no file is written, and an
-// access passes through with one test. Only a mapping does more: it takes the lock and its place in the table in both
-// cases. It is a switch for one trial, and the trial takes the files away.
+// access only passes through. A mapping does more: it takes the lock and its place in the table in both cases. It is a
+// switch for one trial, and the trial takes the files away.
 //
 // What it cannot see: a plain store through a mapped pointer, so no ring packet, no queue descriptor and no page
 // table. The mapping itself is in the recording, so a reader knows which device memory the entry could reach.
@@ -30,26 +30,26 @@ typedef struct { ULONG_PTR Base; ULONGLONG Physical; ULONGLONG Bytes; } ACCESS_M
 static struct {
     BC250_ACCESS_RECORD* Records;       // of the open recording
     volatile LONG Busy;                 // an entry owns the buffer
-    volatile LONG On;                   // accesses are recorded
-    volatile LONG Writers;              // processors and threads inside AccessAddAt
+    volatile LONG Gate;                 // is a recording open, and how many accesses go on now (AccessEnter)
     volatile LONG Next;                 // the next free record
     volatile LONG Lost;
     LONGLONG Begin, Counter, Frequency; // system time and performance counter at the begin
     ACCESS_MAP Map[BC250_ACCESS_MAPS];  // the mappings that live now, also while no recording is open
     ULONG MapsLost;                     // the ones that found no place in Map, since the load of the driver
     ULONG MapsMissing;                  // MapsLost at the begin of the recording
-    KSPIN_LOCK MapLock;                 // Map, MapsLost, and the moments in which a recording begins and ends
+    KSPIN_LOCK MapLock;                 // Map, MapsLost, and the moment in which a recording takes them over
     DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with three calls of ours.
                                         // One copy: the driver has one adapter at a time (adapter_owner.h)
     DXGKCB_GET_DEVICE_INFORMATION GetInformation;
     DXGKCB_READ_DEVICE_SPACE ReadSpace;
     DXGKCB_WRITE_DEVICE_SPACE WriteSpace;
 } g_Access;
+static ULONG g_LabAccessRecord;         // the switch, set once in DriverEntry
 
 // Any IRQL: no lock, no wait. An interrupt calls neither PsGetCurrentThreadId, whose limit in ntddk.h is DISPATCH_LEVEL,
 // nor KeIsExecutingDpc, which has this level in its reference page. KeQueryPerformanceCounter and
-// KeGetCurrentProcessorNumberEx have no limit in the headers. Only while the buffer lives (AccessAddAt and
-// RecordingBegin see to that).
+// KeGetCurrentProcessorNumberEx have no limit in the headers. Only while the buffer lives: for an access that is
+// GATE_IN, and in RecordingBegin.
 static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller, KIRQL Irql)
 {
     LARGE_INTEGER now;
@@ -73,18 +73,39 @@ static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, con
     WriteUCharRelease(&record->Kind, Kind);     // last: the buffer begins as zeros, so Kind 0 is a record without its values
 }
 
-// The count of writers lets the end of a recording free the buffer: a writer that saw On inside the count is waited
-// for. The first test keeps the threads that come after the end out of the count, so that it can reach zero.
-static void AccessAddAt(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller, KIRQL Irql)
+// The gate is one word, so an access finds out in one step if a recording is open, and counts itself. GATE_IN: one was
+// open at its begin. The access has a record there, and the end of the recording waits for it. GATE_OUT: none was open.
+// The access has no record, and the next recording waits for it before its entry runs. So each access that the driver
+// makes while the entry runs has a record, or Lost says that one can be missing.
+// EX_RUNDOWN_REF does only the half of this, and its wait has no limit: a PnP call could hang here. The two counts have
+// 15 bits each, and only the threads and the processors that are in an access at the same time count.
+#define GATE_OPEN 0x40000000l
+#define GATE_IN 0x8000l                 // one access. All of them: GATE_ALL_IN
+#define GATE_OUT 1l
+#define GATE_ALL_IN 0x3FFF8000l
+#define GATE_ALL_OUT 0x7FFFl
+
+// Before the access touches the device. Any IRQL: no lock and no wait. The loop repeats only when another access changed
+// the word in this moment. 0 with the switch off.
+static LONG AccessEnter(void)
 {
-    if (ReadNoFence(&g_Access.On) == 0) return;
-    InterlockedIncrement(&g_Access.Writers);
-    if (InterlockedCompareExchange(&g_Access.On, 0, 0) != 0) Put(Kind, Width, Address, Value, Caller, Irql);
-    InterlockedDecrement(&g_Access.Writers);
+    LONG seen, before, one;
+
+    if (!g_LabAccessRecord) return 0;
+    for (seen = ReadNoFence(&g_Access.Gate);; seen = before) {
+        one = (seen & GATE_OPEN) != 0 ? GATE_IN : GATE_OUT;
+        before = InterlockedCompareExchange(&g_Access.Gate, seen + one, seen);
+        if (before == seen) return one;
+    }
 }
-static void AccessAdd(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller)
+// After the access is done and has its record.
+static void AccessLeave(LONG One)
 {
-    AccessAddAt(Kind, Width, Address, Value, Caller, KeGetCurrentIrql());
+    if (One != 0) InterlockedExchangeAdd(&g_Access.Gate, -One);
+}
+static void AccessAdd(LONG One, UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller)
+{
+    if (One == GATE_IN) Put(Kind, Width, Address, Value, Caller, KeGetCurrentIrql());
 }
 
 // The value of an access to a space: of its Bytes, the ones that Came, as a number. An access of more than eight bytes
@@ -102,59 +123,89 @@ static ULONGLONG ValueOf(_In_reads_bytes_(Bytes) const void* Data, ULONG Bytes, 
 
 DECLSPEC_NOINLINE UCHAR AccessReadUchar(volatile UCHAR* Register)
 {
+    LONG one = AccessEnter();
     UCHAR value = (READ_REGISTER_UCHAR)(Register);
-    AccessAdd(BC250_ACCESS_READ, 1, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessAdd(one, BC250_ACCESS_READ, 1, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessLeave(one);
     return value;
 }
 DECLSPEC_NOINLINE ULONG AccessReadUlong(volatile ULONG* Register)
 {
+    LONG one = AccessEnter();
     ULONG value = (READ_REGISTER_ULONG)(Register);
-    AccessAdd(BC250_ACCESS_READ, 4, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessAdd(one, BC250_ACCESS_READ, 4, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessLeave(one);
     return value;
 }
 DECLSPEC_NOINLINE ULONG64 AccessReadUlong64(volatile ULONG64* Register)
 {
+    LONG one = AccessEnter();
     ULONG64 value = (READ_REGISTER_ULONG64)(Register);
-    AccessAdd(BC250_ACCESS_READ, 8, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessAdd(one, BC250_ACCESS_READ, 8, (ULONG_PTR)Register, value, _ReturnAddress());
+    AccessLeave(one);
     return value;
 }
 DECLSPEC_NOINLINE void AccessWriteUchar(volatile UCHAR* Register, UCHAR Value)
 {
-    AccessAdd(BC250_ACCESS_WRITE, 1, (ULONG_PTR)Register, Value, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_WRITE, 1, (ULONG_PTR)Register, Value, _ReturnAddress());
     (WRITE_REGISTER_UCHAR)(Register, Value);
+    AccessLeave(one);
 }
 DECLSPEC_NOINLINE void AccessWriteUlong(volatile ULONG* Register, ULONG Value)
 {
-    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());
     (WRITE_REGISTER_ULONG)(Register, Value);
+    AccessLeave(one);
 }
 DECLSPEC_NOINLINE void AccessWriteUlong64(volatile ULONG64* Register, ULONG64 Value)
 {
-    AccessAdd(BC250_ACCESS_WRITE, 8, (ULONG_PTR)Register, Value, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_WRITE, 8, (ULONG_PTR)Register, Value, _ReturnAddress());
     (WRITE_REGISTER_ULONG64)(Register, Value);
+    AccessLeave(one);
 }
 DECLSPEC_NOINLINE UCHAR AccessReadPort(PUCHAR Port)
 {
+    LONG one = AccessEnter();
     UCHAR value = (READ_PORT_UCHAR)(Port);
-    AccessAdd(BC250_ACCESS_PORT_READ, 1, (ULONG_PTR)Port, value, _ReturnAddress());
+    AccessAdd(one, BC250_ACCESS_PORT_READ, 1, (ULONG_PTR)Port, value, _ReturnAddress());
+    AccessLeave(one);
     return value;
 }
 DECLSPEC_NOINLINE void AccessWritePort(PUCHAR Port, UCHAR Value)
 {
-    AccessAdd(BC250_ACCESS_PORT_WRITE, 1, (ULONG_PTR)Port, Value, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_PORT_WRITE, 1, (ULONG_PTR)Port, Value, _ReturnAddress());
     (WRITE_PORT_UCHAR)(Port, Value);
+    AccessLeave(one);
 }
 
-// <= DISPATCH_LEVEL, like the functions of Windows behind them. The table and the records change under one lock. So a
-// recording that begins in this moment has each mapping one time: as an older one, or as a call of its own. And one that
-// ends in this moment has both records of a mapping, or none.
+// Under the lock of the mappings, which a recording takes to begin. When it began after AccessEnter, a new mapping is not
+// among its older ones, and a mapping that goes away now is. So it has to have both calls. The access counts all the
+// time: the recording waits for it, and cannot be over before it is in.
+static LONG AccessEnterAgain(LONG One)
+{
+    LONG again;
+
+    if (One != GATE_OUT) return One;
+    again = AccessEnter();
+    AccessLeave(One);
+    return again;
+}
+
+// <= DISPATCH_LEVEL, like the functions of Windows behind them. A recording has each mapping one time: as an older one,
+// or as a call of its own with both of its records.
 DECLSPEC_NOINLINE PVOID AccessMap(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG Protect)
 {
+    LONG one = AccessEnter();
     PVOID base = (MmMapIoSpaceEx)(Physical, Bytes, Protect);
     KIRQL irql;
     ULONG i;
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);
+    one = AccessEnterAgain(one);
     if (base != NULL) {
         for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != 0; i++) { }
         if (i < BC250_ACCESS_MAPS) {
@@ -163,72 +214,94 @@ DECLSPEC_NOINLINE PVOID AccessMap(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG
             g_Access.Map[i].Bytes = Bytes;
         } else g_Access.MapsLost++;
     }
-    AccessAddAt(BC250_ACCESS_MAP, 0, (ULONG_PTR)base, (ULONGLONG)Physical.QuadPart, _ReturnAddress(), irql);
-    AccessAddAt(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress(), irql);
+    if (one == GATE_IN) {
+        Put(BC250_ACCESS_MAP, 0, (ULONG_PTR)base, (ULONGLONG)Physical.QuadPart, _ReturnAddress(), irql);
+        Put(BC250_ACCESS_MAP_BYTES, 0, (ULONG_PTR)base, Bytes, _ReturnAddress(), irql);
+    }
     KeReleaseSpinLock(&g_Access.MapLock, irql);
+    AccessLeave(one);
     return base;
 }
 DECLSPEC_NOINLINE void AccessUnmap(PVOID Base, SIZE_T Bytes)
 {
+    LONG one = AccessEnter();
     KIRQL irql;
     ULONG i;
 
     KeAcquireSpinLock(&g_Access.MapLock, &irql);
-    AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);
+    one = AccessEnterAgain(one);
+    if (one == GATE_IN) Put(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);
     for (i = 0; i < BC250_ACCESS_MAPS && g_Access.Map[i].Base != (ULONG_PTR)Base; i++) { }
     // An address that is not in the table takes nothing off MapsLost. It can be one of the mappings without a place, and
     // it can be a second unmap, and a recording must not say that it is complete when a mapping can be missing.
     if (i < BC250_ACCESS_MAPS) g_Access.Map[i].Base = 0;
     KeReleaseSpinLock(&g_Access.MapLock, irql);
     (MmUnmapIoSpace)(Base, Bytes);
+    AccessLeave(one);
 }
 
 #pragma warning(push)
 #pragma warning(disable:4996)           // ntddk.h: "Obsolete except for BusDataType==Cmos", and the driver reads the CMOS
 DECLSPEC_NOINLINE ULONG AccessBusData(BUS_DATA_TYPE Type, ULONG Bus, ULONG Slot, PVOID Buffer, ULONG Offset, ULONG Length)
 {
+    LONG one = AccessEnter();
     ULONG count = (HalGetBusDataByOffset)(Type, Bus, Slot, Buffer, Offset, Length);
     ULONGLONG place = (ULONGLONG)Type << 48 | (ULONGLONG)min(Bus, 0xFFFFu) << 32 |
                       (ULONGLONG)min(Slot, 0xFFFFu) << 16 | min(Offset, 0xFFFFu);
-    AccessAdd(BC250_ACCESS_BUS_DATA, Length, place, ValueOf(Buffer, Length, count), _ReturnAddress());
+    AccessAdd(one, BC250_ACCESS_BUS_DATA, Length, place, ValueOf(Buffer, Length, count), _ReturnAddress());
+    AccessLeave(one);
     return count;
 }
 #pragma warning(pop)
 DECLSPEC_NOINLINE NTSTATUS AccessPhysicalCopy(PVOID Target, MM_COPY_ADDRESS Source, SIZE_T Bytes, ULONG Flags, PSIZE_T Copied)
 {
+    LONG one = AccessEnter();
     NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);
     if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)
-        AccessAdd(BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());
+        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());
+    AccessLeave(one);
     return status;
 }
+// A wait does not touch the device, so the end of a recording waits for its record only.
 DECLSPEC_NOINLINE void AccessStall(ULONG Microseconds)
 {
-    AccessAdd(BC250_ACCESS_STALL, 0, 0, Microseconds, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_STALL, 0, 0, Microseconds, _ReturnAddress());
+    AccessLeave(one);
     (KeStallExecutionProcessor)(Microseconds);
 }
 DECLSPEC_NOINLINE NTSTATUS AccessSleep(KPROCESSOR_MODE Mode, BOOLEAN Alertable, PLARGE_INTEGER Interval)
 {
-    AccessAdd(BC250_ACCESS_SLEEP, 0, 0, (ULONGLONG)Interval->QuadPart, _ReturnAddress());
+    LONG one = AccessEnter();
+    AccessAdd(one, BC250_ACCESS_SLEEP, 0, 0, (ULONGLONG)Interval->QuadPart, _ReturnAddress());
+    AccessLeave(one);
     return (KeDelayExecutionThread)(Mode, Alertable, Interval);
 }
 
 // The configuration space goes through dxgkrnl. PASSIVE_LEVEL.
 static NTSTATUS APIENTRY SpaceRead(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Read)
 {
+    LONG one = AccessEnter();
     NTSTATUS status = g_Access.ReadSpace(Device, Type, Buffer, Offset, Length, Read);
-    AccessAdd(BC250_ACCESS_CONFIG_READ, Length, (ULONGLONG)Type << 32 | Offset,
+    AccessAdd(one, BC250_ACCESS_CONFIG_READ, Length, (ULONGLONG)Type << 32 | Offset,
               ValueOf(Buffer, Length, NT_SUCCESS(status) ? *Read : 0), _ReturnAddress());
+    AccessLeave(one);
     return status;
 }
 static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULONG Offset, ULONG Length, PULONG Written)
 {
-    AccessAdd(BC250_ACCESS_CONFIG_WRITE, Length, (ULONGLONG)Type << 32 | Offset, ValueOf(Buffer, Length, Length),
+    LONG one = AccessEnter();
+    NTSTATUS status;
+    AccessAdd(one, BC250_ACCESS_CONFIG_WRITE, Length, (ULONGLONG)Type << 32 | Offset, ValueOf(Buffer, Length, Length),
               _ReturnAddress());
-    return g_Access.WriteSpace(Device, Type, Buffer, Offset, Length, Written);
+    status = g_Access.WriteSpace(Device, Type, Buffer, Offset, Length, Written);
+    AccessLeave(one);
+    return status;
 }
 // The memory ranges of the device, in the order of its base address registers.
 static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info)
 {
+    LONG one = AccessEnter();
     NTSTATUS status = g_Access.GetInformation(Device, Info);
     PCM_RESOURCE_LIST list = NT_SUCCESS(status) ? Info->TranslatedResourceList : NULL;
     ULONG i;
@@ -238,14 +311,13 @@ static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info
         ULONGLONG start = 0, bytes;
         if (d->Type != CmResourceTypeMemory && d->Type != CmResourceTypeMemoryLarge) continue;
         bytes = RtlCmDecodeMemIoResource(d, &start);
-        AccessAdd(BC250_ACCESS_RANGE, 0, start, bytes, _ReturnAddress());
+        AccessAdd(one, BC250_ACCESS_RANGE, 0, start, bytes, _ReturnAddress());
     }
+    AccessLeave(one);
     return status;
 }
 
 // ---- one recording -------------------------------------------------------------------------------------------------
-
-static ULONG g_LabAccessRecord;         // the switch, set once in DriverEntry
 
 // The first call of DriverEntry, and tools/quality/access_forms.py checks that: each mapping of the driver takes this
 // lock, also while the switch is off.
@@ -257,6 +329,19 @@ void AccessRecordInit(void)
 void AccessRecordEnable(ULONG Value)
 {
     g_LabAccessRecord = Value == 1;
+}
+
+// The part of the gate for these accesses, when they do not end in a second or more. 0: all of them are done.
+static LONG StillGoingOn(LONG Kinds)
+{
+    LARGE_INTEGER wait;
+    LONG rest;
+    ULONG i;
+
+    wait.QuadPart = -10000;             // 1 ms, which Windows makes longer when its clock is slow
+    for (i = 0; (rest = InterlockedCompareExchange(&g_Access.Gate, 0, 0) & Kinds) != 0 && i < 1000; i++)
+        (void)(KeDelayExecutionThread)(KernelMode, FALSE, &wait);
+    return rest;
 }
 
 // TRUE: this entry owns the recording and must end it. With the switch on, an entry without a file has a line in the log.
@@ -292,8 +377,11 @@ static BOOLEAN RecordingBegin(const char* Entry)
         Put(BC250_ACCESS_MAP_BYTES, 0, g_Access.Map[i].Base, g_Access.Map[i].Bytes, __ImageBase, irql);
     }
     g_Access.MapsMissing = g_Access.MapsLost;
-    InterlockedExchange(&g_Access.On, 1);
+    InterlockedOr(&g_Access.Gate, GATE_OPEN);
     KeReleaseSpinLock(&g_Access.MapLock, irql);
+    // The entry runs when the accesses from before this moment are done. One that takes longer than the wait can still
+    // reach the device, and no record says so.
+    InterlockedExchangeAdd(&g_Access.Lost, StillGoingOn(GATE_ALL_OUT) / GATE_OUT);
     return TRUE;
 }
 
@@ -306,36 +394,20 @@ void AccessImage(ULONG* Stamp, ULONG* Bytes)
     *Bytes = nt->OptionalHeader.SizeOfImage;
 }
 
-// The writers that are still inside when no new one can come to the buffer (On is 0). It waits a second or more for them.
-static LONG WritersInside(void)
-{
-    LARGE_INTEGER wait;
-    LONG inside;
-    ULONG i;
-
-    wait.QuadPart = -10000;             // 1 ms, which Windows makes longer when its clock is slow
-    for (i = 0; (inside = InterlockedCompareExchange(&g_Access.Writers, 0, 0)) != 0 && i < 1000; i++)
-        (void)(KeDelayExecutionThread)(KernelMode, FALSE, &wait);
-    return inside;
-}
-
 static void RecordingEnd(const char* Entry, NTSTATUS Status)
 {
     BC250_ACCESS_HEADER header = {0};
     NTSTATUS written;
     LONG inside;
-    KIRQL irql;
     ULONG stamp, bytes;
 
-    KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)
-    InterlockedExchange(&g_Access.On, 0);
-    KeReleaseSpinLock(&g_Access.MapLock, irql);
-    inside = WritersInside();
+    InterlockedAnd(&g_Access.Gate, ~GATE_OPEN);         // needs no lock: a mapping leaves with both of its records
+    inside = StillGoingOn(GATE_ALL_IN) / GATE_IN;
     header.Magic = BC250_ACCESS_MAGIC;
     header.Version = BC250_ACCESS_VERSION;
     header.RecordBytes = sizeof(BC250_ACCESS_RECORD);
     header.Records = min((ULONG)g_Access.Next, BC250_ACCESS_CAPACITY);
-    header.Lost = (ULONG)(g_Access.Lost + inside);      // a writer that is still inside did not finish its record
+    header.Lost = (ULONG)(g_Access.Lost + inside);      // an access that still goes on did not finish its record
     header.MapsLost = g_Access.MapsMissing;
     header.Status = (ULONG)Status;
     header.DriverVersion = BC250_KMD_VERSION;
@@ -348,10 +420,9 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
                               header.Records * sizeof(BC250_ACCESS_RECORD));
     GuardLog("access: %s 0x%08X, %lu records, %lu lost, %lu mappings without a place, file 0x%08X", Entry, Status,
              header.Records, header.Lost, header.MapsLost, written);
-    // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays until
-    // the unload of the driver, and with it the ownership: no later entry records. The second wait is for a writer that
-    // came after the first one: it saw On before the end, and finds it 0 now.
-    if (WritersInside() != 0) {
+    // An access that still goes on has the address of the buffer. The buffer then stays until the unload of the driver,
+    // and with it the ownership: no later entry records.
+    if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_ALL_IN) != 0) {
         GuardLog("access: a thread stays in the recorder, no more recordings until the driver is loaded again");
         return;
     }
@@ -433,12 +504,12 @@ NTSTATUS AccessStopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevic
 }
 
 // Behind this call the image goes away, so no thread may still be inside it. Bc250Unload joins the threads of the
-// driver. A writer in a thread of Windows waits for nothing in the recorder, so it leaves as soon as it runs. This wait
-// has no limit, like the ones for the other threads. Then the buffer that RecordingEnd left to a writer is free.
+// driver. An access in a thread of Windows waits for nothing in the recorder, so it leaves as soon as it runs. This wait
+// has no limit, like the ones for the other threads. Then the buffer that RecordingEnd left to an access is free.
 void AccessUnload(void)
 {
     Bc250Unload();
-    while (WritersInside() != 0) {}
+    while (StillGoingOn(GATE_ALL_IN | GATE_ALL_OUT) != 0) {}
     if (g_Access.Records != NULL) {
         ExFreePoolWithTag(g_Access.Records, BC250_TAG);
         g_Access.Records = NULL;
