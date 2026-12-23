@@ -128,6 +128,15 @@ class Tree(unittest.TestCase):
     def test_this_tree_passes(self):
         self.assertEqual(af.main([]), 0)
 
+    def test_tree_sources_match_kmd_inputs_and_exclude_test_files(self):
+        root = Path(__file__).resolve().parents[2]
+        paths = [path for path, _ in af.sources(root)]
+        self.assertGreaterEqual(len(paths), 50)
+        self.assertIn("driver/state/state.c", paths)
+        self.assertTrue(any(path.startswith("driver/contract/") for path in paths))
+        self.assertNotIn("driver/common/volume.c", paths)
+        self.assertFalse(any(path.lower().endswith("_test.c") for path in paths))
+
     def test_an_empty_tree_does_not_pass(self):
         self.assertEqual(af.main(["--root", str(Path(__file__).resolve().parent)]), 1)
 

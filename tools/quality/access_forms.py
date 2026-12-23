@@ -27,8 +27,9 @@ from pathlib import Path
 HOOK = "driver/kmd/access_hook.h"
 RECORDER = "driver/kmd/access_record.c"
 ENTRY = "driver/kmd/entry.c"
-ROOTS = ("driver/kmd", "driver/shim", "driver/common", "driver/state", "driver/amdgpu-import", "third_party/linux-amdgpu",
-         "third_party/libdrm")          # the directories that driver/kmd/build.ps1 compiles or includes
+ROOTS = ("driver/kmd", "driver/common/board", "driver/contract", "driver/shim", "driver/state",
+         "driver/amdgpu-import", "third_party/linux-amdgpu", "third_party/libdrm")
+# directories compiled or #included (including relative ../contract and ../state) by driver/kmd/build.ps1
 PARTS = (".h", ".inc")                  # a file that another one includes
 # The families of functions that touch a device or map it. The members in access_hook.h are recorded.
 FAMILIES = re.compile(
@@ -66,8 +67,11 @@ def recorded(hook):
 def sources(root):
     for base in ROOTS:
         for path in sorted((root / base).rglob("*")):
-            if path.suffix.lower() in (".c",) + PARTS and "test" not in path.relative_to(root).parts:
-                yield path.relative_to(root).as_posix(), path.read_text(encoding="utf-8-sig")
+            rel = path.relative_to(root)
+            if (path.suffix.lower() in (".c",) + PARTS
+                    and "test" not in rel.parts
+                    and not path.name.lower().endswith("_test.c")):
+                yield rel.as_posix(), path.read_text(encoding="utf-8-sig")
 
 
 def known_form(given, owner, before, after):
