@@ -53,16 +53,31 @@ def git(tree: Path, *args: str) -> str:
     return done.stdout if done.returncode == 0 else ""
 
 
-def built_repos(sources: dict) -> dict[str, str]:
-    """Each repository that a built file of this package comes from, with the commit of the build."""
-    found: dict[str, str] = {}
+def built_repos(sources: dict) -> tuple[dict[str, str], list[str]]:
+    """Each repository that a built file of this package comes from, with the commit of the build.
+
+    One package states one commit of a fork. Two files of one fork built from two commits would
+    give the package two sets of sources, and the notice, the classification and this check each
+    name one of them, so the tool refuses the record instead of taking the first commit in it.
+    """
+    seen: dict[str, dict[str, list[str]]] = {}
     for entry in sources.get("files", []):
         origin = entry.get("built_from") or {}
         repo = str(origin.get("repo", ""))
         commit = str(origin.get("commit", ""))
         if repo and commit:
-            found.setdefault(repo, commit)
-    return found
+            seen.setdefault(repo, {}).setdefault(commit, []).append(str(entry.get("path", "")))
+    found: dict[str, str] = {}
+    problems: list[str] = []
+    for repo, commits in sorted(seen.items()):
+        if len(commits) > 1:
+            where = "; ".join(f"{commit[:12]} for {', '.join(sorted(paths))}"
+                              for commit, paths in sorted(commits.items()))
+            problems.append(f"{repo}: this package was built from {len(commits)} commits of it "
+                            f"({where}), and one package holds one commit of a fork")
+            continue
+        found[repo] = next(iter(commits))
+    return found, problems
 
 
 def fork_names(data: dict) -> dict[str, str]:
@@ -126,9 +141,9 @@ def main(argv: list[str] | None = None) -> int:
 
     names = fork_names(data)
     repositories = sources.get("repositories", {})
-    problems: list[str] = []
+    built, problems = built_repos(sources)
     checked = 0
-    for where, commit in sorted(built_repos(sources).items()):
+    for where, commit in sorted(built.items()):
         name = names.get(where)
         if not name:
             continue

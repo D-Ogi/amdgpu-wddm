@@ -128,6 +128,27 @@ class TheGateOfTheForks(unittest.TestCase):
             self.assertIn("no checkout of it holds", said)
             self.assertEqual(calls, [])
 
+    def test_two_commits_of_one_fork_in_one_package_are_refused(self):
+        """One package holds one commit of a fork, and the check runs at that commit.
+
+        With two commits the check would run at the first one in the record and say nothing about
+        the files of the other, so a part of the package would go out unchecked.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            fork = Fork(temp)
+            later = commit(fork.tree, "src/later.cpp", "// a file of ours, added later\n")
+            record = json.loads(fork.sources.read_text(encoding="utf-8"))
+            record["files"].append({
+                "component": "d3d11-umd", "path": "payload/wow64/d3d11/amdgpu_wddm_dxvk.dll",
+                "source": "artifacts/dxvk-x86-rel/amdgpu_wddm_dxvk.dll",
+                "built_from": {"repo": "dxvk", "commit": later}})
+            fork.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said, calls = fork.run()
+            self.assertEqual(code, 1)
+            self.assertIn("one package holds one commit of a fork", said)
+            self.assertIn("wow64", said)
+            self.assertEqual(calls, [])
+
     def test_a_repository_that_the_build_record_does_not_describe_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             fork = Fork(temp)

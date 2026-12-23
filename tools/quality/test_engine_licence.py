@@ -246,6 +246,38 @@ class BothArchitecturesAndTheCommitOfTheBuild(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("which bytes the engine was built from", said)
 
+    def test_two_commits_of_one_fork_in_one_package_are_refused(self):
+        """Each architecture of the engine has its own record, and both name one commit.
+
+        With two commits the inventory of the inputs would read the files of one of them and say
+        nothing about the other, so the notice of the package would name sources that a part of it
+        was not built from.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            for entry in record["files"]:
+                if "wow64" in entry["path"] and entry["path"].endswith(el.ENGINE_DLL):
+                    entry["built_from"]["commit"] = "f" * 40
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("one package holds one commit of a fork", said)
+            self.assertIn("wow64", said)
+
+    def test_two_commits_of_the_engine_of_direct3d_11_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            record = json.loads(work.sources.read_text(encoding="utf-8"))
+            for entry in record["files"]:
+                if "wow64" in entry["path"] and entry["path"].endswith(el.DXVK_DLL):
+                    entry["built_from"]["commit"] = "f" * 40
+            work.sources.write_text(json.dumps(record), encoding="utf-8")
+            code, said = work.run(a_dump())
+            self.assertEqual(code, 1)
+            self.assertIn("one package holds one commit of a fork", said)
+            self.assertIn(el.DXVK_DLL, said)
+
     def test_a_checkout_that_does_not_hold_the_commit_of_the_build_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp)

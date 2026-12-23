@@ -81,15 +81,28 @@ def engine_pdbs(sources: dict, workspace: Path, dll: str = ENGINE_DLL,
     return found, problems
 
 
-def built_commit(sources: dict, dll: str, repo: str) -> str:
-    """The commit that this build of the engine was made from, out of the build record."""
+def built_commit(sources: dict, dll: str, repo: str) -> tuple[str, list[str]]:
+    """The commit that this build of the engine was made from, out of the build record.
+
+    A package holds the engine for both architectures, and each of them has its own record. The two
+    come from one commit of the fork: the inventory of the inputs reads every file at that commit,
+    so two commits would give two inventories for one engine. The tool names that and gives no
+    commit, instead of taking the first record in the list.
+    """
+    seen: dict[str, list[str]] = {}
     for entry in sources.get("files", []):
-        if not str(entry.get("path", "")).endswith(dll):
+        path = str(entry.get("path", ""))
+        if not path.endswith(dll):
             continue
         origin = entry.get("built_from") or {}
         if str(origin.get("repo", "")) == repo and origin.get("commit"):
-            return str(origin["commit"])
-    return ""
+            seen.setdefault(str(origin["commit"]), []).append(path)
+    if len(seen) > 1:
+        where = "; ".join(f"{commit[:12]} for {', '.join(sorted(paths))}"
+                          for commit, paths in sorted(seen.items()))
+        return "", [f"{dll} was built from {len(seen)} commits of {repo} ({where}), and one "
+                    f"package holds one commit of a fork"]
+    return (next(iter(seen)), []) if seen else ("", [])
 
 
 def holds_commit(tree: Path, commit: str) -> bool:
@@ -249,8 +262,9 @@ def main(argv: list[str] | None = None) -> int:
     problems += trouble
     problems += both_architectures(found, ENGINE_DLL)
     root = data["engine"]["root_repo"]
-    head = built_commit(sources, ENGINE_DLL, root)
-    if not head:
+    head, trouble = built_commit(sources, ENGINE_DLL, root)
+    problems += trouble
+    if not head and not trouble:
         problems.append(f"the build record names no commit of {root} for {ENGINE_DLL}, so nothing "
                         f"says which bytes the engine was built from")
     commits, trouble = pins_of(sources, workspace, root, head, data["engine"]["repos"])
@@ -276,8 +290,9 @@ def main(argv: list[str] | None = None) -> int:
     problems += trouble
     problems += both_architectures(dxvk_found, DXVK_DLL)
     dxvk_root = data["engine"]["dxvk_root_repo"]
-    dxvk_head = built_commit(sources, DXVK_DLL, dxvk_root)
-    if not dxvk_head:
+    dxvk_head, trouble = built_commit(sources, DXVK_DLL, dxvk_root)
+    problems += trouble
+    if not dxvk_head and not trouble:
         problems.append(f"the build record names no commit of {dxvk_root} for {DXVK_DLL}")
     dxvk_commits, trouble = pins_of(sources, workspace, dxvk_root, dxvk_head,
                                     data["engine"]["dxvk_repos"]) if dxvk_head else ({}, [])
