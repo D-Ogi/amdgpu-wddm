@@ -18,6 +18,8 @@ typedef struct amdgpu_client_spec {
 AMDGPU_CLIENT_API DWORD WINAPI AmdgpuClientCount(void);
 AMDGPU_CLIENT_API DWORD WINAPI AmdgpuClientSpec(DWORD index,AMDGPU_CLIENT_SPEC *out,DWORD bytes);
 AMDGPU_CLIENT_API DWORD WINAPI AmdgpuClientOpen(AMDGPU_WINDOWS_STATE **out,DWORD writable);
+AMDGPU_CLIENT_API DWORD WINAPI AmdgpuClientOpenAdapter(const unsigned char deviceHash[32],
+    AMDGPU_WINDOWS_STATE **out,DWORD writable);
 AMDGPU_CLIENT_API void WINAPI AmdgpuClientClose(AMDGPU_WINDOWS_STATE *state);
 AMDGPU_CLIENT_API DWORD WINAPI AmdgpuClientRead(AMDGPU_WINDOWS_STATE *state,const char *path,const char *name,
     DWORD effective,AMDGPU_STATE_VALUE *value,void *data,DWORD bytes);

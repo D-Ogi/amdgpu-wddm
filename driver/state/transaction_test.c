@@ -45,7 +45,7 @@ static PVOID PsGetCurrentThread(void) {return (PVOID)1;}
 static BOOLEAN PsIsSystemThread(PVOID thread) {(void)thread;return (BOOLEAN)system_thread;}
 typedef struct key {unsigned parent,handles,private_acl;WCHAR name[128];} KEY;
 typedef struct val {unsigned key,type,bytes;WCHAR name[128];BYTE data[512];} VAL;
-typedef struct hive {KEY keys[64];VAL values[64];unsigned keys_count,values_count;} HIVE;
+typedef struct hive {KEY keys[96];VAL values[96];unsigned keys_count,values_count;} HIVE;
 static HIVE memory,durable;
 static unsigned Id(HANDLE h) {return (unsigned)(uintptr_t)h;}
 static unsigned FindKey(unsigned parent,PCWSTR name)
@@ -70,7 +70,7 @@ static NTSTATUS ZwCreateKey(PHANDLE out,ACCESS_MASK access,OBJECT_ATTRIBUTES *oa
     CHECK(oa->Attributes==(OBJ_KERNEL_HANDLE|OBJ_CASE_INSENSITIVE));
     if(Fault())return STATUS_UNSUCCESSFUL;
     id=FindKey(parent,oa->Name->Buffer);
-    if(!id){id=memory.keys_count++;CHECK(id<64);if(id>=64)return STATUS_UNSUCCESSFUL;
+    if(!id){id=memory.keys_count++;CHECK(id<96);if(id>=96)return STATUS_UNSUCCESSFUL;
         memory.keys[id].parent=parent;wcscpy_s(memory.keys[id].name,128,oa->Name->Buffer);}
     if(oa->Security){Security(oa->Security);memory.keys[id].private_acl=1;}
     memory.keys[id].handles++;*out=(HANDLE)(uintptr_t)id;return 0;
@@ -87,7 +87,7 @@ static NTSTATUS ZwSetValueKey(HANDLE key,UNICODE_STRING *name,ULONG title,ULONG 
 {
     unsigned i; (void)title;if(Fault())return STATUS_UNSUCCESSFUL;
     i=FindValue(Id(key),name->Buffer);
-    if(!i){i=memory.values_count++;CHECK(i<64);if(i>=64)return STATUS_UNSUCCESSFUL;}
+    if(!i){i=memory.values_count++;CHECK(i<96);if(i>=96)return STATUS_UNSUCCESSFUL;}
     CHECK(bytes<=512);if(bytes>512)return STATUS_UNSUCCESSFUL;
     memory.values[i].key=Id(key);memory.values[i].type=type;memory.values[i].bytes=bytes;
     wcscpy_s(memory.values[i].name,128,name->Buffer);memcpy(memory.values[i].data,data,bytes);return 0;
@@ -205,6 +205,43 @@ int main(void)
     Reset();irql=1;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
     irql=0;system_thread=0;CHECK(DriverStateCommitTransfer((HANDLE)1,buffer,bytes)==STATUS_INVALID_DEVICE_STATE && !call);
     system_thread=1;
+    // Path validation and multi-segment per-adapter commit + fault injection + DeviceHash publication.
+    {
+        HANDLE hKey=NULL;unsigned adapters,subRoot,subGens,subGen,subData,subVal,subSteps;
+        static const WCHAR adapterSubpath[]=L"StateV2\\Adapters\\0200000000000000000000000000000000000000000000000000000000000000";
+        static const WCHAR badPaths[]={0};
+        (void)badPaths;
+        Reset();
+        CHECK(DriverStateOpenRootPath((HANDLE)1,NULL,TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"\\StateV2",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"StateV2\\",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"StateV2\\\\Adapters",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"StateV2\\.",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        CHECK(DriverStateOpenRootPath((HANDLE)1,L"StateV2\\..",TRUE,&hKey)==STATUS_INVALID_PARAMETER && !hKey);
+        NoLeaks();
+        h.origin=AMDGPU_TRANSFER_FRESH;h.source_schema=0;h.board_kind=AMDGPU_BOARD_UNPROVEN;
+        memset(h.source_version,0,sizeof(h.source_version));
+        memset(h.source_generation,0,16);memset(h.transaction,0,16);h.transaction[0]=0x33;
+        memset(h.device_hash,0,32);h.device_hash[0]=0x02;
+        CHECK(AmdgpuTransferCapture(&h,Empty,NULL,buffer,sizeof(buffer),&bytes)==0);
+        Reset();CHECK(DriverStateCommitTransferAt((HANDLE)1,adapterSubpath,buffer,bytes)==0);subSteps=call;NoLeaks();
+        root=FindKey(1,L"StateV2");adapters=FindKey(root,L"Adapters");
+        subRoot=FindKey(adapters,L"0200000000000000000000000000000000000000000000000000000000000000");
+        CHECK(root && adapters && subRoot && memory.keys[root].private_acl && memory.keys[adapters].private_acl && memory.keys[subRoot].private_acl);
+        subGens=FindKey(subRoot,L"Generations");
+        subGen=FindKey(subGens,L"33000000000000000000000000000000");
+        subData=FindKey(subGen,L"Data");
+        CHECK(subGen && subData);
+        subVal=FindValue(subGen,L"DeviceHash");
+        CHECK(subVal && memory.values[subVal].type==REG_SZ &&
+              !wcscmp((const WCHAR*)memory.values[subVal].data,L"0200000000000000000000000000000000000000000000000000000000000000"));
+        CHECK(DriverStateFinishAcceptedAt((HANDLE)1,adapterSubpath,(const AMDGPU_TRANSFER_HEADER*)buffer)==0);NoLeaks();
+        for(i=1;i<=subSteps;i++) {
+            Reset();fail_at=i;CHECK(!NT_SUCCESS(DriverStateCommitTransferAt((HANDLE)1,adapterSubpath,buffer,bytes)));NoLeaks();
+            Crash();CHECK(DriverStateCommitTransferAt((HANDLE)1,adapterSubpath,buffer,bytes)==0);NoLeaks();
+        }
+    }
     printf("%u kernel transaction checks, %u failures (%u interruption points)\n",checks,failures,steps);
     return failures?1:0;
 }

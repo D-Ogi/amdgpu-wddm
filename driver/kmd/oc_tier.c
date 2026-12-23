@@ -50,6 +50,15 @@ void OcTierStart(BC250_DEVICE* Device)
     struct bc250_oc_decision d;
     unsigned int session = 0;
     RtlZeroMemory(&r, sizeof(r));
+    if (!bc250_board_supported((unsigned)InterlockedCompareExchange(&Device->BoardMemoryProviderId, 0, 0))) {
+        Device->OcBoard = 0;
+        Device->OcStoredTier = 0;
+        Device->OcTier = 0;
+        Device->OcReason = BC250_OC_REASON_UNSUPPORTED;
+        InterlockedExchange(&Device->Smu.OcTier, 0);
+        GuardLog("oc: board provider not admitted: tier none");
+        return;
+    }
     Device->OcBoard = OcTierCurrentBoard(Device);
     r.current_board = Device->OcBoard;
     r.supported = r.current_board != 0;

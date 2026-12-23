@@ -16,12 +16,14 @@ extern DWORD AmdgpuTestSharedRoot(REGSAM,HKEY *);
 
 struct amdgpu_windows_state {
     HKEY root, generation, data, volatile_data;
+    WCHAR root_path[96];
     WCHAR transaction[33];
     BYTE *package;
     DWORD package_bytes;
     unsigned int writable;
     // 1: opened by AmdgpuWindowsStateOpenSource on a generation of an earlier catalog; value writes are refused.
     unsigned int source;
+    BOOL is_adapter_subtree;
     SRWLOCK lock;
 };
 static unsigned int Status(LSTATUS status)
@@ -182,25 +184,95 @@ static BOOL CatalogName(const WCHAR *id)
     for(i=0;i<64;i++) if(!((id[i]>=L'0' && id[i]<=L'9') || (id[i]>=L'a' && id[i]<=L'f'))) return FALSE;
     return !id[64];
 }
-static unsigned int OpenState(AMDGPU_WINDOWS_STATE **out,unsigned int writable,unsigned int source,DWORD *error)
+static BOOL DeviceHashHex(const unsigned char hash[32],WCHAR out[65])
+{
+    static const WCHAR digits[]=L"0123456789abcdef";unsigned int i,any=0;
+    if(!hash || !out) return FALSE;
+    for(i=0;i<32;i++) {
+        any|=hash[i];
+        out[2*i]=digits[hash[i]>>4];
+        out[2*i+1]=digits[hash[i]&15];
+    }
+    out[64]=0;
+    return any!=0;
+}
+static BOOL AdapterHashName(const WCHAR *name)
+{
+    unsigned int i;
+    if(!name) return FALSE;
+    for(i=0;i<64;i++) if(!((name[i]>=L'0' && name[i]<=L'9') || (name[i]>=L'a' && name[i]<=L'f') ||
+                           (name[i]>=L'A' && name[i]<=L'F'))) return FALSE;
+    return !name[64];
+}
+static BOOL TransactionHexName(const WCHAR *name)
+{
+    unsigned int i;
+    if(!name) return FALSE;
+    for(i=0;i<32;i++) if(!((name[i]>=L'0' && name[i]<=L'9') || (name[i]>=L'a' && name[i]<=L'f'))) return FALSE;
+    return !name[32];
+}
+static BOOL ZeroHashHex(const WCHAR *name)
+{
+    unsigned int i;
+    if(!name) return FALSE;
+    for(i=0;i<64;i++) if(name[i]!=L'0') return FALSE;
+    return !name[64];
+}
+static unsigned int ScanAdapterSubkeys(HKEY root,DWORD *activeCount,DWORD *unfinishedCount,
+    WCHAR *solePath,DWORD soleChars,DWORD *error)
+{
+    HKEY adapters=NULL;LSTATUS st;DWORD index=0;WCHAR name[256];
+    *activeCount=0;*unfinishedCount=0;*error=ERROR_SUCCESS;
+    if(solePath && soleChars) solePath[0]=0;
+    st=RegOpenKeyExW(root,L"Adapters",0,KEY_READ,&adapters);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND) return AMDGPU_STATE_OK;
+    if(st!=ERROR_SUCCESS){*error=st;return Status(st);}
+    for(index=0;;index++) {
+        DWORD nameChars=ARRAYSIZE(name);HKEY sub=NULL;WCHAR subActive[33];
+        st=RegEnumKeyExW(adapters,index,name,&nameChars,NULL,NULL,NULL,NULL);
+        if(st==ERROR_NO_MORE_ITEMS) break;
+        if(st!=ERROR_SUCCESS){RegCloseKey(adapters);*error=st;return Status(st);}
+        if(!AdapterHashName(name)) continue;
+        st=RegOpenKeyExW(adapters,name,0,KEY_READ,&sub);
+        if(st!=ERROR_SUCCESS){RegCloseKey(adapters);*error=st;return Status(st);}
+        st=String(sub,L"Active",subActive,33);
+        RegCloseKey(sub);
+        if(st==ERROR_SUCCESS) {
+            (*activeCount)++;
+            if(*activeCount==1 && solePath && soleChars)
+                (void)StringCchPrintfW(solePath,soleChars,L"StateV2\\Adapters\\%s",name);
+        } else if(st==ERROR_FILE_NOT_FOUND) {
+            (*unfinishedCount)++;
+        } else {
+            RegCloseKey(adapters);*error=st;
+            return st==ERROR_INVALID_DATA?AMDGPU_STATE_SCHEMA:Status(st);
+        }
+    }
+    RegCloseKey(adapters);
+    return AMDGPU_STATE_OK;
+}
+static unsigned int OpenStateAt(AMDGPU_WINDOWS_STATE **out,const WCHAR *rootPath,
+    unsigned int writable,unsigned int source,DWORD *error)
 {
     HKEY shared=NULL; AMDGPU_WINDOWS_STATE *s=NULL;
-    DWORD ready=0,i; WCHAR child[80],catalog[65],expected[65]; unsigned int result=AMDGPU_STATE_IO;
+    DWORD ready=0; WCHAR child[80],catalog[65],expected[65]; unsigned int result=AMDGPU_STATE_IO;
     REGSAM access=KEY_READ|(writable?KEY_WRITE:0); LSTATUS status;
-    if(!out || !error || writable>1) return AMDGPU_STATE_INVALID_ARGUMENT;
+    if(!out || !error || !rootPath || !rootPath[0] || writable>1) return AMDGPU_STATE_INVALID_ARGUMENT;
     *out=NULL; *error=ERROR_SUCCESS;
     s=(AMDGPU_WINDOWS_STATE*)HeapAlloc(GetProcessHeap(),HEAP_ZERO_MEMORY,sizeof(*s));
     if(!s) { *error=ERROR_NOT_ENOUGH_MEMORY; goto done; }
+    if(FAILED(StringCchCopyW(s->root_path,ARRAYSIZE(s->root_path),rootPath))) {
+        result=AMDGPU_STATE_INVALID_ARGUMENT; goto done;
+    }
+    s->is_adapter_subtree=(_wcsicmp(rootPath,L"StateV2")!=0);
     s->writable=writable; InitializeSRWLock(&s->lock);
     *error=SharedRoot(access,&shared);
     if(*error!=ERROR_SUCCESS) goto done;
-    status=RegOpenKeyExW(shared,L"StateV2",0,access,&s->root); *error=status;
+    status=RegOpenKeyExW(shared,rootPath,0,access,&s->root); *error=status;
     if(status!=ERROR_SUCCESS) goto done;
     status=String(s->root,L"Active",s->transaction,33); *error=status;
     if(status!=ERROR_SUCCESS) goto done;
-    for(i=0;i<32;i++) if(!((s->transaction[i]>=L'0' && s->transaction[i]<=L'9') ||
-                           (s->transaction[i]>=L'a' && s->transaction[i]<=L'f'))) { result=AMDGPU_STATE_SCHEMA; goto done; }
-    if(s->transaction[32]) { result=AMDGPU_STATE_SCHEMA; goto done; }
+    if(!TransactionHexName(s->transaction)) { result=AMDGPU_STATE_SCHEMA; goto done; }
     if(FAILED(StringCchPrintfW(child,80,L"Generations\\%s",s->transaction))) goto done;
     status=RegOpenKeyExW(s->root,child,0,access,&s->generation); *error=status;
     if(status!=ERROR_SUCCESS) goto done;
@@ -229,10 +301,132 @@ done:
     AmdgpuWindowsStateClose(s);
     return result;
 }
+static unsigned int LegacyRootMatchesDevice(HKEY shared,const unsigned char deviceHash[32],
+    const WCHAR wantedHex[65],BOOL *matched,DWORD *error)
+{
+    HKEY root=NULL,gen=NULL,meta=NULL;WCHAR active[33],genPath[80],storedHex[65],tx[33];
+    AMDGPU_TRANSFER_HEADER receipt;DWORD type=0,bytes=sizeof(receipt),activeAdapters=0,unfinishedAdapters=0;
+    LSTATUS st;unsigned int result=AMDGPU_STATE_OK,i,any=0;
+    *matched=FALSE;*error=ERROR_SUCCESS;
+    st=RegOpenKeyExW(shared,L"StateV2",0,KEY_READ,&root);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND) return AMDGPU_STATE_OK;
+    if(st!=ERROR_SUCCESS){*error=st;return Status(st);}
+    st=String(root,L"Active",active,33);
+    if(st==ERROR_FILE_NOT_FOUND){RegCloseKey(root);return AMDGPU_STATE_OK;}
+    if(st!=ERROR_SUCCESS){RegCloseKey(root);*error=st;return st==ERROR_INVALID_DATA?AMDGPU_STATE_SCHEMA:Status(st);}
+    if(!TransactionHexName(active)){RegCloseKey(root);*error=ERROR_INVALID_DATA;return AMDGPU_STATE_SCHEMA;}
+    result=ScanAdapterSubkeys(root,&activeAdapters,&unfinishedAdapters,NULL,0,error);
+    if(result!=AMDGPU_STATE_OK){RegCloseKey(root);return result;}
+    if(FAILED(StringCchPrintfW(genPath,ARRAYSIZE(genPath),L"Generations\\%s",active))) {
+        RegCloseKey(root);*error=ERROR_INVALID_DATA;return AMDGPU_STATE_SCHEMA;
+    }
+    st=RegOpenKeyExW(root,genPath,0,KEY_READ,&gen);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND){RegCloseKey(root);return AMDGPU_STATE_OK;}
+    if(st!=ERROR_SUCCESS){RegCloseKey(root);*error=st;return Status(st);}
+    // Prefer the public (user-readable) DeviceHash value published on Generations\<tx>
+    // so non-admin callers never need admin-only Migration access.
+    st=String(gen,L"DeviceHash",storedHex,65);
+    if(st==ERROR_SUCCESS) {
+        if(!CatalogName(storedHex)){*error=ERROR_INVALID_DATA;result=AMDGPU_STATE_SCHEMA;}
+        else if(ZeroHashHex(storedHex)) *matched=(activeAdapters==0 && unfinishedAdapters==0);
+        else *matched=(wcscmp(storedHex,wantedHex)==0);
+        RegCloseKey(gen);RegCloseKey(root);return result;
+    }
+    if(st!=ERROR_FILE_NOT_FOUND) {
+        RegCloseKey(gen);RegCloseKey(root);*error=st;
+        return st==ERROR_INVALID_DATA?AMDGPU_STATE_SCHEMA:Status(st);
+    }
+    // Pre-existing generation without public DeviceHash: fall back to Migration\Transfer
+    // and propagate ACCESS_DENIED rather than swallowing it as absent.
+    st=RegOpenKeyExW(gen,L"Migration",0,KEY_READ,&meta);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND){RegCloseKey(gen);RegCloseKey(root);return AMDGPU_STATE_OK;}
+    if(st!=ERROR_SUCCESS){RegCloseKey(gen);RegCloseKey(root);*error=st;return Status(st);}
+    st=RegQueryValueExW(meta,L"Transfer",NULL,&type,(BYTE*)&receipt,&bytes);
+    RegCloseKey(meta);RegCloseKey(gen);RegCloseKey(root);
+    if(st==ERROR_FILE_NOT_FOUND) return AMDGPU_STATE_OK;
+    if(st!=ERROR_SUCCESS){*error=st;return Status(st);}
+    if(type!=REG_BINARY || bytes!=sizeof(receipt) || receipt.magic!=AMDGPU_TRANSFER_MAGIC ||
+       receipt.version!=AMDGPU_TRANSFER_VERSION) {
+        *error=ERROR_INVALID_DATA;return AMDGPU_STATE_SCHEMA;
+    }
+    {
+        static const WCHAR digits[]=L"0123456789abcdef";
+        for(i=0;i<16;i++){tx[2*i]=digits[receipt.transaction[i]>>4];tx[2*i+1]=digits[receipt.transaction[i]&15];}
+        tx[32]=0;
+    }
+    if(wcscmp(tx,active)){*error=ERROR_INVALID_DATA;return AMDGPU_STATE_SCHEMA;}
+    for(i=0;i<32;i++) any|=receipt.device_hash[i];
+    if(any) *matched=(memcmp(receipt.device_hash,deviceHash,32)==0);
+    else *matched=(receipt.origin==AMDGPU_TRANSFER_FRESH && receipt.board_kind==AMDGPU_BOARD_UNPROVEN &&
+                   activeAdapters==0 && unfinishedAdapters==0);
+    return AMDGPU_STATE_OK;
+}
+unsigned int AmdgpuWindowsStateOpenAdapter(const unsigned char deviceHash[32],
+    AMDGPU_WINDOWS_STATE **out,unsigned int writable,DWORD *error)
+{
+    WCHAR hashHex[65],rootPath[96];HKEY shared=NULL,probe=NULL;LSTATUS st;
+    BOOL matched=FALSE;unsigned int result;
+    if(!deviceHash || !out || !error || writable>1) return AMDGPU_STATE_INVALID_ARGUMENT;
+    *out=NULL;*error=ERROR_SUCCESS;
+    if(!DeviceHashHex(deviceHash,hashHex)) return AMDGPU_STATE_INVALID_ARGUMENT;
+    if(FAILED(StringCchPrintfW(rootPath,ARRAYSIZE(rootPath),L"StateV2\\Adapters\\%s",hashHex)))
+        return AMDGPU_STATE_INVALID_ARGUMENT;
+    *error=SharedRoot(KEY_READ,&shared);
+    if(*error!=ERROR_SUCCESS) return Status(*error);
+    st=RegOpenKeyExW(shared,rootPath,0,KEY_READ,&probe);
+    if(st==ERROR_SUCCESS) {
+        // Adapter subtree exists: open it directly and never silently fall back
+        // to legacy StateV2 if this adapter's subtree is incomplete or damaged.
+        RegCloseKey(probe);RegCloseKey(shared);
+        return OpenStateAt(out,rootPath,writable,0,error);
+    }
+    if(st!=ERROR_FILE_NOT_FOUND && st!=ERROR_PATH_NOT_FOUND) {
+        RegCloseKey(shared);*error=st;return Status(st);
+    }
+    result=LegacyRootMatchesDevice(shared,deviceHash,hashHex,&matched,error);
+    RegCloseKey(shared);
+    if(result!=AMDGPU_STATE_OK) return result;
+    if(matched) return OpenStateAt(out,L"StateV2",writable,0,error);
+    *error=ERROR_FILE_NOT_FOUND;
+    return AMDGPU_STATE_INCOMPLETE;
+}
 unsigned int AmdgpuWindowsStateOpen(AMDGPU_WINDOWS_STATE **out,unsigned int writable,DWORD *error)
-{ return OpenState(out,writable,0,error); }
+{
+    HKEY shared=NULL,root=NULL;BOOL legacyActive=FALSE;
+    WCHAR solePath[96];DWORD activeAdapters=0,unfinishedAdapters=0;
+    LSTATUS st;unsigned int result;
+    if(!out || !error || writable>1) return AMDGPU_STATE_INVALID_ARGUMENT;
+    *out=NULL;*error=ERROR_SUCCESS;
+    *error=SharedRoot(KEY_READ,&shared);
+    if(*error!=ERROR_SUCCESS) return OpenStateAt(out,L"StateV2",writable,0,error);
+    st=RegOpenKeyExW(shared,L"StateV2",0,KEY_READ,&root);
+    RegCloseKey(shared);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND)
+        return OpenStateAt(out,L"StateV2",writable,0,error);
+    if(st!=ERROR_SUCCESS){*error=st;return Status(st);}
+    {
+        WCHAR active[33];
+        st=String(root,L"Active",active,33);
+        if(st==ERROR_SUCCESS) {
+            if(!TransactionHexName(active)){RegCloseKey(root);*error=ERROR_INVALID_DATA;return AMDGPU_STATE_SCHEMA;}
+            legacyActive=TRUE;
+        } else if(st!=ERROR_FILE_NOT_FOUND) {
+            RegCloseKey(root);*error=st;
+            return st==ERROR_INVALID_DATA?AMDGPU_STATE_SCHEMA:Status(st);
+        }
+    }
+    result=ScanAdapterSubkeys(root,&activeAdapters,&unfinishedAdapters,solePath,ARRAYSIZE(solePath),error);
+    RegCloseKey(root);
+    if(result!=AMDGPU_STATE_OK) return result;
+    if((legacyActive?1u:0u)+activeAdapters>1u) {
+        *error=ERROR_INVALID_DATA;
+        return AMDGPU_STATE_SCHEMA;
+    }
+    if(!legacyActive && activeAdapters==1u) return OpenStateAt(out,solePath,writable,0,error);
+    return OpenStateAt(out,L"StateV2",writable,0,error);
+}
 unsigned int AmdgpuWindowsStateOpenSource(AMDGPU_WINDOWS_STATE **out,unsigned int writable,DWORD *error)
-{ return OpenState(out,writable,1,error); }
+{ return OpenStateAt(out,L"StateV2",writable,1,error); }
 void AmdgpuWindowsStateClose(AMDGPU_WINDOWS_STATE *s)
 {
     if(!s) return;
@@ -449,7 +643,8 @@ unsigned int AmdgpuWindowsStateCancelFreeze(AMDGPU_WINDOWS_STATE *s,const unsign
 // No generation is active, so no freeze holds such a store.
 static unsigned int OpenUnfinished(REGSAM access,HKEY *shared,HKEY *root,BOOL *unfinished,DWORD *error)
 {
-    LSTATUS status;DWORD type=0;
+    LSTATUS status;DWORD type=0,activeAdapters=0,unfinishedAdapters=0;
+    unsigned int scan;BOOL legacyHasActive=FALSE;
     *shared=NULL;*root=NULL;*unfinished=FALSE;
     *error=SharedRoot(access,shared);
     if(*error==ERROR_FILE_NOT_FOUND || *error==ERROR_PATH_NOT_FOUND){*error=0;return AMDGPU_STATE_OK;}
@@ -458,9 +653,23 @@ static unsigned int OpenUnfinished(REGSAM access,HKEY *shared,HKEY *root,BOOL *u
     if(status==ERROR_FILE_NOT_FOUND){*root=NULL;return AMDGPU_STATE_OK;}
     *error=status;if(status) {*root=NULL;return Status(status);}
     status=RegQueryValueExW(*root,L"Active",NULL,&type,NULL,NULL);
-    if(status==ERROR_FILE_NOT_FOUND){*unfinished=TRUE;return AMDGPU_STATE_OK;}
-    *error=status==ERROR_MORE_DATA?0:status;
-    return *error?Status(*error):AMDGPU_STATE_OK;
+    if(status==ERROR_SUCCESS || status==ERROR_MORE_DATA) {
+        legacyHasActive=TRUE;
+        *error=0;
+    } else if(status!=ERROR_FILE_NOT_FOUND) {
+        *error=status;return Status(status);
+    }
+    scan=ScanAdapterSubkeys(*root,&activeAdapters,&unfinishedAdapters,NULL,0,error);
+    if(scan!=AMDGPU_STATE_OK) return scan;
+    if(unfinishedAdapters>0) { *unfinished=TRUE;return AMDGPU_STATE_OK; }
+    if(legacyHasActive) return AMDGPU_STATE_OK;
+    if(activeAdapters>0) {
+        HKEY gens=NULL;LSTATUS gSt=RegOpenKeyExW(*root,L"Generations",0,KEY_READ,&gens);
+        LSTATUS fSt=RegQueryValueExW(*root,L"FactoryTransfer",NULL,&type,NULL,NULL);
+        if(gens)RegCloseKey(gens);
+        if(gSt==ERROR_FILE_NOT_FOUND && fSt==ERROR_FILE_NOT_FOUND) return AMDGPU_STATE_OK;
+    }
+    *unfinished=TRUE;return AMDGPU_STATE_OK;
 }
 unsigned int AmdgpuWindowsStateUnfinished(unsigned int *unfinished,DWORD *error)
 {
@@ -480,9 +689,31 @@ unsigned int AmdgpuWindowsStateFreezeOwner(AMDGPU_WINDOWS_STATE *s,const unsigne
     if(!result) result=FrozenOwner(s,tx,error);
     ReleaseSRWLockShared(&s->lock);return result;
 }
+static LSTATUS DeleteValueIfPresent(HKEY key,const WCHAR *name)
+{
+    LSTATUS st=RegDeleteValueW(key,name);
+    return st==ERROR_FILE_NOT_FOUND?ERROR_SUCCESS:st;
+}
+static LSTATUS DeleteTreeIfPresent(HKEY key,const WCHAR *name)
+{
+    LSTATUS st=RegDeleteTreeW(key,name);
+    return (st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND)?ERROR_SUCCESS:st;
+}
+static LSTATUS HasAdapterSubkeys(HKEY stateRoot,BOOL *hasAny)
+{
+    HKEY adapters=NULL;DWORD subkeys=0;LSTATUS st;
+    *hasAny=FALSE;
+    st=RegOpenKeyExW(stateRoot,L"Adapters",0,KEY_READ,&adapters);
+    if(st==ERROR_FILE_NOT_FOUND || st==ERROR_PATH_NOT_FOUND) return ERROR_SUCCESS;
+    if(st!=ERROR_SUCCESS) return st;
+    st=RegQueryInfoKeyW(adapters,NULL,NULL,NULL,&subkeys,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
+    RegCloseKey(adapters);
+    if(st==ERROR_SUCCESS) *hasAny=(subkeys>0);
+    return st;
+}
 unsigned int AmdgpuWindowsStateRetire(AMDGPU_WINDOWS_STATE *s,const unsigned char transaction[16],DWORD *error)
 {
-    HANDLE writer=NULL;HKEY shared=NULL,current=NULL;WCHAR tx[33];unsigned int result;
+    HANDLE writer=NULL;HKEY shared=NULL,current=NULL,writableRoot=NULL;WCHAR tx[33];unsigned int result;
     AMDGPU_WINDOWS_STATE observed;
     if(!s || !error)return AMDGPU_STATE_INVALID_ARGUMENT;
     *error=0;if(!s->writable || s->source)return AMDGPU_STATE_ACCESS;
@@ -492,7 +723,7 @@ unsigned int AmdgpuWindowsStateRetire(AMDGPU_WINDOWS_STATE *s,const unsigned cha
     result=Identity(s,error,FALSE);
     if(!result)result=FrozenOwner(s,tx,error);
     if(!result){*error=SharedRoot(KEY_READ|KEY_WRITE|DELETE,&shared);result=Status(*error);}
-    if(!result){*error=RegOpenKeyExW(shared,L"StateV2",0,KEY_READ,&current);result=Status(*error);}
+    if(!result){*error=RegOpenKeyExW(shared,s->root_path,0,KEY_READ,&current);result=Status(*error);}
     if(!result) {
         // Revalidate the child named for deletion under the newly opened SCM
         // parent; an old retained handle is never authority to delete new state.
@@ -502,9 +733,31 @@ unsigned int AmdgpuWindowsStateRetire(AMDGPU_WINDOWS_STATE *s,const unsigned cha
         if(!result)result=FrozenOwner(&observed,tx,error);
     }
     if(!result) {
-        *error=RegDeleteTreeW(shared,L"StateV2");result=Status(*error);
-        if(!result){*error=RegFlushKey(shared);result=Status(*error);}
+        if(s->is_adapter_subtree) {
+            *error=RegDeleteTreeW(shared,s->root_path);result=Status(*error);
+            if(!result){*error=RegFlushKey(shared);result=Status(*error);}
+        } else {
+            BOOL keepAdapters=FALSE;
+            *error=HasAdapterSubkeys(current,&keepAdapters);result=Status(*error);
+            if(!result && !keepAdapters) {
+                *error=RegDeleteTreeW(shared,L"StateV2");result=Status(*error);
+                if(!result){*error=RegFlushKey(shared);result=Status(*error);}
+            } else if(!result) {
+                // Preserve StateV2\Adapters\* for other adapters while retiring legacy StateV2.
+                *error=RegOpenKeyExW(shared,L"StateV2",0,KEY_READ|KEY_WRITE|DELETE,&writableRoot);
+                result=Status(*error);
+                if(!result){*error=DeleteValueIfPresent(writableRoot,L"Active");result=Status(*error);}
+                if(!result){*error=DeleteValueIfPresent(writableRoot,L"Frozen");result=Status(*error);}
+                if(!result){*error=DeleteValueIfPresent(writableRoot,L"FrozenBy");result=Status(*error);}
+                if(!result){*error=DeleteValueIfPresent(writableRoot,L"FactoryTransfer");result=Status(*error);}
+                if(!result){*error=DeleteTreeIfPresent(writableRoot,L"Generations");result=Status(*error);}
+                if(!result){*error=DeleteTreeIfPresent(writableRoot,L"Volatile");result=Status(*error);}
+                if(!result){*error=RegFlushKey(writableRoot);result=Status(*error);}
+                if(!result){*error=RegFlushKey(shared);result=Status(*error);}
+            }
+        }
     }
+    if(writableRoot)RegCloseKey(writableRoot);
     if(current)RegCloseKey(current);if(shared)RegCloseKey(shared);
     ReleaseSRWLockExclusive(&s->lock);AmdgpuStateWriterUnlock(writer);return result;
 }

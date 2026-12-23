@@ -500,6 +500,28 @@ void FanStart(BC250_DEVICE* Device)
     KIRQL irql;
 
     owner->Hwmon = &Device->Hwmon;
+    if (!Device->Hwmon.BoardAllowed) {
+        RtlZeroMemory(&start, sizeof(start));
+        bc250_fan_init(&owner->Ctl, FALSE, NULL);
+        KeAcquireSpinLock(&owner->SnapLock, &irql);
+        owner->Stored = FALSE;
+        owner->StoredMode = 0u;
+        owner->StoredProfile = 0u;
+        owner->PendingSet = owner->PendingRenew = FALSE;
+        KeReleaseSpinLock(&owner->SnapLock, irql);
+        owner->Gate = BC250_FAN_GATE_SETTING;
+        owner->Enabled = FALSE;
+        owner->Paused = FALSE;
+        owner->BlindDone = FALSE;
+        owner->WatchdogRetryAt = 0;
+        owner->LoggedState = owner->Ctl.state;
+        owner->LoggedReason = owner->LoggedDoubt = owner->LoggedBoost = 0;
+        InterlockedExchange64(&owner->LastStepAt, (LONG64)KeQueryInterruptTime());
+        owner->Configured = TRUE;
+        FanPublish(Device, NULL);
+        GuardLog("fan: board provider not admitted: control closed");
+        return;
+    }
     setting = GuardReadSetting(FAN_SETTING_ENABLE, 1) == 1;
     // The chip this driver may talk to: the reader is online and the board is identified. It is the gate without
     // EnableFanControl, and the restore of the debt below needs it and nothing more.

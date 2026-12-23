@@ -39,6 +39,13 @@ API DWORD WINAPI AmdgpuClientOpen(AMDGPU_WINDOWS_STATE **out,DWORD writable)
     if(writable>1)return ERROR_INVALID_PARAMETER;
     result=AmdgpuWindowsStateOpen(out,writable,&error);return Error(result,error);
 }
+API DWORD WINAPI AmdgpuClientOpenAdapter(const unsigned char deviceHash[32],
+    AMDGPU_WINDOWS_STATE **out,DWORD writable)
+{
+    DWORD error=0;unsigned int result;
+    if(!deviceHash || writable>1)return ERROR_INVALID_PARAMETER;
+    result=AmdgpuWindowsStateOpenAdapter(deviceHash,out,writable,&error);return Error(result,error);
+}
 API void WINAPI AmdgpuClientClose(AMDGPU_WINDOWS_STATE *state){AmdgpuWindowsStateClose(state);}
 API DWORD WINAPI AmdgpuClientRead(AMDGPU_WINDOWS_STATE *state,const char *path,const char *name,
     DWORD effective,AMDGPU_STATE_VALUE *value,void *data,DWORD bytes)

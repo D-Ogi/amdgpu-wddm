@@ -56,7 +56,8 @@ try {
     $testExit=$LASTEXITCODE
     $output | Set-Content -Encoding UTF8 "$Out\test.log"
     $hashes=@{}
-    foreach($file in 'driver/kmd/state_kernel.c','driver/kmd/state_transaction.c','driver/state/state.c',
+    foreach($file in 'driver/kmd/state_kernel.c','driver/kmd/state_transaction.c','driver/kmd/state_adapter.h',
+        'driver/kmd/board_settings_policy.h','driver/state/state.c',
         'driver/state/state.h','driver/state/catalog.generated.h','driver/state/transfer.c','driver/state/transfer.h',
         'driver/state/lifecycle_test.c','tools/state/test-lifecycle.ps1'){
         $hashes[$file]=(Get-FileHash (Join-Path $repo $file) -Algorithm SHA256).Hash

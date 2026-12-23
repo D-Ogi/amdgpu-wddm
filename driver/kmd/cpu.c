@@ -1282,6 +1282,15 @@ void CpuStart(BC250_DEVICE* Device)
     KeClearEvent(&s->StopEvent);
     s->WideUv = FALSE;
     InterlockedExchange(&s->WideUvActive, 0);
+    if (!Device->Smu.BoardAllowed) {
+        s->Enabled = FALSE;
+        s->Lab = FALSE;
+        s->OcTier = 0;
+        s->TrialMs = BC250_CPU_TRIAL_MS;
+        GuardLog("cpu: board provider not admitted: read-only, no thread, no message");
+        CpuUnlock(s);
+        return;
+    }
     (void)CpuQueryPresent(CPU_SETTING_TUNE, &tune);
     (void)CpuQueryPresent(CPU_SETTING_LAB, &lab);
     s->Enabled = (tune == 1) && Device->FullWddm && Device->Smu.Online && Device->Smu.CpuOnline;

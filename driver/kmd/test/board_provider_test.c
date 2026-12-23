@@ -21,6 +21,9 @@ typedef struct {
     ULONG OcTier,OcStoredTier,OcReason,OcBoard;
 } BC250_DEVICE;
 static unsigned checks,failures;
+static LONG stateBoardCalls;
+static BOOLEAN stateBoardAllowed;
+static void DriverStateSetBoardAllowed(BOOLEAN allowed){stateBoardCalls++;stateBoardAllowed=allowed;}
 #define CHECK(x) do{++checks;if(!(x)){++failures;printf("FAIL CHECK %u: %s\n",__LINE__,#x);}}while(0)
 /* ACTUAL_PROVIDER */
 static void query_abi_sized(BC250_DEVICE* device,BC250_ESCAPE_BOARD_CAPS* caps,ULONG bytes,ULONG abi)
@@ -46,12 +49,12 @@ int main(int argc,char** argv)
     const LONG denied[]={0,2,-1,0x7fffffff};
     for(i=0;i<sizeof(denied)/sizeof(denied[0]);++i){
         device.BoardMemoryProviderId=denied[i];device.Started=TRUE;
-        BoardProviderBind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed);
+        BoardProviderBind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed && !stateBoardAllowed);
         query(&device,&caps);CHECK(caps.Status==BC250_ESCAPE_STATUS_DONE);
         CHECK(!caps.ProviderId && !caps.Flags && !caps.GpuPointCount && !caps.FineGpuPointCount && !caps.CpuMaxMHz && !caps.FanPointMax);
     }
     device.BoardMemoryProviderId=1;BoardProviderBind(&device);
-    CHECK(device.Hwmon.BoardAllowed && device.Smu.BoardAllowed);
+    CHECK(device.Hwmon.BoardAllowed && device.Smu.BoardAllowed && stateBoardAllowed && stateBoardCalls>0);
     device.Hwmon.Online=device.Smu.Online=TRUE;
     query(&device,&caps);CHECK(caps.Flags==31 && caps.ProviderId==1);
     CHECK(caps.GpuPointCount==16 && caps.GpuStepMHz==100 && caps.GpuMinMHz==500 && caps.GpuMaxMHz==2000);
@@ -127,7 +130,7 @@ int main(int argc,char** argv)
     device.RetainedPowerPhase=1;query(&device,&caps);CHECK(caps.Flags==1);
     device.RetainedPowerPhase=0;device.Started=FALSE;query(&device,&caps);CHECK(caps.Flags==1);
     device.Smu.OcTier=2;device.Smu.WideUv=1;
-    BoardProviderUnbind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed);
+    BoardProviderUnbind(&device);CHECK(!device.Hwmon.BoardAllowed && !device.Smu.BoardAllowed && !stateBoardAllowed);
     CHECK(!device.Smu.OcTier && !device.Smu.WideUv && !device.OcTier);
     memset(&caps,0,sizeof(caps));BoardProviderCaps(&device,&caps,sizeof(caps),0);CHECK(caps.Status==BC250_ESCAPE_STATUS_REFUSED);
     printf("%u checks, %u failures\n",checks,failures);return failures?1:0;

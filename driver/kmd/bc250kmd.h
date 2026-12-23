@@ -821,6 +821,7 @@ void GuardReleaseStart(void);       // orderly stop of a started device: give th
 void GuardLog(_In_z_ const char* Format, ...);                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
 ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);     // REG_DWORD under Parameters, PASSIVE_LEVEL
 ULONG GuardConsumeSetting(_In_z_ PCWSTR Name, ULONG Default);  // the same, and a value of 1 is written back as 0
+void DriverStateSetBoardAllowed(BOOLEAN allowed);              // positive board gate for BC-250 defaults (ADR 0022)
 // EnableHardwarePointer (REG_DWORD under Parameters, read only in DriverEntry, both flavours, absent = 1): the
 // BC250_CURSOR_SETTING_* bits that dcn_cursor.c takes at the start. Not a catalog setting (guard.c says why).
 void GuardReadHardwarePointer(_In_ PDRIVER_OBJECT DriverObject);

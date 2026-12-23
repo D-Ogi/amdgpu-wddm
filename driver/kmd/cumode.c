@@ -218,7 +218,7 @@ void CuModePrepare(BC250_DEVICE* Device)
     const BC250_DEVICE_PROFILE* profile;
     struct amdgpu_device* adev = NULL;
     BOOLEAN enabled = FALSE;
-    ULONG requested;
+    ULONG requested = 0;
     NTSTATUS status;
     KIRQL irql;
 
@@ -228,19 +228,19 @@ void CuModePrepare(BC250_DEVICE* Device)
     RtlZeroMemory(&s->Hw, sizeof(s->Hw));
     s->Installed = FALSE;
 
-    r->mode_present = QueryPresent(CU_SETTING_MODE, &r->mode);
-    requested = r->mode_present ? r->mode : 0;
     s->PciId = Device->PciId;           // read and compared with the row at this start (pnp.c)
     profile = Device->Profile;          // the row that admitted this device (device_admission.h)
-    if (profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
-        // No unlocker for this row. Today no device comes here: the rows with this policy (Viola) have no start
-        // procedure, so AddDevice refuses them (device_admission.h). A row that comes later can.
+    if (profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE ||
+        !bc250_board_supported((unsigned)InterlockedCompareExchange(&Device->BoardMemoryProviderId, 0, 0))) {
+        // No unlocker for this row or board. Leave stock CUs untouched without reading BC-250 settings.
         d->mode = BC250_CU_MODE_STOCK;
         d->reason = BC250_CU_REASON_NOT_THIS_DEVICE;
         GuardLog("cumode: PCI id 0x%08X (profile %s, policy %u) does not admit CU unlock, left alone",
                  s->PciId, profile->ChipName, (ULONG)profile->CuUnlockPolicy);
         goto Out;
     }
+    r->mode_present = QueryPresent(CU_SETTING_MODE, &r->mode);
+    requested = r->mode_present ? r->mode : 0;
     s->Hw.max_cu_per_sh = profile->WgpsPerSa * 2u;
     s->Hw.spi_policy = profile->CuUnlockPolicy == BC250_CU_UNLOCK_GFX1013_SPI_RESET_HI
                            ? BC250_CU_SPI_RESET_HI
@@ -333,6 +333,17 @@ void CuModeFinish(BC250_DEVICE* Device)
 
     CuLock(s);
     RtlZeroMemory(&info, sizeof(info));
+    if (Device->Profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE ||
+        !bc250_board_supported((unsigned)InterlockedCompareExchange(&Device->BoardMemoryProviderId, 0, 0))) {
+        KeAcquireSpinLock(&s->SnapLock, &irql);
+        s->Valid = FALSE;
+        s->Applied = 0;
+        s->Reason = BC250_CU_REASON_NOT_THIS_DEVICE;
+        s->Info = info;
+        KeReleaseSpinLock(&s->SnapLock, irql);
+        CuUnlock(s);
+        return;
+    }
     if (s->Installed) {
         ExAcquireFastMutex(&Device->GartLock);
         hw = s->Hw;

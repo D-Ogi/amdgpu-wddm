@@ -97,8 +97,8 @@ void SmuMetricsStart(BC250_DEVICE* Device)
     ULONGLONG offset = 0;
 
     SmuMetricsStop(Device);             // a start after a start that never stopped: no mapping leaks
-    m->Enabled = GuardReadSetting(SMU_METRICS_SETTING, 1) != 0;
-    m->LayoutSetting = GuardReadSetting(SMU_METRICS_LAYOUT_SETTING, 0);
+    m->Enabled = Device->Smu.BoardAllowed && GuardReadSetting(SMU_METRICS_SETTING, 1) != 0;
+    m->LayoutSetting = Device->Smu.BoardAllowed ? GuardReadSetting(SMU_METRICS_LAYOUT_SETTING, 0) : 0;
     m->LoggedEnd = FALSE;
     m->TableMc = 0;
     m->Physical.QuadPart = 0;
@@ -116,7 +116,9 @@ void SmuMetricsStart(BC250_DEVICE* Device)
     // The first read waits one period, so the start transaction and the governor's first ticks go out alone.
     m->Reader.next_ms = NowMs() + BC250_SMU_METRICS_PERIOD_MS;
     Publish(m);
-    if (!m->Enabled)
+    if (!Device->Smu.BoardAllowed)
+        GuardLog("smu metrics: off (board provider not admitted): no metrics message is sent");
+    else if (!m->Enabled)
         GuardLog("smu metrics: off (EnableSmuMetrics 0): no metrics message is sent");
     else if (refused)
         GuardLog("smu metrics: off: the firmware refused the table earlier in this boot");

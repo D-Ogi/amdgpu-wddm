@@ -394,6 +394,103 @@ __declspec(dllexport) DWORD WINAPI AmdgpuTestFreeze(DWORD on)
 __declspec(dllexport) DWORD WINAPI AmdgpuTestNumber(PCWSTR name,DWORD value)
 {return RegSetValueExW(GuiData,name,0,REG_DWORD,(BYTE*)&value,4);}
 #endif
+static void AdapterOpenTest(void)
+{
+    AMDGPU_WINDOWS_STATE *stateA=NULL,*stateB=NULL,*ambig=NULL;
+    AMDGPU_STATE_VALUE value;DWORD error=0,out=0;unsigned int unfinished=99;
+    BYTE hashA[32]={0x11,0x22},hashB[32]={0xaa,0xbb},hashC[32]={0xcc,0xdd},zero[32]={0};
+    BYTE txA[16]={0x55},txB[16]={0x66};
+    AMDGPU_TRANSFER_HEADER receipt={0};
+    HKEY root=NULL,generations=NULL,generation=NULL,data=NULL;
+    HKEY meta=NULL,adapters=NULL,rootB=NULL,gensB=NULL,genB=NULL,dataB=NULL,rootC=NULL;
+    WCHAR catalog[65],hexA[65],hexB[65],hexC[65];unsigned int i;
+    static const WCHAR digits[]=L"0123456789abcdef";
+    for(i=0;i<65;i++) catalog[i]=(unsigned char)AmdgpuStateCatalogId()[i];
+    for(i=0;i<32;i++){
+        hexA[2*i]=digits[hashA[i]>>4];hexA[2*i+1]=digits[hashA[i]&15];
+        hexB[2*i]=digits[hashB[i]>>4];hexB[2*i+1]=digits[hashB[i]&15];
+        hexC[2*i]=digits[hashC[i]>>4];hexC[2*i+1]=digits[hashC[i]&15];
+    }
+    hexA[64]=hexB[64]=hexC[64]=0;
+    (void)RegDeleteTreeW(Fixture,L"StateV2");
+    root=Child(Fixture,L"StateV2");generations=Child(root,L"Generations");
+    generation=Child(generations,L"11111111111111111111111111111111");data=Child(generation,L"Data");
+    Number(root,L"Frozen",0);String(root,L"Active",L"11111111111111111111111111111111");
+    Number(generation,L"Ready",AmdgpuStateSchema());String(generation,L"CatalogId",catalog);
+    // Public (user-readable) DeviceHash on legacy StateV2 matches hashA without needing Migration.
+    String(generation,L"DeviceHash",hexA);
+    Number(data,L"KeepLog",1);
+    CHECK(AmdgpuWindowsStateOpenAdapter(zero,&stateA,0,&error)==AMDGPU_STATE_INVALID_ARGUMENT && !stateA);
+    CHECK(AmdgpuWindowsStateOpenAdapter(hashA,&stateA,1,&error)==0 && stateA);
+    CHECK(AmdgpuWindowsStateOpenAdapter(hashB,&stateB,0,&error)==AMDGPU_STATE_INCOMPLETE && !stateB);
+    CHECK(AmdgpuClientOpenAdapter(hashA,&stateB,0)==ERROR_SUCCESS && stateB);
+    CHECK(AmdgpuClientRead(stateB,"","KeepLog",1,&value,&out,4)==0 && out==1);
+    AmdgpuClientClose(stateB);stateB=NULL;
+    // Fallback to Migration\Transfer when DeviceHash is absent (pre-existing generation).
+    CHECK(RegDeleteValueW(generation,L"DeviceHash")==0);
+    receipt.magic=AMDGPU_TRANSFER_MAGIC;receipt.version=AMDGPU_TRANSFER_VERSION;
+    receipt.origin=AMDGPU_TRANSFER_FRESH;receipt.board_kind=AMDGPU_BOARD_FRESH;
+    memset(receipt.transaction,0x11,16);memcpy(receipt.device_hash,hashA,32);
+    memcpy(receipt.catalog,AmdgpuStateCatalogId(),64);
+    strcpy_s(receipt.destination_version,32,"0.7.216.102");
+    meta=Child(generation,L"Migration");
+    CHECK(RegSetValueExW(meta,L"Transfer",0,REG_BINARY,(const BYTE*)&receipt,sizeof(receipt))==0);
+    CHECK(AmdgpuWindowsStateOpenAdapter(hashA,&stateB,0,&error)==0 && stateB);
+    AmdgpuWindowsStateClose(stateB);stateB=NULL;
+    String(generation,L"DeviceHash",hexA);
+    // Add second adapter under StateV2\Adapters\<hashB>.
+    adapters=Child(root,L"Adapters");rootB=Child(adapters,hexB);gensB=Child(rootB,L"Generations");
+    genB=Child(gensB,L"22222222222222222222222222222222");dataB=Child(genB,L"Data");
+    Number(rootB,L"Frozen",0);String(rootB,L"Active",L"22222222222222222222222222222222");
+    Number(genB,L"Ready",AmdgpuStateSchema());String(genB,L"CatalogId",catalog);
+    Number(dataB,L"KeepLog",0);
+    // Ambiguous unqualified Open must fail closed when >1 active adapter stores exist.
+    CHECK(AmdgpuWindowsStateOpen(&ambig,0,&error)==AMDGPU_STATE_SCHEMA && !ambig);
+    CHECK(AmdgpuClientOpen(&ambig,0)==ERROR_REVISION_MISMATCH && !ambig);
+    // Explicit per-adapter opens isolate A and B cleanly.
+    CHECK(AmdgpuWindowsStateOpenAdapter(hashB,&stateB,1,&error)==0 && stateB);
+    out=9;CHECK(AmdgpuWindowsStateQuery(stateA,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==1);
+    out=9;CHECK(AmdgpuWindowsStateQuery(stateB,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==0);
+    out=1;CHECK(AmdgpuWindowsStateSet(stateB,"","KeepLog",REG_DWORD,&out,4,&error)==0);
+    out=0;CHECK(AmdgpuWindowsStateSet(stateA,"","KeepLog",REG_DWORD,&out,4,&error)==0);
+    CHECK(AmdgpuWindowsStateQuery(stateA,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==0);
+    CHECK(AmdgpuWindowsStateQuery(stateB,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==1);
+    // A damaged adapter subtree under StateV2\Adapters\<hashA> must never fall back to legacy StateV2.
+    {
+        HKEY damagedA=Child(adapters,hexA);AMDGPU_WINDOWS_STATE *dmg=NULL;
+        String(damagedA,L"Active",L"not-valid-hex");
+        CHECK(AmdgpuWindowsStateOpenAdapter(hashA,&dmg,0,&error)==AMDGPU_STATE_SCHEMA && !dmg);
+        RegCloseKey(damagedA);CHECK(RegDeleteTreeW(adapters,hexA)==0);
+    }
+    // Unfinished check with an unfinished adapter C subtree detects unfinished == 1.
+    rootC=Child(adapters,hexC);
+    CHECK(AmdgpuWindowsStateUnfinished(&unfinished,&error)==0 && unfinished==1);
+    RegCloseKey(rootC);CHECK(RegDeleteTreeW(adapters,hexC)==0);
+    CHECK(AmdgpuWindowsStateUnfinished(&unfinished,&error)==0 && unfinished==0);
+    // Retiring adapter B deletes ONLY StateV2\Adapters\<hashB> and preserves legacy StateV2.
+    CHECK(AmdgpuWindowsStateFreeze(stateB,txB,&error)==0);
+    CHECK(AmdgpuWindowsStateRetire(stateB,txB,&error)==0);
+    AmdgpuWindowsStateClose(stateB);stateB=NULL;
+    CHECK(AmdgpuWindowsStateOpenAdapter(hashB,&stateB,0,&error)==AMDGPU_STATE_INCOMPLETE && !stateB);
+    CHECK(AmdgpuWindowsStateQuery(stateA,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==0);
+    // Recreate adapter B, then retire legacy StateV2: adapter B must survive and become sole active store.
+    RegCloseKey(dataB);RegCloseKey(genB);RegCloseKey(gensB);RegCloseKey(rootB);
+    rootB=Child(adapters,hexB);gensB=Child(rootB,L"Generations");
+    genB=Child(gensB,L"22222222222222222222222222222222");dataB=Child(genB,L"Data");
+    Number(rootB,L"Frozen",0);String(rootB,L"Active",L"22222222222222222222222222222222");
+    Number(genB,L"Ready",AmdgpuStateSchema());String(genB,L"CatalogId",catalog);
+    Number(dataB,L"KeepLog",1);
+    CHECK(AmdgpuWindowsStateFreeze(stateA,txA,&error)==0);
+    CHECK(AmdgpuWindowsStateRetire(stateA,txA,&error)==0);
+    AmdgpuWindowsStateClose(stateA);stateA=NULL;
+    // Sole active adapter B: Unfinished == 0 and unqualified Open selects B cleanly.
+    CHECK(AmdgpuWindowsStateUnfinished(&unfinished,&error)==0 && unfinished==0);
+    CHECK(AmdgpuWindowsStateOpen(&stateB,0,&error)==0 && stateB);
+    out=9;CHECK(AmdgpuWindowsStateQuery(stateB,"","KeepLog",AMDGPU_STATE_QUERY_EFFECTIVE,&value,&out,4)==0 && out==1);
+    AmdgpuWindowsStateClose(stateB);
+    RegCloseKey(dataB);RegCloseKey(genB);RegCloseKey(gensB);RegCloseKey(rootB);RegCloseKey(adapters);
+    RegCloseKey(meta);RegCloseKey(data);RegCloseKey(generation);RegCloseKey(generations);RegCloseKey(root);
+}
 int wmain(int argc,WCHAR **argv)
 {
     WCHAR path[160],id[65]; HKEY root=NULL,generations=NULL,generation=NULL,data=NULL;
@@ -420,6 +517,7 @@ int wmain(int argc,WCHAR **argv)
     RetireTest(root,generation);
     UnfinishedTest();
     RegCloseKey(data);RegCloseKey(generation);RegCloseKey(generations);RegCloseKey(root);
+    AdapterOpenTest();
     CHECK(RegDeleteTreeW(Fixture,NULL)==0);RegCloseKey(Fixture);
     CHECK(RegDeleteKeyW(HKEY_CURRENT_USER,path)==0);
     printf("%u Windows adapter checks, %u failures\n",checks,failures);

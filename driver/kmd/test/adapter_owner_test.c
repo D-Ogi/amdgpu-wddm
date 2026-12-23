@@ -175,11 +175,13 @@ int main(void) {
  failAllocation=1; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_INSUFFICIENT_RESOURCES); CHECK(!a && !touches);
  CHECK(AddRecordIs(&pdoA,L"ExAllocatePool2",STATUS_INSUFFICIENT_RESOURCES,1));
  validateStatus=STATUS_DEVICE_NOT_READY; CHECK(Bc250AddDevice(&pdoA,&a)==STATUS_DEVICE_NOT_READY); CHECK(!a && !touches);
+ CHECK(!AdapterOwnerIs(&pdoA));
  CHECK(AddRecordIs(&pdoA,L"DriverStateValidateDevice",STATUS_DEVICE_NOT_READY,2)); validateStatus=STATUS_SUCCESS;
  failAllocation=0; CHECK(Bc250AddDevice(&pdoA,&a)==0); before=touches;
  CHECK(AddRecordIs(&pdoA,NULL,STATUS_SUCCESS,3));
  CHECK(((BC250_DEVICE*)a)->Profile==&admittedRow);      // before StartDevice: Windows asks some questions that early
- CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY); CHECK(!b && touches==before);
+ { LONG beforeValidate=validateCalls;
+   CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY); CHECK(!b && touches==before && validateCalls==beforeValidate); }
  CHECK(AddRecordIs(&pdoB,L"AdapterOwnerClaim",STATUS_DEVICE_BUSY,4));
  unknown.PhysicalDeviceObject=&pdoB;unknown.StartVisibilityPending=1;
  CHECK(Bc250StopDevice(&unknown)==0); CHECK(touches==before); CHECK(Bc250RemoveDevice(&unknown)==0); CHECK(touches==before);

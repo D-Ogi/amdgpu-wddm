@@ -33,12 +33,14 @@ void BoardProviderBind(BC250_DEVICE* device)
         &device->BoardMemoryProviderId, 0, 0));
     device->Hwmon.BoardAllowed = allowed;
     device->Smu.BoardAllowed = allowed;
+    DriverStateSetBoardAllowed(allowed);
 }
 void BoardProviderUnbind(BC250_DEVICE* device)
 {
     // Only after every fan hand-back and mailbox teardown has completed.
     device->Hwmon.BoardAllowed = FALSE;
     device->Smu.BoardAllowed = FALSE;
+    DriverStateSetBoardAllowed(FALSE);
     // A stopped device runs no overclock tier or wide-UV gate; the next start decides them again.
     InterlockedExchange(&device->Smu.OcTier, 0);
     InterlockedExchange(&device->Smu.WideUv, 0);

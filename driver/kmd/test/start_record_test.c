@@ -318,7 +318,8 @@ typedef struct _BC250_DEVICE {
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
     PVOID DisplayBridgeContext;
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, Started, FullWddm;
-    ULONG StartInfo, DeviceInfo, Smu;
+    ULONG StartInfo, DeviceInfo;
+    struct { BOOLEAN BoardAllowed; } Smu;
     FAKE_IF Dxgk;
     FAKE_POST Post;
     void* Mmio;
@@ -419,7 +420,9 @@ static void BoardMemoryIdentityClear(BC250_DEVICE* d) { (void)d; if (lastStage) 
 static void BoardMemoryIdentityCapture(BC250_DEVICE* d) { (void)d; }
 static void BoardMemoryStart(BC250_DEVICE* d) { (void)d; }
 static void BoardMemoryStop(BC250_DEVICE* d) { (void)d; Trace("bmstop"); }
-static void BoardProviderBind(BC250_DEVICE* d) { (void)d; }
+static BOOLEAN boardAllowed = TRUE;
+static unsigned smuStartCalls;
+static void BoardProviderBind(BC250_DEVICE* d) { d->Smu.BoardAllowed = boardAllowed; }
 static NTSTATUS fbStatus, wddmStatus, timingStatus, smuStatus, connectorStartStatus;
 static unsigned connectorPrepares,connectorStarts,connectorDirty;
 static NTSTATUS ConnectorBufferPrepare(BC250_DEVICE* d) {
@@ -518,7 +521,7 @@ static NTSTATUS DcnBeginStartVisibility(BC250_DEVICE* d, BOOLEAN* touched)
     return status;
 }
 static void HwmonStart(BC250_DEVICE* d) { (void)d; }
-static NTSTATUS SmuOwnerStart(ULONG* s, void* mmio) { (void)s; (void)mmio; return smuStatus; }
+static NTSTATUS SmuOwnerStart(void* s, void* mmio) { (void)s; (void)mmio; smuStartCalls++; return smuStatus; }
 /* VramStart behind its gate: closed unless a case opens it. vram_geometry_test.c runs the real range check
  * (VramFirmwareRangeBelowTop); here it answers what a case sets, and the start shows what it does with the answer. */
 #define BC250_VRAM_TOP_RESERVED 0x2000000ull
@@ -1268,6 +1271,11 @@ int main(void)
     // A start that works answers exactly as before: no stop, two records, two flushes, nothing else.
     Reset();
     CHECK(Start() == STATUS_SUCCESS && stops == 0 && flushes == 2 && creates == 2 && closes == 4);
+    // Non-BC-250 board with EnableNativeSmu=1 and MMIO mapped skips BC-250 native SMU owner cleanly instead of failing.
+    Reset();
+    boardAllowed = FALSE; enableNativeSmu = 1; mmioAvailable = TRUE; smuStatus = STATUS_NOT_SUPPORTED; smuStartCalls = 0;
+    CHECK(Start() == STATUS_SUCCESS && smuStartCalls == 0 && LoggedTimes("board provider not admitted") == 1);
+    boardAllowed = TRUE;
 
     // ---- requirement 6: the self-check line, inside the ring's 159 characters ---------------------------------
     Reset(); fbStatus = STATUS_ACCESS_DENIED;

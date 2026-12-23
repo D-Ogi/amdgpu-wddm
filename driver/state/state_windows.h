@@ -8,6 +8,10 @@ extern "C" {
 #endif
 typedef struct amdgpu_windows_state AMDGPU_WINDOWS_STATE;
 unsigned int AmdgpuWindowsStateOpen(AMDGPU_WINDOWS_STATE **state, unsigned int writable, DWORD *error);
+// Open a specific adapter's state store keyed by its 32-byte device identity hash
+// (StateV2\Adapters\<hex>, or legacy StateV2 only when its Transfer receipt matches).
+unsigned int AmdgpuWindowsStateOpenAdapter(const unsigned char deviceHash[32],
+    AMDGPU_WINDOWS_STATE **state, unsigned int writable, DWORD *error);
 // The active generation as a migration source: the same schema under any well-formed catalog identity. The
 // installer worker reads the installed settings by name before it stages a package with another catalog and
 // captures them for the KMD's transaction. Value writes, CheckWrite and Retire are refused on this handle;

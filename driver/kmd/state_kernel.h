@@ -2,6 +2,7 @@
 #include <ntddk.h>
 #include "../state/state.h"
 #include "../state/transfer.h"
+#include "state_adapter.h"
 NTSTATUS DriverStateInit(PDRIVER_OBJECT driver);
 void DriverStateClose(void);
 BOOLEAN DriverStateReady(void);
@@ -24,3 +25,25 @@ ULONG DriverStateEntryFullWddm(void);
 // SYSTEM worker only, after the caller resolves the actual PDO identity.
 NTSTATUS DriverStateActivate(const unsigned char deviceHash[32]);
 NTSTATUS DriverStateConsumeBoardSeed(BOOLEAN *first);
+// Positive board identification gate for BC-250 board defaults (ADR 0022).
+void DriverStateSetBoardAllowed(BOOLEAN allowed);
+
+// Per-adapter state store operations (ADR 0022). Each adapter owns its own
+// DRIVER_STATE_ADAPTER context and StateV2\Adapters\<device_hash> subtree.
+void DriverStateAdapterInit(DRIVER_STATE_ADAPTER *adapter);
+void DriverStateAdapterClose(DRIVER_STATE_ADAPTER *adapter);
+BOOLEAN DriverStateAdapterReady(const DRIVER_STATE_ADAPTER *adapter);
+BOOLEAN DriverStateAdapterGroupEnabled(const DRIVER_STATE_ADAPTER *adapter, ULONG group);
+void DriverStateAdapterSetBoardAllowed(DRIVER_STATE_ADAPTER *adapter, BOOLEAN allowed);
+NTSTATUS DriverStateAdapterActivate(DRIVER_STATE_ADAPTER *adapter, const unsigned char deviceHash[32]);
+NTSTATUS DriverStateAdapterOpenData(DRIVER_STATE_ADAPTER *adapter, PHANDLE key);
+NTSTATUS DriverStateAdapterOpenVolatile(DRIVER_STATE_ADAPTER *adapter, PCWSTR child, BOOLEAN create, PHANDLE key);
+NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter, PCWSTR child, PCWSTR name, ULONG mode,
+    AMDGPU_STATE_VALUE *value, PVOID data, ULONG capacity);
+NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter, PCWSTR child, PCWSTR name,
+    BOOLEAN effective, ULONG *value);
+NTSTATUS DriverStateAdapterSet(DRIVER_STATE_ADAPTER *adapter, PCWSTR child, PCWSTR name,
+    ULONG type, const void *data, ULONG bytes);
+NTSTATUS DriverStateAdapterClear(DRIVER_STATE_ADAPTER *adapter, PCWSTR child, PCWSTR name);
+NTSTATUS DriverStateAdapterReceipt(DRIVER_STATE_ADAPTER *adapter, AMDGPU_TRANSFER_HEADER *receipt);
+NTSTATUS DriverStateAdapterConsumeBoardSeed(DRIVER_STATE_ADAPTER *adapter, BOOLEAN *first);

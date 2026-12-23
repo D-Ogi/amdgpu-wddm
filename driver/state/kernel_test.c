@@ -10,6 +10,7 @@
 #include "state.h"
 #include "transfer.h"
 #include "../kmd/board_memory_format.h"
+#include "../kmd/state_adapter.h"
 typedef LONG NTSTATUS;
 typedef void *PDRIVER_OBJECT;
 typedef struct { LONG count; } EX_RUNDOWN_REF;
@@ -92,17 +93,17 @@ static void RtlInitUnicodeString(UNICODE_STRING *s,PCWSTR in)
 #define InitializeObjectAttributes(a,n,f,r,s) do{(void)(f);(void)(s);(a)->Name=n;(a)->Root=r;}while(0)
 typedef struct {WCHAR path[256];unsigned handles;} TEST_KEY;
 typedef struct {unsigned key,type,bytes;WCHAR name[128];BYTE data[1024];} TEST_VALUE;
-static TEST_KEY TestKeys[64];static TEST_VALUE TestValues[768];static unsigned TestKeyCount,TestValueCount;
+static TEST_KEY TestKeys[128];static TEST_VALUE TestValues[1024];static unsigned TestKeyCount,TestValueCount;
 static BYTE Handoff[16384];static ULONG HandoffBytes;
 static unsigned TestKey(PCWSTR path,BOOL create)
 {
     unsigned i;for(i=1;i<TestKeyCount;i++)if(!wcscmp(TestKeys[i].path,path))return i;
-    if(!create)return 0;i=TestKeyCount++;CHECK(i<64);wcscpy_s(TestKeys[i].path,256,path);return i;
+    if(!create)return 0;i=TestKeyCount++;CHECK(i<128);wcscpy_s(TestKeys[i].path,256,path);return i;
 }
 static unsigned TestValue(unsigned key,PCWSTR name,BOOL create)
 {
     unsigned i;for(i=1;i<TestValueCount;i++)if(TestValues[i].key==key && !wcscmp(TestValues[i].name,name))return i;
-    if(!create)return 0;i=TestValueCount++;CHECK(i<768);TestValues[i].key=key;wcscpy_s(TestValues[i].name,128,name);return i;
+    if(!create)return 0;i=TestValueCount++;CHECK(i<1024);TestValues[i].key=key;wcscpy_s(TestValues[i].name,128,name);return i;
 }
 static void TestPut(unsigned key,PCWSTR name,ULONG type,const void *data,ULONG bytes)
 {unsigned v=TestValue(key,name,TRUE);CHECK(bytes<=1024);TestValues[v].type=type;TestValues[v].bytes=bytes;memcpy(TestValues[v].data,data,bytes);}
@@ -175,15 +176,16 @@ static NTSTATUS DriverStateReadHandoff(PVOID *out,ULONG *bytes)
 static void DriverStateFreeHandoff(PVOID p){free(p);}
 static void TestHex(const BYTE id[16],WCHAR out[33])
 {unsigned i;for(i=0;i<16;i++)swprintf_s(out+2*i,33-2*i,L"%02x",id[i]);}
-static void TestPublish(const void *buffer,ULONG bytes)
+static void TestPublishAt(PCWSTR rootSubpath,const void *buffer,ULONG bytes)
 {
-    AMDGPU_TRANSFER_HEADER h;unsigned root,gen,data,metadata,i;WCHAR tx[33],path[256],wide[128];
+    AMDGPU_TRANSFER_HEADER h;unsigned root,gen,data,metadata,i;WCHAR tx[33],rootFull[256],path[256],wide[128];
     CHECK(!AmdgpuTransferCheck(buffer,bytes,&h));TestHex(h.transaction,tx);
-    root=TestKey(L"S\\StateV2",TRUE);TestString(root,L"Active",tx);TestNumber(root,L"Frozen",0);
-    StringCchPrintfW(path,256,L"S\\StateV2\\Generations\\%s",tx);gen=TestKey(path,TRUE);
+    StringCchPrintfW(rootFull,256,L"S\\%s",rootSubpath);
+    root=TestKey(rootFull,TRUE);TestString(root,L"Active",tx);TestNumber(root,L"Frozen",0);
+    StringCchPrintfW(path,256,L"%s\\Generations\\%s",rootFull,tx);gen=TestKey(path,TRUE);
     TestNumber(gen,L"Ready",AmdgpuStateSchema());for(i=0;i<65;i++)wide[i]=(BYTE)AmdgpuStateCatalogId()[i];TestString(gen,L"CatalogId",wide);
     StringCchCatW(path,256,L"\\Migration");metadata=TestKey(path,TRUE);TestPut(metadata,L"Transfer",REG_BINARY,&h,sizeof(h));
-    StringCchPrintfW(path,256,L"S\\StateV2\\Generations\\%s\\Data",tx);data=TestKey(path,TRUE);
+    StringCchPrintfW(path,256,L"%s\\Generations\\%s\\Data",rootFull,tx);data=TestKey(path,TRUE);
     for(i=0;i<AmdgpuStateCount();i++) {
         const AMDGPU_STATE_SPEC *s=AmdgpuStateAt(i);AMDGPU_STATE_VALUE v;const void *payload;unsigned j,key=data;ULONG off=0;
         if(s->kind==AMDGPU_STATE_VOLATILE)continue;
@@ -194,9 +196,25 @@ static void TestPublish(const void *buffer,ULONG bytes)
         if(!v.status)TestPut(key,wide,v.type,payload,v.bytes);
     }
 }
+static void TestPublish(const void *buffer,ULONG bytes){TestPublishAt(L"StateV2",buffer,bytes);}
+static NTSTATUS DriverStateOpenRootPath(HANDLE shared,PCWSTR subpath,BOOLEAN create,PHANDLE key)
+{
+    WCHAR full[256];unsigned id;
+    if(!key)return STATUS_INVALID_PARAMETER;*key=NULL;
+    if(!shared || !subpath || !subpath[0])return STATUS_INVALID_PARAMETER;
+    if(subpath[0]==L'\\' || subpath[wcslen(subpath)-1]==L'\\')return STATUS_INVALID_PARAMETER;
+    StringCchPrintfW(full,256,L"%s\\%s",TestKeys[(unsigned)(uintptr_t)shared].path,subpath);
+    id=TestKey(full,create);if(!id)return STATUS_OBJECT_NAME_NOT_FOUND;
+    TestKeys[id].handles++;*key=(HANDLE)(uintptr_t)id;return 0;
+}
+static NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,const void *buffer,ULONG bytes)
+{(void)shared;commits++;TestPublishAt(rootSubpath,buffer,bytes);return 0;}
 static NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes)
-{(void)shared;commits++;TestPublish(buffer,bytes);return 0;}
-static NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *h){(void)shared;(void)h;return 0;}
+{return DriverStateCommitTransferAt(shared,L"StateV2",buffer,bytes);}
+static NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *h)
+{(void)shared;(void)rootSubpath;(void)h;return 0;}
+static NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *h)
+{return DriverStateFinishAcceptedAt(shared,L"StateV2",h);}
 void DriverStateClose(void);
 /* ACTUAL_KERNEL */
 typedef struct {unsigned unused;} BC250_DEVICE;
@@ -305,5 +323,96 @@ int main(void)
     CHECK(DriverStateActivate(good)==0 && commits==1);CHECK(DriverStateConsumeBoardSeed(&first)==0 && !first);
     CHECK(DriverStateSeedBoard(&device)==0 && !seedCalls && !threadCalls);
     TestReset();CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && !commits);CHECK(DriverStateActivate(zero)==0 && commits==1);
+    // Two adapters (BC-250 + non-BC-250) in both start orders: isolated stores and board-gated defaults.
+    {
+        unsigned order;
+        for(order=0;order<2;++order) {
+            DRIVER_STATE_ADAPTER a,b;DRIVER_STATE_ADAPTER *firstA=order?&b:&a,*secondA=order?&a:&b;
+            BYTE hashA[32]={0x11,0x22},hashB[32]={0xaa,0xbb},hashBad[32]={0xde,0xad};
+            const BYTE *hFirst=order?hashB:hashA,*hSecond=order?hashA:hashB;
+            ULONG val=0,startsA=1,startsB=2;AMDGPU_STATE_VALUE qv;
+            TestReset();CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0);
+            DriverStateAdapterInit(&a);DriverStateAdapterInit(&b);
+            // Unactivated non-primary adapter refuses Query and Number.
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableMmio",TRUE,&val)==STATUS_INVALID_DEVICE_STATE);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"EnableMmio",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==STATUS_INVALID_DEVICE_STATE);
+            CHECK(DriverStateAdapterActivate(&a,zero)==STATUS_INVALID_PARAMETER && !DriverStateAdapterReady(&a));
+            CHECK(DriverStateAdapterActivate(firstA,hFirst)==0 && DriverStateAdapterReady(firstA));
+            CHECK(DriverStateAdapterActivate(secondA,hSecond)==0 && DriverStateAdapterReady(secondA));
+            // Wrong/zero hash on an already-ready adapter refuses without corrupting RootPath or Ready.
+            {
+                WCHAR savedPath[BC250_STATE_ADAPTER_SUBPATH_CHARS];
+                wcscpy_s(savedPath,BC250_STATE_ADAPTER_SUBPATH_CHARS,a.RootPath);
+                CHECK(DriverStateAdapterActivate(&a,hashBad)==STATUS_REVISION_MISMATCH);
+                CHECK(DriverStateAdapterActivate(&a,zero)==STATUS_INVALID_PARAMETER);
+                CHECK(DriverStateAdapterReady(&a) && !wcscmp(a.RootPath,savedPath));
+            }
+            // Fail-closed by default (before BoardAllowed=TRUE): both Number and Query mask all BC-250 settings.
+            {
+                ULONG tier2=2;
+                CHECK(DriverStateAdapterSet(&a,L"",L"OcTier",REG_DWORD,&tier2,4)==0);
+            }
+            CHECK(DriverStateAdapterNumber(&a,L"",L"CpuTune",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableNativeSmu",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"CpuTune",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"EnableNativeSmu",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"OcTier",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"SmuMetricsLayout",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"TelemetryIdleLogMs",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            DriverStateAdapterSetBoardAllowed(&a,TRUE);
+            DriverStateAdapterSetBoardAllowed(&b,FALSE);
+            // BC-250 adapter A sees full BC-250 factory defaults & stored OcTier via both Number and Query.
+            CHECK(DriverStateAdapterQuery(&a,L"",L"OcTier",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==2);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"CpuTune",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterQuery(&a,L"",L"CpuTune",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"CuMode",TRUE,&val)==0 && val==24);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"DpmMode",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"DpmMaxMHz",TRUE,&val)==0 && val==2000);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableFanControl",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableHwmon",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableNativeSmu",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableSmuMetrics",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableFullWddm",TRUE,&val)==0 && val==2);
+            // Non-BC-250 adapter B masks all BC-250 board defaults while keeping generic defaults.
+            CHECK(DriverStateAdapterNumber(&b,L"",L"CpuTune",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterQuery(&b,L"",L"EnableNativeSmu",AMDGPU_STATE_QUERY_EFFECTIVE,&qv,&val,4)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"CuMode",TRUE,&val)==0 && val==24);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"DpmMode",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"DpmIdleMHz",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"DpmMaxMHz",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableFanControl",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableHwmon",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableNativeSmu",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableSmuMetrics",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableFullWddm",TRUE,&val)==0 && val==2);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableMmio",TRUE,&val)==0 && val==1);
+            // Isolated UnconfirmedStarts per adapter; stopping A leaves B ready and intact.
+            CHECK(DriverStateAdapterSet(&a,L"",L"UnconfirmedStarts",REG_DWORD,&startsA,4)==0);
+            CHECK(DriverStateAdapterSet(&b,L"",L"UnconfirmedStarts",REG_DWORD,&startsB,4)==0);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==2);
+            DriverStateAdapterClose(&a);
+            CHECK(!DriverStateAdapterReady(&a) && DriverStateAdapterReady(&b));
+            CHECK(DriverStateAdapterNumber(&a,L"",L"UnconfirmedStarts",FALSE,&val)==STATUS_INVALID_DEVICE_STATE);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==2);
+            // PrimaryAdapter cannot be closed via DriverStateAdapterClose.
+            DriverStateAdapterClose(&PrimaryAdapter);
+            DriverStateAdapterClose(&b);
+        }
+        // Failed non-primary activation rolls back handles/pool and refuses Query/Number.
+        {
+            DRIVER_STATE_ADAPTER badAdapter;BYTE hashC[32]={0xcc,0xdd};WCHAR subPath[BC250_STATE_ADAPTER_SUBPATH_CHARS],full[256];
+            ULONG val=0;unsigned rootC;
+            TestReset();CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0);
+            CHECK(Bc250StateAdapterSubpath(hashC,subPath)==1);
+            StringCchPrintfW(full,256,L"S\\%s",subPath);rootC=TestKey(full,TRUE);
+            TestString(rootC,L"Active",L"not-a-valid-tx-id-at-all-0000000");
+            DriverStateAdapterInit(&badAdapter);
+            CHECK(DriverStateAdapterActivate(&badAdapter,hashC)==STATUS_DATA_ERROR);
+            CHECK(!DriverStateAdapterReady(&badAdapter) && !badAdapter.Root && !badAdapter.Candidate);
+            CHECK(DriverStateAdapterNumber(&badAdapter,L"",L"EnableMmio",TRUE,&val)==STATUS_INVALID_DEVICE_STATE);
+            DriverStateAdapterClose(&badAdapter);
+        }
+    }
     TestReset();(void)h;printf("%u kernel bootstrap checks, %u failures\n",checks,failures);return failures?1:0;
 }

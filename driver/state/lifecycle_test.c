@@ -10,6 +10,7 @@
 #include <authz.h>
 #include "state.h"
 #include "transfer.h"
+#include "../kmd/state_adapter.h"
 typedef LONG NTSTATUS;
 typedef void *PDRIVER_OBJECT;
 typedef struct { LONG count; } EX_RUNDOWN_REF;
@@ -101,7 +102,7 @@ static void RtlInitUnicodeString(UNICODE_STRING *s,PCWSTR in)
 
 typedef struct {WCHAR path[256];unsigned handles;} TEST_KEY;
 typedef struct {unsigned key,type,bytes;WCHAR name[128];BYTE data[1024];} TEST_VALUE;
-static TEST_KEY keys[96];static TEST_VALUE values[768];static unsigned key_count,value_count;
+static TEST_KEY keys[160];static TEST_VALUE values[1024];static unsigned key_count,value_count;
 static BYTE handoff[AMDGPU_TRANSFER_MAX_BYTES];static ULONG handoff_bytes;
 static const WCHAR GenerationPath[]=L"S\\StateV2\\Generations\\01000000000000000000000000000000";
 static const WCHAR MetadataPath[]=L"S\\StateV2\\Generations\\01000000000000000000000000000000\\Migration";
@@ -109,13 +110,13 @@ static const WCHAR DataPath[]=L"S\\StateV2\\Generations\\01000000000000000000000
 static unsigned Key(PCWSTR path,BOOL create)
 {
     unsigned i;for(i=1;i<key_count;++i)if(!wcscmp(keys[i].path,path))return i;
-    if(!create)return 0;CHECK(key_count<96);if(key_count>=96)exit(2);
+    if(!create)return 0;CHECK(key_count<160);if(key_count>=160)exit(2);
     i=key_count++;wcscpy_s(keys[i].path,256,path);return i;
 }
 static unsigned Value(unsigned key,PCWSTR name,BOOL create)
 {
     unsigned i;for(i=1;i<value_count;++i)if(values[i].key==key && !wcscmp(values[i].name,name))return i;
-    if(!create)return 0;CHECK(value_count<768);if(value_count>=768)exit(2);
+    if(!create)return 0;CHECK(value_count<1024);if(value_count>=1024)exit(2);
     i=value_count++;values[i].key=key;wcscpy_s(values[i].name,128,name);return i;
 }
 static void SetValue(unsigned key,PCWSTR name,ULONG type,const void *data,ULONG bytes)
@@ -264,6 +265,8 @@ static void DriverStateFreeHandoff(PVOID p)
 #undef Wide
 void DriverStateClose(void);
 /* ACTUAL_KERNEL */
+#define AcceptedTransfer PrimaryAdapter.AcceptedTransfer
+#define Candidate PrimaryAdapter.Candidate
 
 static void NoLeaks(void)
 {unsigned i;CHECK(!allocations && !handoff_allocations);for(i=1;i<key_count;++i)CHECK(keys[i].handles==0);}
@@ -328,10 +331,14 @@ static void CheckNumber(PCWSTR name,ULONG expected)
 static void Accepted(void)
 {
     unsigned root=Key(L"S\\StateV2",FALSE),gen=Key(GenerationPath,FALSE),v;
+    ULONG masked=~0u;
     CHECK(DriverStateReady());CHECK(root && gen && Key(DataPath,FALSE) && Key(MetadataPath,FALSE));
     v=Value(root,L"Active",FALSE);CHECK(v && !wcscmp((WCHAR*)values[v].data,L"01000000000000000000000000000000"));
     v=Value(gen,L"Ready",FALSE);CHECK(v && values[v].type==REG_DWORD && *(DWORD*)values[v].data==AmdgpuStateSchema());
     CHECK(Value(gen,L"CatalogId",FALSE)!=0);CHECK(Value(Key(MetadataPath,FALSE),L"Transfer",FALSE)!=0);
+    // Board defaults stay fail-closed until positive board identification binds them.
+    CHECK(DriverStateNumber(L"",L"EnableNativeSmu",TRUE,&masked)==0 && masked==0);
+    DriverStateSetBoardAllowed(TRUE);
 }
 static NTSTATUS InitReadOnly(void)
 {
@@ -735,6 +742,55 @@ int main(void)
         DriverStateClose();NoLeaks();
     }
     HangRecordCases();
+    // Per-adapter real transaction + kernel lifecycle: two adapters in both orders, stop one, reload both.
+#undef Candidate
+#undef AcceptedTransfer
+    {
+        unsigned order;
+        for(order=0;order<2;++order) {
+            DRIVER_STATE_ADAPTER a,b;DRIVER_STATE_ADAPTER *firstA=order?&b:&a,*secondA=order?&a:&b;
+            BYTE hashA[32]={0x21,0x43},hashB[32]={0x87,0x65};
+            const BYTE *hFirst=order?hashB:hashA,*hSecond=order?hashA:hashB;
+            ULONG val=0,startsA=1,startsB=2,keepB=1,writesBefore;
+            Fresh(order?"two adapters real transaction (B then A)":"two adapters real transaction (A then B)");
+            CHECK(InitReadOnly()==0);
+            DriverStateAdapterInit(&a);DriverStateAdapterInit(&b);
+            CHECK(DriverStateAdapterActivate(firstA,hFirst)==0 && DriverStateAdapterReady(firstA));
+            CHECK(DriverStateAdapterActivate(secondA,hSecond)==0 && DriverStateAdapterReady(secondA));
+            CHECK(DriverStateAdapterSet(&a,L"",L"UnconfirmedStarts",REG_DWORD,&startsA,4)==0);
+            CHECK(DriverStateAdapterSet(&b,L"",L"UnconfirmedStarts",REG_DWORD,&startsB,4)==0);
+            CHECK(DriverStateAdapterSet(&b,L"",L"KeepLog",REG_DWORD,&keepB,4)==0);
+            DriverStateAdapterSetBoardAllowed(&a,TRUE);
+            DriverStateAdapterSetBoardAllowed(&b,FALSE);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"EnableNativeSmu",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"EnableNativeSmu",TRUE,&val)==0 && val==0);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"KeepLog",TRUE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"KeepLog",TRUE,&val)==0 && val==0);
+            DriverStateAdapterClose(&a);
+            CHECK(!DriverStateAdapterReady(&a) && DriverStateAdapterReady(&b));
+            CHECK(DriverStateAdapterNumber(&b,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==2);
+            DriverStateAdapterClose(&b);
+            DriverStateClose();NoLeaks();
+            // Reload both persisted per-adapter generations without creating a new Active write.
+            CHECK(InitReadOnly()==0);
+            writesBefore=active_writes;
+            DriverStateAdapterInit(&a);DriverStateAdapterInit(&b);
+            CHECK(DriverStateAdapterActivate(&a,hashA)==0 && DriverStateAdapterActivate(&b,hashB)==0);
+            CHECK(active_writes==writesBefore);
+            CHECK(DriverStateAdapterNumber(&a,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==1);
+            CHECK(DriverStateAdapterNumber(&b,L"",L"UnconfirmedStarts",FALSE,&val)==0 && val==2);
+            // Verify EnableFullWddm mismatch fails non-primary activation cleanly with zero handle/pool leaks.
+            {
+                ULONG zeroWddm=0;
+                CHECK(DriverStateAdapterSet(&b,L"",L"EnableFullWddm",REG_DWORD,&zeroWddm,4)==0);
+                DriverStateAdapterClose(&b);
+                CHECK(DriverStateAdapterActivate(&b,hashB)==STATUS_REVISION_MISMATCH);
+                CHECK(!DriverStateAdapterReady(&b) && !b.Root && !b.Candidate);
+            }
+            DriverStateAdapterClose(&a);DriverStateAdapterClose(&b);
+            DriverStateClose();NoLeaks();
+        }
+    }
     printf("state lifecycle: %u scenarios, %u checks, %u failures; actual kernel+transaction, no registry/GPU\n",scenarios,checks,failures);
     return failures?1:0;
 }

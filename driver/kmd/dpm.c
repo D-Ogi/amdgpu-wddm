@@ -1917,7 +1917,8 @@ void DpmStart(BC250_DEVICE* Device)
     InterlockedExchange(&s->PowerCapActiveW, 0);
     bc250_joint_init(&s->Joint);
 
-    if (!Device->FullWddm) {
+    if (!Device->FullWddm ||
+        !bc250_board_supported((unsigned)InterlockedCompareExchange(&Device->BoardMemoryProviderId, 0, 0))) {
         d->reason = BC250_DPM_REASON_NOT_RUN;
         bc250_dpm_init(&s->Gov, BC250_DPM_FLOOR_LEVEL);
         s->BurstState = "off: the start does not govern";

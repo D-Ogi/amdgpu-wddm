@@ -24,14 +24,15 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
         GuardRecordAddDevice(PhysicalDeviceObject, refusal, stateStatus);
         return stateStatus;
     }
-    stateStatus=DriverStateValidateDevice(PhysicalDeviceObject);
-    if(!NT_SUCCESS(stateStatus)) {
-        GuardRecordAddDevice(PhysicalDeviceObject, L"DriverStateValidateDevice", stateStatus);
-        return stateStatus;
-    }
     if (!AdapterOwnerClaim(PhysicalDeviceObject)) {
         GuardRecordAddDevice(PhysicalDeviceObject, L"AdapterOwnerClaim", STATUS_DEVICE_BUSY);
         return STATUS_DEVICE_BUSY;
+    }
+    stateStatus=DriverStateValidateDevice(PhysicalDeviceObject);
+    if(!NT_SUCCESS(stateStatus)) {
+        AdapterOwnerRelease(PhysicalDeviceObject, 0);
+        GuardRecordAddDevice(PhysicalDeviceObject, L"DriverStateValidateDevice", stateStatus);
+        return stateStatus;
     }
     device = (BC250_DEVICE*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*device), BC250_TAG);
     if (device == NULL) {
@@ -335,7 +336,10 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     HwmonStart(device);     // the board's hardware monitor, read only; same rule, and gated to off
     // Set only after removing the legacy bc250rd mailbox writer. No implicit
     // fallback: full-WDDM startup requires this owner through SmuPrepareClock.
-    if (GuardReadSetting(L"EnableNativeSmu",0)==1) {
+    // On non-BC-250 boards the native BC-250 mailbox owner is skipped cleanly.
+    if (!device->Smu.BoardAllowed) {
+        GuardLog("smu: native owner start skipped, board provider not admitted");
+    } else if (GuardReadSetting(L"EnableNativeSmu",0)==1) {
         // The mailbox is in BAR5, so this owner needs EnableMmio. Without the mapping SmuOwnerStart can only answer
         // STATUS_INVALID_PARAMETER, and until 0.7.216.10 that refusal failed the whole device start: an install that
         // closed EnableMmio and left EnableNativeSmu open (BD-091) gave Code 43 with nothing in the registry naming

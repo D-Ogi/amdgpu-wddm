@@ -6,6 +6,7 @@
 #define STATE_ALREADY_APPLIED 0x10000u
 typedef struct state_transaction {
     HANDLE shared,root,generations,generation,data,metadata;
+    PCWSTR rootPath;
     WCHAR transaction[33],previous[33];
     NTSTATUS error;
 } STATE_TRANSACTION;
@@ -48,6 +49,47 @@ static NTSTATUS Child(HANDLE root,PCWSTR path,BOOLEAN create,PHANDLE key)
     return create?SecuredChild(root,path,FALSE,key):
                   ZwOpenKey(key,KEY_READ|KEY_WRITE,&oa);
 }
+NTSTATUS DriverStateOpenRootPath(HANDLE shared,PCWSTR subpath,BOOLEAN create,PHANDLE key)
+{
+    PCWSTR cursor,slash;HANDLE current=shared,next=NULL;NTSTATUS status=STATUS_SUCCESS;
+    if(!key) return STATUS_INVALID_PARAMETER;
+    *key=NULL;
+    if(!shared || !subpath || !subpath[0]) return STATUS_INVALID_PARAMETER;
+    if(subpath[0]==L'\\' || subpath[wcslen(subpath)-1]==L'\\') return STATUS_INVALID_PARAMETER;
+    cursor=subpath;
+    while(*cursor) {
+        WCHAR part[96];SIZE_T len;
+        slash=wcschr(cursor,L'\\');
+        len=slash?(SIZE_T)(slash-cursor):wcslen(cursor);
+        if(!len || len>=RTL_NUMBER_OF(part) ||
+           (len==1 && cursor[0]==L'.') ||
+           (len==2 && cursor[0]==L'.' && cursor[1]==L'.')) {
+            status=STATUS_INVALID_PARAMETER;
+            break;
+        }
+        RtlCopyMemory(part,cursor,len*sizeof(WCHAR));
+        part[len]=L'\0';
+        status=Child(current,part,create,&next);
+        if(current!=shared) {
+            NTSTATUS closed=ZwClose(current);
+            if(NT_SUCCESS(status) && !NT_SUCCESS(closed)) {
+                if(next){(void)ZwClose(next);next=NULL;}
+                status=closed;
+            }
+        }
+        current=NULL;
+        if(!NT_SUCCESS(status)) return status;
+        current=next;next=NULL;
+        if(!slash) break;
+        cursor=slash+1;
+    }
+    if(!NT_SUCCESS(status)) {
+        if(current && current!=shared) ZwClose(current);
+        return status;
+    }
+    *key=current;
+    return STATUS_SUCCESS;
+}
 static NTSTATUS Put(HANDLE key,PCWSTR name,ULONG type,const void *data,ULONG bytes)
 {
     UNICODE_STRING value;RtlInitUnicodeString(&value,name);
@@ -77,6 +119,10 @@ static void Hex(const unsigned char *id,WCHAR *out)
 {
     static const WCHAR digits[]=L"0123456789abcdef";ULONG i;
     for(i=0;i<16;i++) { out[2*i]=digits[id[i]>>4];out[2*i+1]=digits[id[i]&15]; }out[32]=0;
+}
+static void Hex32(const unsigned char id[32],WCHAR out[65])
+{
+    Hex(id,out);Hex(id+16,out+32);
 }
 static void Wide(const char *in,WCHAR *out)
 { while(*in) *out++=(UCHAR)*in++;*out=0; }
@@ -116,10 +162,10 @@ static NTSTATUS Frozen(STATE_TRANSACTION *t)
 static NTSTATUS Begin(STATE_TRANSACTION *t,const AMDGPU_TRANSFER_HEADER *h,BOOLEAN *already)
 {
     NTSTATUS status;BOOLEAN same;ULONG schema=0;AMDGPU_TRANSFER_HEADER old;
-    WCHAR catalog[65];
+    WCHAR catalog[65],deviceHex[65];
     *already=FALSE;Hex(h->transaction,t->transaction);
     if(h->origin==AMDGPU_TRANSFER_CURRENT) Hex(h->source_generation,t->previous);
-    status=Child(t->shared,L"StateV2",TRUE,&t->root);if(!NT_SUCCESS(status)) return status;
+    status=DriverStateOpenRootPath(t->shared,t->rootPath?t->rootPath:L"StateV2",TRUE,&t->root);if(!NT_SUCCESS(status)) return status;
     status=Active(t,&same);if(!NT_SUCCESS(status)) return status;
     if(!same && h->origin==AMDGPU_TRANSFER_CURRENT) {
         status=Frozen(t);if(!NT_SUCCESS(status))return status;
@@ -146,6 +192,10 @@ static NTSTATUS Begin(STATE_TRANSACTION *t,const AMDGPU_TRANSFER_HEADER *h,BOOLE
     status=Put(t->metadata,L"Transfer",REG_BINARY,h,sizeof(*h));if(!NT_SUCCESS(status)) return status;
     Wide(AmdgpuStateCatalogId(),catalog);
     status=Put(t->generation,L"CatalogId",REG_SZ,catalog,sizeof(catalog));if(!NT_SUCCESS(status)) return status;
+    // Public (non-secret) device identity hash so non-admin user-mode clients
+    // can match a legacy StateV2 generation without opening admin-only Migration.
+    Hex32(h->device_hash,deviceHex);
+    status=Put(t->generation,L"DeviceHash",REG_SZ,deviceHex,sizeof(deviceHex));if(!NT_SUCCESS(status)) return status;
     status=Child(t->generation,L"Data",TRUE,&t->data);
     return status;
 }
@@ -199,23 +249,27 @@ static unsigned int Store(void *context,unsigned int op,const AMDGPU_TRANSFER_HE
     if(!NT_SUCCESS(status) && NT_SUCCESS(t->error)) t->error=status;
     return NT_SUCCESS(status)?AMDGPU_STATE_OK:AMDGPU_STATE_IO;
 }
-NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes)
+NTSTATUS DriverStateCommitTransferAt(HANDLE shared,PCWSTR rootSubpath,const void *buffer,ULONG bytes)
 {
     STATE_TRANSACTION transaction;unsigned int groups,index,result;
-    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread()) || !shared)
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread()) || !shared || !rootSubpath || !rootSubpath[0])
         return STATUS_INVALID_DEVICE_STATE;
-    RtlZeroMemory(&transaction,sizeof(transaction));transaction.shared=shared;
+    RtlZeroMemory(&transaction,sizeof(transaction));transaction.shared=shared;transaction.rootPath=rootSubpath;
     result=AmdgpuTransferApply(buffer,bytes,Store,&transaction,&groups,&index);
     if(!NT_SUCCESS(transaction.error)) return transaction.error;
     return result==AMDGPU_STATE_OK || result==STATE_ALREADY_APPLIED?STATUS_SUCCESS:STATUS_DEVICE_CONFIGURATION_ERROR;
 }
-NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *receipt)
+NTSTATUS DriverStateCommitTransfer(HANDLE shared,const void *buffer,ULONG bytes)
+{
+    return DriverStateCommitTransferAt(shared,L"StateV2",buffer,bytes);
+}
+NTSTATUS DriverStateFinishAcceptedAt(HANDLE shared,PCWSTR rootSubpath,const AMDGPU_TRANSFER_HEADER *receipt)
 {
     STATE_TRANSACTION t;BOOLEAN same=FALSE,already=FALSE;NTSTATUS status;
-    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread()) || !shared || !receipt)
+    if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread()) || !shared || !rootSubpath || !rootSubpath[0] || !receipt)
         return STATUS_INVALID_DEVICE_STATE;
-    RtlZeroMemory(&t,sizeof(t));t.shared=shared;Hex(receipt->transaction,t.transaction);
-    status=Child(shared,L"StateV2",FALSE,&t.root);
+    RtlZeroMemory(&t,sizeof(t));t.shared=shared;t.rootPath=rootSubpath;Hex(receipt->transaction,t.transaction);
+    status=DriverStateOpenRootPath(shared,rootSubpath,FALSE,&t.root);
     if(NT_SUCCESS(status))status=Active(&t,&same);
     if(NT_SUCCESS(status) && !same)status=STATUS_REVISION_MISMATCH;
     if(t.root){NTSTATUS closed=ZwClose(t.root);t.root=NULL;if(NT_SUCCESS(status))status=closed;}
@@ -223,4 +277,8 @@ NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *r
     if(NT_SUCCESS(status) && !already)status=STATUS_REVISION_MISMATCH;
     (void)Store(&t,AMDGPU_TRANSFER_RELEASE,receipt,NULL,NULL,NULL);
     return NT_SUCCESS(status) && !NT_SUCCESS(t.error)?t.error:status;
+}
+NTSTATUS DriverStateFinishAccepted(HANDLE shared,const AMDGPU_TRANSFER_HEADER *receipt)
+{
+    return DriverStateFinishAcceptedAt(shared,L"StateV2",receipt);
 }

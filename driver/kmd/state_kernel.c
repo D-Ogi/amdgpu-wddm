@@ -7,18 +7,14 @@
 #include "state_transaction.h"
 #include "../state/transfer.h"
 #define STATE_TAG 'tSMA'
-static HANDLE Defaults,Root,Generation,Data,Volatile,Parameters,Shared;
+static HANDLE Defaults,Parameters,Shared;
 static EX_RUNDOWN_REF Readers;
 static KMUTEX StateLock;
-static BOOLEAN Initialized,HasActive,ForeignActive;
-static volatile LONG Prepared,Ready;
-static volatile LONG InvalidGroups;
-static AMDGPU_TRANSFER_HEADER AcceptedTransfer;
-static AMDGPU_TRANSFER_HEADER FactoryReceipt;
-static BOOLEAN FactoryPrepared;
-static PVOID Candidate;
-static ULONG CandidateBytes,EntryFullWddm;
+static BOOLEAN Initialized;
+static volatile LONG Prepared;
+static ULONG EntryFullWddm;
 static char ProductVersion[32];
+static DRIVER_STATE_ADAPTER PrimaryAdapter;
 ULONG DriverStateEntryFullWddm(void){return EntryFullWddm;}
 
 // The OS shared-service root does not grant ordinary clients KEY_READ. Its
@@ -160,14 +156,15 @@ static NTSTATUS Native(ULONG status,ULONG error)
 static unsigned int Fetch(void *context,unsigned int source,const AMDGPU_STATE_SPEC *spec,
     AMDGPU_STATE_VALUE *value,void *data,unsigned int capacity)
 {
+    DRIVER_STATE_ADAPTER *a=(DRIVER_STATE_ADAPTER*)context;
     HANDLE root,key=NULL; WCHAR child[128],name[128]; NTSTATUS status;
     ULONG type=0,bytes=0;
-    UNREFERENCED_PARAMETER(context);
-    if(source==AMDGPU_STATE_OVERRIDE && Candidate && spec->kind!=AMDGPU_STATE_VOLATILE) {
+    if(!a) return AMDGPU_STATE_INVALID_ARGUMENT;
+    if(source==AMDGPU_STATE_OVERRIDE && a->Candidate && spec->kind!=AMDGPU_STATE_VOLATILE) {
         const void *payload=NULL;ULONG index,result;
         for(index=0;index<AmdgpuStateCount();index++)if(AmdgpuStateAt(index)==spec)break;
-        result=AmdgpuTransferFind(Candidate,CandidateBytes,index,value,&payload);
-        if(result==AMDGPU_STATE_ABSENT && AcceptedTransfer.origin==AMDGPU_TRANSFER_LEGACY && spec->legacy_off) {
+        result=AmdgpuTransferFind(a->Candidate,a->CandidateBytes,index,value,&payload);
+        if(result==AMDGPU_STATE_ABSENT && a->AcceptedTransfer.origin==AMDGPU_TRANSFER_LEGACY && spec->legacy_off) {
             if(capacity<4)return AMDGPU_STATE_BUFFER;
             RtlZeroMemory(data,4);value->type=REG_DWORD;value->bytes=4;return AMDGPU_STATE_OK;
         }
@@ -177,7 +174,7 @@ static unsigned int Fetch(void *context,unsigned int source,const AMDGPU_STATE_S
     }
     if(!Wide(spec->path,child,RTL_NUMBER_OF(child)) || !Wide(spec->name,name,RTL_NUMBER_OF(name)))
         return AMDGPU_STATE_INVALID_ARGUMENT;
-    root=source==AMDGPU_STATE_FACTORY?Defaults:(spec->kind==AMDGPU_STATE_VOLATILE?Volatile:Data);
+    root=source==AMDGPU_STATE_FACTORY?Defaults:(spec->kind==AMDGPU_STATE_VOLATILE?a->Volatile:a->Data);
     if(!root) return AMDGPU_STATE_INCOMPLETE;
     status=Open(root,child,KEY_QUERY_VALUE,FALSE,FALSE,&key);
     if(NT_SUCCESS(status)) {
@@ -187,14 +184,34 @@ static unsigned int Fetch(void *context,unsigned int source,const AMDGPU_STATE_S
     value->os_error=(ULONG)status; value->type=type; value->bytes=bytes;
     return Status(status);
 }
-static NTSTATUS QueryUnlocked(const AMDGPU_STATE_SPEC *spec,ULONG mode,AMDGPU_STATE_VALUE *value,PVOID data,ULONG capacity)
+static NTSTATUS QueryAdapterUnlocked(DRIVER_STATE_ADAPTER *a,const AMDGPU_STATE_SPEC *spec,ULONG mode,
+    AMDGPU_STATE_VALUE *value,PVOID data,ULONG capacity)
 {
-    ULONG result=AmdgpuStateQuery(spec,mode,Fetch,NULL,value,data,capacity);
+    ULONG result=AmdgpuStateQuery(spec,mode,Fetch,a,value,data,capacity);
     return Native(result,value->os_error);
 }
-BOOLEAN DriverStateReady(void) { return InterlockedCompareExchange(&Ready,0,0)!=0; }
+static void ApplyBoardGate(const DRIVER_STATE_ADAPTER *a,const AMDGPU_STATE_SPEC *spec,ULONG mode,
+    const AMDGPU_STATE_VALUE *value,PVOID data)
+{
+    ULONG raw=0,gated;LONG allowed;
+    if(!a || !spec || !value || !data) return;
+    if(mode!=AMDGPU_STATE_QUERY_EFFECTIVE || spec->kind!=AMDGPU_STATE_SETTING ||
+       spec->type!=AMDGPU_STATE_DWORD || value->bytes!=sizeof(ULONG)) return;
+    allowed=InterlockedCompareExchange((volatile LONG*)&a->BoardAllowed,0,0);
+    RtlCopyMemory(&raw,data,sizeof(ULONG));
+    gated=Bc250BoardGatedSettingValue(allowed!=0?1:0,spec->group,spec->name,raw);
+    RtlCopyMemory(data,&gated,sizeof(ULONG));
+}
+BOOLEAN DriverStateAdapterReady(const DRIVER_STATE_ADAPTER *adapter)
+{ return adapter && InterlockedCompareExchange((volatile LONG*)&adapter->Ready,0,0)!=0; }
+BOOLEAN DriverStateReady(void) { return DriverStateAdapterReady(&PrimaryAdapter); }
+BOOLEAN DriverStateAdapterGroupEnabled(const DRIVER_STATE_ADAPTER *adapter,ULONG group)
+{
+    return adapter && group<=AMDGPU_STATE_GROUP_INTEROP &&
+           !(InterlockedCompareExchange((volatile LONG*)&adapter->InvalidGroups,0,0)&(1u<<group));
+}
 BOOLEAN DriverStateGroupEnabled(ULONG group)
-{ return group<=AMDGPU_STATE_GROUP_INTEROP && !(InterlockedCompareExchange(&InvalidGroups,0,0)&(1u<<group)); }
+{ return DriverStateAdapterGroupEnabled(&PrimaryAdapter,group); }
 
 static unsigned int Empty(void *context,unsigned int source,const AMDGPU_STATE_SPEC *spec,
     AMDGPU_STATE_VALUE *value,void *data,unsigned int capacity)
@@ -227,29 +244,43 @@ static BOOLEAN CatalogName(PCWSTR id)
     for(i=0;i<64;i++)if(!((id[i]>=L'0' && id[i]<=L'9') || (id[i]>=L'a' && id[i]<=L'f')))return FALSE;
     return !id[64];
 }
-static void CloseActive(void)
+static void CloseActiveAdapter(DRIVER_STATE_ADAPTER *a)
 {
-    ForeignActive=FALSE;
-    if(Data)ZwClose(Data);Data=NULL;
-    if(Generation)ZwClose(Generation);Generation=NULL;
-    if(Root)ZwClose(Root);Root=NULL;
+    a->ForeignActive=FALSE;
+    if(a->Data)ZwClose(a->Data);a->Data=NULL;
+    if(a->Generation)ZwClose(a->Generation);a->Generation=NULL;
+    if(a->Root)ZwClose(a->Root);a->Root=NULL;
 }
-static NTSTATUS LoadActive(BOOLEAN allowPriorVersion)
+static void CloseAdapterFull(DRIVER_STATE_ADAPTER *a)
+{
+    InterlockedExchange(&a->Ready,0);
+    if(a->Volatile)ZwClose(a->Volatile);a->Volatile=NULL;
+    CloseActiveAdapter(a);
+    if(a->Candidate)ExFreePoolWithTag(a->Candidate,STATE_TAG);a->Candidate=NULL;a->CandidateBytes=0;
+    a->HasActive=FALSE;a->FactoryPrepared=FALSE;a->UsingAdapterSubtree=FALSE;
+    InterlockedExchange(&a->BoardAllowed,0);
+    InterlockedExchange(&a->InvalidGroups,0);
+    RtlZeroMemory(&a->FactoryReceipt,sizeof(a->FactoryReceipt));
+    RtlZeroMemory(&a->AcceptedTransfer,sizeof(a->AcceptedTransfer));
+    RtlZeroMemory(a->DeviceHash,sizeof(a->DeviceHash));
+    RtlZeroMemory(a->RootPath,sizeof(a->RootPath));
+}
+static NTSTATUS LoadActiveAt(DRIVER_STATE_ADAPTER *a,PCWSTR rootSubpath,BOOLEAN allowPriorVersion)
 {
     WCHAR transaction[33],expected[65],catalog[65],path[80],receiptId[33];unsigned char boot[16];
     ULONG schema=0,i,type=0,count=0;HANDLE metadata=NULL;NTSTATUS status;
-    CloseActive();HasActive=FALSE;
-    status=Open(Shared,L"StateV2",KEY_READ|KEY_WRITE,FALSE,FALSE,&Root);
-    if(!NT_SUCCESS(status))return status;
-    status=String(Root,L"Active",transaction,33);if(!NT_SUCCESS(status))return status;
-    HasActive=TRUE;
+    CloseActiveAdapter(a);a->HasActive=FALSE;
+    status=DriverStateOpenRootPath(Shared,rootSubpath,FALSE,&a->Root);
+    if(!NT_SUCCESS(status))goto fail;
+    status=String(a->Root,L"Active",transaction,33);if(!NT_SUCCESS(status))goto fail;
+    a->HasActive=TRUE;
     for(i=0;i<32;i++)if(!((transaction[i]>=L'0' && transaction[i]<=L'9') ||
-                         (transaction[i]>=L'a' && transaction[i]<=L'f')))return STATUS_DATA_ERROR;
-    status=RtlStringCchPrintfW(path,80,L"Generations\\%ws",transaction);if(!NT_SUCCESS(status))return status;
-    status=Open(Root,path,KEY_READ|KEY_WRITE,FALSE,FALSE,&Generation);if(!NT_SUCCESS(status))return status;
-    status=Number(Generation,L"Ready",&schema);
-    if(!NT_SUCCESS(status) || schema!=AmdgpuStateSchema())return STATUS_DEVICE_CONFIGURATION_ERROR;
-    status=String(Generation,L"CatalogId",catalog,65);if(!NT_SUCCESS(status))return status;
+                         (transaction[i]>=L'a' && transaction[i]<=L'f'))){status=STATUS_DATA_ERROR;goto fail;}
+    status=RtlStringCchPrintfW(path,80,L"Generations\\%ws",transaction);if(!NT_SUCCESS(status))goto fail;
+    status=Open(a->Root,path,KEY_READ|KEY_WRITE,FALSE,FALSE,&a->Generation);if(!NT_SUCCESS(status))goto fail;
+    status=Number(a->Generation,L"Ready",&schema);
+    if(!NT_SUCCESS(status) || schema!=AmdgpuStateSchema()){status=STATUS_DEVICE_CONFIGURATION_ERROR;goto fail;}
+    status=String(a->Generation,L"CatalogId",catalog,65);if(!NT_SUCCESS(status))goto fail;
     Wide(AmdgpuStateCatalogId(),expected,65);
     if(wcscmp(catalog,expected)) {
         AMDGPU_TRANSFER_HEADER receipt;
@@ -257,83 +288,89 @@ static NTSTATUS LoadActive(BOOLEAN allowPriorVersion)
         // (Bootstrap with a CURRENT handoff): Source() reads its data by setting name. Its receipt must name
         // the generation and its own catalog, but it is not bound (Metadata would hold it against this
         // catalog). Without a handoff the generation is refused as before.
-        if(!allowPriorVersion || !CatalogName(catalog))return STATUS_REVISION_MISMATCH;
-        status=Open(Generation,L"Migration",KEY_READ,FALSE,FALSE,&metadata);if(!NT_SUCCESS(status))return status;
+        if(!allowPriorVersion || !CatalogName(catalog)){status=STATUS_REVISION_MISMATCH;goto fail;}
+        status=Open(a->Generation,L"Migration",KEY_READ,FALSE,FALSE,&metadata);if(!NT_SUCCESS(status))goto fail;
         status=Read(metadata,L"Transfer",&type,&receipt,sizeof(receipt),&count);ZwClose(metadata);
-        if(!NT_SUCCESS(status))return status;
-        if(type!=REG_BINARY || count!=sizeof(receipt))return STATUS_DATA_ERROR;
+        if(!NT_SUCCESS(status))goto fail;
+        if(type!=REG_BINARY || count!=sizeof(receipt)){status=STATUS_DATA_ERROR;goto fail;}
         Hex(receipt.transaction,receiptId);
         if(wcscmp(transaction,receiptId) || receipt.magic!=AMDGPU_TRANSFER_MAGIC ||
-           receipt.version!=AMDGPU_TRANSFER_VERSION)return STATUS_REVISION_MISMATCH;
-        for(i=0;i<64;i++)if((WCHAR)(UCHAR)receipt.catalog[i]!=catalog[i])return STATUS_REVISION_MISMATCH;
-        ForeignActive=TRUE;
-        return Open(Generation,L"Data",KEY_READ|KEY_WRITE,FALSE,FALSE,&Data);
+           receipt.version!=AMDGPU_TRANSFER_VERSION){status=STATUS_REVISION_MISMATCH;goto fail;}
+        for(i=0;i<64;i++)if((WCHAR)(UCHAR)receipt.catalog[i]!=catalog[i]){status=STATUS_REVISION_MISMATCH;goto fail;}
+        a->ForeignActive=TRUE;
+        status=Open(a->Generation,L"Data",KEY_READ|KEY_WRITE,FALSE,FALSE,&a->Data);
+        if(!NT_SUCCESS(status))goto fail;
+        return STATUS_SUCCESS;
     }
-    status=Open(Generation,L"Data",KEY_READ|KEY_WRITE,FALSE,FALSE,&Data);if(!NT_SUCCESS(status))return status;
-    status=Open(Generation,L"Migration",KEY_READ,FALSE,FALSE,&metadata);
+    status=Open(a->Generation,L"Data",KEY_READ|KEY_WRITE,FALSE,FALSE,&a->Data);if(!NT_SUCCESS(status))goto fail;
+    status=Open(a->Generation,L"Migration",KEY_READ,FALSE,FALSE,&metadata);
     if(NT_SUCCESS(status)) {
-        status=Read(metadata,L"Transfer",&type,&AcceptedTransfer,sizeof(AcceptedTransfer),&count);
+        status=Read(metadata,L"Transfer",&type,&a->AcceptedTransfer,sizeof(a->AcceptedTransfer),&count);
         ZwClose(metadata);
-        if(NT_SUCCESS(status) && (type!=REG_BINARY || count!=sizeof(AcceptedTransfer)))status=STATUS_DATA_ERROR;
+        if(NT_SUCCESS(status) && (type!=REG_BINARY || count!=sizeof(a->AcceptedTransfer)))status=STATUS_DATA_ERROR;
     }
-    if(!NT_SUCCESS(status))return status;
-    Hex(AcceptedTransfer.transaction,receiptId);
-    if(wcscmp(transaction,receiptId) || AcceptedTransfer.magic!=AMDGPU_TRANSFER_MAGIC ||
-       AcceptedTransfer.version!=AMDGPU_TRANSFER_VERSION)return STATUS_REVISION_MISMATCH;
+    if(!NT_SUCCESS(status))goto fail;
+    Hex(a->AcceptedTransfer.transaction,receiptId);
+    if(wcscmp(transaction,receiptId) || a->AcceptedTransfer.magic!=AMDGPU_TRANSFER_MAGIC ||
+       a->AcceptedTransfer.version!=AMDGPU_TRANSFER_VERSION){status=STATUS_REVISION_MISMATCH;goto fail;}
     AmdgpuStateBootToken(SharedUserData->BootId,boot);
-    status=Native(AmdgpuTransferBind(&AcceptedTransfer,AcceptedTransfer.device_hash,
-                                    AcceptedTransfer.transaction,boot,AcceptedTransfer.destination_version),0);
-    if(NT_SUCCESS(status) && !allowPriorVersion && strcmp(AcceptedTransfer.destination_version,ProductVersion))
+    status=Native(AmdgpuTransferBind(&a->AcceptedTransfer,a->AcceptedTransfer.device_hash,
+                                    a->AcceptedTransfer.transaction,boot,a->AcceptedTransfer.destination_version),0);
+    if(NT_SUCCESS(status) && !allowPriorVersion && strcmp(a->AcceptedTransfer.destination_version,ProductVersion))
         status=STATUS_REVISION_MISMATCH;
+    if(!NT_SUCCESS(status))goto fail;
+    return STATUS_SUCCESS;
+fail:
+    CloseActiveAdapter(a);
     return status;
 }
 // An absent source is permitted only for a new/legacy/archive import. CURRENT
 // must retain the same source pointer and its installer-owned freeze throughout.
-static NTSTATUS Source(HANDLE *out)
+static NTSTATUS Source(const DRIVER_STATE_ADAPTER *a,HANDLE *out)
 {
     HANDLE root=NULL;WCHAR active[33],expected[33],owner[33],path[120];ULONG frozen=0;NTSTATUS status;
     *out=NULL;
     status=Open(Shared,L"StateV2",KEY_READ,FALSE,FALSE,&root);
     if((status==STATUS_OBJECT_NAME_NOT_FOUND || status==STATUS_OBJECT_PATH_NOT_FOUND) &&
-       AcceptedTransfer.origin!=AMDGPU_TRANSFER_CURRENT)status=STATUS_SUCCESS;
+       a->AcceptedTransfer.origin!=AMDGPU_TRANSFER_CURRENT)status=STATUS_SUCCESS;
     else if(NT_SUCCESS(status)) {
         status=String(root,L"Active",active,33);
-        if(AcceptedTransfer.origin==AMDGPU_TRANSFER_CURRENT) {
-            Hex(AcceptedTransfer.source_generation,expected);
+        if(a->AcceptedTransfer.origin==AMDGPU_TRANSFER_CURRENT) {
+            Hex(a->AcceptedTransfer.source_generation,expected);
             if(NT_SUCCESS(status) && wcscmp(active,expected))status=STATUS_REVISION_MISMATCH;
             if(NT_SUCCESS(status))status=Number(root,L"Frozen",&frozen);
             if(NT_SUCCESS(status) && frozen!=1)status=STATUS_DEVICE_CONFIGURATION_ERROR;
             if(NT_SUCCESS(status))status=String(root,L"FrozenBy",owner,33);
-            Hex(AcceptedTransfer.transaction,expected);
+            Hex(a->AcceptedTransfer.transaction,expected);
             if(NT_SUCCESS(status) && wcscmp(owner,expected))status=STATUS_REVISION_MISMATCH;
         } else if(status==STATUS_OBJECT_NAME_NOT_FOUND)status=STATUS_SUCCESS;
         else if(NT_SUCCESS(status))status=STATUS_REVISION_MISMATCH;
     }
     if(root)ZwClose(root);
     if(!NT_SUCCESS(status))return status;
-    if(AcceptedTransfer.origin==AMDGPU_TRANSFER_LEGACY)return Open(Parameters,L"",KEY_READ,FALSE,FALSE,out);
-    if(AcceptedTransfer.origin!=AMDGPU_TRANSFER_CURRENT)return STATUS_SUCCESS;
-    Hex(AcceptedTransfer.source_generation,expected);
+    if(a->AcceptedTransfer.origin==AMDGPU_TRANSFER_LEGACY)return Open(Parameters,L"",KEY_READ,FALSE,FALSE,out);
+    if(a->AcceptedTransfer.origin!=AMDGPU_TRANSFER_CURRENT)return STATUS_SUCCESS;
+    Hex(a->AcceptedTransfer.source_generation,expected);
     status=RtlStringCchPrintfW(path,120,L"StateV2\\Generations\\%ws\\Data",expected);
     return NT_SUCCESS(status)?Open(Shared,path,KEY_READ,FALSE,FALSE,out):status;
 }
-static NTSTATUS RefreshCandidate(void)
+static NTSTATUS RefreshCandidate(DRIVER_STATE_ADAPTER *a)
 {
-    HANDLE source=NULL;PVOID merged=NULL;unsigned int bytes=0,conflict=~0u;NTSTATUS status=Source(&source);
+    HANDLE source=NULL;PVOID merged=NULL;unsigned int bytes=0,conflict=~0u;NTSTATUS status=Source(a,&source);
     if(!NT_SUCCESS(status) || !source)return status;
     merged=ExAllocatePool2(POOL_FLAG_PAGED,AMDGPU_TRANSFER_MAX_BYTES,STATE_TAG);
     if(!merged)status=STATUS_INSUFFICIENT_RESOURCES;
-    else status=Native(AmdgpuTransferMergeFinal(Candidate,CandidateBytes,FinalRaw,source,merged,
+    else status=Native(AmdgpuTransferMergeFinal(a->Candidate,a->CandidateBytes,FinalRaw,source,merged,
                                                AMDGPU_TRANSFER_MAX_BYTES,&bytes,&conflict),0);
     ZwClose(source);
     if(NT_SUCCESS(status)) {
-        ExFreePoolWithTag(Candidate,STATE_TAG);Candidate=merged;CandidateBytes=bytes;merged=NULL;
-        RtlCopyMemory(&AcceptedTransfer,Candidate,sizeof(AcceptedTransfer));
+        ExFreePoolWithTag(a->Candidate,STATE_TAG);a->Candidate=merged;a->CandidateBytes=bytes;merged=NULL;
+        RtlCopyMemory(&a->AcceptedTransfer,a->Candidate,sizeof(a->AcceptedTransfer));
     }
     if(merged)ExFreePoolWithTag(merged,STATE_TAG);
     return status;
 }
-static NTSTATUS Factory(HANDLE parameters,HANDLE shared,PCSTR version)
+static NTSTATUS Factory(DRIVER_STATE_ADAPTER *a,HANDLE parameters,HANDLE shared,PCSTR version)
 {
     KEY_FULL_INFORMATION info;ULONG needed=0,type=0,bytes=0;HANDLE root=NULL;
     NTSTATUS status;AMDGPU_TRANSFER_HEADER h;PVOID data=NULL;unsigned int used=0;
@@ -370,47 +407,85 @@ static NTSTATUS Factory(HANDLE parameters,HANDLE shared,PCSTR version)
     if(!data){status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
     status=Native(AmdgpuTransferCapture(&h,Empty,NULL,data,AMDGPU_TRANSFER_MAX_BYTES,&used),0);
     if(NT_SUCCESS(status)) {
-        Candidate=data;CandidateBytes=used;data=NULL;
-        RtlCopyMemory(&AcceptedTransfer,Candidate,sizeof(AcceptedTransfer));
+        a->Candidate=data;a->CandidateBytes=used;data=NULL;
+        RtlCopyMemory(&a->AcceptedTransfer,a->Candidate,sizeof(a->AcceptedTransfer));
         // Keep the original metadata format so an interrupted activation can
         // reuse an existing FactoryTransfer from an earlier driver image.
-        FactoryReceipt=h;FactoryPrepared=TRUE;
+        a->FactoryReceipt=h;a->FactoryPrepared=TRUE;
     }
 done:
     if(data)ExFreePoolWithTag(data,STATE_TAG);
     if(root)ZwClose(root);return status;
 }
-static NTSTATUS PersistFactory(void)
+static NTSTATUS PrepareAdapterFresh(DRIVER_STATE_ADAPTER *a,const unsigned char deviceHash[32])
+{
+    HANDLE root=NULL;ULONG type=0,bytes=0;NTSTATUS status;AMDGPU_TRANSFER_HEADER h;
+    PVOID data=NULL;unsigned int used=0;UUID id;
+    RtlZeroMemory(&h,sizeof(h));
+    status=DriverStateOpenRootPath(Shared,a->RootPath,FALSE,&root);
+    if(!NT_SUCCESS(status) && status!=STATUS_OBJECT_NAME_NOT_FOUND && status!=STATUS_OBJECT_PATH_NOT_FOUND)
+        return status;
+    status=root?Read(root,L"FactoryTransfer",&type,&h,sizeof(h),&bytes):STATUS_OBJECT_NAME_NOT_FOUND;
+    if(status==STATUS_OBJECT_NAME_NOT_FOUND) {
+        status=ExUuidCreate(&id);if(!NT_SUCCESS(status))goto done;
+        h.origin=AMDGPU_TRANSFER_FRESH;h.board_kind=AMDGPU_BOARD_UNPROVEN;
+        RtlCopyMemory(h.transaction,&id,16);RtlCopyMemory(h.device_hash,deviceHash,32);
+        RtlCopyMemory(h.catalog,AmdgpuStateCatalogId(),64);
+        AmdgpuStateBootToken(SharedUserData->BootId,h.source_boot);
+        status=RtlStringCchCopyA(h.destination_version,32,ProductVersion);if(!NT_SUCCESS(status))goto done;
+    } else if(NT_SUCCESS(status) && (type!=REG_BINARY || bytes!=sizeof(h) ||
+               h.origin!=AMDGPU_TRANSFER_FRESH || h.board_kind!=AMDGPU_BOARD_UNPROVEN ||
+               RtlCompareMemory(h.device_hash,deviceHash,32)!=32 ||
+               RtlCompareMemory(h.catalog,AmdgpuStateCatalogId(),64)!=64 ||
+               memcmp(h.destination_version,ProductVersion,strlen(ProductVersion)+1))) {
+        status=STATUS_DATA_ERROR;
+    }
+    if(!NT_SUCCESS(status))goto done;
+    data=ExAllocatePool2(POOL_FLAG_PAGED,AMDGPU_TRANSFER_MAX_BYTES,STATE_TAG);
+    if(!data){status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    status=Native(AmdgpuTransferCapture(&h,Empty,NULL,data,AMDGPU_TRANSFER_MAX_BYTES,&used),0);
+    if(NT_SUCCESS(status)) {
+        if(a->Candidate)ExFreePoolWithTag(a->Candidate,STATE_TAG);
+        a->Candidate=data;a->CandidateBytes=used;data=NULL;
+        RtlCopyMemory(&a->AcceptedTransfer,a->Candidate,sizeof(a->AcceptedTransfer));
+        a->FactoryReceipt=h;a->FactoryPrepared=TRUE;
+    }
+done:
+    if(data)ExFreePoolWithTag(data,STATE_TAG);
+    if(root)ZwClose(root);return status;
+}
+static NTSTATUS PersistFactoryAt(DRIVER_STATE_ADAPTER *a,PCWSTR rootSubpath)
 {
     HANDLE root=NULL;AMDGPU_TRANSFER_HEADER stored;WCHAR active[33],expected[33];
     ULONG type=0,bytes=0;UNICODE_STRING name;NTSTATUS status;BOOLEAN published=FALSE;
-    if(!FactoryPrepared)return STATUS_SUCCESS;
+    if(!a->FactoryPrepared)return STATUS_SUCCESS;
     // DriverEntry only prepares the candidate. StartDevice must persist its
     // identity before any generation write, including on a retry after a
-    // failed flush. A conflicting receipt or Active pointer is never replaced.
-    status=Open(Shared,L"StateV2",KEY_READ|KEY_WRITE,TRUE,FALSE,&root);
+    // failed flush. Create the root path through the transaction's protected
+    // DACL helper so even an interrupted commit leaves no unsecured key.
+    status=DriverStateOpenRootPath(Shared,rootSubpath,TRUE,&root);
     if(!NT_SUCCESS(status))return status;
     status=String(root,L"Active",active,33);
     if(NT_SUCCESS(status)) {
-        Hex(FactoryReceipt.transaction,expected);
+        Hex(a->FactoryReceipt.transaction,expected);
         if(wcscmp(active,expected)){status=STATUS_REVISION_MISMATCH;goto done;}
         published=TRUE;
     } else if(status!=STATUS_OBJECT_NAME_NOT_FOUND)goto done;
     status=Read(root,L"FactoryTransfer",&type,&stored,sizeof(stored),&bytes);
     if(NT_SUCCESS(status)) {
         if(type!=REG_BINARY || bytes!=sizeof(stored)){status=STATUS_DATA_ERROR;goto done;}
-        if(RtlCompareMemory(&stored,&FactoryReceipt,sizeof(stored))!=sizeof(stored)) {
+        if(RtlCompareMemory(&stored,&a->FactoryReceipt,sizeof(stored))!=sizeof(stored)) {
             status=STATUS_REVISION_MISMATCH;goto done;
         }
     } else if(status==STATUS_OBJECT_NAME_NOT_FOUND && !published) {
         RtlInitUnicodeString(&name,L"FactoryTransfer");
-        status=ZwSetValueKey(root,&name,0,REG_BINARY,&FactoryReceipt,sizeof(FactoryReceipt));
+        status=ZwSetValueKey(root,&name,0,REG_BINARY,&a->FactoryReceipt,sizeof(a->FactoryReceipt));
     }
     if(NT_SUCCESS(status))status=ZwFlushKey(root);
 done:
     ZwClose(root);return status;
 }
-static NTSTATUS Bootstrap(HANDLE parameters,HANDLE shared)
+static NTSTATUS Bootstrap(DRIVER_STATE_ADAPTER *a,HANDLE parameters,HANDLE shared)
 {
     PVOID captured=NULL;ULONG bytes=0;
     AMDGPU_TRANSFER_HEADER h;WCHAR package[32];unsigned char boot[16];NTSTATUS status;
@@ -418,8 +493,8 @@ static NTSTATUS Bootstrap(HANDLE parameters,HANDLE shared)
     if(!Narrow(package,ProductVersion,32))return STATUS_DATA_ERROR;
     status=DriverStateReadHandoff(&captured,&bytes);
     if(status==STATUS_OBJECT_NAME_NOT_FOUND || status==STATUS_OBJECT_PATH_NOT_FOUND) {
-        status=Factory(parameters,shared,ProductVersion);
-        return NT_SUCCESS(status) && !Candidate?LoadActive(FALSE):status;
+        status=Factory(a,parameters,shared,ProductVersion);
+        return NT_SUCCESS(status) && !a->Candidate?LoadActiveAt(a,L"StateV2",FALSE):status;
     }
     if(!NT_SUCCESS(status))return status;
     status=Native(AmdgpuTransferCheck(captured,bytes,&h),0);if(!NT_SUCCESS(status))goto done;
@@ -430,24 +505,24 @@ static NTSTATUS Bootstrap(HANDLE parameters,HANDLE shared)
     }
     // Once activated, a leftover handoff is merely an idempotence receipt. Read
     // current choices without re-importing its early snapshot or needing source.
-    status=LoadActive(h.origin==AMDGPU_TRANSFER_CURRENT);
-    if(NT_SUCCESS(status) && !ForeignActive && RtlCompareMemory(h.transaction,AcceptedTransfer.transaction,16)==16) {
-        if(RtlCompareMemory(h.device_hash,AcceptedTransfer.device_hash,32)!=32)status=STATUS_REVISION_MISMATCH;
+    status=LoadActiveAt(a,L"StateV2",h.origin==AMDGPU_TRANSFER_CURRENT);
+    if(NT_SUCCESS(status) && !a->ForeignActive && RtlCompareMemory(h.transaction,a->AcceptedTransfer.transaction,16)==16) {
+        if(RtlCompareMemory(h.device_hash,a->AcceptedTransfer.device_hash,32)!=32)status=STATUS_REVISION_MISMATCH;
         goto done;
     }
     // A CURRENT source may belong to the previous product version; Source checks
     // its pointer/freeze. Other read errors never become a fresh initialization.
-    if(!NT_SUCCESS(status) && (HasActive || (status!=STATUS_OBJECT_NAME_NOT_FOUND && status!=STATUS_OBJECT_PATH_NOT_FOUND)))goto done;
-    CloseActive();AcceptedTransfer=h;
-    Candidate=ExAllocatePool2(POOL_FLAG_PAGED,bytes,STATE_TAG);
-    if(!Candidate){status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
-    RtlCopyMemory(Candidate,captured,bytes);CandidateBytes=bytes;
-    status=RefreshCandidate();
+    if(!NT_SUCCESS(status) && (a->HasActive || (status!=STATUS_OBJECT_NAME_NOT_FOUND && status!=STATUS_OBJECT_PATH_NOT_FOUND)))goto done;
+    CloseActiveAdapter(a);a->AcceptedTransfer=h;
+    a->Candidate=ExAllocatePool2(POOL_FLAG_PAGED,bytes,STATE_TAG);
+    if(!a->Candidate){status=STATUS_INSUFFICIENT_RESOURCES;goto done;}
+    RtlCopyMemory(a->Candidate,captured,bytes);a->CandidateBytes=bytes;
+    status=RefreshCandidate(a);
 done:
     DriverStateFreeHandoff(captured);return status;
 }
 
-static NTSTATUS ValidateInputs(void)
+static NTSTATUS ValidateInputsAdapter(DRIVER_STATE_ADAPTER *a)
 {
     ULONG i,capacity=4;PVOID data;NTSTATUS status=STATUS_SUCCESS;
     for(i=0;i<AmdgpuStateCount();i++) {
@@ -458,20 +533,25 @@ static NTSTATUS ValidateInputs(void)
         }
     }
     data=ExAllocatePool2(POOL_FLAG_PAGED,capacity,STATE_TAG);if(!data)return STATUS_INSUFFICIENT_RESOURCES;
-    InvalidGroups=0;
+    InterlockedExchange(&a->InvalidGroups,0);
     for(i=0;i<AmdgpuStateCount();i++) {
         const AMDGPU_STATE_SPEC *spec=AmdgpuStateAt(i);AMDGPU_STATE_VALUE value;
         if(spec->kind==AMDGPU_STATE_VOLATILE || (spec->kind!=AMDGPU_STATE_SETTING && spec->group==AMDGPU_STATE_GROUP_NONE))continue;
-        status=QueryUnlocked(spec,spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_EFFECTIVE:AMDGPU_STATE_READ_RECORD,
-                             &value,data,capacity);
+        status=QueryAdapterUnlocked(a,spec,spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_EFFECTIVE:AMDGPU_STATE_READ_RECORD,
+                                    &value,data,capacity);
         if(status==STATUS_OBJECT_NAME_NOT_FOUND)continue;
         if(!NT_SUCCESS(status)) {
             if(spec->group==AMDGPU_STATE_GROUP_NONE)break;
-            InvalidGroups|=1u<<spec->group;
+            InterlockedOr(&a->InvalidGroups,1u<<spec->group);
         }
         status=STATUS_SUCCESS;
     }
     ExFreePoolWithTag(data,STATE_TAG);return status==STATUS_OBJECT_NAME_NOT_FOUND?STATUS_SUCCESS:status;
+}
+
+void DriverStateAdapterInit(DRIVER_STATE_ADAPTER *adapter)
+{
+    if(adapter)RtlZeroMemory(adapter,sizeof(*adapter));
 }
 
 NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
@@ -480,7 +560,7 @@ NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
     if(KeGetCurrentIrql()!=PASSIVE_LEVEL || !PsIsSystemThread(PsGetCurrentThread())) return STATUS_INVALID_DEVICE_STATE;
     if(Initialized) return STATUS_INVALID_DEVICE_STATE;
     ExInitializeRundownProtection(&Readers);KeInitializeMutex(&StateLock,0);Initialized=TRUE;
-    InvalidGroups=0;
+    DriverStateAdapterInit(&PrimaryAdapter);
     status=IoOpenDriverRegistryKey(driver,DriverRegKeyParameters,KEY_READ,0,&Parameters);
     if(!NT_SUCCESS(status)) goto done;
     status=Open(Parameters,L"DefaultsV2",KEY_READ,FALSE,FALSE,&Defaults);
@@ -495,10 +575,10 @@ NTSTATUS DriverStateInit(PDRIVER_OBJECT driver)
     if(!NT_SUCCESS(status)) goto done;
     status=SharedRootReadAccess(Shared);
     if(!NT_SUCCESS(status)) goto done;
-    status=Bootstrap(Parameters,Shared);
+    status=Bootstrap(&PrimaryAdapter,Parameters,Shared);
     if(!NT_SUCCESS(status)) goto done;
-    status=ValidateInputs();if(!NT_SUCCESS(status))goto done;
-    status=QueryUnlocked(AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
+    status=ValidateInputsAdapter(&PrimaryAdapter);if(!NT_SUCCESS(status))goto done;
+    status=QueryAdapterUnlocked(&PrimaryAdapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&EntryFullWddm,4);
     if(!NT_SUCCESS(status))goto done;
     // DriverEntry may read its early gate, but only StartDevice can publish/mutate.
     InterlockedExchange(&Prepared,1);status=STATUS_SUCCESS;
@@ -509,20 +589,14 @@ done:
 void DriverStateClose(void)
 {
     if(!Initialized) return;
-    InterlockedExchange(&Ready,0);
+    InterlockedExchange(&PrimaryAdapter.Ready,0);
     InterlockedExchange(&Prepared,0);
     ExWaitForRundownProtectionRelease(&Readers);
-    if(Volatile) ZwClose(Volatile); Volatile=NULL;
-    if(Data) ZwClose(Data); Data=NULL;
-    if(Generation) ZwClose(Generation); Generation=NULL;
-    if(Root) ZwClose(Root); Root=NULL;
+    CloseAdapterFull(&PrimaryAdapter);
     if(Defaults) ZwClose(Defaults); Defaults=NULL;
     if(Parameters)ZwClose(Parameters);Parameters=NULL;
     if(Shared)ZwClose(Shared);Shared=NULL;
-    if(Candidate)ExFreePoolWithTag(Candidate,STATE_TAG);Candidate=NULL;CandidateBytes=0;
-    FactoryPrepared=FALSE;RtlZeroMemory(&FactoryReceipt,sizeof(FactoryReceipt));
     Initialized=FALSE;
-    RtlZeroMemory(&AcceptedTransfer,sizeof(AcceptedTransfer));
 }
 static BOOLEAN Acquire(void)
 {
@@ -533,67 +607,142 @@ static BOOLEAN Acquire(void)
 }
 static void Release(void)
 { KeReleaseMutex(&StateLock,FALSE);ExReleaseRundownProtection(&Readers); }
-NTSTATUS DriverStateReceipt(AMDGPU_TRANSFER_HEADER *receipt)
+void DriverStateAdapterClose(DRIVER_STATE_ADAPTER *adapter)
 {
-    if(!receipt)return STATUS_INVALID_PARAMETER;
-    if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
-    *receipt=AcceptedTransfer;Release();return STATUS_SUCCESS;
+    if(!adapter || adapter==&PrimaryAdapter || KeGetCurrentIrql()!=PASSIVE_LEVEL)return;
+    if(Acquire()){CloseAdapterFull(adapter);Release();}
+    else if(!Initialized)CloseAdapterFull(adapter);
 }
-NTSTATUS DriverStateActivate(const unsigned char deviceHash[32])
+void DriverStateAdapterSetBoardAllowed(DRIVER_STATE_ADAPTER *adapter,BOOLEAN allowed)
+{
+    if(!adapter)return;
+    InterlockedExchange(&adapter->BoardAllowed,allowed?1:0);
+}
+void DriverStateSetBoardAllowed(BOOLEAN allowed)
+{
+    DriverStateAdapterSetBoardAllowed(&PrimaryAdapter,allowed);
+}
+NTSTATUS DriverStateAdapterReceipt(DRIVER_STATE_ADAPTER *adapter,AMDGPU_TRANSFER_HEADER *receipt)
+{
+    if(!adapter || !receipt)return STATUS_INVALID_PARAMETER;
+    if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
+    if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
+    *receipt=adapter->AcceptedTransfer;Release();return STATUS_SUCCESS;
+}
+NTSTATUS DriverStateReceipt(AMDGPU_TRANSFER_HEADER *receipt)
+{ return DriverStateAdapterReceipt(&PrimaryAdapter,receipt); }
+
+NTSTATUS DriverStateAdapterActivate(DRIVER_STATE_ADAPTER *adapter,const unsigned char deviceHash[32])
 {
     unsigned char boot[16];ULONG full=0;AMDGPU_STATE_VALUE value;NTSTATUS status;
     BOOLEAN published=FALSE;
-    if(!deviceHash || !PsIsSystemThread(PsGetCurrentThread()))return STATUS_INVALID_DEVICE_STATE;
+    if(!adapter || !deviceHash || !PsIsSystemThread(PsGetCurrentThread()))return STATUS_INVALID_DEVICE_STATE;
     if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
     AmdgpuStateBootToken(SharedUserData->BootId,boot);
-    status=Native(AmdgpuTransferBind(&AcceptedTransfer,deviceHash,AcceptedTransfer.transaction,boot,ProductVersion),0);
-    if(!NT_SUCCESS(status) || DriverStateReady())goto done;
-    if(Candidate) {
+    if(adapter!=&PrimaryAdapter) {
+        WCHAR rootPath[BC250_STATE_ADAPTER_SUBPATH_CHARS];
+        if(!Bc250StateAdapterSubpath(deviceHash,rootPath)){status=STATUS_INVALID_PARAMETER;goto done;}
+        if(DriverStateAdapterReady(adapter)) {
+            status=RtlCompareMemory(adapter->DeviceHash,deviceHash,32)==32?STATUS_SUCCESS:STATUS_REVISION_MISMATCH;
+            goto done;
+        }
+        CloseAdapterFull(adapter);
+        RtlCopyMemory(adapter->RootPath,rootPath,sizeof(rootPath));
+        RtlCopyMemory(adapter->DeviceHash,deviceHash,32);
+        adapter->UsingAdapterSubtree=TRUE;
+        status=LoadActiveAt(adapter,adapter->RootPath,FALSE);
+        if(NT_SUCCESS(status)) {
+            status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,
+                                             adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
+            status=DriverStateFinishAcceptedAt(Shared,adapter->RootPath,&adapter->AcceptedTransfer);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+        } else if(!adapter->HasActive &&
+                  (status==STATUS_OBJECT_NAME_NOT_FOUND || status==STATUS_OBJECT_PATH_NOT_FOUND)) {
+            status=PrepareAdapterFresh(adapter,deviceHash);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
+            status=PersistFactoryAt(adapter,adapter->RootPath);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=DriverStateCommitTransferAt(Shared,adapter->RootPath,adapter->Candidate,adapter->CandidateBytes);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            ExFreePoolWithTag(adapter->Candidate,STATE_TAG);adapter->Candidate=NULL;adapter->CandidateBytes=0;
+            adapter->FactoryPrepared=FALSE;
+            status=LoadActiveAt(adapter,adapter->RootPath,FALSE);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,
+                                             adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto adapter_fail;
+            status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+            if(!NT_SUCCESS(status))goto adapter_fail;
+            if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto adapter_fail;}
+        } else {
+            goto adapter_fail;
+        }
+        status=Open(adapter->Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&adapter->Volatile);
+        if(!NT_SUCCESS(status))goto adapter_fail;
+        InterlockedExchange(&adapter->Ready,1);
+        goto done;
+adapter_fail:
+        CloseAdapterFull(adapter);
+        goto done;
+    }
+    status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,adapter->AcceptedTransfer.transaction,boot,ProductVersion),0);
+    if(!NT_SUCCESS(status) || DriverStateAdapterReady(adapter))goto done;
+    if(adapter->Candidate) {
         HANDLE root=NULL;WCHAR active[33],expected[33];
         status=Open(Shared,L"StateV2",KEY_READ,FALSE,FALSE,&root);
         if(NT_SUCCESS(status)) {
             status=String(root,L"Active",active,33);ZwClose(root);
-            Hex(AcceptedTransfer.transaction,expected);
+            Hex(adapter->AcceptedTransfer.transaction,expected);
             published=NT_SUCCESS(status) && !wcscmp(active,expected);
         }
-        if(!published){status=RefreshCandidate();if(!NT_SUCCESS(status))goto done;}
+        if(!published){status=RefreshCandidate(adapter);if(!NT_SUCCESS(status))goto done;}
     }
-    status=ValidateInputs();if(!NT_SUCCESS(status))goto done;
-    status=QueryUnlocked(AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+    status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto done;
+    status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
     if(!NT_SUCCESS(status))goto done;
     if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto done;}
-    if(Candidate) {
-        status=PersistFactory();if(!NT_SUCCESS(status))goto done;
-        status=DriverStateCommitTransfer(Shared,Candidate,CandidateBytes);if(!NT_SUCCESS(status))goto done;
+    if(adapter->Candidate) {
+        status=PersistFactoryAt(adapter,L"StateV2");if(!NT_SUCCESS(status))goto done;
+        status=DriverStateCommitTransfer(Shared,adapter->Candidate,adapter->CandidateBytes);if(!NT_SUCCESS(status))goto done;
         // Keep the candidate through any commit failure, including a lost Active
         // flush. Commit's idempotent path will never replay current user choices.
-        ExFreePoolWithTag(Candidate,STATE_TAG);Candidate=NULL;CandidateBytes=0;
-        FactoryPrepared=FALSE;
-        status=LoadActive(FALSE);if(!NT_SUCCESS(status))goto done;
-        status=ValidateInputs();if(!NT_SUCCESS(status))goto done;
-        status=QueryUnlocked(AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
+        ExFreePoolWithTag(adapter->Candidate,STATE_TAG);adapter->Candidate=NULL;adapter->CandidateBytes=0;
+        adapter->FactoryPrepared=FALSE;
+        status=LoadActiveAt(adapter,L"StateV2",FALSE);if(!NT_SUCCESS(status))goto done;
+        status=ValidateInputsAdapter(adapter);if(!NT_SUCCESS(status))goto done;
+        status=QueryAdapterUnlocked(adapter,AmdgpuStateFind("","EnableFullWddm"),AMDGPU_STATE_QUERY_EFFECTIVE,&value,&full,4);
         if(!NT_SUCCESS(status))goto done;
         if(full!=EntryFullWddm){status=STATUS_REVISION_MISMATCH;goto done;}
     } else {
-        status=DriverStateFinishAccepted(Shared,&AcceptedTransfer);if(!NT_SUCCESS(status))goto done;
+        status=DriverStateFinishAccepted(Shared,&adapter->AcceptedTransfer);if(!NT_SUCCESS(status))goto done;
     }
-    status=Open(Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&Volatile);
-    if(NT_SUCCESS(status))InterlockedExchange(&Ready,1);
+    status=Open(adapter->Root,L"Volatile",KEY_READ|KEY_WRITE,TRUE,TRUE,&adapter->Volatile);
+    if(NT_SUCCESS(status))InterlockedExchange(&adapter->Ready,1);
 done:
     Release();return status;
 }
-NTSTATUS DriverStateConsumeBoardSeed(BOOLEAN *first)
+NTSTATUS DriverStateActivate(const unsigned char deviceHash[32])
+{ return DriverStateAdapterActivate(&PrimaryAdapter,deviceHash); }
+
+NTSTATUS DriverStateAdapterConsumeBoardSeed(DRIVER_STATE_ADAPTER *adapter,BOOLEAN *first)
 {
     HANDLE metadata=NULL;ULONG consumed=0;UNICODE_STRING name;NTSTATUS status;
-    if(!first)return STATUS_INVALID_PARAMETER;*first=FALSE;
+    if(!adapter || !first)return STATUS_INVALID_PARAMETER;*first=FALSE;
     if(!PsIsSystemThread(PsGetCurrentThread()) || !Acquire())return STATUS_INVALID_DEVICE_STATE;
-    if(!DriverStateReady()){status=STATUS_INVALID_DEVICE_STATE;goto done;}
+    if(!DriverStateAdapterReady(adapter)){status=STATUS_INVALID_DEVICE_STATE;goto done;}
     // Current/archive receipts inherit an existing board store, never authority
     // to recreate a baseline which disappeared after a previous hardware write.
-    if(AcceptedTransfer.origin!=AMDGPU_TRANSFER_FRESH && AcceptedTransfer.origin!=AMDGPU_TRANSFER_LEGACY) {
+    if(adapter->AcceptedTransfer.origin!=AMDGPU_TRANSFER_FRESH && adapter->AcceptedTransfer.origin!=AMDGPU_TRANSFER_LEGACY) {
         status=STATUS_SUCCESS;goto done;
     }
-    status=Open(Generation,L"Migration",KEY_READ|KEY_WRITE,FALSE,FALSE,&metadata);
+    status=Open(adapter->Generation,L"Migration",KEY_READ|KEY_WRITE,FALSE,FALSE,&metadata);
     if(!NT_SUCCESS(status))goto done;
     status=Number(metadata,L"BoardSeedConsumed",&consumed);
     if(NT_SUCCESS(status)) {
@@ -607,52 +756,78 @@ NTSTATUS DriverStateConsumeBoardSeed(BOOLEAN *first)
 done:
     if(metadata)ZwClose(metadata);Release();return status;
 }
-NTSTATUS DriverStateOpenData(PHANDLE key)
+NTSTATUS DriverStateConsumeBoardSeed(BOOLEAN *first)
+{ return DriverStateAdapterConsumeBoardSeed(&PrimaryAdapter,first); }
+
+NTSTATUS DriverStateAdapterOpenData(DRIVER_STATE_ADAPTER *adapter,PHANDLE key)
 {
-    NTSTATUS status; *key=NULL;
+    NTSTATUS status;
+    if(!adapter || !key) return STATUS_INVALID_PARAMETER;
+    *key=NULL;
     if(!Acquire()) return STATUS_INVALID_DEVICE_STATE;
-    status=DriverStateReady()?Open(Data,L"",KEY_READ|KEY_WRITE,FALSE,FALSE,key):STATUS_INVALID_DEVICE_STATE;
+    status=DriverStateAdapterReady(adapter)?Open(adapter->Data,L"",KEY_READ|KEY_WRITE,FALSE,FALSE,key):STATUS_INVALID_DEVICE_STATE;
+    Release();return status;
+}
+NTSTATUS DriverStateOpenData(PHANDLE key)
+{ return DriverStateAdapterOpenData(&PrimaryAdapter,key); }
+
+NTSTATUS DriverStateAdapterOpenVolatile(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,BOOLEAN create,PHANDLE key)
+{
+    NTSTATUS status;
+    if(!adapter || !key) return STATUS_INVALID_PARAMETER;
+    *key=NULL;
+    if(!Acquire()) return STATUS_INVALID_DEVICE_STATE;
+    status=DriverStateAdapterReady(adapter)?Open(adapter->Volatile,child,create?KEY_READ|KEY_WRITE:KEY_READ,create,TRUE,key):STATUS_INVALID_DEVICE_STATE;
     Release();return status;
 }
 NTSTATUS DriverStateOpenVolatile(PCWSTR child,BOOLEAN create,PHANDLE key)
+{ return DriverStateAdapterOpenVolatile(&PrimaryAdapter,child,create,key); }
+
+NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,ULONG mode,
+    AMDGPU_STATE_VALUE *value,PVOID data,ULONG capacity)
 {
-    NTSTATUS status; *key=NULL;
+    char path[128],item[128]; const AMDGPU_STATE_SPEC *spec; NTSTATUS status;
+    if(!adapter || !value || !Narrow(child,path,128) || !Narrow(name,item,128)) return STATUS_INVALID_PARAMETER;
     if(!Acquire()) return STATUS_INVALID_DEVICE_STATE;
-    status=DriverStateReady()?Open(Volatile,child,create?KEY_READ|KEY_WRITE:KEY_READ,create,TRUE,key):STATUS_INVALID_DEVICE_STATE;
+    if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
+    spec=AmdgpuStateFind(path,item);
+    status=QueryAdapterUnlocked(adapter,spec,mode,value,data,capacity);
+    if(NT_SUCCESS(status))ApplyBoardGate(adapter,spec,mode,value,data);
     Release();return status;
 }
 NTSTATUS DriverStateQuery(PCWSTR child,PCWSTR name,ULONG mode,AMDGPU_STATE_VALUE *value,PVOID data,ULONG capacity)
-{
-    char path[128],item[128]; const AMDGPU_STATE_SPEC *spec; NTSTATUS status;
-    if(!value || !Narrow(child,path,128) || !Narrow(name,item,128)) return STATUS_INVALID_PARAMETER;
-    if(!Acquire()) return STATUS_INVALID_DEVICE_STATE;
-    spec=AmdgpuStateFind(path,item);
-    status=QueryUnlocked(spec,mode,value,data,capacity);
-    Release();return status;
-}
-NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+{ return DriverStateAdapterQuery(&PrimaryAdapter,child,name,mode,value,data,capacity); }
+
+NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 {
     char path[128],item[128];const AMDGPU_STATE_SPEC *spec;AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
-    if(!out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
+    if(!adapter || !out || !Narrow(child,path,128) || !Narrow(name,item,128))return STATUS_INVALID_PARAMETER;
     *out=0;spec=AmdgpuStateFind(path,item);
     if(!spec || spec->type!=AMDGPU_STATE_DWORD)return STATUS_INVALID_PARAMETER;
     if(!Acquire())return STATUS_INVALID_DEVICE_STATE;
-    if(spec->kind==AMDGPU_STATE_SETTING && !DriverStateGroupEnabled(spec->group))status=STATUS_DEVICE_CONFIGURATION_ERROR;
+    if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
+    if(spec->kind==AMDGPU_STATE_SETTING && !DriverStateAdapterGroupEnabled(adapter,spec->group))status=STATUS_DEVICE_CONFIGURATION_ERROR;
     else {
         mode=spec->kind==AMDGPU_STATE_SETTING?
              (effective?AMDGPU_STATE_QUERY_EFFECTIVE:AMDGPU_STATE_QUERY_OVERRIDE):AMDGPU_STATE_READ_RECORD;
-        status=QueryUnlocked(spec,mode,&value,out,4);
+        status=QueryAdapterUnlocked(adapter,spec,mode,&value,out,4);
         if(!NT_SUCCESS(status) && status!=STATUS_OBJECT_NAME_NOT_FOUND && spec->group!=AMDGPU_STATE_GROUP_NONE)
-            InterlockedOr(&InvalidGroups,1u<<spec->group);
+            InterlockedOr(&adapter->InvalidGroups,1u<<spec->group);
+        else if(NT_SUCCESS(status))
+            ApplyBoardGate(adapter,spec,mode,&value,out);
     }
     if(!NT_SUCCESS(status))*out=0;
     Release();return status;
 }
-static NTSTATUS Change(PCWSTR child,PCWSTR name,ULONG type,const void *data,ULONG bytes,BOOLEAN clear)
+NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
+{ return DriverStateAdapterNumber(&PrimaryAdapter,child,name,effective,out); }
+
+static NTSTATUS ChangeAdapter(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,ULONG type,
+    const void *data,ULONG bytes,BOOLEAN clear)
 {
     char path[128],item[128]; const AMDGPU_STATE_SPEC *spec; HANDLE key=NULL; UNICODE_STRING value;
     NTSTATUS status; ULONG valid;
-    if(!Narrow(child,path,128) || !Narrow(name,item,128)) return STATUS_INVALID_PARAMETER;
+    if(!adapter || !Narrow(child,path,128) || !Narrow(name,item,128)) return STATUS_INVALID_PARAMETER;
     spec=AmdgpuStateFind(path,item);
     if(!spec) return STATUS_INVALID_PARAMETER;
     if(!clear) {
@@ -660,8 +835,8 @@ static NTSTATUS Change(PCWSTR child,PCWSTR name,ULONG type,const void *data,ULON
         if(valid!=AMDGPU_STATE_OK) return Native(valid,0);
     }
     if(!Acquire()) return STATUS_INVALID_DEVICE_STATE;
-    if(!DriverStateReady()){Release();return STATUS_INVALID_DEVICE_STATE;}
-    status=Open(spec->kind==AMDGPU_STATE_VOLATILE?Volatile:Data,child,KEY_READ|KEY_WRITE,
+    if(!DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
+    status=Open(spec->kind==AMDGPU_STATE_VOLATILE?adapter->Volatile:adapter->Data,child,KEY_READ|KEY_WRITE,
                 TRUE,spec->kind==AMDGPU_STATE_VOLATILE,&key);
     if(NT_SUCCESS(status)) {
         RtlInitUnicodeString(&value,name);
@@ -672,7 +847,12 @@ static NTSTATUS Change(PCWSTR child,PCWSTR name,ULONG type,const void *data,ULON
     }
     Release();return status;
 }
+NTSTATUS DriverStateAdapterSet(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,ULONG type,
+    const void *data,ULONG bytes)
+{ return ChangeAdapter(adapter,child,name,type,data,bytes,FALSE); }
+NTSTATUS DriverStateAdapterClear(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name)
+{ return ChangeAdapter(adapter,child,name,0,NULL,0,TRUE); }
 NTSTATUS DriverStateSet(PCWSTR child,PCWSTR name,ULONG type,const void *data,ULONG bytes)
-{ return Change(child,name,type,data,bytes,FALSE); }
+{ return DriverStateAdapterSet(&PrimaryAdapter,child,name,type,data,bytes); }
 NTSTATUS DriverStateClear(PCWSTR child,PCWSTR name)
-{ return Change(child,name,0,NULL,0,TRUE); }
+{ return DriverStateAdapterClear(&PrimaryAdapter,child,name); }
