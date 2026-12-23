@@ -427,6 +427,20 @@ class Check(unittest.TestCase):
                + f"/* SPDX-License-Identifier: {POLYFORM} */\n".encode())
         self.assertEqual(len(report_of(raw, "ours", "block_c")), 1)
 
+    def test_the_same_identifier_a_second_time_fails(self):
+        """Four headers of this project declared the licence again under an include line."""
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+               f'#include "other.h"\n/* SPDX-License-Identifier: {POLYFORM} */\n'
+               f"int a;\n").encode()
+        out = report_of(raw, "ours", "block_c")
+        self.assertEqual(len(out), 1)
+        self.assertIn("twice", out[0])
+
+    def test_one_identifier_under_an_include_line_passes(self):
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+               f'#include "other.h"\nint a;\n').encode()
+        self.assertEqual(report_of(raw, "ours", "block_c"), [])
+
 
 class AGrantWithOtherLineBreaks(unittest.TestCase):
     """The author of a file broke the lines of the MIT grant where the file needed it.

@@ -666,16 +666,19 @@ EXPRESSION_WORD = re.compile(r"[A-Za-z0-9.+-]+")
 
 
 def stale_identifier(text: str, path: str, said: str) -> str:
-    """An identifier further down the file that does not agree with the one at its start.
+    """A second identifier further down the file, whether or not it agrees with the one at its start.
 
     A file states its licence once. A second identifier deeper in the file is what is left of an
     earlier licence of the project, or of a block that came from another file, and a reader cannot
-    tell which of the two holds. The tool writes in the leading region only, so it reports such a
-    line and a person removes it.
+    tell which of the two holds, nor which part of the file each one covers. A second line of the
+    same words is such a line as well: four headers of this project stated the licence again under
+    an include line. The tool writes in the leading region only, so it reports such a line and a
+    person removes it.
     """
     if path.endswith(PROSE_SUFFIXES):
         return ""
     quoted = 0
+    seen = 0
     for line in text.replace("\r\n", "\n").split("\n"):
         if TAG not in line:
             quoted += line.count('"""') + line.count("'''")
@@ -687,9 +690,25 @@ def stale_identifier(text: str, path: str, said: str) -> str:
             quoted += line.count('"""') + line.count("'''")
             continue
         value = tag_value(line)
-        if value and value != said and is_expression(value):
-            return value
+        if not value or not is_expression(value):
+            continue
+        if value == said:
+            # The first line of these words is the declaration of the file. Another one says the
+            # same thing twice, and the reader cannot tell what the second line is for.
+            seen += 1
+            if seen > 1:
+                return value
+            continue
+        return value
     return ""
+
+
+def second_identifier_reason(stale: str, said: str) -> str:
+    """Why a second identifier in a file is a fault, in the words of the case."""
+    if stale == said:
+        return (f"the file states {said!r} twice: the declaration at its start is the statement, "
+                f"so the second line says nothing and a reader cannot tell what it is for")
+    return f"the file states {stale!r} further down and {said!r} at its start"
 
 
 def is_expression(value: str) -> bool:
@@ -761,7 +780,7 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
                 return ["a file with a block of another project does not name the author of it"]
             stale = stale_identifier(text, path, want)
             if stale:
-                return [f"the file states {stale!r} further down and {want!r} at its start"]
+                return [second_identifier_reason(stale, want)]
             author = last_author_line(doc.lines, start, end, name or "D-Ogi", style)
             first = next((index for index in range(start, end) if TAG in doc.lines[index]), None)
             if author >= 0 and first is not None and first < author:
@@ -775,7 +794,7 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
         return [f"the identifier is {said!r} and not {identifier!r}"]
     stale = stale_identifier(text, path, said)
     if stale:
-        return [f"the file states {stale!r} further down and {said!r} at its start"]
+        return [second_identifier_reason(stale, said)]
     # A file of ours and a file of ours with a block of another author both name the licensor. A
     # file of the original with a change line of ours is named in that line and needs nothing more.
     if not named:

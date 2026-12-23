@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "bc250_board_envelope.h"
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 CPU control policy (0.7.210; docs/design/tuner.md, docs/hardware.md, ADR 0020). Pure: no locks, no time
  * source, no registry, no MMIO. driver/kmd/cpu.c is the miniport around it, driver/kmd/smu.c the one serialized
