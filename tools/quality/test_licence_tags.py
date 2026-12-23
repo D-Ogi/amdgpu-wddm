@@ -11,6 +11,7 @@ changes nothing, the run after a changed text, the forms that P008 r3 asks for, 
 import contextlib
 import io
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -277,6 +278,45 @@ class TheDocumentsOfOneRepository(unittest.TestCase):
         said = self.text(MAIN, "pull_request", ".github/pull_request_template.md")
         self.assertNotIn(lt.TAG, said)
         self.assertNotIn("Copyright", said)
+
+
+class TheNoticeOfOneRepository(unittest.TestCase):
+    """The notice of a repository names the files of that repository, and its own terms.
+
+    A fork holds no SECURITY.md and no picture of the mascot, so a sentence of its notice that
+    names such a file says where it stands. The licence of a fork also adds no condition of ours:
+    the two forks of the engine are under the GNU LGPL 2.1, which permits none.
+    """
+
+    PATH = re.compile(r"(?<![\w/.-])((?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+"
+                      r"\.(?:md|txt|json|c|h|py|ps1))(?![\w/.-])")
+
+    def notices(self):
+        for name in ("main", "mesa", "dxvk", "vkd3d-proton", "dxil-spirv", "dxbc-spirv"):
+            yield name, lt.notice_text(DATA, name)
+
+    def test_every_file_that_a_notice_names_is_there_or_says_where_it_is(self):
+        for name, text in self.notices():
+            tree = REPO if name == "main" else REPO.parent / name
+            if not (tree / "NOTICE").is_file():
+                self.skipTest(f"the work tree of {name} is not beside this one")
+            for sentence in text.replace("\n", " ").split(". "):
+                if "D-Ogi/amdgpu-wddm" in sentence or "that repository" in sentence:
+                    continue
+                for said in self.PATH.findall(sentence):
+                    with self.subTest(repository=name, path=said):
+                        self.assertTrue((tree / said).exists(),
+                                        f"{name}: the notice names {said} and the repository "
+                                        f"holds no such file: {sentence.strip()}")
+
+    def test_only_the_main_repository_states_a_condition_of_its_own(self):
+        for name, text in self.notices():
+            with self.subTest(repository=name):
+                if name == "main":
+                    self.assertIn("Required Notice: Unofficial community project", text)
+                    continue
+                self.assertNotIn("Required Notice: Unofficial community project", text)
+                self.assertIn("not as a condition of this fork", text)
 
 
 class OurFileWithAForeignBlock(unittest.TestCase):

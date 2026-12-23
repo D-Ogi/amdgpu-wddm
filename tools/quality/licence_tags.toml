@@ -269,7 +269,13 @@ THE SOFTWARE.
 
 [sentence]
 required_notice_1 = "Required Notice: This product contains Nagi (amdgpu-wddm) by D-Ogi, https://github.com/D-Ogi/amdgpu-wddm. Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0"
-required_notice_2 = "Required Notice: Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project."
+# The facts of the second notice. The main repository states them as a condition of its license,
+# which P008 keeps. A fork states them as information: the license of a fork adds no condition, and
+# the GNU LGPL 2.1 of the two forks of the engine permits none. SECURITY.md stands in the main
+# repository, so every repository names it there.
+notice2_body = "Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md in https://github.com/D-Ogi/amdgpu-wddm). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project."
+required_notice_2 = "Required Notice: {notice2_body}"
+notice2_information = "For information, and not as a condition of this fork: {notice2_body}"
 engine_notice = "This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later."
 
 # D020 C1 in a fork under the GNU LGPL. The contact is information and not a condition: the GNU LGPL
@@ -328,13 +334,16 @@ Write to the GitHub profile of the author, https://github.com/D-Ogi, about a pai
 '''
 
 # D020: the name, the logo and the mascot are not part of the licence.
+# The logo, the pictures of the mascot and SECURITY.md stand in the main repository, so this text
+# names that repository: a fork holds none of those files.
 name_and_marks = '''
 Name, logo and mascot
 
 The license covers the code of this project. It does not give a right to the name "Nagi", the name "amdgpu-wddm", the
-logo (docs/media/nagi-*) or the pictures of the mascot (docs/media/nagi-* and tools/win/amdgpu_wddm_control/art). An
-unchanged copy of the project may carry them. A changed version says who changed it, for example "Nagi, changed by
-<name>", and does not use the logo or the mascot as the mark of that version. SECURITY.md, "Use of the project name",
+logo or the pictures of the mascot. Those files stand in the main repository of the project,
+https://github.com/D-Ogi/amdgpu-wddm, under docs/media/nagi-* and tools/win/amdgpu_wddm_control/art. An unchanged copy
+of the project may carry them. A changed version says who changed it, for example "Nagi, changed by <name>", and does
+not use the logo or the mascot as the mark of that version. SECURITY.md of that repository, "Use of the project name",
 has the rule for the name.
 '''
 
@@ -702,7 +711,7 @@ mesa-amdgpu-wddm - the Mesa fork that holds the user-mode driver of Nagi (amdgpu
 {fork_scope}
 
 {notice1}
-{notice2}
+{notice2_information}
 
 Mesa keeps its own licenses. licenses/ holds the text of each one, and each file names its own terms.
 
@@ -731,7 +740,7 @@ dxvk, the fork that holds the Direct3D 11 engine of Nagi (amdgpu-wddm)
 {fork_scope}
 
 {notice1}
-{notice2}
+{notice2_information}
 
 DXVK keeps the zlib license of its authors. LICENSE holds that text, and each file names its own terms.
 
@@ -774,7 +783,7 @@ for the files that load the engine.
 
 {lgpl_contact}
 
-{notice2}
+{notice2_information}
 '''
 
 [notice.dxil-spirv]
@@ -803,7 +812,7 @@ this file.
 
 {lgpl_contact}
 
-{notice2}
+{notice2_information}
 '''
 
 [notice.dxbc-spirv]
@@ -814,7 +823,7 @@ dxbc-spirv, a library of the Direct3D 11 engine of Nagi (amdgpu-wddm)
 {fork_scope}
 
 {notice1}
-{notice2}
+{notice2_information}
 
 dxbc-spirv keeps the MIT license of its authors. LICENSE holds that text, and each file names its own terms.
 

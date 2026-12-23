@@ -1076,9 +1076,11 @@ def submodule_text(tree: str) -> str:
 def notice_text(data: dict, name: str, tree: str = "") -> str:
     body = data["notice"][name]["body"].strip("\n")
     sentence = data["sentence"]
+    facts = sentence["notice2_body"]
     return body.format(
         notice1=sentence["required_notice_1"],
-        notice2=sentence["required_notice_2"],
+        notice2=sentence["required_notice_2"].format(notice2_body=facts),
+        notice2_information=sentence["notice2_information"].format(notice2_body=facts),
         engine_notice=sentence["engine_notice"],
         fork_scope=sentence["fork_scope"].strip("\n"),
         additional_permission=sentence["additional_permission"].strip("\n"),
