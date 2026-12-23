@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Unit tests of the licence tag tool.
 
@@ -26,6 +27,7 @@ MAIN = DATA["repo"]["main"]
 MESA = DATA["repo"]["mesa"]
 VKD3D = DATA["repo"]["vkd3d-proton"]
 POLYFORM = DATA["identifier"]["polyform"]
+OWN = MAIN["own_copyright"]
 LGPL = DATA["identifier"]["lgpl"]
 MAIN_ROOT = HERE.parent.parent
 
@@ -59,40 +61,48 @@ class HeaderForms(unittest.TestCase):
         out = apply_bytes(b"#include <stdio.h>\n", "ours", "block_c")
         self.assertEqual(
             out,
-            f"/* SPDX-License-Identifier: {POLYFORM} */\n#include <stdio.h>\n".encode(),
+            (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+             "#include <stdio.h>\n").encode(),
         )
 
     def test_cpp_file_takes_a_line_comment(self):
         out = apply_bytes(b"int main() {}\n", "ours", "line_cpp")
-        self.assertTrue(out.startswith(f"// SPDX-License-Identifier: {POLYFORM}\n".encode()))
+        self.assertTrue(out.startswith(
+            f"// {OWN}\n// SPDX-License-Identifier: {POLYFORM}\n".encode()))
 
     def test_markdown_takes_an_html_comment(self):
         out = apply_bytes(b"# Title\n", "ours", "html")
         self.assertEqual(
-            out, f"<!-- SPDX-License-Identifier: {POLYFORM} -->\n# Title\n".encode()
+            out,
+            (f"<!-- {OWN} -->\n<!-- SPDX-License-Identifier: {POLYFORM} -->\n"
+             "# Title\n").encode(),
         )
 
     def test_cmd_file_takes_at_rem_before_echo_off(self):
         out = apply_bytes(b"@echo off\r\ndir\r\n", "ours", "rem")
-        self.assertEqual(out.split(b"\r\n")[0],
-                         f"@rem SPDX-License-Identifier: {POLYFORM}".encode())
+        self.assertEqual(out.split(b"\r\n")[:2],
+                         [f"@rem {OWN}".encode(),
+                          f"@rem SPDX-License-Identifier: {POLYFORM}".encode()])
 
     def test_inf_file_takes_a_semicolon(self):
         out = apply_bytes(b"[Version]\r\n", "ours", "semicolon")
-        self.assertTrue(out.startswith(b"; SPDX-License-Identifier:"))
+        self.assertTrue(out.startswith(f"; {OWN}".encode()))
+        self.assertIn(b"; SPDX-License-Identifier:", out.splitlines()[1])
 
 
 class BytesThatMustNotChange(unittest.TestCase):
     def test_a_shebang_stays_first(self):
         out = apply_bytes(b"#!/usr/bin/env python3\n'''Doc.'''\n", "ours", "hash")
         self.assertEqual(out.splitlines()[0], b"#!/usr/bin/env python3")
-        self.assertIn(b"# SPDX-License-Identifier:", out.splitlines()[1])
+        self.assertIn(OWN.encode(), out.splitlines()[1])
+        self.assertIn(b"# SPDX-License-Identifier:", out.splitlines()[2])
 
     def test_a_coding_line_stays_behind_the_shebang(self):
         raw = b"#!/usr/bin/env python3\n# -*- coding: utf-8 -*-\nimport os\n"
         out = apply_bytes(raw, "ours", "hash")
         self.assertEqual(out.splitlines()[:2], raw.splitlines()[:2])
-        self.assertIn(b"SPDX-License-Identifier:", out.splitlines()[2])
+        self.assertIn(OWN.encode(), out.splitlines()[2])
+        self.assertIn(b"SPDX-License-Identifier:", out.splitlines()[3])
 
     def test_a_coding_line_without_a_shebang_stays_first(self):
         out = apply_bytes(b"# coding=utf-8\nimport os\n", "ours", "hash")
@@ -105,9 +115,9 @@ class BytesThatMustNotChange(unittest.TestCase):
 
     def test_crlf_stays_crlf(self):
         out = apply_bytes(b"int a;\r\nint b;\r\n", "ours", "block_c")
-        self.assertNotIn(b"\n\n", out.replace(b"\r\n", b"\n\n")[:0] or b"")
-        self.assertTrue(out.startswith(b"/* SPDX-License-Identifier:"))
-        self.assertEqual(out.count(b"\r\n"), 3)
+        self.assertTrue(out.startswith(f"/* {OWN} */\r\n".encode()))
+        self.assertIn(b"/* SPDX-License-Identifier:", out.splitlines()[1])
+        self.assertEqual(out.count(b"\r\n"), 4)
 
     def test_a_file_without_a_last_newline_keeps_that(self):
         out = apply_bytes(b"int a;", "ours", "block_c")
@@ -117,13 +127,14 @@ class BytesThatMustNotChange(unittest.TestCase):
         raw = b"<#\n.SYNOPSIS\nDoes one thing.\n#>\nparam()\n"
         out = apply_bytes(raw, "ours", "hash")
         self.assertTrue(out.startswith(b"<#\n"))
-        self.assertIn(b"#>\n# SPDX-License-Identifier:", out)
+        self.assertIn(f"#>\n# {OWN}\n# SPDX-License-Identifier:".encode(), out)
 
     def test_only_licence_lines_are_added(self):
         raw = b"/* The volume identity. */\nint a;\n"
         out = apply_bytes(raw, "ours", "block_c")
         added = [line for line in out.split(b"\n") if line not in raw.split(b"\n")]
-        self.assertEqual(added, [f"/* SPDX-License-Identifier: {POLYFORM} */".encode()])
+        self.assertEqual(added, [f"/* {OWN} */".encode(),
+                                 f"/* SPDX-License-Identifier: {POLYFORM} */".encode()])
 
 
 class OwnFiles(unittest.TestCase):
@@ -141,9 +152,19 @@ class OwnFiles(unittest.TestCase):
         self.assertEqual(out.count("Copyright"), 1)
         self.assertIn("2024 D-Ogi", out)
 
-    def test_the_main_repository_writes_the_identifier_alone(self):
+    def test_the_main_repository_writes_the_copyright_line_as_well(self):
+        """P008 r3 asks for the line in a file of ours of every repository.
+
+        A file travels alone, away from LICENSE.md and from NOTICE, and then the identifier alone
+        does not say who gives the licence.
+        """
         out = apply_bytes(b"int a;\n", "ours", "block_c", MAIN).decode()
-        self.assertNotIn("Copyright", out)
+        self.assertEqual(out.splitlines()[0], f"/* {OWN} */")
+        self.assertEqual(out.splitlines()[1], f"/* SPDX-License-Identifier: {POLYFORM} */")
+
+    def test_a_copyright_line_of_ours_is_not_written_a_second_time(self):
+        raw = f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
+        self.assertEqual(apply_bytes(raw, "ours", "block_c", MAIN), raw)
 
     def test_a_file_of_ours_in_an_lgpl_fork_takes_the_lgpl_identifier(self):
         out = apply_bytes(b"int a;\n", "ours", "block_c", VKD3D).decode()
@@ -267,7 +288,8 @@ class SecondRun(unittest.TestCase):
     def test_a_wrong_identifier_of_an_earlier_run_is_corrected(self):
         raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
         out = apply_bytes(raw, "ours", "block_c")
-        self.assertEqual(out, f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode())
+        self.assertEqual(out, (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+                               "int a;\n").encode())
 
 
 class MixedLineEndings(unittest.TestCase):
@@ -279,9 +301,10 @@ class MixedLineEndings(unittest.TestCase):
                b"#define GUARD\n"          # one line with a bare newline
                b"int a;\r\n")
         out = apply_bytes(raw, "ours", "block_c")
-        self.assertEqual(out.count(b"\r\n"), raw.count(b"\r\n"))
+        self.assertEqual(out.count(b"\r\n"), raw.count(b"\r\n") + 1)
         self.assertEqual(out.count(b"\n") - out.count(b"\r\n"), 1)
         self.assertIn(f"/* SPDX-License-Identifier: {POLYFORM} */\r\n".encode(), out)
+        self.assertIn(f"/* {OWN} */\r\n".encode(), out)
 
     def test_a_file_of_bare_newlines_keeps_them(self):
         raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
@@ -332,8 +355,14 @@ class Check(unittest.TestCase):
         self.assertIn("'MIT'", out[0])
 
     def test_a_correct_file_passes(self):
-        raw = f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
+        raw = f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
         self.assertEqual(report_of(raw, "ours", "block_c"), [])
+
+    def test_a_file_of_ours_without_the_copyright_line_fails(self):
+        raw = f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
+        out = report_of(raw, "ours", "block_c")
+        self.assertEqual(len(out), 1)
+        self.assertIn("copyright line", out[0])
 
     def test_a_fork_file_of_ours_without_the_copyright_line_fails(self):
         raw = f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n".encode()
@@ -563,7 +592,8 @@ class Gate(unittest.TestCase):
         root = Path(temp)
         lt.git_init(root)
         (root / "a.c").write_text(
-            f"/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n", encoding="utf-8"
+            f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\nint a;\n",
+            encoding="utf-8"
         )
         (root / "data.json").write_text("{}\n", encoding="utf-8")
         # The classification stays outside the tree of this test repository.

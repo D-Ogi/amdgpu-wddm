@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The one data file of the licence tags: every licence text, notice text and header form.
 #
@@ -353,9 +354,9 @@ body = '''
 release_name = "amdgpu-wddm"
 title = "amdgpu-wddm"
 ours = "polyform"
-# In this repository LICENSE.md and NOTICE stand next to every file and name the licensor. The
-# identifier alone therefore says what the licence of a file of ours is.
-own_copyright = ""
+# A file travels alone, away from LICENSE.md and from NOTICE, and then the identifier alone does not
+# say who gives the licence. P008 revision 3 asks for the line in a file of ours of every repository.
+own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
 markers = [
   "Changes for Nagi (amdgpu-wddm)",
