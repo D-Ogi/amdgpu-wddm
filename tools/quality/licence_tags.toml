@@ -20,7 +20,11 @@
 
 version = 2
 
-# The identifier of each licence that this project applies to its own content.
+# The line that a file of ours gets when it holds a part of another project that states no notice
+# of its own: a port into a fork of this project, which the message of its commit describes.
+# `{source}` takes the work that the commit names and `{commit}` takes that commit.
+source_line = "Parts of this file come from {source}, which commit {commit} of this fork brought in."
+
 # ---------------------------------------------------------------------------
 # The Direct3D 12 engine
 # ---------------------------------------------------------------------------
@@ -43,6 +47,7 @@ root_repo = "vkd3d-proton"
 dxvk_repos = ["dxvk", "dxbc-spirv"]
 dxvk_root_repo = "dxvk"
 
+# The identifier of each licence that this project applies to its own content.
 [identifier]
 polyform = "PolyForm-Noncommercial-1.0.0"
 lgpl = "LGPL-2.1-or-later"

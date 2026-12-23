@@ -276,6 +276,24 @@ class OurFileWithAForeignBlock(unittest.TestCase):
         self.assertIn(f"/* {OWN} */", out)
         self.assertIn("follows the Linux driver", out)
 
+    def test_the_file_names_the_work_that_a_part_of_it_comes_from(self):
+        """A port carries no notice of its author, so the line names the work and the commit."""
+        raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
+        record = a_record("mixed", "added")
+        record["licence"] = "MIT"
+        record["licence_from"] = "5e247e4c165d of lonewolf0622"
+        record["source"] = "lonewolf0622/bc250meshtaskwork, MIT"
+        out = apply_bytes(raw, "mixed", "block_c", MESA, record=record).decode()
+        self.assertIn("Parts of this file come from lonewolf0622/bc250meshtaskwork, MIT, "
+                      "which commit 5e247e4c165d of this fork brought in.", out)
+        self.assertEqual(report_of(out.encode(), "mixed", "block_c", MESA, record=record), [])
+
+    def test_a_record_that_names_no_work_writes_no_such_line(self):
+        raw = b"/* Copyright 2016 AMD\n * SPDX-License-Identifier: MIT\n */\nint a;\n"
+        out = apply_bytes(raw, "mixed", "block_c", MESA,
+                          record=a_record("mixed", "added")).decode()
+        self.assertNotIn("Parts of this file come from", out)
+
     def test_a_notice_under_the_first_include_keeps_the_lines_of_ours_below_it(self):
         raw = (b"#include <stdlib.h>\n\n/*\n * Copyright 2020 Valve Corporation\n"
                b" * SPDX-License-Identifier: MIT\n */\nint a;\n")

@@ -407,6 +407,15 @@ def change_line(config: dict, record: dict, path: str) -> str:
     return text
 
 
+def source_line(data: dict, record: dict) -> str:
+    """The sentence that names the work and the commit that a part of this file comes from."""
+    source = str(record.get("source", ""))
+    commit = str(record.get("licence_from", "")).split(" of ")[0]
+    if not source or not commit or "{source}" not in str(data.get("source_line", "")):
+        return ""
+    return str(data["source_line"]).format(source=source, commit=commit)
+
+
 def foreign_licence(lines: list[str], start: int, end: int, text: str, data: dict,
                     record: dict) -> str:
     """The licence of the other author in a file of ours, or an empty string.
@@ -534,6 +543,9 @@ def rewrite(raw: bytes, kind: str, style: dict, config: dict, data: dict, path: 
             lines, under = drop_our_copyright(lines, start, under, name, style)
             end = region_end(lines, start, style)
         lines = put_identifier(lines, start, end, f"{other} AND {identifier}", style, "end", under)
+        said = source_line(data, record)
+        if said:
+            lines = put_source_line(lines, start, region_end(lines, start, style), said, style)
         if own:
             lines = put_own_copyright(lines, start, region_end(lines, start, style), own, style)
     else:
@@ -613,6 +625,22 @@ def drop_our_copyright(lines: list[str], start: int, under: int, name: str,
             continue
         out.append(line)
     return out, moved
+
+
+def put_source_line(lines: list[str], start: int, end: int, text: str, style: dict) -> list[str]:
+    """The line that names where the part of another project in this file comes from.
+
+    A file of a port carries no notice of its author: the project that it comes from states its
+    licence in one file of its own and writes nothing in each source file. The expression of such a
+    file would then name a licence and no author, so this line names the work and the commit of
+    this fork that brought it in. It stands over the identifier, with our copyright line.
+    """
+    if any(text in line for line in lines[start:end]):
+        return lines
+    at = next((index for index in range(start, end) if TAG in lines[index]), start)
+    lines = list(lines)
+    lines.insert(at, comment(style, text))
+    return lines
 
 
 def put_own_copyright(lines: list[str], start: int, end: int, own: str, style: dict) -> list[str]:
