@@ -33,7 +33,29 @@
 #define NAGI_PHX_MAX_IB_SLOTS    16u
 #define NAGI_PHX_MAX_FENCE_SLOTS 32u
 #define NAGI_PHX_MAX_IH_RINGS     3u
+#define NAGI_PHX_MAX_VM_FAULTS   32u
 #define NAGI_PHX_RLC_AUTOLOAD_BYTES 4096u
+
+typedef struct NagiPhxRingIrqState {
+    uint32_t irq_epoch;
+    uint32_t irq_count;
+    uint32_t last_irq_seq;
+    uint32_t last_matched_epoch;
+    uint64_t last_irq_ts;
+    bool     has_last_irq_ts;
+    uint8_t  pad[7];
+} NagiPhxRingIrqState;
+
+typedef struct NagiPhxVmFaultRecord {
+    uint64_t addr;
+    uint32_t pasid;
+    uint32_t vmhub;
+    uint32_t vmid;
+    uint32_t ring_id;
+    bool     retry_fault;
+    bool     write_fault;
+    uint8_t  pad[2];
+} NagiPhxVmFaultRecord;
 
 typedef struct NagiPhxTrackedBo {
     bool             in_use;
@@ -204,17 +226,45 @@ struct NagiPhxAdapter {
     /* M5 off-stack PSP command buffer, MQD prop scratch, PSP load trace, ring drained WPTR, & fault counters. */
     struct psp_gfx_cmd_resp psp_cmd_buf;
     struct amdgpu_mqd_prop  mqd_prop_scratch;
+    struct mutex            mqd_prop_mutex;
+    struct mutex            kiq_producer_mutex;
+    struct mutex            queue_submit_mutex[3];
     uint32_t                psp_load_log[NAGI_PHX_MAX_PSP_CMDS];
     uint32_t                psp_load_count;
     bool                    psp_autoload_issued;
     bool                    psp_ring_active;
     bool                    m5_sw_initialized;
     bool                    smu_gfxoff_disallowed;
+    bool                    eop_irq_enabled;
+    bool                    vm_fault_irq_enabled;
+    bool                    mes_cap_legacy_map;
+    bool                    mes_cap_hw_rsrc_1;
+    bool                    mes_cap_remove_after_reset;
+    bool                    mes_cap_suspend_resume;
+    uint32_t                chip_family;
+    uint32_t                external_rev_id;
+    uint32_t                mes_doorbell_reserved_bytes;
+    uint32_t                quarantined_bos;
     uint64_t                ring_drained_wptr[AMDGPU_MAX_RINGS];
+    NagiPhxRingIrqState     ring_irq[AMDGPU_MAX_RINGS];
+    NagiPhxVmFaultRecord    vm_faults[NAGI_PHX_MAX_VM_FAULTS];
+    uint32_t                vm_fault_head;
+    uint32_t                vm_fault_tail;
+    uint32_t                vm_fault_total;
+    uint32_t                vm_fault_storm_suppressed;
+    uint32_t                vm_fault_deferred_runs;
+    uint32_t                vm_fault_last_status;
+    uint32_t                df_ecc_fault_count;
+    struct work_struct      vm_fault_work;
     uint32_t                priv_fault_count;
     uint32_t                retry_fault_count;
     uint32_t                userq_eop_count;
     uint32_t                mes_timeout_quarantines;
+    uint32_t                in_irq_dispatch_ring; /* 1-based ring idx during active EOP IRQ dispatch, 0 otherwise */
+    uint64_t                last_ih_ts;
+    uint64_t                ih_test_ts_next;
+    bool                    has_last_ih_ts;
+    uint8_t                 ih_ts_pad[7];
 
     /* Wrapped MMHUB ops enforcing pre-hub GART recovery refusal without modifying gmc_v11_0.c. */
     struct amdgpu_mmhub_funcs        mmhub_funcs_wrapped;
@@ -382,8 +432,13 @@ bool nagi_phx_range_conflicts_reserved(const NagiPhxInventory *inv, uint64_t sta
 /* Internal M4/M5 resource, PSP, and MES helpers. */
 void nagi_phx_release_ib_fence_pools(NagiPhxAdapter *a, bool respect_quarantine);
 void nagi_phx_quarantine_tracked_bo(NagiPhxAdapter *a, struct amdgpu_bo *bo);
+void nagi_phx_quarantine_mes_dma(NagiPhxAdapter *a);
+void nagi_phx_quarantine_gfx_dma(NagiPhxAdapter *a);
 void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a);
 void nagi_phx_sync_journal_quarantine(NagiPhxAdapter *a);
+void nagi_phx_vm_fault_work_handler(struct work_struct *w);
+int  nagi_phx_ring_test_ib_paired(NagiPhxAdapter *a, struct amdgpu_ring *ring, long timeout_ms);
+int  nagi_phx_gfx_validate_topology(const struct amdgpu_device *adev);
 void nagi_phx_clear_rlc_fw_ptrs(struct amdgpu_device *adev);
 int  nagi_phx_psp_hw_init(NagiPhxAdapter *a);
 int  nagi_phx_psp_hw_fini(NagiPhxAdapter *a, bool hw_access_lost);

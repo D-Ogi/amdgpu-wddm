@@ -269,10 +269,11 @@ def main() -> int:
                         rel = normalize_rel_path(rel)
                         if rel not in manifest_paths:
                             raise RuntimeError(f"Patch target {rel!r} not in vendor_manifest.json: {pf}")
-                        blob = subprocess.check_output(["git", "-C", str(linux_repo), "show", f"{commit}:{rel}"], timeout=15)
                         dst = td_path / rel
-                        dst.parent.mkdir(parents=True, exist_ok=True)
-                        dst.write_bytes(blob)
+                        if not dst.is_file():
+                            blob = subprocess.check_output(["git", "-C", str(linux_repo), "show", f"{commit}:{rel}"], timeout=15)
+                            dst.parent.mkdir(parents=True, exist_ok=True)
+                            dst.write_bytes(blob)
                         break
                 apply_unified_patch(td_path, pf, manifest_paths)
                 print(f"VERIFIED PATCH: {pf.name}")

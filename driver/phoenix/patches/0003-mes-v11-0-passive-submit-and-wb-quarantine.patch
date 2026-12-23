@@ -1,10 +1,16 @@
-# Reason: ADR 0022 and WDK IRQL rules forbid holding a spinlock (DISPATCH/DIRQL)
-# across amdgpu_fence_wait_polling() (which can poll up to 2.1 s), and forbid
-# freeing a timed-out MES status WB slot while MES firmware may still write it.
-# Serialize mes_v11_0_submit_pkt_and_poll_completion() at PASSIVE_LEVEL using the
-# per-adapter adev->pdev->mes_ring_mutex (never mes->mutex_hidden which callers
-# already hold via amdgpu_mes_lock), and mark timed-out status WB slots with
-# NAGI_PHX_WB_QUARANTINE_FLAG so amdgpu_wb_free() quarantines them until halt.
+# Reason: ADR 0022 / M5 Rev 4 (H1, H2, H3, H12):
+# 1. Serialize mes_v11_0_submit_pkt_and_poll_completion() at PASSIVE_LEVEL using
+#    adev->pdev->mes_ring_mutex instead of spin_lock_irqsave().
+# 2. Never return 0 on pre-commit amdgpu_fence_wait_polling() timeout: convert r == 0
+#    to -ETIMEDOUT, preserve negative errors, and decrement ring->fence_drv.sync_seq
+#    on error_undo so no unissued sequence gap exists.
+# 3. On post-commit timeout, require BOTH matching fence seq and acquire-loaded status
+#    WB write, and quarantine status WB + MES DMA allocations via NAGI_PHX_WB_QUARANTINE_FLAG.
+# 4. In mes_v11_0_reset_queue_mmio(), abort BEFORE any HQD/SPI/VMID reset write if RLC
+#    safe mode entry was not confirmed (in_safe_mode[0] == false).
+# 5. In mes_v11_0_reset_hw_queue(), disable pipe-reset fallback in M5 so MMIO queue-reset
+#    failure returns directly for Mode 2 escalation (Rev 4 s. 3.3).
+# 6. Fail closed on unsupported MES scheduler firmware version (< 0x47 / mes_fw_ver_err).
 --- a/drivers/gpu/drm/amd/amdgpu/mes_v11_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/mes_v11_0.c
 @@ -184,7 +184,6 @@
@@ -15,7 +21,7 @@
  	u64 status_gpu_addr;
  	u32 seq, status_offset;
  	u64 *status_ptr;
-@@ -209,7 +208,8 @@
+@@ -209,18 +208,22 @@
  	status_ptr = (u64 *)&adev->wb.wb[status_offset];
  	*status_ptr = 0;
  
@@ -25,7 +31,21 @@
  	r = amdgpu_ring_alloc(ring, (size + sizeof(mes_status_pkt)) / 4);
  	if (r)
  		goto error_unlock_free;
-@@ -239,7 +239,7 @@
+ 
+ 	seq = ++ring->fence_drv.sync_seq;
+ 	r = amdgpu_fence_wait_polling(ring,
+ 				      seq - ring->fence_drv.num_fences_mask,
+ 				      timeout);
+-	if (r < 1)
++	if (r < 1) {
++		if (r == 0)
++			r = -ETIMEDOUT;
+ 		goto error_undo;
++	}
+ 
+ 	api_status = (struct MES_API_STATUS *)((char *)pkt + api_status_off);
+ 	api_status->api_completion_fence_addr = status_gpu_addr;
+@@ -239,7 +242,7 @@
  				   sizeof(mes_status_pkt) / 4);
  
  	amdgpu_ring_commit(ring);
@@ -34,7 +54,16 @@
  
  	op_str = mes_v11_0_get_op_string(x_pkt);
  	misc_op_str = mes_v11_0_get_misc_op_string(x_pkt);
-@@ -270,7 +270,8 @@
+@@ -254,7 +257,7 @@
+ 			x_pkt->header.opcode);
+ 
+ 	r = amdgpu_fence_wait_polling(ring, seq, timeout);
+-	if (r < 1 || !*status_ptr) {
++	if (r < 1 || !__atomic_load_n(status_ptr, __ATOMIC_ACQUIRE)) {
+ 
+ 		if (misc_op_str)
+ 			dev_err(adev->dev, "MES failed to respond to msg=%s (%s)\n",
+@@ -270,20 +273,22 @@
  			schedule();
  
  		r = -ETIMEDOUT;
@@ -44,7 +73,11 @@
  	}
  
  	amdgpu_wb_free(adev, status_offset);
-@@ -281,7 +282,7 @@
+ 	return 0;
+ 
+ error_undo:
+ 	dev_err(adev->dev, "MES ring buffer is full.\n");
++	ring->fence_drv.sync_seq--;
  	amdgpu_ring_undo(ring);
  
  error_unlock_free:
@@ -53,3 +86,52 @@
  
  error_wb_free:
  	amdgpu_wb_free(adev, status_offset);
+@@ -637,6 +642,10 @@
+ 	int i, r = 0;
+ 
+ 	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
++	if (!adev->gfx.rlc.in_safe_mode[0]) {
++		return (adev->pdev && adev->pdev->rlc_safe_mode_err) ?
++			adev->pdev->rlc_safe_mode_err : -EOPNOTSUPP;
++	}
+ 
+ 	if (queue_type == AMDGPU_RING_TYPE_GFX) {
+ 		dev_info(adev->dev, "reset gfx queue (%d:%d:%d: vmid:%d)\n",
+@@ -1062,13 +1071,9 @@
+ 	union MESAPI__RESET mes_reset_queue_pkt;
+ 
+ 	if (input->use_mmio) {
+-		int r = mes_v11_0_reset_queue_mmio(mes, input->queue_type,
+-						   input->me_id, input->pipe_id,
+-						   input->queue_id, input->vmid);
+-		if (r)
+-			return mes_v11_0_reset_pipe_mmio(mes, input->queue_type,
+-							 input->me_id, input->pipe_id,
+-							 input->queue_id, input->vmid);
+-		return 0;
++		return mes_v11_0_reset_queue_mmio(mes, input->queue_type,
++						  input->me_id, input->pipe_id,
++						  input->queue_id, input->vmid);
+ 	}
+ 
+ 	memset(&mes_reset_queue_pkt, 0, sizeof(mes_reset_queue_pkt));
+@@ -1914,8 +1919,10 @@
+ 	if ((adev->mes.sched_version & AMDGPU_MES_VERSION_MASK) >= 0x47)
+ 		adev->mes.enable_legacy_queue_map = true;
+ 	else
+-		adev->mes.enable_legacy_queue_map = false;
++		return -EOPNOTSUPP;
+ 
+ 	if (adev->mes.enable_legacy_queue_map) {
+ 		r = mes_v11_0_hw_init(ip_block);
+@@ -2021,6 +2028,10 @@
+ 		goto failure;
+ 
+ 	amdgpu_mes_validate_fw_version(adev);
++	if (adev->pdev && adev->pdev->mes_fw_ver_err) {
++		r = adev->pdev->mes_fw_ver_err;
++		goto failure;
++	}
+ out:
+ 	/*
+ 	 * Disable KIQ ring usage from the driver once MES is enabled.

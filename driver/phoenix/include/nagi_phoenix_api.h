@@ -485,6 +485,11 @@ int      nagi_phx_addr_alloc_vmid(NagiPhxAdapter *adapter, uint32_t *out_vmid);
 int      nagi_phx_addr_free_vmid(NagiPhxAdapter *adapter, uint32_t vmid);
 int      nagi_phx_addr_flush_gpu_tlb(NagiPhxAdapter *adapter, uint32_t vmid, uint32_t vmhub, uint32_t eng);
 uint64_t nagi_phx_addr_mc2pa(const NagiPhxAdapter *adapter, uint64_t mc_addr);
+int      nagi_phx_addr_validate_contiguous_dma_pages(const uint64_t *page_pfns,
+                                                     uint32_t page_count,
+                                                     uint32_t page_offset,
+                                                     uint64_t byte_length,
+                                                     uint64_t *out_base_pa);
 
 /* ---- 4. Firmware & PSP Owner (ADR 0022) ---- */
 /* Max IRQL: PASSIVE_LEVEL (list/parse/plan can run at DISPATCH_LEVEL, no wait). */
@@ -515,7 +520,9 @@ typedef struct NagiPhxMesLegacyQueue {
 /* M5 GFX 11.0.1 hardware configuration & capability snapshot (plain C, DIRQL-safe). */
 typedef struct NagiPhxGfxConfig {
     uint32_t ip_discovery_version;   /* 0x0B0001u (GC 11.0.1 >> 8) */
-    uint32_t gb_addr_config;         /* 0x00000242u default / live regGB_ADDR_CONFIG */
+    uint32_t family;                 /* 148 (AMDGPU_FAMILY_PHX) */
+    uint32_t external_rev;           /* Live NBIO 7.7 chip_rev + 1 (1..0x7F, distinct from PCI rev 0x04) */
+    uint32_t gb_addr_config;         /* Live regGB_ADDR_CONFIG (0 rejected fail-closed) */
     uint32_t vmid_mask_driver;       /* 0x00FAu (VMIDs 1,3..7; 8..15 MES) */
     uint32_t num_se;                 /* 1 */
     uint32_t num_sa_per_se;          /* 2 */
@@ -535,15 +542,17 @@ typedef struct NagiPhxGfxConfig {
     uint32_t sdma_fw_version;
     uint32_t imu_fw_version;
     uint32_t max_ibs_per_submit;     /* 16 */
+    uint32_t max_submitted_ibs_gfx;  /* 16 (explicit positive limit on open GFX node) */
+    uint32_t max_submitted_ibs_compute; /* 16 (explicit positive limit on open Compute node) */
     uint32_t vm_num_ids_gfxhub;      /* 16 */
     uint32_t vm_num_ids_mmhub;       /* 16 */
-    uint32_t mes_db_start_dw_offset; /* strictly > max_assignment and < BAR2/4 */
+    uint32_t mes_db_start_dw_offset; /* Vega10+ full-page MES offset (2048 dw = 0x800, 12288 B reserved) */
+    uint32_t mes_doorbell_reserved_bytes; /* 12288 B (paging + align 4 KiB + full 4 KiB MES page) */
     uint32_t mes_gfx_hqd_mask;
     uint32_t mes_compute_hqd_mask;
     uint32_t gfx_num_fences_mask;
     uint32_t compute_num_fences_mask;
     uint32_t mes_num_fences_mask;
-    uint32_t reserved_pad;
 } NagiPhxGfxConfig;
 
 /* M5 Indirect Buffer descriptor (plain C). */

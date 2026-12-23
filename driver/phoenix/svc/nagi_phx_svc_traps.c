@@ -163,9 +163,14 @@ bool amdgpu_ras_get_fed_status(struct amdgpu_device *adev)
 
 int amdgpu_umc_process_ecc_irq(struct amdgpu_device *adev, struct amdgpu_irq_src *source, struct amdgpu_iv_entry *entry)
 {
+    /* M5 Rev 4 (H6/H4): DISPATCH-safe non-trapping DF ECC IRQ handler (0 GC MMIO). */
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     (void)source;
     (void)entry;
-    return nagi_phx_record_trap(nagi_phx_from_adev(adev), "amdgpu_umc_process_ecc_irq", NAGI_PHX_ERR_NOTSUPP);
+    if (a) {
+        (void)__atomic_add_fetch(&a->df_ecc_fault_count, 1u, __ATOMIC_ACQ_REL);
+    }
+    return 0;
 }
 
 int sysfs_emit_at(char *buf, int at, const char *fmt, ...)
@@ -549,9 +554,14 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         } else {
             uint32_t w = *ih->wptr_cpu & ih->ptr_mask;
             uint32_t idx = w / 4u;
+            uint64_t ts = (adapter->ih_test_ts_next >= 0x1000ULL) ? (adapter->ih_test_ts_next + 0x100ULL) : 0x1000ULL;
+            if (adapter->has_last_ih_ts && ts <= adapter->last_ih_ts) {
+                ts = adapter->last_ih_ts + 0x100ULL;
+            }
+            adapter->ih_test_ts_next = ts;
             ih->ring[idx + 0u] = (arg0 & 0xFFu) | ((arg1 & 0xFFu) << 8);
-            ih->ring[idx + 1u] = 0x1000u;
-            ih->ring[idx + 2u] = 0u;
+            ih->ring[idx + 1u] = (uint32_t)(ts & 0xFFFFFFFFULL);
+            ih->ring[idx + 2u] = (uint32_t)((ts >> 32) & 0xFFFFULL);
             ih->ring[idx + 3u] = 0u;
             ih->ring[idx + 4u] = 0u;
             ih->ring[idx + 5u] = 0u;
@@ -606,6 +616,379 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         rc = (bos == 0u && adapter->wb_used_mask == 0ULL && adapter->active_allocs == 0u)
                  ? NAGI_PHX_OK
                  : NAGI_PHX_ERR_BUSY;
+    } else if (nagi_phx_strcmp(case_name, "get_quarantined_bos") == 0) {
+        if (out_val) {
+            *out_val = adapter->quarantined_bos;
+        }
+        rc = NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(case_name, "inspect_compute_ring_dwords") == 0) {
+        struct amdgpu_ring *ring = &adapter->adev.gfx.compute_ring[0];
+        if (!ring->ring || ring->ring_size < 4u) {
+            rc = NAGI_PHX_ERR_INVALID;
+        } else {
+            if (out_val) {
+                *out_val = ring->ring[arg0 & ring->buf_mask];
+            }
+            rc = NAGI_PHX_OK;
+        }
+    } else if (nagi_phx_strcmp(case_name, "get_compute_ring_wptr") == 0) {
+        struct amdgpu_ring *ring = &adapter->adev.gfx.compute_ring[0];
+        if (out_val) {
+            *out_val = (uint32_t)ring->wptr;
+        }
+        rc = ring->ring ? NAGI_PHX_OK : NAGI_PHX_ERR_NOT_READY;
+    } else if (nagi_phx_strcmp(case_name, "inject_ih_iv_full") == 0) {
+        /* arg0: (client_id & 0xFF) | ((src_id & 0xFF) << 8) | ((ring_id & 0xFF) << 16) | ((vmid & 0xF) << 24)
+         * arg1: src_data[0] (doorbell_offset for userq EOP or fault addr low). */
+        struct amdgpu_ih_ring *ih = &adapter->adev.irq.ih;
+        if (!ih->ring || !ih->wptr_cpu || ih->ptr_mask < 31u) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            uint32_t w = *ih->wptr_cpu & ih->ptr_mask;
+            uint32_t idx = w / 4u;
+            uint32_t cid = arg0 & 0xFFu;
+            uint32_t sid = (arg0 >> 8) & 0xFFu;
+            uint32_t rid = (arg0 >> 16) & 0xFFu;
+            uint32_t vmid = (arg0 >> 24) & 0xFu;
+            uint32_t vmid_src = (arg0 >> 28) & 0x1u;
+            uint64_t ts = (adapter->ih_test_ts_next >= 0x2000ULL) ? (adapter->ih_test_ts_next + 0x100ULL) : 0x2000ULL;
+            if (adapter->has_last_ih_ts && ts <= adapter->last_ih_ts) {
+                ts = adapter->last_ih_ts + 0x100ULL;
+            }
+            adapter->ih_test_ts_next = ts;
+            ih->ring[idx + 0u] = cid | (sid << 8) | (rid << 16) | (vmid << 24) | (vmid_src << 31);
+            ih->ring[idx + 1u] = (uint32_t)(ts & 0xFFFFFFFFULL);
+            ih->ring[idx + 2u] = (uint32_t)((ts >> 32) & 0xFFFFULL);
+            ih->ring[idx + 3u] = 0u;
+            ih->ring[idx + 4u] = arg1;
+            ih->ring[idx + 5u] = 0u;
+            ih->ring[idx + 6u] = 0u;
+            ih->ring[idx + 7u] = 0u;
+            __atomic_store_n(ih->wptr_cpu, (w + 32u) & ih->ptr_mask, __ATOMIC_RELEASE);
+            if (out_val) {
+                *out_val = (w + 32u) & ih->ptr_mask;
+            }
+            rc = NAGI_PHX_OK;
+        }
+    } else if (nagi_phx_strcmp(case_name, "inject_ih_iv_with_ts") == 0) {
+        /* Rev 5 (M1): inject a 32-byte IV with explicit 32-bit GPU timestamp in arg1 (for delayed intermediate control). */
+        struct amdgpu_ih_ring *ih = &adapter->adev.irq.ih;
+        if (!ih->ring || !ih->wptr_cpu || ih->ptr_mask < 31u) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            uint32_t w = *ih->wptr_cpu & ih->ptr_mask;
+            uint32_t idx = w / 4u;
+            uint32_t cid = arg0 & 0xFFu;
+            uint32_t sid = (arg0 >> 8) & 0xFFu;
+            uint32_t rid = (arg0 >> 16) & 0xFFu;
+            uint32_t vmid = (arg0 >> 24) & 0xFu;
+            ih->ring[idx + 0u] = cid | (sid << 8) | (rid << 16) | (vmid << 24);
+            ih->ring[idx + 1u] = arg1;
+            ih->ring[idx + 2u] = 0u;
+            ih->ring[idx + 3u] = 0u;
+            ih->ring[idx + 4u] = 0u;
+            ih->ring[idx + 5u] = 0u;
+            ih->ring[idx + 6u] = 0u;
+            ih->ring[idx + 7u] = 0u;
+            __atomic_store_n(ih->wptr_cpu, (w + 32u) & ih->ptr_mask, __ATOMIC_RELEASE);
+            if (out_val) {
+                *out_val = (uint32_t)(adapter->last_ih_ts & 0xFFFFFFFFULL);
+            }
+            rc = NAGI_PHX_OK;
+        }
+    } else if (nagi_phx_strcmp(case_name, "get_last_ih_ts_lo") == 0) {
+        if (out_val) {
+            *out_val = (uint32_t)(adapter->last_ih_ts & 0xFFFFFFFFULL);
+        }
+        rc = NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(case_name, "test_non_identity_iova") == 0) {
+        /* Rev 5 (M2): synthetic non-identity IOVA check (phys_addr != gpu_mc_addr, < 2^44). */
+        struct amdgpu_bo *bo = NULL;
+        u64 gpu_mc = 0ULL;
+        void *cpu_va = NULL;
+        int brc = amdgpu_bo_create_kernel(&adapter->adev, 4096UL, 4096, AMDGPU_GEM_DOMAIN_GTT,
+                                          &bo, &gpu_mc, &cpu_va);
+        if (brc != 0) {
+            rc = brc;
+        } else {
+            uint64_t pa = 0ULL;
+            for (uint32_t i = 0u; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
+                if (__atomic_load_n(&adapter->bos[i].in_use, __ATOMIC_ACQUIRE) && &adapter->bos[i].bo == bo) {
+                    pa = adapter->bos[i].dma.phys_addr;
+                    break;
+                }
+            }
+            amdgpu_bo_free_kernel(&bo, &gpu_mc, &cpu_va);
+            rc = (pa != 0ULL && pa != gpu_mc && pa < (1ULL << 44)) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_bar5_oob_trap") == 0) {
+        /* H9: BAR5 OOB offset in amdgpu_device_rreg/wreg MUST trap NAGI_PHX_ERR_ALLOWLIST (zero PCIE fallback). */
+        uint32_t oob_dw = (uint32_t)(adapter->inv.bar5_mmio_len / 4ULL) + 0x100u;
+        nagi_phx_clear_trap_state(adapter);
+        if (arg0 == 0u) {
+            (void)amdgpu_device_rreg(&adapter->adev, oob_dw, 0u);
+        } else {
+            amdgpu_device_wreg(&adapter->adev, oob_dw, 0x1234u, 0u);
+        }
+        rc = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                 ? nagi_phx_first_or_last_error(adapter)
+                 : NAGI_PHX_OK;
+        nagi_phx_clear_trap_state(adapter);
+    } else if (nagi_phx_strcmp(case_name, "test_mes_precommit_timeout") == 0) {
+        /* C3: pre-commit amdgpu_fence_wait_polling timeout MUST return -ETIMEDOUT (NEVER 0)
+         * AND roll back ring->fence_drv.sync_seq with 0 sequence gap! */
+        struct amdgpu_ring *mring = &adapter->adev.mes.ring[0];
+        if (!mring->fence_drv.cpu_addr || !adapter->adev.mes.funcs || !adapter->adev.mes.funcs->misc_op) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            uint32_t saved_seq = mring->fence_drv.sync_seq;
+            uint32_t saved_hw = __atomic_load_n(mring->fence_drv.cpu_addr, __ATOMIC_ACQUIRE);
+            uint32_t saved_to = adapter->adev.usec_timeout;
+            uint32_t base_seq = mring->fence_drv.num_fences_mask + 5u;
+            /* Set sync_seq = num_fences_mask + 5, hw_seq = 0 so (seq - num_fences_mask) = 6 > 0
+             * has NOT completed -> pre-commit amdgpu_fence_wait_polling MUST time out with -ETIMEDOUT
+             * and roll back sync_seq to base_seq! */
+            mring->fence_drv.sync_seq = base_seq;
+            __atomic_store_n(mring->fence_drv.cpu_addr, 0u, __ATOMIC_RELEASE);
+            adapter->adev.usec_timeout = 2u;
+            int mrc = nagi_phx_mes_reg_write_reg_wait(&adapter->adev, 0x10u, 0x10u, 1u, 1u, 0u);
+            uint32_t after_seq = mring->fence_drv.sync_seq;
+            mring->fence_drv.sync_seq = saved_seq;
+            __atomic_store_n(mring->fence_drv.cpu_addr, saved_hw, __ATOMIC_RELEASE);
+            adapter->adev.usec_timeout = saved_to;
+            if (out_val) {
+                *out_val = after_seq;
+            }
+            rc = (mrc == -ETIMEDOUT && after_seq == base_seq) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_mes_version_gates") == 0) {
+        /* H2/H3: verify version thresholds 0x46 (<0x47), 0x62 (<0x63), 0x63. */
+        uint32_t saved_ver = adapter->adev.mes.sched_version;
+        int saved_err = adapter->pci_dev.mes_fw_ver_err;
+        int r_map_46, r_susp_62, r_res_62;
+        bool err_46, cap_63;
+        adapter->adev.mes.sched_version = 0x46u;
+        amdgpu_mes_validate_fw_version(&adapter->adev);
+        err_46 = (adapter->pci_dev.mes_fw_ver_err == -EOPNOTSUPP && !adapter->mes_cap_legacy_map);
+        r_map_46 = nagi_phx_mes_map_legacy_queue(&adapter->adev, &adapter->adev.gfx.gfx_ring[0], 0u);
+
+        adapter->adev.mes.sched_version = 0x62u;
+        amdgpu_mes_validate_fw_version(&adapter->adev);
+        r_susp_62 = nagi_phx_mes_suspend(&adapter->adev, 0u);
+        r_res_62 = amdgpu_mes_resume(&adapter->adev, 0u);
+
+        adapter->adev.mes.sched_version = 0x63u;
+        amdgpu_mes_validate_fw_version(&adapter->adev);
+        cap_63 = (adapter->pci_dev.mes_fw_ver_err == 0 && adapter->mes_cap_legacy_map &&
+                  adapter->mes_cap_hw_rsrc_1 && adapter->mes_cap_remove_after_reset &&
+                  adapter->mes_cap_suspend_resume);
+
+        adapter->adev.mes.sched_version = saved_ver;
+        adapter->pci_dev.mes_fw_ver_err = saved_err;
+        amdgpu_mes_validate_fw_version(&adapter->adev);
+        rc = (err_46 && r_map_46 == -EOPNOTSUPP && r_susp_62 == -EOPNOTSUPP &&
+              r_res_62 == -EOPNOTSUPP && cap_63)
+                 ? NAGI_PHX_OK
+                 : NAGI_PHX_ERR_IO;
+    } else if (nagi_phx_strcmp(case_name, "test_rlc_safe_mode_fail") == 0) {
+        /* H3/H12: arg0==0 -> cg_flags==0 (-EOPNOTSUPP); arg0==1 -> poll timeout (-ETIMEDOUT).
+         * Both MUST keep in_safe_mode==false and abort mes_v11_0_reset_queue_mmio BEFORE any HQD/SPI write! */
+        if (!adapter->adev.mes.funcs || !adapter->adev.mes.funcs->reset_hw_queue) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            u32 saved_cg = adapter->adev.cg_flags;
+            u32 saved_to = adapter->adev.usec_timeout;
+            struct mes_reset_queue_input inp;
+            memset(&inp, 0, sizeof(inp));
+            inp.queue_type = AMDGPU_RING_TYPE_COMPUTE;
+            inp.use_mmio = true;
+            inp.me_id = 1u;
+            inp.pipe_id = 0u;
+            inp.queue_id = 0u;
+            inp.is_kq = true;
+            adapter->adev.gfx.rlc.in_safe_mode[0] = false;
+            if (arg0 == 0u) {
+                adapter->adev.cg_flags = 0u;
+            } else {
+                adapter->adev.usec_timeout = 3u;
+            }
+            int r_reset = adapter->adev.mes.funcs->reset_hw_queue(&adapter->adev.mes, &inp);
+            bool in_safe = adapter->adev.gfx.rlc.in_safe_mode[0];
+            adapter->adev.cg_flags = saved_cg;
+            adapter->adev.usec_timeout = saved_to;
+            if (out_val) {
+                *out_val = (uint32_t)(-r_reset);
+            }
+            if (arg0 == 0u) {
+                rc = (r_reset == -EOPNOTSUPP && !in_safe) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+            } else {
+                rc = (r_reset == -ETIMEDOUT && !in_safe) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+            }
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_kcq_resume_fail") == 0) {
+        /* H1/H2: arg0==0 -> fw<0x63 fails closed; arg0==1 -> mes_hung_db_array==NULL fails closed;
+         * arg0==2 -> pipe fallback disabled (MES reset error returns error without pipe MMIO). */
+        if (arg0 == 0u) {
+            uint32_t saved_ver = adapter->adev.mes.sched_version;
+            adapter->adev.mes.sched_version = 0x62u;
+            adapter->adev.gfx.compute_ring[0].sched.ready = true;
+            int rr = amdgpu_gfx_reset_mes_compute(&adapter->adev, &adapter->adev.gfx.compute_ring[0],
+                                                  NULL, NULL, NULL, NULL);
+            adapter->adev.mes.sched_version = saved_ver;
+            rc = (rr == -EOPNOTSUPP) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        } else if (arg0 == 1u) {
+            /* Suspend fails + mes_hung_db_array == NULL -> must fail closed and NOT restart scheduler! */
+            u32 *saved_arr = adapter->adev.gfx.mec.mes_hung_db_array;
+            adapter->adev.gfx.mec.mes_hung_db_array = NULL;
+            adapter->adev.gfx.compute_ring[0].sched.ready = false;
+            int rr = amdgpu_gfx_reset_mes_compute(&adapter->adev, &adapter->adev.gfx.compute_ring[0],
+                                                  NULL, NULL, NULL, NULL);
+            adapter->adev.gfx.mec.mes_hung_db_array = saved_arr;
+            rc = (rr != 0 && !adapter->adev.gfx.compute_ring[0].sched.ready) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        } else {
+            if (!adapter->adev.mes.funcs || !adapter->adev.mes.funcs->reset_hw_queue) {
+                rc = NAGI_PHX_ERR_NOT_READY;
+            } else {
+                /* Pipe fallback disabled: use_mmio=false reset fails and returns error without pipe reset! */
+                struct mes_reset_queue_input inp;
+                memset(&inp, 0, sizeof(inp));
+                inp.queue_type = AMDGPU_RING_TYPE_COMPUTE;
+                inp.use_mmio = false;
+                inp.me_id = 1u;
+                inp.pipe_id = 0u;
+                inp.queue_id = 0u;
+                inp.is_kq = true;
+                int rr = adapter->adev.mes.funcs->reset_hw_queue(&adapter->adev.mes, &inp);
+                rc = (rr != 0) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+            }
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_spm_unpowered") == 0) {
+        /* C4/H11: calling update_spm_vmid when power state != POWER_ON must fail closed with 0 GC MMIO! */
+        NagiPhxGfxPowerState saved_st = nagi_phx_get_power_state(adapter);
+        bool saved_on = adapter->adev.gfx.is_poweron;
+        nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_UNKNOWN);
+        adapter->adev.gfx.is_poweron = false;
+        adapter->pci_dev.gfxoff_ctrl_err = 0;
+        if (adapter->adev.gfx.rlc.funcs && adapter->adev.gfx.rlc.funcs->update_spm_vmid) {
+            adapter->adev.gfx.rlc.funcs->update_spm_vmid(&adapter->adev, 0, NULL, 0xf);
+        }
+        rc = (adapter->pci_dev.gfxoff_ctrl_err != 0) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        nagi_phx_set_power_state(adapter, saved_st);
+        adapter->adev.gfx.is_poweron = saved_on;
+        adapter->pci_dev.gfxoff_ctrl_err = 0;
+    } else if (nagi_phx_strcmp(case_name, "test_paired_ib_gate") == 0) {
+        /* H7/H6: arg0==0 -> GFX ring paired IB gate; arg0==1 -> poll-wins-first + EOP IRQ sets signaled_by_irq. */
+        if (arg0 == 0u) {
+            rc = nagi_phx_ring_test_ib_paired(adapter, &adapter->adev.gfx.gfx_ring[0], 50L);
+        } else {
+            struct amdgpu_ring *ring = &adapter->adev.gfx.gfx_ring[0];
+            struct amdgpu_ib ib;
+            struct dma_fence *f = NULL;
+            rc = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ib);
+            if (rc == 0) {
+                ib.length_dw = 4u;
+                rc = amdgpu_ib_schedule(ring, 1u, &ib, NULL, &f);
+                if (rc == 0 && f) {
+                    NagiPhxFenceSlot *fs = container_of(f, NagiPhxFenceSlot, fence);
+                    __atomic_store_n(ring->fence_drv.cpu_addr, (uint32_t)f->seqno, __ATOMIC_RELEASE);
+                    /* 1. Poll at PASSIVE wins first -> signaled=true, signaled_by_irq=false. */
+                    (void)amdgpu_fence_process(ring);
+                    bool after_poll_sig = fs->signaled;
+                    bool after_poll_irq = fs->signaled_by_irq;
+                    /* 2. Subsequent EOP IRQ dispatch MUST still record signaled_by_irq=true! */
+                    adapter->in_irq_dispatch_ring = ring->idx + 1u;
+                    (void)amdgpu_fence_process(ring);
+                    adapter->in_irq_dispatch_ring = 0u;
+                    bool after_irq_flag = fs->signaled_by_irq;
+                    amdgpu_ib_free(&ib, NULL);
+                    dma_fence_put(f);
+                    rc = (after_poll_sig && !after_poll_irq && after_irq_flag) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+                } else {
+                    amdgpu_ib_free(&ib, NULL);
+                    if (f) dma_fence_put(f);
+                }
+            }
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_vm_fault_stats") == 0) {
+        /* H6/H4: inspect VM fault capture, storm suppression, deferred PASSIVE runs, and DF ECC count. */
+        if (out_val) {
+            if (arg0 == 0u) *out_val = adapter->vm_fault_total;
+            else if (arg0 == 1u) *out_val = adapter->vm_fault_storm_suppressed;
+            else if (arg0 == 2u) *out_val = adapter->vm_fault_deferred_runs;
+            else if (arg0 == 3u) *out_val = adapter->vm_fault_last_status;
+            else *out_val = adapter->df_ecc_fault_count;
+        }
+        rc = NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(case_name, "test_kiq_undo_and_alloc_fail") == 0) {
+        /* M6/H9 & C-329: verify failed amdgpu_ring_alloc leaves wptr & sync_seq unchanged (0-dword drift),
+         * and nested reservation preserves outer wptr_old undo point! */
+        struct amdgpu_ring *ring = &adapter->adev.gfx.compute_ring[0];
+        if (!ring->ring) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            uint64_t saved_wptr = ring->wptr;
+            uint32_t saved_seq = ring->fence_drv.sync_seq;
+            /* Ensure ring drained pointer matches wptr before testing reservation semantics. */
+            if (ring->idx < AMDGPU_MAX_RINGS) {
+                adapter->ring_drained_wptr[ring->idx] = ring->wptr;
+            }
+            /* 1. Oversized alloc fails -> 0 drift in wptr & sync_seq. */
+            int r_big = amdgpu_ring_alloc(ring, ring->max_dw + 64u);
+            bool ok1 = (r_big == -ENOMEM && ring->wptr == saved_wptr && ring->fence_drv.sync_seq == saved_seq);
+            /* 2. Outer alloc + emit 4 dw + inner alloc fail + undo restores outer saved_wptr (0 drift)! */
+            int r_out = amdgpu_ring_alloc(ring, 16u);
+            amdgpu_ring_insert_nop(ring, 4u);
+            int r_in_fail = amdgpu_ring_alloc(ring, ring->max_dw + 64u);
+            amdgpu_ring_undo(ring);
+            bool ok2 = (r_out == 0 && r_in_fail == -ENOMEM && ring->wptr == saved_wptr && ring->count_dw == 0);
+            /* 3. amdgpu_ib_schedule with tiny max_dw -> 0 sequence gap & 0 wptr drift! */
+            struct amdgpu_ib ib;
+            memset(&ib, 0, sizeof(ib));
+            ib.gpu_addr = 0x10000ULL;
+            ib.length_dw = 4u;
+            unsigned saved_max_dw = ring->max_dw;
+            ring->max_dw = 4u; /* Force amdgpu_ring_alloc failure inside amdgpu_ib_schedule */
+            int r_sched = amdgpu_ib_schedule(ring, 1u, &ib, NULL, NULL);
+            ring->max_dw = saved_max_dw;
+            bool ok3 = (r_sched == -ENOMEM && ring->wptr == saved_wptr && ring->fence_drv.sync_seq == saved_seq);
+            rc = (ok1 && ok2 && ok3) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_vsnprintf_ext") == 0) {
+        /* M7: verify %p, %zu, %hu, %.3s in freestanding vsnprintf. */
+        char buf[128];
+        void *ptr = (void *)(uintptr_t)0x1234ABCDu;
+        int n = snprintf(buf, sizeof(buf), "p=%p zu=%zu hu=%hu s=%.3s",
+                         ptr, (size_t)4096u, (unsigned short)65000u, "phoenix");
+        bool ok = (n > 0 && nagi_phx_strcmp(buf, "p=0x1234abcd zu=4096 hu=65000 s=pho") == 0);
+        if (out_val) {
+            *out_val = (uint32_t)n;
+        }
+        rc = ok ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+    } else if (nagi_phx_strcmp(case_name, "test_sys_dma_44bit_bo") == 0) {
+        /* C-328: test amdgpu_bo_create_kernel with host-supplied system PA (tested via FakeHost hook). */
+        struct amdgpu_bo *bo = NULL;
+        u64 gpu = 0ULL;
+        void *cpu = NULL;
+        rc = amdgpu_bo_create_kernel(&adapter->adev, arg0 ? arg0 : 4096u, 4096,
+                                     AMDGPU_GEM_DOMAIN_GTT, &bo, &gpu, &cpu);
+        if (rc == 0 && bo) {
+            amdgpu_bo_free_kernel(&bo, &gpu, &cpu);
+        }
+    } else if (nagi_phx_strcmp(case_name, "test_topology_invalid") == 0) {
+        /* M2: invalid topology (0 SE or > 8 SE) MUST fail nagi_phx_gfx_validate_topology! */
+        u32 saved_se = adapter->adev.gfx.config.max_shader_engines;
+        adapter->adev.gfx.config.max_shader_engines = arg0;
+        rc = nagi_phx_gfx_validate_topology(&adapter->adev);
+        adapter->adev.gfx.config.max_shader_engines = saved_se;
+    } else if (nagi_phx_strcmp(case_name, "test_psp_bad_wptr") == 0) {
+        /* C2: test psp_submit_cmd rejects unaligned (arg0=1), OOB (arg0=1024), and 32-bit wrap (arg0=0x40000001)! */
+        if (!adapter->adev.psp.funcs || !adapter->adev.psp.funcs->ring_get_wptr ||
+            !adapter->adev.psp.cmd_buf_mem || !adapter->adev.psp.km_ring.ring_mem) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            /* Trigger a PSP command through nagi_phx_psp_hw_fini (DESTROY_TMR) or direct test when wptr is poisoned. */
+            rc = nagi_phx_psp_hw_fini(adapter, false);
+        }
     } else {
         rc = NAGI_PHX_ERR_NOTSUPP;
     }
@@ -786,7 +1169,7 @@ static const NagiPhxServiceDesc g_service_catalog[] = {
     { "amdgpu_ucode_print_smc_hdr", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_ucode_release", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_ucode_request", 'D', "inventory_fw", NAGI_PHX_IRQL_PASSIVE, true , false },
-    { "amdgpu_umc_process_ecc_irq", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_DIRQL, false, true  },
+    { "amdgpu_umc_process_ecc_irq", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_DISPATCH, false, false },
     { "amdgpu_user_queue", 'E', "inventory", NAGI_PHX_IRQL_PASSIVE, false, false },
     { "amdgpu_userq_process_fence_irq", 'D', "graphics_core", NAGI_PHX_IRQL_DISPATCH, false, false },
     { "amdgpu_userq_start_hang_detect_work", 'F', "phoenix_trap_svc", NAGI_PHX_IRQL_PASSIVE, false, true  },

@@ -2,6 +2,7 @@
  * Bucket D1: Firmware, Microcode, and PSP Services (owner: Inventory/Firmware, ADR 0022).
  */
 #include "nagi_phx_internal.h"
+#include "mp/mp_13_0_4_offset.h"
 
 static void append_u32_dec(char *dst, size_t cap, size_t *pos, uint32_t v)
 {
@@ -445,6 +446,33 @@ int psp_wait_for(struct psp_context *psp, uint32_t reg_index, uint32_t reg_val, 
 }
 
 /* ---- M5 PSP 13.0.4 Runtime Orchestrator (KM ring, LOAD_TOC, SETUP_TMR, LOAD_IP_FW, AUTOLOAD_RLC) ---- */
+/* Compile-time verification of ALL 25 required Phoenix PSP 13.0.4 numeric GFX_FW_TYPE_* IDs (Rev 4 s. 2.2, H10). */
+_Static_assert(GFX_FW_TYPE_SDMA_UCODE_TH0 == 71, "SDMA_TH0 must be 71");
+_Static_assert(GFX_FW_TYPE_SDMA_UCODE_TH1 == 72, "SDMA_TH1 must be 72");
+_Static_assert(GFX_FW_TYPE_IMU_I == 68, "IMU_I must be 68");
+_Static_assert(GFX_FW_TYPE_IMU_D == 69, "IMU_D must be 69");
+_Static_assert(GFX_FW_TYPE_RS64_PFP == 87, "RS64_PFP must be 87");
+_Static_assert(GFX_FW_TYPE_RS64_ME == 88, "RS64_ME must be 88");
+_Static_assert(GFX_FW_TYPE_RS64_MEC == 89, "RS64_MEC must be 89");
+_Static_assert(GFX_FW_TYPE_RS64_PFP_P0_STACK == 90, "RS64_PFP_P0_STACK must be 90");
+_Static_assert(GFX_FW_TYPE_RS64_PFP_P1_STACK == 91, "RS64_PFP_P1_STACK must be 91");
+_Static_assert(GFX_FW_TYPE_RS64_ME_P0_STACK == 92, "RS64_ME_P0_STACK must be 92");
+_Static_assert(GFX_FW_TYPE_RS64_ME_P1_STACK == 93, "RS64_ME_P1_STACK must be 93");
+_Static_assert(GFX_FW_TYPE_RS64_MEC_P0_STACK == 94, "RS64_MEC_P0_STACK must be 94");
+_Static_assert(GFX_FW_TYPE_RS64_MEC_P1_STACK == 95, "RS64_MEC_P1_STACK must be 95");
+_Static_assert(GFX_FW_TYPE_RS64_MEC_P2_STACK == 96, "RS64_MEC_P2_STACK must be 96");
+_Static_assert(GFX_FW_TYPE_RS64_MEC_P3_STACK == 97, "RS64_MEC_P3_STACK must be 97");
+_Static_assert(GFX_FW_TYPE_CP_MES == 33, "PSP 13.0.4 CP_MES must be 33 (NOT 76)");
+_Static_assert(GFX_FW_TYPE_MES_STACK == 34, "PSP 13.0.4 MES_STACK must be 34 (NOT 77)");
+_Static_assert(GFX_FW_TYPE_CP_MES_KIQ == 81, "PSP 13.0.4 CP_MES_KIQ must be 81 (NOT 78)");
+_Static_assert(GFX_FW_TYPE_MES_KIQ_STACK == 82, "PSP 13.0.4 MES_KIQ_STACK must be 82 (NOT 79)");
+_Static_assert(GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_CNTL == 22, "RLC_RESTORE_LIST_SRM_CNTL must be 22");
+_Static_assert(GFX_FW_TYPE_RLC_RESTORE_LIST_GPM_MEM == 20, "RLC_RESTORE_LIST_GPM_MEM must be 20");
+_Static_assert(GFX_FW_TYPE_RLC_RESTORE_LIST_SRM_MEM == 21, "RLC_RESTORE_LIST_SRM_MEM must be 21");
+_Static_assert(GFX_FW_TYPE_RLC_IRAM == 26, "RLC_IRAM must be 26");
+_Static_assert(GFX_FW_TYPE_RLC_DRAM_BOOT == 48, "RLC_DRAM_BOOT must be 48");
+_Static_assert(GFX_FW_TYPE_RLC_G == 8, "RLC_G must be 8");
+
 static void psp_record_load(NagiPhxAdapter *a, uint32_t fw_type)
 {
     if (a && a->psp_load_count < NAGI_PHX_MAX_PSP_CMDS) {
@@ -459,6 +487,7 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     struct psp_gfx_rb_frame *frame;
     uint32_t wptr_dw, next_wptr_dw, fence_val, timeout;
     uint32_t before_traps;
+    uint64_t wptr_bytes;
 
     if (!a || !src_cmd || !a->psp_ring_active || !ring->ring_mem ||
         !psp->cmd_buf_mem || !psp->fence_buf || !psp->funcs ||
@@ -473,11 +502,19 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     psp->cmd_buf_mem->buf_version = PSP_GFX_CMD_BUF_VERSION;
     psp->cmd_buf_mem->resp.status = 0u;
 
+    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     wptr_dw = psp->funcs->ring_get_wptr(psp);
-    if ((wptr_dw * 4u) >= ring->ring_size) {
-        wptr_dw = 0u;
+    if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+        return nagi_phx_first_or_last_error(a);
     }
-    frame = (struct psp_gfx_rb_frame *)((uint8_t *)ring->ring_mem + ((size_t)wptr_dw * 4u));
+    /* C2: promote to uint64_t BEFORE multiplying by 4; fail closed on OOB or unaligned wptr (NEVER wrap to 0!). */
+    wptr_bytes = (uint64_t)wptr_dw * 4ULL;
+    if (ring->ring_size < sizeof(*frame) ||
+        (wptr_bytes % (uint64_t)sizeof(*frame)) != 0ULL ||
+        wptr_bytes > (uint64_t)ring->ring_size - (uint64_t)sizeof(*frame)) {
+        return -EIO;
+    }
+    frame = (struct psp_gfx_rb_frame *)((uint8_t *)ring->ring_mem + (size_t)wptr_bytes);
     memset(frame, 0, sizeof(*frame));
     fence_val = (uint32_t)__atomic_add_fetch(&psp->fence_value.counter, 1, __ATOMIC_ACQ_REL);
     if (fence_val == 0u) {
@@ -491,7 +528,7 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     frame->fence_value = fence_val;
     mb();
 
-    next_wptr_dw = (uint32_t)((((size_t)wptr_dw * 4u) + sizeof(*frame)) % ring->ring_size) / 4u;
+    next_wptr_dw = (uint32_t)(((wptr_bytes + (uint64_t)sizeof(*frame)) % (uint64_t)ring->ring_size) / 4ULL);
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     psp->funcs->ring_set_wptr(psp, next_wptr_dw);
     if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
@@ -501,7 +538,8 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     timeout = a->adev.usec_timeout ? a->adev.usec_timeout : 100000u;
     for (uint32_t i = 0u; i < timeout; i++) {
         if (__atomic_load_n((uint32_t *)psp->fence_buf, __ATOMIC_ACQUIRE) == fence_val) {
-            uint32_t st = psp->cmd_buf_mem->resp.status;
+            rmb();
+            uint32_t st = __atomic_load_n(&psp->cmd_buf_mem->resp.status, __ATOMIC_ACQUIRE);
             return (st == 0u) ? 0 : -EIO;
         }
         if (i < 50u && a->ops.stall_us) {
@@ -621,10 +659,10 @@ static bool extract_ucode_slice(struct amdgpu_device *adev,
         uint32_t off = le32_to_cpu(is_data ? mh->mes_ucode_data_offset_bytes : mh->mes_ucode_offset_bytes);
         uint32_t sz = le32_to_cpu(is_data ? mh->mes_ucode_data_size_bytes : mh->mes_ucode_size_bytes);
         if (fw->size < sizeof(*mh) || sz == 0u || (uint64_t)off + sz > fw->size) return false;
-        if (id == AMDGPU_UCODE_ID_CP_MES) *out_fw_type = GFX_FW_TYPE_RS64_MES;
-        else if (id == AMDGPU_UCODE_ID_CP_MES_DATA) *out_fw_type = GFX_FW_TYPE_RS64_MES_STACK;
-        else if (id == AMDGPU_UCODE_ID_CP_MES1) *out_fw_type = GFX_FW_TYPE_RS64_KIQ;
-        else *out_fw_type = GFX_FW_TYPE_RS64_KIQ_STACK;
+        if (id == AMDGPU_UCODE_ID_CP_MES) *out_fw_type = GFX_FW_TYPE_CP_MES;
+        else if (id == AMDGPU_UCODE_ID_CP_MES_DATA) *out_fw_type = GFX_FW_TYPE_MES_STACK;
+        else if (id == AMDGPU_UCODE_ID_CP_MES1) *out_fw_type = GFX_FW_TYPE_CP_MES_KIQ;
+        else *out_fw_type = GFX_FW_TYPE_MES_KIQ_STACK;
         *out_ptr = fw->data + off;
         *out_size = sz;
         return true;
@@ -720,7 +758,8 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     struct psp_context *psp;
     struct psp_gfx_cmd_resp *cmd;
     uint32_t tmr_size;
-    bool loaded_mes0 = false, loaded_mes1 = false, loaded_rlc_g = false;
+    bool loaded_mes0 = false, loaded_mes0_data = false;
+    bool loaded_mes1 = false, loaded_mes1_data = false, loaded_rlc_g = false;
     int rc;
 
     if (!a || a->magic != NAGI_PHX_ADAPTER_MAGIC) {
@@ -739,6 +778,18 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         return NAGI_PHX_ERR_NOTSUPP;
     }
 
+    /* C1 (H10): verify PSP SOS alive (C2PMSG_81 != 0) BEFORE allocating or creating KM ring! */
+    {
+        uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        uint32_t sol_reg = RREG32_SOC15(MP0, 0, regMP0_SMN_C2PMSG_81);
+        if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            return nagi_phx_first_or_last_error(a);
+        }
+        if (sol_reg == 0u) {
+            return -ENODEV;
+        }
+    }
+
     a->psp_load_count = 0u;
     a->psp_autoload_issued = false;
     a->psp_ring_active = false;
@@ -750,6 +801,9 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         if (rc != 0) {
             return rc;
         }
+    }
+    if (!psp->toc.start_addr || psp->toc.size_bytes == 0u) {
+        return -EINVAL;
     }
 
     /* 2. Allocate staging BO (fw_pri_bo), KM ring BO, command buffer BO, and fence BO. */
@@ -791,32 +845,27 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     }
     a->psp_ring_active = true;
 
-    /* 4. LOAD_TOC using off-stack a->psp_cmd_buf (M5 M5). */
+    /* 4. LOAD_TOC using off-stack a->psp_cmd_buf (C1: NEVER fabricate tmr_size < PAGE_SIZE!). */
     cmd = &a->psp_cmd_buf;
-    if (psp->toc.start_addr && psp->toc.size_bytes > 0u) {
-        rc = psp_copy_fw(psp, psp->toc.start_addr, psp->toc.size_bytes);
-        if (rc != 0) {
-            goto err_fail;
-        }
-        memset(cmd, 0, sizeof(*cmd));
-        cmd->cmd_id = GFX_CMD_ID_LOAD_TOC;
-        cmd->cmd.cmd_load_toc.toc_phy_addr_lo = lower_32_bits(psp->fw_pri_mc_addr);
-        cmd->cmd.cmd_load_toc.toc_phy_addr_hi = upper_32_bits(psp->fw_pri_mc_addr);
-        cmd->cmd.cmd_load_toc.toc_size = psp->toc.size_bytes;
-        rc = psp_submit_cmd(a, cmd);
-        if (rc != 0) {
-            goto err_fail;
-        }
-        psp_record_load(a, GFX_FW_TYPE_TOC);
-        tmr_size = psp->cmd_buf_mem->resp.tmr_size;
-    } else {
-        tmr_size = 0u;
+    rc = psp_copy_fw(psp, psp->toc.start_addr, psp->toc.size_bytes);
+    if (rc != 0) {
+        goto err_fail;
     }
-    if (tmr_size < PAGE_SIZE) {
-        tmr_size = 0x100000u; /* 1 MiB default TMR if mock/TOC returned 0 */
+    memset(cmd, 0, sizeof(*cmd));
+    cmd->cmd_id = GFX_CMD_ID_LOAD_TOC;
+    cmd->cmd.cmd_load_toc.toc_phy_addr_lo = lower_32_bits(psp->fw_pri_mc_addr);
+    cmd->cmd.cmd_load_toc.toc_phy_addr_hi = upper_32_bits(psp->fw_pri_mc_addr);
+    cmd->cmd.cmd_load_toc.toc_size = psp->toc.size_bytes;
+    rc = psp_submit_cmd(a, cmd);
+    if (rc != 0) {
+        goto err_fail;
     }
-    if (tmr_size > 0x400000u) {
-        tmr_size = 0x400000u;
+    /* M5 Rev 5 (L1): scope psp_load_log strictly to GFX_CMD_ID_LOAD_IP_FW numeric fw_type values
+     * (never record LOAD_TOC / SETUP_TMR / AUTOLOAD_RLC in the LOAD_IP_FW trace!). */
+    tmr_size = __atomic_load_n(&psp->cmd_buf_mem->resp.tmr_size, __ATOMIC_ACQUIRE);
+    if (tmr_size < PAGE_SIZE || tmr_size > 0x400000u) {
+        rc = -EIO;
+        goto err_fail;
     }
 
     /* 5. Allocate TMR BO and issue SETUP_TMR. */
@@ -836,17 +885,24 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         goto err_fail;
     }
 
-    /* 6. LOAD_IP_FW in exact Phoenix PSP 13.0.4 dependency order (SDMA TH0/TH1, RS64 CP + stacks,
-     *    MES0/DATA & MES1/DATA strictly BEFORE RLC_G -> AUTOLOAD_RLC, M5 C5/C10). */
+    /* 6. LOAD_IP_FW in exact Phoenix PSP 13.0.4 dependency order (C1/H10: fail closed on ANY
+     *    missing/malformed required ucode slice; MES 33/34 & 81/82 strictly BEFORE RLC_G 8). */
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(k_load_order) / sizeof(k_load_order[0])); i++) {
+        enum AMDGPU_UCODE_ID uid = k_load_order[i];
         enum psp_gfx_fw_type fw_type = GFX_FW_TYPE_NONE;
         const uint8_t *fw_ptr = NULL;
         uint32_t fw_sz = 0u;
-        if (!extract_ucode_slice(adev, k_load_order[i], &fw_type, &fw_ptr, &fw_sz)) {
-            continue;
+        bool is_optional = (uid == AMDGPU_UCODE_ID_RLC_P || uid == AMDGPU_UCODE_ID_RLC_V);
+        if (!extract_ucode_slice(adev, uid, &fw_type, &fw_ptr, &fw_sz)) {
+            if (is_optional) {
+                continue;
+            }
+            rc = -EINVAL;
+            goto err_fail;
         }
-        /* Hard invariant (M5 C5): MES0/MES1 MUST be loaded before RLC_G when MES is enabled! */
-        if (fw_type == GFX_FW_TYPE_RLC_G && adev->enable_mes && (!loaded_mes0 || !loaded_mes1)) {
+        /* Hard invariant (C1/H10): ALL 4 MES sections (33,34,81,82) MUST load before RLC_G (8)! */
+        if (fw_type == GFX_FW_TYPE_RLC_G && adev->enable_mes &&
+            (!loaded_mes0 || !loaded_mes0_data || !loaded_mes1 || !loaded_mes1_data)) {
             rc = NAGI_PHX_ERR_INVALID;
             goto err_fail;
         }
@@ -865,16 +921,20 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
             goto err_fail;
         }
         psp_record_load(a, (uint32_t)fw_type);
-        if (fw_type == GFX_FW_TYPE_RS64_MES) {
+        if (fw_type == GFX_FW_TYPE_CP_MES) {
             loaded_mes0 = true;
-        } else if (fw_type == GFX_FW_TYPE_RS64_KIQ) {
+        } else if (fw_type == GFX_FW_TYPE_MES_STACK) {
+            loaded_mes0_data = true;
+        } else if (fw_type == GFX_FW_TYPE_CP_MES_KIQ) {
             loaded_mes1 = true;
+        } else if (fw_type == GFX_FW_TYPE_MES_KIQ_STACK) {
+            loaded_mes1_data = true;
         } else if (fw_type == GFX_FW_TYPE_RLC_G) {
             loaded_rlc_g = true;
         }
     }
 
-    if (adev->enable_mes && (!loaded_mes0 || !loaded_mes1 || !loaded_rlc_g)) {
+    if (adev->enable_mes && (!loaded_mes0 || !loaded_mes0_data || !loaded_mes1 || !loaded_mes1_data || !loaded_rlc_g)) {
         rc = NAGI_PHX_ERR_INVALID;
         goto err_fail;
     }
@@ -900,6 +960,7 @@ int nagi_phx_psp_hw_fini(NagiPhxAdapter *a, bool hw_access_lost)
     struct psp_context *psp;
     int first_err = NAGI_PHX_OK;
     bool lost;
+    bool need_quarantine = false;
 
     if (!a || a->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
@@ -908,25 +969,58 @@ int nagi_phx_psp_hw_fini(NagiPhxAdapter *a, bool hw_access_lost)
     psp = &adev->psp;
     lost = hw_access_lost || nagi_phx_hw_access_lost(a);
 
-    if (!lost && a->psp_ring_active) {
-        if (psp->tmr_bo) {
-            struct psp_gfx_cmd_resp *cmd = &a->psp_cmd_buf;
-            memset(cmd, 0, sizeof(*cmd));
-            cmd->cmd_id = GFX_CMD_ID_DESTROY_TMR;
-            int trc = psp_submit_cmd(a, cmd);
-            if (trc != 0 && first_err == NAGI_PHX_OK) {
-                first_err = trc;
+    if (a->psp_ring_active) {
+        if (lost) {
+            /* H4/H8: cannot stop active PSP KM ring or destroy TMR when hw_access_lost!
+             * Quarantine all PSP DMA BOs until confirmed GPU halt and forbid same-boot rebind. */
+            first_err = NAGI_PHX_ERR_NOT_READY;
+            need_quarantine = true;
+        } else {
+            if (psp->tmr_bo) {
+                struct psp_gfx_cmd_resp *cmd = &a->psp_cmd_buf;
+                memset(cmd, 0, sizeof(*cmd));
+                cmd->cmd_id = GFX_CMD_ID_DESTROY_TMR;
+                int trc = psp_submit_cmd(a, cmd);
+                if (trc != 0) {
+                    if (first_err == NAGI_PHX_OK) {
+                        first_err = trc;
+                    }
+                    need_quarantine = true;
+                }
             }
-        }
-        if (psp->funcs && psp->funcs->ring_destroy) {
-            int drc = psp->funcs->ring_destroy(psp, PSP_RING_TYPE__KM);
-            if (drc != 0 && first_err == NAGI_PHX_OK) {
-                first_err = drc;
+            if (psp->funcs && psp->funcs->ring_destroy) {
+                int drc = psp->funcs->ring_destroy(psp, PSP_RING_TYPE__KM);
+                if (drc != 0) {
+                    if (first_err == NAGI_PHX_OK) {
+                        first_err = drc;
+                    }
+                    need_quarantine = true;
+                }
             }
         }
     }
     a->psp_ring_active = false;
     a->psp_autoload_issued = false;
+
+    if (need_quarantine && !__atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE)) {
+        if (psp->tmr_bo) {
+            nagi_phx_quarantine_tracked_bo(a, psp->tmr_bo);
+        }
+        if (psp->fence_buf_bo) {
+            nagi_phx_quarantine_tracked_bo(a, psp->fence_buf_bo);
+        }
+        if (psp->cmd_buf_bo) {
+            nagi_phx_quarantine_tracked_bo(a, psp->cmd_buf_bo);
+        }
+        if (adev->firmware.rbuf) {
+            nagi_phx_quarantine_tracked_bo(a, adev->firmware.rbuf);
+        }
+        if (psp->fw_pri_bo) {
+            nagi_phx_quarantine_tracked_bo(a, psp->fw_pri_bo);
+        }
+        __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+        nagi_phx_sync_journal_quarantine(a);
+    }
 
     if (psp->tmr_bo) {
         amdgpu_bo_free_kernel(&psp->tmr_bo, &psp->tmr_mc_addr, NULL);

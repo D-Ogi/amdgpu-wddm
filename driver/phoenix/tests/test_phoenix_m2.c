@@ -507,7 +507,7 @@ static int host_m4_alloc_dma_bo(void *ctx, uint64_t size, uint32_t align, uint32
         h->dma_next_mc = 0x000000F500100000ULL;
     }
     if (h->dma_next_pa == 0ULL) {
-        h->dma_next_pa = 0x00007F0020000000ULL;
+        h->dma_next_pa = 0x0000000720000000ULL;
     }
     out_bo->handle = buf;
     out_bo->cpu_va = buf;
@@ -639,9 +639,9 @@ static void populate_m4_memory_extents(NagiPhxInventory *inv)
     inv->gart_pd_in_system = true;
     inv->require_m4_memory_proof = true;
     inv->gart_size = 0x0000000020000000ULL; /* 512 MiB -> 131072 PTEs -> 1 MiB PD */
-    inv->gart_pd_addr = 0x00007F0012340000ULL;
+    inv->gart_pd_addr = 0x0000000712340000ULL;
     inv->gart_pd_size = (inv->gart_size / 4096ULL) * 8ULL;
-    inv->dummy_page_pa = 0x00007F0012500000ULL;
+    inv->dummy_page_pa = 0x0000000712500000ULL;
     inv->dummy_page_size = 4096ULL;
     inv->mem_scratch_gpu_addr = inv->vram_start + 0x00400000ULL;
     inv->mem_scratch_size = 4096ULL;

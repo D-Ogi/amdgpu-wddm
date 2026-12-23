@@ -1,0 +1,18 @@
+# Reason: ADR 0022 / M5 Rev 4 (H8): psp_v13_0_4_ring_destroy() frees adev->firmware.rbuf
+# even when psp_v13_0_4_ring_stop() fails, risking DMA UAF while PSP may still fetch
+# the KM ring. Do not free rbuf on ring_stop failure so the caller quarantines all PSP
+# DMA BOs until confirmed GPU halt.
+--- a/drivers/gpu/drm/amd/amdgpu/psp_v13_0_4.c
++++ b/drivers/gpu/drm/amd/amdgpu/psp_v13_0_4.c
+@@ -298,8 +298,10 @@
+ 	struct amdgpu_device *adev = psp->adev;
+ 
+ 	ret = psp_v13_0_4_ring_stop(psp, ring_type);
+-	if (ret)
++	if (ret) {
+ 		DRM_ERROR("Fail to stop psp ring\n");
++		return ret;
++	}
+ 
+ 	amdgpu_bo_free_kernel(&adev->firmware.rbuf,
+ 			      &ring->ring_mem_mc_addr,

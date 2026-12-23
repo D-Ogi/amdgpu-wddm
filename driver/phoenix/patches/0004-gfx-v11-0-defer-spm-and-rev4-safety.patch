@@ -1,0 +1,163 @@
+# Reason: ADR 0022 / M5 Rev 4 (H8, H11, H12, M3, M5, M6):
+# 1. Remove update_spm_vmid() from gfx_v11_0_rlc_init() so gfx_v11_0_sw_init()
+#    performs ZERO GC MMIO reads/writes; run update_spm_vmid() once in
+#    gfx_v11_0_hw_init() AFTER EnableGfxImu + held DisallowGfxOff + GFXHUB enable.
+# 2. Guard gfx_v11_0_update_spm_vmid() on verified gfxoff_ctrl_err == 0 && is_poweron
+#    so ZERO GC MMIO occurs on failed power request or unpowered core.
+# 3. Fail closed in gfx_v11_0_sw_init() when cleaner shader is required by firmware
+#    file versions (PFP>=102, MEC>=66, MES[0]>=128) and BO allocation fails.
+# 4. Reject live regGB_ADDR_CONFIG == 0 in gfx_v11_0_hw_init() instead of only warning.
+# 5. Avoid duplicate gfxhub gart_enable(), clear tlb_flush_err before GFXHUB enable,
+#    and fail closed on GFXHUB VMID0 TLB flush timeout BEFORE CP start.
+# 6. Propagate KGQ/KCQ unmap failures out of gfx_v11_0_hw_fini() (never swallow to 0).
+# 7. Record -ETIMEDOUT in adev->pdev->rlc_safe_mode_err if gfx_v11_0_set_safe_mode()
+#    exhausts its poll limit without CMD confirmation.
+--- a/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
+@@ -938,10 +938,6 @@
+ 			return r;
+ 	}
+ 
+-	/* init spm vmid with 0xf */
+-	if (adev->gfx.rlc.funcs->update_spm_vmid)
+-		adev->gfx.rlc.funcs->update_spm_vmid(adev, 0, NULL, 0xf);
+-
+ 	return 0;
+ }
+ 
+@@ -1708,8 +1704,9 @@
+ 			r = amdgpu_gfx_cleaner_shader_sw_init(adev, adev->gfx.cleaner_shader_size);
+ 			if (r) {
+ 				adev->gfx.enable_cleaner_shader = false;
+ 				dev_err(adev->dev, "Failed to initialize cleaner shader\n");
++				return r;
+ 			}
+ 		}
+ 		break;
+@@ -4773,10 +4770,16 @@
+ 	int r;
+ 	bool value;
+ 
+-	r = adev->gfxhub.funcs->gart_enable(adev);
+-	if (r)
+-		return r;
++	if (adev->pdev)
++		adev->pdev->tlb_flush_err = 0;
++	if (!adev->pdev || !adev->pdev->gfxhub_gart_enabled) {
++		r = adev->gfxhub.funcs->gart_enable(adev);
++		if (r)
++			return r;
++		if (adev->pdev)
++			adev->pdev->gfxhub_gart_enabled = true;
++	}
+ 
+ 	amdgpu_device_flush_hdp(adev, NULL);
+ 
+@@ -4785,6 +4788,8 @@
+ 	/* TODO investigate why this and the hdp flush above is needed,
+ 	 * are we missing a flush somewhere else? */
+ 	adev->gmc.gmc_funcs->flush_gpu_tlb(adev, 0, AMDGPU_GFXHUB(0), 0);
++	if (adev->pdev && adev->pdev->tlb_flush_err)
++		return adev->pdev->tlb_flush_err;
+ 
+ 	return 0;
+ }
+@@ -4975,8 +4980,11 @@
+ 	adev->gfx.is_poweron = true;
+ 
+-	if(get_gb_addr_config(adev))
+-		drm_warn(adev_to_drm(adev), "Invalid gb_addr_config !\n");
++	r = get_gb_addr_config(adev);
++	if (r) {
++		drm_err(adev_to_drm(adev), "Invalid gb_addr_config !\n");
++		return r;
++	}
+ 
+ 	if (adev->firmware.load_type == AMDGPU_FW_LOAD_PSP &&
+ 	    adev->gfx.rs64_enable)
+@@ -4985,6 +4993,12 @@
+ 	if (r)
+ 		return r;
+ 
++	if (adev->gfx.rlc.funcs && adev->gfx.rlc.funcs->update_spm_vmid) {
++		adev->gfx.rlc.funcs->update_spm_vmid(adev, 0, NULL, 0xf);
++		if (adev->pdev && adev->pdev->gfxoff_ctrl_err)
++			return adev->pdev->gfxoff_ctrl_err;
++	}
++
+ 	if (!amdgpu_emu_mode)
+ 		gfx_v11_0_init_golden_registers(adev);
+ 
+@@ -5056,6 +5070,7 @@
+ static int gfx_v11_0_hw_fini(struct amdgpu_ip_block *ip_block)
+ {
+ 	struct amdgpu_device *adev = ip_block->adev;
++	int r = 0, ur;
+ 
+ 	cancel_delayed_work_sync(&adev->gfx.idle_work);
+ 
+@@ -5067,12 +5082,18 @@
+ 	if (!adev->no_hw_access) {
+ 		if (amdgpu_async_gfx_ring &&
+ 		    !adev->gfx.disable_kq) {
+-			if (amdgpu_gfx_disable_kgq(adev, 0))
++			ur = amdgpu_gfx_disable_kgq(adev, 0);
++			if (ur) {
+ 				DRM_ERROR("KGQ disable failed\n");
++				if (!r)
++					r = ur;
++			}
+ 		}
+ 
+-		if (amdgpu_gfx_disable_kcq(adev, 0))
++		ur = amdgpu_gfx_disable_kcq(adev, 0);
++		if (ur) {
+ 			DRM_ERROR("KCQ disable failed\n");
++			if (!r)
++				r = ur;
++		}
+ 
+ 		amdgpu_mes_kiq_hw_fini(adev, 0);
+ 	}
+@@ -5089,10 +5110,12 @@
+ 	gfx_v11_0_enable_gui_idle_interrupt(adev, false);
+ 
+ 	adev->gfxhub.funcs->gart_disable(adev);
++	if (adev->pdev)
++		adev->pdev->gfxhub_gart_enabled = false;
+ 
+ 	adev->gfx.is_poweron = false;
+ 
+-	return 0;
++	return r;
+ }
+ 
+ static int gfx_v11_0_suspend(struct amdgpu_ip_block *ip_block)
+@@ -5451,6 +5474,8 @@
+ 	uint32_t data;
+ 	unsigned i;
+ 
++	if (adev->pdev)
++		adev->pdev->rlc_safe_mode_err = 0;
+ 	data = RLC_SAFE_MODE__CMD_MASK;
+ 	data |= (1 << RLC_SAFE_MODE__MESSAGE__SHIFT);
+ 
+@@ -5463,6 +5488,8 @@
+ 			break;
+ 		udelay(1);
+ 	}
++	if (i >= adev->usec_timeout && adev->pdev)
++		adev->pdev->rlc_safe_mode_err = -ETIMEDOUT;
+ }
+ 
+ static void gfx_v11_0_unset_safe_mode(struct amdgpu_device *adev, int xcc_id)
+@@ -5724,6 +5753,9 @@
+ 	u32 reg, pre_data, data;
+ 
+ 	amdgpu_gfx_off_ctrl(adev, false);
++	if ((adev->pdev && adev->pdev->gfxoff_ctrl_err) || !adev->gfx.is_poweron)
++		return;
++
+ 	reg = SOC15_REG_OFFSET(GC, 0, regRLC_SPM_MC_CNTL);
+ 	if (amdgpu_sriov_is_pp_one_vf(adev) && !amdgpu_sriov_runtime(adev))
+ 		pre_data = RREG32_NO_KIQ(reg);

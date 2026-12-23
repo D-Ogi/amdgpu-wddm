@@ -39,11 +39,110 @@ void nagi_phx_quarantine_tracked_bo(NagiPhxAdapter *a, struct amdgpu_bo *bo)
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
     for (uint32_t i = 0u; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
         if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE) && &a->bos[i].bo == bo) {
-            a->bos[i].quarantined = true;
+            if (!a->bos[i].quarantined) {
+                a->bos[i].quarantined = true;
+                a->quarantined_bos++;
+            }
             break;
         }
     }
     a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+}
+
+/* M5 Rev 4 (C3): Quarantine all MES DMA allocations (rings, EOP, hung_db, event_log, rsrc1,
+ * mapped queue MQDs, and active WB slots) until confirmed GPU halt! */
+void nagi_phx_quarantine_mes_dma(NagiPhxAdapter *a)
+{
+    uint64_t tok;
+    if (!a) {
+        return;
+    }
+    for (int i = 0; i < AMDGPU_MAX_MES_PIPES; i++) {
+        if (a->adev.mes.ring[i].ring_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.mes.ring[i].ring_obj);
+        }
+        if (a->adev.mes.ring[i].mqd_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.mes.ring[i].mqd_obj);
+        }
+        if (a->adev.mes.eop_gpu_obj[i]) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.mes.eop_gpu_obj[i]);
+        }
+        if (a->adev.mes.hung_queue_db_array_gpu_obj[i]) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.mes.hung_queue_db_array_gpu_obj[i]);
+        }
+        if (a->adev.mes.resource_1[i]) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.mes.resource_1[i]);
+        }
+    }
+    if (a->adev.mes.event_log_gpu_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.mes.event_log_gpu_obj);
+    }
+    if (a->adev.gfx.gfx_ring[0].mqd_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.gfx_ring[0].mqd_obj);
+    }
+    if (a->adev.gfx.compute_ring[0].mqd_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.compute_ring[0].mqd_obj);
+    }
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    a->wb_quarantined_mask |= a->wb_used_mask;
+    __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+    nagi_phx_sync_journal_quarantine(a);
+}
+
+/* M5 Rev 4 (H4/H8): Quarantine GFX/Compute/KIQ/RLC/cleaner DMA BOs & active WB slots when
+ * queue unmap or stop fails under live/lost hardware until confirmed GPU halt! */
+void nagi_phx_quarantine_gfx_dma(NagiPhxAdapter *a)
+{
+    uint64_t tok;
+    if (!a) {
+        return;
+    }
+    for (int i = 0; i < AMDGPU_MAX_GFX_RINGS; i++) {
+        if (a->adev.gfx.gfx_ring[i].ring_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.gfx_ring[i].ring_obj);
+        }
+        if (a->adev.gfx.gfx_ring[i].mqd_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.gfx_ring[i].mqd_obj);
+        }
+    }
+    for (int i = 0; i < AMDGPU_MAX_COMPUTE_RINGS; i++) {
+        if (a->adev.gfx.compute_ring[i].ring_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.compute_ring[i].ring_obj);
+        }
+        if (a->adev.gfx.compute_ring[i].mqd_obj) {
+            nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.compute_ring[i].mqd_obj);
+        }
+    }
+    if (a->adev.gfx.mec.hpd_eop_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.mec.hpd_eop_obj);
+    }
+    if (a->adev.gfx.kiq[0].eop_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.kiq[0].eop_obj);
+    }
+    if (a->adev.gfx.kiq[0].ring.ring_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.kiq[0].ring.ring_obj);
+    }
+    if (a->adev.gfx.kiq[0].ring.mqd_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.kiq[0].ring.mqd_obj);
+    }
+    if (a->adev.gfx.rlc.clear_state_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.rlc.clear_state_obj);
+    }
+    if (a->adev.gfx.rlc.save_restore_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.rlc.save_restore_obj);
+    }
+    if (a->adev.gfx.rlc.cp_table_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.rlc.cp_table_obj);
+    }
+    if (a->adev.gfx.cleaner_shader_obj) {
+        nagi_phx_quarantine_tracked_bo(a, a->adev.gfx.cleaner_shader_obj);
+    }
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    a->wb_quarantined_mask |= a->wb_used_mask;
+    __atomic_store_n(&a->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+    nagi_phx_sync_journal_quarantine(a);
 }
 
 void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a)
@@ -57,6 +156,9 @@ void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a)
         uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
         if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE) && a->bos[i].quarantined) {
             a->bos[i].quarantined = false;
+            if (a->quarantined_bos > 0u) {
+                a->quarantined_bos--;
+            }
             if (a->bos[i].free_deferred) {
                 dma_copy = a->bos[i].dma;
                 a->bos[i].free_deferred = false;
@@ -89,6 +191,9 @@ void amdgpu_bo_fini(struct amdgpu_device *adev)
         if (__atomic_load_n(&a->bos[i].in_use, __ATOMIC_ACQUIRE)) {
             if (!a->bos[i].quarantined || halt_ok) {
                 dma_copy = a->bos[i].dma;
+                if (a->bos[i].quarantined && a->quarantined_bos > 0u) {
+                    a->quarantined_bos--;
+                }
                 a->bos[i].quarantined = false;
                 a->bos[i].free_deferred = false;
                 __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
@@ -105,6 +210,19 @@ void amdgpu_bo_fini(struct amdgpu_device *adev)
     adev->mman.initialized = false;
 }
 
+/* C-328: Strict 44-bit system-memory DMA physical-address/range check (< 1ULL << 44, no wrap). */
+static bool sys_dma_pa_valid(uint64_t pa, uint64_t size)
+{
+    const uint64_t limit_44 = (1ULL << 44);
+    if (pa == 0ULL || size == 0ULL || (pa & 0xFFFFF00000000FFFULL) != 0ULL) {
+        return false;
+    }
+    if (size > (UINT64_MAX - pa) || pa >= limit_44) {
+        return false;
+    }
+    return size <= (limit_44 - pa);
+}
+
 int amdgpu_bo_create_reserved(struct amdgpu_device *adev,
                               unsigned long size, int align,
                               u32 domain, struct amdgpu_bo **bo_ptr,
@@ -114,6 +232,7 @@ int amdgpu_bo_create_reserved(struct amdgpu_device *adev,
     NagiPhxDmaBo dma;
     struct amdgpu_bo *claimed = NULL;
     uint64_t tok;
+    uint64_t eff_size;
     int rc;
 
     if (!a || !bo_ptr || size == 0UL) {
@@ -131,14 +250,20 @@ int amdgpu_bo_create_reserved(struct amdgpu_device *adev,
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
-    if (dma.gpu_mc_addr == 0ULL || (dma.size != 0ULL && dma.size < (uint64_t)size) ||
-        (cpu_addr != NULL && dma.cpu_va == NULL) ||
-        nagi_phx_range_conflicts_reserved(&a->inv, dma.gpu_mc_addr, dma.size ? dma.size : (uint64_t)size)) {
-        if (a->ops.free_dma_bo) {
-            a->ops.free_dma_bo(a->ops.ctx, &dma);
+    eff_size = dma.size ? dma.size : (uint64_t)size;
+    {
+        bool bad_sys = (dma.in_system || ((domain & AMDGPU_GEM_DOMAIN_VRAM) == 0u && dma.phys_addr != 0ULL)) &&
+                       !sys_dma_pa_valid(dma.phys_addr, eff_size);
+        if (dma.gpu_mc_addr == 0ULL || (dma.size != 0ULL && dma.size < (uint64_t)size) ||
+            (cpu_addr != NULL && dma.cpu_va == NULL) ||
+            bad_sys ||
+            nagi_phx_range_conflicts_reserved(&a->inv, dma.gpu_mc_addr, eff_size)) {
+            if (a->ops.free_dma_bo) {
+                a->ops.free_dma_bo(a->ops.ctx, &dma);
+            }
+            return (dma.gpu_mc_addr == 0ULL || (dma.size != 0ULL && dma.size < (uint64_t)size) ||
+                    (cpu_addr != NULL && dma.cpu_va == NULL) || bad_sys) ? -ENOMEM : -EBUSY;
         }
-        return (dma.gpu_mc_addr == 0ULL || (dma.size != 0ULL && dma.size < (uint64_t)size) ||
-                (cpu_addr != NULL && dma.cpu_va == NULL)) ? -ENOMEM : -EBUSY;
     }
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
     for (uint32_t i = 0; i < NAGI_PHX_MAX_TRACKED_BOS; i++) {
@@ -201,6 +326,9 @@ void amdgpu_bo_free_kernel(struct amdgpu_bo **bo, u64 *gpu_addr, void **cpu_addr
                     a->bos[i].free_deferred = true;
                 } else {
                     dma_copy = a->bos[i].dma;
+                    if (a->bos[i].quarantined && a->quarantined_bos > 0u) {
+                        a->quarantined_bos--;
+                    }
                     a->bos[i].quarantined = false;
                     a->bos[i].free_deferred = false;
                     __atomic_store_n(&a->bos[i].in_use, false, __ATOMIC_RELEASE);
@@ -298,6 +426,7 @@ int amdgpu_wb_get(struct amdgpu_device *adev, u32 *wb)
             if (rc == NAGI_PHX_OK &&
                 (!dma.cpu_va || dma.gpu_mc_addr == 0ULL ||
                  (dma.size != 0ULL && dma.size < 4096ULL) ||
+                 (dma.in_system && !sys_dma_pa_valid(dma.phys_addr, dma.size ? dma.size : 4096ULL)) ||
                  nagi_phx_range_conflicts_reserved(&a->inv, dma.gpu_mc_addr,
                                                    dma.size ? dma.size : 4096ULL))) {
                 if (a->ops.free_dma_bo) {
@@ -354,8 +483,9 @@ void amdgpu_wb_free(struct amdgpu_device *adev, u32 wb)
     if ((raw_wb & 7u) == 0u && slot < 64u) {
         tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
         if (force_quarantine && !__atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE)) {
-            /* M5 C3: MES poll timed out while firmware may still write to this status WB slot!
-             * Quarantine the slot permanently until confirmed GPU halt so it is never reused. */
+            /* M5 Rev 4 (C3): MES poll timed out while firmware may still write to status WB or
+             * read MES ring/MQD/WPTR/hung_db/rsrc1 DMA. Quarantine the status WB slot AND all
+             * MES DMA allocations permanently until confirmed GPU halt! */
             if ((a->wb_quarantined_mask & (1ULL << slot)) == 0ULL) {
                 a->wb_quarantined_mask |= (1ULL << slot);
                 a->mes_timeout_quarantines++;
@@ -364,7 +494,7 @@ void amdgpu_wb_free(struct amdgpu_device *adev, u32 wb)
             }
             a->wb_free_deferred_mask |= (1ULL << slot);
             a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
-            nagi_phx_sync_journal_quarantine(a);
+            nagi_phx_quarantine_mes_dma(a);
             return;
         }
         /* Respect quarantine: defer WB slot release until confirmed GPU halt, tracking deferred mask
@@ -515,12 +645,18 @@ u64 amdgpu_gmc_pd_addr(struct amdgpu_bo *bo)
     if (bo == &a->gart_bo) {
         u64 pa = a->inv.gart_pd_addr;
         u64 flags = AMDGPU_PTE_VALID;
-        if (pa == 0ULL || (pa & 0xFFFF000000000FFFULL) != 0ULL) {
-            (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
-            return 0ULL;
-        }
+        u64 eff_len = a->inv.gart_pd_size ? a->inv.gart_pd_size : 4096ULL;
         if (a->inv.gart_pd_in_system) {
+            if (!sys_dma_pa_valid(pa, eff_len)) {
+                (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
+                return 0ULL;
+            }
             flags |= AMDGPU_PTE_SYSTEM | AMDGPU_PTE_SNOOPED;
+        } else {
+            if (pa == 0ULL || (pa & 0xFFFF000000000FFFULL) != 0ULL) {
+                (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
+                return 0ULL;
+            }
         }
         return pa | flags;
     }
@@ -531,13 +667,18 @@ u64 amdgpu_gmc_pd_addr(struct amdgpu_bo *bo)
             bool in_sys = a->bos[i].dma.in_system || ((a->bos[i].domain & AMDGPU_GEM_DOMAIN_VRAM) == 0u);
             if (!in_sys) {
                 pa = amdgpu_gmc_vram_mc2pa(&a->adev, a->bos[i].dma.gpu_mc_addr);
+                if (pa == 0ULL || (pa & 0xFFFF000000000FFFULL) != 0ULL) {
+                    (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
+                    return 0ULL;
+                }
             } else {
+                u64 eff_len = a->bos[i].dma.size ? a->bos[i].dma.size : (u64)a->bos[i].bo.tbo.base.size;
                 pa = a->bos[i].dma.phys_addr;
+                if (!sys_dma_pa_valid(pa, eff_len ? eff_len : 4096ULL)) {
+                    (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
+                    return 0ULL;
+                }
                 flags |= AMDGPU_PTE_SYSTEM | AMDGPU_PTE_SNOOPED;
-            }
-            if (pa == 0ULL || (pa & 0xFFFF000000000FFFULL) != 0ULL) {
-                (void)nagi_phx_record_trap(a, "amdgpu_gmc_pd_addr", NAGI_PHX_ERR_INVALID);
-                return 0ULL;
             }
             return pa | flags;
         }
@@ -790,14 +931,110 @@ void amdgpu_vm_print_task_info(struct amdgpu_device *adev, struct amdgpu_task_in
     (void)task_info;
 }
 
+/* M5 Rev 4 (H6/H4): DISPATCH-safe VM fault capture with ZERO GC/GFXHUB MMIO and ZERO scope_syms.
+ * Records bounded lock-free fault record with storm containment, marks active in-flight fence jobs
+ * with -EFAULT, and schedules the power-checked PASSIVE_LEVEL deferred fault worker. */
 void amdgpu_vm_update_fault_cache(struct amdgpu_device *adev, unsigned int pasid,
                                   uint64_t addr, uint32_t status, unsigned int vmhub)
 {
-    (void)adev;
-    (void)pasid;
-    (void)addr;
-    (void)status;
-    (void)vmhub;
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    uint64_t tok;
+    uint32_t used;
+    if (!a) {
+        return;
+    }
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    a->vm_fault_total++;
+    used = a->vm_fault_head - a->vm_fault_tail;
+    if (used < NAGI_PHX_MAX_VM_FAULTS) {
+        NagiPhxVmFaultRecord *rec = &a->vm_faults[a->vm_fault_head % NAGI_PHX_MAX_VM_FAULTS];
+        rec->addr = addr;
+        rec->pasid = (uint32_t)pasid;
+        rec->vmhub = (uint32_t)vmhub;
+        rec->vmid = status & 0xFu;
+        rec->ring_id = (status >> 8) & 0xFFu;
+        rec->retry_fault = (status & 0x10000u) != 0u;
+        rec->write_fault = (status & 0x20000u) != 0u;
+        a->vm_fault_head++;
+    } else {
+        a->vm_fault_storm_suppressed++;
+    }
+    /* Mark any active unsignaled fence jobs on this hub as faulted (-EFAULT). */
+    for (uint32_t i = 0u; i < NAGI_PHX_MAX_FENCE_SLOTS; i++) {
+        NagiPhxFenceSlot *s = &a->fence_slots[i];
+        if (__atomic_load_n(&s->allocated, __ATOMIC_ACQUIRE) &&
+            !__atomic_load_n(&s->signaled, __ATOMIC_ACQUIRE) &&
+            s->ring && s->ring->vm_hub == vmhub) {
+            s->fence.error = -EFAULT;
+        }
+    }
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+
+    if (a->ops.schedule_work && a->ops.cancel_work_sync && a->vm_fault_work.func) {
+        (void)schedule_work(&a->vm_fault_work);
+    }
+}
+
+/* M5 Rev 4 (H6/H4): PASSIVE_LEVEL deferred VM fault handler (drained on teardown).
+ * Performs power-checked fault status read + clear ONLY when hardware is live and
+ * GFXHUB is confirmed POWER_ON (ZERO GC MMIO if unpowered / GFXOFF / D3). */
+void nagi_phx_vm_fault_work_handler(struct work_struct *w)
+{
+    NagiPhxAdapter *a;
+    uint64_t tok;
+    bool saw_gfxhub = false;
+    bool saw_mmhub = false;
+    uint32_t drained = 0u;
+
+    if (!w || !w->owner) {
+        return;
+    }
+    a = (NagiPhxAdapter *)w->owner;
+    if (a->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return;
+    }
+    if (nagi_phx_require_irql(a, "nagi_phx_vm_fault_work_handler", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
+        return;
+    }
+
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    while (a->vm_fault_tail != a->vm_fault_head && drained < NAGI_PHX_MAX_VM_FAULTS) {
+        const NagiPhxVmFaultRecord *rec = &a->vm_faults[a->vm_fault_tail % NAGI_PHX_MAX_VM_FAULTS];
+        if (rec->vmhub == AMDGPU_GFXHUB(0)) {
+            saw_gfxhub = true;
+        } else if (rec->vmhub == AMDGPU_MMHUB0(0)) {
+            saw_mmhub = true;
+        }
+        a->vm_fault_tail++;
+        drained++;
+    }
+    a->vm_fault_deferred_runs++;
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+
+    if (drained == 0u || nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a)) {
+        return;
+    }
+    if (saw_gfxhub && nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON) {
+        struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_GFXHUB(0)];
+        if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
+            (void)amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+            a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+            if (!nagi_phx_forward_op_blocked(a)) {
+                u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
+                amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
+            }
+        }
+    }
+    if (saw_mmhub && !nagi_phx_hw_access_lost(a) && !nagi_phx_forward_op_blocked(a)) {
+        struct amdgpu_vmhub *hub = &a->adev.vmhub[AMDGPU_MMHUB0(0)];
+        if (hub->vm_l2_pro_fault_status != 0u && hub->vm_l2_pro_fault_cntl != 0u) {
+            a->vm_fault_last_status = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_status, 0u);
+            if (!nagi_phx_forward_op_blocked(a)) {
+                u32 cntl = amdgpu_device_rreg(&a->adev, hub->vm_l2_pro_fault_cntl, 0u);
+                amdgpu_device_wreg(&a->adev, hub->vm_l2_pro_fault_cntl, cntl | 1u, 0u);
+            }
+        }
+    }
 }
 
 /* ---- Public Address Space Owner boundary API (nagi_phoenix_api.h) ---- */
@@ -1259,4 +1496,50 @@ uint64_t nagi_phx_addr_mc2pa(const NagiPhxAdapter *adapter, uint64_t mc_addr)
         return 0ULL;
     }
     return mc_addr - adapter->adev.gmc.vram_start + adapter->adev.vm_manager.vram_base_offset;
+}
+
+/* M5 Rev 5 (H2): Full per-page continuity & < 2^44 extent check for single-base scalar system DMA
+ * ranges built from a page list/ADL. Never trusts endpoints alone: verifies EVERY interior page! */
+int nagi_phx_addr_validate_contiguous_dma_pages(const uint64_t *page_pfns,
+                                                uint32_t page_count,
+                                                uint32_t page_offset,
+                                                uint64_t byte_length,
+                                                uint64_t *out_base_pa)
+{
+    const uint64_t max_pfn_44 = (1ULL << 32); /* 44-bit PA >> 12 */
+    const uint64_t limit_44 = (1ULL << 44);
+    uint64_t span_bytes;
+    uint64_t req_pages;
+    uint64_t base_pa;
+
+    if (!page_pfns || page_count == 0u || page_offset >= 4096u || byte_length == 0ULL) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (byte_length > (UINT64_MAX - (uint64_t)page_offset - 4095ULL)) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    span_bytes = (uint64_t)page_offset + byte_length;
+    req_pages = (span_bytes + 4095ULL) >> 12;
+    if ((uint64_t)page_count < req_pages) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (page_pfns[0] == 0ULL || page_pfns[0] >= max_pfn_44) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    for (uint32_t i = 1u; i < page_count; i++) {
+        if (page_pfns[i] >= max_pfn_44 || page_pfns[i] != (page_pfns[i - 1u] + 1ULL)) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+    }
+    if (((uint64_t)page_count) > (max_pfn_44 - page_pfns[0])) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    base_pa = (page_pfns[0] << 12) + (uint64_t)page_offset;
+    if (base_pa >= limit_44 || byte_length > (limit_44 - base_pa)) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (out_base_pa) {
+        *out_base_pa = base_pa;
+    }
+    return NAGI_PHX_OK;
 }

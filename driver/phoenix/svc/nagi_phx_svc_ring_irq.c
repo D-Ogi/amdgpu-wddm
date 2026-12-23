@@ -241,7 +241,8 @@ int amdgpu_ring_init_mqd(struct amdgpu_ring *ring)
     if (nagi_phx_require_irql(a, "amdgpu_ring_init_mqd", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return NAGI_PHX_ERR_IRQL;
     }
-    /* M5 M5: keep struct amdgpu_mqd_prop off the kernel stack via adapter scratch. */
+    /* M5 Rev 4 (M7): serialize adapter-embedded mqd_prop_scratch across PASSIVE callers. */
+    mutex_lock(&a->mqd_prop_mutex);
     prop = &a->mqd_prop_scratch;
     memset(prop, 0, sizeof(*prop));
     prop->mqd_gpu_addr = ring->mqd_gpu_addr;
@@ -271,12 +272,18 @@ int amdgpu_ring_init_mqd(struct amdgpu_ring *ring)
     } else if ((unsigned)ring->funcs->type < (unsigned)AMDGPU_HW_IP_NUM) {
         mqd_mgr = &adev->mqds[ring->funcs->type];
     } else {
+        mutex_unlock(&a->mqd_prop_mutex);
         return -EINVAL;
     }
     if (!mqd_mgr->init_mqd) {
+        mutex_unlock(&a->mqd_prop_mutex);
         return -EOPNOTSUPP;
     }
-    return mqd_mgr->init_mqd(adev, ring->mqd_ptr, prop);
+    {
+        int r = mqd_mgr->init_mqd(adev, ring->mqd_ptr, prop);
+        mutex_unlock(&a->mqd_prop_mutex);
+        return r;
+    }
 }
 
 int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
@@ -322,8 +329,12 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
             return -ENOSPC;
         }
     }
+    /* M5 Rev 4 (M6/H9): preserve outer wptr_old undo point if an inner reservation is attempted
+     * while count_dw > 0; never mutate wptr_old on failed allocation. */
+    if (ring->count_dw == 0) {
+        ring->wptr_old = ring->wptr;
+    }
     ring->count_dw = (int)ndw;
-    ring->wptr_old = ring->wptr;
     if (ring->funcs && ring->funcs->begin_use) {
         ring->funcs->begin_use(ring);
     }
@@ -436,9 +447,12 @@ int amdgpu_ring_reset_helper_end(struct amdgpu_ring *ring, struct amdgpu_fence *
     if (ring->idx < AMDGPU_MAX_RINGS) {
         a->ring_drained_wptr[ring->idx] = 0ULL;
     }
+    /* M5 Rev 4 (H1): WDDM ResetEngine is the sole resubmission owner. NEVER replay Linux
+     * backup commands here; only run test_ring() and re-enable sched.ready on clean pass. */
     if (ring->funcs && ring->funcs->test_ring) {
         rc = ring->funcs->test_ring(ring);
         if (rc != 0) {
+            ring->sched.ready = false;
             return rc;
         }
         if (ring->idx < AMDGPU_MAX_RINGS) {
@@ -675,13 +689,22 @@ int amdgpu_ib_get(struct amdgpu_device *adev, struct amdgpu_vm *vm,
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
-    if (!dma.cpu_va || dma.gpu_mc_addr == 0ULL ||
-        (dma.size != 0ULL && dma.size < alloc_size) ||
-        nagi_phx_range_conflicts_reserved(&a->inv, dma.gpu_mc_addr, dma.size ? dma.size : alloc_size)) {
-        if (a->ops.free_dma_bo) {
-            a->ops.free_dma_bo(a->ops.ctx, &dma);
+    {
+        uint64_t eff_sz = dma.size ? dma.size : alloc_size;
+        bool bad_sys_pa = dma.in_system &&
+                          (dma.phys_addr == 0ULL ||
+                           (dma.phys_addr & 0xFFFFF00000000FFFULL) != 0ULL ||
+                           dma.phys_addr >= (1ULL << 44) ||
+                           eff_sz > ((1ULL << 44) - dma.phys_addr));
+        if (!dma.cpu_va || dma.gpu_mc_addr == 0ULL ||
+            (dma.size != 0ULL && dma.size < alloc_size) ||
+            bad_sys_pa ||
+            nagi_phx_range_conflicts_reserved(&a->inv, dma.gpu_mc_addr, eff_sz)) {
+            if (a->ops.free_dma_bo) {
+                a->ops.free_dma_bo(a->ops.ctx, &dma);
+            }
+            return -ENOMEM;
         }
-        return -ENOMEM;
     }
     memset(dma.cpu_va, 0, (size_t)alloc_size);
 
@@ -838,6 +861,24 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
         }
     }
 
+    /* M5 Rev 4 (H5/C-329): reserve ring space FIRST and check pre-commit HDP flush BEFORE
+     * incrementing ring->fence_drv.sync_seq or claiming a fence slot, so allocation or
+     * pre-commit failure leaves ZERO sequence gap and ZERO wptr drift! */
+    alloc_dw = ring->funcs->emit_frame_size + num_ibs * ring->funcs->emit_ib_size + 32u;
+    rc = amdgpu_ring_alloc(ring, alloc_dw);
+    if (rc != 0) {
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    /* Flush HDP before emitting IB & fence (no-op on native bare-metal APU). */
+    amdgpu_device_flush_hdp(ring->adev, NULL);
+    if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+        amdgpu_ring_undo(ring);
+        return nagi_phx_first_or_last_error(a);
+    }
+
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
     for (uint32_t i = 0u; i < NAGI_PHX_MAX_FENCE_SLOTS; i++) {
         if (!a->fence_slots[i].allocated && !a->fence_slots[i].quarantined) {
@@ -881,52 +922,8 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
     a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
 
     if (!fslot) {
-        return -ENOMEM;
-    }
-
-    alloc_dw = ring->funcs->emit_frame_size + num_ibs * ring->funcs->emit_ib_size + 32u;
-    rc = amdgpu_ring_alloc(ring, alloc_dw);
-    if (rc != 0) {
-        tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
-        for (uint32_t j = 0u; j < matched_ib_cnt; j++) {
-            NagiPhxIbSlot *ibs_slot = &a->ib_slots[matched_ib_idx[j]];
-            if (ibs_slot->allocated && ibs_slot->engine_refs > 0u) {
-                uint32_t rem = __atomic_sub_fetch(&ibs_slot->engine_refs, 1u, __ATOMIC_ACQ_REL);
-                if (rem == 0u) {
-                    ibs_slot->ring = NULL;
-                }
-            }
-        }
-        if (a->live_resources > 0u) {
-            a->live_resources--;
-        }
-        memset(fslot, 0, sizeof(*fslot));
-        a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
-        return rc;
-    }
-
-    before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
-    /* Flush HDP before emitting IB & fence (matches Linux amdgpu_ib.c). */
-    amdgpu_device_flush_hdp(ring->adev, NULL);
-    if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
-        __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
         amdgpu_ring_undo(ring);
-        tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
-        for (uint32_t j = 0u; j < matched_ib_cnt; j++) {
-            NagiPhxIbSlot *ibs_slot = &a->ib_slots[matched_ib_idx[j]];
-            if (ibs_slot->allocated && ibs_slot->engine_refs > 0u) {
-                uint32_t rem = __atomic_sub_fetch(&ibs_slot->engine_refs, 1u, __ATOMIC_ACQ_REL);
-                if (rem == 0u) {
-                    ibs_slot->ring = NULL;
-                }
-            }
-        }
-        if (a->live_resources > 0u) {
-            a->live_resources--;
-        }
-        memset(fslot, 0, sizeof(*fslot));
-        a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
-        return nagi_phx_first_or_last_error(a);
+        return -ENOMEM;
     }
 
     /* Committing new live GPU work invalidates any prior halt confirmation! */
@@ -990,7 +987,8 @@ bool amdgpu_fence_process(struct amdgpu_ring *ring)
     if (ring->idx < AMDGPU_MAX_RINGS && (int32_t)(hw_seq - ring->fence_drv.sync_seq) >= 0) {
         a->ring_drained_wptr[ring->idx] = ring->wptr;
     }
-    from_irq = (nagi_phx_current_irql(a) >= NAGI_PHX_IRQL_DISPATCH);
+    from_irq = (a->in_irq_dispatch_ring == (ring->idx + 1u)) ||
+               (nagi_phx_current_irql(a) >= NAGI_PHX_IRQL_DISPATCH);
 
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
     for (uint32_t i = 0u; i < NAGI_PHX_MAX_FENCE_SLOTS; i++) {
@@ -998,7 +996,14 @@ bool amdgpu_fence_process(struct amdgpu_ring *ring)
         if (!__atomic_load_n(&s->allocated, __ATOMIC_ACQUIRE)) {
             continue;
         }
-        if (s->ring != ring || __atomic_load_n(&s->signaled, __ATOMIC_ACQUIRE)) {
+        if (s->ring != ring) {
+            continue;
+        }
+        /* M5 Rev 4 (H7/H6): poll-wins-first must NEVER hide a subsequent EOP IRQ delivery! */
+        if (__atomic_load_n(&s->signaled, __ATOMIC_ACQUIRE)) {
+            if (from_irq && (int32_t)(hw_seq - s->seq) >= 0) {
+                __atomic_store_n(&s->signaled_by_irq, true, __ATOMIC_RELEASE);
+            }
             continue;
         }
         if ((int32_t)(hw_seq - s->seq) >= 0) {
@@ -2004,50 +2009,92 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
         return rc;
     }
 
-    ndw = ring->funcs->emit_frame_size + (unsigned)ib_count * ring->funcs->emit_ib_size + 64u;
-    rc = amdgpu_ring_alloc(ring, ndw);
-    if (rc != 0) {
-        nagi_phx_scope_leave(adapter);
-        return (rc == -ENOSPC) ? NAGI_PHX_ERR_NOSPC : rc;
-    }
+    /* M5 Rev 4 (H5/C-329): serialize per-ring producer across alloc -> emit -> sync_seq -> commit!
+     * Exact required order:
+     * 1. Snapshot prev_seq = ring->fence_drv.sync_seq (last_committed_seq).
+     * 2. Call amdgpu_ring_alloc(ring, ndw) FIRST (0-dword drift on alloc failure!).
+     * 3. ONLY AFTER alloc succeeds: emit PIPELINE_SYNC (waiting on prev_seq) -> VM flush
+     *    -> (non-native only HDP flush) -> (GFX-only CNTX_CNTL) -> 1..16 IBs.
+     * 4. Increment & emit new_seq = prev_seq + 1 -> commit (rolling back sync_seq + undo on pre-commit error). */
+    mutex_lock(&adapter->queue_submit_mutex[queue_type]);
+    {
+        uint32_t prev_seq = ring->fence_drv.sync_seq;
+        bool native_apu = (adapter->inv.is_apu && !adapter->inv.is_passthrough);
 
-    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+        ndw = ring->funcs->emit_frame_size + (unsigned)ib_count * ring->funcs->emit_ib_size + 64u;
+        rc = amdgpu_ring_alloc(ring, ndw);
+        if (rc != 0) {
+            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
+            nagi_phx_scope_leave(adapter);
+            return (rc == -ENOSPC) ? NAGI_PHX_ERR_NOSPC : rc;
+        }
 
-    /* M5 C12 exact packet order:
-     * 1. HDP flush -> 2. PIPELINE_SYNC (strictly BEFORE VM flush!) -> 3. VM flush
-     * -> 4. CNTX_CNTL -> 5. 1..16 IBs -> 6. RELEASE_MEM(INT) */
-    if (ring->funcs->emit_hdp_flush) {
-        ring->funcs->emit_hdp_flush(ring);
-    }
-    if (ring->funcs->emit_pipeline_sync) {
-        ring->funcs->emit_pipeline_sync(ring);
-    }
-    if (vm_pd_addr != 0ULL && ring->funcs->emit_vm_flush) {
-        ring->funcs->emit_vm_flush(ring, vmid, vm_pd_addr);
-    }
-    if (ring->funcs->emit_cntxcntl) {
-        ring->funcs->emit_cntxcntl(ring, AMDGPU_HAVE_CTX_SWITCH);
-    }
-    for (uint32_t i = 0u; i < ib_count; i++) {
-        struct amdgpu_ib ib;
-        memset(&ib, 0, sizeof(ib));
-        ib.gpu_addr = ibs[i].gpu_mc_addr;
-        ib.length_dw = ibs[i].length_dw;
-        ib.flags = ibs[i].flags;
-        ring->funcs->emit_ib(ring, NULL, &ib, 0u);
-    }
-    seq = ++ring->fence_drv.sync_seq;
-    if (seq == 0u) {
-        seq = ++ring->fence_drv.sync_seq;
-    }
-    ring->funcs->emit_fence(ring, ring->fence_drv.gpu_addr, (u64)seq, AMDGPU_FENCE_FLAG_INT);
-    amdgpu_ring_commit(ring);
+        before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
 
-    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
-        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-        nagi_phx_scope_leave(adapter);
-        return nagi_phx_first_or_last_error(adapter);
+        if (ring->funcs->emit_pipeline_sync) {
+            ring->funcs->emit_pipeline_sync(ring);
+        }
+        if (vm_pd_addr != 0ULL && ring->funcs->emit_vm_flush) {
+            ring->funcs->emit_vm_flush(ring, vmid, vm_pd_addr);
+        }
+        /* Native bare-metal x86-64 APU must NOT emit ring HDP flush; non-native emits AFTER VM flush & BEFORE CNTX_CNTL. */
+        if (!native_apu && ring->funcs->emit_hdp_flush) {
+            ring->funcs->emit_hdp_flush(ring);
+        }
+        /* CNTX_CNTL is emitted ONLY on GFX (KGQ), NEVER on Compute (KCQ). */
+        if (queue_type == NAGI_PHX_QUEUE_GFX && ring->funcs->emit_cntxcntl) {
+            ring->funcs->emit_cntxcntl(ring, AMDGPU_HAVE_CTX_SWITCH);
+        }
+        for (uint32_t i = 0u; i < ib_count; i++) {
+            struct amdgpu_ib ib;
+            memset(&ib, 0, sizeof(ib));
+            ib.gpu_addr = ibs[i].gpu_mc_addr;
+            ib.length_dw = ibs[i].length_dw;
+            ib.flags = ibs[i].flags;
+            ring->funcs->emit_ib(ring, NULL, &ib, 0u);
+        }
+        if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            amdgpu_ring_undo(ring);
+            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
+            nagi_phx_scope_leave(adapter);
+            return nagi_phx_first_or_last_error(adapter);
+        }
+
+        seq = prev_seq + 1u;
+        if (seq == 0u) {
+            seq = 1u;
+        }
+        ring->fence_drv.sync_seq = seq;
+        ring->funcs->emit_fence(ring, ring->fence_drv.gpu_addr, (u64)seq, AMDGPU_FENCE_FLAG_INT);
+        if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            ring->fence_drv.sync_seq = prev_seq;
+            amdgpu_ring_undo(ring);
+            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
+            nagi_phx_scope_leave(adapter);
+            return nagi_phx_first_or_last_error(adapter);
+        }
+
+        __atomic_store_n(&adapter->gpu_halt_confirmed, false, __ATOMIC_RELEASE);
+        amdgpu_ring_commit(ring);
+
+        if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            uint64_t tok = adapter->ops.lock_acquire(adapter->ops.ctx, &adapter->pool_lock, true);
+            adapter->wb_quarantined_mask |= adapter->wb_used_mask;
+            __atomic_store_n(&adapter->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+            adapter->ops.lock_release(adapter->ops.ctx, &adapter->pool_lock, tok, true);
+            if (ring->ring_obj) {
+                nagi_phx_quarantine_tracked_bo(adapter, ring->ring_obj);
+            }
+            nagi_phx_sync_journal_quarantine(adapter);
+            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
+            nagi_phx_scope_leave(adapter);
+            return nagi_phx_first_or_last_error(adapter);
+        }
     }
+    mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
     if (out_fence_seq) {
         *out_fence_seq = seq;
     }
@@ -2078,7 +2125,51 @@ int nagi_phx_queue_read_fence(const NagiPhxAdapter *adapter,
     return NAGI_PHX_OK;
 }
 
-/* DISPATCH-safe IH 6.0 DPC ring drain (M5 H1: 0 GC MMIO, exact IH client/src routing). */
+/* Helper: match CP EOP IV (me, pipe, queue) strictly against active kernel rings (never userq). */
+static struct amdgpu_ring *match_cp_eop_kernel_ring(struct amdgpu_device *adev,
+                                                    const struct amdgpu_iv_entry *entry)
+{
+    u8 me_id, pipe_id, queue_id;
+    if (!adev || !entry || adev->gfx.disable_kq) {
+        return NULL;
+    }
+    me_id = (u8)((entry->ring_id & 0x0Cu) >> 2);
+    pipe_id = (u8)(entry->ring_id & 0x03u);
+    queue_id = (u8)((entry->ring_id & 0x70u) >> 4);
+    if (me_id == 0u) {
+        for (int i = 0; i < adev->gfx.num_gfx_rings && i < AMDGPU_MAX_GFX_RINGS; i++) {
+            struct amdgpu_ring *r = &adev->gfx.gfx_ring[i];
+            if (r->ring && r->fence_drv.cpu_addr &&
+                r->me == me_id && r->pipe == pipe_id && r->queue == queue_id) {
+                return r;
+            }
+        }
+    } else if (me_id == 1u || me_id == 2u) {
+        for (int i = 0; i < adev->gfx.num_compute_rings && i < AMDGPU_MAX_COMPUTE_RINGS; i++) {
+            struct amdgpu_ring *r = &adev->gfx.compute_ring[i];
+            if (r->ring && r->fence_drv.cpu_addr &&
+                r->me == me_id && r->pipe == pipe_id && r->queue == queue_id) {
+                return r;
+            }
+        }
+    }
+    return NULL;
+}
+
+static struct amdgpu_irq_src *lookup_irq_source(struct amdgpu_device *adev,
+                                                uint32_t client_id, uint32_t src_id)
+{
+    if (!adev || client_id >= AMDGPU_IRQ_CLIENTID_MAX || src_id >= AMDGPU_MAX_IRQ_SRC_ID) {
+        return NULL;
+    }
+    if (!adev->irq.client[client_id].sources) {
+        return NULL;
+    }
+    return adev->irq.client[client_id].sources[src_id];
+}
+
+/* DISPATCH-safe IH 6.0 DPC ring drain (M5 Rev 4 H6/H7: 0 GC MMIO, exact (me,pipe,queue) kernel
+ * ring matching with independent per-ring atomic EOP epoch recording, strict registered dispatch). */
 int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                            uint32_t max_entries,
                            NagiPhxIrqDrainStats *out_stats)
@@ -2107,62 +2198,103 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
     limit = max_entries ? max_entries : 64u;
     while (st.drained < limit && (ih->rptr & ih->ptr_mask) != wptr) {
         struct amdgpu_iv_entry entry;
+        struct amdgpu_irq_src *src;
         memset(&entry, 0, sizeof(entry));
         amdgpu_ih_decode_iv_helper(&adapter->adev, ih, &entry);
         st.drained++;
+        /* M5 Rev 5 (M1): monotonically track latest observed 48-bit GPU IH timestamp. */
+        if (!adapter->has_last_ih_ts || ih_ts_after_u48(adapter->last_ih_ts, entry.timestamp)) {
+            __atomic_store_n(&adapter->last_ih_ts, entry.timestamp, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->has_last_ih_ts, true, __ATOMIC_RELEASE);
+        }
+
+        src = lookup_irq_source(&adapter->adev, entry.client_id, entry.src_id);
 
         if (entry.client_id == SOC21_IH_CLIENTID_GRBM_CP) {
             if (entry.src_id == GFX_11_0_0__SRCID__CP_EOP_INTERRUPT) {
-                st.cp_eop_count++;
-                if (adapter->adev.irq.client[entry.client_id].sources &&
-                    adapter->adev.irq.client[entry.client_id].sources[entry.src_id] &&
-                    adapter->adev.irq.client[entry.client_id].sources[entry.src_id]->funcs &&
-                    adapter->adev.irq.client[entry.client_id].sources[entry.src_id]->funcs->process) {
-                    struct amdgpu_irq_src *src = adapter->adev.irq.client[entry.client_id].sources[entry.src_id];
-                    (void)src->funcs->process(&adapter->adev, src, &entry);
+                if (!src || !src->funcs || !src->funcs->process) {
+                    /* M5 Rev 4 (H7): never blindly process rings on unregistered fallback! */
+                    st.unhandled_count++;
                 } else {
-                    if (adapter->adev.gfx.gfx_ring[0].fence_drv.cpu_addr) {
-                        (void)amdgpu_fence_process(&adapter->adev.gfx.gfx_ring[0]);
+                    struct amdgpu_ring *matched = match_cp_eop_kernel_ring(&adapter->adev, &entry);
+                    if (matched && matched->idx < AMDGPU_MAX_RINGS) {
+                        NagiPhxRingIrqState *ri = &adapter->ring_irq[matched->idx];
+                        uint32_t hw_seq = __atomic_load_n(matched->fence_drv.cpu_addr, __ATOMIC_ACQUIRE);
+                        uint32_t cur_epoch = __atomic_load_n(&ri->irq_epoch, __ATOMIC_ACQUIRE);
+                        st.cp_eop_count++;
+                        __atomic_store_n(&ri->last_irq_seq, hw_seq, __ATOMIC_RELEASE);
+                        __atomic_store_n(&ri->last_irq_ts, entry.timestamp, __ATOMIC_RELEASE);
+                        __atomic_store_n(&ri->has_last_irq_ts, true, __ATOMIC_RELEASE);
+                        __atomic_store_n(&ri->last_matched_epoch, cur_epoch, __ATOMIC_RELEASE);
+                        (void)__atomic_add_fetch(&ri->irq_count, 1u, __ATOMIC_ACQ_REL);
+                        __atomic_store_n(&adapter->in_irq_dispatch_ring, matched->idx + 1u, __ATOMIC_RELEASE);
                     }
-                    if (adapter->adev.gfx.compute_ring[0].fence_drv.cpu_addr) {
-                        (void)amdgpu_fence_process(&adapter->adev.gfx.compute_ring[0]);
-                    }
+                    (void)src->funcs->process(&adapter->adev, src, &entry);
+                    __atomic_store_n(&adapter->in_irq_dispatch_ring, 0u, __ATOMIC_RELEASE);
                 }
             } else if (entry.src_id == GFX_11_0_0__SRCID__CP_BAD_OPCODE_ERROR ||
                        entry.src_id == GFX_11_0_0__SRCID__CP_PRIV_REG_FAULT ||
                        entry.src_id == GFX_11_0_0__SRCID__CP_PRIV_INSTR_FAULT) {
                 st.cp_fault_count++;
-                (void)__atomic_add_fetch(&adapter->priv_fault_count, 1u, __ATOMIC_ACQ_REL);
+                if (src && src->funcs && src->funcs->process) {
+                    (void)src->funcs->process(&adapter->adev, src, &entry);
+                } else {
+                    (void)__atomic_add_fetch(&adapter->priv_fault_count, 1u, __ATOMIC_ACQ_REL);
+                }
             } else {
                 st.unhandled_count++;
             }
         } else if (entry.client_id == SOC21_IH_CLIENTID_GFX) {
             if (entry.src_id == GFX_11_0_0__SRCID__SDMA_TRAP) {
+                struct amdgpu_ring *sring = &adapter->adev.sdma.instance[0].ring;
                 st.sdma_trap_count++;
-                if (adapter->adev.sdma.instance[0].ring.fence_drv.cpu_addr) {
-                    (void)amdgpu_fence_process(&adapter->adev.sdma.instance[0].ring);
+                if (sring->fence_drv.cpu_addr) {
+                    if (sring->idx < AMDGPU_MAX_RINGS) {
+                        NagiPhxRingIrqState *ri = &adapter->ring_irq[sring->idx];
+                        uint32_t hw_seq = __atomic_load_n(sring->fence_drv.cpu_addr, __ATOMIC_ACQUIRE);
+                        uint32_t cur_epoch = __atomic_load_n(&ri->irq_epoch, __ATOMIC_ACQUIRE);
+                        __atomic_store_n(&ri->last_irq_seq, hw_seq, __ATOMIC_RELEASE);
+                        __atomic_store_n(&ri->last_matched_epoch, cur_epoch, __ATOMIC_RELEASE);
+                        (void)__atomic_add_fetch(&ri->irq_count, 1u, __ATOMIC_ACQ_REL);
+                        __atomic_store_n(&adapter->in_irq_dispatch_ring, sring->idx + 1u, __ATOMIC_RELEASE);
+                    }
+                    (void)amdgpu_fence_process(sring);
+                    __atomic_store_n(&adapter->in_irq_dispatch_ring, 0u, __ATOMIC_RELEASE);
                 }
             } else if (entry.src_id == GFX_11_0_0__SRCID__SDMA_FENCE) {
+                struct amdgpu_ring *sring = &adapter->adev.sdma.instance[0].ring;
                 st.sdma_fence_count++;
-                if (adapter->adev.sdma.instance[0].ring.fence_drv.cpu_addr) {
-                    (void)amdgpu_fence_process(&adapter->adev.sdma.instance[0].ring);
+                if (sring->fence_drv.cpu_addr) {
+                    (void)amdgpu_fence_process(sring);
                 }
             } else if (entry.src_id == NAGI_PHX_IRQSRC_VM_FAULT) {
-                /* M5 H1: GFXHUB UTCL2 VM fault arrives on client_id 0x0A, src_id 0x00 (NEVER 0x00/0x00).
-                 * Zero GC MMIO inside DPC (GC may be in GFXOFF/power-gated). */
+                /* M5 Rev 4 (H6/H4): GFXHUB UTCL2 VM fault -> patched gmc_v11_0_process_interrupt
+                 * with ZERO GC/GFXHUB MMIO in DPC + deferred PASSIVE handler! */
                 st.gfxhub_vm_fault_count++;
-                nagi_phx_log(adapter, 3u, "IH6 DPC: GFXHUB UTCL2 VM fault");
+                if (src && src->funcs && src->funcs->process) {
+                    (void)src->funcs->process(&adapter->adev, src, &entry);
+                } else {
+                    nagi_phx_log(adapter, 3u, "IH6 DPC: GFXHUB UTCL2 VM fault (unregistered)");
+                }
             } else {
                 st.unhandled_count++;
             }
         } else if (entry.client_id == SOC21_IH_CLIENTID_VMC &&
                    entry.src_id == NAGI_PHX_IRQSRC_VM_FAULT) {
             st.mmhub_vm_fault_count++;
-            nagi_phx_log(adapter, 3u, "IH6 DPC: MMHUB VMC VM fault");
+            if (src && src->funcs && src->funcs->process) {
+                (void)src->funcs->process(&adapter->adev, src, &entry);
+            } else {
+                nagi_phx_log(adapter, 3u, "IH6 DPC: MMHUB VMC VM fault (unregistered)");
+            }
         } else if (entry.client_id == SOC21_IH_CLIENTID_DF &&
                    entry.src_id == NAGI_PHX_IRQSRC_VM_FAULT) {
             st.df_fault_count++;
-            nagi_phx_log(adapter, 3u, "IH6 DPC: DF fault");
+            if (src && src->funcs && src->funcs->process) {
+                (void)src->funcs->process(&adapter->adev, src, &entry);
+            } else {
+                nagi_phx_log(adapter, 3u, "IH6 DPC: DF fault (unregistered)");
+            }
         } else {
             st.unhandled_count++;
         }
@@ -2178,6 +2310,62 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
     }
     if (out_stats) {
         *out_stats = st;
+    }
+    return NAGI_PHX_OK;
+}
+
+/* M5 Rev 4/5 (H7/H6/M1): Paired single-final-interrupt IRQ + WB IB completion gate.
+ * Requires EOP IRQ enabled, drains stale IH vectors, snapshots armed_min_ts & arms ring_irq epoch
+ * BEFORE test_ib(), and requires:
+ *   1. Exact single fresh EOP vector for (ring, armed_epoch) (after_irq == before_irq + 1),
+ *   2. Observed WB fence sequence at EOP dispatch >= final_seq, AND
+ *   3. GPU IH 48-bit timestamp strictly after armed_min_ts (rejects an older/intermediate vector
+ *      delayed in the IH ring until after final WB!). */
+int nagi_phx_ring_test_ib_paired(NagiPhxAdapter *a, struct amdgpu_ring *ring, long timeout_ms)
+{
+    NagiPhxRingIrqState *ri;
+    NagiPhxIrqDrainStats drain_st;
+    uint32_t armed_epoch, before_irq, after_irq, matched_epoch;
+    uint32_t final_seq, irq_seq;
+    uint64_t armed_min_ts, irq_ts;
+    bool had_min_ts, has_irq_ts;
+    int rc;
+
+    if (!a || !ring || !ring->funcs || !ring->funcs->test_ib || ring->idx >= AMDGPU_MAX_RINGS) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (!a->eop_irq_enabled) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    /* Drain any stale IH vectors before arming epoch & timestamp baseline. */
+    (void)nagi_phx_irq_drain_dpc(a, 64u, &drain_st);
+
+    ri = &a->ring_irq[ring->idx];
+    had_min_ts = __atomic_load_n(&a->has_last_ih_ts, __ATOMIC_ACQUIRE);
+    armed_min_ts = had_min_ts ? __atomic_load_n(&a->last_ih_ts, __ATOMIC_ACQUIRE) : 0ULL;
+    armed_epoch = __atomic_add_fetch(&ri->irq_epoch, 1u, __ATOMIC_ACQ_REL);
+    before_irq = __atomic_load_n(&ri->irq_count, __ATOMIC_ACQUIRE);
+
+    rc = ring->funcs->test_ib(ring, timeout_ms);
+    if (rc != 0) {
+        return rc;
+    }
+
+    /* Drain any freshly queued IH EOP vector generated by this IB completion. */
+    (void)nagi_phx_irq_drain_dpc(a, 64u, &drain_st);
+
+    final_seq = ring->fence_drv.sync_seq;
+    after_irq = __atomic_load_n(&ri->irq_count, __ATOMIC_ACQUIRE);
+    matched_epoch = __atomic_load_n(&ri->last_matched_epoch, __ATOMIC_ACQUIRE);
+    irq_seq = __atomic_load_n(&ri->last_irq_seq, __ATOMIC_ACQUIRE);
+    irq_ts = __atomic_load_n(&ri->last_irq_ts, __ATOMIC_ACQUIRE);
+    has_irq_ts = __atomic_load_n(&ri->has_last_irq_ts, __ATOMIC_ACQUIRE);
+
+    if (after_irq != (before_irq + 1u) ||
+        matched_epoch != armed_epoch ||
+        ((int32_t)(irq_seq - final_seq) < 0) ||
+        (had_min_ts && (!has_irq_ts || !ih_ts_after_u48(armed_min_ts, irq_ts)))) {
+        return NAGI_PHX_ERR_TIMEOUT; /* Missing, duplicate, stale, or intermediate-only EOP vector! */
     }
     return NAGI_PHX_OK;
 }

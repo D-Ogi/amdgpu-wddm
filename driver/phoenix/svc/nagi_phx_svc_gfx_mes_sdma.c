@@ -75,12 +75,16 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
     if (!a) {
         return NAGI_PHX_ERR_INVALID;
     }
+    a->pci_dev.gfxoff_ctrl_err = 0;
     rc = nagi_phx_require_irql(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_IRQL_PASSIVE);
     if (rc != NAGI_PHX_OK) {
+        a->pci_dev.gfxoff_ctrl_err = rc;
         return rc;
     }
     if (!a->smu.ppt_funcs || !a->smu.ppt_funcs->gfx_off_control) {
-        return nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_NOTSUPP);
+        rc = nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_NOTSUPP);
+        a->pci_dev.gfxoff_ctrl_err = rc;
+        return rc;
     }
     /* PASSIVE-level serialization across concurrent GFXOFF consumers (never holds spinlock across SMU).
      * Uses stack-local trap_count snapshot and return value so concurrent callers never race on last_error. */
@@ -91,28 +95,32 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
             __asm__ __volatile__("pause" : : : "memory");
         }
     }
-    /* ADR 0022: enforce zero-MMIO fence on BOTH public nagi_phx_gfx_off_control AND internal
-     * amdgpu_gfx_off_ctrl callbacks when unstarted, in D3/HIBERNATE, S0ix, or RESETTING. */
-    if (!a->started || nagi_phx_hw_access_lost(a) ||
+    /* ADR 0022 + M5 Rev 4 (M4/M8): enforce zero-MMIO fence when unstarted (unless STEP_SMU
+     * already completed an observed DisallowGfxOff during live bring-up), or in D3/HIBERNATE/
+     * S0ix/RESETTING/UNKNOWN. */
+    if ((!a->started && !a->smu_gfxoff_disallowed) || nagi_phx_hw_access_lost(a) ||
         (nagi_phx_get_power_state(a) != NAGI_PHX_GFX_POWER_ON &&
          nagi_phx_get_power_state(a) != NAGI_PHX_GFX_POWER_GFXOFF)) {
+        a->pci_dev.gfxoff_ctrl_err = NAGI_PHX_ERR_NOT_READY;
         __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
         return NAGI_PHX_ERR_NOT_READY;
     }
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     if (!enable) {
         if (a->gfxoff_refcount == 0u) {
-            /* M5 R2-M1/C11: PP_GFXOFF_MASK is cleared in amdgpu_pp_feature_mask; send the
-             * MP1 13.0.4 DisallowGfxOff message directly via smu_cmn_send_smc_msg. */
+            /* M5 Rev 4 (M4/M8): tie gfxoff_refcount strictly to observed successful
+             * SMU_MSG_DisallowGfxOff mailbox commands in this start/reset. */
             rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_DisallowGfxOff, NULL);
             if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
             if (rc != 0) {
+                a->pci_dev.gfxoff_ctrl_err = rc;
                 __atomic_store_n(&a->last_error, rc, __ATOMIC_RELEASE);
                 __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
                 return rc;
             }
+            a->smu_gfxoff_disallowed = true;
             if (nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_GFXOFF) {
                 nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_ON);
                 a->adev.gfx.is_poweron = true;
@@ -122,6 +130,7 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
         rc = NAGI_PHX_OK;
     } else {
         if (a->gfxoff_refcount == 0u) {
+            a->pci_dev.gfxoff_ctrl_err = NAGI_PHX_ERR_INVALID;
             __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
             return nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_INVALID);
         }
@@ -131,11 +140,13 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
             if (rc != 0) {
+                a->pci_dev.gfxoff_ctrl_err = rc;
                 __atomic_store_n(&a->last_error, rc, __ATOMIC_RELEASE);
                 __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
                 return rc; /* Keep gfxoff_refcount == 1 so caller can retry without underflow! */
             }
             a->gfxoff_refcount = 0u;
+            a->smu_gfxoff_disallowed = false;
             if (nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON) {
                 nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_GFXOFF);
                 a->adev.gfx.is_poweron = false;
@@ -145,6 +156,7 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
         }
         rc = NAGI_PHX_OK;
     }
+    a->pci_dev.gfxoff_ctrl_err = 0;
     __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
     return rc;
 }
@@ -419,23 +431,45 @@ int amdgpu_gfx_rlc_init_csb(struct amdgpu_device *adev)
     return 0;
 }
 
+/* M5 Rev 4 (H3/H12): bounded RLC safe-mode confirmation + absent cg_flags fail-closed.
+ * NEVER sets in_safe_mode[xcc_id] = true unless RLC is enabled, required cg_flags are set,
+ * and gfx_v11_0_set_safe_mode() confirms CMD clear without poll exhaustion (-ETIMEDOUT). */
 void amdgpu_gfx_rlc_enter_safe_mode(struct amdgpu_device *adev, int xcc_id)
 {
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
         return;
+    }
+    if (adev->pdev) {
+        adev->pdev->rlc_safe_mode_err = 0;
     }
     if (adev->gfx.rlc.in_safe_mode[xcc_id]) {
         return;
     }
     if (!adev->gfx.rlc.funcs || !adev->gfx.rlc.funcs->is_rlc_enabled ||
         !adev->gfx.rlc.funcs->is_rlc_enabled(adev)) {
+        if (adev->pdev) {
+            adev->pdev->rlc_safe_mode_err = -EOPNOTSUPP;
+        }
         return;
     }
-    if ((adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) != 0u &&
-        adev->gfx.rlc.funcs->set_safe_mode) {
-        adev->gfx.rlc.funcs->set_safe_mode(adev, xcc_id);
-        adev->gfx.rlc.in_safe_mode[xcc_id] = true;
+    if ((adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) == 0u ||
+        !adev->gfx.rlc.funcs->set_safe_mode) {
+        if (adev->pdev) {
+            adev->pdev->rlc_safe_mode_err = -EOPNOTSUPP;
+        }
+        return;
     }
+    adev->gfx.rlc.funcs->set_safe_mode(adev, xcc_id);
+    if ((adev->pdev && adev->pdev->rlc_safe_mode_err != 0) ||
+        (a && __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE))) {
+        adev->gfx.rlc.in_safe_mode[xcc_id] = false;
+        if (adev->pdev && adev->pdev->rlc_safe_mode_err == 0) {
+            adev->pdev->rlc_safe_mode_err = -ETIMEDOUT;
+        }
+        return;
+    }
+    adev->gfx.rlc.in_safe_mode[xcc_id] = true;
 }
 
 void amdgpu_gfx_rlc_exit_safe_mode(struct amdgpu_device *adev, int xcc_id)
@@ -446,15 +480,30 @@ void amdgpu_gfx_rlc_exit_safe_mode(struct amdgpu_device *adev, int xcc_id)
     if (!adev->gfx.rlc.in_safe_mode[xcc_id]) {
         return;
     }
-    if (!adev->gfx.rlc.funcs || !adev->gfx.rlc.funcs->is_rlc_enabled ||
-        !adev->gfx.rlc.funcs->is_rlc_enabled(adev)) {
-        return;
-    }
-    if ((adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) != 0u &&
+    if (adev->gfx.rlc.funcs && adev->gfx.rlc.funcs->is_rlc_enabled &&
+        adev->gfx.rlc.funcs->is_rlc_enabled(adev) &&
+        (adev->cg_flags & (AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG | AMD_CG_SUPPORT_GFX_3D_CGCG)) != 0u &&
         adev->gfx.rlc.funcs->unset_safe_mode) {
         adev->gfx.rlc.funcs->unset_safe_mode(adev, xcc_id);
-        adev->gfx.rlc.in_safe_mode[xcc_id] = false;
     }
+    adev->gfx.rlc.in_safe_mode[xcc_id] = false;
+}
+
+/* M5 Rev 4 (M2/M6): validate GC topology bounds & divisors before CU/MQD initialization. */
+int nagi_phx_gfx_validate_topology(const struct amdgpu_device *adev)
+{
+    if (!adev) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (adev->gfx.config.max_shader_engines == 0u || adev->gfx.config.max_shader_engines > 8u ||
+        adev->gfx.config.max_sh_per_se == 0u || adev->gfx.config.max_sh_per_se > 4u ||
+        adev->gfx.config.max_cu_per_sh == 0u || adev->gfx.config.max_cu_per_sh > 16u ||
+        adev->gfx.config.max_backends_per_se == 0u || adev->gfx.config.max_backends_per_se > 8u ||
+        adev->gfx.config.max_texture_channel_caches == 0u ||
+        adev->gfx.config.max_texture_channel_caches > 32u) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    return NAGI_PHX_OK;
 }
 
 /* ---- M5 C4: Cleaner Shader BO lifecycle (matches Linux v7.3 amdgpu_gfx.c:2467-2500) ---- */
@@ -973,10 +1022,12 @@ int amdgpu_gfx_enable_kgq(struct amdgpu_device *adev, int xcc_id)
     if (!kiq->pmf || !kiq->pmf->kiq_map_queues) {
         return -EINVAL;
     }
+    mutex_lock(&a->kiq_producer_mutex);
     spin_lock(&kiq->ring_lock);
     r = amdgpu_ring_alloc(kiq_ring, kiq->pmf->map_queues_size * (unsigned)adev->gfx.num_gfx_rings);
     if (r != 0) {
         spin_unlock(&kiq->ring_lock);
+        mutex_unlock(&a->kiq_producer_mutex);
         return r;
     }
     for (i = 0; i < adev->gfx.num_gfx_rings; i++) {
@@ -984,9 +1035,12 @@ int amdgpu_gfx_enable_kgq(struct amdgpu_device *adev, int xcc_id)
         kiq->pmf->kiq_map_queues(kiq_ring, &adev->gfx.gfx_ring[j]);
     }
     amdgpu_ring_commit(kiq_ring);
-    /* M5 C9: release kiq->ring_lock BEFORE PASSIVE-only amdgpu_ring_test_helper! */
+    /* M5 C9/M6(H9): drop kiq->ring_lock BEFORE PASSIVE-only amdgpu_ring_test_helper,
+     * while holding PASSIVE kiq_producer_mutex across commit + scratch test! */
     spin_unlock(&kiq->ring_lock);
-    return amdgpu_ring_test_helper(kiq_ring);
+    r = amdgpu_ring_test_helper(kiq_ring);
+    mutex_unlock(&a->kiq_producer_mutex);
+    return r;
 }
 
 int amdgpu_gfx_disable_kgq(struct amdgpu_device *adev, int xcc_id)
@@ -1032,17 +1086,21 @@ int amdgpu_gfx_enable_kcq(struct amdgpu_device *adev, int xcc_id)
         kiq = &adev->gfx.kiq[xcc_id];
         kiq_ring = &kiq->ring;
         if (!adev->enable_uni_mes && kiq->pmf && kiq->pmf->kiq_set_resources && kiq_ring->ring) {
+            /* M5 Rev 4 (M6/H9): serialize KIQ resource commit through scratch test under
+             * PASSIVE_LEVEL kiq_producer_mutex (dropping kiq->ring_lock before test_helper). */
+            mutex_lock(&a->kiq_producer_mutex);
             spin_lock(&kiq->ring_lock);
             r = amdgpu_ring_alloc(kiq_ring, kiq->pmf->set_resources_size);
             if (r != 0) {
                 spin_unlock(&kiq->ring_lock);
+                mutex_unlock(&a->kiq_producer_mutex);
                 return r;
             }
             kiq->pmf->kiq_set_resources(kiq_ring, ~0ULL);
             amdgpu_ring_commit(kiq_ring);
-            /* M5 C9: drop kiq->ring_lock BEFORE PASSIVE-only amdgpu_ring_test_helper! */
             spin_unlock(&kiq->ring_lock);
             r = amdgpu_ring_test_helper(kiq_ring);
+            mutex_unlock(&a->kiq_producer_mutex);
             if (r != 0) {
                 return r;
             }
@@ -1281,7 +1339,7 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev, struct amdgpu_ring 
     NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     unsigned int num_hung = 0u;
     bool use_mmio;
-    int r = 0, end_r = 0;
+    int r = 0, resume_r = 0, end_r = 0;
 
     (void)uq;
     (void)faulty_queue_input;
@@ -1291,15 +1349,26 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev, struct amdgpu_ring 
     if (nagi_phx_require_irql(a, "amdgpu_gfx_reset_mes_compute", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return NAGI_PHX_ERR_IRQL;
     }
-    /* M5 H2: KCQ reset on GC 11.0.1 uses MMIO + suspend/resume path (use_mmio_for_reset = true). */
+    /* M5 Rev 4 (H1/H2): KCQ reset on GC 11.0.1 requires MES suspend/resume (fw >= 0x63)
+     * and MMIO queue reset (pipe fallback disabled; Mode 2 escalates on failure). */
     use_mmio = adev->gfx.mec.use_mmio_for_reset;
     mutex_lock(&adev->gfx.mec.reset_mutex);
 
     r = nagi_phx_mes_suspend(adev, 0u);
-    if (r != 0 && adev->gfx.mec.mes_hung_db_array) {
+    if (r == -EOPNOTSUPP) {
+        /* Firmware < 0x63 does not support suspend_all_gangs; fail closed immediately. */
+        mutex_unlock(&adev->gfx.mec.reset_mutex);
+        return r;
+    }
+    if (r != 0) {
+        if (!adev->gfx.mec.mes_hung_db_array) {
+            r = -EINVAL;
+            goto out_resume;
+        }
         r = nagi_phx_mes_detect_and_reset_hung_queues(adev, AMDGPU_RING_TYPE_COMPUTE, true,
                                                       &num_hung, adev->gfx.mec.mes_hung_db_array, 0u);
         if (r != 0) {
+            /* Command-channel loss: do NOT attempt queue reset; try resume and fail closed. */
             goto out_resume;
         }
         if (hung_queue_count) {
@@ -1311,8 +1380,13 @@ int amdgpu_gfx_reset_mes_compute(struct amdgpu_device *adev, struct amdgpu_ring 
     }
 
 out_resume:
-    (void)amdgpu_mes_resume(adev, 0u);
-    if (ring && r == 0) {
+    /* M5 Rev 4 (H1/H2): strictly check amdgpu_mes_resume() return value! If resume fails,
+     * NEVER call amdgpu_ring_reset_helper_end() / restart scheduler. */
+    resume_r = amdgpu_mes_resume(adev, 0u);
+    if (resume_r != 0 && r == 0) {
+        r = resume_r;
+    }
+    if (ring && r == 0 && resume_r == 0) {
         end_r = amdgpu_ring_reset_helper_end(ring, guilty_fence);
         if (end_r != 0) {
             r = end_r;
@@ -1506,10 +1580,14 @@ int amdgpu_mes_init(struct amdgpu_device *adev)
     if (nagi_phx_require_irql(a, "amdgpu_mes_init", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return NAGI_PHX_ERR_IRQL;
     }
-    /* M5 C8: enforce non-colliding MES dynamic doorbell aperture strictly past max_assignment
-     * and inside BAR2 length. */
+    /* M5 Rev 4 (M1): enforce Vega10+ full-page MES doorbell reservation:
+     * 4 KiB-aligned db_start_dw_offset (>= 2048 dwords = 0x2000 B after paging page),
+     * strictly past max_assignment, with a full 4 KiB MES page (5 aggregated pairs at
+     * db_start + 0..8 step 2) completely inside BAR2 length! */
     if (adev->mes.db_start_dw_offset <= adev->doorbell_index.max_assignment ||
-        (((uint64_t)adev->mes.db_start_dw_offset + 16ULL) * 4ULL) > a->inv.bar2_doorbell_len) {
+        adev->mes.db_start_dw_offset < 2048u ||
+        (adev->mes.db_start_dw_offset & 0x3FFu) != 0u ||
+        (((uint64_t)adev->mes.db_start_dw_offset * 4ULL) + 4096ULL) > a->inv.bar2_doorbell_len) {
         return -EINVAL;
     }
 
@@ -1732,8 +1810,9 @@ int nagi_phx_mes_suspend(struct amdgpu_device *adev, u32 xcc_id)
     if (!adev || !adev->mes.funcs || !adev->mes.funcs->suspend_gang) {
         return -EINVAL;
     }
+    /* M5 Rev 4 (H2/H3): fail closed with -EOPNOTSUPP when MES fw rev < 0x63 (NEVER 0!). */
     if (!phx_mes_suspend_resume_all_supported(adev)) {
-        return 0;
+        return -EOPNOTSUPP;
     }
     memset(&input, 0, sizeof(input));
     input.suspend_all_gangs = true;
@@ -1755,8 +1834,9 @@ int amdgpu_mes_resume(struct amdgpu_device *adev, u32 xcc_id)
     if (nagi_phx_require_irql(a, "amdgpu_mes_resume", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return NAGI_PHX_ERR_IRQL;
     }
+    /* M5 Rev 4 (H2/H3): fail closed with -EOPNOTSUPP when MES fw rev < 0x63 (NEVER 0!). */
     if (!phx_mes_suspend_resume_all_supported(adev)) {
-        return 0;
+        return -EOPNOTSUPP;
     }
     memset(&input, 0, sizeof(input));
     input.resume_all_gangs = true;
@@ -1786,7 +1866,29 @@ int amdgpu_mes_rs64mem_setup_bitmaps(struct amdgpu_mes *mes)
     return 0;
 }
 
-void amdgpu_mes_validate_fw_version(struct amdgpu_device *adev) { (void)adev; }
+/* M5 Rev 4 (H2/H3): validate MES scheduler firmware version thresholds (0x47, 0x52, 0x60, 0x63)
+ * and fail closed via adev->pdev->mes_fw_ver_err when required legacy-map support (< 0x47) is absent. */
+void amdgpu_mes_validate_fw_version(struct amdgpu_device *adev)
+{
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
+    uint32_t rev;
+    if (!a || !adev) {
+        return;
+    }
+    rev = adev->mes.sched_version & AMDGPU_MES_VERSION_MASK;
+    a->mes_cap_legacy_map = (rev >= 0x47u);
+    a->mes_cap_hw_rsrc_1 = (rev >= 0x52u);
+    a->mes_cap_remove_after_reset = (rev >= 0x60u);
+    a->mes_cap_suspend_resume = (rev >= 0x63u);
+    if (adev->enable_mes && rev < 0x47u) {
+        if (adev->pdev) {
+            adev->pdev->mes_fw_ver_err = -EOPNOTSUPP;
+        }
+        nagi_phx_log(a, 3u, "amdgpu_mes_validate_fw_version: MES sched fw < 0x47 unsupported");
+    } else if (adev->pdev) {
+        adev->pdev->mes_fw_ver_err = 0;
+    }
+}
 
 int nagi_phx_mes_map_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring *ring, uint32_t xcc_id)
 {
@@ -1794,6 +1896,9 @@ int nagi_phx_mes_map_legacy_queue(struct amdgpu_device *adev, struct amdgpu_ring
     int r;
     if (!adev || !ring || !ring->funcs || !adev->mes.funcs || !adev->mes.funcs->map_legacy_queue) {
         return -EINVAL;
+    }
+    if ((adev->mes.sched_version & AMDGPU_MES_VERSION_MASK) < 0x47u) {
+        return -EOPNOTSUPP;
     }
     memset(&input, 0, sizeof(input));
     input.xcc_id = xcc_id;

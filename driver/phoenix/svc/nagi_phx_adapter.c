@@ -521,6 +521,18 @@ bool nagi_phx_range_conflicts_reserved(const NagiPhxInventory *inv, uint64_t sta
     return false;
 }
 
+static bool pa_extent_fits_44bit(uint64_t addr, uint64_t size)
+{
+    const uint64_t limit_44 = (1ULL << 44);
+    if (size == 0ULL || range_overflows_u64(addr, size)) {
+        return false;
+    }
+    if (addr >= limit_44) {
+        return false;
+    }
+    return size <= (limit_44 - addr);
+}
+
 static bool pa_extent_fits_48bit(uint64_t addr, uint64_t size)
 {
     const uint64_t limit_48 = (1ULL << 48);
@@ -591,11 +603,21 @@ static int validate_m4_memory_extents(const NagiPhxInventory *inv, bool strict)
             return NAGI_PHX_ERR_OVERFLOW;
         }
         req_pd_bytes = pte_count * 8ULL;
-        if (inv->gart_pd_addr == 0ULL ||
-            (inv->gart_pd_addr & 0xFFFF000000000FFFULL) != 0ULL ||
-            inv->gart_pd_size < req_pd_bytes ||
-            !pa_extent_fits_48bit(inv->gart_pd_addr, inv->gart_pd_size)) {
-            return NAGI_PHX_ERR_INVALID;
+        if (inv->gart_pd_in_system) {
+            /* C-328: system-memory GART PD strictly bounded to 44-bit DMA (< 1ULL << 44). */
+            if (inv->gart_pd_addr == 0ULL ||
+                (inv->gart_pd_addr & 0xFFFFF00000000FFFULL) != 0ULL ||
+                inv->gart_pd_size < req_pd_bytes ||
+                !pa_extent_fits_44bit(inv->gart_pd_addr, inv->gart_pd_size)) {
+                return NAGI_PHX_ERR_INVALID;
+            }
+        } else {
+            if (inv->gart_pd_addr == 0ULL ||
+                (inv->gart_pd_addr & 0xFFFF000000000FFFULL) != 0ULL ||
+                inv->gart_pd_size < req_pd_bytes ||
+                !pa_extent_fits_48bit(inv->gart_pd_addr, inv->gart_pd_size)) {
+                return NAGI_PHX_ERR_INVALID;
+            }
         }
         /* When GART PD resides in VRAM (not system DMA), inv->gart_pd_addr is a VRAM PA
          * (programmed verbatim into CONTEXT0_PAGE_TABLE_BASE_ADDR), whereas vram_start,
@@ -629,14 +651,15 @@ static int validate_m4_memory_extents(const NagiPhxInventory *inv, bool strict)
         }
     }
 
-    if (inv->dummy_page_pa != 0ULL && (inv->dummy_page_pa & 0xFFFF000000000FFFULL) != 0ULL) {
+    /* C-328: dummy page is system-memory DMA, strictly bounded to 44-bit PA (< 1ULL << 44). */
+    if (inv->dummy_page_pa != 0ULL && (inv->dummy_page_pa & 0xFFFFF00000000FFFULL) != 0ULL) {
         return NAGI_PHX_ERR_INVALID;
     }
     if (check_dummy) {
         if (inv->dummy_page_pa == 0ULL ||
-            (inv->dummy_page_pa & 0xFFFF000000000FFFULL) != 0ULL ||
+            (inv->dummy_page_pa & 0xFFFFF00000000FFFULL) != 0ULL ||
             inv->dummy_page_size < 4096ULL ||
-            !pa_extent_fits_48bit(inv->dummy_page_pa, inv->dummy_page_size)) {
+            !pa_extent_fits_44bit(inv->dummy_page_pa, inv->dummy_page_size)) {
             return NAGI_PHX_ERR_INVALID;
         }
     }
@@ -843,9 +866,12 @@ int nagi_phx_validate_inventory(const NagiPhxInventory *inv)
         inv->vm_max_pfn > (1ULL << 36)) {
         return NAGI_PHX_ERR_INVALID;
     }
-    /* When GART PD PA is supplied, enforce GFX11 48-bit physical range & 4 KiB page-table alignment. */
-    if (inv->gart_pd_addr != 0ULL && (inv->gart_pd_addr & 0xFFFF000000000FFFULL) != 0ULL) {
-        return NAGI_PHX_ERR_INVALID;
+    /* When GART PD PA is supplied, enforce 44-bit system-DMA (C-328) or 48-bit VRAM PA & 4 KiB alignment. */
+    if (inv->gart_pd_addr != 0ULL) {
+        uint64_t bad_mask = inv->gart_pd_in_system ? 0xFFFFF00000000FFFULL : 0xFFFF000000000FFFULL;
+        if ((inv->gart_pd_addr & bad_mask) != 0ULL) {
+            return NAGI_PHX_ERR_INVALID;
+        }
     }
     /* Fail-closed MSI state check: reject LINE_OR_INVALID AND any undefined enum value (e.g. 3). */
     if (inv->msi_count_state != NAGI_PHX_MSI_COUNT_UNKNOWN &&
@@ -891,8 +917,16 @@ int nagi_phx_validate_m4_inventory(const NagiPhxInventory *inv)
             return NAGI_PHX_ERR_INVALID;
         }
     }
-    /* BAR2 must cover the full SOC21 doorbell assignment table through max_assignment (0x320 * 4 + 8 = 0xC88 B). */
-    min_bar2_bytes = ((uint64_t)(AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT << 1) * 4ULL) + 8ULL;
+    /* M5 Rev 4 (M1): Vega10+ full-page doorbell reservation:
+     * Static table through max_assignment (0x320 dwords = 3200 B) + 1 paging page (4096 B),
+     * rounded up to 4 KiB -> 8192 B (0x2000 B = 2048 dwords), + 1 full 4 KiB MES page = 12288 B (0x3000 B)! */
+    if (inv->enable_mes) {
+        uint64_t static_bytes = ((uint64_t)(AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT << 1) + 1ULL) * 4ULL;
+        uint64_t mes_page_start = ((static_bytes + 4096ULL) + 4095ULL) & ~4095ULL;
+        min_bar2_bytes = mes_page_start + 4096ULL; /* 12288 B (0x3000) */
+    } else {
+        min_bar2_bytes = ((uint64_t)(AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT << 1) * 4ULL) + 8ULL;
+    }
     if (inv->bar2_doorbell_len < min_bar2_bytes) {
         return NAGI_PHX_ERR_INVALID;
     }
@@ -1060,7 +1094,11 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     adev->gfx.config.sc_prim_fifo_size_backend = 0x100u;
     adev->gfx.config.sc_hiz_tile_fifo_size = 0x80u;
     adev->gfx.config.sc_earlyz_tile_fifo_size = 0x300u;
-    adev->gfx.config.gb_addr_config = 0x00000242u;
+    /* M5 Rev 4 (M2): do NOT mask live regGB_ADDR_CONFIG == 0 with a hardcoded fallback in M5 mode! */
+    adev->gfx.config.gb_addr_config = inv->enable_m5_runtime ? 0u : 0x00000242u;
+    adev->cg_flags = AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG;
+    a->chip_family = 148u; /* AMDGPU_FAMILY_PHX (GC 11.0.1) */
+    a->external_rev_id = 0u; /* Populated from live NBIO 7.7 strap in STEP_NBIO */
     adev->gfx.config.gb_addr_config_fields.num_pipes = 4u;
     adev->gfx.config.gb_addr_config_fields.num_rb_per_se = 4u;
     adev->gfx.config.gb_addr_config_fields.num_se = 1u;
@@ -1107,12 +1145,19 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
         adev->mes.ring_lock[i].owner = a;
     }
     mutex_init(&a->pci_dev.mes_ring_mutex);
+    mutex_init(&a->mqd_prop_mutex);
+    mutex_init(&a->kiq_producer_mutex);
+    mutex_init(&a->queue_submit_mutex[0]);
+    mutex_init(&a->queue_submit_mutex[1]);
+    mutex_init(&a->queue_submit_mutex[2]);
     mutex_init(&adev->srbm_mutex);
     mutex_init(&adev->mes.mutex_hidden);
     mutex_init(&adev->gfx.mec.reset_mutex);
     mutex_init(&adev->enforce_isolation_mutex);
     /* Pre-bind adapter-embedded workitems so schedule_work/schedule_delayed_work from IRQ
      * .process DPCs resolve their owning adapter directly with zero thread-scope dependency. */
+    a->vm_fault_work.owner = a;
+    a->vm_fault_work.func = nagi_phx_vm_fault_work_handler;
     adev->irq.ih1_work.owner = a;
     adev->irq.ih2_work.owner = a;
     adev->irq.ih_soft_work.owner = a;
@@ -1198,14 +1243,19 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     adev->doorbell_index.max_assignment      = AMDGPU_NAVI10_DOORBELL_MAX_ASSIGNMENT << 1;
     adev->doorbell_index.sdma_doorbell_range = 20u;
 
-    /* Populate BAR2 doorbell geometry and place MES dynamic doorbells strictly past max_assignment (M5 C8). */
+    /* Populate BAR2 doorbell geometry with Vega10+ full-page MES reservation (M5 Rev 4 M1):
+     * static table (0..0x320) + 1 paging page -> align 4 KiB = 8192 B (0x800 = 2048 dwords)
+     * + 1 full 4 KiB MES page = 12288 B (0x3000 B); 5 MES aggregated doorbells at 2048..2056 step 2. */
     adev->doorbell.base = inv->bar2_doorbell_start;
     adev->doorbell.size = (size_t)inv->bar2_doorbell_len;
     adev->doorbell.num_kernel_doorbells =
         (inv->bar2_doorbell_len >= 0x40000000ULL) ? 0x10000000u : (u32)(inv->bar2_doorbell_len / 4ULL);
-    adev->mes.db_start_dw_offset = (inv->bar2_doorbell_len >= 0x2000ULL)
-                                       ? 0x400u /* 4 KiB-aligned, strictly > max_assignment (0x320) */
-                                       : ((adev->doorbell_index.max_assignment + 2u) & ~1u);
+    {
+        uint64_t static_bytes = ((uint64_t)adev->doorbell_index.max_assignment + 1ULL) * 4ULL;
+        uint64_t mes_page_start = ((static_bytes + 4096ULL) + 4095ULL) & ~4095ULL;
+        a->mes_doorbell_reserved_bytes = (uint32_t)(mes_page_start + 4096ULL); /* 12288 B */
+        adev->mes.db_start_dw_offset = (u32)(mes_page_start / 4ULL);           /* 2048 dwords (0x800) */
+    }
 
     /* Populate adapter IP block registry (M5 C6) so amdgpu_device_ip_get_ip_block(MES) succeeds. */
     {
@@ -1401,7 +1451,16 @@ int nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out
     if (out_cfg->ip_discovery_version == 0u) {
         out_cfg->ip_discovery_version = 0x0B0001u;
     }
-    out_cfg->gb_addr_config = adev->gfx.config.gb_addr_config ? adev->gfx.config.gb_addr_config : 0x00000242u;
+    if (adapter->inv.enable_m5_runtime && adapter->started && adev->gfx.config.gb_addr_config == 0u) {
+        /* M5 Rev 4 (M2): never mask live regGB_ADDR_CONFIG == 0 with a hardcoded fallback! */
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    out_cfg->gb_addr_config = adev->gfx.config.gb_addr_config;
+    out_cfg->family = adapter->chip_family;
+    out_cfg->external_rev = adapter->external_rev_id;
+    out_cfg->max_submitted_ibs_gfx = 16u;
+    out_cfg->max_submitted_ibs_compute = 16u;
+    out_cfg->mes_doorbell_reserved_bytes = adapter->mes_doorbell_reserved_bytes;
     out_cfg->vmid_mask_driver = 0x00FAu; /* VMIDs 1, 3..7 (0=GART, 2 reserved, 8..15 MES) */
     out_cfg->num_se = adev->gfx.config.max_shader_engines;
     out_cfg->num_sa_per_se = adev->gfx.config.max_sh_per_se;
