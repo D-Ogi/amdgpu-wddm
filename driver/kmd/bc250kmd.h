@@ -882,7 +882,7 @@ void GuardLabReadCpuVisibleOnDemand(_In_ PDRIVER_OBJECT DriverObject);
 void GuardLabReadAllocLog(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardLabAllocLogMiB(void);
 // Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
-// PnP entry leaves a file with its hardware accesses.
+// PnP entry leaves a file with its hardware accesses, or a line in the log that says why there is none.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
 // Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
 // Success only when all the bytes are written. Where the end of a write cannot come, above PASSIVE_LEVEL and with all

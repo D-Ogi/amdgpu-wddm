@@ -91,6 +91,9 @@ Use it also to prove that a first start writes nothing outside of its list.
 
 - Set the REG_DWORD value `LabAccessRecord` to 1 in the `Parameters` key of the driver service. Then start Windows again.
 - The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
+- Only one recording can be open. A call that comes while another one records has no file. Its accesses are in the open recording.
+- A call can also have no file, or a file that is not complete. The causes are no memory for the recording, an error of the file system, and a thread that stays in the recorder.
+- In all these cases, the driver log has a line with the prefix `access:` that gives the cause.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
 - The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.

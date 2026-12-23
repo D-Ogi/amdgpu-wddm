@@ -5,7 +5,7 @@
 // pnp.c, and writes what it did to a file in the Logs folder of the driver (guard.c GuardKeepBinary).
 // One device life leaves the files add, start, stop and remove. A failed start that stops the device, and a remove
 // that does so, have the stop in their own file. While one recording is open, another entry gets no file, and its
-// accesses are in the open one.
+// accesses are in the open one. The log then has a line about it.
 //
 // LabAccessRecord (REG_DWORD, Parameters, read at DriverEntry): 1 records. Any other value: each access passes
 // through with one test, and no file is written. It is a switch for one trial, and the trial takes the files away.
@@ -258,19 +258,23 @@ void AccessRecordEnable(ULONG Value)
     g_LabAccessRecord = Value == 1;
 }
 
-// TRUE: this entry owns the recording and must end it.
-static BOOLEAN RecordingBegin(void)
+// TRUE: this entry owns the recording and must end it. With the switch on, an entry without a file has a line in the log.
+static BOOLEAN RecordingBegin(const char* Entry)
 {
     LARGE_INTEGER frequency, now;
     KIRQL irql;
     ULONG i;
 
-    if (!g_LabAccessRecord || InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0) return FALSE;
+    if (!g_LabAccessRecord) return FALSE;
+    if (InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0) {
+        GuardLog("access: no recording of %s, another one has the buffer", Entry);
+        return FALSE;
+    }
     g_Access.Records = (BC250_ACCESS_RECORD*)ExAllocatePool2(POOL_FLAG_NON_PAGED,
         (SIZE_T)BC250_ACCESS_CAPACITY * sizeof(BC250_ACCESS_RECORD), BC250_TAG);
     if (g_Access.Records == NULL) {
         InterlockedExchange(&g_Access.Busy, 0);
-        GuardLog("access: no memory for a recording");
+        GuardLog("access: no recording of %s, no memory for it", Entry);
         return FALSE;
     }
     g_Access.Next = g_Access.Lost = 0;
@@ -348,7 +352,7 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
 
 NTSTATUS AccessAddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_ PVOID* MiniportDeviceContext)
 {
-    BOOLEAN opened = RecordingBegin();
+    BOOLEAN opened = RecordingBegin("add");
     NTSTATUS status;
 
     status = Bc250AddDevice(PhysicalDeviceObject, MiniportDeviceContext);
@@ -377,7 +381,7 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
         g_Access.Given.DxgkCbWriteDeviceSpace = SpaceWrite;
         DxgkInterface = &g_Access.Given;
     }
-    opened = RecordingBegin();
+    opened = RecordingBegin("start");
     status = Bc250StartDevice(MiniportDeviceContext, DxgkStartInfo, DxgkInterface, NumberOfVideoPresentSources,
                               NumberOfChildren);
     if (opened) RecordingEnd("start", status);
@@ -386,7 +390,7 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
 
 NTSTATUS AccessStopDevice(_In_ const PVOID MiniportDeviceContext)
 {
-    BOOLEAN opened = RecordingBegin();
+    BOOLEAN opened = RecordingBegin("stop");
     NTSTATUS status;
 
     status = Bc250StopDevice(MiniportDeviceContext);
@@ -396,7 +400,7 @@ NTSTATUS AccessStopDevice(_In_ const PVOID MiniportDeviceContext)
 
 NTSTATUS AccessRemoveDevice(_In_ const PVOID MiniportDeviceContext)
 {
-    BOOLEAN opened = RecordingBegin();
+    BOOLEAN opened = RecordingBegin("remove");
     NTSTATUS status;
 
     status = Bc250RemoveDevice(MiniportDeviceContext);
@@ -408,7 +412,7 @@ NTSTATUS AccessStopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevic
                                                         _In_ D3DDDI_VIDEO_PRESENT_TARGET_ID TargetId,
                                                         _Out_ PDXGK_DISPLAY_INFORMATION DisplayInfo)
 {
-    BOOLEAN opened = RecordingBegin();
+    BOOLEAN opened = RecordingBegin("release");
     NTSTATUS status;
 
     status = Bc250StopDeviceAndReleasePostDisplayOwnership(MiniportDeviceContext, TargetId, DisplayInfo);

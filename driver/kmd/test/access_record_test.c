@@ -411,7 +411,12 @@ static void ReadOne(void) { (void)READ_REGISTER_ULONG(&mapped[2]); }
 static void Unmap(void) { ReadOne(); MmUnmapIoSpace((PVOID)mapped, 0x80000); }
 static void FailedStart(void) { MapBar5(); ReadOne(); Bc250StopDevice(NULL); }
 static void RemoveWithStop(void) { Bc250StopDevice(NULL); }
-static void EntryInside(void) { MapBar5(); (void)AccessStopDevice(NULL); ReadOne(); }
+static void EntryInside(void)
+{
+    MapBar5(); (void)AccessStopDevice(NULL);
+    CHECK(strstr(lastLog, "access: no recording of stop") != NULL);
+    ReadOne();
+}
 
 static DXGKRNL_INTERFACE interfaceOfWindows;
 static ULONG sources, children;
@@ -610,6 +615,7 @@ static void Failures(void)
     ForgetFiles();
     poolFails = TRUE; startBody = EveryForm; storesTotal = 0;
     CHECK(Start() == STATUS_SUCCESS && storesTotal == 5 && fileCount == 0);
+    CHECK(strstr(lastLog, "access: no recording of start") != NULL);
     poolFails = FALSE; stopBody = Unmap; AccessStopDevice(NULL); stopBody = NULL;
     CHECK(fileCount == 1);
 }
@@ -813,7 +819,7 @@ static void StuckWriter(void)
     CHECK(!freedUnderWriter && frees == 0 && strstr(lastLog, "no more recordings") != NULL);
     /* The buffer is still in use, so the next entry must not take it, and an unload must not free it. */
     startBody = NULL;
-    CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && strstr(lastLog, "access: no recording of start") != NULL);
     AccessUnload();
     CHECK(!freedUnderWriter && frees == 0 && unloads == 1);
     unloadBody = LetGo; AccessUnload(); unloadBody = NULL;      /* pnp.c joins the threads of the driver there */
