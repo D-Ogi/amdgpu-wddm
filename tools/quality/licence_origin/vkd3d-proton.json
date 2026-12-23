@@ -1,16 +1,16 @@
 {
  "base": "f5210c14b390d2d8000f5d234a3e4d97b3e6d415",
- "head": "d88bd15767c01cdb7a57d2bd3b4ea79b7c7480e2",
+ "head": "6d7381805178286c174ef050cc9cdf3b164d2cfe",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
   "f5210c14b390": 1950
  },
- "added": 157,
+ "added": 160,
  "changed": 63,
  "counts": {
-  "ours": 141,
+  "ours": 144,
   "mixed": 79
  },
  "files": {
@@ -35,6 +35,15 @@
    "last_change": "2026-09-30",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
+  },
+  ".gitmodules.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
   },
   "CONTRIBUTING-amdgpu-wddm.md": {
    "state": "added",
@@ -1748,6 +1757,15 @@
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
+  "tests/shaders/rt/headers/omm.h.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
   "tests/shaders/rt/headers/omm_rq.h": {
    "state": "changed",
    "authors": [
@@ -1758,6 +1776,15 @@
    "last_change": "2026-10-25",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/shaders/rt/headers/omm_rq.h.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
   },
   "tests/shaders/rt/headers/omm_rq_legacy.h": {
    "state": "added",

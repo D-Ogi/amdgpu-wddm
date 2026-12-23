@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "14ffbcbf024b09167b9defac43cfffdd1fd28d06",
+ "head": "e575da30fe169bf80f896bd827c63d05137180fd",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -10,7 +10,7 @@
  ],
  "counts": {
   "ours": 5570,
-  "mixed": 78,
+  "mixed": 79,
   "foreign": 120
  },
  "files": {
@@ -106,8 +106,9 @@
   },
   "REUSE.toml": {
    "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
+   "class": "mixed",
+   "reason": "a comment names the source of a block and its terms: PROVENANCE.md. [[annotations]] Copies of the licence texts of other pr",
+   "licence": "MIT"
   },
   "SECURITY.md": {
    "state": "tracked",
@@ -21124,6 +21125,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/licence_origin/dxbc-spirv.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/licence_origin/dxil-spirv-overrides.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

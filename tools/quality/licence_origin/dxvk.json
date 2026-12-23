@@ -1,16 +1,16 @@
 {
  "base": "104cf5c72298db77b12e86bb5159b1b6c077c1dc",
- "head": "ea02acd8e69a4d06b5bef294c19acd539272f0f7",
+ "head": "1f98b18175b12fc62cb3d129a370f82e5348ced0",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
   "104cf5c72298": 579
  },
- "added": 37,
+ "added": 38,
  "changed": 91,
  "counts": {
-  "ours": 36,
+  "ours": 37,
   "mixed": 92
  },
  "files": {
@@ -36,6 +36,15 @@
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
+  },
+  ".gitmodules.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
   },
   "CONTRIBUTING-amdgpu-wddm.md": {
    "state": "added",
