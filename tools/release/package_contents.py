@@ -85,6 +85,10 @@ def package_rule(path: str) -> tuple[str, str]:
     for prefix, role, licence in rules:
         if path.startswith(prefix):
             return role, licence
+    if path == "../setup.exe":
+        return "the setup window of this release", ""
+    if path == "../setup.exe.config":
+        return "the settings of the setup window", ""
     if path == "CONTENTS.md":
         return "the table of this package", ""
     if path == "manifest.json":
@@ -232,7 +236,9 @@ def rows_of(sources: dict, manifest: dict, data: dict,
         out.append({
             "path": path,
             "role": role,
-            "version": "",
+            # A file of the package that has no version of its own goes out with the package, so
+            # the version of the package is its version. A dash said nothing to a reader.
+            "version": manifest.get("version", ""),
             "licence": licence,
             "repo": recipe.get("repo", ""),
             "commit": recipe.get("commit", ""),
@@ -245,10 +251,26 @@ def rows_of(sources: dict, manifest: dict, data: dict,
     for late in ("CONTENTS.md", "manifest.json"):
         if late in seen:
             continue
-        out.append({"path": late, "role": package_rule(late)[0], "version": "",
+        out.append({"path": late, "role": package_rule(late)[0],
+                    "version": manifest.get("version", ""),
                     "licence": data["identifier"][data["repo"]["main"]["ours"]],
                     "repo": recipe.get("repo", ""), "commit": recipe.get("commit", ""),
                     "sha256": "", "in_package": True})
+
+    # The files of the top folder of the unpacked release, beside this one. The setup window is
+    # what a reader starts, so the table of the package names it and the settings beside it. Their
+    # path begins with `../`, which is where a reader of this folder finds them.
+    setup = manifest.get("setup") or {}
+    for record in (setup, setup.get("config") or {}):
+        name = str(record.get("file", ""))
+        if not name:
+            continue
+        path = "../" + name
+        out.append({"path": path, "role": package_rule(path)[0],
+                    "version": manifest.get("version", ""),
+                    "licence": data["identifier"][data["repo"]["main"]["ours"]],
+                    "repo": recipe.get("repo", ""), "commit": recipe.get("commit", ""),
+                    "sha256": str(record.get("sha256", "")), "in_package": True})
     return out, problems
 
 
@@ -267,6 +289,8 @@ def document(sources: dict, manifest: dict, data: dict, flavour: str) -> tuple[s
                  "table of this document names the source of each text.")
     lines.append("`THIRD-PARTY.md` names the code of other projects inside these files and the "
                  "terms of that code.")
+    lines.append("A path that begins with `../` lies in the top folder of the unpacked release, "
+                 "beside the folder that this document is in.")
     lines.append("")
     lines.append("| File | Role | Version | Licence | Built from |")
     lines.append("|---|---|---|---|---|")
@@ -357,6 +381,20 @@ def link_check(package: Path) -> list[str]:
     return problems
 
 
+def file_of(package: Path, path: str) -> Path:
+    """Where a path of the table lies. A path that begins with `../` is in the top folder."""
+    if path.startswith("../"):
+        return package.parent / path[3:].replace("/", "\\")
+    return package / path.replace("/", "\\")
+
+
+def top_files(manifest: dict) -> list[str]:
+    """The paths of the table for the files of the top folder of the unpacked release."""
+    setup = manifest.get("setup") or {}
+    return ["../" + str(record.get("file", ""))
+            for record in (setup, setup.get("config") or {}) if record.get("file")]
+
+
 def check(package: Path, contents: Path) -> list[str]:
     """Every link of the document, without the network."""
     problems: list[str] = link_check(package)
@@ -384,6 +422,9 @@ def check(package: Path, contents: Path) -> list[str]:
     expected |= {entry["path"] for entry in manifest.get("files", [])
                  if not entry["path"].startswith("licenses/")}
     expected.add("manifest.json")
+    # The setup window and the settings beside it: manifest.json names them, and they lie in the
+    # top folder of the unpacked release, outside the folder that the rest of the manifest holds.
+    expected |= set(top_files(manifest))
 
     seen = set()
     for line in text.splitlines():
@@ -400,9 +441,10 @@ def check(package: Path, contents: Path) -> list[str]:
                 seen.add(path)
                 continue
             seen.add(path)
-            if path not in known_components and path not in known_files and path != "manifest.json":
+            if (path not in known_components and path not in known_files
+                    and path != "manifest.json" and path not in top_files(manifest)):
                 problems.append(f"the row of {path} names a file that manifest.json does not hold")
-            elif not (package / path.replace("/", "\\")).is_file():
+            elif not file_of(package, path).is_file():
                 problems.append(f"the row of {path} names a file that the package does not hold")
             if (FOREIGN in line
                     and not third_party_names(package, path, source_of.get(path, ""))):

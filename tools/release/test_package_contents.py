@@ -113,9 +113,17 @@ MANIFEST = {
         {"path": "NOTICE", "sha256": "25", "size": 1},
         {"path": "CONTENTS.md", "sha256": "26", "size": 1},
     ],
+    # The setup window of the top folder of the unpacked release, and the settings beside it.
+    "setup": {"file": "setup.exe", "sha256": "77", "size": 1,
+              "config": {"file": "setup.exe.config", "sha256": "78", "size": 1}},
     "licenses": [
         {"file": "licenses/vkd3d-proton-LGPL-2.1.txt", "repository": "D-Ogi/vkd3d-proton",
          "path": "LICENSE", "ref": "d" * 40, "sha256": "44"},
+        # The two documents of this repository that the package carries in licenses/ as well.
+        {"file": "licenses/amdgpu-wddm-LICENSE.md", "repository": "amdgpu-wddm",
+         "path": "LICENSE.md", "ref": "f" * 40, "sha256": "45"},
+        {"file": "licenses/amdgpu-wddm-NOTICE.txt", "repository": "amdgpu-wddm",
+         "path": "NOTICE", "ref": "f" * 40, "sha256": "46"},
     ],
     "sources": {"kmd": "amdgpu-wddm at the release commit"},
 }
@@ -140,6 +148,10 @@ def a_package(root: Path, manifest: dict = None) -> Path:
         (files / entry["file"]).write_text("a licence text\n", encoding="utf-8")
     (files / "manifest.json").write_text(json.dumps(said), encoding="utf-8")
     (files / "THIRD-PARTY.md").write_text(THIRD_PARTY, encoding="utf-8")
+    # The top folder of the unpacked release, beside files/: what a reader starts.
+    for record in (said.get("setup") or {}, (said.get("setup") or {}).get("config") or {}):
+        if record.get("file"):
+            (root / record["file"]).write_bytes(b"x")
     return files
 
 
@@ -212,6 +224,41 @@ class TheTable(unittest.TestCase):
         text, _ = table(said)
         row = next(line for line in text.splitlines() if "amdgpu_wddm_radv.dll" in line)
         self.assertIn("PolyForm-Noncommercial-1.0.0", row, row)
+
+    def test_the_table_names_the_setup_window_of_the_top_folder(self):
+        """A reader starts setup.exe, and the table of the package must say what it is.
+
+        The window and the settings beside it lie in the top folder of the unpacked release, which
+        is outside the folder that manifest.json describes, so the table passed over both.
+        """
+        text, problems = table()
+        self.assertEqual(problems, [])
+        self.assertIn("| `../setup.exe` | the setup window of this release | 1.2.3 |", text)
+        self.assertIn("| `../setup.exe.config` | the settings of the setup window | 1.2.3 |", text)
+        self.assertIn("A path that begins with `../`", text)
+
+    def test_a_release_without_a_settings_file_names_the_window_alone(self):
+        said = json.loads(json.dumps(MANIFEST))
+        said["setup"].pop("config")
+        text, problems = table(said)
+        self.assertEqual(problems, [])
+        self.assertIn("| `../setup.exe` |", text)
+        self.assertNotIn("setup.exe.config", text)
+
+    def test_every_row_of_the_table_names_a_version(self):
+        """A dash in the version column said nothing: such a file goes out with the package."""
+        text, problems = table()
+        self.assertEqual(problems, [])
+        rows = [line for line in text.splitlines() if line.startswith("| `")]
+        dashes = [line for line in rows if line.split("|")[3].strip() == "-"]
+        self.assertEqual(dashes, [], "a row of the table has no version")
+        self.assertTrue(any("| 1.2.3 |" in line for line in rows))
+
+    def test_the_licence_table_names_the_two_documents_of_this_repository(self):
+        text, problems = table()
+        self.assertEqual(problems, [])
+        self.assertIn("| `licenses/amdgpu-wddm-LICENSE.md` | `amdgpu-wddm` `LICENSE.md` |", text)
+        self.assertIn("| `licenses/amdgpu-wddm-NOTICE.txt` | `amdgpu-wddm` `NOTICE` |", text)
 
     def test_a_file_of_the_package_that_no_record_names_stops_the_build(self):
         said = json.loads(json.dumps(MANIFEST))
@@ -372,6 +419,21 @@ class TheCheck(unittest.TestCase):
             return text.replace(row, row + "\n" + row, 1)
         out = self.one(change)
         self.assertTrue(any("more than one row" in problem for problem in out), out)
+
+    def test_a_setup_window_that_the_top_folder_does_not_hold_fails(self):
+        def change(text, files):
+            (files.parent / "setup.exe").unlink()
+            return text
+        out = self.one(change)
+        self.assertTrue(any("../setup.exe" in problem and "does not hold" in problem
+                            for problem in out), out)
+
+    def test_a_row_of_the_top_folder_that_the_manifest_does_not_name_fails(self):
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "`../setup.exe`" in line)
+            return text.replace(row, row.replace("setup.exe", "other.exe") + "\n" + row, 1)
+        out = self.one(change)
+        self.assertTrue(any("other.exe" in problem for problem in out), out)
 
     def test_a_licence_text_that_the_package_does_not_hold_fails(self):
         def change(text, files):

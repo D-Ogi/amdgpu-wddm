@@ -532,6 +532,18 @@ $stampInf = Join-Path $pkg 'payload\kmd\bc250kmd.inf'
 foreach ($f in Get-ChildItem -LiteralPath $SetupApp -File -Filter 'amdgpu_wddm_setup.exe.config') { Copy-Item -LiteralPath $f.FullName -Destination "$setupPkg.config" }
 $setupHash = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
 '  setup window: {0} -> {1} ({2})' -f $setupSrc, $setupPkg, $setupHash.Substring(0, 8)
+# What the top folder of the unpacked release holds: the setup window and, when the build of the
+# application writes one, the settings file beside it. The table of the package names both.
+function Get-SetupManifest {
+    $record = [ordered]@{ file = 'setup.exe'; sha256 = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
+        size = (Get-Item -LiteralPath $setupPkg).Length }
+    if (Test-Path -LiteralPath "$setupPkg.config") {
+        $record.config = [ordered]@{ file = 'setup.exe.config'
+            sha256 = (Get-FileHash -LiteralPath "$setupPkg.config" -Algorithm SHA256).Hash
+            size = (Get-Item -LiteralPath "$setupPkg.config").Length }
+    }
+    return $record
+}
 foreach ($f in 'LICENSE.md', 'LICENSE-EFI-TPM.md', 'NOTICE') { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $pkg }
 # The release's own third-party list (each bundled file and its licence file) and the licence texts, each from the
 # source that release-sources.json records (repository, path, commit) and refused unless its SHA256 matches.
@@ -540,6 +552,16 @@ $lic = Join-Path $pkg 'licenses'
 [void][IO.Directory]::CreateDirectory($lic)
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE.md') -Destination (Join-Path $lic 'amdgpu-wddm-LICENSE.md')
 Copy-Item -LiteralPath (Join-Path $repo 'NOTICE') -Destination (Join-Path $lic 'amdgpu-wddm-NOTICE.txt')
+# The two documents of this repository in licenses\ are licence texts of the package like the texts
+# of the other projects, so manifest.json records where each of them comes from and the table of the
+# package names it. Without the record a reader of licenses\ found two texts that nothing explained.
+$ownLicences = @(
+    @{ file = 'amdgpu-wddm-LICENSE.md'; source = 'LICENSE.md' },
+    @{ file = 'amdgpu-wddm-NOTICE.txt'; source = 'NOTICE' }
+) | ForEach-Object {
+    [ordered]@{ file = $_.file; repository = [string]$sources.recipe_repository; path = $_.source
+        sha256 = (Get-FileHash -LiteralPath (Join-Path $lic $_.file) -Algorithm SHA256).Hash }
+}
 foreach ($l in $sources.licenses) {
     $src = Join-Path $repo ($l.source -replace '/', '\')
     $h = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
@@ -1159,7 +1181,8 @@ $contentsManifest = Join-Path $Out ("contents-manifest-$Flavour.json")
     name = $name; version = $Version; flavour = $Flavour; built_utc = $script:builtUtc
     recipe = [ordered]@{ repo = [string]$sources.recipe_repository; commit = $recipeCommit }
     components = $components
-    licenses = @($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref } })
+    setup = Get-SetupManifest
+    licenses = @(@($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref } }) + @($ownLicences | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $recipeCommit } }))
     sources = $sources.sources
     files = $tableFiles
 }) | ConvertTo-Json -Depth 8))
@@ -1311,7 +1334,7 @@ $manifest = [ordered]@{
     # it in the top folder. "file" is a name, not a path: the unpacked release keeps it beside
     # files\, a kept repair set and a prepared folder keep their copy in the package root (common.ps1,
     # Get-PackageSetupExe). Test-PackageManifest hashes it wherever it is, so verify covers it like every other file.
-    setup = [ordered]@{ file = 'setup.exe'; sha256 = $setupHash; size = (Get-Item -LiteralPath $setupPkg).Length }
+    setup = Get-SetupManifest
     control_app_exe = $sources.control_app_exe
     system_tuning = $tuningManifest
     mft_h264 = $mftRelease        # the H.264 encoder MFT switch; absent in a release that has no encoder at all
@@ -1321,7 +1344,7 @@ $manifest = [ordered]@{
     symbols = $symbols            # where this build's symbol files are, and which file belongs to which byte
     firmware = $firmware
     defaults = $regDefaults.defaults
-    licenses = @($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref; sha256 = $_.sha256 } })
+    licenses = @(@($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref; sha256 = $_.sha256 } }) + @($ownLicences | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $recipeCommit; sha256 = $_.sha256 } }))
     update_components = $updateComponents   # the update identity of each kind (docs/design/self-update.md)
     components = $components
     # BD-342: where the image identities of the payload are written (beside the zip, like the submission CAB):
