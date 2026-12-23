@@ -1,5 +1,5 @@
-// Step 0 of the device admission (ADR 0022): the kernel side of device_admission.h. It asks Windows for the hardware
-// IDs of the device object and decides. No configuration read, no mapping and no other access to the function.
+// The first part of step 1 of the device admission (ADR 0022): the kernel side of device_admission.h. It asks Windows
+// for the hardware IDs of the device object and decides. No configuration read, no mapping and no other access to the function.
 #include "bc250kmd.h"
 #include <initguid.h>
 #include <devpkey.h>

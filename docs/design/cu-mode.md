@@ -180,7 +180,7 @@ Their offsets are in `umd_caps.h` and are compared with `offsetof` by `umd_caps_
 | DXVK and vkd3d-proton engines | through RADV on the same WDDM winsys | as RADV |
 | KMD `bc250_gfx.c:780` MQD `compute_static_thread_mgmt_se0..3 = 0xFFFFFFFF`, `bc250_dispatch.c` | all CUs the SPI allows | none: masks are all-ones |
 | RADV winsys `spi_cu_en = ~0` (COMPUTE_STATIC_THREAD_MGMT) | all CUs | none |
-| KMD `gfx.c` `inputs.max_cu_per_sh = 10` (now `BC250_MAX_CU_PER_SH`) | shim topology | none: it is the part's maximum |
+| KMD `gfx.c` `inputs.max_cu_per_sh`, two times `WgpsPerSa` of the `device_profile.h` row (10 on BC-250) | shim topology | none: it is the part's maximum |
 
 The desktop's D3D UMD runs on the CPU (llvmpipe) and does not read the count. Nothing in the KMD sizes
 anything by the active CU count. The dispatch masks are all-ones, so the SPI mask alone decides.

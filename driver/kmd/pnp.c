@@ -17,7 +17,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     *MiniportDeviceContext = NULL;
     // Each exit leaves the AddDevice record (guard.c), which DxgkDdiCollectDiagnosticInfo gives to dxgkrnl when the
     // add failed: the call that refused this device object, and the status. The record changes no device state.
-    // The admission is first (ADR 0022, step 0). The PCI IDs of the INF are not enough: a test INF or a forced
+    // The admission is first (ADR 0022, step 1). The PCI IDs of the INF are not enough: a test INF or a forced
     // install can bind this driver to any function, and everything below is written for the chips of our table.
     stateStatus=DeviceAdmit(PhysicalDeviceObject, &profile, &refusal);
     if(!NT_SUCCESS(stateStatus)) {

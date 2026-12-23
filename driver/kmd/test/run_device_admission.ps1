@@ -1,4 +1,4 @@
-# Step 0 of the device admission on the host: driver/kmd/device_admission.h and device_admission.c.
+# The device admission by the PCI identity, on the host: driver/kmd/device_admission.h and device_admission.c.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_device_admission.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]
 #

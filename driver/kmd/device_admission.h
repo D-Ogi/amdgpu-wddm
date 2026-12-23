@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* Step 0 of the device admission (ADR 0022): which PCI function this driver may start, decided from the text that
- * Windows gives and before any access to the function. Pure C and WDK-free, so the host test runs the same code.
+/* The first part of step 1 of the device admission (ADR 0022): which PCI function this driver may start, decided from
+ * the text that Windows gives and before any access to the function. Pure C and WDK-free, so the host test runs the
+ * same code.
  *
  * Two questions, in this order:
  *   1. Which function is it? Bc250PciIdentityParse reads the first hardware ID of the PCI bus driver, whose format

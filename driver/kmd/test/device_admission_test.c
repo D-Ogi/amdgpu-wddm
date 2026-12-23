@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* Host test of step 0 of the device admission: device_admission.h, and the kernel function of device_admission.c with
- * stand-ins for the four kernel calls it makes. The runner puts the real source in at ACTUAL_ADMISSION. A stand-in
- * for a hardware access does not exist here, so an access would not compile. */
+/* Host test of the device admission by the PCI identity: device_admission.h, and the kernel function of
+ * device_admission.c with stand-ins for the four kernel calls it makes. The runner puts the real source in at
+ * ACTUAL_ADMISSION. A stand-in for a hardware access does not exist here, so an access would not compile. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <initguid.h>
