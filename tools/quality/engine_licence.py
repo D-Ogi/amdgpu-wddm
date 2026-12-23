@@ -193,9 +193,14 @@ def records_of(pdbs: list[Path], trees: list[tuple[Path, str]],
     """One record for each source file of the given work trees that a PDB names.
 
     The second answer holds the problems of the reading itself: a binary whose PDB names no file of
-    ours at all, and a source path that lies in a repository of ours and that no work tree answers.
-    Both mean that the list is not the list of the binary, and a list that is not complete says
-    nothing about the licence of what the linker took.
+    ours at all, a source path that lies in a repository of ours and that no work tree answers, and
+    a source path under the sources of that build that no work tree answers. Each of them means
+    that the list is not the list of the binary, and a list that is not complete says nothing about
+    the licence of what the linker took.
+
+    Every source path that no work tree answers is kept with the reason why, and the reasons are
+    counted for each binary. One name that a work tree answers said nothing about the rest before:
+    a file beside it, under the same sources of the build, was left out without a word.
     """
     indexed = [(tree, ps.index_of(tree, commit)) for tree, commit in trees]
     at = {tree: commit for tree, commit in trees}
@@ -204,6 +209,8 @@ def records_of(pdbs: list[Path], trees: list[tuple[Path, str]],
     problems: list[str] = []
     for pdb in pdbs:
         mine = 0
+        roots: list[str] = []
+        left_out: list[str] = []
         for line in ps.dump(tool, pdb):
             source = ps.SOURCE_LINE.match(line)
             if not source:
@@ -213,14 +220,13 @@ def records_of(pdbs: list[Path], trees: list[tuple[Path, str]],
                 continue
             hit = ps.tail_match(text, indexed)
             if not hit:
-                if ps.looks_ours(text, names):
-                    problems.append(f"{pdb.parent.name}: {text} lies in a repository of ours and no "
-                                    f"work tree of this run answers for it")
+                left_out.append(text)
                 continue
             mine += 1
             tree = next(tree for tree, _ in indexed if str(hit).startswith(str(tree)))
             rel = hit.relative_to(tree).as_posix()
             chain = ps.chain_of(text, Path(rel))
+            roots.append(ps.source_root(text, rel))
             key = (tree.name, rel, "/".join(chain))
             record = found.setdefault(key, {
                 "repo": tree.name,
@@ -232,10 +238,41 @@ def records_of(pdbs: list[Path], trees: list[tuple[Path, str]],
             })
             if pdb.parent.name not in record["binaries"]:
                 record["binaries"].append(pdb.parent.name)
+        problems += left_out_report(pdb.parent.name, left_out, roots, names)
         if not mine:
             problems.append(f"{pdb.parent.name}: {pdb.name} names no source file of ours, so this "
                             f"run says nothing about the binary")
     return [found[key] for key in sorted(found)], problems
+
+
+def left_out_report(binary: str, left_out: list[str], roots: list[str],
+                    names: list[str]) -> list[str]:
+    """The reason for each source path of a binary that no work tree answers.
+
+    Two reasons are a problem of this run, and the message names the binary, which names the
+    architecture. A path of the Windows SDK, of the C runtime or of the toolchain is counted under
+    its reason and printed as a count: such a file is not a file of this build.
+    """
+    root = min(roots, key=len) if roots else ""
+    problems: list[str] = []
+    counted: dict[str, int] = {}
+    for path in left_out:
+        if ps.looks_ours(path, names):
+            problems.append(f"{binary}: {path} lies in a repository of ours and no work tree of "
+                            f"this run answers for it")
+        elif root and ps.under_root(path, root):
+            problems.append(f"{binary}: {path} lies in the sources of this build and no work tree "
+                            f"of this run answers for it")
+        elif root and path.lower().startswith(root.lower()):
+            counted["in a project that these sources bring in"] = counted.get(
+                "in a project that these sources bring in", 0) + 1
+        else:
+            counted["outside the sources of this build"] = counted.get(
+                "outside the sources of this build", 0) + 1
+    if counted:
+        print(f"engine-licence: {binary}: left out "
+              + ", ".join(f"{count} {reason}" for reason, count in sorted(counted.items())))
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -290,6 +290,45 @@ class BothArchitecturesAndTheCommitOfTheBuild(unittest.TestCase):
             self.assertEqual(code, 1)
             self.assertIn("no checkout of it holds", said)
 
+    def test_a_file_beside_the_sources_that_no_tree_answers_is_refused(self):
+        """A name that a work tree answers says nothing about the file beside it.
+
+        The path holds no name of a repository of ours, so the rule of the names passes over it,
+        and the inventory of an LGPL binary would then leave out a file that the linker took.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            lines = a_dump()
+            lines["engine12-x64-rel"] = lines["engine12-x64-rel"] + [
+                source_line(r"X:\b\engine12-x64-rel\s\src\forgot.cpp")]
+            code, said = work.run(lines)
+            self.assertEqual(code, 1)
+            self.assertIn("forgot.cpp", said)
+            self.assertIn("lies in the sources of this build", said)
+            self.assertIn("engine12-x64-rel", said)
+
+    def test_a_file_of_a_project_that_the_sources_bring_in_is_counted(self):
+        """Such a file belongs to another project, and the walk of the chain answers for it."""
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            lines = a_dump()
+            lines["engine12-x64-rel"] = lines["engine12-x64-rel"] + [
+                source_line(r"X:\b\engine12-x64-rel\s\subprojects\Vulkan-Headers\vulkan.h")]
+            code, said = work.run(lines)
+            self.assertEqual(code, 0, said)
+            self.assertIn("left out", said)
+            self.assertIn("that these sources bring in", said)
+
+    def test_a_file_of_the_windows_kit_is_counted_and_not_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            work = Workspace(temp)
+            lines = a_dump()
+            lines["engine12-x64-rel"] = lines["engine12-x64-rel"] + [
+                source_line(r"C:\Program Files\WindowsKits\um\windows.h")]
+            code, said = work.run(lines)
+            self.assertEqual(code, 0, said)
+            self.assertIn("outside the sources of this build", said)
+
     def test_a_binary_whose_list_holds_no_file_of_ours_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp)

@@ -127,6 +127,9 @@ def git(tree: Path, *args: str) -> str:
     return result.stdout
 
 
+HOLDERS = ("subprojects", "third_party", "thirdparty", "external", "khronos", "subproject")
+
+
 def chain_of(build_path: str, rel: Path) -> list[str]:
     """The submodule names that the build path names above the matched file.
 
@@ -134,12 +137,11 @@ def chain_of(build_path: str, rel: Path) -> list[str]:
     `ir/ir.h` gives ['dxil-spirv', 'dxbc-spirv']. A directory of a checkout that holds submodules
     carries one of the known names, and the segment after it is the submodule.
     """
-    holders = ("subprojects", "third_party", "thirdparty", "external", "khronos", "subproject")
     parts = [part for part in re.split(r"[\\/]+", build_path) if part not in ("", ".")]
     above = parts[:len(parts) - len(rel.as_posix().split("/"))]
     chain = []
     for index, part in enumerate(above):
-        if part.lower() in holders and index + 1 < len(above):
+        if part.lower() in HOLDERS and index + 1 < len(above):
             chain.append(above[index + 1])
     return chain
 
@@ -152,6 +154,37 @@ def submodule_pin(tree: Path, commit: str, name: str) -> str:
         if len(fields) == 3 and fields[1] == "commit" and path.rsplit("/", 1)[-1] == name:
             return fields[2]
     return ""
+
+
+def source_root(build_path: str, rel: str) -> str:
+    """The source directory of the build that this file came in through.
+
+    `X:\\b\\s\\src\\device.cpp` with `src/device.cpp` gives `X:\\b\\s`. A file of a project that
+    the build brings in stands under a holder directory of that same source directory, so each
+    holder and the name under it come off the end: `X:\\b\\s\\subprojects\\dxil-spirv` gives
+    `X:\\b\\s` as well, and every file of one binary then names one root.
+    """
+    parts = [part for part in re.split(r"[\\/]+", build_path) if part not in ("", ".")]
+    above = parts[:len(parts) - len(rel.split("/"))]
+    while len(above) >= 2 and above[-2].lower() in HOLDERS:
+        above = above[:-2]
+    return "\\".join(above)
+
+
+def under_root(path: str, root: str) -> bool:
+    """Whether a source path of a PDB lies in the source directory of the build, outside a holder.
+
+    A file under the source directory is a file of this build. A file under a holder directory of
+    it, such as `subprojects`, belongs to another project that the build brings in, and the walk of
+    the chain answers for those: it reads each of them at the commit that the holder pins.
+    """
+    parts = [part for part in re.split(r"[\\/]+", path) if part not in ("", ".")]
+    head = [part for part in re.split(r"[\\/]+", root) if part not in ("", ".")]
+    if len(parts) <= len(head):
+        return False
+    if [part.lower() for part in parts[:len(head)]] != [part.lower() for part in head]:
+        return False
+    return not any(part.lower() in HOLDERS for part in parts[len(head):])
 
 
 def looks_ours(path: str, names: list[str]) -> bool:
