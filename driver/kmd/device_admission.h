@@ -32,7 +32,7 @@ static __inline unsigned Bc250HexDigit(unsigned c)
 }
 
 /* Reads name (upper-case ASCII) and then exactly digits hexadecimal characters from text at *at. A letter of the
- * text matches in both cases, because a hardware ID is not case-sensitive. 1 and *at behind the field, or 0. */
+ * text matches in both cases, because the documented format fixes none. 1 and *at behind the field, or 0. */
 static __inline int Bc250HardwareIdField(const unsigned short* text, unsigned characters, unsigned* at,
                                          const char* name, unsigned digits, unsigned* value)
 {

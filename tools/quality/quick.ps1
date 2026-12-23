@@ -553,34 +553,35 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'hwinfo' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hwinfo.ps1" -Root $Workspace -Out "$Out\hwinfo" }
  Check 'adapter-owner' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner" }
  Check 'adapter-owner-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-row-control" -Mutation row }
-Check 'device-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission" }
-Check 'device-admission-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-row-control" -Mutation row }
-Check 'device-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-board-control" -Mutation board }
-Check 'device-admission-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-procedure-control" -Mutation procedure }
-Check 'device-admission-ending-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-ending-control" -Mutation ending }
-Check 'start-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission" }
-Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }
-Check 'start-admission-length-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-length-control" -Mutation length }
-Check 'start-admission-list-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-list-control" -Mutation list }
-Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
-Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
-Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }
-Check 'access-record-reader' { $env:TEMP=(New-Item -ItemType Directory -Force "$Out\access-record-reader").FullName; $env:TMP=$env:TEMP; & python -B -m unittest discover -s "$repo\tools\trace" -p 'test_access_record.py' }
-Check 'access-record' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record" }
-Check 'access-record-lost-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-lost-control" -Mutation lost }
-Check 'access-record-order-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-order-control" -Mutation order }
-Check 'access-record-writers-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-writers-control" -Mutation writers }
-Check 'access-record-owner-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-owner-control" -Mutation owner }
-Check 'access-record-maps-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-maps-control" -Mutation maps }
-Check 'access-record-begin-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-begin-control" -Mutation begin }
-Check 'access-record-unmap-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-unmap-control" -Mutation unmap }
-Check 'access-record-borrow-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-borrow-control" -Mutation borrow }
-Check 'access-record-count-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-count-control" -Mutation count }
-Check 'access-record-place-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-place-control" -Mutation place }
-Check 'access-record-gone-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-gone-control" -Mutation gone }
-Check 'access-record-early-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-early-control" -Mutation early }
-Check 'access-record-foreign-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-foreign-control" -Mutation foreign }
-Check 'adapter-owner-admission-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-admission-control" -Mutation admission }
+ Check 'device-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission" }
+ Check 'device-admission-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-row-control" -Mutation row }
+ Check 'device-admission-subsystem-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-subsystem-control" -Mutation subsystem }
+ Check 'device-admission-revision-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-revision-control" -Mutation revision }
+ Check 'device-admission-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-procedure-control" -Mutation procedure }
+ Check 'device-admission-ending-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-ending-control" -Mutation ending }
+ Check 'start-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission" }
+ Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }
+ Check 'start-admission-length-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-length-control" -Mutation length }
+ Check 'start-admission-list-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-list-control" -Mutation list }
+ Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
+ Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
+ Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }
+ Check 'access-record-reader' { $env:TEMP=(New-Item -ItemType Directory -Force "$Out\access-record-reader").FullName; $env:TMP=$env:TEMP; & python -B -m unittest discover -s "$repo\tools\trace" -p 'test_access_record.py' }
+ Check 'access-record' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record" }
+ Check 'access-record-lost-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-lost-control" -Mutation lost }
+ Check 'access-record-order-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-order-control" -Mutation order }
+ Check 'access-record-writers-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-writers-control" -Mutation writers }
+ Check 'access-record-owner-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-owner-control" -Mutation owner }
+ Check 'access-record-maps-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-maps-control" -Mutation maps }
+ Check 'access-record-begin-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-begin-control" -Mutation begin }
+ Check 'access-record-unmap-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-unmap-control" -Mutation unmap }
+ Check 'access-record-borrow-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-borrow-control" -Mutation borrow }
+ Check 'access-record-count-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-count-control" -Mutation count }
+ Check 'access-record-place-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-place-control" -Mutation place }
+ Check 'access-record-gone-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-gone-control" -Mutation gone }
+ Check 'access-record-early-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-early-control" -Mutation early }
+ Check 'access-record-foreign-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-foreign-control" -Mutation foreign }
+ Check 'adapter-owner-admission-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-admission-control" -Mutation admission }
  Check 'adapter-owner-cleanup-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-cleanup-control" -Mutation cleanup }
  Check 'adapter-owner-quarantine-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-quarantine-control" -Mutation poison }
  Check 'adapter-owner-bootmark-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-bootmark-control" -Mutation bootmark }
@@ -1013,7 +1014,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-no-cold-reserve-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoColdReserveCheck');Fails=$true}
   @{n='start-record-no-identity-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoIdentityCheck');Fails=$true}
   @{n='start-record-no-resource-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoResourceCheck');Fails=$true}
- @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
+  @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
   @{n='start-record-no-start-output';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoStartOutput');Fails=$true}
   # WDDM 2.6: the start record in memory and the AddDevice record, which DxgkDdiCollectDiagnosticInfo reads.
   @{n='start-record-no-memory-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoMemoryRecord');Fails=$true}

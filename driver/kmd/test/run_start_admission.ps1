@@ -6,7 +6,7 @@
 #   range     a device without the register range passes the check of the resources
 #   length    a memory range of another length passes for the register range
 #   list      a resource list that is not a WDM list is read as one
-#   short     a configuration read that gives fewer bytes counts as a good one
+#   short     a read of the identity that gives fewer bytes counts as a good one
 #   board     only the chip of the function is compared with the row, not its board
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
       [ValidateSet('none','range','length','list','short','board')][string]$Mutation='none')

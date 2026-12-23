@@ -4,11 +4,12 @@
 #
 # Each mutation removes one rule from a copy of the sources, and the test must then fail:
 #   row        a function without a row in the table is admitted with the first row
-#   board      the conditions of a row (subsystem, revision) are ignored
+#   subsystem  the subsystem that a row names is ignored
+#   revision   the revision that a row names is ignored
 #   procedure  a row without a start procedure for its block versions is admitted
 #   ending     text behind the revision is ignored, so an instance ID passes for a hardware ID
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','row','board','procedure','ending')][string]$Mutation='none')
+      [ValidateSet('none','row','subsystem','revision','procedure','ending')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -21,7 +22,8 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 }
 switch($Mutation) {
     'row'       {$admission=Edit $admission 'return BC250_ADMISSION_NO_ROW;' '{ *row = rows; return BC250_ADMISSION_ADMITTED; }'}
-    'board'     {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u' '(row->MatchFlags & 0u) != 0u'}
+    'subsystem' {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u' '(row->MatchFlags & 0u) != 0u'}
+    'revision'  {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_REVISION) != 0u' '(row->MatchFlags & 0u) != 0u'}
     'procedure' {$admission=Edit $admission 'if (Bc250StartProcedureOf(found) == BC250_PROCEDURE_NONE) return BC250_ADMISSION_NO_PROCEDURE;' ''}
     'ending'    {$admission=Edit $admission 'if (at >= characters || text[at] != 0) return 0;' ''}
 }

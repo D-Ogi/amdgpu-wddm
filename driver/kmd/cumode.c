@@ -235,7 +235,8 @@ void CuModePrepare(BC250_DEVICE* Device)
     s->PciId = NT_SUCCESS(status) && bytes == sizeof(pci) ? pci : 0;
     profile = Device->Profile;          // the row that admitted this device (device_admission.h)
     if (profile->CuUnlockPolicy == BC250_CU_UNLOCK_NONE) {
-        // Profile does not admit the GFX10.1.3 WGP unlocker (e.g., Viola 60 CU).
+        // No unlocker for this row. Today no device comes here: the rows with this policy (Viola) have no start
+        // procedure, so AddDevice refuses them (device_admission.h). A row that comes later can.
         d->mode = BC250_CU_MODE_STOCK;
         d->reason = BC250_CU_REASON_NOT_THIS_DEVICE;
         GuardLog("cumode: PCI id 0x%08X (profile %s, policy %u) does not admit CU unlock, left alone",
