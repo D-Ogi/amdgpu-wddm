@@ -1386,6 +1386,12 @@ def run(command: str, args) -> int:
 
     print(f"{args.repo}: {len(paths)} file(s) in scope, classes {counts}, {len(problems)} problem(s)")
     print(f"  forms {forms}")
+    # `declared` holds four kinds of file: a path that an annotation of REUSE.toml names, a
+    # document that the tool writes whole, a `<name>.license` file, and a file of another person
+    # that the tool does not touch. A reader who counts the annotations needs them apart.
+    kinds = {kind: sum(1 for said in decided.values() if said == kind)
+             for kind in ("declared", "own text", "licence file", "untouched", "pointer")}
+    print(f"  of those, without a licence comment of their own {kinds}")
     if audit:
         print(f"  against the upstream base {audit}")
     if by_hand:
