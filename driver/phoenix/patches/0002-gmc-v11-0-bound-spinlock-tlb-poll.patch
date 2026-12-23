@@ -1,0 +1,62 @@
+# Reason: ADR 0022 and WDK KeStallExecutionProcessor rules forbid stalling more than
+# 50 us while holding a DISPATCH_LEVEL spinlock. Linux v7.3 gmc_v11_0_flush_gpu_tlb()
+# runs two udelay(1) loops bounded by adev->usec_timeout (100000 us) under
+# spin_lock(&adev->gmc.invalidate_lock), and continues to write REQ and release an
+# unacquired semaphore on semaphore timeout without propagating timeout errors.
+# Bound both loops locally to <= 25 us each (<= 50 us total) without mutating shared
+# adev->usec_timeout, abort without REQ or semaphore release on semaphore timeout,
+# and record -ETIMEDOUT in adev->pdev->tlb_flush_err for caller error propagation.
+--- a/drivers/gpu/drm/amd/amdgpu/gmc_v11_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gmc_v11_0.c
+@@ -253,6 +253,9 @@
+ 	/* This path is needed before KIQ/MES/GFXOFF are set up */
+ 	hub_ip = (vmhub == AMDGPU_GFXHUB(0)) ? GC_HWIP : MMHUB_HWIP;
+ 
++	/* Nagi ADR 0022 patch: cap spinlock-held busy-wait <= 50 us total (25+25 us) without racing adev->usec_timeout. */
++	u32 spin_timeout = min_t(u32, adev->usec_timeout, 25u);
++
+ 	spin_lock(&adev->gmc.invalidate_lock);
+ 	/*
+ 	 * It may lose gpuvm invalidate acknowldege state across power-gating
+@@ -263,7 +266,7 @@
+ 
+ 	/* TODO: It needs to continue working on debugging with semaphore for GFXHUB as well. */
+ 	if (use_semaphore) {
+-		for (i = 0; i < adev->usec_timeout; i++) {
++		for (i = 0; i < spin_timeout; i++) {
+ 			/* a read return value of 1 means semaphore acuqire */
+ 			tmp = RREG32_RLC_NO_KIQ(sem, hub_ip);
+ 			if (tmp & 0x1)
+@@ -271,14 +274,19 @@
+ 			udelay(1);
+ 		}
+ 
+-		if (i >= adev->usec_timeout)
++		if (i >= spin_timeout) {
++			spin_unlock(&adev->gmc.invalidate_lock);
++			if (adev->pdev)
++				adev->pdev->tlb_flush_err = -ETIMEDOUT;
+ 			DRM_ERROR("Timeout waiting for sem acquire in VM flush!\n");
++			return;
++		}
+ 	}
+ 
+ 	WREG32_RLC_NO_KIQ(req, inv_req, hub_ip);
+ 
+ 	/* Wait for ACK with a delay.*/
+-	for (i = 0; i < adev->usec_timeout; i++) {
++	for (i = 0; i < spin_timeout; i++) {
+ 		tmp = RREG32_RLC_NO_KIQ(ack, hub_ip);
+ 		tmp &= 1 << vmid;
+ 		if (tmp)
+@@ -306,6 +314,9 @@
+ 
+ 	spin_unlock(&adev->gmc.invalidate_lock);
+ 
+-	if (i >= adev->usec_timeout)
++	if (i >= spin_timeout) {
++		if (adev->pdev)
++			adev->pdev->tlb_flush_err = -ETIMEDOUT;
+ 		dev_err(adev->dev, "Timeout waiting for VM flush ACK!\n");
++	}
+ }

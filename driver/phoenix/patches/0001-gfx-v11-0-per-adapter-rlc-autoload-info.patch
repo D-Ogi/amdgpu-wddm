@@ -1,0 +1,23 @@
+# Reason: ADR 0022 requires every mutable global in an imported AMD file to become
+# per-adapter state. Linux v7.3 gfx_v11_0.c defines static rlc_autoload_info[] at file
+# scope and writes it in gfx_v11_0_parse_rlc_toc(). Redirect it to per-adapter storage.
+--- a/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
+@@ -1225,11 +1225,15 @@
+ 	return 0;
+ }
+ 
+-static struct {
++/* Nagi ADR 0022 patch: move mutable file-scope rlc_autoload_info[] into per-adapter state
++ * so two Phoenix adapters never share or overwrite each other's RLC TOC table. */
++struct nagi_phx_rlc_autoload_entry {
+ 	SOC21_FIRMWARE_ID	id;
+ 	unsigned int		offset;
+ 	unsigned int		size;
+-} rlc_autoload_info[SOC21_FIRMWARE_ID_MAX];
++};
++_Static_assert(sizeof(struct nagi_phx_rlc_autoload_entry) * SOC21_FIRMWARE_ID_MAX <= 4096u, "rlc_autoload_buf overflow");
++#define rlc_autoload_info ((struct nagi_phx_rlc_autoload_entry *)nagi_phx_int_rlc_autoload_buf(adev))
+ 
+ static void gfx_v11_0_parse_rlc_toc(struct amdgpu_device *adev, void *rlc_toc)
+ {
