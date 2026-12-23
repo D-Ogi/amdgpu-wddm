@@ -971,12 +971,13 @@ def annotation_report(path: str, note: dict | None, config: dict, data: dict,
     if name and name not in note["copyright"]:
         return [f"the annotation does not name {name} in SPDX-FileCopyrightText"]
     if form_of(kind, record) == "change-line":
-        first = record.get("first_change", "")
-        last = record.get("last_change", "")
-        if not first or not last:
+        if not record.get("first_change") or not record.get("last_change"):
             return ["the classification holds no date of our changes; run licence_origin.py again"]
-        if first not in note["copyright"] or last not in note["copyright"]:
-            return [f"the annotation does not carry the dates of our changes, {first} to {last}"]
+        # The whole line, and not the two dates one at a time: with equal dates one date in the
+        # text answered for both, and a wrong end date passed.
+        want = change_line(config, record, path)
+        if want not in note["copyright"]:
+            return [f"the annotation does not carry the line of our changes, {want!r}"]
     return []
 
 

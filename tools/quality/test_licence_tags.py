@@ -907,9 +907,23 @@ class Annotations(unittest.TestCase):
 
     def test_such_a_file_passes_with_the_dates_in_the_annotation(self):
         record = a_record("mixed", "changed")
-        note = self.an_annotation(LGPL, "Changes for Nagi (amdgpu-wddm), 2026-10-01 to "
-                                        "2026-12-20: Copyright (c) 2026 D-Ogi.")
+        note = self.an_annotation(LGPL, lt.change_line(VKD3D, record, "data.json"))
         self.assertEqual(self.report(note, VKD3D, record), [])
+
+    def test_one_date_in_the_text_does_not_answer_for_two_equal_dates(self):
+        """A change of one day gives the record two equal dates.
+
+        Each date was read as a part of the text of its own, so one date in the annotation answered
+        for both, and a wrong end date passed. The line of the record holds the two dates in order,
+        so the whole line is what the annotation must carry.
+        """
+        record = a_record("mixed", "changed")
+        record["first_change"] = "2026-10-01"
+        record["last_change"] = "2026-10-01"
+        said = lt.change_line(VKD3D, dict(record, last_change="2020-01-01"), "data.json")
+        out = self.report(self.an_annotation(LGPL, said), VKD3D, record)
+        self.assertEqual(len(out), 1)
+        self.assertIn("2026-10-01 to 2026-10-01", out[0])
 
     def test_an_annotation_of_a_file_of_another_author_alone_fails(self):
         out = self.report(self.an_annotation(POLYFORM), MAIN, a_record("foreign"))
