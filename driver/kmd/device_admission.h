@@ -20,7 +20,8 @@ typedef enum _BC250_ADMISSION {
     BC250_ADMISSION_NO_IDENTITY,       /* Windows gave no hardware ID in the documented PCI format */
     BC250_ADMISSION_NO_ROW,            /* the device table has no row for this vendor and device */
     BC250_ADMISSION_OTHER_BOARD,       /* rows exist, and none allows this subsystem or this revision */
-    BC250_ADMISSION_NO_PROCEDURE       /* a row exists, and no start procedure covers its block versions */
+    BC250_ADMISSION_NO_PROCEDURE,      /* a row exists, and no start procedure covers its block versions */
+    BC250_ADMISSION_ANSWERS            /* no answer, but their number. device_admission.c has one name for each */
 } BC250_ADMISSION;
 
 /* The value of the upper-case or lower-case hexadecimal digit c, or 16 when it is none. */

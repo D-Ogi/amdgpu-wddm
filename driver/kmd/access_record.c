@@ -7,8 +7,9 @@
 // that does so, have the stop in their own file. While one recording is open, another entry gets no file, and its
 // accesses are in the open one. The log then has a line about it.
 //
-// LabAccessRecord (REG_DWORD, Parameters, read at DriverEntry): 1 records. Any other value: each access passes
-// through with one test, and no file is written. It is a switch for one trial, and the trial takes the files away.
+// LabAccessRecord (REG_DWORD, Parameters, read at DriverEntry): 1 records. Any other value: no file is written, and an
+// access passes through with one test. Only a mapping does more: it takes the lock and its place in the table in both
+// cases. It is a switch for one trial, and the trial takes the files away.
 //
 // What it cannot see: a plain store through a mapped pointer, so no ring packet, no queue descriptor and no page
 // table. The mapping itself is in the recording, so a reader knows which device memory the entry could reach.

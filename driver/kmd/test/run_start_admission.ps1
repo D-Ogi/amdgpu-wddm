@@ -6,10 +6,11 @@
 #   range     a device without the register range passes the check of the resources
 #   length    a memory range of another length passes for the register range
 #   list      a resource list that is not a WDM list is read as one
+#   size      a field that is longer than its place is read
 #   short     a read of the identity that gives fewer bytes counts as a good one
 #   board     only the chip of the function is compared with the row, not its board
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','range','length','list','short','board')][string]$Mutation='none')
+      [ValidateSet('none','range','length','list','size','short','board')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -36,6 +37,7 @@ switch($Mutation) {
     'range' {$resources=Edit $resources 'GuardReadSetting(L"EnableMmio", 0) != 1 ||' 'GuardReadSetting(L"EnableMmio", 0) < 2 ||'}
     'length' {$resources=Edit $resources 'd->u.Memory.Length == BC250_BAR5_LENGTH' 'd->u.Memory.Length != 0'}
     'list'  {$resources=Edit $resources 'list->Count != 1' 'list->Count == 0'}
+    'size'  {$identity=Edit $identity 'if (Bytes > sizeof(value)) return STATUS_INVALID_PARAMETER;' ''}
     'short' {$identity=Edit $identity 'if (NT_SUCCESS(status) && read != Bytes) status = STATUS_DEVICE_DATA_ERROR;' ''}
     'board' {$identity=Edit $identity '!Bc250DeviceProfileTakes(Device->Profile, &id)' 'id.Device != Device->Profile->PciDevice'}
 }

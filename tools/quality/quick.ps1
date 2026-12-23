@@ -564,6 +564,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }
  Check 'start-admission-length-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-length-control" -Mutation length }
  Check 'start-admission-list-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-list-control" -Mutation list }
+ Check 'start-admission-size-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-size-control" -Mutation size }
  Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
  Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
  Check 'access-forms' { & python -B "$repo\tools\quality\access_forms.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_access_forms.py' } }

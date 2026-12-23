@@ -11,6 +11,7 @@
 NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PROFILE** Row, PCWSTR* Refusal)
 {
     static const PCWSTR reasons[] = { NULL, L"HardwareIdFormat", L"DeviceRow", L"DeviceRowBoard", L"StartProcedure" };
+    C_ASSERT(RTL_NUMBER_OF(reasons) == BC250_ADMISSION_ANSWERS);
     BC250_PCI_IDENTITY id;
     DEVPROPTYPE type = 0;
     BC250_ADMISSION answer;

@@ -17,6 +17,8 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #define NT_SUCCESS(s) ((s) >= 0)
 #define STATUS_SUCCESS 0L
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001L)
+#undef STATUS_INVALID_PARAMETER         /* winnt.h has it as a DWORD */
+#define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
 #define STATUS_DEVICE_DATA_ERROR ((NTSTATUS)0xC000009CL)
 #define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182L)
 #define DXGK_WHICHSPACE_CONFIG 0u
@@ -81,7 +83,7 @@ static NTSTATUS ReadSpace(HANDLE handle, ULONG type, PVOID out, ULONG offset, UL
     if (reads < sizeof(made) / sizeof(made[0])) { made[reads].Offset = offset; made[reads].Bytes = bytes; }
     reads++;
     *count = 0;
-    if (reads == failsAt) return STATUS_UNSUCCESSFUL;
+    if (reads == failsAt || bytes > 4) return STATUS_UNSUCCESSFUL;     /* the place behind `out` has four bytes */
     *count = reads == shortAt ? bytes - 1u : bytes;
     memcpy(out, space + offset, *count);
     return STATUS_SUCCESS;
@@ -195,6 +197,7 @@ static void TestIdentity(void)
     static const BC250_DEVICE_PROFILE board = {
         0x1002u, 0x15BFu, "one board", 0, 0u, 0u, 0u, 1u, 2u, 3u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0ul, BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION, 0x381217AAu, 4u };
+    ULONG value;
     unsigned i;
 
     Reset();
@@ -217,6 +220,11 @@ static void TestIdentity(void)
     }
     CHECK(device.PciId == 0x13FE1002ul);
     Reset(); shortAt = 1; IdentityRefused(STATUS_DEVICE_DATA_ERROR, 1u, __LINE__); CHECK(device.PciId == 0);
+
+    /* A field has at most four bytes. A longer one is refused before any read. */
+    Reset(); value = 1;
+    CHECK(PnpReadConfig(&device, 0x2C, 4, &value) == STATUS_SUCCESS && value == 0x00001022ul && reads == 1);
+    CHECK(PnpReadConfig(&device, 0x2C, 5, &value) == STATUS_INVALID_PARAMETER && value == 0 && reads == 1);
 
     /* The conditions of a row hold for the function and not only for the text of Windows. */
     Reset(); device.Profile = &board; Put32(0x00, 0x15BF1002ul); space[0x08] = 4; Put32(0x2C, 0x381217AAul);

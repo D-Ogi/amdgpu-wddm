@@ -103,14 +103,19 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
 
 static void NoteInterruptResource(_Inout_ BC250_DEVICE* Device);
 
-// One field of the PCI configuration header, at most four bytes. A read that gives fewer is a failure, and *Value is 0.
+// One field of the PCI configuration header. A longer one than *Value is refused with no read. A read that gives fewer
+// bytes is a failure too. *Value is 0 then.
 static NTSTATUS PnpReadConfig(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Bytes, _Out_ ULONG* Value)
 {
     ULONG value = 0, read = 0;
-    NTSTATUS status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &value,
-                                                         Offset, Bytes, &read);
+    NTSTATUS status;
+
+    *Value = 0;
+    if (Bytes > sizeof(value)) return STATUS_INVALID_PARAMETER;
+    status = Device->Dxgk.DxgkCbReadDeviceSpace(Device->Dxgk.DeviceHandle, DXGK_WHICHSPACE_CONFIG, &value, Offset,
+                                                Bytes, &read);
     if (NT_SUCCESS(status) && read != Bytes) status = STATUS_DEVICE_DATA_ERROR;
-    *Value = NT_SUCCESS(status) ? value : 0;
+    if (NT_SUCCESS(status)) *Value = value;
     return status;
 }
 
