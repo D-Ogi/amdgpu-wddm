@@ -1,0 +1,11 @@
+driver 2CBBFA2BEC92AD9DDE4608774AABF633BB106D4BF69043FC56ECC66E29D4D773 utc 03:24:18Z
+start 1 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.793 s | sound 1.793 s | endpoints in Windows 0
+start 2 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.189 s | sound 1.191 s | endpoints in Windows 0
+start 3 restart 0 device OK pixel 228780000 Hz | attempts 1 completed 1 refused 0 | mode set 1.763 s | sound 1.765 s | endpoints in Windows 0
+start 4 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 1.308 s | sound 1.308 s | endpoints in Windows 0
+start 5 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.962 s | sound 1.962 s | endpoints in Windows 0
+start 6 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 2.277 s | sound 2.278 s | endpoints in Windows 0
+start 7 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.931 s | sound 1.931 s | endpoints in Windows 0
+start 8 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.563 s | sound 1.564 s | endpoints in Windows 0
+start 9 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 2.273 s | sound 2.275 s | endpoints in Windows 0
+SILENT 0 of 9

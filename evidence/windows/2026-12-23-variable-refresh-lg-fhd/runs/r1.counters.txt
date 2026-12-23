@@ -1,0 +1,10 @@
+4026531900   2410.220 wddm summary: SetVidPnSourceAddress            7779  first at 697
+4026531904   2410.220 wddm summary: adapter info type  15       1  first at 334
+4026531912   2410.220 wddm summary: adapter info type  16       1  first at 347
+4026532002   2410.222 wddm summary: flip flags mode/immediate/shared-transition/independent 0/3610/46/3792, redirected presents 0
+4026532003   2410.222 wddm summary: plane formats 1, flips argb8888/abgr8888/abgr2101010 7764/0/0, changes 0 refused 0
+4026532005   2410.222 wddm summary: MPO3 flips 7779 failed 0 kept 0 empty 0 refused 0 converted 0 post-presents 0
+4026532006   2410.222 wddm summary: MPO3 reports 15079 without a plane 0, flips with odd planes 0 retried 0, checks 1 ok 1
+4026532007   2410.222 wddm summary: MPO3 check no count/src/layer/geom/rot/flags 0/0/0/0/0/0
+4026532008   2410.222 wddm summary: MPO3 check no blend/color/post/scanout/gate 0/0/0/0/0
+log lines 1074

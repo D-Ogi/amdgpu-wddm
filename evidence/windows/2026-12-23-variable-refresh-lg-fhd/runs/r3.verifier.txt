@@ -1,0 +1,18 @@
+ Trims: 248015
+ Trims: 248073
+Synchronize Executions:                          9
+Pool Allocations Attempted:                  40309
+Pool Allocations Succeeded:                  40309
+Pool Allocations Succeeded SpecialPool:      40309
+Pool Allocations With No Tag:                    0
+Pool Allocations Not Tracked:                22423
+Pool Allocations Failed:                         0
+Pool Allocations Failed Deliberately:            0
+MODULE: wdf01000.sys (load: 1 / unload: 0)
+level 0x1209BB drivers 'bc250kmd.sys wdf01000.sys' options 16384 rule 
+VerifierTipDisable
+VerifyDriverLevel
+VerifierOptions
+VerifyDrivers
+VerifierTriageContext
+VerifierSettingState

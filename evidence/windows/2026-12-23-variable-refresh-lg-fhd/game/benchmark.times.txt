@@ -1,0 +1,13 @@
+06:38:59.204Z waits for ROTTR
+06:41:05.668Z process 12852 since 06:41:05.442Z
+06:42:58.733Z trace 1 begins at 113.3 s
+06:43:11.110Z trace 1 ended, 153 MB
+06:43:37.937Z trace 2 begins at 152.5 s
+06:43:50.374Z trace 2 ended, 130 MB
+06:44:17.511Z trace 3 begins at 192.1 s
+06:44:30.019Z trace 3 ended, 120 MB
+06:44:57.300Z trace 4 begins at 231.9 s
+06:45:09.630Z trace 4 ended, 57 MB
+06:45:37.427Z trace 5 begins at 272 s
+06:45:49.665Z trace 5 ended, 67 MB
+06:45:49.671Z worker done

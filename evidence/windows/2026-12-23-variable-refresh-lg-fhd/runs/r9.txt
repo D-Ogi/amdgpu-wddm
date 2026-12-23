@@ -1,0 +1,9 @@
+start 05:39:16.839Z  --steps 60,85 --seconds 5 --tearing 1 --sync 0 --fullscreen 0 --jitter-low 55 --jitter-high 95 --out C:\BC250\tmp\vrr\r9.txt --dump C:\BC250\tmp\vrr\r9.csv
+task result 0x0, end 05:39:32.614Z
+adapter BC-250 GPU (amdgpu-wddm), output \\.\DISPLAY161 1920x1080 100 Hz
+Windows allows tearing: 1; this run: tearing 1, sync interval 0, exclusive full screen 0
+the window has the foreground: 1
+step  frames/s wanted  frames/s real   vertical blanks/s   time between blanks: mean  sd  min  max (ms)   blanks per frame   followed
+rate   60 wanted, 60.00 real, blanks 60.00/s, gap mean 16.667 sd 0.209 min 16.042 max 17.381 ms, 0.996 blanks per frame, followed 100.0%, present 0x00000000, dxgi refreshes 296, path composed 0 overlay 297 none 3 failure 0
+rate   85 wanted, 85.00 real, blanks 85.00/s, gap mean 11.764 sd 0.191 min 11.122 max 12.845 ms, 0.997 blanks per frame, followed 100.0%, present 0x00000000, dxgi refreshes 424, path composed 0 overlay 425 none 0 failure 0
+done

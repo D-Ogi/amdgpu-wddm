@@ -1,0 +1,15 @@
+driver 08C0139ACEF3AA9A8F051A7019D429710DA089FC166DC477651A3E52A80DF311 utc 04:25:58Z
+start 1 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.805 s | sound 1.805 s | endpoints in Windows 1
+start 2 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 2.323 s | sound 2.325 s | endpoints in Windows 1
+start 3 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.824 s | sound 1.824 s | endpoints in Windows 1
+start 4 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 1.533 s | sound 1.533 s | endpoints in Windows 1
+start 5 restart 0 device OK pixel 228770000 Hz | attempts 1 completed 1 refused 0 | mode set 2.059 s | sound 2.059 s | endpoints in Windows 1
+start 6 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.662 s | sound 1.664 s | endpoints in Windows 1
+start 7 restart 0 device OK pixel 228820000 Hz | attempts 1 completed 1 refused 0 | mode set 2.300 s | sound 2.300 s | endpoints in Windows 1
+start 8 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.551 s | sound 1.553 s | endpoints in Windows 1
+start 9 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 2.278 s | sound 2.278 s | endpoints in Windows 1
+start 10 restart 0 device OK pixel 228790000 Hz | attempts 1 completed 1 refused 0 | mode set 1.820 s | sound 1.822 s | endpoints in Windows 1
+start 11 restart 0 device OK pixel 228830000 Hz | attempts 1 completed 1 refused 0 | mode set 1.469 s | sound 1.470 s | endpoints in Windows 1
+start 12 restart 0 device OK pixel 228800000 Hz | attempts 1 completed 1 refused 0 | mode set 2.124 s | sound 2.126 s | endpoints in Windows 1
+start 13 restart 0 device OK pixel 228810000 Hz | attempts 1 completed 1 refused 0 | mode set 1.784 s | sound 1.785 s | endpoints in Windows 1
+SILENT 0 of 13

@@ -207,6 +207,9 @@ flowchart LR
   M916["M916"]
   M981["M981"]
   M983["M983<br/>d3d"]
+  M985["M985"]
+  M986["M986"]
+  M988["M988"]
   M68 --> M67
   M202 --> M190
   M408 --> M407
@@ -222,6 +225,9 @@ flowchart LR
   M901 --> M119
   M916 --> M898
   M981 --> M771
+  M986 --> M985
+  M988 --> M985
+  M988 --> M986
   M586 --> M585
   M983 --> M981
   classDef other stroke-dasharray:4 3
