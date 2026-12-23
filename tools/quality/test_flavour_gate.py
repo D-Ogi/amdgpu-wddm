@@ -467,11 +467,20 @@ class ReleaseFlavour(unittest.TestCase):
                    for recipe, path in g.NDEBUG_RECIPES.items()}
         rows = json.loads((REPO / "tools" / "release" / "release-sources.json").read_text(encoding="utf-8-sig"))["files"]
         self.assertEqual(g.release_without_ndebug(configs, rows), [])
-        built = {(r["built_from"]["recipe"], r["built_from"]["args"][r["built_from"]["args"].index("-Config") + 1])
+        # Also verify every active unified Mesa config defines NDEBUG in its release flavour.
+        self.assertEqual(set(configs[mesa]), {"radv", "zink", "llvmpipe-umd"})
+        active_mesa_rows = [{"path": f"payload/test/{n}.dll", "built_from": {"recipe": mesa, "args": ["-Config", n]}}
+                            for n in ("radv", "zink", "llvmpipe-umd")]
+        self.assertEqual(g.release_without_ndebug(configs, active_mesa_rows), [])
+        built = {(r["built_from"]["recipe"],
+                  g.RETIRED_MESA_CONFIGS.get(r["built_from"]["args"][r["built_from"]["args"].index("-Config") + 1],
+                                             r["built_from"]["args"][r["built_from"]["args"].index("-Config") + 1])
+                  if r["built_from"]["recipe"] == mesa
+                  else r["built_from"]["args"][r["built_from"]["args"].index("-Config") + 1])
                  for r in rows if (r.get("built_from") or {}).get("recipe") in g.NDEBUG_RECIPES}
-        self.assertLessEqual({(mesa, "llvmpipe-umd"), (mesa, "zink-umd"), (mesa, "radv-mt"), (mesa, "radv-system"),
-                              (mesa, "zink-gl-icd"), (dxvk, "ddi-engine"), (vkd3d, "ddi-engine-lto")}, built)
-        for recipe, name in ((mesa, "llvmpipe-umd"), (mesa, "zink-umd"), (dxvk, "ddi-engine")):
+        self.assertLessEqual({(mesa, "llvmpipe-umd"), (mesa, "zink"), (mesa, "radv"),
+                              (dxvk, "ddi-engine"), (vkd3d, "ddi-engine-lto")}, built)
+        for recipe, name in ((mesa, "llvmpipe-umd"), (mesa, "zink"), (dxvk, "ddi-engine")):
             self.assertNotIn("-Db_ndebug=true", configs[recipe][name]["options"], name + ": the lab flavour keeps asserts")
             self.assertEqual(configs[recipe][name]["release_options"], ["-Db_ndebug=true"], name)
         # The release flavour's if may also look the key up before the read: under the Set-StrictMode 3.0 of
@@ -491,7 +500,7 @@ class ReleaseFlavour(unittest.TestCase):
         planted = json.loads(json.dumps(configs))
         planted[dxvk]["ddi-engine"]["release_options"].append("-Db_ndebug=false")
         self.assertEqual({(r, c) for r, c, _ in g.release_without_ndebug(planted, rows)}, {(dxvk, "ddi-engine")})
-        del planted[mesa]["zink-umd"]
+        del planted[mesa]["zink"]
         with self.assertRaises(g.GateError):
             g.release_without_ndebug(planted, rows)
         planted = json.loads(json.dumps(configs))

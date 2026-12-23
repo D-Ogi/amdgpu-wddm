@@ -218,6 +218,7 @@ foreach ($file in @(Get-ChildItem -LiteralPath $buildDir -Filter '*.ps1' -File |
             $(if ($flavourVariable) { "`$$flavourVariable" } else { '$null' }) + ' }'
         $prefix = Join-Path $Out ($file.BaseName + '.resolve.ps1')
         Set-Content -LiteralPath $prefix -Encoding utf8 -Value ($text + [Environment]::NewLine + $emit)
+        $seenOptions = @{}
         foreach ($config in $all) {
             foreach ($compiler in $compilers) {
                 foreach ($variants in $variantSets) {
@@ -242,6 +243,23 @@ foreach ($file in @(Get-ChildItem -LiteralPath $buildDir -Filter '*.ps1' -File |
                                 continue
                             }
                             $resolved[$key] = @($last.options)
+                            # Reject duplicate configs in the same configs file that resolve to identical Meson options.
+                            $canonMap = [ordered]@{}
+                            $extraPos = [System.Collections.Generic.List[string]]::new()
+                            foreach ($opt in @($last.options)) {
+                                if ($opt -match '^-D([^=]+)=(.*)$') {
+                                    $canonMap[$Matches[1]] = $Matches[2]
+                                } else {
+                                    $extraPos.Add([string]$opt)
+                                }
+                            }
+                            $canonParts = @($canonMap.Keys | Sort-Object | ForEach-Object { "-D$_=$($canonMap[$_])" }) + @($extraPos | Sort-Object)
+                            $sigKey = $label + "`n" + ($canonParts -join "`n")
+                            if ($seenOptions.ContainsKey($sigKey)) {
+                                Add-Problem "${name}: -Config $config and -Config $($seenOptions[$sigKey]) resolve to identical Meson options ($label)"
+                            } else {
+                                $seenOptions[$sigKey] = $config
+                            }
                         } catch {
                             # A line of the script or of common.ps1 is named; a parameter the script refuses is the script's.
                             # The record the catch receives is positioned at the call above; the exception's own record

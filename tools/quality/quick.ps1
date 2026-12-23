@@ -26,7 +26,7 @@ $context.profile = $Profile
 $icd=if($env:BC250_RADV_SOURCE){$env:BC250_RADV_SOURCE}else{Join-Path $Workspace 'scratch\m12\mesa-current-src'}
 $radvBuild=if($env:BC250_RADV_BUILD){$env:BC250_RADV_BUILD}else{Join-Path $Workspace 'scratch\m12\mesa-current-build'}
 # The user-mode driver's own Mesa tree and its build database, neither of which is in this repository.
-# BC250_UMD_SOURCE and BC250_UMD_BUILD name them: the umd-gate tree of the release (Mesa at the commit of its zink-umd
+# BC250_UMD_SOURCE and BC250_UMD_BUILD name them: the umd-gate tree of the release (Mesa at the commit of its zink
 # row, configured with that row's arguments; build-release-set.ps1 -Package sets both from -UmdSource and -UmdBuild).
 # There is no default. Each default so far named the tree of one train (scratch\m13-native-zink-src, then
 # scratch\train\b34-build), and a cleanup removed part of it: the three gates then failed on a missing file that
@@ -63,7 +63,7 @@ function CheckIf([string]$name,[string]$needs,[scriptblock]$action) {
 # reason names the input and the two variables.
 function CheckUmd([string]$name,[string[]]$needs,[scriptblock]$action) {
     $reason=if(!$umdSource -or !$umdBuild){
-        'BC250_UMD_SOURCE and BC250_UMD_BUILD are not set: set them to the umd-gate tree of the release (Mesa at the zink-umd row commit and its configured build)'
+        'BC250_UMD_SOURCE and BC250_UMD_BUILD are not set: set them to the umd-gate tree of the release (Mesa at the zink row commit and its configured build)'
     } else {
         $absent=@($needs | Where-Object { !(Test-Path -LiteralPath $_) })
         if($absent){ "missing input: $($absent -join ', ') (BC250_UMD_SOURCE=$umdSource, BC250_UMD_BUILD=$umdBuild)" }

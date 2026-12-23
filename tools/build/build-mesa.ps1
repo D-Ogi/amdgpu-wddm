@@ -6,13 +6,9 @@ Configures and builds one of the lab's Mesa components with its recorded meson o
 .DESCRIPTION
 -Config picks the option set from mesa-configs.json next to this script (the only copy of those options):
 
-  radv          RADV Vulkan ICD (vulkan_radeon.dll), static C runtime: the desktop ICD that loads into dwm.exe
-  radv-mt       the same with zstd for the shader disk cache, for ICDs loaded into games
-  radv-system   the x64 system Vulkan ICD: static C runtime, asserts off (Mesa a7f44c96 or later)
-  llvmpipe-umd  desktop D3D10 UMD on llvmpipe (bc250d3d.dll), needs -Llvm
-  zink-umd      native D3D10 UMD on Zink (bc250d3d_zink.dll), static C runtime
-  zink-gl       OpenGL on Zink (libgallium_wgl.dll, opengl32.dll)
-  zink-gl-icd   system OpenGL ICD on Zink (amdgpu_wddm_gl.dll), x64 and x86
+  radv          unified RADV Vulkan ICD (ships vulkan_radeon.dll and amdgpu_wddm_radv.dll from one link), static CRT, zstd
+  zink          unified Zink D3D10 UMD and OpenGL ICD (bc250d3d_zink.dll), static CRT, zstd
+  llvmpipe-umd  desktop D3D10 UMD on llvmpipe (bc250d3d.dll), static CRT, zstd, needs -Llvm
 
 The environment is the one the recorded cmd scripts set up: vcvars64.bat, the WDK NuGet um/shared headers in
 front of INCLUDE, win_flex/win_bison and glslangValidator on PATH, meson and mako from PYTHONPATH, and for
@@ -52,11 +48,11 @@ pwsh tools\build\build-mesa.ps1 -Config radv -Compiler msvc -Source P:\BC-250\me
 pwsh tools\build\build-mesa.ps1 -Config llvmpipe-umd -Compiler msvc -Source <tree> -Build <dir> -Llvm P:\BC-250\scratch\llvm2312-build
 
 .EXAMPLE
-pwsh tools\build\build-mesa.ps1 -Config radv-system -Compiler clang-cl -Variant release,lto,isa -Source <tree> -Build <dir>
+pwsh tools\build\build-mesa.ps1 -Config radv -Compiler clang-cl -Variant release,lto,isa -Source <tree> -Build <dir>
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('radv', 'radv-mt', 'radv-system', 'llvmpipe-umd', 'zink-umd', 'zink-gl', 'zink-gl-icd')][string]$Config,
+    [Parameter(Mandatory)][ValidateSet('radv', 'zink', 'llvmpipe-umd')][string]$Config,
     [Parameter(Mandatory)][string]$Source,
     [Parameter(Mandatory)][string]$Build,
     # Directory whose bin\llvm-config.exe describes the LLVM to link: the -Build directory of build-llvm.ps1.
@@ -138,7 +134,7 @@ if ((Test-Path -LiteralPath $mesonOptionsPath) -and
     $options = @($options | ForEach-Object { if ($_ -eq '-Damd-use-llvm=false') { '-Damd-options=[]' } else { $_ } })
 }
 # BD-167: the release flavour of a fork that declares the flavour also takes the config's release_options:
-# -Db_ndebug=true for llvmpipe-umd and zink-umd, so that no assert and no debug-only parser is live in the shipped
+# -Db_ndebug=true for llvmpipe-umd and zink, so that no assert and no debug-only parser is live in the shipped
 # DLL. Their lab flavour keeps the asserts: it takes lab_options, -Db_ndebug=false, because meson's default
 # b_ndebug=if-release defines NDEBUG in a release buildtype. A tree without the flavour option builds the set alone.
 $forkFlavour = Get-AmdgpuWddmFlavour $Source -Lab:$Lab
@@ -183,7 +179,7 @@ if ($Compiler -eq 'clang-cl') {
         $clangTools[$t] = $exe
     }
 }
-# A static C runtime build must import no C or C++ runtime DLL (docs/build.md, radv-system).
+# A static C runtime build must import no C or C++ runtime DLL (docs/build.md).
 $staticCrt = $options -contains '-Db_vscrt=mt'
 $wdkInclude = Join-Path $Kits "microsoft.windows.wdk.x64\c\Include\$KitVersion"
 foreach ($d in (Join-Path $wdkInclude 'um'), (Join-Path $wdkInclude 'shared'), $FlexBison) {
@@ -396,7 +392,7 @@ try {
 
     # The DLLs each target imports, the delay-loaded ones too. With the static C runtime, an import of a runtime DLL
     # stops the build before anything is stamped: the ICD runs inside every game, and a game that ships an older
-    # msvcp140.dll beside its exe hands that copy to every DLL that imports the name (docs/build.md, radv-mt).
+    # msvcp140.dll beside its exe hands that copy to every DLL that imports the name (docs/build.md).
     $imports = [ordered]@{}
     foreach ($t in $targets) {
         $f = Join-Path $Build ($t -replace '/', '\')
@@ -418,7 +414,7 @@ try {
     $stamped = [ordered]@{}
     foreach ($t in $targets) {
         $names = @()
-        # A config without a ships map (zink-gl) stamps nothing. The key is looked up before it is read, as
+        # A config without a ships map stamps nothing. The key is looked up before it is read, as
         # release_options is: under Set-StrictMode -Version 3.0 reading an absent key is an error, not $null.
         if ($recipeConfig.PSObject.Properties['ships'] -and $recipeConfig.ships.PSObject.Properties.Name -contains $t) {
             $names = @($recipeConfig.ships.$t)

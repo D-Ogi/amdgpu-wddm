@@ -39,7 +39,7 @@
  * watchdog fired or a step could not run at all, 2 on a usage error.
  *
  *   glprobe.exe
- *   glprobe.exe --expect-icd amdgpu_wddm_gl.dll --log probe.txt
+ *   glprobe.exe --expect-icd bc250d3d_zink.dll --log probe.txt
  */
 
 #define WIN32_LEAN_AND_MEAN

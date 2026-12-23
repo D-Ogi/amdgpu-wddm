@@ -94,7 +94,11 @@ class RecipeConfigs(unittest.TestCase):
         with open(os.path.join(out, "resolved.json"), encoding="utf-8") as fh:
             resolved = json.load(fh)
         mesa = json.loads(self.read("mesa-configs.json"))["configs"]
-        for config in ("llvmpipe-umd", "zink-umd"):
+        self.assertEqual(sorted(mesa.keys()), ["llvmpipe-umd", "radv", "zink"])
+        for config, entry in mesa.items():
+            self.assertIn("-Dforce_fallback_for=zlib,libzstd", entry["options"], config)
+            self.assertIn("-Dzstd=enabled", entry["options"], config)
+        for config in ("llvmpipe-umd", "zink"):
             extra = mesa[config]["release_options"]
             self.assertTrue(extra, config)
             release = resolved["build-mesa.ps1 %s release msvc" % config]
@@ -207,7 +211,7 @@ class RecipeConfigs(unittest.TestCase):
         self.assertEqual(0, code, text)
         with open(os.path.join(out, "resolved.json"), encoding="utf-8") as fh:
             resolved = json.load(fh)
-        for config in ("radv-system", "radv-mt"):
+        for config in ("radv",):
             for flavour in ("release", "lab"):
                 for compiler in ("msvc", "clang-cl"):
                     for variants in ("", " +release+lto+isa"):
@@ -216,17 +220,18 @@ class RecipeConfigs(unittest.TestCase):
                         self.assertEqual(["-Db_vscrt=mt"], [x for x in options if x.startswith("-Db_vscrt=")], name)
                         self.assertIn("-Db_ndebug=true", options, name)
         mesa = json.loads(self.read("mesa-configs.json"))["configs"]
-        self.assertEqual(["vulkan_radeon.dll"], mesa["radv-system"]["ships"]["src/amd/vulkan/vulkan_radeon.dll"])
+        self.assertEqual(["amdgpu_wddm_radv.dll", "vulkan_radeon.dll"],
+                         mesa["radv"]["ships"]["src/amd/vulkan/vulkan_radeon.dll"])
 
     def test_desktop_route_resolves_static_crt_in_both_flavours(self):
-        # BD-389: the desktop RADV (radv) and the Zink D3D10 UMD (zink-umd) load into dwm.exe. With the dynamic CRT
+        # BD-389: the desktop RADV (radv) and the unified Zink UMD (zink) load into dwm.exe. With the dynamic CRT
         # they imported VCRUNTIME140.dll, VCRUNTIME140_1.dll and MSVCP140.dll, which a clean Windows does not have,
         # and DWM could not start on the device.
         code, text, out = self.run_gate()
         self.assertEqual(0, code, text)
         with open(os.path.join(out, "resolved.json"), encoding="utf-8") as fh:
             resolved = json.load(fh)
-        for config in ("radv", "zink-umd"):
+        for config in ("radv", "zink"):
             for flavour in ("release", "lab"):
                 for compiler in ("msvc", "clang-cl"):
                     for variants in ("", " +release", " +release+lto+isa"):
@@ -320,9 +325,25 @@ class RecipeConfigs(unittest.TestCase):
                                       "-mtune=znver2", "/Brepro"], words[:5], config)
                     self.assertFalse([w for w in words if w.startswith(("-march=znver", "-march=native"))], config)
         # The lab flavour of the two desktop UMDs keeps its asserts (docs/build.md, BD-167).
-        for config in ("llvmpipe-umd", "zink-umd"):
+        for config in ("llvmpipe-umd", "zink"):
             self.assertEqual("false", value(get(config, "lab", "msvc", " +release"), "b_ndebug"), config)
             self.assertEqual("true", value(get(config, "release", "msvc", " +release"), "b_ndebug"), config)
+
+    def test_duplicate_mesa_configs_fail(self):
+        # Two configs in mesa-configs.json that resolve to identical Meson option sets (even in different order)
+        # must be rejected by the recipe-configs gate.
+        data = json.loads(self.read("mesa-configs.json"))
+        alias = json.loads(json.dumps(data["configs"]["radv"]))
+        alias["options"] = list(reversed(alias["options"]))
+        data["configs"]["radv-dup"] = alias
+        self.write("mesa-configs.json", json.dumps(data, indent=2))
+        self.edit("build-mesa.ps1",
+                  "[ValidateSet('radv', 'zink', 'llvmpipe-umd')]",
+                  "[ValidateSet('radv', 'radv-dup', 'zink', 'llvmpipe-umd')]")
+        code, text, _ = self.run_gate()
+        self.assertEqual(1, code, text)
+        self.assertIn("resolve to identical Meson options", text)
+        self.assertIn("radv-dup", text)
 
     def test_a_misspelt_variant_key_fails(self):
         data = json.loads(self.read("mesa-configs.json"))
@@ -330,7 +351,7 @@ class RecipeConfigs(unittest.TestCase):
         self.write("mesa-configs.json", json.dumps(data, indent=2))
         code, text, _ = self.run_gate()
         self.assertEqual(1, code, text)
-        self.assertIn("-Config radv-system (release, msvc, +isa) does not resolve in common.ps1:", text)
+        self.assertIn("-Config radv (release, msvc, +isa) does not resolve in common.ps1:", text)
         self.assertIn("variants.isa.msvc: unknown key 'cargs'", text)
         self.assertNotIn("(release, clang-cl, +isa) does not resolve", text)
         self.assertNotIn("(release, msvc) does not resolve", text)
@@ -341,7 +362,7 @@ class RecipeConfigs(unittest.TestCase):
         self.write("mesa-configs.json", json.dumps(data, indent=2))
         code, text, _ = self.run_gate()
         self.assertEqual(1, code, text)
-        self.assertIn("-Config radv-system (release, clang-cl, +lto) does not resolve in common.ps1:", text)
+        self.assertIn("-Config radv (release, clang-cl, +lto) does not resolve in common.ps1:", text)
         self.assertIn("variants.lto has no entry for -Compiler clang-cl (it has msvc)", text)
         self.assertNotIn("(release, msvc, +lto) does not resolve", text)
 

@@ -365,6 +365,14 @@ DEBUG_RUNTIMES = ('ucrtbased.dll', 'vcruntime140d.dll', 'vcruntime140_1d.dll', '
 CRT_ASSERT_TEXT = 'Assertion failed: %Ts, file %Ts, line %d'
 
 
+RETIRED_MESA_CONFIGS = {
+    'radv-mt': 'radv',
+    'radv-system': 'radv',
+    'zink-umd': 'zink',
+    'zink-gl-icd': 'zink',
+}
+
+
 def release_without_ndebug(configs, rows):
     """The build configs that a release row (release-sources.json "files") builds with a recipe of NDEBUG_RECIPES
     and whose release flavour does not define NDEBUG, as sorted (recipe, config, row path) triples. configs maps each
@@ -381,9 +389,14 @@ def release_without_ndebug(configs, rows):
         if '-Config' not in args or args.index('-Config') + 1 >= len(args):
             raise GateError('%s: a %s row without -Config' % (row.get('path'), recipe))
         name = args[args.index('-Config') + 1]
-        if name not in (configs.get(recipe) or {}):
+        recipe_configs = configs.get(recipe) or {}
+        if name not in recipe_configs and recipe == 'tools/build/build-mesa.ps1':
+            mapped = RETIRED_MESA_CONFIGS.get(name)
+            if mapped and mapped in recipe_configs:
+                name = mapped
+        if name not in recipe_configs:
             raise GateError('%s: -Config %s is not in %s' % (row.get('path'), name, NDEBUG_RECIPES[recipe]))
-        config = configs[recipe][name]
+        config = recipe_configs[name]
         options = list(config.get('options') or []) + list(config.get('release_options') or [])
         values = [o.split('=', 1)[1] for o in options if o.startswith('-Db_ndebug=')]
         if not values or values[-1] != 'true':

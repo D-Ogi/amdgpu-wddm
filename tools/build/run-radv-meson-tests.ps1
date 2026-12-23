@@ -3,7 +3,7 @@
 # Studio environment of the build's architecture, with ninja, glslangValidator, win_flex and win_bison on PATH and
 # meson from PYTHONPATH, as build-mesa.ps1 has them. A selected test that does not build, or does not run and pass,
 # fails the run (exit 1); radv_meson_tests.py has the rule. Configure the directory with tests on first:
-#   build-mesa.ps1 -Config radv-system -Compiler clang-cl -Source <mesa> -Build <dir> -ConfigureOnly -BuildTests <suite>
+#   build-mesa.ps1 -Config radv -Compiler clang-cl -Source <mesa> -Build <dir> -ConfigureOnly -BuildTests <suite>
 # -Tests is one comma-separated string of test names (default: every test whose name starts with radv_ or ac_, and
 # every test of the suite 'amd').
 param(

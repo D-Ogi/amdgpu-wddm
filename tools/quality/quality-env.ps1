@@ -14,7 +14,7 @@ function Get-QualityInputRefusal([hashtable]$Values) {
     $unset = @($names | Where-Object { -not $Values[$_] })
     if ($unset.Count) {
         $verb, $it = if ($unset.Count -eq 1) { 'is', 'it' } else { 'are', 'them' }
-        return ('{0} {1} not set: set {2} to the umd-gate tree of the release (BC250_UMD_SOURCE: Mesa at the zink-umd row commit, BC250_UMD_BUILD: its configured build)' -f ($unset -join ' and '), $verb, $it)
+        return ('{0} {1} not set: set {2} to the umd-gate tree of the release (BC250_UMD_SOURCE: Mesa at the zink row commit, BC250_UMD_BUILD: its configured build)' -f ($unset -join ' and '), $verb, $it)
     }
     foreach ($n in $names) {
         if (-not (Test-Path -LiteralPath $Values[$n] -PathType Container)) { return "$n names a directory that does not exist: $($Values[$n])" }
