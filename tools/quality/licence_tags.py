@@ -257,6 +257,26 @@ def region_end(lines: list[str], start: int, style: dict) -> int:
     return end
 
 
+def notice_prologue(lines: list[str], start: int, style: dict) -> int:
+    """Where the tool may write when the notice of an author stands under the first code lines.
+
+    A few files of another project begin with an include and carry the notice of their author under
+    it. That notice is the licence header of the file, so the tool writes under it and not above the
+    include: a declaration of ours above the include would read as a statement over the whole file,
+    and the file would carry two headers.
+    """
+    if region_end(lines, start, style) > start:
+        return start
+    at = start
+    while at < len(lines) and (lines[at].strip() == ""
+                               or lines[at].lstrip().startswith(("#include", "#pragma"))):
+        at += 1
+    end = region_end(lines, at, style)
+    if end > at and any("Copyright" in lines[index] for index in range(at, end)):
+        return at
+    return start
+
+
 def tag_value(line: str) -> str:
     """The identifier that a line states, without the end of its comment."""
     said = line.partition(TAG)[2]
@@ -482,14 +502,14 @@ def rewrite(raw: bytes, kind: str, style: dict, config: dict, data: dict, path: 
     lines = doc.lines
     identifier = identifier_of(config, data, path)
 
-    start = prologue_length(lines, style)
+    start = notice_prologue(lines, prologue_length(lines, style), style)
     lines = strip_our_block(lines, start, config, data, style)
     # The line of an earlier run can be the first line of the file, with a blank line under it. The
     # removal of that line leaves the blank line at the start of the file, where it was never part
     # of the file of its author.
     while len(lines) > 1 and not lines[0].strip() and raw[:1] not in (b"\n", b"\r"):
         del lines[0]
-    start = prologue_length(lines, style)
+    start = notice_prologue(lines, prologue_length(lines, style), style)
     end = region_end(lines, start, style)
     form = form_of(kind, record)
     if form == "expression" and not foreign_licence(
@@ -765,7 +785,7 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
     named = any("Copyright" in line and name in line for line in head) if name else True
     if form == "expression":
         doc = Lines(raw)
-        start = prologue_length(doc.lines, style)
+        start = notice_prologue(doc.lines, prologue_length(doc.lines, style), style)
         end = region_end(doc.lines, start, style)
         other = foreign_licence(doc.lines, start, end, text, data, record)
         if other:

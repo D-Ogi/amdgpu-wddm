@@ -276,6 +276,15 @@ class OurFileWithAForeignBlock(unittest.TestCase):
         self.assertIn(f"/* {OWN} */", out)
         self.assertIn("follows the Linux driver", out)
 
+    def test_a_notice_under_the_first_include_keeps_the_lines_of_ours_below_it(self):
+        raw = (b"#include <stdlib.h>\n\n/*\n * Copyright 2020 Valve Corporation\n"
+               b" * SPDX-License-Identifier: MIT\n */\nint a;\n")
+        out = apply_bytes(raw, "mixed", "block_c", MESA,
+                          record=a_record("mixed", "added")).decode()
+        self.assertLess(out.index("#include <stdlib.h>"), out.index("Copyright 2020 Valve"))
+        self.assertLess(out.index("Copyright 2020 Valve"), out.index(OWN))
+        self.assertEqual(out.count("SPDX-License-Identifier"), 1)
+
     def test_a_file_of_class_mixed_without_the_copyright_line_fails(self):
         raw = f"/* SPDX-License-Identifier: MIT AND {POLYFORM} */\nint a;\n".encode()
         out = report_of(raw, "mixed", "block_c", MAIN, record=a_record("mixed", "added"))
