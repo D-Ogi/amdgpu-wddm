@@ -36,6 +36,17 @@ def commit(tree: Path, name: str, text: str) -> str:
                           capture_output=True, text=True, check=True).stdout.strip()
 
 
+def add_submodule(outer: Path, inner: Path, where: str) -> None:
+    subprocess.run(("git", "-c", "protocol.file.allow=always", "-C", str(outer), "submodule",
+                    "add", "-q", str(inner), where), check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run(("git", "-C", str(outer), "add", "-A"), check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(("git", "-C", str(outer), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                    "commit", "-q", "-m", "add the submodule"), check=True,
+                   stdout=subprocess.DEVNULL)
+
+
 class Fork:
     """A checkout of a fork, a build record that names one of its commits, and a classification."""
 
@@ -51,11 +62,33 @@ class Fork:
         self.sources = self.root / "selection.json"
         self.built = self.first
         self.classified = self.first
+        # The classification of each repository, by the name that this tool knows it under. A name
+        # that the test does not name reads the classification of the fork itself.
+        self.heads: dict[str, str] = {}
+        self.submodules: dict[str, str] = {}
         self.write()
+
+    def with_submodule(self, where: str = "subprojects/dxbc-spirv") -> str:
+        """A second fork inside this one, as dxbc-spirv stands inside dxvk. Its pinned commit."""
+        inner = self.root / "trees" / "dxbc-spirv"
+        inner.mkdir(parents=True)
+        subprocess.run(("git", "-C", str(inner), "init", "-q"), check=True)
+        commit(inner, "ir/ir.h", "// a file of the author\n")
+        add_submodule(self.tree, inner, where)
+        self.built = subprocess.run(("git", "-C", str(self.tree), "rev-parse", "HEAD"),
+                                    capture_output=True, text=True, check=True).stdout.strip()
+        self.classified = self.built
+        self.submodules = {where: "dxbc-spirv"}
+        pin = subprocess.run(("git", "-C", str(self.tree), "rev-parse", "HEAD:" + where),
+                             capture_output=True, text=True, check=True).stdout.strip()
+        self.heads["dxbc-spirv"] = pin
+        self.write()
+        return pin
 
     def write(self) -> None:
         self.sources.write_text(json.dumps({
-            "repositories": {"dxvk": {"checkouts": ["trees/dxvk"]}},
+            "repositories": {"dxvk": {"checkouts": ["trees/dxvk"],
+                                      "submodules": self.submodules}},
             "files": [{"component": "d3d11-umd", "path": "payload/d3d11/amdgpu_wddm_dxvk.dll",
                        "source": "artifacts/dxvk-x64-rel/amdgpu_wddm_dxvk.dll",
                        "built_from": {"repo": "dxvk", "commit": self.built}}],
@@ -65,8 +98,8 @@ class Fork:
         said = io.StringIO()
         calls: list[list[str]] = []
         kept_origin, kept_main = lt.load_origin, lt.main
-        lt.load_origin = lambda name, given: {"base": "upstream", "head": self.classified,
-                                              "files": {}}
+        lt.load_origin = lambda name, given: {
+            "base": "upstream", "head": self.heads.get(name, self.classified), "files": {}}
         lt.main = lambda argv: calls.append(argv) or 0
         try:
             with redirect_stdout(said):
@@ -148,6 +181,36 @@ class TheGateOfTheForks(unittest.TestCase):
             self.assertIn("one package holds one commit of a fork", said)
             self.assertIn("wow64", said)
             self.assertEqual(calls, [])
+
+    def test_the_classification_of_a_pinned_fork_is_read_at_the_pin(self):
+        """dxil-spirv and dxbc-spirv come in as a submodule, and their files go into the binary."""
+        with tempfile.TemporaryDirectory() as temp:
+            fork = Fork(temp)
+            pin = fork.with_submodule()
+            code, said, calls = fork.run()
+            self.assertEqual(code, 0, said)
+            self.assertIn("dxbc-spirv", said)
+            self.assertIn(pin[:12], said)
+            self.assertIn("2 fork(s) checked", said)
+
+    def test_a_pinned_fork_classified_at_another_commit_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fork = Fork(temp)
+            fork.with_submodule()
+            fork.heads["dxbc-spirv"] = "f" * 40
+            code, said, calls = fork.run()
+            self.assertEqual(code, 1)
+            self.assertIn("dxbc-spirv: the classification was written at", said)
+
+    def test_a_submodule_that_the_commit_of_the_build_does_not_pin_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            fork = Fork(temp)
+            fork.with_submodule()
+            fork.submodules = {"subprojects/gone": "dxbc-spirv"}
+            fork.write()
+            code, said, calls = fork.run()
+            self.assertEqual(code, 1)
+            self.assertIn("pins no commit at subprojects/gone", said)
 
     def test_a_repository_that_the_build_record_does_not_describe_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:

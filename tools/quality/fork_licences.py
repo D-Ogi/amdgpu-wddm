@@ -39,6 +39,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import licence_tags as lt  # noqa: E402
+import pdb_sources as ps  # noqa: E402
 
 
 def git(tree: Path, *args: str) -> str:
@@ -104,6 +105,23 @@ def checkout_of(workspace: Path, record: dict, commit: str) -> tuple[Path | None
     return holding[0].resolve(), []
 
 
+def pinned_forks(tree: Path, commit: str, record: dict, names: dict[str, str]) -> list[tuple[str, str, str]]:
+    """Each fork that this one brings in as a submodule: its name here, its name and its commit.
+
+    The engine gate reads the files of such a fork at the commit that the holder pins. The
+    classification of that fork is read here, because a classification of another commit describes
+    another set of files, and then nothing says what the files in the package are.
+    """
+    out = []
+    for where, called in sorted(record.get("submodules", {}).items()):
+        name = names.get(str(called))
+        if not name:
+            continue
+        pin = ps.submodule_pin_at(tree, commit, str(where))
+        out.append((str(where), name, pin))
+    return out
+
+
 def problems_of(tree: Path, commit: str, origin: dict) -> list[str]:
     """What stands between this checkout and an answer about the files of the package."""
     problems = []
@@ -164,6 +182,22 @@ def main(argv: list[str] | None = None) -> int:
         if lt.main(["check", "--repo", name, "--tree", str(tree), "--main-root", str(repo)]):
             problems.append(f"{where}: the licence check of this commit failed (see above)")
         checked += 1
+        # The forks that come in as a submodule of this one. Their files go into the same binaries,
+        # so the classification of each of them must describe the commit that the build pins.
+        for at, called, pin in pinned_forks(tree, commit, record, names):
+            if not pin:
+                problems.append(f"{where}: {commit[:12]} pins no commit at {at}, and the build "
+                                f"record names {called} there")
+                continue
+            stored = str(lt.load_origin(called, "").get("head", ""))
+            if stored != pin:
+                problems.append(f"{called}: the classification was written at "
+                                f"{stored[:12] or 'no commit'} and this package holds {pin[:12]}, "
+                                f"the commit that {where} pins at {at}: write it again for that "
+                                f"commit (tools/quality/licence_origin.py)")
+                continue
+            print(f"fork-licences: {called} at {pin[:12]} (pinned by {where} at {at})")
+            checked += 1
 
     for problem in problems:
         print(f"FAIL fork-licences: {problem}")
