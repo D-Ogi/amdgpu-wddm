@@ -138,7 +138,7 @@ try {
 
     '1c. a device that is not the admitted one: the step in words and the status by name'
     $t = Format-StartRecord (Read-Fixture 'identity')
-    Check ($t -match 'FAILED in DeviceIdentity: the graphics device is not the one that this driver was installed for') 'the identity step says what it means'
+    Check ($t -match 'FAILED in DeviceIdentity: the graphics device did not confirm that it is the one this driver was installed for') 'the identity step says what it means'
     Check ($t -match '0xC000009C \(STATUS_DEVICE_DATA_ERROR\)') 'and the status has its name'
 
     '2. a sub-step inside WddmStart, and the attempt record that names no step at all'
