@@ -44,6 +44,11 @@ efi_tpm = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"
 # no right to them, so their identifier is not the identifier of the code. NOTICE holds the rule and
 # docs/licenses/LicenseRef-Nagi-Marks.txt holds the same words, which the tool writes from NOTICE.
 marks = "LicenseRef-Nagi-Marks"
+# The terms that a fork of this project stated before the change of terms. A release that
+# builds a fork at an earlier commit says these terms for the work of this project in it,
+# because the fork stated nothing else then.
+mit = "MIT"
+zlib = "Zlib"
 
 # ---------------------------------------------------------------------------
 # Comment forms
@@ -462,6 +467,9 @@ mode = "part"
 release_name = "mesa-amdgpu-wddm"
 title = "mesa-amdgpu-wddm"
 ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
 own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
 markers = [
@@ -490,6 +498,9 @@ mode = "part"
 release_name = "dxvk"
 title = "dxvk"
 ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "zlib"
 own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
 markers = [
@@ -519,6 +530,9 @@ mode = "part"
 release_name = "vkd3d-proton"
 title = "vkd3d-proton"
 ours = "lgpl"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "lgpl"
 own_copyright = "Copyright (c) 2026 D-Ogi"
 # Point 2b of the LGPL asks a changed file to say that it was changed and when. The dates are the
 # dates of our first and of our last change of that file, from the Git history.
@@ -548,6 +562,9 @@ mode = "part"
 release_name = "dxil-spirv"
 title = "dxil-spirv"
 ours = "lgpl"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
 own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm), {first} to {last}: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE."
 markers = [
@@ -576,6 +593,9 @@ mode = "part"
 release_name = "dxbc-spirv"
 title = "dxbc-spirv"
 ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
 own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
 markers = [

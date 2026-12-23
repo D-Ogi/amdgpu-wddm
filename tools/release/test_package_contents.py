@@ -21,27 +21,48 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import package_contents as pc  # noqa: E402
 
 DATA = {
-    "identifier": {"polyform": "PolyForm-Noncommercial-1.0.0", "lgpl": "LGPL-2.1-or-later"},
+    "identifier": {"polyform": "PolyForm-Noncommercial-1.0.0", "lgpl": "LGPL-2.1-or-later",
+                   "mit": "MIT", "zlib": "Zlib", "marks": "LicenseRef-Nagi-Marks",
+                   "efi_tpm": "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"},
     "repo": {
-        "main": {"release_name": "amdgpu-wddm", "ours": "polyform"},
-        "vkd3d-proton": {"release_name": "vkd3d-proton", "ours": "lgpl"},
+        "main": {"release_name": "amdgpu-wddm", "ours": "polyform",
+                 "area": [{"paths": ["tools/efi/**", "driver/tpm/**"], "ours": "efi_tpm"}]},
+        "mesa": {"release_name": "mesa-amdgpu-wddm", "ours": "polyform", "terms_before": "mit"},
+        "vkd3d-proton": {"release_name": "vkd3d-proton", "ours": "lgpl", "terms_before": "lgpl"},
     },
 }
 
 SOURCES = {
     "repositories": {
         "amdgpu-wddm": {"url": "https://github.com/D-Ogi/amdgpu-wddm"},
+        "mesa-amdgpu-wddm": {"url": "https://github.com/D-Ogi/mesa-amdgpu-wddm"},
         "vkd3d-proton": {"url": "https://github.com/D-Ogi/vkd3d-proton"},
     },
     "files": [
         {"path": "payload/kmd/bc250kmd.sys", "source": "out/release/kmd/bc250kmd.sys",
-         "built_from": {"repo": "amdgpu-wddm", "commit": "a" * 40}},
+         "built_from": {"repo": "amdgpu-wddm", "commit": "a" * 40,
+                        "recipe": "driver/kmd/build.ps1"}},
         {"path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
          "source": "out/release/engine12/amdgpu_wddm_vkd3d.dll",
-         "built_from": {"repo": "vkd3d-proton", "commit": "b" * 40}},
+         "built_from": {"repo": "vkd3d-proton", "commit": "b" * 40,
+                        "recipe": "tools/build/build-umd-d3d12.ps1"}},
         {"path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
          "source": "out/lab/engine12/amdgpu_wddm_vkd3d.dll",
-         "built_from": {"repo": "vkd3d-proton", "commit": "c" * 40}},
+         "built_from": {"repo": "vkd3d-proton", "commit": "c" * 40,
+                        "recipe": "tools/build/build-umd-d3d12.ps1"}},
+        # The same engine for x86: the package holds it under another name.
+        {"path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
+         "source": "out/release/engine12-x86/amdgpu_wddm_vkd3d.dll",
+         "built_from": {"repo": "vkd3d-proton", "commit": "b" * 40,
+                        "recipe": "tools/build/build-umd-d3d12.ps1"}},
+        {"path": "payload/efi/bc250-stage.efi", "source": "out/release/efi/bc250-stage.efi",
+         "built_from": {"repo": "amdgpu-wddm", "commit": "a" * 40,
+                        "recipe": "tools/efi/stage/build.ps1"}},
+        {"path": "payload/d3d12/amdgpu_wddm_radv.dll", "source": "out/release/icd/radv.dll",
+         "built_from": {"repo": "mesa-amdgpu-wddm", "commit": "e" * 40,
+                        "recipe": "tools/build/build-mesa.ps1"}},
+        # An upstream tool that this release copies: a source and no build of ours.
+        {"path": "payload/tools/vulkaninfo.exe", "source": "scratch/vulkaninfo.exe"},
     ],
 }
 
@@ -50,13 +71,25 @@ MANIFEST = {
     "version": "1.2.3",
     "flavour": "release",
     "built_utc": "2026-12-23T00:00:00Z",
+    "recipe": {"repo": "amdgpu-wddm", "commit": "f" * 40},
     "components": [
-        {"role": "kmd", "package_path": "payload/kmd/bc250kmd.sys", "version": "41.1.2.3",
-         "sha256": "00"},
+        {"role": "kmd", "package_path": "payload/kmd/bc250kmd.sys",
+         "source_path": "payload/kmd/bc250kmd.sys", "version": "41.1.2.3", "sha256": "00"},
         {"role": "d3d12-engine", "package_path": "payload/kmd/d3d12/amdgpu_wddm_vkd3d.dll",
+         "source_path": "payload/d3d12/amdgpu_wddm_vkd3d.dll",
          "version": "41.1.2.3", "sha256": "11"},
-        {"role": "tool", "package_path": "payload/tools/helper.ps1", "version": None,
-         "sha256": "22"},
+        {"role": "d3d12-engine", "package_path": "payload/kmd/d3d12/amdgpu_wddm_vkd3d32.dll",
+         "source_path": "payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll",
+         "version": "41.1.2.3", "sha256": "12"},
+        {"role": "d3d12-icd", "package_path": "payload/kmd/d3d12/amdgpu_wddm_radv.dll",
+         "source_path": "payload/d3d12/amdgpu_wddm_radv.dll", "version": "41.1.2.3",
+         "sha256": "13"},
+        {"role": "efi-stage", "package_path": "payload/efi/bc250-stage.efi",
+         "source_path": "payload/efi/bc250-stage.efi", "version": None, "sha256": "14"},
+        {"role": "tool", "package_path": "payload/tools/vulkaninfo.exe",
+         "source_path": "payload/tools/vulkaninfo.exe", "version": None, "sha256": "15"},
+        {"role": "tool", "package_path": "payload/tools/helper.ps1",
+         "source_path": "payload/tools/helper.ps1", "version": None, "sha256": "22"},
         {"role": "firmware", "package_path": None,
          "install_path": "DriverStore (bc250kmd.inf)\\cyan_skillfish2_ce.bin",
          "version": None, "sha256": "33"},
@@ -64,7 +97,15 @@ MANIFEST = {
     "files": [
         {"path": "payload/kmd/bc250kmd.sys", "sha256": "00", "size": 1},
         {"path": "payload/kmd/d3d12/amdgpu_wddm_vkd3d.dll", "sha256": "11", "size": 1},
+        {"path": "payload/kmd/d3d12/amdgpu_wddm_vkd3d32.dll", "sha256": "12", "size": 1},
+        {"path": "payload/kmd/d3d12/amdgpu_wddm_radv.dll", "sha256": "13", "size": 1},
+        {"path": "payload/efi/bc250-stage.efi", "sha256": "14", "size": 1},
+        {"path": "payload/tools/vulkaninfo.exe", "sha256": "15", "size": 1},
         {"path": "payload/tools/helper.ps1", "sha256": "22", "size": 1},
+        {"path": "installer/install.ps1", "sha256": "23", "size": 1},
+        {"path": "install.cmd", "sha256": "24", "size": 1},
+        {"path": "NOTICE", "sha256": "25", "size": 1},
+        {"path": "CONTENTS.md", "sha256": "26", "size": 1},
     ],
     "licenses": [
         {"file": "licenses/vkd3d-proton-LGPL-2.1.txt", "repository": "D-Ogi/vkd3d-proton",
@@ -72,6 +113,10 @@ MANIFEST = {
     ],
     "sources": {"kmd": "amdgpu-wddm at the release commit"},
 }
+
+THIRD_PARTY = ("# Third-party components\n\n"
+               "| `vulkaninfo.exe` | the Vulkan tool of LunarG | Apache-2.0 |\n"
+               "| `cyan_skillfish2_ce.bin` | AMD firmware | LICENSE.amdgpu |\n")
 
 
 def a_package(root: Path, manifest: dict = None) -> Path:
@@ -86,17 +131,20 @@ def a_package(root: Path, manifest: dict = None) -> Path:
     for entry in said["licenses"]:
         (files / entry["file"]).write_text("a licence text\n", encoding="utf-8")
     (files / "manifest.json").write_text(json.dumps(said), encoding="utf-8")
-    (files / "THIRD-PARTY.md").write_text(
-        "# Third-party components\n\n| `helper.ps1` | a script of this project |\n",
-        encoding="utf-8")
+    (files / "THIRD-PARTY.md").write_text(THIRD_PARTY, encoding="utf-8")
     return files
+
+
+def table(manifest: dict = None, sources: dict = None, data: dict = None) -> tuple:
+    return pc.document(sources or SOURCES, manifest or MANIFEST, data or DATA, "release")
 
 
 class TheTable(unittest.TestCase):
     def test_each_file_of_the_package_has_a_row_with_its_licence_and_its_source(self):
         with tempfile.TemporaryDirectory() as temp:
             files = a_package(Path(temp))
-            text = pc.document(SOURCES, MANIFEST, DATA, "release")
+            text, problems = table()
+            self.assertEqual(problems, [])
             self.assertIn("| `payload/kmd/bc250kmd.sys` | kmd | 41.1.2.3 | "
                           "PolyForm-Noncommercial-1.0.0 | `amdgpu-wddm` `aaaaaaaaaaaa` |", text)
             self.assertIn("LGPL-2.1-or-later", text)
@@ -105,24 +153,103 @@ class TheTable(unittest.TestCase):
             self.assertEqual(pc.check(files, files / "CONTENTS.md"), [])
 
     def test_the_lab_build_of_the_same_file_is_not_the_source_of_a_release_package(self):
-        text = pc.document(SOURCES, MANIFEST, DATA, "release")
+        text, _ = table()
         self.assertIn("b" * 40, text)
         self.assertNotIn("c" * 40, text)
 
     def test_a_file_that_the_installer_downloads_has_a_row_and_needs_no_file(self):
         with tempfile.TemporaryDirectory() as temp:
             files = a_package(Path(temp))
-            text = pc.document(SOURCES, MANIFEST, DATA, "release")
-            self.assertIn("cyan_skillfish2_ce.bin` (downloaded)", text)
+            text, _ = table()
+            self.assertIn("cyan_skillfish2_ce.bin` | firmware (downloaded)", text)
             (files / "CONTENTS.md").write_text(text, encoding="utf-8")
             self.assertEqual(pc.check(files, files / "CONTENTS.md"), [])
+
+    def test_a_file_that_the_package_renames_keeps_the_source_it_was_built_from(self):
+        """The x86 engine is the same build under another name, and its row says so."""
+        text, problems = table()
+        self.assertEqual(problems, [])
+        row = next(line for line in text.splitlines() if "amdgpu_wddm_vkd3d32.dll" in line)
+        self.assertIn("`vkd3d-proton` `bbbbbbbbbbbb`", row)
+        self.assertIn("LGPL-2.1-or-later", row)
+
+    def test_the_loader_carries_the_additional_terms_with_the_project_licence(self):
+        text, _ = table()
+        row = next(line for line in text.splitlines() if "bc250-stage.efi" in line)
+        self.assertIn("PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM", row)
+
+    def test_every_file_of_the_package_has_a_row_and_not_only_the_components(self):
+        text, _ = table()
+        for path in ("installer/install.ps1", "install.cmd", "NOTICE", "CONTENTS.md"):
+            self.assertIn(f"| `{path}` |", text, path)
+
+    def test_a_file_of_another_project_gets_no_licence_of_this_project(self):
+        text, _ = table()
+        for name in ("vulkaninfo.exe", "cyan_skillfish2_ce.bin"):
+            row = next(line for line in text.splitlines() if name in line)
+            self.assertIn(pc.FOREIGN, row, row)
+            self.assertNotIn("PolyForm", row, row)
+
+    def test_a_fork_built_before_its_change_of_terms_keeps_the_terms_it_stated_then(self):
+        text, _ = table()
+        row = next(line for line in text.splitlines() if "amdgpu_wddm_radv.dll" in line)
+        self.assertIn("| MIT |", row, row)
+        self.assertNotIn("PolyForm", row, row)
+
+    def test_a_fork_that_carries_its_notice_at_that_commit_has_the_new_terms(self):
+        said = json.loads(json.dumps(MANIFEST))
+        said["licenses"].append({"file": "licenses/mesa-amdgpu-wddm-NOTICE.txt",
+                                 "repository": "D-Ogi/mesa-amdgpu-wddm", "path": "NOTICE",
+                                 "ref": "e" * 40, "sha256": "45"})
+        text, _ = table(said)
+        row = next(line for line in text.splitlines() if "amdgpu_wddm_radv.dll" in line)
+        self.assertIn("PolyForm-Noncommercial-1.0.0", row, row)
+
+    def test_a_file_of_the_package_that_no_record_names_stops_the_build(self):
+        said = json.loads(json.dumps(MANIFEST))
+        said["files"].append({"path": "payload/mystery/thing.bin", "sha256": "99", "size": 1})
+        text, problems = table(said)
+        self.assertTrue(any("thing.bin" in problem for problem in problems), problems)
+
+    def test_write_makes_no_document_when_a_file_has_no_known_source(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            said = json.loads(json.dumps(MANIFEST))
+            said["files"].append({"path": "payload/mystery/thing.bin", "sha256": "99", "size": 1})
+            files = a_package(root, said)
+            (root / "sources.json").write_text(json.dumps(SOURCES), encoding="utf-8")
+            (root / "data.toml").write_text(_toml(DATA), encoding="utf-8")
+            code = pc.main(["write", "--package", str(files),
+                            "--sources", str(root / "sources.json"),
+                            "--data", str(root / "data.toml")])
+            self.assertEqual(code, 1)
+            self.assertEqual((files / "CONTENTS.md").read_bytes(), b"x")
+
+
+def _toml(data: dict) -> str:
+    """The licence data as a file, so that a test can run the tool itself."""
+    lines = ["[identifier]"]
+    for name, value in data["identifier"].items():
+        lines.append(f'{name} = "{value}"')
+    for name, entry in data["repo"].items():
+        lines.append(f"[repo.{name}]")
+        for key, value in entry.items():
+            if key == "area":
+                continue
+            lines.append(f'{key} = "{value}"')
+        for area in entry.get("area", []):
+            lines.append(f"[[repo.{name}.area]]")
+            lines.append("paths = [" + ", ".join(f'"{p}"' for p in area["paths"]) + "]")
+            lines.append(f'ours = "{area["ours"]}"')
+    return "\n".join(lines) + "\n"
 
 
 class TheCheck(unittest.TestCase):
     def one(self, change) -> list[str]:
         with tempfile.TemporaryDirectory() as temp:
             files = a_package(Path(temp))
-            text = change(pc.document(SOURCES, MANIFEST, DATA, "release"), files)
+            text, _ = table()
+            text = change(text, files)
             (files / "CONTENTS.md").write_text(text, encoding="utf-8")
             return pc.check(files, files / "CONTENTS.md")
 
@@ -140,6 +267,20 @@ class TheCheck(unittest.TestCase):
         out = self.one(change)
         self.assertTrue(any("has no row" in problem for problem in out), out)
 
+    def test_a_document_of_the_package_without_a_row_fails(self):
+        def change(text, files):
+            return "\n".join(line for line in text.splitlines()
+                             if "| `NOTICE` |" not in line) + "\n"
+        out = self.one(change)
+        self.assertTrue(any("NOTICE of this package has no row" in problem for problem in out), out)
+
+    def test_two_rows_for_the_same_file_fail(self):
+        def change(text, files):
+            row = next(line for line in text.splitlines() if "payload/tools/helper.ps1" in line)
+            return text.replace(row, row + "\n" + row, 1)
+        out = self.one(change)
+        self.assertTrue(any("more than one row" in problem for problem in out), out)
+
     def test_a_licence_text_that_the_package_does_not_hold_fails(self):
         def change(text, files):
             (files / "licenses" / "vkd3d-proton-LGPL-2.1.txt").unlink()
@@ -153,16 +294,13 @@ class TheCheck(unittest.TestCase):
         out = self.one(change)
         self.assertTrue(any("9999999999ff" in problem for problem in out), out)
 
-    def test_a_file_without_a_build_record_and_without_a_record_in_the_package_fails(self):
+    def test_a_file_of_another_project_that_third_party_does_not_name_fails(self):
         def change(text, files):
             (files / "THIRD-PARTY.md").write_text("# Third-party components\n", encoding="utf-8")
-            said = json.loads((files / "manifest.json").read_text(encoding="utf-8"))
-            said["files"] = [entry for entry in said["files"]
-                             if entry["path"] != "payload/tools/helper.ps1"]
-            (files / "manifest.json").write_text(json.dumps(said), encoding="utf-8")
             return text
         out = self.one(change)
-        self.assertTrue(any("records the file neither" in problem for problem in out), out)
+        self.assertTrue(any("THIRD-PARTY.md of the package has no row" in problem
+                            for problem in out), out)
 
 
 class AFinishedPackage(unittest.TestCase):

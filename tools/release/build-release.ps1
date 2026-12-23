@@ -1025,7 +1025,7 @@ foreach ($f in $sources.files + $extra) {
     if ($driverMembersBySource.ContainsKey($packagePath)) { $packagePath = [string]$driverMembersBySource[$packagePath].path }
     $p = Join-Path $pkg ($packagePath -replace '/', '\')
     $ver = (Get-Item -LiteralPath $p).VersionInfo.FileVersion
-    $components += [ordered]@{ role = $f.component; package_path = $packagePath; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    $components += [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
 }
 # Downloaded at install time: no package path, the same install path and SHA256 check in the control application.
 foreach ($f in $fwFiles) {
@@ -1096,13 +1096,23 @@ if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_re
 # this project in it, and the commit it was built from. It comes from release-sources.json and from the records that
 # this build already holds. It is written before the file walk below, so manifest.json records it like every other
 # file of the package, and tools\release\package_contents.py check reads it back after the manifest is written.
+$script:builtUtc = [DateTime]::UtcNow.ToString('o')
+# The commit of the recipe: the row of a file that this build copies instead of building names this
+# repository at this commit. A build without it cannot say where such a file comes from.
+$recipeCommit = (& git -C $repo rev-parse HEAD 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $recipeCommit) { throw 'the commit of the repository is not known (git rev-parse HEAD failed)' }
+$recipeCommit = $recipeCommit.Trim()
+# The table names every file of the package, so it reads the file list before it is written. The
+# hashes come later, with the manifest: this list needs the names alone.
+$tableFiles = @(Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName | ForEach-Object { [ordered]@{ path = ($_.FullName.Substring($pkg.Length + 1) -replace '\\', '/') } })
 $contentsManifest = Join-Path $Out ("contents-manifest-$Flavour.json")
 [IO.File]::WriteAllText($contentsManifest, (([ordered]@{
-    name = $name; version = $Version; flavour = $Flavour; built_utc = [DateTime]::UtcNow.ToString('o')
+    name = $name; version = $Version; flavour = $Flavour; built_utc = $script:builtUtc
+    recipe = [ordered]@{ repo = [string]$sources.recipe_repository; commit = $recipeCommit }
     components = $components
     licenses = @($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref } })
     sources = $sources.sources
-    files = @()
+    files = $tableFiles
 }) | ConvertTo-Json -Depth 8))
 $r = & $pythonExe "$repo\tools\release\package_contents.py" write --package $pkg --manifest $contentsManifest --sources $sourcesPath --data "$repo\tools\quality\licence_tags.toml" --flavour $Flavour 2>&1
 $r | ForEach-Object { "  $_" }
@@ -1235,7 +1245,7 @@ $manifest = [ordered]@{
     version_identity = $versionIdentity
     kmd_build = $sources.kmd_version
     kmd_abi = $sources.kmd_abi             # BC250_KMD_VERSION, what bc250kmd_cli info reports (start-confirm, verify)
-    built_utc = [DateTime]::UtcNow.ToString('o')
+    built_utc = $script:builtUtc
     # Which of the three the work-ledger gate did: enforced (clean), debt-accepted, or absent.
     # The package states it itself, so a build that waved the gate cannot look like a gated one.
     work_ledger_gate = $script:ledgerGate

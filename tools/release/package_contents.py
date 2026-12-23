@@ -27,7 +27,16 @@ import sys
 import tomllib
 from pathlib import Path, PurePosixPath
 
+# One definition of "this path is in that area of the repository" for the whole project: the
+# quality tool holds it, and the areas that it reads are the areas of licence_tags.toml.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "quality"))
+
+import licence_tags  # noqa: E402
+
 HEADER = "# What is in this package"
+# The licence cell of a file that is not work of this project. The document says where to read the
+# terms of such a file, and the check needs the package to name it in THIRD-PARTY.md.
+FOREIGN = "see `THIRD-PARTY.md`"
 ROW = re.compile(r"^\| `([^`]+)` \| ([^|]*) \| ([^|]*) \| ([^|]*) \| ([^|]*) \|$")
 REPO_ROW = re.compile(r"^\| `([^`]+)` \| <(https://[^>]+)> \| `([0-9a-f]{7,40})` \|$")
 COMMIT = re.compile(r"`([0-9a-f]{7,40})`")
@@ -46,77 +55,184 @@ def short(commit: str) -> str:
     return commit[:12]
 
 
-def source_entry(path: str, built: dict[str, list[dict]]) -> dict:
-    """The record of release-sources.json for one file of the package.
+def package_rule(path: str) -> tuple[str, str]:
+    """What a file of the package is, and the licence key of the work of this project in it.
 
-    The package holds a file under its install path and release-sources.json under its payload
-    path, and the two differ by a folder: payload/kmd/d3d12/x.dll against payload/d3d12/x.dll. The
-    longest common tail of the two paths decides, as it does in pdb_sources.py, so neither tool
-    needs a table of pairs that a new folder would make stale.
+    A release puts more in the package than the files that it builds: the installer, the documents,
+    the command files, the signing certificate and the records of the build itself. Each of them is
+    work of this project. The rules here name them, and the second half of a rule names a licence
+    key when the file is not under the licence of the repository alone. The loader and the TPM
+    programs are such files: they carry the additional terms of LICENSE-EFI-TPM.md.
+
+    A file that no rule and no build record covers gives ("", ""). The caller stops the build then,
+    because a row without a source says nothing to a reader.
     """
-    parts = path.split("/")
-    best: dict = {}
-    best_depth = 0
-    for entry in built.get(parts[-1], []):
-        want = entry["path"].split("/")
-        depth = 0
-        while depth < min(len(want), len(parts)) and want[-1 - depth] == parts[-1 - depth]:
-            depth += 1
-        if depth > best_depth:
-            best, best_depth = entry, depth
-    return best
+    rules = (
+        ("payload/efi/", "a file of the EFI loader kit", "efi_tpm"),
+        ("payload/tpm/", "a file of the TPM module", "efi_tpm"),
+        ("payload/tools/", "a program or a script of this project", ""),
+        ("payload/cert/", "the signing certificate of this release", ""),
+        ("payload/system-tuning/", "a script of the system tuning", ""),
+        ("payload/control/nagi-wallpaper", "a picture of this project", "marks"),
+        ("payload/control/", "a file of the control application", ""),
+        ("installer/", "a file of the installer", ""),
+    )
+    for prefix, role, licence in rules:
+        if path.startswith(prefix):
+            return role, licence
+    if path == "CONTENTS.md":
+        return "the table of this package", ""
+    if path == "manifest.json":
+        return "the record of the files of this package", ""
+    if path == "compatibility.json":
+        return "the compatibility record of this package", ""
+    if path.endswith(".cat"):
+        return "the catalogue of a driver set", ""
+    if path.endswith(".cmd"):
+        return "a command file of this package", ""
+    if path == "NOTICE" or path.endswith(".md"):
+        return "a document of this package", ""
+    return "", ""
 
 
-def rows_of(sources: dict, manifest: dict, data: dict, flavour: str) -> list[dict]:
-    """One row for each file of the package, in the order of the manifest."""
-    built: dict[str, list[dict]] = {}
-    for entry in sources.get("files", []):
-        if flavour == "release" and "/lab/" in entry.get("source", ""):
-            continue
-        built.setdefault(entry["path"].split("/")[-1], []).append(entry)
-    version = {component["package_path"]: component.get("version")
-               for component in manifest.get("components", [])}
-    licence_of = licence_table(data)
+def fork_licence(data: dict, manifest: dict, repo: str, commit: str, entry: dict) -> str:
+    """The licence of the work of this project in a file of a fork, at the commit of the build.
+
+    A fork states the terms of this project from the commit that adds its NOTICE file, and the
+    release pulls that NOTICE into licenses/ of the package at the same commit. A build from an
+    earlier commit of the fork therefore carries no such NOTICE, and the work of this project in it
+    keeps the terms that the fork stated then. The package itself answers the question, so this
+    needs neither the network nor a checkout of the fork.
+    """
+    for text in manifest.get("licenses", []):
+        named = str(text.get("repository", "")).split("/")[-1]
+        if named == repo and PurePosixPath(text.get("path", "")).name == "NOTICE":
+            if str(text.get("ref", "")) == commit:
+                return data["identifier"][entry["ours"]]
+    return data["identifier"][entry["terms_before"]]
+
+
+def repo_entry(data: dict, repo: str) -> dict:
+    for name, entry in data["repo"].items():
+        if entry.get("release_name", name) == repo:
+            return entry
+    return {}
+
+
+def licence_of(data: dict, manifest: dict, repo: str, commit: str, recipe: str,
+               path: str) -> tuple[str, str]:
+    """The licence of one row, and a problem when no record of this project answers for it."""
+    main = repo_entry(data, data["repo"]["main"].get("release_name", "main"))
+    if repo and repo != main.get("release_name"):
+        entry = repo_entry(data, repo)
+        if not entry or "terms_before" not in entry:
+            return "", f"the repository {repo} has no licence record in licence_tags.toml"
+        return fork_licence(data, manifest, repo, commit, entry), ""
+    if repo:
+        # A file that this repository builds: the area of its recipe answers, so the loader and the
+        # TPM programs get the terms of LICENSE-EFI-TPM.md and not the project licence alone.
+        for area in data["repo"]["main"].get("area", []):
+            if recipe and licence_tags.matches_any(recipe, area["paths"]):
+                return data["identifier"][area["ours"]], ""
+        return data["identifier"][main["ours"]], ""
+    role, key = package_rule(path)
+    if not role:
+        return "", (f"{path} has no build record and no rule of this tool names it, "
+                    f"so its source is not known")
+    return data["identifier"][key or main["ours"]], ""
+
+
+def rows_of(sources: dict, manifest: dict, data: dict,
+            flavour: str) -> tuple[list[dict], list[str]]:
+    """One row for each file of the package, in the order of the manifest.
+
+    A component of the manifest names the payload path that the build took the file from, so the
+    build record of release-sources.json is found by that path and not by the name of the file. A
+    renamed file keeps its source this way: amdgpu_wddm_vkd3d32.dll is the x86 engine under another
+    name, and a search by name would give it the x64 record or none.
+    """
+    built = {entry["path"]: entry for entry in sources.get("files", [])
+             if not (flavour == "release" and "/lab/" in entry.get("source", ""))}
+    recipe = manifest.get("recipe", {})
+    problems: list[str] = []
 
     out = []
+    seen = set()
     for component in manifest.get("components", []):
         # A file that the installer downloads, such as an AMD firmware blob, has no path in the
         # package. Its row names the install path and says where the file comes from.
         path = component["package_path"] or component.get("install_path", "").replace("\\", "/")
         in_package = bool(component["package_path"])
-        entry = source_entry(path, built) if in_package else {}
+        source = component.get("source_path") or ""
+        entry = built.get(source, {}) if in_package else {}
+        if in_package and source and source not in built and source != path:
+            problems.append(f"the build record of {source} is not in release-sources.json, "
+                            f"and the package holds that file as {path}")
+        # A file that this release copies from another project, such as a redistributable or an
+        # upstream tool, has a record with a source and no build of ours. It gets no licence of
+        # this project: THIRD-PARTY.md of the package holds its terms.
         origin = entry.get("built_from", {})
-        repo = origin.get("repo", "")
+        foreign = not in_package or (bool(entry) and not origin)
+        if foreign:
+            licence, problem = FOREIGN, ""
+            repo, commit = "", ""
+        else:
+            # A component that this build copies instead of building, such as a script of the
+            # installer, comes from the repository of the recipe at the commit of this build.
+            repo = origin.get("repo", "") or recipe.get("repo", "")
+            commit = origin.get("commit", "") or recipe.get("commit", "")
+            licence, problem = licence_of(data, manifest, origin.get("repo", ""), commit,
+                                          origin.get("recipe", ""), path)
+        if problem:
+            problems.append(problem)
+        if in_package:
+            seen.add(path)
         out.append({
             "path": path,
             "role": component.get("role", ""),
-            "version": version.get(path) or manifest.get("version", ""),
-            "licence": licence_of.get(repo, licence_of.get("", "")),
+            "version": component.get("version") or manifest.get("version", ""),
+            "licence": licence,
             "repo": repo,
-            "commit": origin.get("commit", ""),
+            "commit": commit,
             "sha256": component.get("sha256", ""),
             "in_package": in_package,
         })
-    return out
+
+    # The rest of the package: every file that the build puts there and no component names.
+    for record in manifest.get("files", []):
+        path = record["path"]
+        if path in seen or path.startswith("licenses/"):
+            continue
+        seen.add(path)
+        role, _ = package_rule(path)
+        licence, problem = licence_of(data, manifest, "", "", "", path)
+        if problem:
+            problems.append(problem)
+        out.append({
+            "path": path,
+            "role": role,
+            "version": "",
+            "licence": licence,
+            "repo": recipe.get("repo", ""),
+            "commit": recipe.get("commit", ""),
+            "sha256": record.get("sha256", ""),
+            "in_package": True,
+        })
+
+    # This document and manifest.json are the last files that the build writes, so no file list of
+    # the build holds them. The table still names them: they are in the package that a reader has.
+    for late in ("CONTENTS.md", "manifest.json"):
+        if late in seen:
+            continue
+        out.append({"path": late, "role": package_rule(late)[0], "version": "",
+                    "licence": data["identifier"][data["repo"]["main"]["ours"]],
+                    "repo": recipe.get("repo", ""), "commit": recipe.get("commit", ""),
+                    "sha256": "", "in_package": True})
+    return out, problems
 
 
-def licence_table(data: dict) -> dict[str, str]:
-    """The licence of the work of this project in each repository, by its release name.
-
-    tools/quality/licence_tags.toml holds the identifier of each repository, and this tool reads it
-    from there. A second list of licence names would be a second place to be wrong.
-    """
-    out: dict[str, str] = {}
-    for name, entry in data["repo"].items():
-        key = entry.get("release_name", name)
-        out[key] = data["identifier"][entry["ours"]]
-        if name == "main":
-            out[""] = out[key]
-    return out
-
-
-def document(sources: dict, manifest: dict, data: dict, flavour: str) -> str:
-    rows = rows_of(sources, manifest, data, flavour)
+def document(sources: dict, manifest: dict, data: dict, flavour: str) -> tuple[str, list[str]]:
+    rows, problems = rows_of(sources, manifest, data, flavour)
     repos = sources.get("repositories", {})
     used = sorted({row["repo"] for row in rows if row["repo"]})
 
@@ -126,15 +242,17 @@ def document(sources: dict, manifest: dict, data: dict, flavour: str) -> str:
     lines.append("")
     lines.append("Each row names one file of this package: what it is, its version, the licence of "
                  "the work of this project in it, and the source it was built from.")
-    lines.append("The licence text of each row is in `licenses/` of this package. `THIRD-PARTY.md` "
-                 "names the code of other projects inside these files and the terms of that code.")
+    lines.append("The licence text of each row is in `licenses/` of this package, and the last "
+                 "table of this document names the source of each text.")
+    lines.append("`THIRD-PARTY.md` names the code of other projects inside these files and the "
+                 "terms of that code.")
     lines.append("")
     lines.append("| File | Role | Version | Licence | Built from |")
     lines.append("|---|---|---|---|---|")
     for row in rows:
         origin = f"`{row['repo']}` `{short(row['commit'])}`" if row["commit"] else "-"
-        name = f"`{row['path']}`" if row["in_package"] else f"`{row['path']}` (downloaded)"
-        lines.append(f"| {name} | {row['role']} | {row['version'] or '-'} | "
+        role = row["role"] if row["in_package"] else f"{row['role']} (downloaded)"
+        lines.append(f"| `{row['path']}` | {role} | {row['version'] or '-'} | "
                      f"{row['licence']} | {origin} |")
     lines.append("")
     lines.append("## Where the sources are")
@@ -169,7 +287,7 @@ def document(sources: dict, manifest: dict, data: dict, flavour: str) -> str:
         lines.append(f"| `licenses/{name}` | `{entry.get('repository', '')}` "
                      f"`{entry.get('path', '')}` | `{entry.get('ref', '')}` |")
     lines.append("")
-    return "\n".join(lines)
+    return "\n".join(lines), problems
 
 
 def third_party_names(package: Path, path: str) -> bool:
@@ -200,27 +318,37 @@ def check(package: Path, contents: Path) -> list[str]:
                     (REPO_ROW.match(line) for line in text.splitlines()) if match}
     licence_files = {PurePosixPath(entry["file"]).name for entry in manifest.get("licenses", [])}
 
+    # The whole set of rows against the whole package, in both directions: a row that names no file
+    # of the package, and a file of the package that no row names. The table answers "what is in
+    # this package", so a file that it passes over is as bad as a row that invents one.
+    expected = {component["package_path"] or component.get("install_path", "").replace("\\", "/")
+                for component in manifest.get("components", [])}
+    expected |= {entry["path"] for entry in manifest.get("files", [])
+                 if not entry["path"].startswith("licenses/")}
+    expected.add("manifest.json")
+
     seen = set()
     for line in text.splitlines():
         row = ROW.match(line)
         if row and row.group(1) not in ("File", "Text", "Repository"):
             path = row.group(1)
-            if path.endswith(".md") or path.startswith("licenses/"):
+            if path.startswith("licenses/"):
                 continue
+            if path in seen:
+                problems.append(f"the table has more than one row for {path}")
             if "(downloaded)" in line:
                 # A file that the installer downloads is not in the package; manifest.json names
                 # it by its install path and the row says so.
                 seen.add(path)
                 continue
             seen.add(path)
-            if path not in known_components and path not in known_files:
+            if path not in known_components and path not in known_files and path != "manifest.json":
                 problems.append(f"the row of {path} names a file that manifest.json does not hold")
             elif not (package / path.replace("/", "\\")).is_file():
                 problems.append(f"the row of {path} names a file that the package does not hold")
-            if (" | - |" in line and not third_party_names(package, path)
-                    and path not in known_files):
-                problems.append(f"the row of {path} names no build commit, and the package records "
-                                f"the file neither in THIRD-PARTY.md nor in manifest.json")
+            if (FOREIGN in line and not third_party_names(package, path)):
+                problems.append(f"the row of {path} says that the file is not work of this "
+                                f"project, and THIRD-PARTY.md of the package has no row for it")
             for commit in COMMIT.findall(line):
                 if not any(known.startswith(commit) for known in repo_commits):
                     problems.append(f"the row of {path} names the commit {commit}, "
@@ -230,8 +358,8 @@ def check(package: Path, contents: Path) -> list[str]:
             problems.append(f"licenses/{name} is not a licence text of manifest.json")
         elif not (package / "licenses" / name).is_file():
             problems.append(f"licenses/{name} is not in the package")
-    for path in sorted(known_components - seen):
-        problems.append(f"{path} of manifest.json has no row")
+    for path in sorted(expected - seen):
+        problems.append(f"{path} of this package has no row")
     return problems
 
 
@@ -261,8 +389,15 @@ def main(argv: list[str] | None = None) -> int:
         if not args.sources or not args.data:
             parser.error("write needs --sources and --data")
         manifest = Path(args.manifest) if args.manifest else package / "manifest.json"
-        text = document(read_json(Path(args.sources)), read_json(manifest),
-                        read_data(Path(args.data)), args.flavour)
+        text, problems = document(read_json(Path(args.sources)), read_json(manifest),
+                                  read_data(Path(args.data)), args.flavour)
+        if problems:
+            # No table at all is better than a table that gives a file of unknown source the
+            # licence of this project. The build stops here and the package is not made.
+            for problem in problems:
+                print(f"  {problem}")
+            print(f"package_contents: {len(problems)} file(s) of the package have no known source")
+            return 1
         contents.parent.mkdir(parents=True, exist_ok=True)
         contents.write_text(text, encoding="utf-8", newline="\r\n")
         print(f"package_contents: {contents} written, "
