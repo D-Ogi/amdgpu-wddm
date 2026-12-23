@@ -69,6 +69,11 @@ and NOTICE in the package root).
 
 The Mesa, DXVK and vkd3d-proton licence texts are the same files at every commit of that repository in this release.
 
+Each commit in this table is the commit that the build used. The terms of a file of a fork are the terms that the file
+states at that commit, which this table names. The new terms of a fork apply from the commit that adds its `NOTICE`
+file, and a release that builds from such a commit names it here. The Direct3D 12 engine builds the upstream
+dxbc-spirv that dxil-spirv pins, and not the dxbc-spirv fork of this project, which the Direct3D 11 engine builds.
+
 The file CONTENTS.md of this package names every file of the package, with its version, the licence of the work
 of this project in it, and the commit it was built from.
 
