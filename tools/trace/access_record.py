@@ -3,7 +3,7 @@
 
   access_record.py summary FILE [--image SYS]      counts, memory ranges, mappings and every address that was used
   access_record.py list FILE                       every record, one line each
-  access_record.py compare A B [--reads]           is the sequence of accesses the same? exit 0 yes, 1 no
+  access_record.py compare A B [--reads] [--waits] is the sequence of accesses the same? exit 0 yes, 1 no
   access_record.py check FILE --allow LIST         is every access in the list? exit 0 yes, 1 no
   access_record.py check FILE --none               are there no accesses at all?
   access_record.py check ... --closed              and is no mapping left at the end?
@@ -14,10 +14,14 @@ An address in a memory range of the device prints as BAR0, BAR2 or BAR5 plus an 
 ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical.
 
 `compare` takes each thread by itself, because the interleaving of two threads is not the same in two runs, and the
-thread that starts first is not the same either. A run of equal reads of one address (a poll), with its stalls and
-sleeps, counts as one read. The place in the code, the time and the processor do not count. The values of reads count
-only with --reads. The number and the order of the accesses of interrupts, DPCs and code at device IRQL depend on the
-time, so only the set of their kinds and places is compared, without their values.
+thread that starts first is not the same either. A run of equal reads of one address (a poll) counts as one read, with
+the stalls and sleeps between them. The place in the code, the time and the processor do not count. The values of reads
+count only with --reads. The number and the order of the accesses of interrupts, DPCs and code at device IRQL depend on
+the time, so only the set of their kinds and places is compared, without their values and their stalls.
+
+A stall or a sleep outside of a poll counts only with --waits, with its length. Without it, a wait that a change of the
+code drops, adds or makes longer is no difference. With it, two equal runs can differ: a loop that waits for something
+in memory has as many waits as the device needs time.
 
 The list of `check` has one rule for each line, `<kind> <place>[-<last place>]`, and `#` starts a comment. A place has the
 form that `list` prints:
@@ -150,12 +154,13 @@ def extent(access):
     return kind, max(1, access.width or access.value)
 
 
-def sequences(recording, reads):
+def sequences(recording, reads, waits):
     """The accesses of each thread as [(kind, width, place, value), record], one list for each thread, and the set of the
-    accesses that have no thread. A poll is one read: its last value counts with `reads`."""
+    accesses that have no thread. A poll is one read: its last value counts with `reads`. The waits of the threads are
+    steps too with `waits`, but not the ones inside a poll."""
     threads, loose = OrderedDict(), set()
     for a in recording.accesses:
-        if a.kind in WAITS or a.kind == "range":
+        if a.kind == "range" or a.kind in WAITS and not (waits and a.thread):
             continue
         if a.thread == 0:
             loose.add((a.kind, a.width, a.place, None))
@@ -163,10 +168,12 @@ def sequences(recording, reads):
         steps = threads.setdefault(a.thread, [])
         value = a.value if a.kind not in READS or reads else None
         step = (a.kind, a.width, a.place, value)
-        if a.kind in READS and steps and steps[-1][0][:3] == step[:3]:
-            steps[-1] = (step, a.index)
-        else:
-            steps.append((step, a.index))
+        last = len(steps) - 1                   # the step before the waits at the end of the list
+        while last >= 0 and steps[last][0][0] in WAITS:
+            last -= 1
+        if a.kind in READS and last >= 0 and steps[last][0][:3] == step[:3]:
+            del steps[last:]                    # the poll goes on
+        steps.append((step, a.index))
     return list(threads.values()), loose
 
 
@@ -180,7 +187,7 @@ def holes(header):
     return f"{header.lost} records lost, {header.maps_lost} mappings without a place"
 
 
-def compare(a, b, reads=False):
+def compare(a, b, reads=False, waits=False):
     """The differences as lines of text; none means that the sequences are equal."""
     lines = []
     for r in (a, b):
@@ -191,7 +198,7 @@ def compare(a, b, reads=False):
     before = [Counter((r.place(start), size) for start, size in r.older) for r in (a, b)]
     if before[0] != before[1]:
         lines.append(f"older mappings: {sorted(before[0].elements())} against {sorted(before[1].elements())}")
-    (left, loose), (right, other) = sequences(a, reads), sequences(b, reads)
+    (left, loose), (right, other) = sequences(a, reads, waits), sequences(b, reads, waits)
     for r, only in ((a, loose - other), (b, other - loose)):
         lines += [f"without a thread, only in {r.path}: {text(step)}" for step in sorted(only, key=text)]
     if len(left) != len(right):
@@ -343,6 +350,7 @@ def main(argv=None):
     p.add_argument("a")
     p.add_argument("b")
     p.add_argument("--reads", action="store_true", help="the values of reads count too")
+    p.add_argument("--waits", action="store_true", help="the stalls and sleeps outside of a poll count too")
     p = commands.add_parser("check")
     p.add_argument("file")
     p.add_argument("--allow", help="the file with the rules")
@@ -360,7 +368,7 @@ def main(argv=None):
 
 def run(args):
     if args.command == "compare":
-        lines = compare(Recording(args.a), Recording(args.b), args.reads)
+        lines = compare(Recording(args.a), Recording(args.b), args.reads, args.waits)
         print("\n".join(lines) if lines else "the accesses are the same")
         return 1 if lines else 0
     recording = Recording(args.file)

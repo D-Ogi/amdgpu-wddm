@@ -95,7 +95,7 @@ Use it also to prove that a first start writes nothing outside of its list.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
 - The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.
-- After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`.
+- After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`. It ignores the stalls and the sleeps, because their number depends on the time. The option `--waits` compares the ones outside of a poll too.
 - Delete the value and the files after the trial. The driver does not delete them.
 
 | What can be missing | Cause | Line in the driver log |

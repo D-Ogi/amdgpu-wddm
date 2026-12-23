@@ -180,6 +180,29 @@ class Compare(Case):
         self.assertEqual(self.same(long, short, reads=True), [])
         self.assertTrue(self.same(long, self.base().read(0x30, 0), reads=True))
 
+    def test_a_wait_outside_of_a_poll_counts_only_on_request(self):
+        stall, sleep = lambda n: self.base().add("stall", 0, n), lambda n: self.base().add("sleep", 0, n)
+        for a, b in ((stall(10), self.base()), (self.base(), stall(10)), (stall(10), stall(99999)), (sleep(10), stall(10)),
+                     (stall(10).write(4), self.base().write(4).add("stall", 0, 10)), (stall(10).add("stall", 0, 10), stall(10))):
+            self.assertEqual(self.same(a, b), [])
+            self.assertTrue(self.same(a, b, waits=True))
+            self.assertEqual(self.same(a, a, waits=True), [])
+        loose = self.base().add("stall", 0, 5, thread=0)            # an interrupt: only its places count
+        self.assertEqual(self.same(loose, self.base(), waits=True), [])
+
+    def test_the_waits_of_a_poll_never_count(self):
+        def poll(rounds, wait=10):
+            f = self.base()
+            for _ in range(rounds):
+                f.read(0x30, 0).add("stall", 0, wait).add("sleep", 0, 5)
+            return f.read(0x30, 1).write(0x34, 1)
+        for other in (poll(1), poll(7), poll(3, 99), poll(0)):
+            self.assertEqual(self.same(poll(3), other, waits=True), [])
+            self.assertEqual(self.same(poll(3), other, waits=True, reads=True), [])
+        after = poll(3).add("stall", 0, 10)                         # one after the poll is not a part of it
+        self.assertTrue(self.same(poll(3), after, waits=True))
+        self.assertTrue(self.same(self.base().read(0x30).add("stall", 0, 9).read(0x38), self.base().read(0x30).read(0x38), waits=True))
+
     def test_the_value_of_a_read_counts_only_on_request(self):
         a, b = self.base().read(0x30, 1), self.base().read(0x30, 2)
         self.assertEqual(self.same(a, b), [])
@@ -318,6 +341,8 @@ class CommandLine(Case):
         rules.write_text("map BAR5+0x0-BAR5+0x7FFFF\nwrite BAR5+0x4-BAR5+0x7\n", encoding="utf-8")
         self.assertEqual(ar.main(["compare", a, a]), 0)
         self.assertEqual(ar.main(["compare", a, b]), 1)
+        waits = self.path(File().map().write(4, 1).add("stall", 0, 10))
+        self.assertEqual((ar.main(["compare", a, waits]), ar.main(["compare", a, waits, "--waits"])), (0, 1))
         self.assertEqual(ar.main(["check", empty, "--none"]), 0)
         self.assertEqual(ar.main(["check", a, "--none"]), 1)
         self.assertEqual(ar.main(["check", a, "--allow", str(rules)]), 0)
