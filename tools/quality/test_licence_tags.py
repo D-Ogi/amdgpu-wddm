@@ -921,6 +921,32 @@ class Annotations(unittest.TestCase):
         self.assertEqual(len(out), 1)
         self.assertIn("no annotation", out[0])
 
+    def test_a_file_without_text_in_an_area_with_other_terms_needs_them(self):
+        """A picture has no class: the scan finds the work of other projects in text alone.
+
+        The licence of the area comes from the path, so the annotation is read against it. Without
+        this the licence of the repository, or any other licence, would pass for such a file.
+        """
+        path = "tools/efi/stage/picture.png"
+        note = {"paths": [path], "copyright": "2026 D-Ogi", "identifier": POLYFORM}
+        out = lt.annotation_report(path, note, MAIN, DATA, None)
+        self.assertEqual(len(out), 1)
+        self.assertIn("LicenseRef-Nagi-EFI-TPM", out[0])
+        self.assertIn("the licence of this area", out[0])
+
+    def test_such_a_file_passes_with_the_terms_of_its_area(self):
+        path = "tools/efi/stage/picture.png"
+        area = lt.identifier_of(MAIN, DATA, path)
+        note = {"paths": [path], "copyright": "2026 D-Ogi", "identifier": area}
+        self.assertEqual(lt.annotation_report(path, note, MAIN, DATA, None), [])
+
+    def test_a_file_without_text_still_names_the_licensor(self):
+        note = {"paths": ["docs/media/a.png"], "copyright": "2026 somebody",
+                "identifier": POLYFORM}
+        out = lt.annotation_report("docs/media/a.png", note, MAIN, DATA, None)
+        self.assertEqual(len(out), 1)
+        self.assertIn("SPDX-FileCopyrightText", out[0])
+
     def test_the_last_table_that_matches_a_path_states_its_licence(self):
         """REUSE 3.3: the last table wins, so the general entries of REUSE.toml stand first."""
         general = {"paths": ["**.svg"], "copyright": "2026 D-Ogi", "identifier": POLYFORM}
@@ -1103,7 +1129,10 @@ class Gate(unittest.TestCase):
             mark = style["prefix"]
             tail = style["suffix"]
             line = pin["line"].replace("{hash}", lt.text_hash(root / pin["of"]))
-            target.write_text(f"{mark}{OWN}{tail}\n{mark}{lt.TAG} {POLYFORM}{tail}\n{line}\n",
+            # A pinned program can lie in an area with other terms, as the installer of the loader
+            # does, so its header carries the identifier of its own area.
+            said = lt.identifier_of(MAIN, DATA, pin["path"])
+            target.write_text(f"{mark}{OWN}{tail}\n{mark}{lt.TAG} {said}{tail}\n{line}\n",
                               encoding="utf-8", newline="\n")
             pins[pin["path"]] = a_record("ours")
         self.records(root, {**documents, **pins, **(records or {})})

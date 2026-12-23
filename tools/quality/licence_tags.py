@@ -918,15 +918,22 @@ def annotation_report(path: str, note: dict | None, config: dict, data: dict,
                       record: dict | None) -> list[str]:
     """The reasons why the annotation of one declared file fails `check`.
 
-    A file whose content the scan cannot read, a compiled binary of a test, has no class. The
-    annotation of such a file is read for the licensor alone: without a class there is nothing to
-    compare the licence with, and the tool never decides a class by itself.
+    A picture or another file whose bytes hold no text has no class: the scan reads the text of a
+    file to find the work of another project in it, and such a file holds none to read. The licence
+    of the area that the file lies in comes from its path alone, so the annotation of such a file is
+    still read against it. An annotation that names the licensor alone says little: a licence of
+    another area of this repository, or of another project, would pass as well. A file that keeps
+    the terms of another project needs a hand decision in the data file, which gives it a class.
     """
     if note is None:
         return ["REUSE.toml holds no annotation for it"]
     own = config.get("own_copyright", "")
     name = own.split()[-1] if own else ""
     if record is None:
+        here = identifier_of(config, data, path)
+        if note["identifier"] != here:
+            return [f"the annotation says the licence is {note['identifier']!r} and not {here!r}, "
+                    "which is the licence of this area"]
         if name and name not in note["copyright"]:
             return [f"the annotation does not name {name} in SPDX-FileCopyrightText"]
         return []
@@ -1617,6 +1624,7 @@ CONTROLS = {
     "orphan-license": "gone.json.license: no file beside it",
     "engine-polyform": "cannot go into an LGPL binary",
     "area-tag": "LicenseRef-Nagi-EFI-TPM",
+    "area-annotation": "which is the licence of this area",
     "two-statements": "REUSE.toml declares it and the data file asks for the statement",
 }
 
@@ -1755,6 +1763,17 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
             encoding="utf-8", newline="\n",
         )
         records[rel] = {"state": "added", "class": "ours"}
+    elif name == "area-annotation":
+        # A file whose bytes hold no text, in an area with other terms. The annotation is the only
+        # statement that such a file has, and it gives the identifier of the repository alone.
+        area = config["area"][0]
+        folder = area["paths"][0].split("*")[0].rstrip("/")
+        rel = f"{folder}/picture.png"
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(b"\x89PNG\r\n\x1a\n\x00 eight bytes and a hole\n")
+        entries.append(f'\n[[annotations]]\npath = ["{rel}"]\n'
+                       f'SPDX-FileCopyrightText = "{own}"\n'
+                       f'SPDX-License-Identifier = "{identifier}"\n')
     elif name == "two-statements":
         # The submodule list of this fork states our changes in the file beside it. An entry here
         # for the same path is a second statement, and a reader cannot tell which one holds.
