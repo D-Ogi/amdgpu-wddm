@@ -1489,9 +1489,10 @@ static NTSTATUS KeepWriteAll(HANDLE File, LONGLONG Offset, _In_reads_bytes_(Byte
 }
 
 // One binary file in the same directory: <Kind>-<UTC>-<Entry>.bin, the header and then the body. Each call makes a
-// file of its own, so a second start of a device is a second file. An existing name is an error and never
-// overwritten. Success: all the bytes are written and flushed. After an error a part of the file can be there. The
-// caller reports the result. KeepStatus belongs to the text log above, and a reader of it must not get this one.
+// file of its own, so a second start of a device is a second file, and an existing file is never overwritten. The
+// system time stands still between two interrupts of the clock: a name that is there already gives way to the one of
+// the next millisecond. Success: all the bytes are written and flushed. After an error a part of the file can be there.
+// The caller reports the result. KeepStatus belongs to the text log above, and a reader of it must not get this one.
 NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
                          _In_reads_bytes_(HeaderBytes) const void* Header, ULONG HeaderBytes,
                          _In_reads_bytes_opt_(BodyBytes) const void* Body, ULONG BodyBytes)
@@ -1502,15 +1503,19 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
     LARGE_INTEGER now;
     TIME_FIELDS t;
     NTSTATUS status;
+    ULONG tries = 0;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled()) return STATUS_INVALID_DEVICE_STATE;
     status = KeepOpenDirectory(&directory);
     if (NT_SUCCESS(status)) {
         KeQuerySystemTime(&now);
-        RtlTimeToTimeFields(&now, &t);
-        status = RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"%hs-%04d%02d%02d-%02d%02d%02d-%03d-%hs.bin", Kind,
-                                     t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, t.Milliseconds, Entry);
-        if (NT_SUCCESS(status)) status = KeepOpenFile(directory, name, FILE_CREATE, &file);
+        do {
+            RtlTimeToTimeFields(&now, &t);
+            status = RtlStringCchPrintfW(name, RTL_NUMBER_OF(name), L"%hs-%04d%02d%02d-%02d%02d%02d-%03d-%hs.bin", Kind,
+                                         t.Year, t.Month, t.Day, t.Hour, t.Minute, t.Second, t.Milliseconds, Entry);
+            if (NT_SUCCESS(status)) status = KeepOpenFile(directory, name, FILE_CREATE, &file);
+            now.QuadPart += 10000;      // 1 ms
+        } while (status == STATUS_OBJECT_NAME_COLLISION && ++tries < 32);
         ZwClose(directory);
         if (NT_SUCCESS(status)) {
             status = KeepWriteAll(file, 0, Header, HeaderBytes);

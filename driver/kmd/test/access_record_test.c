@@ -190,9 +190,10 @@ typedef struct {
 #define FILE_CREATE 2u
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184L)
 #define STATUS_UNEXPECTED_IO_ERROR ((NTSTATUS)0xC00000E9L)
+#define STATUS_OBJECT_NAME_COLLISION ((NTSTATUS)0xC0000035L)
 #define LOGS ((HANDLE)(ULONG_PTR)0x10)
 static SAVED files[64];
-static unsigned fileCount;
+static unsigned fileCount, creates;     /* the files, and the calls that asked for one */
 static int openHandles;
 static unsigned keepLogStatuses;        /* writes of KeepStatus, the result of the keep log: never from here */
 static NTSTATUS directoryAnswer, createAnswer, flushAnswer;
@@ -210,8 +211,11 @@ static NTSTATUS KeepOpenFile(HANDLE directory, PCWSTR name, ULONG disposition, H
 {
     SAVED* f = &files[fileCount % 64];
     const WCHAR* entry = wcsrchr(name, L'-');
+    unsigned i;
     CHECK(directory == LOGS && disposition == FILE_CREATE && entry != NULL);
+    creates++; *file = NULL;
     if (!NT_SUCCESS(createAnswer)) return createAnswer;
+    for (i = 0; i < min(fileCount, 64); i++) if (wcscmp(files[i].Path, name) == 0) return STATUS_OBJECT_NAME_COLLISION;
     fileCount++; openHandles++;
     free(f->Records); memset(f, 0, sizeof(*f));
     wcscpy_s(f->Path, RTL_NUMBER_OF(f->Path), name);
@@ -606,6 +610,19 @@ static void Failures(void)
     CHECK(fileCount == 1);
 }
 
+/* The clock of Windows stands still between two of its interrupts, and it stands still here at all times. So the recordings
+ * of one entry want the same name, and each of them gets a file of its own. */
+static void SameTime(void)
+{
+    unsigned i;
+    ForgetFiles(); startBody = NULL;
+    for (i = 0; i < 3; i++) CHECK(Start() == STATUS_SUCCESS && strstr(lastLog, "file 0x00000000") != NULL);
+    CHECK(fileCount == 3 && wcscmp(files[0].Path, L"access-20250728-204131-427-start.bin") == 0);
+    CHECK(wcscmp(files[1].Path, L"access-20250728-204131-428-start.bin") == 0);
+    CHECK(wcscmp(files[2].Path, L"access-20250728-204131-429-start.bin") == 0);
+    CHECK(files[0].Head.Begin == files[2].Head.Begin);          /* the header has the time itself */
+}
+
 /* A file that is not complete is an error in the log, also when Windows calls the short write a success. It changes no
  * answer of the driver. */
 static void Unwritten(NTSTATUS result, unsigned written)
@@ -627,7 +644,9 @@ static void FilesThatFail(void)
     badWrite = 1; writeAnswer = (NTSTATUS)0xC000007FL; Unwritten(writeAnswer, 1);       /* STATUS_DISK_FULL */
     badWrite = 2; writeAnswer = (NTSTATUS)0xC000007FL; Unwritten(writeAnswer, 2);
     flushAnswer = (NTSTATUS)0xC0000185L; Unwritten(flushAnswer, 2);                     /* STATUS_IO_DEVICE_ERROR */
-    createAnswer = (NTSTATUS)0xC0000035L; Unwritten(createAnswer, 0);                   /* the name is there already */
+    creates = 0; createAnswer = STATUS_OBJECT_NAME_COLLISION; Unwritten(createAnswer, 0);       /* each name is there */
+    CHECK(creates > 1 && creates < 100);
+    creates = 0; createAnswer = (NTSTATUS)0xC0000022L; Unwritten(createAnswer, 0); CHECK(creates == 1); /* STATUS_ACCESS_DENIED */
     directoryAnswer = STATUS_INVALID_DEVICE_STATE; Unwritten(directoryAnswer, 0);
     Unwritten(STATUS_SUCCESS, 2);
     ForgetFiles(); irqlNow = 1;
@@ -832,6 +851,7 @@ int main(void)
     ForeignStart();
     Nested();
     Failures();
+    SameTime();
     FilesThatFail();
     MappingsBeyondTheTable();
     Full();

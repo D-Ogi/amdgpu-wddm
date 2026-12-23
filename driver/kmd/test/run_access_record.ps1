@@ -24,8 +24,9 @@
 #   apcs     the writer starts in a guarded region, where the end of its write never comes
 #   keep     the result of a recording goes over the registry value of the keep log
 #   unload   the buffer that a thread still had goes back before the unload of the driver joined this thread
+#   name     a second recording of one entry in the same moment of the system clock wants the same file name
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','name')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -60,6 +61,7 @@ switch($Mutation) {
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
     'apcs'    {$writer=Edit $writer ' || KeAreAllApcsDisabled()' ''}
     'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}
+    'name'    {$writer=Edit $writer '++tries < 32' '++tries < 1'}
     'unload'  {$source=Edit $source "    Bc250Unload();`n    if (g_Access.Records != NULL" "    if (g_Access.Records != NULL"; $source=Edit $source "        g_Access.Records = NULL;`n    }`n}`n" "        g_Access.Records = NULL;`n    }`n    Bc250Unload();`n}`n"}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
