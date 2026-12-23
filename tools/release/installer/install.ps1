@@ -2051,7 +2051,7 @@ Invoke-Change "copy licenses\, the terms and the table of the package -> $Instal
     # The installed copy carries the same documents as the package: the licence, the notices, the
     # additional terms of the loader and of the TPM module, the third-party list and the table of
     # what this package holds. A file of this project stays on the computer, so its terms stay too.
-    foreach ($f in 'THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md') {
+    foreach ($f in $script:RootDocuments) {
         $from = Join-Path $package $f
         if (Test-Path -LiteralPath $from -PathType Leaf) {
             [void](Copy-FileSafe -Source $from -Destination (Join-Path $InstallRoot ('licenses\' + $f)))
