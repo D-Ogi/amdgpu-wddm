@@ -36,6 +36,7 @@ import argparse
 import contextlib
 import difflib
 import io
+import json
 import re
 import shutil
 import subprocess
@@ -1002,6 +1003,56 @@ def fork_audit(tree: str, base: str, head: str, origin: dict, data: dict,
     return problems, out
 
 
+def engine_inputs(listing: Path) -> list[tuple[str, str, str]]:
+    """The engine inputs as (name, text, trouble), from the list that `pdb_sources.py` writes.
+
+    A record of that list names the work tree, the path in it, and the commit of the submodule pin
+    when the binary takes the file through a submodule. A plain list of paths, one a line, is read
+    too: a control writes one.
+    """
+    raw = listing.read_text(encoding="utf-8")
+    if not raw.lstrip().startswith("["):
+        answers = []
+        for line in raw.splitlines():
+            path = line.strip()
+            if not path or path.startswith("#"):
+                continue
+            source = Path(path)
+            if not source.is_file():
+                answers.append((path, "", f"engine input {path}: the file is not there"))
+                continue
+            answers.append((path, source.read_text(encoding="utf-8", errors="replace"), ""))
+        return answers
+
+    answers = []
+    for record in json.loads(raw):
+        tree = Path(record["tree"])
+        rel = record["rel"]
+        chain = record.get("chain") or []
+        commit = record.get("commit") or ""
+        name = f"{record['repo']}/{rel}" + (f" ({'/'.join(chain)} pin {commit[:12]})" if chain else "")
+        if chain and not commit:
+            answers.append((name, "", f"engine input {name}: no tree holds the commit that "
+                                      f"{'/'.join(chain)} is pinned at, so the bytes in the binary "
+                                      f"are unknown"))
+            continue
+        if commit:
+            shown = subprocess.run(["git", "-C", str(tree), "show", f"{commit}:{rel}"],
+                                   capture_output=True, text=True, encoding="utf-8",
+                                   errors="replace")
+            if shown.returncode != 0:
+                answers.append((name, "", f"engine input {name}: {shown.stderr.strip()[:160]}"))
+                continue
+            answers.append((name, shown.stdout, ""))
+            continue
+        source = tree / rel
+        if not source.is_file():
+            answers.append((name, "", f"engine input {name}: the file is not there"))
+            continue
+        answers.append((name, source.read_text(encoding="utf-8", errors="replace"), ""))
+    return answers
+
+
 def engine_check(listing: Path, data: dict) -> list[str]:
     """Fail when a source file of the Direct3D 12 engine carries terms of ours that the LGPL forbids.
 
@@ -1010,23 +1061,20 @@ def engine_check(listing: Path, data: dict) -> list[str]:
     project licence cannot either: point 2 of the LGPL asks that the whole of the work is under the
     terms of the LGPL. The second fault hides better, because such a file keeps the identifier of
     its author and says the terms of our change in words.
+
+    `pdb_sources.py` writes the list. A file that the binary takes through a submodule is read at the
+    commit that the branch pins, and never from a work tree of the same name: the two hold other
+    bytes, and a change of ours in a work tree is not a change in the binary. An input whose pinned
+    commit no tree holds is a problem of its own, because then the check cannot say what the binary
+    holds.
     """
     alone = data["identifier"]["polyform"]
     forbidden = [data["repo"][name]["mixed_line"]
                  for name in data["engine"]["noncommercial_repos"]]
     problems = []
-    for line in listing.read_text(encoding="utf-8").splitlines():
-        path = line.strip()
-        if not path or path.startswith("#"):
-            continue
-        source = Path(path)
-        if not source.exists():
-            problems.append(f"engine input {path}: the file is not there")
-            continue
-        try:
-            text = source.read_text(encoding="utf-8", errors="replace")
-        except OSError as error:
-            problems.append(f"engine input {path}: {error}")
+    for path, text, trouble in engine_inputs(listing):
+        if trouble:
+            problems.append(trouble)
             continue
         said = [want for want in forbidden if want in text]
         if said:

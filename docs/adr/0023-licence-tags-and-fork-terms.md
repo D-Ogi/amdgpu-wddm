@@ -169,6 +169,11 @@ That is the one fault that a licence tool must not have.
 
 `tools/quality/pdb_sources.py` reads the PDB of a built binary and lists the source files that the linker took.
 A list from the Meson files answers a different question, because it says what the build system could compile.
+The path of a source file is not enough on its own.
+An engine comes into a fork as a submodule.
+The same path is then in a work tree and at the commit that the branch pins, and the two hold other bytes.
+The tool writes the chain of submodules and the commit of each pin, and the check reads the file at that commit.
+A check that reads the work tree instead reports a change of ours that the binary does not hold.
 
 The `licence-tags` gate of `tools/quality/quick.ps1` fails on:
 
@@ -179,9 +184,10 @@ The `licence-tags` gate of `tools/quality/quick.ps1` fails on:
 - A file without a record in the classification.
 - An entry of `REUSE.toml` that matches no file, or a `<name>.license` file with no file beside it.
 - A source file of the Direct3D 12 engine that carries the project licence, as an identifier or in a change line.
+- Such a file whose pinned commit no work tree holds, because then the gate cannot say what the binary holds.
 - A notice, a licence text or a contribution document that is not the text of the data file.
 
-The second gate row runs nine negative controls.
+The second gate row runs ten negative controls.
 Each one builds a small repository with one fault and asks the check to find it.
 A check that passes a broken tree is not a gate.
 

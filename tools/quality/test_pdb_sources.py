@@ -74,5 +74,52 @@ class Lines(unittest.TestCase):
         self.assertEqual(source.group(1), r"X:\b\sub\a.cpp")
 
 
+class Submodules(unittest.TestCase):
+    def test_the_chain_of_the_build_path(self):
+        chain = ps.chain_of(
+            r"P:\b\engine12-x64-rel\s\subprojects\dxil-spirv\subprojects\dxbc-spirv\ir\ir.h",
+            Path("ir/ir.h"))
+        self.assertEqual(chain, ["dxil-spirv", "dxbc-spirv"])
+
+    def test_a_file_of_the_repository_itself_has_no_chain(self):
+        self.assertEqual(ps.chain_of(r"P:\b\engine12-x64-rel\s\libs\vkd3d\state.c",
+                                     Path("libs/vkd3d/state.c")), [])
+
+    def test_the_pin_of_a_submodule_comes_from_the_tree_that_records_it(self):
+        """The binary holds the bytes of the pin, which are not the bytes of the work tree."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            inner = a_tree(root / "dxbc-spirv", ["ir/ir.h"])
+            commit(inner, "the version of the author")
+            pinned = run(inner, "rev-parse", "HEAD")
+            outer = a_tree(root / "dxil-spirv", ["main.cpp"])
+            commit(outer, "the version of the author")
+            subprocess.run(("git", "-c", "protocol.file.allow=always", "-C", str(outer),
+                            "submodule", "add", "-q", str(inner), "subprojects/dxbc-spirv"),
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            commit(outer, "add the submodule")
+            # A change of ours in the work tree of the submodule, which the pin does not hold.
+            (inner / "ir" / "ir.h").write_text("// changed\n", encoding="utf-8")
+            commit(inner, "a change of ours")
+            self.assertNotEqual(run(inner, "rev-parse", "HEAD"), pinned)
+
+            trees = [(outer, ps.index_of(outer)), (inner, ps.index_of(inner))]
+            self.assertEqual(ps.pin_of(["dxbc-spirv"], trees), pinned)
+            self.assertEqual(ps.pin_of(["dxil-spirv", "dxbc-spirv"], trees), "")
+            self.assertEqual(ps.pin_of([], trees), "")
+
+
+def run(tree: Path, *args: str) -> str:
+    return subprocess.run(("git", "-C", str(tree), *args), check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout.strip()
+
+
+def commit(tree: Path, message: str) -> None:
+    subprocess.run(("git", "-C", str(tree), "add", "-A"), check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(("git", "-C", str(tree), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.com", "-c", "commit.gpgsign=false",
+                    "commit", "-q", "-m", message), check=True, stdout=subprocess.DEVNULL)
+
+
 if __name__ == "__main__":
     unittest.main()

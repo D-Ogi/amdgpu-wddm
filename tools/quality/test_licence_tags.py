@@ -420,8 +420,10 @@ class EngineInputs(unittest.TestCase):
     def test_a_file_of_another_author_with_a_noncommercial_change_fails(self):
         """The identifier of such a file stays MIT, and the terms of our change stand in words.
 
-        The dxbc-spirv fork reaches the Direct3D 12 engine through dxil-spirv, so a change of ours
-        under the project licence lands in an LGPL binary without any wrong identifier.
+        Such a file would reach an LGPL binary with no wrong identifier in it, which is why the
+        check reads the words of the change line too. The Direct3D 12 engine takes dxbc-spirv
+        through the submodule of dxil-spirv, and that submodule is pinned at a commit of the
+        authors of dxbc-spirv today, so no change of ours is in that binary now.
         """
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -451,6 +453,53 @@ class EngineInputs(unittest.TestCase):
             listing = root / "inputs.txt"
             listing.write_text(f"{mixed}\n", encoding="utf-8")
             self.assertEqual(lt.engine_check(listing, DATA), [])
+
+    def test_a_file_that_the_binary_takes_through_a_submodule_is_read_at_the_pin(self):
+        """The work tree of a fork and the pin of its submodule hold other bytes.
+
+        A change of ours in the work tree is not in the binary while the pin stands at a commit
+        without it. A check that reads the work tree says the opposite, which is a false alarm
+        about an LGPL binary.
+        """
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tree = root / "fork"
+            tree.mkdir()
+            lt.git_init(tree)
+            source = tree / "ir" / "ir.h"
+            source.parent.mkdir()
+            source.write_text("// SPDX-License-Identifier: MIT\n", encoding="utf-8", newline="\n")
+            lt.commit(tree, "the version of the author", "Another Author")
+            pin = lt.git(str(tree), "rev-parse", "HEAD").strip()
+            source.write_text(
+                "// SPDX-License-Identifier: MIT\n"
+                f"// {DATA['repo']['dxbc-spirv']['mixed_line']}\n",
+                encoding="utf-8", newline="\n")
+            lt.commit(tree, "a change of ours", "D-Ogi")
+
+            record = {"repo": "fork", "tree": str(tree), "rel": "ir/ir.h",
+                      "chain": ["fork"], "commit": pin, "binaries": ["engine12-x64-rel"]}
+            listing = root / "inputs.json"
+            listing.write_text(json.dumps([record]), encoding="utf-8")
+            self.assertEqual(lt.engine_check(listing, DATA), [])
+
+            record["commit"] = lt.git(str(tree), "rev-parse", "HEAD").strip()
+            listing.write_text(json.dumps([record]), encoding="utf-8")
+            out = lt.engine_check(listing, DATA)
+            self.assertEqual(len(out), 1)
+            self.assertIn("the change line names", out[0])
+
+    def test_an_input_whose_pin_is_unknown_is_a_problem(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            listing = root / "inputs.json"
+            listing.write_text(json.dumps([{
+                "repo": "fork", "tree": str(root), "rel": "ir/ir.h",
+                "chain": ["dxil-spirv", "dxbc-spirv"], "commit": "", "binaries": ["x"],
+            }]), encoding="utf-8")
+            out = lt.engine_check(listing, DATA)
+            self.assertEqual(len(out), 1)
+            self.assertIn("unknown", out[0])
 
 
 class Texts(unittest.TestCase):
