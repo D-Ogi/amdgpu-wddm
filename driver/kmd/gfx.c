@@ -411,7 +411,7 @@ static int SetUp(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     // amdgpu's kernel log on unit A (E03 dmesg): "SE 2, SH per SE 2, CU per SH 10". Backends per SE is not in the log
     // and in no register amdgpu touched; it only scales a software mask (bc250_gfx.h). 2 is the value of every other
     // GC 10.1 part with this SE/SH layout; docs/linux-session-wishlist.md asks for the discovery table.
-    // The row that admitted this device (device_admission.h) has the shader topology.
+    // The row that admitted this device has the shader topology: without it a row has no start procedure (device_profile.h).
     inputs.max_shader_engines = profile->ShaderEngines;
     inputs.max_sh_per_se = profile->ShPerSe;
     inputs.max_cu_per_sh = profile->WgpsPerSa * 2u;

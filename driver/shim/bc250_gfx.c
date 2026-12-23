@@ -3422,6 +3422,10 @@ int bc250_gfx_setup(struct amdgpu_device *adev, const struct bc250_gfx_inputs *i
 	 * here, as bc250_psp.c:298 does, so the cause is named before anything is allocated. */
 	if (adev->usec_timeout == 0)
 		return BC250_EINVAL;
+	/* bc250_setup_rb() divides the backends of a shader engine among its shader arrays, and each array must
+	 * get one. Its loop over the shader engines must run at least once. */
+	if (in->max_shader_engines == 0 || in->max_sh_per_se == 0 || in->max_backends_per_se < in->max_sh_per_se)
+		return BC250_EINVAL;
 
 	/* gfx_v10_0_gpu_early_init(), IP_VERSION(10, 1, 3) arm: the only field of it this sequence
 	 * uses is max_hw_contexts, which becomes CP_MAX_CONTEXT - 1 (the trace writes 7). */

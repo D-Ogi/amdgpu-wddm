@@ -558,6 +558,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'device-admission-subsystem-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-subsystem-control" -Mutation subsystem }
  Check 'device-admission-revision-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-revision-control" -Mutation revision }
  Check 'device-admission-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-procedure-control" -Mutation procedure }
+ Check 'device-admission-topology-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-topology-control" -Mutation topology }
  Check 'device-admission-ending-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-ending-control" -Mutation ending }
  Check 'start-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission" }
  Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }

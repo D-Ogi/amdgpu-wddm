@@ -7,9 +7,10 @@
 #   subsystem  the subsystem that a row names is ignored
 #   revision   the revision that a row names is ignored
 #   procedure  a row without a start procedure for its block versions is admitted
+#   topology   a row that leaves a part of its shader topology at zero is admitted
 #   ending     text behind the revision is ignored, so an instance ID passes for a hardware ID
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','row','subsystem','revision','procedure','ending')][string]$Mutation='none')
+      [ValidateSet('none','row','subsystem','revision','procedure','topology','ending')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -25,6 +26,7 @@ switch($Mutation) {
     'subsystem' {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_SUBSYSTEM) != 0u' '(row->MatchFlags & 0u) != 0u'}
     'revision'  {$profiles=Edit $profiles '(row->MatchFlags & BC250_MATCH_REVISION) != 0u' '(row->MatchFlags & 0u) != 0u'}
     'procedure' {$admission=Edit $admission 'if (Bc250StartProcedureOf(found) == BC250_PROCEDURE_NONE) return BC250_ADMISSION_NO_PROCEDURE;' ''}
+    'topology'  {$profiles=Edit $profiles ' || row->ShaderEngines == 0u || row->ShPerSe == 0u || row->WgpsPerSa == 0u' ''}
     'ending'    {$admission=Edit $admission 'if (at >= characters || text[at] != 0) return 0;' ''}
 }
 [IO.File]::WriteAllText("$Out/device_admission.h",$admission)

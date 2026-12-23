@@ -757,7 +757,8 @@ negative `BC250_E*`. Nothing here takes a lock, allocates, maps, or sleeps - see
 `struct bc250_gfx_inputs` carries the four numbers that are not readable from the hardware
 (`max_shader_engines`, `max_sh_per_se`, `max_cu_per_sh`, `max_backends_per_se`) and the two module
 parameters (`async_gfx_ring`, `pp_gfxoff`). The header says what the trace shows for each and which
-one is stated rather than measured.
+one is stated rather than measured. `bc250_gfx_setup()` refuses inputs without shader engines or shader
+arrays. It also refuses fewer render backends than shader arrays in one engine.
 
 Memory comes from the miniport through `bc250_shim_mem_alloc(adev, domain, size, align, out)` in
 `include/bc250_shim.h`. `BC250_MEM_VRAM` is the local frame buffer by MC address. `BC250_MEM_GTT` is

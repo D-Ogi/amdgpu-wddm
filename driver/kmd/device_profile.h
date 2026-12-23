@@ -195,10 +195,12 @@ static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileMatch(
 }
 
 /* The start procedure for the block versions of a row. The versions select it and not a field of the row, so a new
- * row cannot start hardware for which nobody wrote a procedure. */
+ * row cannot start hardware for which nobody wrote a procedure. A procedure programs the shader topology of the row
+ * (gfx.c, cumode.c), so a row that leaves one of these three numbers at zero has no procedure either. */
 static __inline BC250_START_PROCEDURE Bc250StartProcedureOf(const BC250_DEVICE_PROFILE* row)
 {
-    if (row && row->GcVersion == BC250_IP_VERSION(10, 1, 3) && row->SdmaVersion == BC250_IP_VERSION(5, 0, 1) &&
+    if (!row || row->ShaderEngines == 0u || row->ShPerSe == 0u || row->WgpsPerSa == 0u) return BC250_PROCEDURE_NONE;
+    if (row->GcVersion == BC250_IP_VERSION(10, 1, 3) && row->SdmaVersion == BC250_IP_VERSION(5, 0, 1) &&
         row->DcnVersion == BC250_DCN_2_01) return BC250_PROCEDURE_GC_10_1_3;
     return BC250_PROCEDURE_NONE;
 }

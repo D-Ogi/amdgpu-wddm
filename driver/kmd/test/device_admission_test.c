@@ -145,6 +145,25 @@ static void TestDecision(void)
     CHECK(Bc250DeviceAdmitFrom(rows, 2u, NULL, &row) == BC250_ADMISSION_NO_IDENTITY && row == NULL);
 }
 
+/* The start programs the shader topology of the row. A row with the right block versions and one part of the topology
+ * at zero does not start, whichever part it is. */
+static void TestTopology(void)
+{
+    BC250_PCI_IDENTITY id = { 0x1002u, 0x13FEu, 0u, 0u };
+    BC250_DEVICE_PROFILE whole, part;
+    const BC250_DEVICE_PROFILE* row = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
+    CHECK(row != NULL);
+    if (!row) return;
+    whole = *row;
+    CHECK(Bc250DeviceAdmitFrom(&whole, 1u, &id, &row) == BC250_ADMISSION_ADMITTED && row == &whole);
+    part = whole; part.ShaderEngines = 0u; row = &whole;
+    CHECK(Bc250DeviceAdmitFrom(&part, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && row == NULL);
+    part = whole; part.ShPerSe = 0u; row = &whole;
+    CHECK(Bc250DeviceAdmitFrom(&part, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && row == NULL);
+    part = whole; part.WgpsPerSa = 0u; row = &whole;
+    CHECK(Bc250DeviceAdmitFrom(&part, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && row == NULL);
+}
+
 /* The table of the driver: every chip that the INF binds starts, on any board of it. A chip that has a name and no
  * measured block versions does not. */
 static void TestTable(void)
@@ -262,6 +281,7 @@ int main(void)
 {
     TestParse();
     TestDecision();
+    TestTopology();
     TestTable();
     TestOrder();
     TestKernel();

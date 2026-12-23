@@ -376,6 +376,7 @@ struct result {
 	struct phase bringup;            /* stages 1 to 9, against the 0.5496 window */
 	struct phase irq;                /* stage 10, against the 1.5601 window */
 	unsigned int stage0_bad;         /* nv_common_hw_init's three NBIO writes */
+	unsigned int refusal_bad;        /* inputs without a full shader topology that the setup accepted */
 	unsigned int address_failures;   /* an address register that does not describe our allocation */
 	unsigned int unknown_reads;
 	unsigned int doorbells;
@@ -1927,6 +1928,30 @@ static unsigned int check_stage0(struct amdgpu_device *adev, int verbose)
 	return bad;
 }
 
+/* The bring-up divides by the shader topology, so bc250_gfx_setup() must refuse inputs that leave a part of it out. */
+static unsigned int check_setup_refusals(struct amdgpu_device *adev, const struct bc250_gfx_inputs *good)
+{
+	static const char *const what[] = { "no shader engine", "no shader array", "no render backend",
+					    "fewer render backends than shader arrays" };
+	struct bc250_gfx_inputs in[ARRAY_SIZE(what)];
+	unsigned int i, bad = 0;
+
+	for (i = 0; i < ARRAY_SIZE(what); i++)
+		in[i] = *good;
+	in[0].max_shader_engines = 0;
+	in[1].max_sh_per_se = 0;
+	in[2].max_backends_per_se = 0;
+	in[3].max_backends_per_se = good->max_sh_per_se - 1;
+	for (i = 0; i < ARRAY_SIZE(what); i++) {
+		if (bc250_gfx_setup(adev, &in[i]) == BC250_EINVAL)
+			continue;
+		printf("  bc250_gfx_setup() accepted inputs with %s\n", what[i]);
+		bc250_gfx_teardown(adev);
+		bad++;
+	}
+	return bad;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * The GART page table entries
  *
@@ -2726,6 +2751,7 @@ static void run_one(const char *title, const struct run_opts *opt, struct amdgpu
 	fin.async_gfx_ring = opt->async_gfx_ring;
 	fin.pp_gfxoff = opt->pp_gfxoff;
 
+	res->refusal_bad = check_setup_refusals(adev, &fin);
 	res->gfx_setup_rc = bc250_gfx_setup(adev, &fin);
 	res->sdma_setup_rc = res->gfx_setup_rc ? res->gfx_setup_rc : bc250_sdma_setup(adev);
 	if (res->sdma_setup_rc == 0)
@@ -3860,6 +3886,7 @@ int main(int argc, char **argv)
 	if (dumpdir != NULL)
 		printf("  unexpected non-zero MQD dwords      : %u\n", stray);
 	printf("  stage 0 writes wrong                : %u\n", derived.stage0_bad);
+	printf("  setup inputs accepted by mistake    : %u\n", derived.refusal_bad);
 	printf("  GART page table checks wrong        : %u\n", gart_bad);
 	printf("  stage C (IB and VMID root) wrong    : %u\n", stagec_bad);
 	if (ringsdir != NULL)
@@ -3912,6 +3939,9 @@ int main(int argc, char **argv)
 		printf("NO MATCH - %u MQD dwords outside the fields the MQD init sets are non-zero\n", stray);
 	else if (derived.stage0_bad != 0)
 		printf("NO MATCH - %u of stage 0's three NBIO writes differ\n", derived.stage0_bad);
+	else if (derived.refusal_bad != 0)
+		printf("NO MATCH - bc250_gfx_setup() accepted %u inputs without a full shader topology\n",
+		       derived.refusal_bad);
 	else if (gart_bad != 0)
 		printf("NO MATCH - %u GART page table checks failed\n", gart_bad);
 	else if (stagec_bad != 0)
@@ -3948,7 +3978,7 @@ int main(int argc, char **argv)
 	return (derived.irq_rc == 0 && derived.unknown_reads == 0 && exact &&
 		derived.address_failures == 0 && derived.stub_hits == 11 &&
 		derived.stub_rejects == 0 && stray == 0 &&
-		derived.stage0_bad == 0 && gart_bad == 0 && mqd_bad == 0 && rerun_bad == 0 &&
+		derived.stage0_bad == 0 && derived.refusal_bad == 0 && gart_bad == 0 && mqd_bad == 0 && rerun_bad == 0 &&
 		stuck_bad == 0 && unclean_bad == 0 && sdma_ptr_bad == 0 && stagec_bad == 0 &&
 		controls_fail && reload_bad == 0) ? 0 : 1;
 }
