@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The facts graph
 
 Facts live in [`data/`](data/), one YAML file per area. Everything else about facts is generated from those

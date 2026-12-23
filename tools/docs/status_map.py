@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Status map of the README: two DDI coverage metrics, measured from the source, drawn as treemaps.
 
@@ -1663,6 +1664,7 @@ def status_readme(kmd: dict, umd: dict) -> str:
     kmd_slot_word = "slot" if krem == 1 else "slots"
     later_label = version_label(first[0]) if first else "later versions"
     return "\n".join([
+        "<!-- Copyright (c) 2026 D-Ogi -->",
         "<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->",
         "# DDI coverage",
         "",
