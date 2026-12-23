@@ -251,13 +251,19 @@ function Invoke-Preflight {
     }
 
     $dev = @(Get-Bc250Device)
-    $board = (Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue)
-    $boardText = if ($board) { "$($board.Manufacturer) $($board.Product)".Trim() } else { 'unknown board' }
-    if ($dev.Count -eq 0 -and $DryRun -and $DryRunIgnoreBoard) { Add-Check 'BC-250 GPU' 'warn' "no device $($script:HardwareIdPrefix) ($boardText); -DryRunIgnoreBoard: the dry run continues to show every phase" 'gpu.ignored' }
-    elseif ($dev.Count -eq 0) { Add-Check 'BC-250 GPU' 'fail' "no device $($script:HardwareIdPrefix) on this computer ($boardText). This package is for the ASRock BC-250 only." 'gpu.missing' }
+    $board = @(Get-CimInstance Win32_BaseBoard -ErrorAction SilentlyContinue)
+    $bios = @(Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue)
+    $boardText = if ($board.Count -gt 0) { "$($board[0].Manufacturer) $($board[0].Product)".Trim() } else { 'unknown board' }
+    $script:BoardFeaturesAllowed = $false
+    if ($dev.Count -eq 0 -and $DryRun -and $DryRunIgnoreBoard) {
+        $script:BoardFeaturesAllowed = $true
+        Add-Check 'BC-250 GPU' 'warn' "no device $($script:HardwareIdPrefix) ($boardText); -DryRunIgnoreBoard: the dry run continues to show every phase" 'gpu.ignored'
+    }
+    elseif ($dev.Count -eq 0) { Add-Check 'BC-250 GPU' 'fail' "no device $($script:HardwareIdPrefix) (supported: $($script:HardwareIdPrefixes -join ', ')) on this computer ($boardText)." 'gpu.missing' }
     elseif ($dev.Count -gt 1) { Add-Check 'BC-250 GPU' 'fail' "$($dev.Count) matching devices; exactly one is supported" 'gpu.several' }
     else {
         $script:Device = $dev[0]
+        $script:BoardFeaturesAllowed = [bool](Test-Bc250BoardIdentity -Board $board -Bios $bios -DeviceId ([string]$dev[0].DeviceID))
         $svc = Get-DeviceServiceName -InstanceId $dev[0].DeviceID
         $script:DeviceService = $svc
         Add-Check 'BC-250 GPU' 'ok' "found ($boardText), current driver service: $(if ($svc) { $svc } else { 'none' })" 'gpu.ok'
@@ -650,8 +656,7 @@ function Invoke-VerifyDiagnostics {
         # start-confirm read them; the top-level Parameters copies are a release older than tester.31 and read as
         # this start when they are left after an upgrade.
         $r = Write-StartFailureDiagnostics -Path $path -Decision $decision -DeviceState $DeviceState -BootUtc $BootUtc -BootId $BootId `
-            -BootIdSource $BootIdSource `
-            -HardwareId $script:HardwareIdPrefix -Context $Context
+            -BootIdSource $BootIdSource -Context $Context
         Write-Log "   diagnostics: written $($r.written), $($r.bytes) bytes in $($r.seconds) s, sections: $(@($r.sections) -join ' | ')"
         foreach ($p in @($r.problems)) { Write-Log "   diagnostics problem: $p" }
         if (-not $r.written) { if ($Info) { & $Info 'diagnostics' "the driver did not start, and the details could not be written: $(@($r.problems) -join '; ')" }; return }
@@ -935,9 +940,15 @@ function Invoke-Verify {
             $j = Get-Content -LiteralPath $first -Raw -Encoding UTF8 | ConvertFrom-Json
             foreach ($p in $j.dxgi.adapters.PSObject.Properties) {
                 $d = $p.Value.GetDesc1
-                if ($d.VendorId -eq '0x1002' -and $d.DeviceId -eq '0x13FE') { $index = [int]$p.Name; break }
+                foreach ($pair in @($script:HardwareDevicePairs)) {
+                    if ([string]::Equals([string]$d.VendorId, [string]$pair.vendor, [StringComparison]::OrdinalIgnoreCase) -and
+                        [string]::Equals([string]$d.DeviceId, [string]$pair.device, [StringComparison]::OrdinalIgnoreCase)) {
+                        $index = [int]$p.Name; break
+                    }
+                }
+                if ($null -ne $index) { break }
             }
-            if ($null -eq $index) { Add-Result 'D3D12 FL 12_1' $false 'no DXGI adapter 1002:13FE' }
+            if ($null -eq $index) { Add-Result 'D3D12 FL 12_1' $false ('no supported DXGI adapter (' + ((@($script:HardwareDevicePairs | ForEach-Object { "$($_.vendor):$($_.device)" })) -join ', ') + ')') }
             else {
                 $out = Join-Path $vdir "d3d12caps-$index.json"
                 if ($index -ne 0) { [void](Invoke-Native $caps @([string]$index, $out)) } else { $out = $first }
@@ -957,8 +968,9 @@ function Invoke-Verify {
         Add-Skipped 'Vulkan' "$($startState.reason); the loader enumerates no device of an adapter without a running driver"
     } else {
         $vkOut = (Invoke-Native powershell.exe @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $vk)).text.Trim()
+        $vkDevicePattern = '(?im)^device (' + ((@($script:HardwareDevicePairs | ForEach-Object { [regex]::Escape("$($_.vendor):$($_.device)") })) -join '|') + ')\b'
         if ($vkOut -match '^SKIP') { Write-Host "   [skip] Vulkan               $vkOut" -ForegroundColor Yellow; Write-Log "   verify Vulkan: $vkOut" }
-        else { Add-Result 'Vulkan' ($vkOut -match '(?m)^device 0x1002:0x13FE') $vkOut }
+        else { Add-Result 'Vulkan' ($vkOut -match $vkDevicePattern) $vkOut }
     }
     # The two Vulkan loaders that Vulkan and OpenGL programs load (common.ps1, "the Vulkan loader"): present, the
     # version, who made and signed the file, and whether the installer of this driver installed it
@@ -985,8 +997,9 @@ function Invoke-Verify {
         Add-Info 'Vulkan (32-bit)' "not checked: $ps32 is not on this computer"
     } else {
         $vkOut32 = (Invoke-Native $ps32 @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $vk)).text.Trim()
+        $vkDevicePattern32 = '(?im)^device (' + ((@($script:HardwareDevicePairs | ForEach-Object { [regex]::Escape("$($_.vendor):$($_.device)") })) -join '|') + ')\b'
         if ($vkOut32 -match '^SKIP') { Add-Warning 'Vulkan (32-bit)' ($vkOut32 -replace 'System32', 'SysWOW64') }
-        elseif ($vkOut32 -match '(?m)^device 0x1002:0x13FE') { Add-Result 'Vulkan (32-bit)' $true $vkOut32 }
+        elseif ($vkOut32 -match $vkDevicePattern32) { Add-Result 'Vulkan (32-bit)' $true $vkOut32 }
         else { Add-Warning 'Vulkan (32-bit)' "$vkOut32. 32-bit Vulkan programs and games may not find the GPU: report it with the logs of this verify" }
     }
 
@@ -1274,35 +1287,39 @@ $script:EfiDiskChoices = @()
 $script:EfiSelectedDisk = $EfiTargetDisk
 $script:EfiStageProbeEspRoot = ''
 try {
-    $script:EfiStagePayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
-    if ($script:EfiStagePayload) {
-        $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
-            $script:EfiStagePayload.DbEslPath -and $script:EfiStagePayload.DbxEslPath -and $script:EfiStagePayload.CksPolicyPath)
-    }
-    $efiDefaultOn = ($script:HasFullCksKit -and -not $NoEfiStage -and -not $SkipEfiStage)
-    $script:EfiStageSelected = [bool](($EfiStage -or $EnableEfiStageBoot -or $efiDefaultOn) -and -not $NoEfiStage -and -not $SkipEfiStage)
-    if ($script:EfiStagePayload) {
-        $probeStatus = Get-EfiStageStatus -TargetDisk $EfiTargetDisk
-        if ($probeStatus -and $probeStatus.esp) {
-            if ($probeStatus.esp.Selected -and $probeStatus.esp.Selected.DiskNumber -ge 0) {
-                $script:EfiSelectedDisk = [int]$probeStatus.esp.Selected.DiskNumber
-            }
-            if ($probeStatus.esp.Selected -and $probeStatus.esp.Selected.VolumeRoot) {
-                $script:EfiStageProbeEspRoot = [string]$probeStatus.esp.Selected.VolumeRoot
-            }
-            foreach ($cand in @($probeStatus.esp.Candidates)) {
-                $script:EfiDiskChoices += [ordered]@{
-                    disk_number = [int]$cand.DiskNumber
-                    label = [string]$cand.FormatDiskLabel()
-                    bus_type = [string]$cand.BusType
-                    partition_style = [string]$cand.PartitionStyle
-                    is_os_boot_disk = [bool]($cand.IsOsBootDisk -or $cand.IsSystem)
-                    has_windows_boot_manager = [bool]$cand.HasWindowsBootManager
-                    has_stage = [bool]$cand.HasStage
-                    route = [string]([AmdgpuWddm.EfiStage]::ClassifyMediaRoute($cand))
+    if ($script:BoardFeaturesAllowed) {
+        $script:EfiStagePayload = Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest
+        if ($script:EfiStagePayload) {
+            $script:HasFullCksKit = [bool]($script:EfiStagePayload.PkEslPath -and $script:EfiStagePayload.KekEslPath -and
+                $script:EfiStagePayload.DbEslPath -and $script:EfiStagePayload.DbxEslPath -and $script:EfiStagePayload.CksPolicyPath)
+        }
+        $efiDefaultOn = ($script:HasFullCksKit -and -not $NoEfiStage -and -not $SkipEfiStage)
+        $script:EfiStageSelected = [bool](($EfiStage -or $EnableEfiStageBoot -or $efiDefaultOn) -and -not $NoEfiStage -and -not $SkipEfiStage)
+        if ($script:EfiStagePayload) {
+            $probeStatus = Get-EfiStageStatus -TargetDisk $EfiTargetDisk
+            if ($probeStatus -and $probeStatus.esp) {
+                if ($probeStatus.esp.Selected -and $probeStatus.esp.Selected.DiskNumber -ge 0) {
+                    $script:EfiSelectedDisk = [int]$probeStatus.esp.Selected.DiskNumber
+                }
+                if ($probeStatus.esp.Selected -and $probeStatus.esp.Selected.VolumeRoot) {
+                    $script:EfiStageProbeEspRoot = [string]$probeStatus.esp.Selected.VolumeRoot
+                }
+                foreach ($cand in @($probeStatus.esp.Candidates)) {
+                    $script:EfiDiskChoices += [ordered]@{
+                        disk_number = [int]$cand.DiskNumber
+                        label = [string]$cand.FormatDiskLabel()
+                        bus_type = [string]$cand.BusType
+                        partition_style = [string]$cand.PartitionStyle
+                        is_os_boot_disk = [bool]($cand.IsOsBootDisk -or $cand.IsSystem)
+                        has_windows_boot_manager = [bool]$cand.HasWindowsBootManager
+                        has_stage = [bool]$cand.HasStage
+                        route = [string]([AmdgpuWddm.EfiStage]::ClassifyMediaRoute($cand))
+                    }
                 }
             }
         }
+    } else {
+        Write-Log '   EFI stage discovery skipped: board features require positive BC-250 board identification'
     }
 } catch { Write-Log "   EFI stage discovery skipped: $($_.Exception.Message)" }
 $restarts = 0
@@ -1894,11 +1911,11 @@ Invoke-Change "add the release test certificate $($cert.Thumbprint) to LocalMach
 
 # Files. Each payload directory goes to the same name under the install root; wow64 holds the x86 builds (BD-064).
 # One decision, in one tested function (Get-InstallPayloadDirs, BD-183): a one-element list must stay a list.
-$hasTpmPayload = Test-TpmServicerPayload -PackageRoot $package
+$hasTpmPayload = ($script:BoardFeaturesAllowed -and (Test-TpmServicerPayload -PackageRoot $package))
 $dirs = Get-InstallPayloadDirs -DriverStoreUmd $driverStoreUmd `
     -HasSystemTuning (Test-Path -LiteralPath (Join-Path $package 'payload\system-tuning')) `
     -HasControl (-not $NoControlApp -and (Test-Path -LiteralPath (Join-Path $package 'payload\control'))) `
-    -HasEfi (Test-Path -LiteralPath (Join-Path $package 'payload\efi')) `
+    -HasEfi ($script:BoardFeaturesAllowed -and (Test-Path -LiteralPath (Join-Path $package 'payload\efi'))) `
     -HasTpm $hasTpmPayload
 # The H.264 encoder Media Foundation transform (M15.11, driver/umd/mft-h264/INSTALL.md): the release decides whether
 # it is installed at all (manifest.json "mft_h264"). The decision is taken here, before the first change of this
@@ -2316,7 +2333,7 @@ if ((-not $legacyRollback) -and (-not $script:DryRunMode) -and $state.driver_sta
 # and a restart of that one device put it on message-signalled interrupts, which is what Linux uses here. The value
 # from before this install goes into the state first, so the uninstaller can put it back; a re-run finds the value
 # already set and writes nothing. A failure is a warning: the rest of the driver does not depend on the audio.
-$audioPlan = @(Get-GpuAudioMsiPlan -Readings (Read-GpuAudioMsi) -Wanted 1)
+$audioPlan = if ($script:BoardFeaturesAllowed) { @(Get-GpuAudioMsiPlan -Readings (Read-GpuAudioMsi) -Wanted 1) } else { @() }
 Write-Info "GPU HD Audio function: $(Format-GpuAudioMsiPlan $audioPlan)"
 if ($audioPlan.Count) {
     # Recorded before the first write of this install, and only once: a re-run must not record the value this
@@ -2891,7 +2908,7 @@ try {
     }
 } catch { Write-Warn2 "the temporary files of earlier versions were not removed ($($_.Exception.Message)); this changes nothing of this installation" }
 Invoke-SelectedSystemTuning -Selected ([bool]$ApplySystemTuning) -Action ApplyRecommended -PackageRoot $package
-if ($hasTpmPayload) {
+if ($hasTpmPayload -and $script:BoardFeaturesAllowed) {
     $tpmInstallDesc = "install Windows TPM 2.0 runtime servicer ($InstallRoot\tpm\driver\tpmserv.inf and Bc250TpmCore service)"
     $tpmRes = $null
     if ($script:DryRunMode) {
@@ -2934,7 +2951,7 @@ $prevEfiGuid = if ($prevEfiStage -is [Collections.IDictionary]) {
 } else { $null }
 $phase2EfiRes = $null
 $phase2SbWindows = ''
-if (-not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
+if ($script:BoardFeaturesAllowed -and -not $SkipEfiStage -and -not $NoEfiStage -and -not $revertedPendingEfiStage) {
     $efiPayload = $(if ($script:EfiStagePayload) { $script:EfiStagePayload } else { Get-EfiStagePayload -PackageRoot $package -EfiStageDir $EfiStageDir -Manifest $script:Manifest })
     $alreadyStagedInPhase1 = (-not $Repair -and $efiPayload -and $state.PSObject.Properties['efi_stage'] -and $state.efi_stage -and
         [string]$state.efi_stage.version -eq [string]$efiPayload.Version -and [bool]$state.efi_stage.cks_policy_staged -and

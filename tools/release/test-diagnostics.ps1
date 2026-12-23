@@ -325,6 +325,39 @@ try {
     Check ($text -match '(?m)^section the stop record : ') 'and the file ends with what each section gave'
     Check ($text -match 'took \d+\.\d s of the 20 s budget; \d+ of 4096 KiB') 'and with the time and the size it used'
 
+    '7-multi. non-primary GPU instance_id filters its own setupapi.dev.log sections, and missing device matches all release IDs'
+    $multiLog = Join-Path $WorkRoot 'setupapi-multi.dev.log'
+    [IO.File]::WriteAllLines($multiLog, [string[]]@(
+        '>>>  [Device Install (Hardware initiated) - PCI\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00\4&1]',
+        '     dvi: section of primary 13FE',
+        '<<<  Section end 2026/10/11 22:11:01.000',
+        '>>>  [Device Install (Hardware initiated) - PCI\VEN_1002&DEV_13FC&SUBSYS_00001002&REV_00\4&2]',
+        '     dvi: section of Oberon 13FC',
+        '<<<  Section end 2026/10/11 22:12:01.000',
+        '>>>  [Device Install (Hardware initiated) - PCI\VEN_8086&DEV_0000\other]',
+        '     dvi: section of foreign device',
+        '<<<  Section end 2026/10/11 22:13:01.000'
+    ))
+    $oberonState = [ordered]@{
+        present = $true; instance_id = 'PCI\VEN_1002&DEV_13FC&SUBSYS_00001002&REV_00\4&2'
+        problem_code = $fieldProblem; status = $fieldStatus; service = 'bc250kmd'; driver_version = '0.7.216.100'
+        inf = 'oem42.inf'; provider = 'amdgpu-wddm'; package_version = '0.7.216.100'; reply_version = $null
+        last_stage = $fieldStage; health_flags = $null
+    }
+    $outOberon = Join-Path $WorkRoot 'diagnostics-oberon.txt'
+    $rOberon = Write-StartFailureDiagnostics -Path $outOberon -Decision $d -DeviceState $oberonState -BootUtc $fieldBoot -BootId 11 `
+        -Root $root -ParametersSubKey $parameters -SetupApiLog $multiLog -KmdLogDir $kmdlog -EventSources @() -BudgetSeconds 10
+    $textOberon = [IO.File]::ReadAllText($outOberon)
+    Check ($rOberon.written -and $textOberon -match 'section of Oberon 13FC' -and $textOberon -notmatch 'section of primary 13FE' -and $textOberon -notmatch 'section of foreign device') 'non-primary 13FC device selects only 13FC sections'
+    $missingState = [ordered]@{ present = $false; devices = 0 }
+    $outMissing = Join-Path $WorkRoot 'diagnostics-missing.txt'
+    $rMissing = Write-StartFailureDiagnostics -Path $outMissing -Decision $d -DeviceState $missingState -BootUtc $fieldBoot -BootId 11 `
+        -Root $root -ParametersSubKey $parameters -SetupApiLog $multiLog -KmdLogDir $kmdlog -EventSources @() -BudgetSeconds 10
+    $textMissing = [IO.File]::ReadAllText($outMissing)
+    Check ($rMissing.written -and $textMissing -match 'section of primary 13FE' -and $textMissing -match 'section of Oberon 13FC' -and $textMissing -notmatch 'section of foreign device') 'absent device collects sections for all declared release hardware IDs'
+    $instCheck = [IO.File]::ReadAllText((Join-Path $Installer 'install.ps1'))
+    Check ($instCheck -notmatch 'Write-StartFailureDiagnostics[\s\S]{0,300}-HardwareId \$script:HardwareIdPrefix') 'Invoke-VerifyDiagnostics does not pin setupapi filtering to primary HardwareIdPrefix'
+
     '7a. the same stop record, read in a LATER boot: a note, and nothing else changes'
     # A stop of a start that WAS confirmed writes no record at all, so the record of an unconfirmed start survives
     # every healthy install after it. Read in a later boot the same key must be shown as that earlier boot's; the

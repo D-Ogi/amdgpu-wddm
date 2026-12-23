@@ -442,6 +442,70 @@ class NegativeTests(TempCaseMixin, unittest.TestCase):
         report = fixture.check(model="full")
         self.assertTrue(report.failed)
         self.assertIn("HW005", codes(report, pc.ERROR))
+        self.assertIn("HW006", codes(report, pc.ERROR))
+
+    def test_declared_oberon_id_accepted_alongside_primary(self):
+        fixture = PackageFixture(self.tmp / "ok-oberon")
+        path = fixture.dir / "bc250kmd.inf"
+        txt = path.read_text(encoding="utf-8").replace(
+            "PCI\\VEN_1002&DEV_13FE",
+            "PCI\\VEN_1002&DEV_13FE\r\n%DeviceName% = Bc250_Install, PCI\\VEN_1002&DEV_13FC",
+        )
+        path.write_text(txt, encoding="utf-8", newline="")
+        report = fixture.check(model="full")
+        self.assertFalse(report.failed, [f.text for f in report.findings if f.level == pc.ERROR])
+        self.assertIn("HW004", codes(report, pc.OK))
+
+    def test_missing_primary_hardware_id_fails_hw007(self):
+        fixture = PackageFixture(self.tmp / "neg-no-primary")
+        path = fixture.dir / "bc250kmd.inf"
+        path.write_text(path.read_text(encoding="utf-8").replace("DEV_13FE", "DEV_13FC"),
+                        encoding="utf-8", newline="")
+        report = fixture.check(model="full")
+        self.assertTrue(report.failed)
+        self.assertIn("HW007", codes(report, pc.ERROR))
+
+    def test_multi_inf_manifest_isolates_foreign_family_id(self):
+        import json
+        fixture = PackageFixture(self.tmp / "neg-foreign-family")
+        path = fixture.dir / "bc250kmd.inf"
+        txt = path.read_text(encoding="utf-8").replace(
+            "PCI\\VEN_1002&DEV_13FE",
+            "PCI\\VEN_1002&DEV_13FE\r\n%DeviceName% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+        )
+        path.write_text(txt, encoding="utf-8", newline="")
+        manifest = self.tmp / "multi-families.json"
+        manifest.write_text(json.dumps({
+            "schema": 1,
+            "service": "bc250kmd",
+            "display_class_guid": "{4d36e968-e325-11ce-bfc1-08002be10318}",
+            "families": [
+                {
+                    "id": "cyan-skillfish",
+                    "inf": "driver/kmd/bc250kmd.inf",
+                    "status": "release",
+                    "pci_ids": [{"vendor": "1002", "device": "13FE", "board_features": True}],
+                },
+                {
+                    "id": "phoenix",
+                    "inf": "driver/kmd/nagiphx.inf",
+                    "status": "release",
+                    "pci_ids": [{"vendor": "1002", "device": "15BF", "board_features": False}],
+                },
+            ],
+        }), encoding="utf-8")
+        report = fixture.check(model="full", families_manifest=manifest)
+        self.assertTrue(report.failed)
+        self.assertIn("HW006", codes(report, pc.ERROR))
+
+    def test_missing_or_corrupt_explicit_families_manifest_fails_closed(self):
+        fixture = PackageFixture(self.tmp / "neg-bad-manifest")
+        with self.assertRaises(FileNotFoundError):
+            fixture.check(model="full", families_manifest=self.tmp / "no-such-families.json")
+        bad = self.tmp / "corrupt-families.json"
+        bad.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(OSError):
+            fixture.check(model="full", families_manifest=bad)
 
     def test_umd_name_as_reg_sz_is_a_warning_not_an_error(self):
         report = PackageFixture(self.tmp / "neg-regsz", flags="0x00000000").check(model="full")

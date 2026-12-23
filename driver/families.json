@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "service": "bc250kmd",
+  "display_class_guid": "{4d36e968-e325-11ce-bfc1-08002be10318}",
+  "families": [
+    {
+      "id": "cyan-skillfish",
+      "name": "AMD Cyan Skillfish",
+      "inf": "driver/kmd/bc250kmd.inf",
+      "status": "release",
+      "board_provider": "asrock-bc250",
+      "board_smbios": {
+        "manufacturer": "ASRock",
+        "product": "AMD BC-250",
+        "subsystem": "00001022",
+        "bios_vendor": "American Megatrends Inc.",
+        "bios_versions": [
+          "P2.00",
+          "P3.00",
+          "P5.00"
+        ]
+      },
+      "pci_ids": [
+        {
+          "vendor": "1002",
+          "device": "13FE",
+          "model": "DeviceName",
+          "name": "ASRock BC-250 (Cyan Skillfish 2)",
+          "audio_device": "13FF",
+          "board_features": true
+        },
+        {
+          "vendor": "1002",
+          "device": "13FC",
+          "model": "DeviceNameOberon",
+          "name": "AMD Oberon (PS5)",
+          "board_features": false
+        },
+        {
+          "vendor": "1002",
+          "device": "13DB",
+          "model": "DeviceNameOberon",
+          "name": "AMD Oberon (PS5)",
+          "board_features": false
+        },
+        {
+          "vendor": "1002",
+          "device": "13F9",
+          "model": "DeviceNameOberon",
+          "name": "AMD Oberon (PS5)",
+          "board_features": false
+        },
+        {
+          "vendor": "1002",
+          "device": "13FA",
+          "model": "DeviceNameOberon",
+          "name": "AMD Oberon (PS5)",
+          "board_features": false
+        },
+        {
+          "vendor": "1002",
+          "device": "13FB",
+          "model": "DeviceNameOberon",
+          "name": "AMD Oberon (PS5)",
+          "board_features": false
+        }
+      ]
+    }
+  ]
+}

@@ -78,7 +78,7 @@ namespace AmdgpuWddmControl
         {
             var options = new EnumerationOptions { ReturnImmediately = true, Timeout = TimeSpan.FromSeconds(2) };
             using (var search = new ManagementObjectSearcher(new ManagementScope(@"root\cimv2"),
-                new ObjectQuery("SELECT Name, Service, Status, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'PCI\\\\VEN_1002&DEV_13FE%'"), options))
+                new ObjectQuery("SELECT Name, Service, Status, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE " + DriverFamilies.BuildPnpWqlWhere()), options))
             using (var rows = search.Get())
             {
                 int count = 0;
@@ -108,8 +108,9 @@ namespace AmdgpuWddmControl
                         if (entry == null) break;
                         // XML keeps stable event IDs and data across OS languages; no message-DLL loading.
                         string xml = entry.ToXml();
+                        string decoded = xml.Replace("&amp;", "&");
                         if (entry.ProviderName == "Microsoft-Windows-Kernel-PnP" &&
-                            xml.Replace("&amp;", "&").IndexOf(StartupDiagnosticData.DeviceId, StringComparison.OrdinalIgnoreCase) < 0 &&
+                            !DriverFamilies.ContainsAnyHardwareId(decoded) &&
                             xml.IndexOf("bc250kmd", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         data.Add(xml + "\n");
                         count++;

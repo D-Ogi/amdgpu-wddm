@@ -52,11 +52,81 @@ TOOL_VERSION = "1.0"
 REPO = Path(__file__).resolve().parents[2]          # ...\bc250-win
 WORKSPACE = REPO.parent                             # ...\BC-250
 
-# What a bc250kmd package must say about itself. These are not guesses: the class GUID is the Windows
-# display class, the hardware id is the one line in docs/hardware.md that identifies our part.
+# What a driver package must say about itself. Hardware IDs and display ClassGuid come from the
+# single declarative manifest driver/families.json (loaded lazily per run, never crashing on import).
 DISPLAY_CLASS = "display"
-DISPLAY_CLASS_GUID = "{4d36e968-e325-11ce-bfc1-08002be10318}"
-HARDWARE_ID = r"PCI\VEN_1002&DEV_13FE"
+_HEX4_RE = re.compile(r"^[0-9A-F]{4}$")
+
+
+def resolve_families_manifest(manifest_path=None, package_dir=None):
+    if manifest_path is not None:
+        explicit = Path(manifest_path)
+        if not explicit.is_file():
+            raise FileNotFoundError("explicit driver family manifest not found: %s" % explicit)
+        return explicit
+    candidates = []
+    if package_dir is not None:
+        pdir = Path(package_dir).resolve()
+        candidates.append(pdir / "families.json")
+        candidates.append(pdir.parent / "installer" / "families.json")
+        candidates.append(pdir.parent.parent / "installer" / "families.json")
+    candidates.append(REPO / "driver" / "families.json")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    raise FileNotFoundError("driver family manifest (families.json) not found")
+
+
+def load_families_manifest(manifest_path=None, package_dir=None):
+    path = resolve_families_manifest(manifest_path=manifest_path, package_dir=package_dir)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise OSError("invalid JSON in %s: %s" % (path, exc))
+    if not isinstance(data, dict):
+        raise OSError("invalid family manifest %s: root must be a JSON object" % path)
+    guid = str(data.get("display_class_guid", "")).strip().lower()
+    service = str(data.get("service", "")).strip()
+    if not guid.startswith("{") or not guid.endswith("}"):
+        raise OSError("invalid display_class_guid in %s" % path)
+    by_inf = {}
+    all_ids = []
+    for fam in data.get("families", []):
+        if fam.get("status") != "release":
+            continue
+        inf_name = Path(str(fam.get("inf", ""))).name.lower()
+        if not inf_name.endswith(".inf"):
+            continue
+        for entry in fam.get("pci_ids", []):
+            ven = str(entry.get("vendor", "")).upper()
+            dev = str(entry.get("device", "")).upper()
+            if not _HEX4_RE.match(ven) or not _HEX4_RE.match(dev):
+                raise OSError("invalid PCI ID %r:%r in %s" % (ven, dev, path))
+            hwid = r"PCI\VEN_%s&DEV_%s" % (ven, dev)
+            by_inf.setdefault(inf_name, []).append(hwid)
+            all_ids.append(hwid)
+    if not all_ids:
+        raise OSError("%s declares no release PCI hardware IDs" % path)
+    return {
+        "path": path,
+        "display_class_guid": guid,
+        "service": service,
+        "by_inf": {k: tuple(v) for k, v in by_inf.items()},
+        "all_ids": tuple(all_ids),
+    }
+
+
+def _try_default_manifest():
+    try:
+        return load_families_manifest()
+    except OSError:
+        return None
+
+
+_DEFAULT_MANIFEST = _try_default_manifest()
+DISPLAY_CLASS_GUID = _DEFAULT_MANIFEST["display_class_guid"] if _DEFAULT_MANIFEST else "{4d36e968-e325-11ce-bfc1-08002be10318}"
+HARDWARE_IDS = _DEFAULT_MANIFEST["all_ids"] if _DEFAULT_MANIFEST else ()
+HARDWARE_ID = HARDWARE_IDS[0] if HARDWARE_IDS else ""
 
 REG_SZ = 0x00000000
 REG_MULTI_SZ = 0x00010000
@@ -638,7 +708,7 @@ def catalog_member_names(path):
 
 class PackageCheck:
     def __init__(self, directory, model=None, expect_version=None, expect_commit=None,
-                 kits=None, use_tools=True, tmp=None, load=False):
+                 kits=None, use_tools=True, tmp=None, load=False, families_manifest=None):
         self.dir = Path(directory).resolve()
         self.model = model
         self.expect_version = expect_version
@@ -647,6 +717,8 @@ class PackageCheck:
         self.use_tools = use_tools
         self.tmp = tmp
         self.load = load
+        self.families_manifest_path = Path(families_manifest) if families_manifest else None
+        self.families = None
         self.report = Report()
         self.inf = None
         self.inf_path = None
@@ -665,6 +737,9 @@ class PackageCheck:
         if not self.dir.is_dir():
             r.error("package", "PKG001", "not a directory: %s" % self.dir)
             return r
+        self.families = load_families_manifest(
+            manifest_path=self.families_manifest_path, package_dir=self.dir
+        )
         self.collect_files()
         if not self.find_inf():
             return r
@@ -752,12 +827,13 @@ class PackageCheck:
 
         klass = inf.value("version", "Class")
         guid = inf.value("version", "ClassGuid")
+        want_guid = self.families["display_class_guid"] if self.families else DISPLAY_CLASS_GUID
         if klass is None or klass.lower() != DISPLAY_CLASS:
             r.error("inf", "VER004", "Class is %r, expected Display" % klass)
-        if guid is None or guid.strip().lower() != DISPLAY_CLASS_GUID:
-            r.error("inf", "VER005", "ClassGuid is %r, expected %s" % (guid, DISPLAY_CLASS_GUID))
-        if klass and guid and klass.lower() == DISPLAY_CLASS and guid.strip().lower() == DISPLAY_CLASS_GUID:
-            r.ok("inf", "VER006", "Class Display %s" % DISPLAY_CLASS_GUID)
+        if guid is None or guid.strip().lower() != want_guid:
+            r.error("inf", "VER005", "ClassGuid is %r, expected %s" % (guid, want_guid))
+        if klass and guid and klass.lower() == DISPLAY_CLASS and guid.strip().lower() == want_guid:
+            r.ok("inf", "VER006", "Class Display %s" % want_guid)
 
         catalog = inf.value("version", "CatalogFile")
         if not catalog:
@@ -829,14 +905,28 @@ class PackageCheck:
                 hardware_ids.extend(v for v in line.values[1:])
         r.facts["hardware_ids"] = hardware_ids
         r.facts["install_sections"] = installs
-        if any(h.strip().lower() == HARDWARE_ID.lower() for h in hardware_ids):
-            r.ok("inf", "HW004", "hardware id %s present" % HARDWARE_ID)
+        inf_key = self.inf_path.name.lower() if self.inf_path else ""
+        allowed = self.families["by_inf"].get(inf_key, ()) if self.families else HARDWARE_IDS
+        if not allowed:
+            r.error("inf", "HW005", "no release family in families.json owns %s" % (self.inf_path.name if self.inf_path else "this INF"))
+            self.installs = installs
+            return
+        allowed_lower = {h.lower() for h in allowed}
+        matched = [h for h in hardware_ids if h.strip().lower() in allowed_lower]
+        matched_lower = {h.strip().lower() for h in matched}
+        if matched:
+            r.ok("inf", "HW004", "declared release hardware id(s) present: " + ", ".join(matched))
         else:
-            r.error("inf", "HW005", "hardware id %s is not in the models section" % HARDWARE_ID,
+            r.error("inf", "HW005", "no declared release hardware id for %s from families.json is in the models section" % self.inf_path.name,
                     "found: " + (", ".join(hardware_ids) or "none"))
-        extra = [h for h in hardware_ids if h.strip().lower() != HARDWARE_ID.lower()]
+        extra = [h for h in hardware_ids if h.strip().lower() not in allowed_lower]
         if extra:
-            r.warn("inf", "HW006", "the INF also matches %d other device(s)" % len(extra), ", ".join(extra))
+            r.error("inf", "HW006", "the INF matches %d undeclared or foreign-family device(s) not owned by %s" % (len(extra), self.inf_path.name), ", ".join(extra))
+        if matched and allowed[0].lower() not in matched_lower:
+            r.error("inf", "HW007", "primary release hardware id %s for %s is missing from the models section" % (allowed[0], self.inf_path.name))
+        missing_secondary = [h for h in allowed[1:] if h.lower() not in matched_lower]
+        if matched and missing_secondary:
+            r.note("inf", "HW008", "optional/secondary release hardware id(s) not present in this INF: " + ", ".join(missing_secondary))
         self.installs = installs
 
     def install_section_names(self):
@@ -1807,6 +1897,8 @@ def build_parser():
     p.add_argument("--markdown", metavar="FILE", help="write a Markdown report for a run's evidence")
     p.add_argument("--manifest", metavar="FILE",
                    help="write a SHA-256 manifest of the package: hash, size, name per file")
+    p.add_argument("--families-manifest", metavar="FILE",
+                   help="path to driver/families.json (default: package/installer fallback or repo driver/families.json)")
     p.add_argument("-v", "--verbose", action="store_true", help="also print the checks that passed")
     return p
 
@@ -1815,7 +1907,8 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     check = PackageCheck(args.package, model=args.model, expect_version=args.expect_version,
                          expect_commit=args.expect_commit, kits=args.kits,
-                         use_tools=not args.no_tools, tmp=args.tmp, load=args.load)
+                         use_tools=not args.no_tools, tmp=args.tmp, load=args.load,
+                         families_manifest=args.families_manifest)
     try:
         check.run_all()
     except OSError as exc:

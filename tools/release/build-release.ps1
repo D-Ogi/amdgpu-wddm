@@ -342,14 +342,16 @@ Write-Host 'installer and documents'
 # start-window.ps1 is the window task's own script (BD-080), which the logged-on user runs with their own rights.
 # nagi-update.ps1 is the update step at the end of each confirmation run (docs/design/self-update.md).
 # compositor-cause.ps1 gives the cause line of a run that confirmed nothing (BD-389).
-$taskScripts = @('start-confirm.ps1', 'start-confirm-core.ps1', 'compositor-cause.ps1', 'start-window.ps1', 'dwm-session.ps1', 'release-witness.ps1', 'version-identity.ps1', 'state-reader.ps1', 'nagi-update.ps1')
+$taskScripts = @('start-confirm.ps1', 'start-confirm-core.ps1', 'families.ps1', 'compositor-cause.ps1', 'start-window.ps1', 'dwm-session.ps1', 'release-witness.ps1', 'version-identity.ps1', 'state-reader.ps1', 'nagi-update.ps1')
 $inst = Join-Path $pkg 'installer'
 [void][IO.Directory]::CreateDirectory($inst)
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'installer') -File) {
     if ($f.Extension -eq '.cmd') { Copy-Item -LiteralPath $f.FullName -Destination $pkg } else { Copy-Item -LiteralPath $f.FullName -Destination $inst }
 }
+Copy-Item -LiteralPath (Join-Path $repo 'driver\families.json') -Destination (Join-Path $inst 'families.json')
 # The installed copy of the start-confirm task runs from <install root>\tools next to bc250kmd_cli.exe.
 foreach ($f in $taskScripts) { Copy-Item -LiteralPath (Join-Path $inst $f) -Destination (Join-Path $pkg "payload\tools\$f") }
+Copy-Item -LiteralPath (Join-Path $repo 'driver\families.json') -Destination (Join-Path $pkg 'payload\tools\families.json')
 # Source-owned scripts accompany every package, including installations without the control app.
 . (Join-Path $PSScriptRoot 'installer\system-tuning.ps1')
 . (Join-Path $PSScriptRoot 'system-tuning-manifest.ps1')
@@ -998,7 +1000,7 @@ function Get-InstallLocation([string]$PackagePath) {
     return $null
 }
 $components = @()
-$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $nagiUsbRows + $efiKitRows
+$extra = @($taskScripts | ForEach-Object { [pscustomobject]@{ component = 'tool'; path = "payload/tools/$_" } }) + @([pscustomobject]@{ component = 'tool'; path = 'payload/tools/families.json' }, [pscustomobject]@{ component = 'certificate'; path = 'payload/cert/amdgpu-wddm-release.cer' }) + $tuningRows + $wallpaperRows + $nagiUsbRows + $efiKitRows
 if ($hasTpmDriver) { $extra += [pscustomobject]@{ component = 'tpm-servicer'; path = 'payload/tpm/driver/tpmserv.cat' } }
 foreach ($f in $sources.files + $extra) {
     $packagePath = [string]$f.path

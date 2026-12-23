@@ -314,6 +314,7 @@ Check 'pdb-repro' { & pwsh -NoProfile -File "$repo\tools\build\test-pdb-repro.ps
  # The driver package's own AddReg against the release defaults table (BD-091): every setting the INF writes is the
  # released value and carries NOCLOBBER, so no install outside our installer closes a gate while another stays open.
  Check 'inf-gates' { & python "$repo\tools\quality\inf_gates.py" --inf "$repo\driver\kmd\bc250kmd.inf" --defaults "$repo\tools\release\installer\registry-defaults.json" --out "$Out\inf-gates" }
+Check 'family-manifest' { & python -B "$repo\tools\quality\family_manifest_check.py" --root $repo; if($LASTEXITCODE -eq 0){ & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_family_manifest_check.py' }; if($LASTEXITCODE -eq 0){ & powershell -NoProfile -NonInteractive -File "$repo\tools\release\test-families.ps1" } }
  # BD-190: every setting the KMD reads is a catalog entry with the same code default. A name outside the catalog
  # reads as 0 at run time, which turned the boot logo and the lab diagnostics off without a log line.
  Check 'driver-state-settings' { & python "$repo\tools\state\check_settings.py" --root "$repo"; if($LASTEXITCODE -eq 0){ & python -I -m unittest discover -s "$repo\tools\state" -p 'test_check_settings.py' } }

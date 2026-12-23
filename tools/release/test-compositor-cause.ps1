@@ -198,10 +198,11 @@ $tokens = $null; $parseErrors = $null
 $task = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Installer 'start-confirm.ps1'), [ref]$tokens, [ref]$parseErrors)
 $ids = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.StringConstantExpressionAst] -or $a -is [Management.Automation.Language.ExpandableStringExpressionAst] }, $true) |
     Where-Object { $_.Value -match 'DEV_13FE' })
+$manifestReads = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Get-DriverFamiliesManifest' }, $true))
 $cims = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Get-CimInstance' -and $a.Extent.Text -match 'Win32_PnPEntity' }, $true))
 $callers = @($task.FindAll({ param($a) $a -is [Management.Automation.Language.CommandAst] -and $a.GetCommandName() -eq 'Get-StartConfirmGpuDevices' }, $true) |
     ForEach-Object { $f = $_.Parent; while ($f -and $f -isnot [Management.Automation.Language.FunctionDefinitionAst]) { $f = $f.Parent }; $(if ($f) { $f.Name } else { 'top level' }) })
-Check (@($parseErrors).Count -eq 0 -and $ids.Count -eq 1 -and $cims.Count -eq 1) "start-confirm.ps1: the hardware id $($ids.Count) time(s), one Win32_PnPEntity query ($($cims.Count))"
+Check (@($parseErrors).Count -eq 0 -and $ids.Count -eq 0 -and $manifestReads.Count -eq 1 -and $cims.Count -eq 1) "start-confirm.ps1: no hardcoded DEV_13FE ($($ids.Count)), one Get-DriverFamiliesManifest ($($manifestReads.Count)), one Win32_PnPEntity query ($($cims.Count))"
 Check ((($callers | Sort-Object) -join ',') -eq 'Get-FallbackView,top level') "start-confirm.ps1: the fallback view and the cause line read the device through Get-StartConfirmGpuDevices ($($callers -join ','))"
 
 # Non-English Application Error 1000: reads faulting module from Properties[3].Value independent of message locale.

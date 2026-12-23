@@ -11,7 +11,7 @@ namespace AmdgpuWddmControl
     {
         public const int Limit = 4 * 1024 * 1024;
         public const int TimeoutMs = 20000;
-        public const string DeviceId = @"PCI\VEN_1002&DEV_13FE";
+        public static string DeviceId { get { return DriverFamilies.PrimaryHardwareId; } }
         // The worker's own exit codes (RunWorker). 0: the collection ran to its end; a source that failed is a line
         // of the text, not an exit code. WorkerFaulted: an exception outside every source stopped the collection, and
         // its type, message and stack are the last lines of the text. WorkerOutputLost: the parent's end of the
@@ -190,12 +190,12 @@ namespace AmdgpuWddmControl
                 {
                     if (Regex.IsMatch(line, @"^>>>\s+\[", RegexOptions.CultureInvariant))
                     {
-                        if (haveHeader && section.ToString().IndexOf(DeviceId, StringComparison.OrdinalIgnoreCase) >= 0) result.Append(section);
+                        if (haveHeader && DriverFamilies.ContainsAnyHardwareId(section.ToString())) result.Append(section);
                         section.Clear(); haveHeader = true;
                     }
                     if (haveHeader) section.AppendLine(line);
                 }
-            if (haveHeader && section.ToString().IndexOf(DeviceId, StringComparison.OrdinalIgnoreCase) >= 0) result.Append(section);
+            if (haveHeader && DriverFamilies.ContainsAnyHardwareId(section.ToString())) result.Append(section);
             return result.Length == 0 ? "No matching device sections in the bounded tail.\n" : result.ToString();
         }
     }

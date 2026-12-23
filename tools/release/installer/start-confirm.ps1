@@ -86,6 +86,18 @@ try { . (Join-Path $here 'release-witness.ps1') } catch { $script:witnessLoadErr
 if ($script:witnessLoadError) {
     Write-StartConfirmLog "release-witness.ps1 did not load: $($script:witnessLoadError); this boot's start time reads as unknown and no witness is written"
 }
+$script:StartConfirmHardwarePrefixes = @()
+try {
+    $famHelper = Join-Path $here 'families.ps1'
+    if (-not (Test-Path -LiteralPath $famHelper -PathType Leaf)) {
+        Write-StartConfirmLog 'fallback: families.ps1 is missing; cannot read declared GPU hardware IDs'
+    } else {
+        . $famHelper
+        $script:StartConfirmHardwarePrefixes = @((Get-DriverFamiliesManifest -SearchDir $here).hardware_prefixes)
+    }
+} catch {
+    Write-StartConfirmLog "fallback: families.json unreadable ($($_.Exception.Message)); cannot query GPU devices"
+}
 # BD-060: the DWM instance of this logon's session, recorded once per logon as the baseline that verify and the control
 # application compare against (dwm-session.ps1). Never fails the task; -Probe writes nothing. The startup run has no
 # logon to record (BD-271): the logon confirmation records it when someone signs in.
@@ -172,8 +184,15 @@ function Format-Reading($r) { if (!$r) { return 'none' }; return "version $($r.v
 # ---- the fallback's view: device, driver version, last stage ------------------------------------------------------
 # The present GPU devices whose instance id carries the hardware id of bc250kmd.inf. The one reading of the device in
 # this script: the fallback's view and the cause line of an unconfirmed run (BD-389) both take it.
+function Get-StartConfirmHardwarePrefixes {
+    return @($script:StartConfirmHardwarePrefixes)
+}
 function Get-StartConfirmGpuDevices {
-    return @(Get-CimInstance Win32_PnPEntity -Filter "DeviceID LIKE 'PCI\\VEN_1002&DEV_13FE%'" -OperationTimeoutSec 10 -ErrorAction SilentlyContinue)
+    $prefixes = @(Get-StartConfirmHardwarePrefixes)
+    if ($prefixes.Count -eq 0) { return @() }
+    $clauses = @($prefixes | ForEach-Object { "DeviceID LIKE '" + ($_ -replace '\\', '\\') + "%'" })
+    $filter = $clauses -join ' OR '
+    return @(Get-CimInstance Win32_PnPEntity -Filter $filter -OperationTimeoutSec 10 -ErrorAction SilentlyContinue)
 }
 function Get-FallbackView {
     $dev = @(Get-StartConfirmGpuDevices)

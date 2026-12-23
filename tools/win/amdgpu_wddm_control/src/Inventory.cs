@@ -30,8 +30,8 @@ namespace AmdgpuWddmControl
 
     public static class Inventory
     {
-        public const string HardwareIdPrefix = @"pci\ven_1002&dev_13fe";
-        const string DisplayClass = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+        public static string HardwareIdPrefix { get { return DriverFamilies.PrimaryHardwareIdLower; } }
+        static string DisplayClass { get { return @"SYSTEM\CurrentControlSet\Control\Class\" + DriverFamilies.DisplayClassGuid; } }
 
         public static InventoryState Read(bool hashes)
         {
@@ -86,7 +86,7 @@ namespace AmdgpuWddmControl
                     using (key)
                     {
                         var id = (key.GetValue("MatchingDeviceId") as string ?? "").ToLowerInvariant();
-                        if (!id.StartsWith(HardwareIdPrefix)) continue;
+                        if (!DriverFamilies.MatchesHardwareId(id)) continue;
                         s.AdapterFound = true;
                         s.AdapterName = key.GetValue("DriverDesc") as string ?? "";
                         s.DriverVersion = key.GetValue("DriverVersion") as string ?? "";
@@ -115,7 +115,7 @@ namespace AmdgpuWddmControl
         static void ReadDevice(InventoryState s)
         {
             using (var search = new System.Management.ManagementObjectSearcher(
-                "SELECT Name, Service, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE PNPDeviceID LIKE 'PCI\\\\VEN_1002&DEV_13FE%'"))
+                "SELECT Name, Service, ConfigManagerErrorCode FROM Win32_PnPEntity WHERE " + DriverFamilies.BuildPnpWqlWhere()))
                 foreach (var o in search.Get())
                     using (o)
                     {

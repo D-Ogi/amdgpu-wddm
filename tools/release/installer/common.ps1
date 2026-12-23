@@ -7,20 +7,24 @@
 . (Join-Path $PSScriptRoot 'version-identity.ps1')
 . (Join-Path $PSScriptRoot 'firmware-package.ps1')
 . (Join-Path $PSScriptRoot 'driver-package.ps1')
+. (Join-Path $PSScriptRoot 'families.ps1')
 
-$script:ReleaseName      = 'amdgpu-wddm'
-$script:ServiceName      = 'bc250kmd'
-$script:HardwareIdPrefix = 'PCI\VEN_1002&DEV_13FE'          # bc250kmd.inf [Models.NTamd64.10.0...22631]
-# The GPU's HD Audio function, the second function of the same silicon. It keeps the inbox HDAudBus driver; the
-# installer changes one value of it (BD-092, Set-GpuAudioMsi below).
-$script:AudioIdPrefix    = 'PCI\VEN_1002&DEV_13FF'
+$script:DriverFamilies      = Get-DriverFamiliesManifest -SearchDir $PSScriptRoot
+$script:ReleaseName         = 'amdgpu-wddm'
+$script:ServiceName         = [string]$script:DriverFamilies.service
+$script:HardwareIdPrefixes  = @($script:DriverFamilies.hardware_prefixes)
+$script:HardwareIdPrefix    = [string]$script:DriverFamilies.primary_hardware_id
+$script:HardwareDevicePairs = @($script:DriverFamilies.device_pairs)
+# The GPU's HD Audio function, declared in driver/families.json for boards that need the MSI workaround (BD-092).
+$script:AudioIdPrefixes     = @($script:DriverFamilies.audio_prefixes)
+$script:AudioIdPrefix       = [string]$script:DriverFamilies.primary_audio_id
 $script:AudioMsiValue    = 'MSISupported'
 $script:AudioEnumRoot    = 'HKLM:\SYSTEM\CurrentControlSet\Enum'
 $script:AudioRestartWaitSeconds = 60                           # pnputil /restart-device, and the device back in D0
 # The program that restarts that function. A host test points this at a child of its own to drive the deadline of
 # Restart-GpuAudioDevice without a real device (audit finding K3).
 $script:PnpUtilPath      = 'pnputil.exe'
-$script:DisplayClassGuid = '{4d36e968-e325-11ce-bfc1-08002be10318}'
+$script:DisplayClassGuid = [string]$script:DriverFamilies.display_class_guid
 $script:SoftwareKey      = 'HKLM:\SOFTWARE\amdgpu-wddm'
 $script:ParametersKey    = 'HKLM:\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters'
 $script:KhronosKey       = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
@@ -1116,14 +1120,14 @@ function Get-VerifyStartState {
 }
 
 function Get-Bc250Device {
-    # Present devices only, matched on the hardware ID the INF matches.
-    $all = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -like ($script:HardwareIdPrefix + '*') })
+    # Present devices only, matched on the declared release hardware IDs from driver/families.json.
+    $all = @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { Test-HardwareIdPrefixMatch -DeviceId ([string]$_.DeviceID) -Prefixes $script:HardwareIdPrefixes })
     return $all
 }
 # ---------------------------------------------------------------------------------------------------------------
 # The GPU's HD Audio function on message-signalled interrupts (BD-092).
 #
-# The second function of the same silicon, PCI\VEN_1002&DEV_13FF, carries the DisplayPort audio endpoint that the
+# The second function of the same silicon (declared as audio_device in driver/families.json) carries the DisplayPort audio endpoint that the
 # kernel driver configures (driver/kmd/dpaudio.c). It keeps the inbox HDAudBus driver, and the inbox hdaudbus.inf
 # writes MSISupported 0 for it, so Windows gives it a line interrupt. On this board the stream interrupts of that
 # function never arrive on a line interrupt: measured on unit A, every WASAPI mode played at 0.33 times its rate and
@@ -1137,8 +1141,9 @@ function Get-Bc250Device {
 # A failure here is a warning, never a failed install: DisplayPort audio is a feature of the driver, and the rest of
 # the driver does not depend on it.
 function Get-GpuAudioDevices {
-    # Present functions only, matched on the hardware ID of the audio function.
-    return @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { $_.DeviceID -like ($script:AudioIdPrefix + '*') })
+    # Present functions only, matched on the declared audio function hardware IDs from driver/families.json.
+    if (@($script:AudioIdPrefixes).Count -eq 0) { return @() }
+    return @(Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue | Where-Object { Test-HardwareIdPrefixMatch -DeviceId ([string]$_.DeviceID) -Prefixes $script:AudioIdPrefixes })
 }
 function Get-GpuAudioMsiKey([string]$InstanceId) {
     return "$($script:AudioEnumRoot)\$InstanceId\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties"

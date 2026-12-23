@@ -34,6 +34,11 @@
 # detail for a problem report. Windows PowerShell 5.1 syntax only. Dot-sourced after start-confirm-core.ps1, whose
 # readers of the two records it uses.
 
+$script:DiagnosticsScriptDir = $PSScriptRoot
+if (-not (Get-Command Get-DriverFamiliesManifest -ErrorAction SilentlyContinue)) {
+    $diagFamScript = Join-Path $script:DiagnosticsScriptDir 'families.ps1'
+    if (Test-Path -LiteralPath $diagFamScript -PathType Leaf) { . $diagFamScript }
+}
 $script:DiagnosticsSchema = 'amdgpu-wddm.diagnostics/1'
 $script:DiagnosticsMaxBytes = 4 * 1024 * 1024
 $script:DiagnosticsBudgetSeconds = 20
@@ -394,10 +399,15 @@ function Get-DiagnosticsEventLines {
 # sections are ever held. A section starts at a '>>>  [...]' header and ends at the next one or at its
 # '<<<  Section end' line.
 function Select-DiagnosticsSetupApiSections {
-    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$HardwareId,
+    param([Parameter(Mandatory)][string]$Path, [AllowEmptyString()][string]$HardwareId = '',
+          [string[]]$HardwareIds = @(),
           [int]$MaxSections = $script:DiagnosticsMaxSetupApiSections, [int]$MaxLines = $script:DiagnosticsMaxSetupApiLines,
           [double]$BudgetSeconds = 0)
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return [ordered]@{ sections = @(); seen = 0; note = "$Path is not there" } }
+    $targets = @()
+    foreach ($h in @($HardwareIds)) { if ($h) { $targets += [string]$h } }
+    if ($HardwareId -and ($targets -notcontains $HardwareId)) { $targets += $HardwareId }
+    if ($targets.Count -eq 0) { return [ordered]@{ sections = @(); seen = 0; note = 'no hardware id was available to filter setupapi.dev.log' } }
     $clock = [Diagnostics.Stopwatch]::StartNew()
     $kept = New-Object Collections.ArrayList     # the newest sections, in file order
     $seen = 0
@@ -415,7 +425,17 @@ function Select-DiagnosticsSetupApiSections {
             }
             if ($line.StartsWith('>>>  [')) {
                 if ($wanted -and $null -ne $current) { [void]$kept.Add($current) }
-                $wanted = $line.IndexOf($HardwareId, [StringComparison]::OrdinalIgnoreCase) -ge 0
+                $wanted = $false
+                foreach ($t in $targets) {
+                    $idx = $line.IndexOf($t, [StringComparison]::OrdinalIgnoreCase)
+                    if ($idx -ge 0) {
+                        $after = $idx + $t.Length
+                        if ($after -ge $line.Length -or $line[$after] -eq '&' -or $line[$after] -eq '\' -or $line[$after] -eq ']' -or $line[$after] -eq ' ') {
+                            $wanted = $true
+                            break
+                        }
+                    }
+                }
                 $current = $null
                 if ($wanted) { $seen++; $current = New-Object Collections.ArrayList; [void]$current.Add($line) }
                 while ($kept.Count -gt $MaxSections) { $kept.RemoveAt(0) }
@@ -469,7 +489,7 @@ function Write-StartFailureDiagnostics {
         [AllowNull()][string]$BootIdSource,
         $Root = [Microsoft.Win32.Registry]::LocalMachine,
         [string]$ParametersSubKey = '',
-        [string]$HardwareId = 'PCI\VEN_1002&DEV_13FE',
+        [string]$HardwareId = '',
         [string]$SetupApiLog = (Join-Path $env:windir 'INF\setupapi.dev.log'),
         [string]$KmdLogDir = '',
         [AllowNull()]$EventSources = $null,
@@ -478,6 +498,31 @@ function Write-StartFailureDiagnostics {
         [string]$Context = '',[scriptblock]$EventReader,[scriptblock]$WindowsReader
     )
     $clock = [Diagnostics.Stopwatch]::StartNew()
+    $diagHardwareIds = @()
+    if ($HardwareId) {
+        $diagHardwareIds = @($HardwareId)
+    } else {
+        $fromInst = ''
+        if ($null -ne $DeviceState -and $DeviceState.instance_id) {
+            $fromInst = if (Get-Command Get-HardwareIdFromInstanceId -ErrorAction SilentlyContinue) {
+                Get-HardwareIdFromInstanceId -InstanceId ([string]$DeviceState.instance_id)
+            } elseif (([string]$DeviceState.instance_id) -match '^(PCI\\VEN_[0-9A-Fa-f]{4}&DEV_[0-9A-Fa-f]{4})(?:$|&|\\)') {
+                $Matches[1].ToUpperInvariant()
+            } else { '' }
+        }
+        if ($fromInst) {
+            $diagHardwareIds = @($fromInst)
+        } elseif ($null -ne $script:HardwareIdPrefixes -and @($script:HardwareIdPrefixes).Count -gt 0) {
+            $diagHardwareIds = @($script:HardwareIdPrefixes)
+        } elseif (Get-Command Get-DriverFamiliesManifest -ErrorAction SilentlyContinue) {
+            try {
+                $diagHardwareIds = @((Get-DriverFamiliesManifest -SearchDir $script:DiagnosticsScriptDir).hardware_prefixes)
+            } catch {
+                $diagHardwareIds = @()
+            }
+        }
+    }
+    $diagHardwareLabel = if ($diagHardwareIds.Count -gt 0) { $diagHardwareIds -join ', ' } else { '(none)' }
     $sink = New-DiagnosticsSink -MaxBytes $MaxBytes
     $problems = New-Object Collections.ArrayList
     $sections = New-Object Collections.ArrayList
@@ -531,9 +576,9 @@ function Write-StartFailureDiagnostics {
     }
     Add-Section 'setupapi.dev.log, the sections of this device' {
         param([double]$Left)
-        $r = Select-DiagnosticsSetupApiSections -Path $SetupApiLog -HardwareId $HardwareId -BudgetSeconds ([Math]::Min($Left, 10))
+        $r = Select-DiagnosticsSetupApiSections -Path $SetupApiLog -HardwareIds $diagHardwareIds -BudgetSeconds ([Math]::Min($Left, 10))
         $out = New-Object Collections.ArrayList
-        [void]$out.Add("$SetupApiLog : $($r.seen) section(s) name $HardwareId; the newest $(@($r.sections).Count) below")
+        [void]$out.Add("$SetupApiLog : $($r.seen) section(s) name $diagHardwareLabel; the newest $(@($r.sections).Count) below")
         if ($r.note) { [void]$out.Add("[$($r.note)]") }
         foreach ($s in @($r.sections)) { foreach ($l in @($s)) { [void]$out.Add([string]$l) } }
         return @($out)

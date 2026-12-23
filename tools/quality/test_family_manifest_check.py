@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+"""Unit and negative-control tests for tools/quality/family_manifest_check.py."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+
+import family_manifest_check as fmc
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _copy_fixture(dst: Path) -> None:
+    rel_files = [
+        "driver/families.json",
+        "driver/kmd/bc250kmd.inf",
+        "driver/kmd/device_profile.h",
+        *fmc._collect_tool_files(REPO),
+    ]
+    for rel in rel_files:
+        src = REPO / rel
+        out = dst / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, out)
+
+
+class FamilyManifestCheckTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="family_manifest_test_"))
+        _copy_fixture(self.tmp)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_repo_passes(self) -> None:
+        self.assertEqual(fmc.check_repo(self.tmp), [])
+
+    def test_boolean_schema_true_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["schema"] = True
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("schema" in e for e in errs), errs)
+
+    def test_unlisted_pci_in_release_inf_fails(self) -> None:
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        txt = inf.read_text(encoding="utf-8")
+        txt = txt.replace(
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+            "%DeviceNamePhoenix% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+        )
+        inf.write_text(txt, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("1002:15BF" in e for e in errs), errs)
+
+    def test_duplicate_pci_in_release_inf_fails(self) -> None:
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        txt = inf.read_text(encoding="utf-8")
+        txt = txt.replace(
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+        )
+        inf.write_text(txt, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("duplicate PCI ID" in e and "1002:13FB" in e for e in errs), errs)
+
+    def test_non_models_section_named_by_manufacturer_is_parsed(self) -> None:
+        import re
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        txt = inf.read_text(encoding="utf-8")
+        txt = re.sub(r"=\s*Models\s*,", "= CustomSection,", txt)
+        txt = re.sub(r"\[Models\.", "[CustomSection.", txt)
+        self.assertIn("[CustomSection.", txt)
+        self.assertNotIn("[Models.", txt)
+        txt = txt.replace(
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+            "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+            "%DeviceNamePhoenix% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+        )
+        inf.write_text(txt, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("1002:15BF" in e for e in errs), errs)
+
+    def test_zero_ip_version_macro_in_device_profile_fails(self) -> None:
+        hdr = self.tmp / "driver/kmd/device_profile.h"
+        txt = hdr.read_text(encoding="utf-8")
+        replaced = txt.replace("BC250_IP_VERSION(10, 1, 3)", "BC250_IP_VERSION(0, 0, 0)", 1)
+        self.assertNotEqual(txt, replaced)
+        hdr.write_text(replaced, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("GcVersion == 0" in e for e in errs), errs)
+
+    def test_second_release_inf_missing_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["families"].append(
+            {
+                "id": "phoenix",
+                "name": "AMD Phoenix",
+                "inf": "driver/kmd/nagiphx.inf",
+                "status": "release",
+                "board_provider": "none",
+                "pci_ids": [
+                    {
+                        "vendor": "1002",
+                        "device": "15BF",
+                        "model": "DeviceNamePhoenix",
+                        "name": "AMD Radeon 780M",
+                        "board_features": False,
+                    }
+                ],
+            }
+        )
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("missing INF" in e and "nagiphx.inf" in e for e in errs), errs)
+
+    def test_lab_only_pci_leaked_into_release_inf_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["families"].append(
+            {
+                "id": "phoenix",
+                "name": "AMD Phoenix",
+                "inf": "driver/kmd/bc250kmd.inf",
+                "status": "lab-only",
+                "board_provider": "none",
+                "pci_ids": [
+                    {
+                        "vendor": "1002",
+                        "device": "15BF",
+                        "model": "DeviceNamePhoenix",
+                        "name": "AMD Radeon 780M",
+                        "board_features": False,
+                    }
+                ],
+            }
+        )
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        inf.write_text(
+            inf.read_text(encoding="utf-8").replace(
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+                "%DeviceNamePhoenix% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+            ),
+            encoding="utf-8",
+        )
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("1002:15BF" in e for e in errs), errs)
+
+    def test_release_pci_missing_from_device_profile_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["families"][0]["pci_ids"].append(
+            {
+                "vendor": "1002",
+                "device": "15BF",
+                "model": "DeviceNamePhoenix",
+                "name": "AMD Radeon 780M",
+                "board_features": False,
+            }
+        )
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        inf.write_text(
+            inf.read_text(encoding="utf-8").replace(
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+                "%DeviceNamePhoenix% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+            ),
+            encoding="utf-8",
+        )
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("device_profile.h" in e and "1002:15BF" in e for e in errs), errs)
+
+    def test_board_features_without_board_provider_fails(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["families"].append(
+            {
+                "id": "phoenix",
+                "name": "AMD Phoenix",
+                "inf": "driver/kmd/bc250kmd-test-phoenix.inf",
+                "status": "lab-only",
+                "board_provider": "none",
+                "pci_ids": [
+                    {
+                        "vendor": "1002",
+                        "device": "15BF",
+                        "model": "DeviceNamePhoenix",
+                        "name": "AMD Radeon 780M",
+                        "board_features": True,
+                    }
+                ],
+            }
+        )
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("board_features=true" in e for e in errs), errs)
+
+    def test_hardcoded_gpu_or_audio_pci_reintroduced_in_tool_fails(self) -> None:
+        cases = (
+            ("tools/packagecheck/packagecheck.py", "PCI\\VEN_1002&DEV_13FE"),
+            ("tools/release/installer/common.ps1", "PCI\\VEN_1002&DEV_13FC"),
+            ("tools/win/amdgpu_wddm_control/src/BugReport.cs", "PCI\\VEN_1002&DEV_13FF"),
+            ("tools/win/amdgpu_wddm_control/src/Inventory.cs", "0x13FE"),
+        )
+        for rel, token in cases:
+            with self.subTest(file=rel, token=token):
+                p = self.tmp / rel
+                orig = p.read_text(encoding="utf-8")
+                try:
+                    p.write_text(orig + f"\n// {token}\n", encoding="utf-8")
+                    errs = fmc.check_repo(self.tmp)
+                    self.assertTrue(any(rel in e and "hardcoded" in e for e in errs), errs)
+                finally:
+                    p.write_text(orig, encoding="utf-8")
+
+
+if __name__ == "__main__":
+    unittest.main()

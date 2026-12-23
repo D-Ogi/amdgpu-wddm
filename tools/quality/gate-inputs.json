@@ -2083,6 +2083,11 @@
       "inputs": [
         "host"
       ]
+    },
+    "family-manifest": {
+      "inputs": [
+        "host"
+      ]
     }
   },
   "toolchain_environment": [

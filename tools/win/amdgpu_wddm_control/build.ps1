@@ -96,7 +96,7 @@ $pure = 'KmdReply.cs', 'Profiles.cs', 'Redactor.cs', 'ManifestCheck.cs', 'Recove
     'AppSettings.cs', 'Guide.cs', 'RecentLaunches.cs', 'Sensors.cs', 'CacheInventory.cs', 'DisplayInfo.cs', 'Hints.cs', 'GameGroups.cs',
     'SettingsSearch.cs', 'HomeStatus.cs', 'PlainPlan.cs', 'HelpGuides.cs', 'CuRegistry.cs', 'Tuner.cs', 'TunerPlan.cs', 'TunerView.cs', 'Ui.cs', 'TunerUi.cs', 'FanPlan.cs', 'GraphicsSettings.cs', 'TdrSetting.cs', 'OcUnlock.cs',
     'GameLog.cs', 'HangRecord.cs', 'RocmAttach.cs',
-    'LayoutRules.cs', 'UmaSetting.cs', 'BoardCapabilities.cs', 'SystemTuning.cs', 'Benchmark.cs', 'StartupDiagnosticData.cs', 'DiagnosticWorker.cs', 'DriverState.cs',
+    'LayoutRules.cs', 'UmaSetting.cs', 'BoardCapabilities.cs', 'SystemTuning.cs', 'Benchmark.cs', 'DriverFamilies.cs', 'StartupDiagnosticData.cs', 'DiagnosticWorker.cs', 'DriverState.cs',
     'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs', 'EfiStageControl.cs', 'NagiUsbControl.cs', 'TpmDiagnostics.cs', 'BootOrder.cs' |
     ForEach-Object { Join-Path $here "src\$_" }
 # The start of the window: the order of the loading window and the guard against a second window (Launch.cs).
@@ -143,7 +143,7 @@ if ($LASTEXITCODE -ne 0) { throw 'system tuning fake-system tests failed' }
 # The unit tests compile the app's AssemblyInfo.cs, so they run under the same runtime rules as the app. The .NET
 # Framework 4.8 path rules let the tests use their paths below $Out in the extended-length form (test\TestPaths.cs).
 & $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /langversion:7.3 /deterministic+ `
-    /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$obj\unit-tests.exe" @pure "$here\src\AssemblyInfo.cs" (Get-ChildItem "$here\test\*.cs").FullName
+    /define:AMDGPU_WDDM_LAB_FLAVOUR "/resource:$repo\driver\families.json,families.json" "/out:$obj\unit-tests.exe" @pure "$here\src\AssemblyInfo.cs" (Get-ChildItem "$here\test\*.cs").FullName
 if ($LASTEXITCODE -ne 0) { throw "unit test compile failed ($LASTEXITCODE)" }
 $unitArgs = @($repo) + @(if ($StartConfirmCore) { (Resolve-Path $StartConfirmCore).Path })
 & "$obj\unit-tests.exe" @unitArgs | ForEach-Object { Write-Host "  $_" }
@@ -259,6 +259,7 @@ if ($LASTEXITCODE -ne 0) { throw 'bc250kmd_cli.exe is not the flavour this build
 # The lists are sorted: csc writes types and resources in input order, and a directory listing comes in the order of
 # the file system, which the recipe does not own.
 $resources = @(Get-ChildItem "$here\strings\strings.*.txt" | Sort-Object Name | ForEach-Object { "/resource:$($_.FullName),$($_.Name)" })
+$resources += "/resource:$repo\driver\families.json,families.json"
 # The guide art of the repository (art\nagi) is embedded by default: an installed application shows the guide
 # character without the tester finding a setting first. The names of the resources are checked in the built image
 # below, so a renamed or lost file stops the build instead of shipping a text-only panel.
@@ -355,6 +356,8 @@ if ($artResourceNames.Count) {
 }
 if (-not $image.Contains('nagi.ico')) { throw 'application icon: the built exe has no resource nagi.ico' }
 Write-Host '  application icon: nagi.ico as the Win32 icon and as a resource with every authored size'
+if (-not $image.Contains('families.json')) { throw 'driver families manifest: the built exe has no embedded resource families.json' }
+Write-Host '  driver families manifest: families.json embedded as assembly resource'
 
 # 4. Smoke run: no window, exits by itself. The DWM observations of the gates go to obj\state, not to this PC's profile.
 $env:AMDGPU_WDDM_CONTROL_STATE = Join-Path $obj 'state'
