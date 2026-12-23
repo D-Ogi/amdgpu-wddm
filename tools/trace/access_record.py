@@ -32,8 +32,8 @@ records, or that can miss an older mapping, never passes.
 
 `summary --image` takes the names of the functions from the PDB in the directory of the image. The image must be the
 build that made the recording: the header of the file has its time stamp and its size. The command starts the
-llvm-symbolizer of the newest toolchain/llvm-<version> in the workspace (BC250_ROOT, or the directory that holds the
-repository), else the one on the PATH."""
+llvm-symbolizer of the newest toolchain/llvm-<version> in the workspace (BC250_ROOT, or the nearest directory above
+this file that has one), else the one on the PATH."""
 import argparse
 import os
 import re
@@ -268,9 +268,12 @@ def check(recording, rules, closed=False):
 
 def symbolizer():
     """The newest llvm-symbolizer of the workspace, else the name of the one on the PATH."""
-    workspace = Path(os.environ.get("BC250_ROOT") or Path(__file__).resolve().parents[2].parent)
-    return max(workspace.glob("toolchain/llvm-[0-9]*/bin/llvm-symbolizer.exe"), default="llvm-symbolizer",
-               key=lambda tool: [int(number) for number in re.findall(r"\d+", tool.parents[1].name)])
+    root = os.environ.get("BC250_ROOT")
+    for workspace in [Path(root)] if root else Path(__file__).resolve().parents:
+        tools = list(workspace.glob("toolchain/llvm-[0-9]*/bin/llvm-symbolizer.exe"))
+        if tools:
+            return max(tools, key=lambda tool: [int(number) for number in re.findall(r"\d+", tool.parents[1].name)])
+    return "llvm-symbolizer"
 
 
 def build_of(image):

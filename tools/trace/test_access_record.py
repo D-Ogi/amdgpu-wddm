@@ -381,8 +381,9 @@ class Names(Case):
             tool.touch()
         newest = [str(root / "toolchain" / "llvm-23.1.10-win64" / "bin" / "llvm-symbolizer.exe")]
         self.assertEqual(self.ask("", root=root)[3], newest)
-        with mock.patch.object(ar, "__file__", str(root / "repository" / "tools" / "trace" / "access_record.py")):
-            self.assertEqual(self.ask("")[3], [str(Path(newest[0]).resolve())])     # no BC250_ROOT: beside the repository
+        for tree in ("repository", "scratch/job/wt"):       # no BC250_ROOT: the workspace is above the file, near or far
+            with mock.patch.object(ar, "__file__", str(root / tree / "tools" / "trace" / "access_record.py")):
+                self.assertEqual(self.ask("")[3], [str(Path(newest[0]).resolve())], tree)
 
     def test_a_place_without_a_name(self):
         names, _, error, _ = self.ask("Bc250StartDevice\npnp.c:10:0\n\n??\n??:0:0\n\n")
