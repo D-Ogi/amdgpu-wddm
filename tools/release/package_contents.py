@@ -33,6 +33,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "quality"))
 
 import licence_tags  # noqa: E402
 
+# One rule for the name of a payload file in THIRD-PARTY.md, which that tool holds and checks.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import third_party_doc  # noqa: E402
+
 HEADER = "# What is in this package"
 # The licence cell of a file that is not work of this project. The document says where to read the
 # terms of such a file, and the check needs the package to name it in THIRD-PARTY.md.
@@ -306,17 +311,21 @@ def document(sources: dict, manifest: dict, data: dict, flavour: str) -> tuple[s
     return "\n".join(lines), problems
 
 
-def third_party_names(package: Path, path: str) -> bool:
+def third_party_names(package: Path, path: str, source: str = "") -> bool:
     """Whether THIRD-PARTY.md of the package holds a row for this file.
 
     A file without a build record must have one: that document names the code of other projects in
-    it and the licence text that applies. build-release.ps1 refuses a package whose THIRD-PARTY.md
-    has no row for a payload file, so this is a check of the two documents against each other.
+    it and the licence text that applies. The document names a file by the rule of
+    third_party_doc.document_token, and it names the file as the build takes it, which is the source
+    path of the component: the package puts the same file under another path, and for some files
+    under another name as well.
     """
     document = package / "THIRD-PARTY.md"
     if not document.is_file():
         return False
-    return f"`{PurePosixPath(path).name}`" in document.read_text(encoding="utf-8", errors="replace")
+    text = document.read_text(encoding="utf-8", errors="replace")
+    return any(f"`{third_party_doc.document_token(name)}`" in text
+               for name in (source, path) if name)
 
 
 # The documents of terms that every package carries. A reader opens them where they lie, so each
@@ -362,6 +371,10 @@ def check(package: Path, contents: Path) -> list[str]:
     repo_commits = {match.group(3) for match in
                     (REPO_ROW.match(line) for line in text.splitlines()) if match}
     licence_files = {PurePosixPath(entry["file"]).name for entry in manifest.get("licenses", [])}
+    # The path that the build took each file from: THIRD-PARTY.md names a file that way, and the
+    # package holds it under its install path, sometimes under another name as well.
+    source_of = {component["package_path"]: str(component.get("source_path", ""))
+                 for component in manifest.get("components", []) if component["package_path"]}
 
     # The whole set of rows against the whole package, in both directions: a row that names no file
     # of the package, and a file of the package that no row names. The table answers "what is in
@@ -391,7 +404,8 @@ def check(package: Path, contents: Path) -> list[str]:
                 problems.append(f"the row of {path} names a file that manifest.json does not hold")
             elif not (package / path.replace("/", "\\")).is_file():
                 problems.append(f"the row of {path} names a file that the package does not hold")
-            if (FOREIGN in line and not third_party_names(package, path)):
+            if (FOREIGN in line
+                    and not third_party_names(package, path, source_of.get(path, ""))):
                 problems.append(f"the row of {path} says that the file is not work of this "
                                 f"project, and THIRD-PARTY.md of the package has no row for it")
             for commit in COMMIT.findall(line):

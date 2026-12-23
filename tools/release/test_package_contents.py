@@ -120,8 +120,10 @@ MANIFEST = {
     "sources": {"kmd": "amdgpu-wddm at the release commit"},
 }
 
+# The document names a payload file as the real document does: the path under payload/, with
+# backslashes. A row of the firmware names the file alone, because the installer downloads it.
 THIRD_PARTY = ("# Third-party components\n\n"
-               "| `vulkaninfo.exe` | the Vulkan tool of LunarG | Apache-2.0 |\n"
+               "| `tools\\vulkaninfo.exe` | the Vulkan tool of LunarG | Apache-2.0 |\n"
                "| `cyan_skillfish2_ce.bin` | AMD firmware | LICENSE.amdgpu |\n")
 
 
@@ -289,6 +291,49 @@ class TheTermsOfEachFork(unittest.TestCase):
             pc.prior_identifier(data, "no_such_licence")
         self.assertIn("no_such_licence", str(caught.exception))
         self.assertIn("other_identifier", str(caught.exception))
+
+
+class TheNameOfAFileInTheThirdPartyDocument(unittest.TestCase):
+    """The document of other projects names a payload file by one rule, which both checks read.
+
+    The document names `tools\\vulkaninfo.exe`, not `vulkaninfo.exe`: the directory is part of the
+    name, because two files of the payload can have the same name. The test reads the document of
+    this repository and the file list that the release records, so it asks the question of the real
+    names and not of a fixture.
+    """
+
+    def repository(self) -> Path:
+        return Path(__file__).resolve().parent.parent.parent
+
+    def test_the_document_of_this_repository_names_every_file_of_the_record(self):
+        repo = self.repository()
+        sources = json.loads((repo / "tools/release/release-sources.json")
+                             .read_text(encoding="utf-8"))
+        paths = sorted({str(entry.get("path", "")) for entry in sources.get("files", [])
+                        if str(entry.get("path", "")).startswith("payload/")})
+        self.assertGreater(len(paths), 40, "the record names the files of the payload")
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            (package / "THIRD-PARTY.md").write_bytes(
+                (repo / "docs/testing/THIRD-PARTY.md").read_bytes())
+            missing = [path for path in paths if not pc.third_party_names(package, path)]
+            self.assertEqual(missing, [], "THIRD-PARTY.md names no row for these files")
+
+    def test_a_file_of_another_project_is_found_by_the_path_of_its_source(self):
+        """The three files of other projects of the release, as the package holds them."""
+        repo = self.repository()
+        with tempfile.TemporaryDirectory() as temp:
+            package = Path(temp)
+            (package / "THIRD-PARTY.md").write_bytes(
+                (repo / "docs/testing/THIRD-PARTY.md").read_bytes())
+            for package_path, source in (
+                    ("payload/kmd/tools/vulkaninfo.exe", "payload/tools/vulkaninfo.exe"),
+                    ("payload/redist/vc_redist.x64.exe", "payload/redist/vc_redist.x64.exe"),
+                    ("payload/redist/VulkanRT-X64-1.4.363.0-Installer.exe",
+                     "payload/redist/VulkanRT-X64-1.4.363.0-Installer.exe")):
+                with self.subTest(file=package_path):
+                    self.assertTrue(pc.third_party_names(package, package_path, source))
+            self.assertFalse(pc.third_party_names(package, "payload/tools/no-such-tool.exe"))
 
 
 class TheCheck(unittest.TestCase):

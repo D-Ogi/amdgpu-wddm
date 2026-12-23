@@ -527,11 +527,10 @@ foreach ($l in $sources.licenses) {
 $named = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $pkg 'THIRD-PARTY.md') -Raw), '`([\w.-]+\.(?:txt|md|rst)|LICENSE\.amdgpu)`') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 foreach ($n in $named) { if (-not (Test-Path -LiteralPath (Join-Path $lic $n))) { throw "THIRD-PARTY.md names licenses\$n, which is missing" } }
 foreach ($f in Get-ChildItem -LiteralPath $lic -File) { if ($named -notcontains $f.Name) { throw "licenses\$($f.Name) is not named in THIRD-PARTY.md" } }
-# Every payload file has its row in THIRD-PARTY.md.
-foreach ($f in $sources.files) {
-    $leaf = ($f.path -replace '^payload/', '') -replace '/', '\'
-    if ((Get-Content -LiteralPath (Join-Path $pkg 'THIRD-PARTY.md') -Raw) -notmatch [regex]::Escape("``$leaf``")) { throw "THIRD-PARTY.md has no row for $($f.path)" }
-}
+# "Every payload file has its row in THIRD-PARTY.md" is asked by the third-party step above, which
+# holds the one rule for the name of such a file (third_party_doc.document_token) and reports a file
+# that no row names. A second copy of that rule here read the name another way and said nothing
+# about the wildcard rows, so it is gone: one question, one rule, one place.
 # No shipped document may name a package version other than this one: TESTERS.md named 0.7.199.100-tester.11 in every
 # package up to tester.12, and it read as the tester-facing note. This runs after the last document is copied, so it
 # covers every one of them. The release notes are the one exception: they are chosen by version above, and they name

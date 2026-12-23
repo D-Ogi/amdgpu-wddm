@@ -152,6 +152,17 @@ def payload_path(token):
     return 'payload/' + token.replace('\\', '/')
 
 
+def document_token(path):
+    """How THIRD-PARTY.md names a file of the payload: its path under `payload/`, with backslashes.
+
+    This is the one rule for that name, and every check of the document reads it from here. The
+    document keeps the directory, because two files of the payload can have the same name, and it
+    writes the path as the installer writes it, so the bare name alone does not find a row.
+    """
+    name = path[len('payload/'):] if path.startswith('payload/') else path
+    return name.replace('/', '\\')
+
+
 def check(doc_path, sources, repo_root, workspace, write=False):
     lines = Path(doc_path).read_text(encoding='utf-8').splitlines()
     errors, notes = [], []
