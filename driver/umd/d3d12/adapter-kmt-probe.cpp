@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include "adapter-contract.h"
+#include "probe-adapter.h"
 using Microsoft::WRL::ComPtr;
 static D3DKMT_HANDLE adapterHandle;
 static HRESULT APIENTRY query(HANDLE token,const D3DDDICB_QUERYADAPTERINFO* request){
@@ -54,20 +55,19 @@ static int inspect(const wchar_t* path,LUID luid){
     FreeLibrary(module);return pass?0:1;
 }
 int wmain(int argc,wchar_t** argv){
-    if(argc==2 && !wcscmp(argv[1],L"--help")){puts("adapter-kmt-probe absolute-UMD-path (read-only; external watchdog required)");return 0;}
-    if(argc!=2 || wcslen(argv[1])<3 || argv[1][1]!=L':' || argv[1][2]!=L'\\')return 2;
+    constexpr const char* kUsage="adapter-kmt-probe [--device-id <hex>] absolute-UMD-path (read-only; external watchdog required)";
+    if(native12::probe::is_help_request(argc,argv)){puts(kUsage);return 0;}
+    native12::probe::DeviceFilter filter{};
+    const wchar_t* pos[1]{};
+    int pos_count=0;
+    if(!native12::probe::parse_args(argc,argv,filter,pos,1,pos_count) || pos_count!=1 || !pos[0] ||
+       wcslen(pos[0])<3 || pos[0][1]!=L':' || pos[0][2]!=L'\\')return 2;
     ComPtr<IDXGIFactory1> factory;if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return 1;
-    LUID luid{};bool found=false;
-    for(UINT i=0;;++i){
-        ComPtr<IDXGIAdapter1> adapter;HRESULT hr=factory->EnumAdapters1(i,&adapter);
-        if(hr==DXGI_ERROR_NOT_FOUND)break;if(FAILED(hr))return 1;
-        DXGI_ADAPTER_DESC1 desc{};if(FAILED(adapter->GetDesc1(&desc)))return 1;
-        if(desc.VendorId==0x1002 && desc.DeviceId==0x13fe){if(found)return 1;luid=desc.AdapterLuid;found=true;}
-    }
-    if(!found){puts("BC-250 adapter not found");return 1;}
+    LUID luid{};
+    if(!native12::probe::select_dxgi_adapter(factory.Get(),filter,luid))return 1;
     D3DKMT_OPENADAPTERFROMLUID request{};request.AdapterLuid=luid;
     NTSTATUS status=D3DKMTOpenAdapterFromLuid(&request);if(status<0)return 1;
-    adapterHandle=request.hAdapter;report_driver_names();int result=inspect(argv[1],luid);
+    adapterHandle=request.hAdapter;report_driver_names();int result=inspect(pos[0],luid);
     D3DKMT_CLOSEADAPTER close{};close.hAdapter=adapterHandle;status=D3DKMTCloseAdapter(&close);adapterHandle=0;
     printf("KMT close status=%08lx\n",static_cast<unsigned long>(status));
     if(status<0)result=1;

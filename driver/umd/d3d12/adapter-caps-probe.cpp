@@ -5,6 +5,7 @@
 #include <dxgi1_4.h>
 #include <d3d12.h>
 #include <wrl/client.h>
+#include "probe-adapter.h"
 #include <cstdio>
 namespace {
 unsigned queue_calls{};
@@ -12,22 +13,22 @@ HRESULT APIENTRY bind(void*,void*,VkQueue){++queue_calls;return E_NOTIMPL;}
 void APIENTRY unbind(void*,void*,VkQueue){++queue_calls;}
 }
 int wmain(int argc,wchar_t** argv) {
-    const bool sparse=argc==4 && !wcscmp(argv[3],L"sparse");
-    if(argc!=3 && !sparse){std::puts("adapter-caps-probe absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required");return argc==2 && !wcscmp(argv[1],L"--help")?0:2;}
-    for(int i=1;i<3;++i)if(wcslen(argv[i])<4 || argv[i][1]!=L':' || argv[i][2]!=L'\\')return 2;
+    constexpr const char* kUsage="adapter-caps-probe [--device-id <hex>] absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required";
+    if(native12::probe::is_help_request(argc,argv)){std::puts(kUsage);return 0;}
+    native12::probe::DeviceFilter filter{};
+    const wchar_t* pos[3]{};
+    int pos_count=0;
+    const bool parsed=native12::probe::parse_args(argc,argv,filter,pos,3,pos_count);
+    const bool sparse=parsed && pos_count==3 && pos[2] && !wcscmp(pos[2],L"sparse");
+    if(!parsed || (pos_count!=2 && !sparse) || !pos[0] || !pos[1]){std::puts(kUsage);return 2;}
+    for(int i=0;i<2;++i)if(!pos[i] || wcslen(pos[i])<4 || pos[i][1]!=L':' || pos[i][2]!=L'\\')return 2;
     using Microsoft::WRL::ComPtr;
     ComPtr<IDXGIFactory1> factory;HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));if(FAILED(hr))return 1;
-    LUID luid{};bool found=false;
-    for(UINT i=0;;++i){
-        ComPtr<IDXGIAdapter1> adapter;hr=factory->EnumAdapters1(i,&adapter);
-        if(hr==DXGI_ERROR_NOT_FOUND)break;if(FAILED(hr))return 1;
-        DXGI_ADAPTER_DESC1 desc{};if(FAILED(adapter->GetDesc1(&desc)))return 1;
-        if(desc.VendorId==0x1002 && desc.DeviceId==0x13fe){if(found)return 1;luid=desc.AdapterLuid;found=true;}
-    }
-    if(!found){std::puts("BC-250 adapter not found");return 1;}
+    LUID luid{};
+    if(!native12::probe::select_dxgi_adapter(factory.Get(),filter,luid))return 1;
     constexpr DWORD flags=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32;
-    HMODULE engine=LoadLibraryExW(argv[1],nullptr,flags);if(!engine)return 1;
-    HMODULE icd=LoadLibraryExW(argv[2],nullptr,flags);if(!icd){FreeLibrary(engine);return 1;}
+    HMODULE engine=LoadLibraryExW(pos[0],nullptr,flags);if(!engine)return 1;
+    HMODULE icd=LoadLibraryExW(pos[1],nullptr,flags);if(!icd){FreeLibrary(engine);return 1;}
     auto getter=reinterpret_cast<PFN_BC250_VKD3D_ENGINE_GET_FUNCS>(GetProcAddress(engine,BC250_VKD3D_ENGINE_GET_FUNCS_NAME));
     auto get=reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(icd,"vk_icdGetInstanceProcAddr"));
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
