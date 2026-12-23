@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "1aedd48f86538a7b9eb4498d2bd71e32fb15b984",
+ "head": "14ffbcbf024b09167b9defac43cfffdd1fd28d06",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5566,
+  "ours": 5570,
   "mixed": 78,
   "foreign": 120
  },
@@ -1797,6 +1797,11 @@
    "reason": "no sign of content of another author"
   },
   "docs/init-sequence.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "docs/licenses/LicenseRef-Nagi-Marks.txt": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -8468,7 +8473,7 @@
   "driver/umd/d3d12/engine-ddi/format-list.py": {
    "state": "tracked",
    "class": "ours",
-   "reason": "no sign of content of another author"
+   "reason": "the sentence about a document of Microsoft in this file is the sentence that it writes into format-list.h, and not a statement about itself: the generator reads the table of formats from the workbook of that document when it runs and holds no part of it (reviewed by hand)"
   },
   "driver/umd/d3d12/engine-ddi/generic-programs.cpp": {
    "state": "tracked",
@@ -20998,6 +21003,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/fork_licences.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/gate-inputs.json": {
    "state": "tracked",
    "class": "ours",
@@ -21139,6 +21149,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/licence_origin/main.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/licence_origin/mesa-overrides.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -21349,6 +21364,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_flip_rule_names.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_fork_licences.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

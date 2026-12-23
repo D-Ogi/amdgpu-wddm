@@ -125,6 +125,10 @@
     "class": "foreign",
     "reason": "the bodies of src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c of libtpms without the TCP server, BSD-3-Clause"
   },
+  "driver/umd/d3d12/engine-ddi/format-list.py": {
+    "class": "ours",
+    "reason": "the sentence about a document of Microsoft in this file is the sentence that it writes into format-list.h, and not a statement about itself: the generator reads the table of formats from the workbook of that document when it runs and holds no part of it"
+  },
   "driver/umd/d3d12/engine-ddi/shader-container/dxil-metadata.h": {
     "class": "ours",
     "reason": "the comment names the LLVM 3.7 bitcode format as the source of facts about the format, and no code of it is in this file"
