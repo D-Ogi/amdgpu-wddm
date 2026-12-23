@@ -23,8 +23,9 @@
 #   short    a write that ends with success before its last byte counts as a complete one
 #   apcs     the writer starts in a guarded region, where the end of its write never comes
 #   keep     the result of a recording goes over the registry value of the keep log
+#   unload   the buffer that a thread still had goes back before the unload of the driver joined this thread
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -42,7 +43,7 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 switch($Mutation) {
     'lost'    {$source=Edit $source '{ InterlockedIncrement(&g_Access.Lost); return; }' '{ return; }'}
     'order'   {$source=Edit $source "    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
-    'writers' {$source=Edit $source 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) return;' ''}
+    'writers' {$source=Edit $source "until the driver is loaded again`");`n        return;`n" "until the driver is loaded again`");`n"}
     'inside'  {$source=Edit $source '(ULONG)(g_Access.Lost + inside)' '(ULONG)g_Access.Lost'}
     'kind'    {$source=Edit $source "    now = KeQueryPerformanceCounter(NULL);`n    record = &g_Access.Records[at];`n" "    record = &g_Access.Records[at];`n    record->Kind = Kind;`n    now = KeQueryPerformanceCounter(NULL);`n"}
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
@@ -59,6 +60,7 @@ switch($Mutation) {
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
     'apcs'    {$writer=Edit $writer ' || KeAreAllApcsDisabled()' ''}
     'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}
+    'unload'  {$source=Edit $source "    Bc250Unload();`n    if (g_Access.Records != NULL" "    if (g_Access.Records != NULL"; $source=Edit $source "        g_Access.Records = NULL;`n    }`n}`n" "        g_Access.Records = NULL;`n    }`n    Bc250Unload();`n}`n"}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"

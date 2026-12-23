@@ -1928,18 +1928,21 @@ void OcTierStart(BC250_DEVICE* Device);
 ULONG OcTierCurrentBoard(BC250_DEVICE* Device);
 void BoardProviderCaps(BC250_DEVICE* Device, void* Data, ULONG Bytes, ULONG Flags);
 
-// access_record.c, lab flavour only: the PnP entries with a recording of their hardware accesses around them. The two
-// tables (entry.c, wddm.c) name the entries of pnp.c; ACCESS_HOOK_ENTRIES then puts these in their place.
+// access_record.c, lab flavour only: the PnP entries with a recording of their hardware accesses around them, and the
+// unload, which frees what a recording left. The two tables (entry.c, wddm.c) name the entries of pnp.c;
+// ACCESS_HOOK_ENTRIES then puts these in their place.
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 void AccessRecordEnable(ULONG Value);                                    // once, in DriverEntry
 DXGKDDI_ADD_DEVICE AccessAddDevice;
 DXGKDDI_START_DEVICE AccessStartDevice;
 DXGKDDI_STOP_DEVICE AccessStopDevice;
 DXGKDDI_REMOVE_DEVICE AccessRemoveDevice;
+DXGKDDI_UNLOAD AccessUnload;
 DXGKDDI_STOP_DEVICE_AND_RELEASE_POST_DISPLAY_OWNERSHIP AccessStopDeviceAndReleasePostDisplayOwnership;
 #define ACCESS_HOOK_ENTRIES(Table) \
     ((Table).DxgkDdiAddDevice = AccessAddDevice, (Table).DxgkDdiStartDevice = AccessStartDevice, \
      (Table).DxgkDdiStopDevice = AccessStopDevice, (Table).DxgkDdiRemoveDevice = AccessRemoveDevice, \
+     (Table).DxgkDdiUnload = AccessUnload, \
      (void)((Table).DxgkDdiStopDeviceAndReleasePostDisplayOwnership = AccessStopDeviceAndReleasePostDisplayOwnership))
 #else
 #define ACCESS_HOOK_ENTRIES(Table) ((void)0)

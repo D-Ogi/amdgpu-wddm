@@ -277,6 +277,9 @@ static NTSTATUS Bc250StartDevice(const PVOID c, PDXGK_START_INFO i, PDXGKRNL_INT
 { (void)c; (void)i; *s = *n = 0; given = d; if (startBody) startBody(); return startAnswer; }
 static NTSTATUS Bc250StopDevice(const PVOID c) { (void)c; if (stopBody) stopBody(); return STATUS_SUCCESS; }
 static NTSTATUS Bc250RemoveDevice(const PVOID c) { (void)c; if (removeBody) removeBody(); return STATUS_SUCCESS; }
+static BODY unloadBody;
+static unsigned unloads;
+static void Bc250Unload(void) { unloads++; if (unloadBody) unloadBody(); }
 static NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(PVOID c, D3DDDI_VIDEO_PRESENT_TARGET_ID t,
                                                               PDXGK_DISPLAY_INFORMATION d)
 { (void)t; (void)d; return Bc250StopDevice(c); }
@@ -767,7 +770,8 @@ static void MappingAtTheEnd(void)
     MmUnmapIoSpace((PVOID)mapped, 0x80000);
 }
 
-/* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays. */
+/* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays until
+ * the driver is unloaded. */
 static DWORD WINAPI Stuck(void* p) { (void)p; (void)READ_REGISTER_ULONG(&mapped[1]); return 0; }
 static HANDLE stuck;
 static void LeaveStuck(void)
@@ -776,19 +780,24 @@ static void LeaveStuck(void)
     stuck = CreateThread(NULL, 0, Stuck, NULL, 0, NULL);
     while (clockWaits == 0) Sleep(0);
 }
+static void LetGo(void) { clockGate = 0; WaitForSingleObject(stuck, INFINITE); CloseHandle(stuck); }
 static void StuckWriter(void)
 {
     ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Writers;
     startBody = LeaveStuck;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
     CHECK(files[0].Head.Records == 1 && files[0].Head.Lost == 1 && Record(0, 0)->Kind == 0);
-    CHECK(!freedUnderWriter && frees == 0);
-    /* The buffer is still in use, so the next entry must not take it. */
+    CHECK(!freedUnderWriter && frees == 0 && strstr(lastLog, "no more recordings") != NULL);
+    /* The buffer is still in use, so the next entry must not take it, and an unload must not free it. */
     startBody = NULL;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
-    clockGate = 0;
-    WaitForSingleObject(stuck, INFINITE); CloseHandle(stuck);
+    AccessUnload();
+    CHECK(!freedUnderWriter && frees == 0 && unloads == 1);
+    unloadBody = LetGo; AccessUnload(); unloadBody = NULL;      /* pnp.c joins the threads of the driver there */
+    CHECK(!freedUnderWriter && frees == 1 && unloads == 2);
     writersInside = NULL;
+    AccessUnload();
+    CHECK(frees == 1 && unloads == 3);
 }
 
 int main(void)

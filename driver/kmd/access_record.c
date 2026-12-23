@@ -1,8 +1,8 @@
 // The recorder of hardware accesses (access_record.h). Lab flavour only: in the release flavour this file is empty.
 //
 // access_hook.h sends each access of the driver through a function here. The table of a lab image names the Access*
-// entries at the end of this file in place of the PnP entries of pnp.c. Each of them opens a recording, calls the
-// entry of pnp.c, and writes what it did to a file in the Logs folder of the driver (guard.c GuardKeepBinary).
+// entries at the end of this file in place of the ones of pnp.c. Each PnP entry opens a recording, calls the entry of
+// pnp.c, and writes what it did to a file in the Logs folder of the driver (guard.c GuardKeepBinary).
 // One device life leaves the files add, start, stop and remove. A failed start that stops the device, and a remove
 // that does so, have the stop in their own file. While one recording is open, another entry gets no file, and its
 // accesses are in the open one.
@@ -45,9 +45,10 @@ static struct {
     DXGKCB_WRITE_DEVICE_SPACE WriteSpace;
 } g_Access;
 
-// Any IRQL: no lock, no wait. The WDK headers limit PsGetCurrentThreadId and KeIsExecutingDpc to DISPATCH_LEVEL and
-// below, so an interrupt calls neither. KeQueryPerformanceCounter and KeGetCurrentProcessorNumberEx have no limit.
-// Only while the buffer lives (AccessAddAt and RecordingBegin see to that).
+// Any IRQL: no lock, no wait. An interrupt calls neither PsGetCurrentThreadId, whose limit in ntddk.h is DISPATCH_LEVEL,
+// nor KeIsExecutingDpc, which has this level in its reference page. KeQueryPerformanceCounter and
+// KeGetCurrentProcessorNumberEx have no limit in the headers. Only while the buffer lives (AccessAddAt and
+// RecordingBegin see to that).
 static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller, KIRQL Irql)
 {
     LARGE_INTEGER now;
@@ -326,9 +327,12 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
                               header.Records * sizeof(BC250_ACCESS_RECORD));
     GuardLog("access: %s 0x%08X, %lu records, %lu lost, file 0x%08X", Entry, Status, header.Records, header.Lost,
              written);
-    // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays, and
-    // with it the ownership: no later entry records.
-    if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) return;
+    // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays until
+    // the unload of the driver, and with it the ownership: no later entry records.
+    if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) {
+        GuardLog("access: a thread stays in the recorder, no more recordings until the driver is loaded again");
+        return;
+    }
     ExFreePoolWithTag(g_Access.Records, BC250_TAG);
     g_Access.Records = NULL;
     InterlockedExchange(&g_Access.Busy, 0);
@@ -404,5 +408,15 @@ NTSTATUS AccessStopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevic
     status = Bc250StopDeviceAndReleasePostDisplayOwnership(MiniportDeviceContext, TargetId, DisplayInfo);
     if (opened) RecordingEnd("release", status);
     return status;
+}
+
+// Bc250Unload joins the threads of the driver. So behind it, the buffer that RecordingEnd left to one of them is free.
+void AccessUnload(void)
+{
+    Bc250Unload();
+    if (g_Access.Records != NULL && InterlockedCompareExchange(&g_Access.Writers, 0, 0) == 0) {
+        ExFreePoolWithTag(g_Access.Records, BC250_TAG);
+        g_Access.Records = NULL;
+    }
 }
 #endif
