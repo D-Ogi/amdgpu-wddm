@@ -114,8 +114,7 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
     NT_ASSERT(KeGetCurrentIrql()==PASSIVE_LEVEL);
     // Scope: the ASIC whose DCN201 tables and powered DIG0 route are covered by
     // this shim, no audio switch override and no inherited DP or non-HDMI sink.
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || Device->Profile==NULL ||
-        Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
+    if (KeGetCurrentIrql()!=PASSIVE_LEVEL || Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
         !Device->InheritedTmds || !Device->InheritedSignalValid ||
         !Device->Mmio || !Device->DcnWriteEnabled || Device->HdmiLinkContext ||
         GuardReadSetting(L"EnableHdmiTakeover",1)!=1 || GuardReadSetting(L"EnableDpAudio",1)!=1 ||
@@ -130,9 +129,7 @@ void HdmiLinkStartAudio(BC250_DEVICE *Device,BOOLEAN Resume)
         Audio(Device,Resume);return;
     }
     status=AtomFirmwareCapture(Device,&firmware,&reason);
-    if (!NT_SUCCESS(status) || Device->Profile==NULL ||
-        Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
-        firmware.Identity.VendorId!=Device->Profile->PciVendor ||
+    if (!NT_SUCCESS(status) || firmware.Identity.VendorId!=Device->Profile->PciVendor ||
         firmware.Identity.DeviceId!=Device->Profile->PciDevice) {
         GuardLog("hdmilink: refused: VFCT identity/layout status 0x%08lX reason %u",status,(unsigned)reason);
         goto done;

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "device_admission.h"
+#include "test/device_rows.h"
 
 typedef LONG NTSTATUS;
 typedef void* PDEVICE_OBJECT;
@@ -151,7 +152,7 @@ static void TestTopology(void)
 {
     BC250_PCI_IDENTITY id = { 0x1002u, 0x13FEu, 0u, 0u };
     BC250_DEVICE_PROFILE whole, part;
-    const BC250_DEVICE_PROFILE* row = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
+    const BC250_DEVICE_PROFILE* row = DeviceRow(0x1002u, 0x13FEu);
     CHECK(row != NULL);
     if (!row) return;
     whole = *row;
@@ -248,7 +249,7 @@ static void TestKernel(void)
 
     Reset(L"PCI\\VEN_1002&DEV_13FE&SUBSYS_00001022&REV_00");
     CHECK(DeviceAdmit((PDEVICE_OBJECT)1, &row, &refusal) == STATUS_SUCCESS);
-    CHECK(row == Bc250DeviceProfileFor(0x1002u, 0x13FEu) && !refusal && queries == 1 && allocations == 1 && frees == 1);
+    CHECK(row == DeviceRow(0x1002u, 0x13FEu) && !refusal && queries == 1 && allocations == 1 && frees == 1);
     CHECK(logs == 1 && strstr(lastLog, "1002:13FE") && strstr(lastLog, "admitted"));
 
     /* The Legion Go with this driver bound to it: refused by its missing row. The second string of the list names a

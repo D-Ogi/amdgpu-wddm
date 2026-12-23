@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "device_profile.h"
+#include "test/device_rows.h"
 #include "bc250_mmio_bar.h"
 
 typedef LONG NTSTATUS;
@@ -123,7 +124,7 @@ static void Reset(void)
     Range(3, CmResourceTypeInterrupt, 0, 0, 0);
     device.Dxgk.DeviceHandle = (HANDLE)&device; device.Dxgk.DxgkCbReadDeviceSpace = ReadSpace;
     device.DeviceInfo.TranslatedResourceList = &resources;
-    device.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
+    device.Profile = DeviceRow(0x1002u, 0x13FEu);
 }
 static int ReadIs(unsigned i, ULONG offset, ULONG bytes) { return made[i].Offset == offset && made[i].Bytes == bytes; }
 

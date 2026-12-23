@@ -71,6 +71,7 @@ typedef union {
 #include "../connector_diag.h"
 #include "../dcn_cursor_shape.h"
 #include "../device_profile.h"
+#include "device_rows.h"
 #define _NTDDK_ 1
 typedef void* PVOID;
 #include "../display_bridge.h"
@@ -862,7 +863,7 @@ static void reset(unsigned kind)
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
-    device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FEu);
+    device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.Profile=DeviceRow(0x1002u,0x13FEu);
     hdr_meta_resets=vrr_state_resets=dp_info_writes=dp_info_stops=hdmi_hdr_updates=hdmi_vrr_updates=optc_drr_sets=optc_drr_disables=dp_msa_ignore_writes=last_tx_on_khz=0;
     dp_msa_ignore_last=-1;
     rundown_fail=0;rundown_refs=0;cec_guarded_data=NULL;
@@ -1253,11 +1254,7 @@ static void cold_prepare(void)
         CHECK(device.Connector.FirstOpen.Step==fault);
     }
     reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;
-    device.Profile=Bc250DeviceProfileFor(0x1002u,0x13FCu);
-    CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_NOT_SUPPORTED);
-    CHECK(pool_frees==3u && !cold_live_writes && !device.ConnectorLink && device.Connector.FirstOpen.Step==BC250_OPEN_IDENTITY);
-    reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;
-    device.Profile=NULL;
+    device.Profile=DeviceRow(0x1002u,0x13FCu);
     CHECK(ConnectorLinkPrepare(&device,&snapshot.Sink,7)==STATUS_NOT_SUPPORTED);
     CHECK(pool_frees==3u && !cold_live_writes && !device.ConnectorLink && device.Connector.FirstOpen.Step==BC250_OPEN_IDENTITY);
     reset(BC250_SINK_HDMI);device.ConnectorLink=NULL;

@@ -76,22 +76,16 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     }
 
     chip = ChipTableLookup(deviceId);
-    if (!chip && Device->Profile != NULL && Device->Profile->ChipName != NULL &&
-        Device->Profile->ChipName[0] != '\0') {
+    if (!chip) {
         for (i = 0; Device->Profile->ChipName[i] != '\0' && i < RTL_NUMBER_OF(profileChip) - 1; i++)
             profileChip[i] = (UCHAR)Device->Profile->ChipName[i];
         profileChip[i] = L'\0';
         chip = profileChip;
     }
-    if (chip)
-        RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD %s", chip);
-    else if (deviceId)
-        RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD Radeon (%04X)", (ULONG)deviceId);
-    else
-        RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD Radeon");
+    RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD %s", chip);
 
     (void)WriteString(key, L"HardwareInformation.AdapterString", adapter);
-    (void)WriteString(key, L"HardwareInformation.ChipType", chip ? chip : L"AMD ASIC");
+    (void)WriteString(key, L"HardwareInformation.ChipType", chip);
     (void)WriteString(key, L"HardwareInformation.DacType", L"Internal");
     (void)WriteString(key, L"HardwareInformation.BiosString", bios ? bios : L"AMDGPU-WDDM");
 

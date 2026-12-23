@@ -254,7 +254,7 @@ typedef struct _BC250_DEVICE {
     // gives 0, which no per-IP table row matches: no queue reset, no power-loss witness, no capability row (BD-332).
     ULONG RetainedDownFailed;
     ULONG PciId;
-    const BC250_DEVICE_PROFILE* Profile; // the admitted row, set at AddDevice (device_admission.c); never NULL
+    const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
     PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
     ULONG PowerWitness;                 // BC250_POWER_WITNESS_*, from the per-IP data of PciId

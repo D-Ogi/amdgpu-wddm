@@ -5,6 +5,7 @@
 #include <string.h>
 #include <wchar.h>
 #include "device_profile.h"
+#include "test/device_rows.h"
 typedef unsigned long ULONG;
 typedef unsigned long long ULONGLONG;
 typedef long NTSTATUS;
@@ -157,6 +158,7 @@ int main(void)
     dev.PhysicalDeviceObject = &pdo;
     dev.Dxgk.DeviceHandle = &pdo;
     dev.Dxgk.DxgkCbReadDeviceSpace = FakeReadDeviceSpace;
+    dev.Profile = DeviceRow(0x1002u, 0x13FEu);
     dev.VramLength = 8ull << 30;
     pciDeviceId = 0x13FE;
     pciReadStatus = STATUS_SUCCESS;
@@ -202,28 +204,29 @@ int main(void)
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"113-RAVEN-001"));
 
-    // Case 4: Phoenix (device 0x15BF, NOT in pciidlist), with VBIOS
+    // Case 4: Viola (device 0x13DA, not in chip_table_gen.h), with VBIOS. The name of the row of the device stands in.
     ResetReg();
-    pciDeviceId = 0x15BF;
+    pciDeviceId = 0x13DA;
+    dev.Profile = DeviceRow(0x1002u, 0x13DAu);
     dev.VramLength = 4ull << 30;
     BuildFakeVbios(fakeVbios, sizeof(fakeVbios), "113-PHXGENERIC-001");
     HardwareInfoWrite(&dev, fakeVbios, sizeof(fakeVbios));
     s = FindStringValue(L"HardwareInformation.AdapterString");
-    CHECK(s && !wcscmp(s, L"AMD Radeon (15BF)"));
+    CHECK(s && !wcscmp(s, L"AMD Viola"));
     s = FindStringValue(L"HardwareInformation.ChipType");
-    CHECK(s && !wcscmp(s, L"AMD ASIC"));
+    CHECK(s && !wcscmp(s, L"Viola"));
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"113-PHXGENERIC-001"));
 
-    // Case 5: unknown device ID, no VBIOS
+    // Case 5: unknown device ID, no VBIOS. The name of the row stands in, also behind a wrong read.
     ResetReg();
     pciDeviceId = 0xBEEF;
     dev.VramLength = 4ull << 30;
     HardwareInfoWrite(&dev, NULL, 0);
     s = FindStringValue(L"HardwareInformation.AdapterString");
-    CHECK(s && !wcscmp(s, L"AMD Radeon (BEEF)"));
+    CHECK(s && !wcscmp(s, L"AMD Viola"));
     s = FindStringValue(L"HardwareInformation.ChipType");
-    CHECK(s && !wcscmp(s, L"AMD ASIC"));
+    CHECK(s && !wcscmp(s, L"Viola"));
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"AMDGPU-WDDM"));
     CHECK(FindDword(L"HardwareInformation.MemorySize", &mem32) && mem32 == MAXULONG);
@@ -235,7 +238,7 @@ int main(void)
     dev.VramLength = 0;
     HardwareInfoWrite(&dev, NULL, 0);
     s = FindStringValue(L"HardwareInformation.AdapterString");
-    CHECK(s && !wcscmp(s, L"AMD Radeon"));
+    CHECK(s && !wcscmp(s, L"AMD Viola"));
     CHECK(FindDword(L"HardwareInformation.MemorySize", &mem32) && mem32 == 0);
 
     // Case 7: IoOpenDeviceRegistryKey fails
@@ -270,17 +273,6 @@ int main(void)
     }
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"AMDGPU-WDDM"));
-
-    // Case 10: Device absent from chip_table_gen.h (PS5 Pro Viola 0x13DA) falls back to Profile->ChipName.
-    ResetReg();
-    pciDeviceId = 0x13DA;
-    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13DAu);
-    HardwareInfoWrite(&dev, NULL, 0);
-    s = FindStringValue(L"HardwareInformation.AdapterString");
-    CHECK(s && !wcscmp(s, L"AMD Viola"));
-    s = FindStringValue(L"HardwareInformation.ChipType");
-    CHECK(s && !wcscmp(s, L"Viola"));
-    dev.Profile = NULL;
 
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;

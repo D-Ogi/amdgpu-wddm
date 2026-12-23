@@ -5179,7 +5179,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
             Device->Profile, NT_SUCCESS(umaStatus) ? 1 : 0, umaOverride);
         GuardLog("wddm: aperture NonLocalBudgetGroup %lu (profile budget %lu, override %s)",
                  wddm->ApertureNonLocalBudgetGroup,
-                 Device->Profile ? (ULONG)Device->Profile->BudgetPolicy : 0ul,
+                 (ULONG)Device->Profile->BudgetPolicy,
                  NT_SUCCESS(umaStatus) ? "present" : "absent");
     }
     KeInitializeDpc(&wddm->PagingSubmitDpc, WddmPagingSubmitDpcRoutine, Device);

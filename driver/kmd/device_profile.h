@@ -4,7 +4,7 @@
 #ifndef BC250_DEVICE_PROFILE_H
 #define BC250_DEVICE_PROFILE_H
 
-#include "asic_ip.h"      /* BC250_IP_VERSION, BC250_PCI_VENDOR, BC250_PCI_DEVICE, BC250_QRESET_CAP_* */
+#include "asic_ip.h"      /* BC250_IP_VERSION, BC250_QRESET_CAP_* */
 #include "dcn_caps.h"     /* enum BC250_DCN_VERSION */
 
 #define BC250_PCI_VENDOR_AMD 0x1002u
@@ -60,7 +60,7 @@ typedef enum _BC250_START_PROCEDURE {
 typedef struct _BC250_DEVICE_PROFILE {
     unsigned short PciVendor;          /* 0x1002 */
     unsigned short PciDevice;          /* PCI device ID */
-    const char*    ChipName;           /* ASCII fallback name for logs / HardwareInfo */
+    const char*    ChipName;           /* ASCII name for the log, and for hwinfo.c where the chip table has none. In each row */
     const char*    FirmwarePrefix;     /* e.g. "cyan_skillfish2", "viola" (NULL if discovery-driven) */
 
     /* Silicon / IP versions (BC250_IP_VERSION(maj, min, rev), 0 if unverified/not applicable) */
@@ -205,25 +205,9 @@ static __inline BC250_START_PROCEDURE Bc250StartProcedureOf(const BC250_DEVICE_P
     return BC250_PROCEDURE_NONE;
 }
 
-static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileFor(
-    unsigned vendor, unsigned device)
-{
-    return Bc250DeviceProfileLookup(
-        g_Bc250DeviceProfiles,
-        (unsigned)(sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0])),
-        vendor, device);
-}
-
-static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileForPciId(
-    unsigned pciId)
-{
-    if (pciId == 0u) return 0;
-    return Bc250DeviceProfileFor(BC250_PCI_VENDOR(pciId), BC250_PCI_DEVICE(pciId));
-}
-
 /* Pure VidMm aperture budget decision (wddm.c QUERYSEGMENT4).
  * Returns 1 (NonLocalBudgetGroup = 1, split) or 0 (NonLocalBudgetGroup = 0, unified UMA).
- *   umaOverridePresent == 0: follow profile->BudgetPolicy (NULL profile -> 1, conservative split).
+ *   umaOverridePresent == 0: follow profile->BudgetPolicy.
  *   umaOverridePresent != 0: umaOverrideValue == 0 forces split (1); nonzero forces unified (0).
  *   On BC-250 with no override: always returns 1 (bit-for-bit invariant). */
 static __inline unsigned Bc250ApertureNonLocalBudgetGroup(
@@ -233,8 +217,6 @@ static __inline unsigned Bc250ApertureNonLocalBudgetGroup(
 {
     if (umaOverridePresent != 0)
         return umaOverrideValue == 0u ? 1u : 0u;
-    if (!profile)
-        return 1u;
     return profile->BudgetPolicy == BC250_BUDGET_UMA_UNIFIED ? 0u : 1u;
 }
 

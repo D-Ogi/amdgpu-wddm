@@ -64,6 +64,7 @@ typedef struct {
 #define BC250_REG_DMU_DIG1_DIG_BE_CNTL       0x159BCul
 
 #include "device_profile.h"
+#include "device_rows.h"
 #include "display_bridge.h"
 #include "ps5_bridge.h"
 
@@ -416,7 +417,7 @@ static void test_platform_bind_isolation(void)
 
     /* BC-250 (1002:13FE): must NOT bind */
     memset(&dev, 0, sizeof(dev));
-    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
+    dev.Profile = DeviceRow(0x1002u, 0x13FEu);
     CHECK(Ps5PlatformBind(&dev) == FALSE);
     CHECK(dev.DisplayBridgeOps == NULL);
     CHECK(dev.DisplayBridgeContext == NULL);
@@ -424,7 +425,7 @@ static void test_platform_bind_isolation(void)
     /* Viola (1002:13DA, 13DC): must NOT bind */
     for (i = 0; i < 2; i++) {
         memset(&dev, 0, sizeof(dev));
-        dev.Profile = Bc250DeviceProfileFor(0x1002u, violaIds[i]);
+        dev.Profile = DeviceRow(0x1002u, violaIds[i]);
         CHECK(Ps5PlatformBind(&dev) == FALSE);
         CHECK(dev.DisplayBridgeOps == NULL);
         CHECK(dev.DisplayBridgeContext == NULL);
@@ -433,7 +434,7 @@ static void test_platform_bind_isolation(void)
     /* All 5 Oberon PCI IDs: MUST bind */
     for (i = 0; i < 5; i++) {
         memset(&dev, 0, sizeof(dev));
-        dev.Profile = Bc250DeviceProfileFor(0x1002u, oberonIds[i]);
+        dev.Profile = DeviceRow(0x1002u, oberonIds[i]);
         CHECK(Ps5PlatformBind(&dev) == TRUE);
         CHECK(dev.DisplayBridgeOps != NULL);
         if (dev.DisplayBridgeOps) {
@@ -450,10 +451,7 @@ static void test_platform_bind_isolation(void)
         }
     }
 
-    /* NULL profile / unknown device: must NOT bind */
-    memset(&dev, 0, sizeof(dev));
-    CHECK(Ps5PlatformBind(&dev) == FALSE);
-    CHECK(dev.DisplayBridgeOps == NULL);
+    /* No device: must NOT bind */
     CHECK(Ps5PlatformBind(NULL) == FALSE);
 }
 
@@ -474,7 +472,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     g_host.MockIo.QueryCaps = mock_plat_query_caps;
     g_host.MockProbeStatus = BC250_DISP_STATUS_DEVICE;
     memset(&dev, 0, sizeof(dev));
-    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
+    dev.Profile = DeviceRow(0x1002u, 0x13FCu);
     dev.Mmio = (volatile ULONG*)g_host.MmioBase;
     dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
     CHECK(Ps5PlatformBind(&dev) == TRUE);
@@ -502,7 +500,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     g_host.UefiEdidLen = 128ul;
 
     memset(&dev, 0, sizeof(dev));
-    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
+    dev.Profile = DeviceRow(0x1002u, 0x13FCu);
     dev.Mmio = (volatile ULONG*)g_host.MmioBase;
     dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
     CHECK(Ps5PlatformBind(&dev) == TRUE);
@@ -598,7 +596,7 @@ static void test_lifecycle_start_suspend_resume_stop_and_probe_unwind(void)
     build_valid_edid(g_host.UefiEdid);
     g_host.UefiEdidLen = 128ul;
     memset(&dev, 0, sizeof(dev));
-    dev.Profile = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
+    dev.Profile = DeviceRow(0x1002u, 0x13FCu);
     dev.Mmio = (volatile ULONG*)g_host.MmioBase;
     dev.DisplayStart = BC250_DISPLAY_START_INHERITED;
     CHECK(Ps5PlatformBind(&dev) == TRUE);

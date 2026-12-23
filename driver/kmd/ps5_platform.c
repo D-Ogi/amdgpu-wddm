@@ -147,7 +147,7 @@ static NTSTATUS Ps5BridgeStart(struct _BC250_DEVICE* Device, _Outptr_ PVOID* Out
 
     if (!OutContext) return STATUS_INVALID_PARAMETER;
     *OutContext = NULL;
-    if (!Device || !Device->Profile) return STATUS_INVALID_PARAMETER;
+    if (!Device) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
     if (Device->Profile->PlatformKind != BC250_PLATFORM_PS5_OBERON ||
         Device->Profile->DisplayRoute != BC250_DISPLAY_EXTERNAL_BRIDGE) {
@@ -555,7 +555,7 @@ static const BC250_DISPLAY_BRIDGE_OPS g_Bc250Ps5BridgeOps = {
 
 BOOLEAN Ps5PlatformBind(struct _BC250_DEVICE* Device)
 {
-    if (!Device || !Device->Profile) return FALSE;
+    if (!Device) return FALSE;
     if (Device->Profile->PlatformKind != BC250_PLATFORM_PS5_OBERON ||
         Device->Profile->DisplayRoute != BC250_DISPLAY_EXTERNAL_BRIDGE) {
         return FALSE;

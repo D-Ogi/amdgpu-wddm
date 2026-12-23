@@ -964,7 +964,7 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
         c->StartPreserved=1;
         return c->LastStatus=c->StartStatus=STATUS_SUCCESS;
     }
-    if (Device->Profile != NULL && Device->Profile->DisplayRoute == BC250_DISPLAY_EXTERNAL_BRIDGE) {
+    if (Device->Profile->DisplayRoute == BC250_DISPLAY_EXTERNAL_BRIDGE) {
         // External bridge owns HPD and link programming; never arm direct DCN HPD0 or open CONNECTOR_LINK.
         c->StartPreserved = 1;
         GuardLog("connector: external bridge route; direct HPD0 and CONNECTOR_LINK skipped");

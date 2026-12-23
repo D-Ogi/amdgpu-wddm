@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "device_profile.h"
+#include "device_rows.h"
 #include "asic_ip.h"
 #include "queue_reset_caps.h"
 #include "power_loss.h"
@@ -24,13 +25,11 @@ static unsigned g_failures;
 
 static void test_bc250_invariant(void)
 {
-    const BC250_DEVICE_PROFILE* p = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
-    const BC250_DEVICE_PROFILE* byId = Bc250DeviceProfileForPciId(0x13FE1002u);
+    const BC250_DEVICE_PROFILE* p = DeviceRow(0x1002u, 0x13FEu);
     BC250_ASIC_IP ip;
     BC250_GPU_CAPABILITY cap;
 
     CHECK(p != NULL);
-    CHECK(p == byId);
     if (!p) return;
 
     CHECK(p->PciVendor == 0x1002u);
@@ -70,12 +69,11 @@ static void test_ps5_oberon_rows(void)
 
     for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
         unsigned pciId = 0x1002u | ((unsigned)ids[i] << 16);
-        const BC250_DEVICE_PROFILE* p = Bc250DeviceProfileFor(0x1002u, ids[i]);
+        const BC250_DEVICE_PROFILE* p = DeviceRow(0x1002u, ids[i]);
         BC250_ASIC_IP ip;
         BC250_GPU_CAPABILITY cap;
 
         CHECK(p != NULL);
-        CHECK(p == Bc250DeviceProfileForPciId(pciId));
         if (!p) continue;
 
         CHECK(p->PciVendor == 0x1002u && p->PciDevice == ids[i]);
@@ -116,12 +114,11 @@ static void test_ps5_viola_rows(void)
 
     for (i = 0; i < sizeof(ids) / sizeof(ids[0]); i++) {
         unsigned pciId = 0x1002u | ((unsigned)ids[i] << 16);
-        const BC250_DEVICE_PROFILE* p = Bc250DeviceProfileFor(0x1002u, ids[i]);
+        const BC250_DEVICE_PROFILE* p = DeviceRow(0x1002u, ids[i]);
         BC250_ASIC_IP ip;
         BC250_GPU_CAPABILITY cap;
 
         CHECK(p != NULL);
-        CHECK(p == Bc250DeviceProfileForPciId(pciId));
         if (!p) continue;
 
         CHECK(p->PciVendor == 0x1002u && p->PciDevice == ids[i]);
@@ -170,13 +167,12 @@ static void test_negative_and_generic_lookup(void)
     const BC250_DEVICE_PROFILE* found;
 
     /* Foreign vendors and unknown devices. */
-    CHECK(Bc250DeviceProfileFor(0x1022u, 0x13FEu) == NULL);
-    CHECK(Bc250DeviceProfileFor(0x1414u, 0x13FCu) == NULL);
-    CHECK(Bc250DeviceProfileFor(0x1002u, 0x0000u) == NULL);
-    CHECK(Bc250DeviceProfileFor(0x1002u, 0x73BFu) == NULL);
-    CHECK(Bc250DeviceProfileFor(0x1002u, 0xFFFFu) == NULL);
-    CHECK(Bc250DeviceProfileForPciId(0u) == NULL);
-    CHECK(Bc250DeviceProfileFor(0x11002u, 0x13FEu) == NULL);
+    CHECK(DeviceRow(0x1022u, 0x13FEu) == NULL);
+    CHECK(DeviceRow(0x1414u, 0x13FCu) == NULL);
+    CHECK(DeviceRow(0x1002u, 0x0000u) == NULL);
+    CHECK(DeviceRow(0x1002u, 0x73BFu) == NULL);
+    CHECK(DeviceRow(0x1002u, 0xFFFFu) == NULL);
+    CHECK(DeviceRow(0x11002u, 0x13FEu) == NULL);
     CHECK(Bc250DeviceProfileLookup(NULL, 1u, 0x1002u, 0x13FEu) == NULL);
     CHECK(Bc250DeviceProfileLookup(customRows, 0u, 0x1002u, 0x744Cu) == NULL);
 
@@ -190,16 +186,21 @@ static void test_negative_and_generic_lookup(void)
     CHECK(Bc250DeviceProfileLookup(customRows, 2u, 0x1002u, 0x13FEu) == NULL);
 }
 
+/* hwinfo.c takes the name of the row for the adapter string, and its place has 32 characters. */
+static void test_each_row_has_a_name(void)
+{
+    unsigned i;
+    for (i = 0; i < sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0]); i++) {
+        const char* name = g_Bc250DeviceProfiles[i].ChipName;
+        CHECK(name != NULL && name[0] != '\0' && strlen(name) < 32u);
+    }
+}
+
 static void test_aperture_budget_policy(void)
 {
-    const BC250_DEVICE_PROFILE* bc250 = Bc250DeviceProfileFor(0x1002u, 0x13FEu);
-    const BC250_DEVICE_PROFILE* oberon = Bc250DeviceProfileFor(0x1002u, 0x13FCu);
-    const BC250_DEVICE_PROFILE* viola = Bc250DeviceProfileFor(0x1002u, 0x13DAu);
-
-    /* NULL profile defaults to safe split (NonLocalBudgetGroup = 1). */
-    CHECK(Bc250ApertureNonLocalBudgetGroup(NULL, 0, 0u) == 1u);
-    CHECK(Bc250ApertureNonLocalBudgetGroup(NULL, 1, 1u) == 0u);
-    CHECK(Bc250ApertureNonLocalBudgetGroup(NULL, 1, 0u) == 1u);
+    const BC250_DEVICE_PROFILE* bc250 = DeviceRow(0x1002u, 0x13FEu);
+    const BC250_DEVICE_PROFILE* oberon = DeviceRow(0x1002u, 0x13FCu);
+    const BC250_DEVICE_PROFILE* viola = DeviceRow(0x1002u, 0x13DAu);
 
     /* BC-250 default is split (1) invariant; explicit registry override works both ways. */
     CHECK(Bc250ApertureNonLocalBudgetGroup(bc250, 0, 0u) == 1u);
@@ -222,6 +223,7 @@ int main(void)
     test_ps5_oberon_rows();
     test_ps5_viola_rows();
     test_negative_and_generic_lookup();
+    test_each_row_has_a_name();
     test_aperture_budget_policy();
     printf("device_profile_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

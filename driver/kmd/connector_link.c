@@ -928,7 +928,7 @@ static NTSTATUS OpenContext(BC250_DEVICE* Device,ULONG Generation,CONNECTOR_LINK
     status=AtomFirmwareCapture(Device,&c->Firmware,&reason);
     if(!NT_SUCCESS(status))goto failed;
     step=BC250_OPEN_IDENTITY;
-    if(Device->Profile==NULL || Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
+    if(Device->Profile->DisplayRoute!=BC250_DISPLAY_DIRECT_DCN ||
        c->Firmware.Identity.VendorId!=Device->Profile->PciVendor ||
        c->Firmware.Identity.DeviceId!=Device->Profile->PciDevice) {
         status=STATUS_NOT_SUPPORTED;goto failed;
