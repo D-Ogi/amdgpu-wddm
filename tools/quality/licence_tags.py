@@ -1104,11 +1104,19 @@ def part_marker(want: str) -> str:
     return lines[0] if lines else ""
 
 
-def document_text(data: dict, key: str) -> str:
-    """The text of a document that the tool writes: the contribution terms and the pull request box."""
+def document_text(data: dict, key: str, config: dict, path: str) -> str:
+    """The text of a document that the tool writes: the contribution terms and the pull request box.
+
+    A document of this project states the terms of the repository that it stands in, and not the
+    terms of the main repository: our parts of a fork under the GNU LGPL are under that licence, so
+    a document of ours in such a fork says so. The identifier and the copyright line therefore come
+    from the repository and from the path of the document, as they do for every other file of ours.
+    """
     body = data["document"][key]["body"].strip("\n")
-    sentences = {name: text.strip("\n") for name, text in data["sentence"].items()}
-    return body.format(**sentences) + "\n"
+    fields = {name: text.strip("\n") for name, text in data["sentence"].items()}
+    fields["identifier"] = identifier_of(config, data, path)
+    fields["own_copyright"] = config.get("own_copyright", "")
+    return body.format(**fields) + "\n"
 
 
 def sidecar_text(kind: str, config: dict, data: dict, path: str, record: dict) -> str:
@@ -1145,7 +1153,10 @@ def run(command: str, args) -> int:
         own.add(data["notice"][args.repo]["path"])
     own.update(config.get("licence_files", {}))
     own.update(config.get("licence_prefix", {}))
-    own.update(entry["path"] for entry in config.get("document", []))
+    # A document that the tool writes whole states the licence in its own text. A document that is
+    # one part of a longer file does not: that file keeps its class, and the file pass gives it the
+    # header of its class, which is the change line of point 2b in a file of another project.
+    own.update(entry["path"] for entry in config.get("document", []) if entry["mode"] == "whole")
     own.update(entry["source"] for entry in data["text"].values() if "source" in entry)
     changed: list[str] = []
     problems: list[str] = []
@@ -1252,7 +1263,7 @@ def run(command: str, args) -> int:
     # The documents of the contribution terms: a file of ours, or a paragraph in a file of another
     # project. The paragraph form adds the text once and changes nothing else in that file.
     for entry in config.get("document", []):
-        want = document_text(data, entry["text"])
+        want = document_text(data, entry["text"], config, entry["path"])
         target = tree / entry["path"]
         if entry["mode"] == "whole":
             if command == "apply":
@@ -1648,10 +1659,21 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(licence_text(data, main_root, key) + "\nA note of ours.\n",
                           encoding="utf-8", newline="\n")
+    # A document that the tool writes whole states the licence in its own text. A document that is
+    # one part of a longer file keeps its class, so such a file carries the header of its class and
+    # the classification of this control holds a record for it.
+    documents = {}
     for entry in config.get("document", []):
         target = root / entry["path"]
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(document_text(data, entry["text"]), encoding="utf-8", newline="\n")
+        body = document_text(data, entry["text"], config, entry["path"])
+        if entry["mode"] != "whole":
+            here = style_of(entry["path"], data) or style
+            head = [comment(here, own)] if own else []
+            head.append(comment(here, f"{TAG} {identifier_of(config, data, entry['path'])}"))
+            body = "\n".join(head) + "\n" + body
+            documents[entry["path"]] = {"state": "added", "class": "ours"}
+        target.write_text(body, encoding="utf-8", newline="\n")
 
     # The file of another author, which our commit changes. Its header must stay as it is.
     header = comment(style, "Copyright (c) 2019 Another Author")
@@ -1673,6 +1695,7 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
     entries = ['version = 1\n\n[[annotations]]\npath = ["data.json"]\n'
                f'SPDX-License-Identifier = "{identifier}"\n']
     records = {
+        **documents,
         "a.c": {"state": "added", "class": "ours"},
         "m.c": {"state": "changed", "class": "mixed",
                 "first_change": "2026-10-01", "last_change": "2026-12-20"},

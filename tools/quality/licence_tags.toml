@@ -349,7 +349,8 @@ efi_tpm_pointer = "The work of D-Ogi in tools/efi and driver/tpm carries the add
 #         changes nothing else. An upstream file of another project takes this form only.
 
 [document.contributing]
-body = '''<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
+body = '''<!-- {own_copyright} -->
+<!-- SPDX-License-Identifier: {identifier} -->
 # Contributing to the Nagi (amdgpu-wddm) parts of this repository
 
 This file is about the parts of this repository that name Nagi (amdgpu-wddm) or D-Ogi as the author.
@@ -393,9 +394,9 @@ body = '''
 '''
 
 [document.pull_request]
+# The box stands in the pull request template of each repository. A template of another project
+# keeps its own header and its change line, so this part carries no licence line of its own.
 body = '''
-<!-- Copyright (c) 2026 D-Ogi -->
-<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 ## License of this contribution
 
 - [ ] I accept the contribution terms of this project: D-Ogi may use, change, distribute and

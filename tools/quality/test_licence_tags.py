@@ -249,6 +249,36 @@ class ACommentBlockOfSeveralLines(unittest.TestCase):
         self.assertLess(out.index("*/"), out.index("Changes for Nagi"))
 
 
+class TheDocumentsOfOneRepository(unittest.TestCase):
+    """A document of ours states the terms of the repository that it stands in (P008, D020)."""
+
+    def text(self, config, key="contributing", path="CONTRIBUTING-amdgpu-wddm.md"):
+        return lt.document_text(DATA, key, config, path)
+
+    def test_a_fork_under_the_lgpl_states_that_licence(self):
+        self.assertIn(f"<!-- SPDX-License-Identifier: {LGPL} -->", self.text(VKD3D))
+        self.assertNotIn(POLYFORM, self.text(VKD3D).splitlines()[1])
+
+    def test_a_fork_under_the_project_licence_states_that_licence(self):
+        self.assertIn(f"<!-- SPDX-License-Identifier: {POLYFORM} -->", self.text(MESA))
+
+    def test_every_contribution_document_names_the_licensor(self):
+        for name in ("main", "mesa", "dxvk", "vkd3d-proton", "dxil-spirv", "dxbc-spirv"):
+            config = DATA["repo"][name]
+            for entry in config.get("document", []):
+                if entry["mode"] != "whole":
+                    continue
+                with self.subTest(repository=name, document=entry["path"]):
+                    said = self.text(config, entry["text"], entry["path"])
+                    self.assertIn(config["own_copyright"], said)
+
+    def test_the_part_of_a_template_carries_no_licence_line(self):
+        """It stands in a file of another project, which states its own licence."""
+        said = self.text(MAIN, "pull_request", ".github/pull_request_template.md")
+        self.assertNotIn(lt.TAG, said)
+        self.assertNotIn("Copyright", said)
+
+
 class OurFileWithAForeignBlock(unittest.TestCase):
     """Our own file that carries a block of another author: one expression (P008 r3, line 148)."""
 
@@ -1009,11 +1039,20 @@ class Gate(unittest.TestCase):
             lt.licence_text(DATA, MAIN_ROOT, "polyform") + "\n---\n\nA note of ours.\n" + pointers,
             encoding="utf-8", newline="\n"
         )
+        # A document that the tool writes whole states the licence in its own text. A document that
+        # is one part of a longer file keeps its class, so that file needs a record like any other.
+        documents = {}
         for entry in MAIN.get("document", []):
             target = root / entry["path"]
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(lt.document_text(DATA, entry["text"]), encoding="utf-8",
-                              newline="\n")
+            body = lt.document_text(DATA, entry["text"], MAIN, entry["path"])
+            if entry["mode"] != "whole":
+                here = lt.style_of(entry["path"], DATA) or style("block_c")
+                said = lt.identifier_of(MAIN, DATA, entry["path"])
+                body = (lt.comment(here, OWN) + "\n"
+                        + lt.comment(here, lt.TAG + " " + said) + "\n" + body)
+                documents[entry["path"]] = a_record("ours")
+            target.write_text(body, encoding="utf-8", newline="\n")
         # Each program that compares a licence text with its hash: the gate keeps that line in step
         # with the text, so the repository of this test carries the line and a record for the file.
         pins = {}
@@ -1027,7 +1066,7 @@ class Gate(unittest.TestCase):
             target.write_text(f"{mark}{OWN}{tail}\n{mark}{lt.TAG} {POLYFORM}{tail}\n{line}\n",
                               encoding="utf-8", newline="\n")
             pins[pin["path"]] = a_record("ours")
-        self.records(root, {**pins, **(records or {})})
+        self.records(root, {**documents, **pins, **(records or {})})
         subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
                        stdout=subprocess.DEVNULL)
         return root
@@ -1075,7 +1114,7 @@ class Gate(unittest.TestCase):
             entry = next(entry for entry in MAIN.get("document", [])
                          if entry["mode"] == "part")
             target = root / entry["path"]
-            want = lt.document_text(DATA, entry["text"])
+            want = lt.document_text(DATA, entry["text"], MAIN, entry["path"])
             older = lt.part_marker(want) + "\n\nThe words of an earlier version.\n"
             target.write_text(older, encoding="utf-8", newline="\n")
             subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
@@ -1083,7 +1122,11 @@ class Gate(unittest.TestCase):
             self.assertEqual(self.check(root), 1)
             lt.main(["apply", "--repo", "main", "--tree", str(root),
                      "--main-root", str(MAIN_ROOT), "--origin", str(root / "origin.json")])
-            self.assertEqual(target.read_text(encoding="utf-8"), older)
+            # The tool adds no second copy of our part. The file is a file of ours and takes the
+            # header of its class, which is the one change that `apply` makes here.
+            now = target.read_text(encoding="utf-8")
+            self.assertTrue(now.endswith(older), now)
+            self.assertEqual(now.count(lt.part_marker(want)), 1)
 
     def test_a_document_of_ours_with_the_line_endings_of_windows_passes(self):
         """A checkout on Windows holds CRLF, and the same text is the same text."""
