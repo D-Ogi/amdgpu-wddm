@@ -29,14 +29,14 @@ static struct {
     BC250_ACCESS_RECORD* Records;       // of the open recording
     volatile LONG Busy;                 // an entry owns the buffer
     volatile LONG On;                   // accesses are recorded
-    volatile LONG Writers;              // processors and threads inside AccessAdd
+    volatile LONG Writers;              // processors and threads inside AccessAddAt
     volatile LONG Next;                 // the next free record
     volatile LONG Lost;
     LONGLONG Begin, Counter, Frequency; // system time and performance counter at the begin
     ACCESS_MAP Map[BC250_ACCESS_MAPS];  // the mappings that live now, also while no recording is open
     ULONG MapsLost;                     // the ones that found no place in Map, since the load of the driver
     ULONG MapsMissing;                  // MapsLost at the begin of the recording
-    KSPIN_LOCK MapLock;                 // Map, MapsLost and the moment in which a recording takes them over
+    KSPIN_LOCK MapLock;                 // Map, MapsLost, and the moments in which a recording begins and ends
     DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with three calls of ours.
                                         // One copy: the driver has one adapter at a time (adapter_owner.h)
     DXGKCB_GET_DEVICE_INFORMATION GetInformation;
@@ -44,7 +44,9 @@ static struct {
     DXGKCB_WRITE_DEVICE_SPACE WriteSpace;
 } g_Access;
 
-// Any IRQL: no lock, no wait. Only while the buffer lives (AccessAdd and RecordingBegin see to that).
+// Any IRQL: no lock, no wait. Microsoft documents KeQueryPerformanceCounter, PsGetCurrentThreadId and
+// KeGetCurrentProcessorNumberEx for any level, and KeIsExecutingDpc for DISPATCH_LEVEL.
+// Only while the buffer lives (AccessAddAt and RecordingBegin see to that).
 static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, const void* Caller, KIRQL Irql)
 {
     LARGE_INTEGER now;
@@ -56,10 +58,8 @@ static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, con
     now = KeQueryPerformanceCounter(NULL);
     record = &g_Access.Records[at];
     // An interrupt and a DPC borrow the thread that they find on their processor: its number would say nothing.
-    // Microsoft documents KeIsExecutingDpc for DISPATCH_LEVEL.
     record->Thread = Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())
                          ? 0 : HandleToULong(PsGetCurrentThreadId());
-    record->Kind = Kind;
     record->Width = Width <= 8 ? (UCHAR)Width : 0;
     record->Irql = Irql;
     record->Processor = (UCHAR)KeGetCurrentProcessorNumberEx(NULL);
@@ -67,6 +67,7 @@ static void Put(UCHAR Kind, ULONG Width, ULONGLONG Address, ULONGLONG Value, con
     record->Site = (ULONG)((const UCHAR*)Caller - __ImageBase);
     record->Address = Address;
     record->Value = Value;
+    WriteUCharRelease(&record->Kind, Kind);     // last: the buffer begins as zeros, so Kind 0 is a record without its values
 }
 
 // The count of writers lets the end of a recording free the buffer: a writer that saw On inside the count is waited
@@ -141,8 +142,9 @@ DECLSPEC_NOINLINE void AccessWritePort(PUCHAR Port, UCHAR Value)
     (WRITE_PORT_UCHAR)(Port, Value);
 }
 
-// <= DISPATCH_LEVEL, like the functions of Windows behind them. The table and the record change under one lock, so a
-// recording that begins in this moment has each mapping one time: as an older one, or as a call of its own.
+// <= DISPATCH_LEVEL, like the functions of Windows behind them. The table and the records change under one lock. So a
+// recording that begins in this moment has each mapping one time: as an older one, or as a call of its own. And one that
+// ends in this moment has both records of a mapping, or none.
 DECLSPEC_NOINLINE PVOID AccessMap(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG Protect)
 {
     PVOID base = (MmMapIoSpaceEx)(Physical, Bytes, Protect);
@@ -287,17 +289,21 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     BC250_ACCESS_HEADER header = {0};
     LARGE_INTEGER wait;
     NTSTATUS written;
+    LONG inside;
+    KIRQL irql;
     ULONG i;
 
+    KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)
     InterlockedExchange(&g_Access.On, 0);
+    KeReleaseSpinLock(&g_Access.MapLock, irql);
     wait.QuadPart = -10000;             // 1 ms, which Windows makes longer when its clock is slow
-    for (i = 0; i < 1000 && InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0; i++)
+    for (i = 0; (inside = InterlockedCompareExchange(&g_Access.Writers, 0, 0)) != 0 && i < 1000; i++)
         (void)(KeDelayExecutionThread)(KernelMode, FALSE, &wait);
     header.Magic = BC250_ACCESS_MAGIC;
     header.Version = BC250_ACCESS_VERSION;
     header.RecordBytes = sizeof(BC250_ACCESS_RECORD);
     header.Records = min((ULONG)g_Access.Next, BC250_ACCESS_CAPACITY);
-    header.Lost = (ULONG)g_Access.Lost;
+    header.Lost = (ULONG)(g_Access.Lost + inside);      // a writer that is still inside did not finish its record
     header.MapsLost = g_Access.MapsMissing;
     header.Status = (ULONG)Status;
     header.DriverVersion = BC250_KMD_VERSION;

@@ -4,11 +4,14 @@
 #
 # Each mutation removes one rule from a copy of the source, and the test must then fail:
 #   lost     accesses behind the end of the buffer are not counted
-#   order    a write is recorded after it went out
+#   order    a write of 32 bits is recorded after it went out
 #   writers  the buffer is freed while another thread is in the recorder
-#   owner    an entry inside another one ends its recording
+#   inside   a thread that is still in the recorder at the end does not count as a lost record
+#   kind     a record has its kind before its values, so a reader takes one without values for a complete one
+#   owner    an entry inside another one opens a second recording
 #   maps     the mappings of an earlier entry are missing in the recording
 #   begin    a recording takes the mappings over, and records the new ones a moment later
+#   end      a recording ends without the lock of the mappings, so between the two records of a new one
 #   unmap    an unmap is recorded before the lock, so a recording can begin with a mapping that is gone
 #   borrow   an access of an interrupt or a DPC has the number of the thread below it
 #   count    the value of a read has as many bytes as Windows says, and not at most the length of the buffer
@@ -17,7 +20,7 @@
 #   early    a copy of physical memory is recorded before Windows made it
 #   foreign  a start for another device object changes the interface of the adapter that runs
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','owner','maps','begin','unmap','borrow','count','place','gone','early','foreign')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -31,9 +34,12 @@ switch($Mutation) {
     'lost'    {$source=Edit $source '{ InterlockedIncrement(&g_Access.Lost); return; }' '{ return; }'}
     'order'   {$source=Edit $source "    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
     'writers' {$source=Edit $source 'if (InterlockedCompareExchange(&g_Access.Writers, 0, 0) != 0) return;' ''}
+    'inside'  {$source=Edit $source '(ULONG)(g_Access.Lost + inside)' '(ULONG)g_Access.Lost'}
+    'kind'    {$source=Edit $source "    now = KeQueryPerformanceCounter(NULL);`n    record = &g_Access.Records[at];`n" "    record = &g_Access.Records[at];`n    record->Kind = Kind;`n    now = KeQueryPerformanceCounter(NULL);`n"}
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
     'maps'    {$source=Edit $source 'if (g_Access.Map[i].Base == 0) continue;' 'continue;'}
     'begin'   {$source=Edit $source "    InterlockedExchange(&g_Access.On, 1);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    KeReleaseSpinLock(&g_Access.MapLock, irql);`n    (KeDelayExecutionThread)(KernelMode, FALSE, &now);`n    InterlockedExchange(&g_Access.On, 1);`n"}
+    'end'     {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);        // no mapping with one of its two records (AccessMap)`n    InterlockedExchange(&g_Access.On, 0);`n    KeReleaseSpinLock(&g_Access.MapLock, irql);`n" "    InterlockedExchange(&g_Access.On, 0);`n"}
     'unmap'   {$source=Edit $source "    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n    AccessAddAt(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress(), irql);`n" "    AccessAdd(BC250_ACCESS_UNMAP, 0, (ULONG_PTR)Base, Bytes, _ReturnAddress());`n    KeAcquireSpinLock(&g_Access.MapLock, &irql);`n"}
     'borrow'  {$source=Edit $source "Irql > DISPATCH_LEVEL || (Irql == DISPATCH_LEVEL && KeIsExecutingDpc())`n                         ? 0 : HandleToULong(PsGetCurrentThreadId())" 'HandleToULong(PsGetCurrentThreadId())'}
     'count'   {$source=Edit $source 'min(Came, Bytes)' 'Came'}

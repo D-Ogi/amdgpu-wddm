@@ -31,7 +31,7 @@
                                             /* offset, the value. 0xFFFF is a number that does not fit */
 #define BC250_ACCESS_MAP 8u                 /* the CPU address (0 = the mapping failed), the physical address. Site 0: the */
                                             /* mapping is older than the recording */
-#define BC250_ACCESS_MAP_BYTES 9u           /* the CPU address, the length: always the next record of that thread */
+#define BC250_ACCESS_MAP_BYTES 9u           /* the CPU address, the length: the second record of the same mapping */
 #define BC250_ACCESS_UNMAP 10u              /* the CPU address, the length */
 #define BC250_ACCESS_STALL 11u              /* 0, microseconds of KeStallExecutionProcessor */
 #define BC250_ACCESS_SLEEP 12u              /* 0, the interval of KeDelayExecutionThread in 100 ns units */
@@ -56,7 +56,9 @@ typedef struct _BC250_ACCESS_RECORD {
 typedef struct _BC250_ACCESS_HEADER {
     unsigned Magic, Version;
     unsigned RecordBytes, Records;
-    unsigned Lost;                          /* accesses after the buffer was full: the recording is not complete */
+    unsigned Lost;                          /* Not 0: the recording is not complete. The accesses after the buffer was */
+                                            /* full, and the ones that were still being recorded a second or more after */
+                                            /* the end. A place that one of those took and did not fill has Kind 0 */
     unsigned MapsLost;                      /* mappings from before the recording that found no place among the */
                                             /* BC250_ACCESS_MAPS, since the load of the driver. Not 0: a mapping that */
                                             /* still lives can be missing here, and its addresses then have no range */

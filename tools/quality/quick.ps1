@@ -571,9 +571,12 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'access-record-lost-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-lost-control" -Mutation lost }
  Check 'access-record-order-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-order-control" -Mutation order }
  Check 'access-record-writers-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-writers-control" -Mutation writers }
+ Check 'access-record-inside-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-inside-control" -Mutation inside }
+ Check 'access-record-kind-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-kind-control" -Mutation kind }
  Check 'access-record-owner-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-owner-control" -Mutation owner }
  Check 'access-record-maps-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-maps-control" -Mutation maps }
  Check 'access-record-begin-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-begin-control" -Mutation begin }
+ Check 'access-record-end-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-end-control" -Mutation end }
  Check 'access-record-unmap-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-unmap-control" -Mutation unmap }
  Check 'access-record-borrow-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-borrow-control" -Mutation borrow }
  Check 'access-record-count-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_access_record.ps1" -Root $Workspace -Out "$Out\access-record-count-control" -Mutation count }

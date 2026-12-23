@@ -99,10 +99,18 @@ class Format(Case):
         self.load(File(lost=1).add("map", CPU, BAR5))       # the buffer was full between the two
 
     def test_an_unknown_kind_is_refused(self):
-        content = File()
-        content.rows.append(ar.RECORD.pack(1, 99, 4, 0, 0, 0, 0, 0, 0))
-        with self.assertRaises(ValueError):
-            self.load(content)
+        for kind, lost in ((99, 0), (99, 1), (0, 0)):
+            content = File(lost=lost)
+            content.rows.append(ar.RECORD.pack(1, kind, 4, 0, 0, 0, 0, 0, 0))
+            with self.assertRaises(ValueError):
+                self.load(content)
+
+    def test_a_record_that_the_driver_did_not_fill_is_left_out_and_counts_as_lost(self):
+        content = File(lost=1).map().read(4)
+        content.rows.append(bytes(ar.RECORD.size))
+        r = self.load(content.read(8))
+        self.assertEqual([a.place for a in r.accesses if a.kind == "read"], ["BAR5+0x4", "BAR5+0x8"])
+        self.assertTrue(ar.check(r, self.rules("map BAR5+0x0-BAR5+0x7FFFF", "read BAR5+0x0-BAR5+0xFF")))
 
 
 class Places(Case):

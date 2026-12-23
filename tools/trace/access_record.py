@@ -95,6 +95,8 @@ class Recording:
         accesses = []
         for index, (thread, kind, width, irql, processor, time, site, address, value) in enumerate(raw):
             name = KINDS.get(kind)
+            if kind == 0 and self.header.lost:
+                continue                        # the driver took this place and did not fill it (access_record.h, Lost)
             if name is None:
                 raise ValueError(f"{self.path}: record {index} has the unknown kind {kind}")
             place = f"0x{address:X}"
@@ -104,8 +106,8 @@ class Recording:
                 place = self.place(value)
                 value = 0 if address else 1     # 1: the mapping failed
             elif name == "map-bytes":
-                # Also an error when records are lost: the driver takes the two places in the buffer under one lock, so
-                # the length is lost with its mapping, and never the mapping alone.
+                # Also an error when records are lost. The buffer fills in order, so a mapping that is lost takes its
+                # length with it. And a recording begins under the lock of the mappings, so never between the two.
                 if (thread, address) not in started:
                     raise ValueError(f"{self.path}: record {index} gives the length of an unknown mapping")
                 physical = started.pop((thread, address))

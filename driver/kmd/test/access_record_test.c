@@ -69,6 +69,8 @@ static LONG recordedAtLoad;             /* the count when the last read came bac
 static unsigned storesTotal;
 static volatile LONG clockGate;         /* 1: a caller of the performance counter waits in it */
 static volatile LONG clockWaits;
+static BOOL openWhenWaited;             /* the next wait for a lock or in KeDelayExecutionThread opens the gate */
+static void Waited(void) { if (openWhenWaited) { openWhenWaited = FALSE; clockGate = 0; } }
 
 static void Loaded(void) { recordedAtLoad = recorded ? *recorded : 0; }
 static UCHAR READ_REGISTER_UCHAR(volatile UCHAR* r) { Loaded(); return *r; }
@@ -102,7 +104,7 @@ static NTSTATUS MmCopyMemory(PVOID target, MM_COPY_ADDRESS source, SIZE_T bytes,
 { (void)target; (void)source; (void)flags; Loaded(); copies++; *copied = NT_SUCCESS(copyAnswer) ? bytes : 0; return copyAnswer; }
 static void KeStallExecutionProcessor(ULONG us) { (void)us; stalls++; }
 static NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE mode, BOOLEAN alertable, PLARGE_INTEGER interval)
-{ (void)mode; (void)alertable; (void)interval; sleeps++; Sleep(clockGate ? 0 : 1); return STATUS_SUCCESS; }
+{ (void)mode; (void)alertable; (void)interval; sleeps++; Waited(); Sleep(clockGate ? 0 : 1); return STATUS_SUCCESS; }
 
 /* ---- the rest of the kernel ------------------------------------------------------------------------------------- */
 static BOOL poolFails;
@@ -159,7 +161,8 @@ static BOOL DpcNow(void) { if (irqlNow != DISPATCH_LEVEL) dpcAskedBelow++; retur
 #define KeIsExecutingDpc() DpcNow()
 #define KeGetCurrentProcessorNumberEx(p) GetCurrentProcessorNumber()
 #define KeInitializeSpinLock(l) (*(l) = 0)
-static void LockTake(KSPIN_LOCK* l, KIRQL* old) { *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) YieldProcessor(); }
+static void LockTake(KSPIN_LOCK* l, KIRQL* old)
+{ *old = irqlNow; while (InterlockedExchange((volatile LONG*)l, 1)) { Waited(); YieldProcessor(); } }
 #define KeAcquireSpinLock(l, old) LockTake(l, old)
 #define KeReleaseSpinLock(l, old) (void)(old, InterlockedExchange((volatile LONG*)(l), 0))
 #define RtlStringCbCopyA(to, bytes, from) strcpy_s(to, bytes, from)
@@ -644,7 +647,30 @@ static void MappingsAtTheBegin(void)
     for (i = 0; i < MAPPERS; i++) CloseHandle(h[i]);
 }
 
-/* A writer that stands still inside the recorder: the buffer must stay. */
+/* A recording that ends while a mapping is between its two records has both of them. The clock holds the mapping in the
+ * first one, and the wait at the end of the recording lets it go. */
+static HANDLE mapper;
+static DWORD WINAPI MapOnce(void* p) { (void)p; MapBar5(); return 0; }
+static void LeaveMapper(void)
+{
+    clockGate = 1; clockWaits = 0;
+    mapper = CreateThread(NULL, 0, MapOnce, NULL, 0, NULL);
+    while (clockWaits == 0) Sleep(0);
+    openWhenWaited = TRUE;
+}
+static void MappingAtTheEnd(void)
+{
+    ForgetFiles(); startBody = LeaveMapper;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
+    startBody = NULL;
+    WaitForSingleObject(mapper, INFINITE); CloseHandle(mapper);
+    CHECK(!openWhenWaited);                     /* the end did wait */
+    CHECK(files[0].Head.Records == 2 && files[0].Head.Lost == 0);
+    CHECK(Record(0, 0)->Kind == BC250_ACCESS_MAP && Record(0, 1)->Kind == BC250_ACCESS_MAP_BYTES);
+    MmUnmapIoSpace((PVOID)mapped, 0x80000);
+}
+
+/* A writer that stands still inside the recorder: the recording says that it is not complete, and the buffer stays. */
 static DWORD WINAPI Stuck(void* p) { (void)p; (void)READ_REGISTER_ULONG(&mapped[1]); return 0; }
 static HANDLE stuck;
 static void LeaveStuck(void)
@@ -658,6 +684,7 @@ static void StuckWriter(void)
     ForgetFiles(); frees = 0; freedUnderWriter = FALSE; writersInside = &g_Access.Writers;
     startBody = LeaveStuck;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
+    CHECK(files[0].Head.Records == 1 && files[0].Head.Lost == 1 && Record(0, 0)->Kind == 0);
     CHECK(!freedUnderWriter && frees == 0);
     /* The buffer is still in use, so the next entry must not take it. */
     startBody = NULL;
@@ -703,6 +730,7 @@ int main(void)
     Full();
     Threads();
     MappingsAtTheBegin();
+    MappingAtTheEnd();
     StuckWriter();
     CHECK(dpcAskedBelow == 0);
     printf("%s access_record: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
