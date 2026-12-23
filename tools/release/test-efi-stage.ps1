@@ -897,6 +897,35 @@ try {
         Check $good "ApplyLayer1Files, $($c.name): $(if ($c.ok) { 'staged' } else { 'refused, the old stage stays' }) ($(Get-Outcome $g 'Refusal'); ESP: $espNow)"
     }
 
+    # The inputs of the call are read before the first change of this system. A kit whose additional
+    # terms are a title alone is refused, and BitLocker stays as it was: a refusal leaves no trace.
+    $stubTermsDir = Join-Path $work 'pkg-stub-terms'
+    [void][IO.Directory]::CreateDirectory($stubTermsDir)
+    $stubTermsFile = Join-Path $stubTermsDir 'LICENSE-EFI-TPM.md'
+    [IO.File]::WriteAllText($stubTermsFile, "# Additional terms`r`n")
+    $stubPayloadL1 = New-Object AmdgpuWddm.EfiStagePayload
+    $stubPayloadL1.StageFilePath = $f3Stage; $stubPayloadL1.DbEslPath = $payload.DbEslPath
+    $stubPayloadL1.DbxEslPath = $payload.DbxEslPath; $stubPayloadL1.Version = '0.7.250-stub.1'
+    $stubPayloadL1.TermsFilePath = $stubTermsFile
+    if (Test-Path -LiteralPath $f3Esp) { Remove-Item -LiteralPath $f3Esp -Recurse -Force }
+    [void][IO.Directory]::CreateDirectory((Split-Path $f3EspStage))
+    [IO.File]::WriteAllBytes($f3EspStage, $oldStageBytes)
+    [IO.File]::WriteAllBytes($f3Stage, [Text.Encoding]::ASCII.GetBytes('MZ-NEW-STAGE-F3'))
+    $blTrack.suspends = 0
+    $gStub = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ApplyLayer1Files($f3Esp, $stubPayloadL1, (New-EfiStageOptions), 'gpt-nvme', $false, $true, $blSuspender, '', $fwTrusted, (New-FakeSigVerifier $true $true), $false) }
+    $espAfterStub = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f3EspStage))
+    Check ($null -eq $gStub.thrown -and -not $gStub.result.Ok -and -not $gStub.result.Mutated `
+        -and $gStub.result.Refusal -match 'does not hold the additional terms' `
+        -and $blTrack.suspends -eq 0 -and $espAfterStub -ceq 'MZ-OLD-STAGE-THAT-STARTS-NOW') `
+        "ApplyLayer1Files refuses a kit whose terms are a title alone before it suspends BitLocker (suspends=$($blTrack.suspends); $(Get-Outcome $gStub 'Refusal'))"
+
+    # The digest for the copy comes from the read that checked the text, so the bytes that go onto a
+    # medium are the bytes that the check read.
+    $saidTerms = ''
+    $isTerms = [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($srcTerms, [ref]$saidTerms)
+    Check ($isTerms -and $saidTerms -eq [AmdgpuWddm.EfiStage]::Sha256File($srcTerms)) `
+        'the check of the terms gives the digest of the bytes that it read'
+
     # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).
     $fullPkgDir = Join-Path $work 'pkg-full'
     $gptUsbDir = Join-Path $work 'esp-gpt-usb'
@@ -967,6 +996,9 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $cleanMsDir 'bootmgfw.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-MS-BOOTMGFW'))
     [IO.File]::WriteAllBytes((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-ORIG-WIN-BOOTX64'))
     [IO.File]::WriteAllBytes((Join-Path $cleanTpmDir 'state-a.bin'), [Text.Encoding]::ASCII.GetBytes('MBR-TPM-A'))
+    # The stick already holds the terms of the loader that boots now, with other words than the text
+    # of this release: the activation keeps them with that loader, and the undo brings both back.
+    [IO.File]::WriteAllText((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md'), "# Additional terms of an older release`r`n")
     $cleanMbrId = [AmdgpuWddm.EfiVolumeIdentity]::FromMbrByteOffset([uint32]0xCAFEBABEL, [uint64](2048 * 512), [uint32]512, [uint32]1)
     $cleanMbrCand = New-Object AmdgpuWddm.EspCandidate
     $cleanMbrCand.VolumeRoot = $cleanMbrDir
@@ -992,6 +1024,9 @@ try {
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'db.esl')) -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'dbx.esl')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanMsDir ('CiPolicies\Active\' + $cipName)))) 'clean MBR USB stages all sibling ESLs + bc250-stage.cfg beside bootx64.efi and CKS .cip'
+    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md')) `
+        -and ([IO.File]::ReadAllText((Join-Path $cleanMbrDir 'EFI\BC250\LICENSE-EFI-TPM.orig.md'), [Text.Encoding]::ASCII) -match 'an older release')) `
+        'clean MBR USB writes the additional terms beside bootx64.efi and keeps the terms that were there with the old loader'
     $freshCfgText = [IO.File]::ReadAllText((Join-Path $cleanBootDir 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
     Check ($freshCfgText -match '(?m)^ui\.timeout_ms=4000$') 'fresh bc250-stage.cfg writes default ui.timeout_ms=4000'
     Check ($cksOpts.ToStageCfgText($null) -match '(?m)^ui\.timeout_ms=4000$') 'EfiStageOptions.ToStageCfgText defaults ui.timeout_ms to 4000'
@@ -1001,6 +1036,9 @@ try {
     Check ($mbrRev.ok -and ([IO.File]::ReadAllText((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-ORIG-WIN-BOOTX64') `
         -and -not (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanTpmDir 'state-a.bin'))) 'MBR USB revert restores bootx64.orig.efi, removes staged siblings, and preserves \EFI\BC250\tpm'
+    Check (([IO.File]::ReadAllText((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md'), [Text.Encoding]::ASCII) -match 'an older release') `
+        -and -not (Test-Path -LiteralPath (Join-Path $cleanMbrDir 'EFI\BC250\LICENSE-EFI-TPM.orig.md'))) `
+        'MBR USB revert brings back the additional terms of the loader that it restores'
 
     # 19. GRUB lab USB MBR stick is REFUSED before touching \EFI\Boot\bootx64.efi.
     $grubBootDir = Join-Path $grubMbrDir 'EFI\Boot'
