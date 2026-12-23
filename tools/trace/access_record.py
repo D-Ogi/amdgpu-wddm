@@ -11,7 +11,8 @@
 Exit 2: a wrong argument, or a file that is not there, is damaged, or has a wrong rule. The reason is on stderr.
 
 An address in a memory range of the device prints as BAR0, BAR2 or BAR5 plus an offset, when the device has the three
-ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical.
+ranges of an AMD GPU, and as RANGE<n> plus an offset when it has another number. Any other address is physical. The
+ranges are the ones that Windows gave in this entry, and in an entry without a start the ones of the last start.
 
 `compare` takes each thread by itself, because the interleaving of two threads is not the same in two runs, and the
 thread that starts first is not the same either. A run of equal reads of one address (a poll) counts as one read, with
@@ -83,7 +84,9 @@ class Recording:
         self.mappings = []                      # the same for the ones of this entry, in their order
         self.open = []                          # the same for the mappings that are left at the end
         raw = [RECORD.unpack_from(data, HEADER.size + i * RECORD.size) for i in range(count)]
-        memory = list(OrderedDict.fromkeys((r[7], r[8]) for r in raw if KINDS.get(r[1]) == "range"))
+        found = [(r[6], (r[7], r[8])) for r in raw if KINDS.get(r[1]) == "range"]
+        own = [memory for site, memory in found if site]        # Windows can give other ranges at a new start
+        memory = list(OrderedDict.fromkeys(own or [memory for _, memory in found]))
         for number, (physical, size) in enumerate(memory):
             name = AMD_RANGES[number] if len(memory) == len(AMD_RANGES) else f"RANGE{number}"
             self.ranges.append((physical, size, name))
@@ -106,7 +109,7 @@ class Recording:
             if name is None:
                 raise ValueError(f"{self.path}: record {index} has the unknown kind {kind}")
             place = f"0x{address:X}"
-            older = site == 0                   # only a mapping from before the recording has no place in the code
+            older = site == 0                   # a range or a mapping from before the recording has no place in the code
             if name == "map":
                 started[thread, address] = value
                 place = self.place(value)
@@ -140,7 +143,7 @@ class Recording:
                 place = f"{bus_type}:{bus}:0x{slot:X}+0x{offset:X}"
             elif name in WAITS:
                 place = "-"
-            if not (older and name in ("map", "map-bytes")):
+            if not (older and name in ("range", "map", "map-bytes")):
                 accesses.append(Access(index, thread, name, width, irql, processor, time, site, place, value))
         if started and not self.header.lost:
             raise ValueError(f"{self.path}: a mapping has no length")

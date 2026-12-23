@@ -26,6 +26,7 @@
 extern const UCHAR __ImageBase[];
 
 typedef struct { ULONG_PTR Base; ULONGLONG Physical; ULONGLONG Bytes; } ACCESS_MAP;
+typedef struct { ULONGLONG Physical; ULONGLONG Bytes; } ACCESS_RANGE;
 
 static struct {
     BC250_ACCESS_RECORD* Records;       // of the open recording
@@ -37,7 +38,9 @@ static struct {
     ACCESS_MAP Map[BC250_ACCESS_MAPS];  // the mappings that live now, also while no recording is open
     ULONG MapsLost;                     // the ones that found no place in Map, since the load of the driver
     ULONG MapsMissing;                  // MapsLost at the begin of the recording
-    KSPIN_LOCK MapLock;                 // Map, MapsLost, and the moment in which a recording takes them over
+    ACCESS_RANGE Range[BC250_ACCESS_RANGES];    // the memory ranges of the device, from its last start
+    ULONG Ranges;
+    KSPIN_LOCK MapLock;                 // Map, MapsLost, Range, and the moment in which a recording takes them over
     DXGKRNL_INTERFACE Given;            // the copy of the interface that the driver gets, with three calls of ours.
                                         // One copy: the driver has one adapter at a time (adapter_owner.h)
     DXGKCB_GET_DEVICE_INFORMATION GetInformation;
@@ -298,13 +301,16 @@ static NTSTATUS APIENTRY SpaceWrite(HANDLE Device, ULONG Type, PVOID Buffer, ULO
     AccessLeave(one);
     return status;
 }
-// The memory ranges of the device, in the order of its base address registers.
+// The memory ranges of the device, in the order of its base address registers. Only a start asks for them. They stay
+// for the recordings after it, because the addresses in the file of a stop have the same ranges.
 static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info)
 {
     LONG one = AccessEnter();
     NTSTATUS status = g_Access.GetInformation(Device, Info);
     PCM_RESOURCE_LIST list = NT_SUCCESS(status) ? Info->TranslatedResourceList : NULL;
-    ULONG i;
+    ACCESS_RANGE range[BC250_ACCESS_RANGES];
+    ULONG i, count = 0;
+    KIRQL irql;
 
     for (i = 0; list != NULL && list->Count != 0 && i < list->List[0].PartialResourceList.Count; i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = &list->List[0].PartialResourceList.PartialDescriptors[i];
@@ -312,6 +318,15 @@ static NTSTATUS APIENTRY DeviceInformation(HANDLE Device, PDXGK_DEVICE_INFO Info
         if (d->Type != CmResourceTypeMemory && d->Type != CmResourceTypeMemoryLarge) continue;
         bytes = RtlCmDecodeMemIoResource(d, &start);
         AccessAdd(one, BC250_ACCESS_RANGE, 0, start, bytes, _ReturnAddress());
+        if (count == BC250_ACCESS_RANGES) continue;
+        range[count].Physical = start;
+        range[count++].Bytes = bytes;
+    }
+    if (list != NULL) {
+        KeAcquireSpinLock(&g_Access.MapLock, &irql);
+        RtlCopyMemory(g_Access.Range, range, count * sizeof(range[0]));
+        g_Access.Ranges = count;
+        KeReleaseSpinLock(&g_Access.MapLock, irql);
     }
     AccessLeave(one);
     return status;
@@ -368,9 +383,12 @@ static BOOLEAN RecordingBegin(const char* Entry)
     g_Access.Frequency = frequency.QuadPart;
     KeQuerySystemTime(&now);
     g_Access.Begin = now.QuadPart;
-    // The mappings that are older than this recording first, so that each address in it has its physical one. No code
-    // of the driver made them now, so their place in the image is 0 (__ImageBase).
+    // The memory ranges of the last start and the mappings that are older than this recording first, so that each address
+    // in it has its physical one and its place in the device. No code of the driver made them now, so their place in the
+    // image is 0 (__ImageBase).
     KeAcquireSpinLock(&g_Access.MapLock, &irql);
+    for (i = 0; i < g_Access.Ranges; i++)
+        Put(BC250_ACCESS_RANGE, 0, g_Access.Range[i].Physical, g_Access.Range[i].Bytes, __ImageBase, irql);
     for (i = 0; i < BC250_ACCESS_MAPS; i++) {
         if (g_Access.Map[i].Base == 0) continue;
         Put(BC250_ACCESS_MAP, 0, g_Access.Map[i].Base, g_Access.Map[i].Physical, __ImageBase, irql);

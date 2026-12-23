@@ -34,8 +34,10 @@
 #   before   an entry runs while an access from before its recording still goes on
 #   missed   an access from before the recording that does not end in time does not count as a lost record
 #   quiet    an entry without a recording says nothing in the log
+#   ranges   the file of a stop does not have the memory ranges of the device
+#   moved    the ranges of the first start stay, also when Windows gives other ones at the next start
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -81,6 +83,8 @@ switch($Mutation) {
     'again'   {$source=Edit $source "    again = AccessEnter();`n    AccessLeave(One);`n" "    AccessLeave(One);`n    again = AccessEnter();`n"}
     'quiet'   {$source=Edit $source "        GuardLog(`"access: no recording of %s, another one has the buffer`", Entry);`n" ''}
     'unload'  {$source=Edit $source "    while (StillGoingOn(GATE_ALL_IN | GATE_ALL_OUT) != 0) {}`n" ''}
+    'ranges'  {$source=Edit $source "    for (i = 0; i < g_Access.Ranges; i++)`n        Put(BC250_ACCESS_RANGE, 0, g_Access.Range[i].Physical, g_Access.Range[i].Bytes, __ImageBase, irql);`n" ''}
+    'moved'   {$source=Edit $source "    if (list != NULL) {`n" "    if (list != NULL && g_Access.Ranges == 0) {`n"}
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"

@@ -19,6 +19,7 @@
 #define BC250_ACCESS_VERSION 1u
 #define BC250_ACCESS_CAPACITY 262144u       /* records of one recording: 8 MB of pool, only while it runs */
 #define BC250_ACCESS_MAPS 128u              /* mappings that live at the same time */
+#define BC250_ACCESS_RANGES 8u              /* memory ranges of the device that the recordings after a start have */
 
 /* Kind. Address and Value of each one. */
 #define BC250_ACCESS_READ 1u                /* register or mapped memory: the CPU address, the value read */
@@ -39,7 +40,9 @@
 #define BC250_ACCESS_PHYSICAL_COPY 13u      /* MmCopyMemory: the physical address, the length that the driver asked for, */
                                             /* also when Windows refuses the copy or ends it early */
 #define BC250_ACCESS_RANGE 14u              /* the physical address of a memory range of the device, its length. All of */
-                                            /* them come again each time that the driver asks Windows for its resources */
+                                            /* them come again each time that the driver asks Windows for its resources. */
+                                            /* Site 0: a recording begins with the ones of the last start, and the ones */
+                                            /* that Windows gives in it take their place */
 
 typedef struct _BC250_ACCESS_RECORD {
     unsigned Thread;                        /* 0 = an interrupt, a DPC, or a thread at device IRQL */

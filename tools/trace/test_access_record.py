@@ -28,8 +28,8 @@ class File:
     def __init__(self, entry="start", status=0, lost=0, maps_lost=0, ranges=AMD):
         self.head = (lost, maps_lost, status, entry)
         self.rows, self.now = [], 0
-        for start, size in ranges:
-            self.add("range", start, size)
+        for start, size in ranges:              # only a start asks Windows for them
+            self.add("range", start, size, site=0x1000 if entry == "start" else 0)
 
     def add(self, kind, address, value, width=0, thread=7, site=0x1000):
         self.now += 3
@@ -79,7 +79,7 @@ class Format(Case):
         self.assertEqual(int(re.search(r"BC250_ACCESS_VERSION (\d+)u", header)[1]), ar.VERSION)
         kinds = dict(re.findall(r"#define BC250_ACCESS_([A-Z_]+) (\d+)u\s+/\*", header))
         named = {k.lower().replace("_", "-"): int(v) for k, v in kinds.items()}
-        for other in ("magic", "version", "capacity", "maps"):
+        for other in ("magic", "version", "capacity", "maps", "ranges"):
             named.pop(other, None)
         self.assertEqual(named, {name: number for number, name in ar.KINDS.items()})
         self.assertEqual((ar.RECORD.size, ar.HEADER.size), (32, 72))
@@ -138,6 +138,21 @@ class Places(Case):
         # The driver can ask Windows for its resources more than one time in one entry.
         r = self.load(File(ranges=AMD + AMD).map().read(4))
         self.assertEqual((r.accesses[-1].place, r.ranges), ("BAR5+0x4", self.load(File()).ranges))
+
+    def test_a_stop_has_the_ranges_of_the_last_start(self):
+        stop = self.load(File("stop").map(site=0).read(4))
+        self.assertEqual([(a.kind, a.place) for a in stop.accesses], [("read", "BAR5+0x4")])
+        self.assertEqual(stop.ranges, self.load(File()).ranges)
+        self.assertEqual(ar.check(stop, self.rules("read BAR5+0x4-BAR5+0x7")), [])
+
+    def test_the_ranges_that_windows_gives_take_the_place_of_the_older_ones(self):
+        start = File(ranges=[])
+        for site, move in ((0, 0), (0x1000, 0x100000)):
+            for physical, size in AMD:
+                start.add("range", physical + move, size, site=site)
+        r = self.load(start.map(BAR5 + 0x100000).read(4))
+        self.assertEqual((r.accesses[-1].place, len(r.ranges)), ("BAR5+0x4", 3))
+        self.assertEqual(sum(a.kind == "range" for a in r.accesses), 3)
 
     def test_the_type_the_bus_the_slot_and_the_offset_of_bus_data_are_apart(self):
         r = self.load(File().add("bus-data", 0x0D0000, 1, 1).add("bus-data", 1 << 32 | 0x900000, 28)
@@ -312,7 +327,7 @@ class Check(Case):
     def test_a_mapping_from_before_the_recording_is_no_access(self):
         old = self.load(File("stop").map(site=0).read(0x100).add("unmap", CPU, 0x80000))
         self.assertEqual((old.older, old.mappings, old.open), ([(BAR5, 0x80000)], [], []))
-        self.assertEqual([a.kind for a in old.accesses if a.kind != "range"], ["read", "unmap"])
+        self.assertEqual([a.kind for a in old.accesses], ["read", "unmap"])
         self.assertEqual(ar.check(old, self.rules("read BAR5+0x100-BAR5+0x103"), closed=True), [])
         self.assertEqual(ar.check(self.load(File("add", ranges=[]).map(site=0)), None), [])
         self.assertTrue(ar.check(self.load(File("add", ranges=[]).map(site=0)), None, closed=True))

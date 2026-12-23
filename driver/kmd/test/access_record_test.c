@@ -27,7 +27,7 @@ typedef struct { ULONG Unused; } DXGK_START_INFO, *PDXGK_START_INFO, DXGK_DISPLA
 typedef struct { UCHAR Type; ULONGLONG Start, Length; } CM_PARTIAL_RESOURCE_DESCRIPTOR, *PCM_PARTIAL_RESOURCE_DESCRIPTOR;
 typedef struct {
     ULONG Count;
-    struct { struct { ULONG Count; CM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptors[8]; } PartialResourceList; } List[1];
+    struct { struct { ULONG Count; CM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptors[12]; } PartialResourceList; } List[1];
 } CM_RESOURCE_LIST, *PCM_RESOURCE_LIST;
 typedef struct { PCM_RESOURCE_LIST TranslatedResourceList; } DXGK_DEVICE_INFO, *PDXGK_DEVICE_INFO;
 typedef NTSTATUS (APIENTRY* DXGKCB_GET_DEVICE_INFORMATION)(HANDLE, PDXGK_DEVICE_INFO);
@@ -322,7 +322,9 @@ static NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(PVOID c, D3DDDI_VI
 static const ULONGLONG BAR5 = 0xFE800000ull;
 static volatile ULONG* mapped;
 static CM_RESOURCE_LIST resources;
-static NTSTATUS APIENTRY RealInformation(HANDLE h, PDXGK_DEVICE_INFO i) { (void)h; i->TranslatedResourceList = &resources; return STATUS_SUCCESS; }
+static NTSTATUS informationAnswer;
+static NTSTATUS APIENTRY RealInformation(HANDLE h, PDXGK_DEVICE_INFO i)
+{ (void)h; i->TranslatedResourceList = NT_SUCCESS(informationAnswer) ? &resources : NULL; return informationAnswer; }
 static NTSTATUS readAnswer;             /* a failed read leaves the buffer of the caller as it was */
 static ULONG readCount = ALL;           /* and a good one can be short */
 static NTSTATUS APIENTRY RealRead(HANDLE h, ULONG t, PVOID b, ULONG o, ULONG l, PULONG n)
@@ -528,6 +530,49 @@ static void EachForm(void)
     }
     /* Two accesses of one function have two places. */
     CHECK(Record(0, 8)->Site != Record(0, 11)->Site);
+    g_Access.Ranges = 0;                            /* RangesOfTheLastStart has the rest about them */
+}
+
+/* A stop asks Windows for nothing. Its file begins with the memory ranges of the last start, so that the reader can name
+ * its places as in the file of the start. */
+static void AskRanges(void)
+{
+    DXGK_DEVICE_INFO info;
+    CHECK(given->DxgkCbGetDeviceInformation(given->DeviceHandle, &info) == informationAnswer);
+}
+/* Of one file: the records of the three ranges from `at` on, with the third one at `third`. */
+static BOOL HasRanges(unsigned file, unsigned at, ULONGLONG third, BOOL older)
+{
+    unsigned i;
+    for (i = at; i < at + 3; i++) if ((Record(file, i)->Site == 0) != older) return FALSE;
+    return IS(file, at, BC250_ACCESS_RANGE, 0, 0x880000000ull, 0x10000000) &&
+           IS(file, at + 1, BC250_ACCESS_RANGE, 0, 0xFE600000, 0x200000) && IS(file, at + 2, BC250_ACCESS_RANGE, 0, third, 0x80000);
+}
+static void StartAndStop(BODY body) { startBody = body; CHECK(Start() == STATUS_SUCCESS); startBody = NULL; AccessStopDevice(NULL); }
+static void RangesOfTheLastStart(void)
+{
+    CM_RESOURCE_LIST before = resources;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR* d = resources.List[0].PartialResourceList.PartialDescriptors;
+    unsigned i;
+
+    ForgetFiles();
+    StartAndStop(AskRanges);
+    CHECK(files[0].Head.Records == 3 && HasRanges(0, 0, BAR5, FALSE));
+    CHECK(files[1].Head.Records == 3 && HasRanges(1, 0, BAR5, TRUE));
+    d[3].Start = BAR5 + 0x100000;                   /* Windows moved one of them. The file of the start has both */
+    StartAndStop(AskRanges);
+    CHECK(files[2].Head.Records == 6 && HasRanges(2, 0, BAR5, TRUE) && HasRanges(2, 3, BAR5 + 0x100000, FALSE));
+    CHECK(files[3].Head.Records == 3 && HasRanges(3, 0, BAR5 + 0x100000, TRUE));
+    informationAnswer = STATUS_UNSUCCESSFUL;        /* no answer of Windows: the ones from before stay */
+    StartAndStop(AskRanges);
+    informationAnswer = STATUS_SUCCESS;
+    CHECK(files[4].Head.Records == 3 && files[5].Head.Records == 3 && HasRanges(5, 0, BAR5 + 0x100000, TRUE));
+    for (i = 0; i < BC250_ACCESS_RANGES + 1; i++) { d[i].Type = CmResourceTypeMemory; d[i].Start = i << 20; d[i].Length = 16; }
+    resources.List[0].PartialResourceList.Count = i;    /* one more than the table holds */
+    StartAndStop(AskRanges);
+    CHECK(files[6].Head.Records == 3 + i && files[7].Head.Records == BC250_ACCESS_RANGES);
+    CHECK(IS(7, BC250_ACCESS_RANGES - 1, BC250_ACCESS_RANGE, 0, (BC250_ACCESS_RANGES - 1) << 20, 16));
+    resources = before; g_Access.Ranges = 0;
 }
 
 /* A read that failed or came short keeps its extent, and never the old content of the buffer. */
@@ -640,7 +685,8 @@ static void Failures(void)
     CHECK(Start() == STATUS_SUCCESS && storesTotal == 5 && fileCount == 0);
     CHECK(strstr(lastLog, "access: no recording of start") != NULL);
     poolFails = FALSE; stopBody = Unmap; AccessStopDevice(NULL); stopBody = NULL;
-    CHECK(fileCount == 1);
+    CHECK(fileCount == 1 && files[0].Head.Records == 7 && HasRanges(0, 0, BAR5, TRUE));     /* and it knows the ranges */
+    g_Access.Ranges = 0;
 }
 
 /* The clock of Windows stands still between two of its interrupts, and it stands still here at all times. So the recordings
@@ -999,6 +1045,7 @@ int main(void)
     EachForm();
     WithoutThread();
     LiveMappings();
+    RangesOfTheLastStart();
     ReadsThatFail();
     ForeignStart();
     Nested();

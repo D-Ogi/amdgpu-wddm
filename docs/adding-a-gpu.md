@@ -93,7 +93,7 @@ Use it also to prove that a first start writes nothing outside of its list.
 - The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
 - Read the lines of the driver log with the prefix `access:`. They tell if a file is missing or is not complete. The table after this list gives the causes.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
-- Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
+- Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. A register has the same form in the files of all calls, for example `BAR5+0x1234`. For a refused device, use `--none`.
 - The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`. It ignores the stalls and the sleeps, because their number depends on the time. The option `--waits` compares the ones outside of a poll too.
 - Delete the value and the files after the trial. The driver does not delete them.
