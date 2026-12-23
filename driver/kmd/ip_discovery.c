@@ -134,15 +134,17 @@ static const char* CheckImage(BC250_IP_TABLE* Table)
     binary_header head;
 
     memcpy(&head, Table->Image, sizeof(head));
+    if (head.version_major == 2u) list = sizeof(binary_header_v2);
+    else if (head.version_major > 2u) return "the version of the image";
+    if (head.binary_size > sizeof(Table->Image) || head.binary_size < (head.version_major == 2u ? list : summed))
+        return "the length of the image";
+    if (Sum(Table->Image + summed, head.binary_size - summed) != head.binary_checksum) return "the checksum of the image";
+    Table->Bytes = head.binary_size;
     if (head.version_major == 2u) {
         binary_header_v2 second;
         memcpy(&second, Table->Image, sizeof(second));
-        list = sizeof(second);
         tables = second.num_tables;
-    } else if (head.version_major > 2u) return "the version of the image";
-    if (head.binary_size > sizeof(Table->Image) || head.binary_size < summed) return "the length of the image";
-    if (Sum(Table->Image + summed, head.binary_size - summed) != head.binary_checksum) return "the checksum of the image";
-    Table->Bytes = head.binary_size;
+    }
 
     /* Linux checks these four, and an offset of zero says that the table is not there. The tables behind them have no
      * reader in this driver. */

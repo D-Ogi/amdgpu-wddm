@@ -330,6 +330,18 @@ static void TestForms(void)
     CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_DAMAGED && g_Table.Count == 0);
     Build(3u, 0, 1u, 1u, 1u); Put16(image + 10, 20u); SealImage(image);
     CHECK(Refused("the list of tables ends behind the end of the image"));
+    /* A version-2 header is 16 bytes; a shorter image must fail on length without reading num_tables behind binary_size. */
+    {
+        static const unsigned shortSizes[] = { 10u, 12u, 13u, 15u };
+        unsigned s;
+        for (s = 0; s < sizeof(shortSizes) / sizeof(shortSizes[0]); s++) {
+            unsigned char copy[BC250_IP_IMAGE_BYTES];
+            Build(3u, 0, 1u, 1u, 1u); Put16(image + 10, shortSizes[s]); SealImage(image);
+            memcpy(copy, image, sizeof(copy));
+            CHECK(Refused("the length of the image"));
+            CHECK(SameWithOtherTail(copy));
+        }
+    }
 }
 
 /* Random damage with right checksums: the reader gives an answer, never reads behind the end, and a good answer has only
