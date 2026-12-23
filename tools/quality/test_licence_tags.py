@@ -257,6 +257,29 @@ class OurFileWithAForeignBlock(unittest.TestCase):
         out = apply_bytes(raw, "mixed", "block_c", MAIN, record=record).decode()
         self.assertIn(f"SPDX-License-Identifier: MIT AND {POLYFORM}", out)
 
+    def test_our_part_of_such_a_file_names_the_licensor(self):
+        """The notice of the other author says nothing about the part that is ours."""
+        raw = b"/* Copyright 2016 AMD\n * SPDX-License-Identifier: MIT\n */\nint a;\n"
+        record = a_record("mixed", "added")
+        out = apply_bytes(raw, "mixed", "block_c", MAIN, record=record).decode()
+        self.assertIn("Copyright 2016 AMD", out)
+        self.assertIn(f"/* {OWN} */", out)
+        self.assertLess(out.index("Copyright 2016 AMD"), out.index(OWN))
+        self.assertLess(out.index(OWN), out.index("SPDX-License-Identifier: MIT AND"))
+
+    def test_our_part_of_a_file_with_no_other_licence_names_the_licensor(self):
+        raw = b"/* The order of the fields follows the Linux driver. */\nint a;\n"
+        out = apply_bytes(raw, "mixed", "block_c", MAIN,
+                          record=a_record("mixed", "added")).decode()
+        self.assertIn(f"/* {OWN} */", out)
+        self.assertIn("follows the Linux driver", out)
+
+    def test_a_file_of_class_mixed_without_the_copyright_line_fails(self):
+        raw = f"/* SPDX-License-Identifier: MIT AND {POLYFORM} */\nint a;\n".encode()
+        out = report_of(raw, "mixed", "block_c", MAIN, record=a_record("mixed", "added"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("copyright line", out[0])
+
 
 class SecondRun(unittest.TestCase):
     def test_a_second_run_changes_nothing_for_a_file_of_ours(self):
@@ -401,6 +424,135 @@ class Check(unittest.TestCase):
         raw = ((b"int a;\n" * (lt.HEAD_LINES + 1))
                + f"/* SPDX-License-Identifier: {POLYFORM} */\n".encode())
         self.assertEqual(len(report_of(raw, "ours", "block_c")), 1)
+
+
+class AGrantWithOtherLineBreaks(unittest.TestCase):
+    """The author of a file broke the lines of the MIT grant where the file needed it.
+
+    The grant is the licence of that author, and a file that holds it must state MIT beside our
+    licence. A comparison of whole lines misses the grant of such a file and the file then states
+    our licence alone over the text of somebody else.
+    """
+
+    WRAPPED = (
+        "/*\n * Copyright 2020 Intel Corporation\n *\n"
+        " * Permission is hereby granted, free of charge, to any person obtaining a\n"
+        " * copy of this software and associated documentation files (the\n"
+        " * \"Software\"), to deal in the Software without restriction, including\n"
+        " * without limitation the rights to use, copy, modify, merge, publish,\n"
+        " * distribute, sub license, and/or sell copies of the Software, and to\n"
+        " * permit persons to whom the Software is furnished to do so, subject to\n"
+        " * the following conditions:\n */\n"
+    )
+
+    def test_the_file_takes_the_joint_expression(self):
+        raw = (f"/* SPDX-License-Identifier: {POLYFORM} */\n" + self.WRAPPED + "void f(void);\n"
+               ).encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, record=a_record("mixed", "added"),
+                          path="a.c").decode()
+        self.assertIn(f"MIT AND {POLYFORM}", out)
+        self.assertIn("Copyright 2020 Intel Corporation", out)
+        self.assertIn(OWN, out)
+
+    def test_the_expression_and_our_line_go_under_the_notice(self):
+        raw = (f"/* SPDX-License-Identifier: {POLYFORM} */\n" + self.WRAPPED + "void f(void);\n"
+               ).encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, record=a_record("mixed", "added"),
+                          path="a.c").decode()
+        lines = out.split("\n")
+        notice = next(index for index, line in enumerate(lines) if "Intel Corporation" in line)
+        self.assertLess(notice, lines.index(f"/* {OWN} */"))
+        self.assertLess(notice, next(index for index, line in enumerate(lines)
+                                     if "SPDX-License-Identifier" in line))
+
+    def test_the_check_refuses_an_identifier_over_the_notice(self):
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: MIT AND {POLYFORM} */\n"
+               + self.WRAPPED + "void f(void);\n").encode()
+        out = report_of(raw, "mixed", "block_c", MESA, record=a_record("mixed", "added"),
+                        path="a.c")
+        self.assertEqual(len(out), 1)
+        self.assertIn("over the notice", out[0])
+
+    def test_the_check_refuses_our_identifier_alone_on_such_a_file(self):
+        raw = (f"/* SPDX-License-Identifier: {POLYFORM} */\n" + self.WRAPPED + "void f(void);\n"
+               ).encode()
+        out = report_of(raw, "mixed", "block_c", MESA, record=a_record("mixed", "added"),
+                        path="a.c")
+        self.assertEqual(len(out), 1)
+        self.assertIn("MIT AND", out[0])
+
+
+class ANoticeUnderTheHeaderOfTheAuthor(unittest.TestCase):
+    """A file of the original can carry a line of code over the header of its author."""
+
+    def test_the_change_notice_goes_under_the_header_and_not_over_the_file(self):
+        raw = ("#include \"util/bootstrap.h\"\n/*\n * Copyright 2020 Intel Corporation\n"
+               " * SPDX-License-Identifier: MIT\n */\nvoid f(void);\n").encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, path="a.c").decode()
+        lines = out.split("\n")
+        self.assertTrue(lines[0].startswith("#include"))
+        self.assertLess(lines.index(" */"), next(
+            index for index, line in enumerate(lines) if "Changes for Nagi" in line))
+
+    def test_no_blank_line_stays_at_the_start_of_the_file(self):
+        raw = ("/* Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm "
+               "Noncommercial License 1.0.0, see NOTICE. */\n\n#include \"util/bootstrap.h\"\n"
+               "/*\n * Copyright 2020 Intel Corporation\n * SPDX-License-Identifier: MIT\n */\n"
+               "void f(void);\n").encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, path="a.c").decode()
+        self.assertTrue(out.startswith("#include"))
+        self.assertEqual(out.count("Changes for Nagi"), 1)
+
+    def test_a_header_that_stands_first_keeps_the_notice_under_it(self):
+        raw = ("/*\n * Copyright 2020 Intel Corporation\n * SPDX-License-Identifier: MIT\n */\n"
+               "void f(void);\n").encode()
+        out = apply_bytes(raw, "mixed", "block_c", MESA, path="a.c").decode()
+        lines = out.split("\n")
+        self.assertLess(lines.index(" */"), next(
+            index for index, line in enumerate(lines) if "Changes for Nagi" in line))
+
+
+class TwoCommentFormsInOneFile(unittest.TestCase):
+    """A C file holds both comment forms, and the tool must read the region to the end of it.
+
+    The project wrote its first licence lines as `//` comments. The lines of today are `/* */`
+    blocks, and a region that stops at the first `//` line leaves the old identifier in the file,
+    under the new one. The file then states two licences and a reader cannot tell which holds.
+    """
+
+    def test_an_old_identifier_in_the_other_comment_form_goes(self):
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+               "// SPDX-License-Identifier: MIT\n#pragma once\n").encode()
+        out = apply_bytes(raw, "ours", "block_c", path="a.h").decode()
+        self.assertEqual(out.count("SPDX-License-Identifier:"), 1)
+        self.assertIn(POLYFORM, out)
+        self.assertIn("#pragma once", out)
+
+    def test_such_a_file_fails_the_check(self):
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+               "// SPDX-License-Identifier: MIT\n#pragma once\n").encode()
+        out = report_of(raw, "ours", "block_c", path="a.h")
+        self.assertEqual(len(out), 1)
+        self.assertIn("MIT", out[0])
+
+    def test_a_licence_line_in_a_string_of_a_generator_is_not_a_second_licence(self):
+        raw = (f"# Copyright (c) 2026 D-Ogi\n# SPDX-License-Identifier: {POLYFORM}\n"
+               "\"\"\"A generator.\"\"\"\n\nBANNER = \"\"\"\\\n"
+               "/* SPDX-License-Identifier: MIT */\n\"\"\"\n").encode()
+        self.assertEqual(report_of(raw, "ours", "hash", path="a.py"), [])
+
+    def test_a_sentence_that_holds_the_words_of_an_identifier_is_not_one(self):
+        raw = (f"# Copyright (c) 2026 D-Ogi\n# SPDX-License-Identifier: {POLYFORM}\n"
+               f"# SPDX-License-Identifier: {POLYFORM}. A file of Mesa keeps the notice of its\n"
+               "# author.\n").encode()
+        self.assertEqual(report_of(raw, "ours", "hash", path="a.toml"), [])
+
+    def test_a_comment_line_that_is_not_a_licence_line_stays(self):
+        raw = (f"/* {OWN} */\n/* SPDX-License-Identifier: {POLYFORM} */\n"
+               "// Optional trailer of the caps blob.\n#pragma once\n").encode()
+        out = apply_bytes(raw, "ours", "block_c", path="a.h").decode()
+        self.assertIn("// Optional trailer of the caps blob.", out)
+        self.assertEqual(out.count("SPDX-License-Identifier:"), 1)
 
 
 class Patterns(unittest.TestCase):
@@ -585,6 +737,57 @@ class Submodules(unittest.TestCase):
             self.assertIn("no submodule", lt.submodule_text(str(root)))
 
 
+class Annotations(unittest.TestCase):
+    """What an annotation of REUSE.toml must say about a file whose bytes cannot change.
+
+    Such a file carries no comment, so the annotation is the whole statement: the licence of its
+    class, the licensor, and the dates of our changes where the file is one of another project.
+    """
+
+    def report(self, note, config=MAIN, record=None, path="data.json"):
+        return lt.annotation_report(path, note, config, DATA, record or a_record("ours"))
+
+    def an_annotation(self, identifier, copyright_text="2026 D-Ogi"):
+        return {"paths": ["data.json"], "copyright": copyright_text, "identifier": identifier}
+
+    def test_a_correct_annotation_passes(self):
+        self.assertEqual(self.report(self.an_annotation(POLYFORM)), [])
+
+    def test_a_choice_of_two_licences_fails(self):
+        """The one fault of dxil-spirv: an annotation that leaves the licence to the reader."""
+        out = self.report(self.an_annotation(f"{LGPL} OR {POLYFORM}"), VKD3D)
+        self.assertEqual(len(out), 1)
+        self.assertIn("and not", out[0])
+        self.assertIn(LGPL, out[0])
+
+    def test_an_annotation_that_does_not_name_the_licensor_fails(self):
+        out = self.report(self.an_annotation(POLYFORM, "2026 somebody"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("SPDX-FileCopyrightText", out[0])
+
+    def test_a_changed_file_of_another_project_needs_the_dates(self):
+        record = a_record("mixed", "changed")
+        out = self.report(self.an_annotation(LGPL, "2026 D-Ogi"), VKD3D, record)
+        self.assertEqual(len(out), 1)
+        self.assertIn("2026-10-01 to 2026-12-20", out[0])
+
+    def test_such_a_file_passes_with_the_dates_in_the_annotation(self):
+        record = a_record("mixed", "changed")
+        note = self.an_annotation(LGPL, "Changes for Nagi (amdgpu-wddm), 2026-10-01 to "
+                                        "2026-12-20: Copyright (c) 2026 D-Ogi.")
+        self.assertEqual(self.report(note, VKD3D, record), [])
+
+    def test_an_annotation_of_a_file_of_another_author_alone_fails(self):
+        out = self.report(self.an_annotation(POLYFORM), MAIN, a_record("foreign"))
+        self.assertEqual(len(out), 1)
+        self.assertIn("no content of ours", out[0])
+
+    def test_a_path_with_no_annotation_at_all_fails(self):
+        out = self.report(None)
+        self.assertEqual(len(out), 1)
+        self.assertIn("no annotation", out[0])
+
+
 class Gate(unittest.TestCase):
     """The gate controls of quick.ps1, on a small repository that the test makes."""
 
@@ -686,6 +889,33 @@ class Gate(unittest.TestCase):
                            stdout=subprocess.DEVNULL)
             self.assertEqual(self.check(root), 1)
 
+    def test_an_annotation_that_leaves_the_licence_to_the_reader_fails(self):
+        """The whole gate, not the reader alone: only the expression of the annotation changes."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            text = (root / "REUSE.toml").read_text(encoding="utf-8")
+            (root / "REUSE.toml").write_text(
+                text.replace(f'"{POLYFORM}"', f'"{POLYFORM} OR MIT"'), encoding="utf-8"
+            )
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            said = io.StringIO()
+            with contextlib.redirect_stdout(said):
+                code = self.check(root)
+            self.assertEqual(code, 1)
+            self.assertIn("data.json", said.getvalue())
+
+    def test_an_annotation_without_the_licensor_fails(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.repository(temp)
+            text = (root / "REUSE.toml").read_text(encoding="utf-8")
+            (root / "REUSE.toml").write_text(
+                text.replace('"2026 D-Ogi"', '"2026 the authors"'), encoding="utf-8"
+            )
+            subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
+                           stdout=subprocess.DEVNULL)
+            self.assertEqual(self.check(root), 1)
+
     def test_an_entry_of_reuse_toml_without_a_file_fails(self):
         with tempfile.TemporaryDirectory() as temp:
             root = self.repository(temp)
@@ -738,6 +968,7 @@ class Gate(unittest.TestCase):
             golden.write_text("static const int data[] = { 1, 2 };\n", encoding="utf-8")
             with (root / "REUSE.toml").open("a", encoding="utf-8") as handle:
                 handle.write('\n[[annotations]]\npath = ["golden.h"]\n'
+                             'SPDX-FileCopyrightText = "2026 D-Ogi"\n'
                              f'SPDX-License-Identifier = "{POLYFORM}"\n')
             subprocess.run(("git", "-C", str(root), "add", "-A"), check=True,
                            stdout=subprocess.DEVNULL)

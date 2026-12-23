@@ -47,10 +47,12 @@ efi_tpm = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"
 # `starts` names the line beginnings that belong to the leading comment region of such a file. The
 # tool reads that region to find where its own lines go, and never changes a line of it.
 
+# A C file can hold both comment forms. The region must reach over a `//` line as well, or an old
+# identifier under the lines of today stays in the file and the file states two licences.
 [style.block_c]
 prefix = "/* "
 suffix = " */"
-starts = ["/*", "*"]
+starts = ["/*", "*", "//"]
 
 [style.line_cpp]
 prefix = "// "
@@ -235,6 +237,17 @@ THE SOFTWARE.
 required_notice_1 = "Required Notice: This product contains Nagi (amdgpu-wddm) by D-Ogi, https://github.com/D-Ogi/amdgpu-wddm. Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0"
 required_notice_2 = "Required Notice: Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project."
 engine_notice = "This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later."
+
+# D020 C1 in a fork under the GNU LGPL. The contact is information and not a condition: the GNU LGPL
+# 2.1 permits no further restriction, and this project adds none to the files of such a fork.
+lgpl_contact = '''
+Contact
+
+The changes of D-Ogi in this fork are under the GNU Lesser General Public License, version 2.1 or later, and carry no
+other condition. Other parts of the driver project are under the PolyForm Noncommercial License 1.0.0, which does not
+reach the files of this fork. The GitHub profile of the author, https://github.com/D-Ogi, answers a question about a
+paid license for those other parts. The project has no mail address.
+'''
 
 # P008 r3, part B, the scope text at the start of the NOTICE of a fork under the project licence.
 fork_scope = '''
@@ -584,6 +597,10 @@ changes of D-Ogi. That covers every release up to and including tester.39v10. Th
 that adds this file.
 
 Patches that another person sent to this fork and that Mesa already has keep their MIT terms.
+
+{media_permission}
+
+{name_and_marks}
 '''
 
 [notice.dxvk]
@@ -608,6 +625,10 @@ version says that it is changed. A file that holds no content of D-Ogi is unchan
 Revision f24e49d1fa5a0e3b6c9068d3506302305eafd0e8 and every earlier revision keep the zlib terms for the changes of
 D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
 this file.
+
+{media_permission}
+
+{name_and_marks}
 '''
 
 [notice.vkd3d-proton]
@@ -630,6 +651,8 @@ format holds no comment, such as strict JSON, has that line in the file <name>.l
 The LGPL gives you rights that no other license of this project takes away. You may replace
 amdgpu_wddm_vkd3d.dll with a changed version of this engine. The main repository of Nagi states the same permission
 for the files that load the engine.
+
+{lgpl_contact}
 
 {notice2}
 '''
@@ -658,6 +681,8 @@ Revision 8894a8c60440fcbd02c7ee313ba2cd3f230dc03b and every earlier revision kee
 D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
 this file.
 
+{lgpl_contact}
+
 {notice2}
 '''
 
@@ -679,7 +704,13 @@ of D-Ogi and one SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0, and LICE
 that text. A file of dxbc-spirv with changes of D-Ogi keeps the notice and the license of its author, with one line
 under them that names the changes.
 
+{submodules}
+
 Revision 9e65e4e87e4b0fab2fdd5a32fca394ff735a75b2 and every earlier revision keep the MIT terms for the changes of
 D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
 this file.
+
+{media_permission}
+
+{name_and_marks}
 '''

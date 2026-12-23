@@ -391,10 +391,34 @@ def foreign_licence(lines: list[str], start: int, end: int, text: str, data: dic
             parts = [part for part in said.split(" AND ") if part not in mine]
             if parts:
                 return " AND ".join(parts)
-    grant = mit_grant_lines(data)
-    if grant and grant[0].strip() in text:
+    if holds_mit_grant(text, data):
         return "MIT"
     return ""
+
+
+def plain_words(text: str) -> str:
+    """The text of a comment without its marks, its line breaks and its case."""
+    out = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        word = line.strip()
+        for mark in ("/*", "*/", "//", "<!--", "-->", "@rem", "#", ";", "*"):
+            while word.startswith(mark):
+                word = word[len(mark):].strip()
+            while word.endswith(mark):
+                word = word[: -len(mark)].strip()
+        out.append(word)
+    return " ".join(" ".join(out).lower().split())
+
+
+# The start of the MIT grant, which every version of it holds in the same words. The lines of a
+# grant break where the file of its author broke them, so the comparison reads words and not lines.
+GRANT_PROBE = 120
+
+
+def holds_mit_grant(text: str, data: dict) -> bool:
+    """Does the text carry the MIT permission grant, however its lines are broken?"""
+    grant = plain_words(data["text"]["mit"]["grant"])
+    return bool(grant) and grant[:GRANT_PROBE] in plain_words(text)
 
 
 def form_of(kind: str, record: dict) -> str:
@@ -421,6 +445,11 @@ def rewrite(raw: bytes, kind: str, style: dict, config: dict, data: dict, path: 
 
     start = prologue_length(lines, style)
     lines = strip_our_block(lines, start, config, data, style)
+    # The line of an earlier run can be the first line of the file, with a blank line under it. The
+    # removal of that line leaves the blank line at the start of the file, where it was never part
+    # of the file of its author.
+    while len(lines) > 1 and not lines[0].strip() and raw[:1] not in (b"\n", b"\r"):
+        del lines[0]
     start = prologue_length(lines, style)
     end = region_end(lines, start, style)
     form = form_of(kind, record)
@@ -430,28 +459,117 @@ def rewrite(raw: bytes, kind: str, style: dict, config: dict, data: dict, path: 
         # ours for its terms, and the comment that names where a part of it comes from stays.
         form = "identifier"
 
+    own = config.get("own_copyright", "")
     if form == "change-line":
-        lines = put_block(lines, end, [change_line(config, record, path)], style)
+        at = notice_end(lines, start, end, style, own.split()[-1] if own else "D-Ogi")
+        lines = put_block(lines, at, [change_line(config, record, path)], style)
     elif form == "expression":
         other = foreign_licence(lines, start, end, raw.decode("utf-8", "replace"), data, record)
-        lines = put_identifier(lines, start, end, f"{other} AND {identifier}", style, "end")
+        # The notice of the other author stays first and our line stands under it, over the
+        # expression that names both licences. Without it the file says that a part of it is ours
+        # and never says whose part that is. A line of ours over that notice is a line that states
+        # the terms of this project over the name of somebody else, so it goes down with the rest.
+        name = own.split()[-1] if own else "D-Ogi"
+        under = author_block_end(lines, start, end, name, style)
+        if under > start:
+            lines, under = drop_our_copyright(lines, start, under, name, style)
+            end = region_end(lines, start, style)
+        lines = put_identifier(lines, start, end, f"{other} AND {identifier}", style, "end", under)
+        if own:
+            lines = put_own_copyright(lines, start, region_end(lines, start, style), own, style)
     else:
         if kind == "ours":
             lines = strip_mit_grant(lines, start, end, style, mit_grant_lines(data))
             end = region_end(lines, start, style)
         lines = put_identifier(lines, start, end, identifier, style)
-        own = config.get("own_copyright", "")
-        if own and kind == "ours":
-            end = region_end(lines, start, style)
-            name = own.split()[-1]
-            seen = any("Copyright" in lines[index] and name in lines[index]
-                       for index in range(start, end))
-            if not seen:
-                at = next((index for index in range(start, end) if TAG in lines[index]), start)
-                lines.insert(at, comment(style, own))
+        if own:
+            lines = put_own_copyright(lines, start, region_end(lines, start, style), own, style)
 
     doc.lines = lines
     return doc.to_bytes()
+
+
+def notice_end(lines: list[str], start: int, end: int, style: dict, own_name: str) -> int:
+    """Where the notice of a change goes: under the header of the author of the file.
+
+    The header of that author is normally the leading comment region. A file can carry a line of
+    code over it, and then the region at the start of the file is not the header. Our notice must
+    still stand under the header and never over it, so the tool looks for the first comment block
+    of the head of the file that names an author.
+    """
+    def names_author(block: list[str]) -> bool:
+        return any("Copyright" in line and own_name not in line for line in block)
+
+    if names_author(lines[start:end]):
+        return end
+    index = end
+    while index < min(len(lines), HEAD_LINES):
+        if not is_comment(lines[index], style):
+            index += 1
+            continue
+        stop = index
+        while stop < len(lines) and is_comment(lines[stop], style):
+            stop += 1
+        if names_author(lines[index:stop]):
+            return stop
+        index = stop
+    return end
+
+
+def last_author_line(lines: list[str], start: int, end: int, name: str, style: dict) -> int:
+    """The last line of the region that names an author who is not us, or -1."""
+    last = -1
+    for index in range(start, min(end, len(lines))):
+        line = lines[index]
+        if is_comment(line, style) and "Copyright" in line and name not in line:
+            last = index
+    return last
+
+
+def author_block_end(lines: list[str], start: int, end: int, name: str, style: dict) -> int:
+    """Where the comment that names the other author ends.
+
+    Our licence lines stand under the whole comment of that author, the permission grant of it
+    included. They never break it in two, so the end of the comment is the end of the lines that
+    the tool can write over.
+    """
+    last = last_author_line(lines, start, end, name, style)
+    if last < 0:
+        return start
+    stop = last + 1
+    while stop < len(lines) and is_comment(lines[stop], style):
+        stop += 1
+    return stop
+
+
+def drop_our_copyright(lines: list[str], start: int, under: int, name: str,
+                       style: dict) -> tuple[list[str], int]:
+    """Remove our copyright line where it stands over the notice of the other author."""
+    out = []
+    moved = under
+    for index, line in enumerate(lines):
+        if (start <= index < under and is_comment(line, style)
+                and "Copyright" in line and name in line):
+            moved -= 1
+            continue
+        out.append(line)
+    return out, moved
+
+
+def put_own_copyright(lines: list[str], start: int, end: int, own: str, style: dict) -> list[str]:
+    """Our copyright line in the leading region, over the licence identifier.
+
+    A file of ours and a file of ours that carries a block of another author both name the licensor,
+    because a file travels alone and the identifier alone does not say who gives the licence. The
+    notice of the other author keeps its place above.
+    """
+    name = own.split()[-1]
+    if any("Copyright" in lines[index] and name in lines[index] for index in range(start, end)):
+        return lines
+    at = next((index for index in range(start, end) if TAG in lines[index]), start)
+    lines = list(lines)
+    lines.insert(at, comment(style, own))
+    return lines
 
 
 def put_block(lines: list[str], at: int, texts: list[str], style: dict,
@@ -469,13 +587,27 @@ def put_block(lines: list[str], at: int, texts: list[str], style: dict,
 
 
 def put_identifier(lines: list[str], start: int, end: int, identifier: str, style: dict,
-                   where: str = "start") -> list[str]:
+                   where: str = "start", under: int | None = None) -> list[str]:
     """One identifier line in the leading region: the first one takes the value, the rest go.
 
     A file without such a line gets one. The licence of a file of ours stands at its start, and
     the expression of a file that carries a block of another author stands under the notice of
-    that author.
+    that author. `under` is the line of the region where that notice ends: an identifier over it
+    does not stay there, because the file would state the terms over the name of its author.
     """
+    if under is not None and under > start:
+        tagged = [index for index in range(start, end) if TAG in lines[index]]
+        keep = [index for index in tagged if index >= under]
+        drop = [index for index in tagged if index < under]
+        lines = list(lines)
+        if keep:
+            lines[keep[0]] = set_identifier(lines[keep[0]], identifier)
+            for index in sorted(keep[1:] + drop, reverse=True):
+                del lines[index]
+            return lines
+        for index in reversed(drop):
+            del lines[index]
+        return put_block(lines, under - len(drop), [f"{TAG} {identifier}"], style, blank=False)
     tagged = [index for index in range(start, end) if TAG in lines[index]]
     if not tagged:
         at = end if where == "end" else start
@@ -485,6 +617,60 @@ def put_identifier(lines: list[str], start: int, end: int, identifier: str, styl
     for index in reversed(tagged[1:]):
         del lines[index]
     return lines
+
+
+# A document names a licence to tell the reader about it, and a script that writes a licence line
+# holds that line in a string. Neither states the licence of the file that holds it.
+PROSE_SUFFIXES = (".md", ".rst", ".txt", ".html")
+# A word of an SPDX expression: a licence name, a reference to one, or a version of it.
+EXPRESSION_WORD = re.compile(r"[A-Za-z0-9.+-]+")
+
+
+def stale_identifier(text: str, path: str, said: str) -> str:
+    """An identifier further down the file that does not agree with the one at its start.
+
+    A file states its licence once. A second identifier deeper in the file is what is left of an
+    earlier licence of the project, or of a block that came from another file, and a reader cannot
+    tell which of the two holds. The tool writes in the leading region only, so it reports such a
+    line and a person removes it.
+    """
+    if path.endswith(PROSE_SUFFIXES):
+        return ""
+    quoted = 0
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if TAG not in line:
+            quoted += line.count('"""') + line.count("'''")
+            continue
+        before = line.split(TAG, 1)[0]
+        if "'" in before or '"' in before or quoted % 2:
+            # A script that writes a licence line for the files it generates holds that line in a
+            # string. The line states the licence of the output and not of the script.
+            quoted += line.count('"""') + line.count("'''")
+            continue
+        value = tag_value(line)
+        if value and value != said and is_expression(value):
+            return value
+    return ""
+
+
+def is_expression(value: str) -> bool:
+    """Is this the value of an identifier line, and not a sentence that holds those words?
+
+    A document of this project writes the words of an identifier in prose, and so does the data file
+    of this tool. An SPDX expression is a list of licence names with AND, OR and WITH between them,
+    and nothing else.
+    """
+    words = value.replace("(", " ").replace(")", " ").split()
+    if not words or len(words) > 8:
+        return False
+
+    def licence_name(word: str) -> bool:
+        # Every licence identifier carries a capital letter or a digit: MIT, Zlib, Apache-2.0,
+        # LGPL-2.1-or-later. A word of plain lowercase letters belongs to a sentence.
+        return bool(EXPRESSION_WORD.fullmatch(word)) and any(
+            letter.isupper() or letter.isdigit() for letter in word)
+
+    return all(word in ("AND", "OR", "WITH") or licence_name(word) for word in words)
 
 
 def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, path: str,
@@ -516,6 +702,9 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
             if TAG in line and says_our_licence(tag_value(line), data):
                 return ["a file of the original carries an identifier of ours under its notice"]
         return []
+    own = config.get("own_copyright", "")
+    name = own.split()[-1] if own else ""
+    named = any("Copyright" in line and name in line for line in head) if name else True
     if form == "expression":
         doc = Lines(raw)
         start = prologue_length(doc.lines, style)
@@ -527,6 +716,15 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
             if want not in said:
                 return [f"the identifier is {said[0]!r} and not {want!r}" if said
                         else f"no licence identifier in the first {HEAD_LINES} lines"]
+            if not named:
+                return [f"no copyright line of ours in the first {HEAD_LINES} lines"]
+            stale = stale_identifier(text, path, want)
+            if stale:
+                return [f"the file states {stale!r} further down and {want!r} at its start"]
+            author = last_author_line(doc.lines, start, end, name or "D-Ogi", style)
+            first = next((index for index in range(start, end) if TAG in doc.lines[index]), None)
+            if author >= 0 and first is not None and first < author:
+                return ["the licence identifier stands over the notice of the other author"]
             return []
     found = [line for line in head if TAG in line]
     if not found:
@@ -534,11 +732,13 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
     said = tag_value(found[0])
     if said != identifier:
         return [f"the identifier is {said!r} and not {identifier!r}"]
-    own = config.get("own_copyright", "")
-    if own and kind == "ours":
-        name = own.split()[-1]
-        if not any("Copyright" in line and name in line for line in head):
-            return [f"no copyright line of ours in the first {HEAD_LINES} lines"]
+    stale = stale_identifier(text, path, said)
+    if stale:
+        return [f"the file states {stale!r} further down and {said!r} at its start"]
+    # A file of ours and a file of ours with a block of another author both name the licensor. A
+    # file of the original with a change line of ours is named in that line and needs nothing more.
+    if not named:
+        return [f"no copyright line of ours in the first {HEAD_LINES} lines"]
     return []
 
 
@@ -546,16 +746,89 @@ def file_report(raw: bytes, kind: str, style: dict, config: dict, data: dict, pa
 # REUSE.toml
 # ---------------------------------------------------------------------------
 
-def reuse_paths(tree: Path) -> list[str]:
+def reuse_annotations(tree: Path) -> list[dict]:
+    """Every annotation of REUSE.toml: its paths, its copyright text and its licence.
+
+    A file whose bytes cannot change says nothing about itself, so the annotation says it all. The
+    check reads the three statements, not the paths alone: a licence that is not the licence of the
+    class, a copyright text that does not name the licensor, and a changed file of another project
+    without the dates of our changes are each a fault that the paths alone cannot show.
+    """
     path = tree / "REUSE.toml"
     if not path.exists():
         return []
     data = tomllib.loads(path.read_text(encoding="utf-8"))
-    out: list[str] = []
+    out: list[dict] = []
     for entry in data.get("annotations", []):
         value = entry.get("path", [])
-        out.extend([value] if isinstance(value, str) else list(value))
+        out.append({
+            "paths": [value] if isinstance(value, str) else list(value),
+            "copyright": str(entry.get("SPDX-FileCopyrightText", "")),
+            "identifier": str(entry.get("SPDX-License-Identifier", "")),
+        })
     return out
+
+
+def reuse_paths(tree: Path) -> list[str]:
+    """Every path that an annotation of REUSE.toml names."""
+    return [path for note in reuse_annotations(tree) for path in note["paths"]]
+
+
+def annotation_of(annotations: list[dict], path: str) -> dict | None:
+    """The annotation that covers one path, or None."""
+    for note in annotations:
+        if matches_any(path, note["paths"]):
+            return note
+    return None
+
+
+def annotation_report(path: str, note: dict | None, config: dict, data: dict,
+                      record: dict | None) -> list[str]:
+    """The reasons why the annotation of one declared file fails `check`.
+
+    A file whose content the scan cannot read, a compiled binary of a test, has no class. The
+    annotation of such a file is read for the licensor alone: without a class there is nothing to
+    compare the licence with, and the tool never decides a class by itself.
+    """
+    if note is None:
+        return ["REUSE.toml holds no annotation for it"]
+    own = config.get("own_copyright", "")
+    name = own.split()[-1] if own else ""
+    if record is None:
+        if name and name not in note["copyright"]:
+            return [f"the annotation does not name {name} in SPDX-FileCopyrightText"]
+        return []
+    kind = record["class"]
+    said = note["identifier"]
+    if kind == "foreign":
+        if says_our_licence(said, data):
+            return [f"the annotation gives it {said!r}, and the file holds no content of ours"]
+        return []
+    want = identifier_of(config, data, path)
+    other = str(record.get("licence", "")) if kind == "mixed" else ""
+    if other:
+        want = f"{other} AND {want}"
+    if kind == "mixed" and not other:
+        # The classification names no licence of the other project, because the file of that
+        # project names none itself: DXVK states its licence once, in LICENSE. The annotation may
+        # then name that licence beside ours, and the tool does not invent the name. What it does
+        # refuse is a choice: every licence of such a file holds at the same time.
+        parts = [part.strip() for part in said.split(" AND ")]
+        if " OR " in said or want not in parts:
+            return [f"the annotation says the licence is {said!r}, and a file of this class states "
+                    f"{want!r} alone or together with the licence of the other project"]
+    elif said != want:
+        return [f"the annotation says the licence is {said!r} and not {want!r}"]
+    if name and name not in note["copyright"]:
+        return [f"the annotation does not name {name} in SPDX-FileCopyrightText"]
+    if form_of(kind, record) == "change-line":
+        first = record.get("first_change", "")
+        last = record.get("last_change", "")
+        if not first or not last:
+            return ["the classification holds no date of our changes; run licence_origin.py again"]
+        if first not in note["copyright"] or last not in note["copyright"]:
+            return [f"the annotation does not carry the dates of our changes, {first} to {last}"]
+    return []
 
 
 # ---------------------------------------------------------------------------
@@ -665,6 +938,7 @@ def notice_text(data: dict, name: str, tree: str = "") -> str:
         additional_permission=sentence["additional_permission"].strip("\n"),
         media_permission=sentence["media_permission"].strip("\n"),
         name_and_marks=sentence["name_and_marks"].strip("\n"),
+        lgpl_contact=sentence["lgpl_contact"].strip("\n"),
         efi_tpm_pointer=sentence["efi_tpm_pointer"],
         submodules=submodule_text(tree) if tree else "",
     ) + "\n"
@@ -701,7 +975,8 @@ def run(command: str, args) -> int:
     head = args.head or origin.get("head", "")
 
     paths = scope_files(str(tree), config, base, head)
-    declared = reuse_paths(tree)
+    annotations = reuse_annotations(tree)
+    declared = [path for note in annotations for path in note["paths"]]
     # The files that this tool writes carry the licence statement of the repository in their own
     # text, so they need no comment and no entry: REUSE.toml itself, NOTICE, and each licence text.
     own = {"REUSE.toml"}
@@ -734,10 +1009,16 @@ def run(command: str, args) -> int:
             decided[path] = "licence file"
             continue
         # A file that REUSE.toml declares keeps its bytes. Golden data, a file that a hash pins and
-        # a generated reference output are such files, and some of them have a comment form.
+        # a generated reference output are such files, and some of them have a comment form. The
+        # annotation carries what such a file cannot say itself, so the check reads it.
         if matches_any(path, declared):
             counts["declared"] += 1
             decided[path] = "declared"
+            if command == "check":
+                note = annotation_of(annotations, path)
+                here = origin.get("files", {}).get(path)
+                for reason in annotation_report(path, note, config, data, here):
+                    problems.append(f"{path}: {reason}")
             continue
         # A file that this tool writes states the licence in its own words. A licence text takes no
         # comment at all: a copy of it must stay the text that its project publishes, byte for byte.
