@@ -1089,16 +1089,24 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
                 struct amdgpu_ib ib;
                 struct dma_fence *f = NULL;
                 memset(&ib, 0, sizeof(ib));
-                ib.gpu_addr = 0x000000F405000000ULL;
-                ib.length_dw = 8u;
-                int r_ib = amdgpu_ib_schedule(cring, 1u, &ib, NULL, &f);
+                int r_get = amdgpu_ib_get(&adapter->adev, NULL, 256u, AMDGPU_IB_POOL_DIRECT, &ib);
+                int r_ib = -ENOMEM;
+                if (r_get == 0) {
+                    ib.length_dw = 8u;
+                    r_ib = amdgpu_ib_schedule(cring, 1u, &ib, NULL, &f);
+                }
                 cring->funcs = orig_cf;
                 nagi_phx_clear_trap_state(adapter);
+                if (r_get == 0) {
+                    amdgpu_ib_free(&ib, NULL);
+                }
                 (void)nagi_phx_queue_read_fence(adapter, NAGI_PHX_QUEUE_COMPUTE, &comp, &sub_after);
-                ok_ib_abort = (r_ib < 0 && f == NULL && adapter->c346_called &&
+                ok_ib_abort = (r_get == 0 && r_ib < 0 && f == NULL && adapter->c346_called &&
                                adapter->c346_seen_seq == sub_before &&
                                sub_after == sub_before &&
                                cring->wptr == w_before &&
+                               adapter->quarantined_resources == 0u &&
+                               !__atomic_load_n(&adapter->same_boot_rebind_forbidden, __ATOMIC_ACQUIRE) &&
                                adapter->live_resources == live_before);
             }
             rc = (ok_submit_abort && ok_submit_commit && ok_ib_abort) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;

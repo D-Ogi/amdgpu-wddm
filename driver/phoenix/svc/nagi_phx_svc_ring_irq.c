@@ -1002,7 +1002,10 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
         for (uint32_t j = 0u; j < matched_ib_cnt; j++) {
             NagiPhxIbSlot *ibs_slot = &a->ib_slots[matched_ib_idx[j]];
             if (ibs_slot->allocated && ibs_slot->engine_refs > 0u) {
-                (void)__atomic_sub_fetch(&ibs_slot->engine_refs, 1u, __ATOMIC_ACQ_REL);
+                if (__atomic_sub_fetch(&ibs_slot->engine_refs, 1u, __ATOMIC_ACQ_REL) == 0u) {
+                    ibs_slot->ring = NULL;
+                    ibs_slot->fence_seq = 0u;
+                }
             }
         }
         if (a->live_resources > 0u) {
