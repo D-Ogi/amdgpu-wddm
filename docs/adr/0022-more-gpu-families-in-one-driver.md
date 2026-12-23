@@ -64,6 +64,12 @@ These rules apply to the imported files:
 
 A file goes back to our own code when it fails one of these rules.
 
+### Cold hardware paths and hot rendering paths
+
+Cold hardware paths stay on the isolated AMD block files: startup, reset, power transitions, and mode changes.
+Hot per-frame paths stay in Windows-native code: submission, synchronization, memory management, and presentation.
+Replace a shimmed path with Windows-specialized code only when hardware profiling measures a real cost, and do not rewrite cold paths without measurement.
+
 ### Admission has three steps
 
 1. The driver compares the PCI identity and the resources from Windows with its table. An unknown device fails here, with no access from us.
