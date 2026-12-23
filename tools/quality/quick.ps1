@@ -553,6 +553,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'hwinfo' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hwinfo.ps1" -Root $Workspace -Out "$Out\hwinfo" }
  Check 'adapter-owner' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner" }
  Check 'adapter-owner-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_adapter_owner.ps1" -Root $Workspace -Out "$Out\adapter-owner-row-control" -Mutation row }
+Check 'inventory-report' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_inventory_report.ps1" -Root $Workspace -Out "$Out\inventory-report" }
 Check 'device-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission" }
 Check 'device-admission-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-row-control" -Mutation row }
 Check 'device-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-board-control" -Mutation board }
