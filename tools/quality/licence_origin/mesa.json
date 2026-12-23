@@ -1,6 +1,6 @@
 {
  "base": "3be3a5b074ded9af18d47c152ffccf92f831fa1c",
- "head": "23ac22314fe8b53cbb6594a66ac70d200073b0df",
+ "head": "aced066762478f003f2af44b07a16fcdc08a2ad7",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
@@ -112,7 +112,8 @@
    "first_change": "2026-10-05",
    "last_change": "2026-10-05",
    "class": "mixed",
-   "reason": "the file itself names another author: # Copyright The Mesa 3D Graphics Library contributors"
+   "reason": "the file carries the copyright line of the Mesa 3D Graphics Library contributors, and Mesa states the MIT licence for its own files (reviewed by hand)",
+   "licence": "MIT"
   },
   "docs/sourcetree.rst": {
    "state": "changed",
@@ -1027,7 +1028,8 @@
     "Konstantin Seurer"
    ],
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
+   "licence": "MIT"
   },
   "src/amd/vulkan/bvh/micromap_local_prefix_sum.comp": {
    "state": "added",
@@ -1039,7 +1041,8 @@
     "Konstantin Seurer"
    ],
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
+   "licence": "MIT"
   },
   "src/amd/vulkan/bvh/micromap_transcode.comp": {
    "state": "added",
@@ -1053,7 +1056,8 @@
    "first_change": "2026-10-24",
    "last_change": "2026-10-25",
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "the shader carries the copyright line of Valve Corporation from the acceleration structure code of RADV, which is under the MIT licence (reviewed by hand)",
+   "licence": "MIT"
   },
   "src/amd/vulkan/bvh/tools_decode.comp": {
    "state": "added",
@@ -2770,7 +2774,8 @@
     "lonewolf0622"
    ],
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "the header carries the copyright line of Valve Corporation from the NIR test code of Mesa, which is under the MIT licence (reviewed by hand)",
+   "licence": "MIT"
   },
   "src/amd/vulkan/tests/radv_96bit_cs_blit_test.c": {
    "state": "added",
@@ -3826,7 +3831,8 @@
     "Caio Oliveira"
    ],
    "class": "mixed",
-   "reason": "a commit of another person touches the file"
+   "reason": "the pass carries the copyright line of Intel Corporation from the loop code of NIR, which is under the MIT licence (reviewed by hand)",
+   "licence": "MIT"
   },
   "src/compiler/nir/nir_opt_vectorize_io.c": {
    "state": "changed",
