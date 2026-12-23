@@ -345,8 +345,8 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     (void)RtlStringCbCopyA(header.Entry, sizeof(header.Entry), Entry);
     written = GuardKeepBinary("access", Entry, &header, sizeof(header), g_Access.Records,
                               header.Records * sizeof(BC250_ACCESS_RECORD));
-    GuardLog("access: %s 0x%08X, %lu records, %lu lost, file 0x%08X", Entry, Status, header.Records, header.Lost,
-             written);
+    GuardLog("access: %s 0x%08X, %lu records, %lu lost, %lu mappings without a place, file 0x%08X", Entry, Status,
+             header.Records, header.Lost, header.MapsLost, written);
     // A writer that is still inside after all these waits has the address of the buffer. The buffer then stays until
     // the unload of the driver, and with it the ownership: no later entry records. The second wait is for a writer that
     // came after the first one: it saw On before the end, and finds it 0 now.

@@ -30,7 +30,8 @@
 #define BC250_ACCESS_BUS_DATA 7u            /* HalGetBusDataByOffset: the bus data type << 48 | bus << 32 | slot << 16 | */
                                             /* offset, the value. 0xFFFF is a number that does not fit */
 #define BC250_ACCESS_MAP 8u                 /* the CPU address (0 = the mapping failed), the physical address. Site 0: the */
-                                            /* mapping is older than the recording */
+                                            /* mapping is older than the recording. Thread, Irql, Processor and Time of */
+                                            /* its two records are then the ones of the begin of the recording */
 #define BC250_ACCESS_MAP_BYTES 9u           /* the CPU address, the length: the second record of the same mapping */
 #define BC250_ACCESS_UNMAP 10u              /* the CPU address, the length */
 #define BC250_ACCESS_STALL 11u              /* 0, microseconds of KeStallExecutionProcessor */
@@ -46,7 +47,7 @@ typedef struct _BC250_ACCESS_RECORD {
     unsigned char Width;                    /* bytes of a read or a write. 0 = more than 8, and Value is the byte count. */
                                             /* Always 0 for the kinds from BC250_ACCESS_MAP on: they have no width */
     unsigned char Irql;                     /* of the code that made the access */
-    unsigned char Processor;
+    unsigned char Processor;                /* the lower 8 bits of its number */
     unsigned Time;                          /* microseconds from the begin of the recording */
     unsigned Site;                          /* the return address of the access, from the start of the driver image */
     unsigned long long Address;

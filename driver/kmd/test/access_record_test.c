@@ -691,6 +691,7 @@ static void MappingsBeyondTheTable(void)
     startBody = UnmapLast; CHECK(Start() == STATUS_SUCCESS);
     CHECK(files[2].Head.Records == 2 * BC250_ACCESS_MAPS + 1 && files[2].Head.MapsLost == 2);
     startBody = NULL; CHECK(Start() == STATUS_SUCCESS && files[3].Head.MapsLost == 2);
+    CHECK(strstr(lastLog, ", 2 mappings without a place, file 0x00000000") != NULL);    /* the log says it too */
     UnmapOne(0); UnmapOne(0); UnmapOne(0);          /* two unmaps too many, and one mapping without a place still lives */
     CHECK(Start() == STATUS_SUCCESS && files[4].Head.Records == 2 * (BC250_ACCESS_MAPS - 1) && files[4].Head.MapsLost == 2);
     for (i = 1; i < MANY - 1; i++) UnmapOne(i);
@@ -707,6 +708,7 @@ static void Full(void)
     mapped = registers; startBody = TooMany; poolEndIntact = TRUE;
     CHECK(Start() == STATUS_SUCCESS && fileCount == 1);
     CHECK(files[0].Head.Records == BC250_ACCESS_CAPACITY && files[0].Head.Lost == 1000 && poolEndIntact);
+    CHECK(strstr(lastLog, " 1000 lost, 0 mappings without a place,") != NULL);
     startBody = NULL;
 }
 

@@ -81,7 +81,7 @@
    },
    {
     "escapes": "none: the recorder of hardware accesses (LabAccessRecord)",
-    "marker": "access: %s 0x%08X, %lu records, %lu lost, file 0x%08X",
+    "marker": "access: %s 0x%08X, %lu records, %lu lost, %lu mappings without a place, file 0x%08X",
     "source": "driver/kmd/access_record.c"
    }
   ]

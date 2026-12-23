@@ -91,14 +91,23 @@ Use it also to prove that a first start writes nothing outside of its list.
 
 - Set the REG_DWORD value `LabAccessRecord` to 1 in the `Parameters` key of the driver service. Then start Windows again.
 - The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
-- Only one recording can be open. A call that comes while another one records has no file. Its accesses are in the open recording.
-- A call can also have no file, or a file that is not complete. The causes are no memory for the recording, an error of the file system, and a thread that stays in the recorder.
-- In all these cases, the driver log has a line with the prefix `access:` that gives the cause.
+- Read the lines of the driver log with the prefix `access:`. They tell if a file is missing or is not complete. The table after this list gives the causes.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. For a refused device, use `--none`.
 - The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`.
 - Delete the value and the files after the trial. The driver does not delete them.
+
+| What can be missing | Cause | Line in the driver log |
+|---|---|---|
+| The file of a call | A different recording is open. The accesses of the call are in that recording. | `access: no recording of <call>, another one has the buffer` |
+| The file of a call | The driver gets no memory for the recording. | `access: no recording of <call>, no memory for it` |
+| The file of a call, or a part of it | The write of the file fails. | `access: <call> ...`, and the status after `file` is not 0 |
+| Accesses in a file | The recording has more than 262144 records, or a thread is still in the recorder a second or more after the end. | The same line, and the number before `lost` is not 0 |
+| The address range of an older mapping | More than 128 mappings existed at the same time before the recording. | The same line, and the number before `mappings without a place` is not 0 |
+| The files of all later calls | A thread does not leave the recorder. | `access: a thread stays in the recorder, no more recordings until the driver is loaded again`. Each later call then has the first line of this table. |
+
+`compare` and `check` do not accept a file with lost records or with mappings without a place.
 
 The recording contains each mapping of device memory. It does not contain each word of a copy through a mapping of VRAM.
 It also does not contain the packets of the rings, the queue descriptors, and the page tables.

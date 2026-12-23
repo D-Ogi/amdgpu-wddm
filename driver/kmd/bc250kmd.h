@@ -885,7 +885,7 @@ ULONG GuardLabAllocLogMiB(void);
 // PnP entry leaves a file with its hardware accesses, or a line in the log that says why there is none.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
 // Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
-// Success only when all the bytes are written. Where the end of a write cannot come, above PASSIVE_LEVEL and with all
+// Success only when all the bytes are written. Where the end of a write cannot come, above PASSIVE_LEVEL or with all
 // APCs disabled, it writes nothing and returns STATUS_INVALID_DEVICE_STATE.
 _IRQL_requires_(PASSIVE_LEVEL)
 NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
