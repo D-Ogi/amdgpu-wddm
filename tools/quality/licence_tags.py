@@ -237,13 +237,31 @@ def prologue_length(lines: list[str], style: dict) -> int:
     return length
 
 
+def block_close(lines: list[str], index: int, style: dict) -> int:
+    """The line after the comment that starts at `index`, a block of several lines included.
+
+    A comment of one line ends on that line. A comment that opens a block ends at the marker that
+    closes it, and the lines between the two are inside the comment: a line of ours between them
+    would close that comment early and leave its end in the text of the file.
+    """
+    closer = style.get("suffix", "").strip()
+    opener = style["prefix"].strip()
+    at = lines[index].find(opener)
+    if not closer or at < 0 or closer in lines[index][at + len(opener):]:
+        return index + 1
+    stop = index
+    while stop < len(lines) and closer not in lines[stop]:
+        stop += 1
+    return min(stop + 1, len(lines))
+
+
 def region_end(lines: list[str], start: int, style: dict) -> int:
     """The end of the leading comment region, counted from `start`."""
     index = start
     end = start
     while index < len(lines):
         if is_comment(lines[index], style):
-            index += 1
+            index = block_close(lines, index, style)
             end = index
             continue
         if lines[index].strip() == "":
@@ -580,7 +598,7 @@ def notice_end(lines: list[str], start: int, end: int, style: dict, own_name: st
             continue
         stop = index
         while stop < len(lines) and is_comment(lines[stop], style):
-            stop += 1
+            stop = block_close(lines, stop, style)
         if names_author(lines[index:stop]):
             return stop
         index = stop

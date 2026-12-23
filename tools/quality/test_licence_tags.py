@@ -28,6 +28,7 @@ DATA = lt.load_data(lt.DATA)
 MAIN = DATA["repo"]["main"]
 MESA = DATA["repo"]["mesa"]
 VKD3D = DATA["repo"]["vkd3d-proton"]
+DXVK = DATA["repo"]["dxvk"]
 POLYFORM = DATA["identifier"]["polyform"]
 OWN = MAIN["own_copyright"]
 LGPL = DATA["identifier"]["lgpl"]
@@ -226,6 +227,26 @@ class ChangedFilesOfTheOriginal(unittest.TestCase):
     def test_a_foreign_file_is_not_touched(self):
         raw = b"/* SPDX-License-Identifier: MIT */\nint a;\n"
         self.assertEqual(apply_bytes(raw, "foreign", "block_c", MESA), raw)
+
+
+class ACommentBlockOfSeveralLines(unittest.TestCase):
+    """A comment that a marker closes: a line of ours inside it would close it early."""
+
+    def test_the_line_of_ours_stands_under_the_block_of_the_template(self):
+        raw = (b"<!--\nPlease describe the intent of your contribution.\n\nAI slop will be "
+               b"ignored.\n-->\n## Description\n")
+        out = apply_bytes(raw, "mixed", "html", DXVK, record=a_record("mixed", "changed"),
+                          path=".github/pull_request_template.md").decode()
+        self.assertLess(out.index("-->"), out.index("Changes for Nagi"))
+        self.assertIn("AI slop will be ignored.\n-->", out)
+
+    def test_a_block_of_a_c_file_keeps_its_text_together(self):
+        raw = (b"/*\n The order of the fields follows the Linux driver.\n Two lines, no star.\n*/\n"
+               b"int a;\n")
+        out = apply_bytes(raw, "mixed", "block_c", MESA,
+                          record=a_record("mixed", "changed")).decode()
+        self.assertIn(" Two lines, no star.\n*/", out)
+        self.assertLess(out.index("*/"), out.index("Changes for Nagi"))
 
 
 class OurFileWithAForeignBlock(unittest.TestCase):
