@@ -294,6 +294,46 @@ static void Build(unsigned version, unsigned wide, unsigned dies, unsigned block
     Seal(image);
 }
 
+/* The unit supplies a real table layout. Change its version and disabled list in the test copy only. */
+static void TestHarvest(void)
+{
+    unsigned char* image = g_Table.Image;
+    unsigned char* entries = image + UNIT_HARVEST + 8;
+    unsigned gc, i;
+
+    Unit();
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD);
+    if (!Block(11u, 0) || !Block(12u, 0) || !Block(271u, 0)) { CHECK(0); return; }
+    gc = Block(11u, 0)->At;
+    CHECK(Block(11u, 0)->Harvest == BC250_IP_UNKNOWN);  /* legacy GC and record format */
+    image[gc + 4] = 11;
+    memset(entries, 0, 128);
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(11u, 0)->Harvest == BC250_IP_PRESENT);
+    Put16(entries, 271); entries[2] = 1;
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(271u, 0)->Harvest == BC250_IP_DISABLED);
+    Put16(entries, 12); entries[2] = 1;
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(12u, 0)->Harvest == BC250_IP_PRESENT);
+    entries[2] = 0;
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(12u, 0)->Harvest == BC250_IP_DISABLED);
+    CHECK(Block(11u, 0)->Harvest == BC250_IP_PRESENT);
+    for (i = 1; i < 32; ++i) { Put16(entries + 4 * i, 11); entries[4 * i + 2] = (unsigned char)(31 - i); }
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(11u, 0)->Harvest == BC250_IP_DISABLED);
+    entries[2] = 32;
+    Seal(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(11u, 0)->Harvest == BC250_IP_UNKNOWN);
+    entries[2] = 0;
+    SealImage(image);
+    CHECK(Refused("the checksum of a table"));
+    Put16(image + LIST + 16, 0);
+    SealImage(image);
+    CHECK(Bc250IpTableCheck(&g_Table) == BC250_IP_GOOD && Block(12u, 0)->Harvest == BC250_IP_UNKNOWN);
+}
+
 static void TestForms(void)
 {
     unsigned base = 0;
@@ -389,6 +429,7 @@ int main(int argc, char** argv)
     TestImage();
     TestTables();
     TestBlocks();
+    TestHarvest();
     TestForms();
     TestDamage();
     printf("%s ip_discovery: %d checks, %d failures\n", g_Failures ? "FAIL" : "PASS", g_Checks, g_Failures);

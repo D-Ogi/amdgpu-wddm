@@ -62,6 +62,9 @@ typedef struct {
     struct { CM_RESOURCE_LIST* TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
     ULONG PciId, PowerWitness;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    BC250_PCI_IDENTITY PciIdentity;
+#endif
     BOOLEAN PowerWitnessArmed;
     struct { ULONG AudN; } DpAudio;
 } BC250_DEVICE;
@@ -235,6 +238,10 @@ static void TestIdentity(void)
     /* The conditions of a row hold for the function and not only for the text of Windows. */
     Reset(); device.Profile = &board; Put32(0x00, 0x15BF1002ul); space[0x08] = 4; Put32(0x2C, 0x381217AAul);
     CHECK(PnpReadIdentity(&device) == STATUS_SUCCESS && reads == 3 && device.PciId == 0x15BF1002ul);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    CHECK(device.PciIdentity.Vendor == 0x1002 && device.PciIdentity.Device == 0x15bf &&
+          device.PciIdentity.Revision == 4 && device.PciIdentity.Subsystem == 0x381217aa);
+#endif
     Reset(); device.Profile = &board; Put32(0x00, 0x15BF1002ul); space[0x08] = 4; Put32(0x2C, 0x381317AAul);
     IdentityRefused(STATUS_DEVICE_CONFIGURATION_ERROR, 3u, __LINE__); CHECK(strstr(logged, "381317AA"));
     Reset(); device.Profile = &board; Put32(0x00, 0x15BF1002ul); space[0x08] = 5; Put32(0x2C, 0x381217AAul);

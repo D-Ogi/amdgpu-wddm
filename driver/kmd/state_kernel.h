@@ -24,6 +24,10 @@ NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device);
 // StartDevice only, before persistent diagnostics, admission and hardware I/O.
 NTSTATUS DriverStateActivateDevice(PDEVICE_OBJECT device);
 ULONG DriverStateEntryFullWddm(void);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+// The four fields of PackageProductVersion from the active INF. Valid during the start.
+PCSTR DriverStateProductVersion(void);
+#endif
 // SYSTEM worker only, after the caller resolves the actual PDO identity.
 NTSTATUS DriverStateActivate(const unsigned char deviceHash[32]);
 NTSTATUS DriverStateConsumeBoardSeed(BOOLEAN *first);

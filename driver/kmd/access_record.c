@@ -32,6 +32,8 @@ typedef struct { ULONGLONG Physical; ULONGLONG Bytes; } ACCESS_RANGE;
 
 static struct {
     BC250_ACCESS_RECORD* Records;       // of the open recording
+    PVOID volatile StartThread;         // only while this start owns a recording
+    BOOLEAN InventorySaved;             // only the owning start reads and writes this flag
     volatile LONG Busy;                 // an entry owns the buffer
     volatile LONG Gate;                 // is a recording open, and how many accesses go on now (AccessEnter)
     volatile LONG Next;                 // the next free record
@@ -456,6 +458,23 @@ static BOOLEAN RecordingBegin(const char* Entry)
     return TRUE;
 }
 
+// A concurrent add or stop can own the recording. Only the start that opened
+// one can use its number in the inventory report. Called at PASSIVE_LEVEL.
+ULONGLONG AccessAttempt(void)
+{
+    if (InterlockedCompareExchangePointer(&g_Access.StartThread, NULL, NULL) != PsGetCurrentThreadId()) return 0;
+    if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_OPEN) == 0) return 0;
+    return (ULONGLONG)g_Access.Begin;
+}
+
+// The recording and the inventory report must belong to this start. Only its thread can set the flag.
+BOOLEAN AccessInventorySaved(ULONGLONG Attempt)
+{
+    if (!Attempt || Attempt != AccessAttempt()) return FALSE;
+    g_Access.InventorySaved = TRUE;
+    return TRUE;
+}
+
 void AccessImage(ULONG* Stamp, ULONG* Bytes)
 {
     const IMAGE_NT_HEADERS* nt =
@@ -465,7 +484,7 @@ void AccessImage(ULONG* Stamp, ULONG* Bytes)
     *Bytes = nt->OptionalHeader.SizeOfImage;
 }
 
-static void RecordingEnd(const char* Entry, NTSTATUS Status)
+static NTSTATUS RecordingEnd(const char* Entry, NTSTATUS Status)
 {
     BC250_ACCESS_HEADER header = {0};
     NTSTATUS written;
@@ -495,11 +514,12 @@ static void RecordingEnd(const char* Entry, NTSTATUS Status)
     // and with it the ownership: no later entry records.
     if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_ALL_IN) != 0) {
         GuardLog("access: a thread stays in the recorder, no more recordings until the driver is loaded again");
-        return;
+        return written;
     }
     ExFreePoolWithTag(g_Access.Records, BC250_TAG);
     g_Access.Records = NULL;
     InterlockedExchange(&g_Access.Busy, 0);
+    return written;
 }
 
 // ---- the PnP entries of a lab image ----------------------------------------------------------------------------------
@@ -540,9 +560,26 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
         DxgkInterface = &g_Access.Given;
     }
     opened = RecordingBegin("start");
+    if (opened) {
+        g_Access.InventorySaved = FALSE;
+        InterlockedExchangePointer(&g_Access.StartThread, PsGetCurrentThreadId());
+    }
     status = Bc250StartDevice(MiniportDeviceContext, DxgkStartInfo, DxgkInterface, NumberOfVideoPresentSources,
                               NumberOfChildren);
-    if (opened) RecordingEnd("start", status);
+    if (opened) {
+        // Save both fields before RecordingEnd releases the buffer for the next start.
+        ULONGLONG attempt = AccessAttempt();
+        BOOLEAN saved = g_Access.InventorySaved;
+        NTSTATUS written;
+
+        InterlockedExchangePointer(&g_Access.StartThread, NULL);
+        written = RecordingEnd("start", status);
+        // A refusal before the inventory can have the same status. Only a saved report means a planned stop.
+        if (saved && status == STATUS_REQUEST_ABORTED && written != STATUS_SUCCESS)
+            status = STATUS_CANNOT_MAKE;
+        GuardLog("access: start return 0x%08X, attempt %llu, file 0x%08X", status, attempt, written);
+        GuardLogKeepRecording();
+    }
     return status;
 }
 

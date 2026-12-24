@@ -97,6 +97,9 @@ typedef struct _BC250_DEVICE_PROFILE {
     unsigned Subsystem;                /* as BC250_PCI_IDENTITY.Subsystem, with BC250_MATCH_SUBSYSTEM */
     unsigned Revision;                 /* with BC250_MATCH_REVISION */
     BC250_INVENTORY_SOURCE Inventory;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    unsigned InventoryOnly;            /* 1 saves the table and ends the start before any programming */
+#endif
 } BC250_DEVICE_PROFILE;
 
 static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {

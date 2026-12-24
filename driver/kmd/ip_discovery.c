@@ -100,13 +100,49 @@ static const char* ReadDie(BC250_IP_TABLE* Table, unsigned Die, unsigned At, uns
         block->Die = (unsigned char)Die;
         block->Instance = record.instance_number;
         block->Bases = record.num_base_address;
+        block->Harvest = BC250_IP_UNKNOWN;
         Table->Count++;
         At += RECORD_BYTES + record.num_base_address * Table->BaseBytes;
     }
     return NULL;
 }
 
-static const char* ReadBlocks(BC250_IP_TABLE* Table, unsigned At)
+/* Linux 7.3 amdgpu_discovery_read_from_harvest_table and amdgpu_discovery_get_harvest_info
+ * use one mask for all of DMU. Other entries identify an instance of the block.
+ * The list has no die number. Do not infer the state on a multi-die chip or one that needs the
+ * legacy per-IP bits. The new record's variant bits never say that a block is disabled. */
+static void ReadHarvest(BC250_IP_TABLE* Table, unsigned At)
+{
+    harvest_table disabled;
+    unsigned i, n, count, gc = 0;
+
+    if (!At || !Take(Table, Table->Bytes, At, &disabled, sizeof(disabled))) return;
+    if (Table->Version <= 2u) {
+        for (i = 0; i < Table->Count; ++i) {
+            const BC250_IP_BLOCK* block = &Table->Blocks[i];
+            if (block->HwId == GC_HWID && block->Instance == 0) gc = block->Version;
+        }
+        if (gc < BC250_IP_VERSION(10, 2, 0)) return;
+    }
+    for (count = 0; count < sizeof(disabled.list) / sizeof(disabled.list[0]); ++count) {
+        if (!disabled.list[count].hw_id) break;
+        if (disabled.list[count].number_instance >= 32u) return;
+    }
+    for (i = 0; i < Table->Count; ++i) {
+        BC250_IP_BLOCK* block = &Table->Blocks[i];
+        if (block->Instance >= 32u) continue;
+        block->Harvest = BC250_IP_PRESENT;
+        for (n = 0; n < count; ++n) {
+            if (disabled.list[n].hw_id == block->HwId &&
+                (block->HwId == DMU_HWID || disabled.list[n].number_instance == block->Instance)) {
+                block->Harvest = BC250_IP_DISABLED;
+                break;
+            }
+        }
+    }
+}
+
+static const char* ReadBlocks(BC250_IP_TABLE* Table, unsigned At, unsigned Harvest)
 {
     ip_discovery_header head;
     unsigned die, end;
@@ -124,6 +160,8 @@ static const char* ReadBlocks(BC250_IP_TABLE* Table, unsigned At)
         fault = ReadDie(Table, die, head.die_info[die].die_offset, end);
         if (fault) return fault;
     }
+    if (head.num_dies == 1 && (Harvest >= end || Harvest + sizeof(harvest_table) <= At))
+        ReadHarvest(Table, Harvest);
     return NULL;
 }
 
@@ -131,7 +169,7 @@ static const char* CheckImage(BC250_IP_TABLE* Table)
 {
     /* The sum of the image begins behind its own field, which is at the same place in both headers. */
     const unsigned summed = offsetof(binary_header, binary_checksum) + sizeof(uint16_t);
-    unsigned id, list = offsetof(binary_header, table_list), tables = TOTAL_TABLES, blocks = 0;
+    unsigned id, list = offsetof(binary_header, table_list), tables = TOTAL_TABLES, blocks = 0, harvest = 0;
     binary_header head;
 
     memcpy(&head, Table->Image, sizeof(head));
@@ -158,9 +196,10 @@ static const char* CheckImage(BC250_IP_TABLE* Table)
         fault = CheckTable(Table, id, &info);
         if (fault) return fault;
         if (id == IP_DISCOVERY) blocks = info.offset;
+        if (id == HARVEST_INFO && info.offset >= list + tables * sizeof(info)) harvest = info.offset;
     }
     if (blocks == 0) return "no IP table in the image";
-    return ReadBlocks(Table, blocks);
+    return ReadBlocks(Table, blocks, harvest);
 }
 
 BC250_IP_ANSWER Bc250IpTableCheck(BC250_IP_TABLE* Table)

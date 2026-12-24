@@ -18,6 +18,9 @@ static ULONG EntryFullWddm;
 static char ProductVersion[32];
 static DRIVER_STATE_ADAPTER PrimaryAdapter;
 ULONG DriverStateEntryFullWddm(void){return EntryFullWddm;}
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+PCSTR DriverStateProductVersion(void){return ProductVersion;}
+#endif
 
 // The OS shared-service root does not grant ordinary clients KEY_READ. Its
 // public StateV2 children do, but clients must first open this root through

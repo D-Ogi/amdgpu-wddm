@@ -156,6 +156,70 @@ def value_names(node):
                 yield deeper
 
 
+INF_QUOTED = r'"(?:[^"]|"")*"'
+
+
+def inf_value(parts):
+    """Strip spaces outside quotes. Keep doubled quotes within each quoted part."""
+    if not parts:
+        return ""
+    parts = parts.copy()
+    parts[0] = parts[0].lstrip()
+    parts[-1] = parts[-1].rstrip()
+    return "".join(p[1:-1].replace('""', '"') if p.startswith('"') else p for p in parts)
+
+
+def lab_record_lines(text):
+    """Return the last line number of each registry entry that names the lab recorder."""
+    strings = {}
+    rows = []
+    section = ""
+    pending = []
+    # Only CR and LF end a comment. splitlines() also breaks on ASCII
+    # control characters that SetupAPI leaves inside the comment.
+    for number, line in enumerate(re.split(r"\r\n?|\n", text), 1):
+        # A semicolon inside a section name is part of the name.
+        heading = re.match(r"\s*(\[[^]]+\])", line)
+        if heading and not pending:
+            section = heading[1].lower()
+            continue
+        # Split before joining. Quotes on either side of a continuation are separate.
+        # Windows ignores all the trailing backslashes, including gaps between them.
+        line = re.sub("(" + INF_QUOTED + ")|;.*", r"\1", line).strip()
+        pending.extend(re.findall(INF_QUOTED + r'|[,=]|[^",=]+', line.rstrip("\\ \t")))
+        if line.endswith("\\"):
+            continue
+        parts, pending = pending, []
+        if not parts:
+            continue
+        fields = [[]]
+        for part in parts:
+            if part == ",":
+                fields.append([])
+            else:
+                fields[-1].append(part)
+        # INF Strings sections have no suffix or a four-digit hexadecimal language ID.
+        # Other sections can share the prefix. Check registry rows in all of them.
+        first = fields[0]
+        if "=" in first and re.fullmatch(r"\[strings(?:\.[0-9a-f]{4})?\]", section):
+            eq = first.index("=")
+            key = inf_value(first[:eq]).lower()
+            strings.setdefault(section, {})[key] = inf_value(first[eq + 1:])
+        elif len(fields) >= 3:
+            rows.append((number, inf_value(first), inf_value(fields[2])))
+
+    for number, root, name in rows:
+        for table in strings.values() or [{}]:
+            def expand(match):
+                return "%" if match[1] is None else table.get(match[1].lower(), match[0])
+            key = re.sub(r"%%|%([^%]+)%", expand, root).upper()
+            if key in ("HKR", "HKLM", "HKCU", "HKCR", "HKU"):
+                value = re.sub(r"%%|%([^%]+)%", expand, name)
+                if value.lower() == "labaccessrecord":
+                    yield number
+                    break
+
+
 def check_installation_state(inf_path, defaults_path):
     """The write the software-key page forbids stays out of the package (finding K1).
 
@@ -164,7 +228,10 @@ def check_installation_state(inf_path, defaults_path):
     """
     failures = []
     gate = pathlib.Path(__file__).name
-    for number, text in enumerate(inf_path.read_text(encoding="ascii").splitlines(), 1):
+    content = inf_path.read_text(encoding="ascii")
+    for number in lab_record_lines(content):
+        failures.append("LabAccessRecord (line %d) is for lab recording only" % number)
+    for number, text in enumerate(content.splitlines(), 1):
         if text.lstrip().startswith(";"):
             continue
         match = ADDREG.match(text)

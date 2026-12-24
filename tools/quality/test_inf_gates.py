@@ -228,6 +228,98 @@ class InfGates(unittest.TestCase):
                 inf.write_text(change, encoding='ascii')
                 self.assertTrue(g.check(inf, defaults))
 
+    def test_release_refuses_lab_recording(self):
+        source = (REPO / 'driver/kmd/bc250kmd.inf').read_text(encoding='ascii')
+        defaults = REPO / 'tools/release/installer/registry-defaults.json'
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            inf = Path(directory) / 'candidate.inf'
+            for root, name, tokens in (
+                ('HKR', 'LabAccessRecord', ''),
+                ('HKR', '"LabAccess"\\\n "Record"', ''),
+                ('HKR', '"Lab"\\\n "Access"\\\n "Record"', ''),
+                ('HKR', '"LabAccess"\\\n ""Record', ''),
+                ('HKR', '%Switch%', '"Switch"=LabAccessRecord'),
+                ('HKR', '%Switch%', 'S"wit"ch=LabAccessRecord'),
+                ('HKR', '%Switch%', 'Switch="LabAccess"\\\n "Record"'),
+                ('HKR', '%A=B%', '"A=B"=LabAccessRecord'),
+                ('HKR', 'LabAccess' + '\\' * 2 + '\n Record', ''),
+                ('HKR', 'LabAccess' + '\\ \t\\' + ' ; comment\n Record', ''),
+                ('HKR', 'LabAccess' + '\\' * 6 + '\n Record', ''),
+                ('HKR', 'Lab"Access"Record', ''),
+                ('HKR', 'Lab""AccessRecord', ''),
+                ('HKR', 'LabAccess"Record"', ''),
+                ('HKR', '%Selector%', 'Selector=LabAccess' + '\\' * 2 + '\n Record'),
+                ('HKR', '%Selector%', 'Selector=LabAccess"Record"'),
+                ('hkr', '\t"labaccessrecord"  ', ''),
+                ('HKR', 'LabAccess\\\n  Record', ''),
+                ('HKR', '%First%Record', 'First="LabAccess"'),
+                ('HKR', '"%Selector%"', 'Selector="LabAccessRecord"'),
+                ('HKLM', 'Lab%Middle%Record', 'Middle=Access'),
+                ('%Root%', '%Selector%', 'Root=HKR\nSelector=LabAccessRecord'),
+            ):
+                with self.subTest(root=root, name=name):
+                    line = root + r',Parameters\DefaultsV2,' + name + ',0x00010001,1'
+                    inf.write_text(source + '\n[Test]\n' + line + '\n[Strings]\n' + tokens + '\n', encoding='ascii')
+                    self.assertTrue(any('lab recording only' in msg for msg in g.check(inf, defaults)))
+
+    def test_lab_registry_comment_characters(self):
+        row = r'HKR,Parameters\DefaultsV2,"LabAccessRecord",0x00010001,1'
+        other = row.replace("LabAccessRecord", "LabAccessOther")
+        for end in ("\r\n", "\n", "\r"):
+            for char in ("\v", "\f", "\x1c", "\x1d", "\x1e", " "):
+                with self.subTest(end=end, char=char):
+                    comment = "[Probe]" + end + "; comment" + char
+                    active = comment + "Path\\" + end + row + end
+                    inactive = comment + row + end + other + end
+                    self.assertEqual(list(g.lab_record_lines(active)), [3])
+                    self.assertEqual(list(g.lab_record_lines(inactive)), [])
+
+    def test_lab_registry_strings_sections(self):
+        # A service section can have a Strings. prefix and an unrelated DisplayName.
+        row = r'HKR,Parameters\DefaultsV2,%DisplayName%,0x00010001,1'
+        for section in ('Strings.Settings', 'Strings.1', 'Strings.0x09', 'Strings.04091',
+                        'Strings.0409.Settings', 'Strings.0409', 'sTrInGs.0c0A'):
+            with self.subTest(section=section):
+                text = ('[Strings]\nDisplayName=Allowed\n[' + section + ']\n'
+                        'DisplayName="LabAccessRecord"\n[Probe]\n' + row + '\n')
+                expected = [6] if section in ('Strings.0409', 'sTrInGs.0c0A') else []
+                self.assertEqual(list(g.lab_record_lines(text)), expected)
+                literal = text.replace('%DisplayName%', 'LabAccessRecord')
+                self.assertEqual(list(g.lab_record_lines(literal)), [6])
+
+    def test_lab_registry_section_names(self):
+        source = (REPO / 'driver/kmd/bc250kmd.inf').read_text(encoding='ascii')
+        defaults = REPO / 'tools/release/installer/registry-defaults.json'
+        with tempfile.TemporaryDirectory(dir=OUT) as directory:
+            inf = Path(directory) / 'candidate.inf'
+            for section in ("Strings.Settings", "Strings.0789", r"Capture\;X", r"Strings.Capture\;X"):
+                with self.subTest(section=section):
+                    text = source + '\n[Service]\nAddReg="' + section + '"\n[' + section + ']\n'
+                    row = r'HKR,Parameters\DefaultsV2,"LabAccessRecord",0x00010001,1'
+                    inf.write_text(text + row + "\n", encoding="ascii")
+                    self.assertTrue(any("lab recording only" in msg for msg in g.check(inf, defaults)))
+                    other = row.replace("LabAccessRecord", "LabAccessOther")
+                    self.assertEqual(list(g.lab_record_lines(text + other)), [])
+
+    def test_lab_switch_name_is_an_exact_field(self):
+        for text in (
+            '; HKR,Parameters,LabAccessRecord,0x00010001,1',
+            'HKR,Parameters,"LabAccessRecord ",0x00010001,1',
+            'HKR,Parameters,"LabAccess,Record",0x00010001,1',
+            'HKR,Parameters,Lab"Access "Record,0x00010001,1',
+            'HKR,Parameters,Lab"Access,Name"Record,0x00010001,1',
+            'HKR,Parameters,Lab"Access;Name"Record,0x00010001,1',
+            'HKR,Parameters,"LabAccess\\Record",0x00010001,1',
+            'HKR,Parameters,"LabAccess""Record",0x00010001,1',
+            'HKR,Parameters,%%Switch%%,0,1\n[Strings]\nSwitch=LabAccessRecord',
+            'HKR,Parameters,XLabAccessRecord,0x00010001,1',
+            'HKR,Parameters,Note,0,"LabAccessRecord"',
+            'HKR,Parameters,Note,0,"data; HKR,Parameters,LabAccessRecord"',
+            'HKR,Parameters,%Tag%,0,1\n[Strings]\nTag="""LabAccessRecord"""',
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(list(g.lab_record_lines(text)), [])
+
     def test_the_repository_agrees(self):
         inf = REPO / "driver" / "kmd" / "bc250kmd.inf"
         defaults = REPO / "tools" / "release" / "installer" / "registry-defaults.json"

@@ -51,6 +51,8 @@ typedef struct {
 #define NT_SUCCESS(s) ((s) >= 0)
 #define STATUS_SUCCESS 0L
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
+#define STATUS_REQUEST_ABORTED ((NTSTATUS)0xC0000240L)
+#define STATUS_CANNOT_MAKE ((NTSTATUS)0xC00002EAL)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001L)
 #define KernelMode 0
 #define MM_COPY_MEMORY_PHYSICAL 1u
@@ -179,7 +181,8 @@ static LARGE_INTEGER CounterRead(LARGE_INTEGER* frequency)
     return now;
 }
 #define KeQueryPerformanceCounter(f) CounterRead(f)
-#define KeQuerySystemTime(t) ((t)->QuadPart = 0x01DC000000000000ll)
+static LONGLONG systemTime = 0x01DC000000000000ll;
+#define KeQuerySystemTime(t) ((t)->QuadPart = systemTime)
 #define PsGetCurrentThreadId() ((HANDLE)(ULONG_PTR)GetCurrentThreadId())
 #define HandleToULong(h) ((ULONG)(ULONG_PTR)(h))
 static UCHAR irqlNow;
@@ -202,12 +205,38 @@ static void LockTake(KSPIN_LOCK* l, KIRQL* old)
 static ULONGLONG RtlCmDecodeMemIoResource(PCM_PARTIAL_RESOURCE_DESCRIPTOR d, PULONGLONG start)
 { *start = d->Start; return d->Length; }
 
-static char lastLog[256];
+/* Observe the last write, its completion, the report of the file result, the return and the keep.
+ * Ordinary log checks still inspect the recorder line, which precedes the final return. */
+static char lastLog[256], startReturn[160];
+static char fileOrder[12];
+static unsigned observed;
+static BOOL observeStart, keepEnabled = TRUE;
+static void Observe(char step)
+{
+    if (!observeStart) return;
+    if (observed >= sizeof(fileOrder) - 1) { CHECK(FALSE); return; }
+    fileOrder[observed++] = step;
+    fileOrder[observed] = 0;
+}
 static void GuardLog(const char* format, ...)
 {
     va_list a;
-    va_start(a, format); vsnprintf(lastLog, sizeof(lastLog), format, a); va_end(a);
+    va_start(a, format);
+    if (strstr(format, "access: start return ") == format) {
+        vsnprintf(startReturn, sizeof(startReturn), format, a);
+        Observe('R');
+    } else {
+        vsnprintf(lastLog, sizeof(lastLog), format, a);
+        if (strstr(lastLog, "access: start 0x") == lastLog) Observe('B');
+    }
+    va_end(a);
     if (atLog) { atLog = FALSE; HoldRead(); openWhenWaited = FALSE; }
+}
+static void KeepRing(void) { Observe('K'); }
+static ULONG GuardReadSetting(const WCHAR* key, ULONG fallback)
+{
+    CHECK(!wcscmp(key, L"KeepLog") && fallback == 0);
+    return keepEnabled;
 }
 
 #include "access_record.h"
@@ -278,8 +307,13 @@ static NTSTATUS ZwWriteFile(HANDLE file, void* event, void* apc, void* apcContex
     return STATUS_SUCCESS;
 }
 static NTSTATUS ZwFlushBuffersFile(HANDLE file, IO_STATUS_BLOCK* io)
-{ (void)io; ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
-static NTSTATUS ZwClose(HANDLE handle) { (void)handle; openHandles--; return STATUS_SUCCESS; }
+{ (void)io; Observe('F'); ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
+static NTSTATUS ZwClose(HANDLE handle)
+{
+    if (handle != LOGS) Observe('C');
+    openHandles--;
+    return STATUS_SUCCESS;
+}
 #define KeepStatus(status) ((void)(status), keepLogStatuses++)
 static BOOLEAN apcsOff;
 #define KeAreAllApcsDisabled() apcsOff
@@ -299,6 +333,7 @@ static NTSTATUS RtlStringCchPrintfW(WCHAR* to, size_t count, const WCHAR* format
     va_start(a, format); n = _vsnwprintf_s(to, count, _TRUNCATE, format, a); va_end(a);
     return n < 0 ? (NTSTATUS)0x80000005L : STATUS_SUCCESS;
 }
+/* ACTUAL_KEEP_RULES */
 /* ACTUAL_WRITER */
 
 /* ---- the driver: entries that a scenario fills -------------------------------------------------------------------- */
@@ -323,6 +358,112 @@ static NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(PVOID c, D3DDDI_VI
 
 #include "access_hook.h"
 /* ACTUAL_RECORDER */
+
+/* The lab recorder switch in DriverEntry. The two handles stand for Parameters and its DefaultsV2 child. */
+typedef void* PDRIVER_OBJECT;
+typedef struct { PCWSTR Buffer; } UNICODE_STRING;
+typedef struct { HANDLE Root; UNICODE_STRING* Name; ULONG Flags; } OBJECT_ATTRIBUTES;
+#define DriverRegKeyParameters 1
+#define OBJ_CASE_INSENSITIVE 0x40
+#define OBJ_KERNEL_HANDLE 0x200
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#define STATUS_OBJECT_TYPE_MISMATCH ((NTSTATUS)0xC0000024L)
+#define RtlInitUnicodeString(s,n) ((s)->Buffer = (n))
+#define InitializeObjectAttributes(a,n,f,r,s) do { (a)->Root = (r); (a)->Name = (n); (a)->Flags = (f); } while (0)
+static int rootValue, childValue, childOpens;
+enum { Missing = -1, BadType = -2, ReadError = -3, OpenError = -4, ShortData = -5, LongData = -6, Denied = -7, NoChild = -8,
+       WideData = -9 };
+
+static NTSTATUS IoOpenDriverRegistryKey(PDRIVER_OBJECT driver, ULONG which, ULONG access, ULONG flags, HANDLE* out)
+{
+    CHECK(driver == &rootValue && which == DriverRegKeyParameters && access == KEY_QUERY_VALUE && flags == 0);
+    if (rootValue == OpenError) return STATUS_UNSUCCESSFUL;
+    ++openHandles;
+    *out = &rootValue;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ZwOpenKey(HANDLE* out, ULONG access, OBJECT_ATTRIBUTES* attrs)
+{
+    CHECK(attrs->Root == &rootValue && access == KEY_QUERY_VALUE && !wcscmp(attrs->Name->Buffer, L"DefaultsV2"));
+    CHECK(attrs->Flags == (OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE));
+    ++childOpens;
+    if (childValue == NoChild) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (childValue == OpenError) return STATUS_UNSUCCESSFUL;
+    ++openHandles;
+    *out = &childValue;
+    return STATUS_SUCCESS;
+}
+
+/* A type or a length error can come with bytes that otherwise mean enabled. */
+typedef struct {
+    ULONG TitleIndex, Type, DataLength;
+    UCHAR Data[1];
+} KEY_VALUE_PARTIAL_INFORMATION, *PKEY_VALUE_PARTIAL_INFORMATION;
+#define KeyValuePartialInformation 2
+static NTSTATUS ZwQueryValueKey(HANDLE key, UNICODE_STRING* name, ULONG kind, PKEY_VALUE_PARTIAL_INFORMATION info,
+                                 ULONG capacity, ULONG* length)
+{
+    int setting = key == &rootValue ? rootValue : childValue;
+    ULONG data[8] = { setting < 0 ? 1u : (ULONG)setting };
+    CHECK((key == &rootValue || key == &childValue) && !wcscmp(name->Buffer, L"LabAccessRecord"));
+    CHECK(kind == KeyValuePartialInformation && capacity >= sizeof(*info));
+    if (setting == Missing) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (setting == ReadError) return STATUS_UNSUCCESSFUL;
+    if (setting == Denied) return (NTSTATUS)0xC0000022L;
+    info->Type = setting == BadType ? REG_SZ : REG_DWORD;
+    /* WideData fits in the query buffer. Only the exact DWORD length check can reject it. */
+    info->DataLength = setting == ShortData ? 2 : setting == WideData ? 8 :
+                       setting == LongData ? sizeof(data) : sizeof(data[0]);
+    *length = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + info->DataLength;
+    if (capacity < *length) return (NTSTATUS)0x80000005L;
+    RtlCopyMemory(info->Data, data, info->DataLength);
+    return STATUS_SUCCESS;
+}
+
+/* ACTUAL_READER */
+/* ACTUAL_SELECTOR */
+
+static void RecorderSetting(int root, int child, ULONG enabled, const char* source, const char* error)
+{
+    rootValue = root;
+    childValue = child;
+    childOpens = 0;
+    lastLog[0] = 0;
+    AccessRecordEnable(!enabled);
+    GuardLabReadAccessRecord(&rootValue);
+    CHECK(g_LabAccessRecord == enabled);
+    CHECK(openHandles == 0 && childOpens == (root == Missing));
+    if (source) CHECK(strstr(lastLog, source) != NULL);
+    if (error) CHECK(strstr(lastLog, error) != NULL);
+}
+
+static void RecorderSettings(void)
+{
+    RecorderSetting(Missing, 1, 1, "DefaultsV2", NULL);
+    RecorderSetting(0, 1, 0, "Parameters", NULL);
+    RecorderSetting(1, 0, 1, "Parameters", NULL);
+    RecorderSetting(2, 1, 0, "Parameters", NULL);
+    RecorderSetting(Missing, 0, 0, "DefaultsV2", NULL);
+    RecorderSetting(Missing, 2, 0, "DefaultsV2", NULL);
+    RecorderSetting(Missing, Missing, 0, NULL, NULL);
+    RecorderSetting(BadType, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, BadType, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(ReadError, 1, 0, "Parameters", "C0000001");
+    RecorderSetting(Missing, ReadError, 0, "DefaultsV2", "C0000001");
+    RecorderSetting(OpenError, 1, 0, "Parameters", "C0000001");
+    RecorderSetting(Missing, OpenError, 0, "DefaultsV2", "C0000001");
+    RecorderSetting(ShortData, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, ShortData, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(WideData, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, WideData, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(LongData, 1, 0, "Parameters", "80000005");
+    RecorderSetting(Missing, LongData, 0, "DefaultsV2", "80000005");
+    RecorderSetting(Denied, 1, 0, "Parameters", "C0000022");
+    RecorderSetting(Missing, Denied, 0, "DefaultsV2", "C0000022");
+    RecorderSetting(Missing, NoChild, 0, NULL, NULL);
+}
+
 
 /* ---- scenarios ------------------------------------------------------------------------------------------------- */
 static const ULONGLONG BAR5 = 0xFE800000ull;
@@ -519,6 +660,66 @@ static void SwitchOff(ULONG value)
     CHECK(given == &interfaceOfWindows);        /* the driver gets the interface of Windows itself */
     startBody = NULL; stopBody = Unmap; AccessStopDevice(NULL); stopBody = NULL; AccessRemoveDevice(NULL);
     CHECK(allocations == 0 && fileCount == 0 && g_Access.Gate == 0);
+}
+
+static ULONGLONG during, otherThread;
+static DWORD WINAPI ReadOtherThread(void* unused)
+{
+    (void)unused;
+    otherThread = AccessAttempt();
+    if (AccessInventorySaved(during)) otherThread = ~0ULL;
+    return 0;
+}
+static void ReadAttempt(void)
+{
+    HANDLE worker;
+    during = AccessAttempt();
+    CHECK(!AccessInventorySaved(during + 1));
+    InterlockedAnd(&g_Access.Gate, ~GATE_OPEN);
+    CHECK(AccessAttempt() == 0 && !AccessInventorySaved(during));
+    InterlockedOr(&g_Access.Gate, GATE_OPEN);
+    otherThread = ~0ULL;
+    worker = CreateThread(NULL, 0, ReadOtherThread, NULL, 0, NULL);
+    CHECK(worker != NULL);
+    if (worker) {
+        CHECK(WaitForSingleObject(worker, INFINITE) == WAIT_OBJECT_0);
+        CHECK(otherThread == 0);
+        CloseHandle(worker);
+    }
+}
+
+static void StartDuringAdd(void)
+{
+    BC250_ACCESS_RECORD* outer = g_Access.Records;
+    CHECK(Start() == STATUS_SUCCESS);
+    CHECK(g_Access.Records == outer);
+    /* If the nested entry took the buffer, the outer entry cannot finish. */
+    if (g_Access.Records != outer) exit(EXIT_FAILURE);
+}
+static void OtherEntry(void)
+{
+    ForgetFiles();
+    during = ~0ULL;
+    startBody = ReadAttempt;
+    startAnswer = STATUS_SUCCESS;
+    addBody = StartDuringAdd;
+    CHECK(Add() == STATUS_SUCCESS);
+    CHECK(fileCount == 1 && strcmp(files[0].Head.Entry, "add") == 0);
+    CHECK(during == 0);
+    startBody = addBody = NULL;
+}
+
+static void AttemptNumber(void)
+{
+    ForgetFiles();
+    during = 0;
+    startBody = ReadAttempt;
+    startAnswer = STATUS_SUCCESS;
+    CHECK(AccessAttempt() == 0);
+    CHECK(Start() == STATUS_SUCCESS);
+    CHECK(fileCount == 1 && during != 0 && during == files[0].Head.Begin);
+    CHECK(AccessAttempt() == 0);
+    startBody = NULL;
 }
 
 static void RefusedAdd(void)
@@ -789,8 +990,8 @@ static void SameTime(void)
     CHECK(files[0].Head.Begin == files[2].Head.Begin);          /* the header has the time itself */
 }
 
-/* A file that is not complete is an error in the log, also when Windows calls the short write a success. It changes no
- * answer of the driver. */
+/* A file that is not complete is an error in the log, also when Windows calls the short write a success. It does
+ * not change the result of an ordinary start. */
 static void Unwritten(NTSTATUS result, unsigned written)
 {
     char text[24];
@@ -802,6 +1003,138 @@ static void Unwritten(NTSTATUS result, unsigned written)
     CHECK((fileCount == 0 ? 0 : files[0].Writes) == written && (fileCount == 0 || files[0].Flushed == NT_SUCCESS(result)));
     directoryAnswer = createAnswer = flushAnswer = writeAnswer = STATUS_SUCCESS; badWrite = 0; startBody = NULL;
 }
+
+/* Only an inventory-only start needs both files for its planned stop. The access header has the inner
+ * result. The driver can know the result of the write only after it has sent that header. */
+static void InventoryRead(void)
+{
+    ULONGLONG attempt = AccessAttempt();
+    if (!attempt) {
+        startAnswer = STATUS_CANNOT_MAKE;
+        return;
+    }
+    ReadOne();
+    systemTime += 10000;    /* The file time can differ from the recording number. */
+    CHECK(AccessInventorySaved(attempt));
+}
+
+static NTSTATUS ObservedStart(NTSTATUS written, const char* order)
+{
+    NTSTATUS status;
+    char expected[160];
+    LARGE_INTEGER time;
+
+    KeQuerySystemTime(&time);
+    observed = 0;
+    fileOrder[0] = startReturn[0] = 0;
+    observeStart = TRUE;
+    status = Start();
+    observeStart = FALSE;
+    CHECK(!strcmp(fileOrder, order) && openHandles == 0);
+    if (*order) {
+        if (fileCount) CHECK(files[0].Head.Begin == (ULONGLONG)time.QuadPart);
+        sprintf_s(expected, sizeof(expected), "access: start return 0x%08X, attempt %llu, file 0x%08X",
+                  (ULONG)status, (ULONGLONG)time.QuadPart, (ULONG)written);
+        CHECK(!strcmp(startReturn, expected));
+    } else {
+        CHECK(!startReturn[0]);
+    }
+    return status;
+}
+
+static void InventoryFileResults(void)
+{
+    const NTSTATUS ioError = (NTSTATUS)0xC0000185L;
+    mapped = registers;
+    startBody = InventoryRead;
+    startAnswer = STATUS_REQUEST_ABORTED;
+
+    ForgetFiles();
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && files[0].Head.Records == 1);
+
+    ForgetFiles(); badWrite = 1;
+    CHECK(ObservedStart(STATUS_UNEXPECTED_IO_ERROR, "CBRK") == STATUS_CANNOT_MAKE &&
+          fileCount == 1 && files[0].Writes == 1 && !files[0].Flushed);
+    ForgetFiles(); badWrite = 2;
+    CHECK(ObservedStart(STATUS_UNEXPECTED_IO_ERROR, "CBRK") == STATUS_CANNOT_MAKE &&
+          fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    badWrite = 0;
+    ForgetFiles(); createAnswer = ioError;
+    CHECK(ObservedStart(ioError, "BRK") == STATUS_CANNOT_MAKE && fileCount == 0);
+    createAnswer = STATUS_SUCCESS;
+
+    ForgetFiles(); flushAnswer = ioError;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && strstr(lastLog, "file 0xC0000185") != NULL);
+    ForgetFiles(); startBody = ReadOne; startAnswer = STATUS_CANNOT_MAKE;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_CANNOT_MAKE && strstr(lastLog, "file 0xC0000185") != NULL);
+    ForgetFiles(); startAnswer = STATUS_UNSUCCESSFUL;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_UNSUCCESSFUL && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); startAnswer = STATUS_SUCCESS;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && !files[0].Flushed);
+    flushAnswer = STATUS_SUCCESS;
+
+    ForgetFiles(); startBody = InventoryRead; startAnswer = STATUS_REQUEST_ABORTED;
+    poolFails = TRUE;
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_CANNOT_MAKE && fileCount == 0);
+    poolFails = FALSE;
+    startAnswer = STATUS_REQUEST_ABORTED;
+    AccessRecordEnable(0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_CANNOT_MAKE && fileCount == 0);
+    AccessRecordEnable(1);
+    startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    /* A state or PnP failure can give the same status before InventoryAdmit. */
+    ForgetFiles(); startBody = NULL; flushAnswer = ioError;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    flushAnswer = STATUS_SUCCESS;
+    ForgetFiles(); AccessRecordEnable(0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_REQUEST_ABORTED && fileCount == 0);
+    AccessRecordEnable(1);
+    startAnswer = STATUS_SUCCESS; startBody = NULL;
+    ForgetFiles();
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && files[0].Flushed);
+    /* A recorded start keeps the result even on the first install, with KeepLog off. */
+    ForgetFiles(); keepEnabled = FALSE;
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && files[0].Flushed);
+    ForgetFiles(); startBody = InventoryRead; startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    ForgetFiles(); flushAnswer = ioError;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); flushAnswer = STATUS_SUCCESS; createAnswer = ioError;
+    CHECK(ObservedStart(ioError, "BRK") == STATUS_CANNOT_MAKE && fileCount == 0);
+    createAnswer = STATUS_SUCCESS;
+    startBody = NULL; startAnswer = STATUS_SUCCESS;
+    AccessRecordEnable(0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_SUCCESS && fileCount == 0);
+    AccessRecordEnable(1);
+    keepEnabled = TRUE;
+    ForgetFiles(); apcsOff = TRUE;
+    CHECK(ObservedStart(STATUS_INVALID_DEVICE_STATE, "BR") == STATUS_SUCCESS && fileCount == 0);
+    apcsOff = FALSE;
+    /* Other callers still use KeepLog. Neither entry may write above PASSIVE_LEVEL. */
+    observed = 0;
+    fileOrder[0] = 0;
+    observeStart = TRUE;
+    keepEnabled = FALSE;
+    GuardLogKeep();
+    CHECK(observed == 0);
+    keepEnabled = TRUE;
+    irqlNow = DISPATCH_LEVEL;
+    GuardLogKeep();
+    GuardLogKeepRecording();
+    CHECK(observed == 0);
+    irqlNow = PASSIVE_LEVEL;
+    GuardLogKeep();
+    CHECK(!strcmp(fileOrder, "K"));
+    observeStart = FALSE;
+    CHECK(!AccessInventorySaved(0) && !AccessInventorySaved(1));
+}
+
 static void FilesThatFail(void)
 {
     BC250_ACCESS_HEADER head = {0};
@@ -1143,10 +1476,13 @@ int main(void)
 
     AccessRecordInit();
     MapBar5(); MmUnmapIoSpace((PVOID)mapped, 0x80000);      /* before DriverEntry reads the switch */
+    RecorderSettings();
     SwitchOff(0);
     SwitchOff(2);
     AccessRecordEnable(1);
     RefusedAdd();
+    AttemptNumber();
+    OtherEntry();
     EachForm();
     WithoutThread();
     LiveMappings();
@@ -1158,6 +1494,7 @@ int main(void)
     Failures();
     SameTime();
     FilesThatFail();
+    InventoryFileResults();
     MappingsBeyondTheTable();
     Full();
     Threads();

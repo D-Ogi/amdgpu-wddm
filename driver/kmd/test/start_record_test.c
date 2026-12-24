@@ -56,6 +56,8 @@ typedef unsigned long long ULONGLONG;
 #define STATUS_DEVICE_NOT_READY (-11L)
 #define STATUS_GRAPHICS_STALE_MODESET (-12L)
 #define STATUS_NOT_SUPPORTED (-13L)
+#define STATUS_REQUEST_ABORTED ((NTSTATUS)0xC0000240L)
+#define STATUS_CANNOT_MAKE ((NTSTATUS)0xC00002EAL)
 #define NT_SUCCESS(s) ((s)>=0)
 #define PASSIVE_LEVEL 0
 #define DISPATCH_LEVEL 2
@@ -947,6 +949,8 @@ int main(void)
             { STATUS_DEVICE_CONFIGURATION_ERROR, STATUS_SUCCESS, STATUS_SUCCESS },
             { STATUS_ACCESS_DENIED, STATUS_DEVICE_NOT_READY, STATUS_NOT_SUPPORTED },
             { STATUS_SUCCESS, STATUS_SUCCESS, STATUS_NOT_SUPPORTED },
+            { STATUS_SUCCESS, STATUS_SUCCESS, STATUS_REQUEST_ABORTED },
+            { STATUS_SUCCESS, STATUS_SUCCESS, STATUS_CANNOT_MAKE },
         };
         unsigned i, starts;
         for (i = 0; i < RTL_NUMBER_OF(refused); i++) {
@@ -958,6 +962,10 @@ int main(void)
             CHECK(!EventSeen(EVENT_MMIO) && !EventSeen(EVENT_BLANK) && !EventSeen(EVENT_GPU) && !EventSeen(EVENT_LOGO));
             CHECK(dev.Mmio == NULL && !restoreWithMmio && blankCalls == 0 && fbMaps == 0 && gpuCalls == 0);
             CHECK(connectorStarts == starts && readyCalls == 0 && outputCalls == 0);
+            if (!resources && !identity) {
+                CHECK(RecordIs(L"failed", L"DeviceInventory", L"-", (ULONG)inventoryStatus, StageStartFailed));
+                CHECK(!dev.Started && outputSources == 0 && outputChildren == 0);
+            }
         }
     }
     // ---- BD-341: no firmware display is not a failed start ------------------------------------------------

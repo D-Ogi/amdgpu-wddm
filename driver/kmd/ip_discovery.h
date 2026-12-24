@@ -28,6 +28,9 @@ typedef enum _BC250_IP_ANSWER {
     BC250_IP_DAMAGED           /* there is a table, and one rule failed (Fault) */
 } BC250_IP_ANSWER;
 
+/* Only a checked table of disabled blocks can establish that a block is present. */
+enum { BC250_IP_UNKNOWN = 0, BC250_IP_PRESENT = 1, BC250_IP_DISABLED = 2 };
+
 typedef struct _BC250_IP_BLOCK {
     unsigned Version;          /* BC250_IP_VERSION_FULL (asic_ip.h) */
     unsigned short HwId;       /* *_HWID of soc15_hw_ip.h */
@@ -35,6 +38,7 @@ typedef struct _BC250_IP_BLOCK {
     unsigned char Die;
     unsigned char Instance;
     unsigned char Bases;       /* how many register bases it has */
+    unsigned char Harvest;     /* BC250_IP_UNKNOWN, BC250_IP_PRESENT or BC250_IP_DISABLED */
 } BC250_IP_BLOCK;
 
 typedef struct _BC250_IP_TABLE {

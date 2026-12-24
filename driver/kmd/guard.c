@@ -849,22 +849,38 @@ ULONG GuardLabAllocLogMiB(void)
 }
 
 // The recorder of hardware accesses (access_record.c), lab flavour only, not a catalog setting for the same reason.
-// LabAccessRecord (REG_DWORD, Parameters, read only at DriverEntry): 1 = each PnP entry leaves a file with its
-// accesses in the Logs directory. Absent or another value: no recording.
+// Read LabAccessRecord at DriverEntry. Try Parameters first. Only an absent value permits DefaultsV2.
+// A DWORD of 1 enables a log of the accesses in each PnP entry. Any other result disables recording.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
 {
     HANDLE key;
     NTSTATUS status;
+    const char* source = "Parameters";
     ULONG value = 0;
 
     status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
     if (NT_SUCCESS(status)) {
         status = ParameterDword(key, L"LabAccessRecord", &value);
+        // A fresh service can have only the DefaultsV2 child. A value in Parameters, even zero, takes precedence.
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+            UNICODE_STRING name;
+            OBJECT_ATTRIBUTES attributes;
+            HANDLE defaults;
+
+            source = "DefaultsV2";
+            RtlInitUnicodeString(&name, L"DefaultsV2");
+            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+            status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
+            if (NT_SUCCESS(status)) {
+                status = ParameterDword(defaults, L"LabAccessRecord", &value);
+                ZwClose(defaults);
+            }
+        }
         ZwClose(key);
     }
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
-        GuardLog("lab: access record selector read (read only; value %lu, 0x%08X)", value, status);
+        GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
 }
 #endif
 
@@ -1188,18 +1204,18 @@ ULONG GuardLogRead(ULONG From, _Out_writes_to_(Max, return) BC250_LOG_LINE* Line
 // (CM_PROB_FAILED_POST_START, problem status 0). Kto nie ma w głowie, ten ma w nogach (what the head forgets,
 // the legs pay for): the ring can now be written out at the end of a stop.
 //
-// Behind its own gate, the KeepLog setting (0 by default, read here at each keep) in the Data key of the active
-// state generation (driver/state/catalog.json; since 6282d18d, not Parameters\KeepLog, which no longer has an
-// effect): a synchronous file write has no timeout, and a stop during a shutdown or over a wedged volume is no
-// place for one on a board without a BMC. An experiment that expects dxgkrnl to end the start opens it.
+// GuardLogKeep reads KeepLog in active Data (default 0). A synchronous write can wait without a timeout.
+// In the lab, a recorded Start also saves its result with KeepLog off, in the current episode. This can be the
+// stop that unwinds a failed start. A refusal before activation can use the load label or append to an earlier
+// episode. Check the attempt and the final return in the text. The file label alone cannot identify a start.
 //
-// ONE text file per episode under the OS shared driver directory's Logs child (IoGetDriverDirectory,
-// DriverDirectorySharedData; user mode finds the same directory with GetSharedServiceDirectory, which
-// `bc250kmd_cli state paths` prints; not C:\BC250\kmdlog since 6282d18d). An episode is a device start or stop
-// (GuardLogKeepEpisode, called by pnp.c). The file is named by the UTC time of the first keep of that episode, to
-// the millisecond, and by the episode's label, in the format bc250kmd_cli log prints. The directory is created if
-// it is missing. What became of the attempt is written to KeepStatus in the same Data key (the NTSTATUS of the
-// create, or of the last write), because a line in the ring saying that the ring was not kept would be read by nobody.
+// Each episode uses one text file in Logs under the shared directory of the driver (IoGetDriverDirectory,
+// DriverDirectorySharedData). User mode finds this directory with GetSharedServiceDirectory. The command
+// bc250kmd_cli state paths shows it. After activation, a start or stop begins an episode in GuardLogKeepEpisode.
+// The name gives the UTC time of the first keep of the episode in milliseconds and the episode label.
+// The writer creates the directory if needed. When Data is available, KeepStatus records the result of opening,
+// writing or flushing the file. Check the contents too. A short write can still report success.
+// GuardLogKeepRecording and GuardLogKeep share the same writer.
 // PASSIVE_LEVEL only: DxgkDdiStopDevice is, and everything here (Zw file and registry calls, paged pool) needs it.
 //
 // Up to 0.7.216.3 every call made its own file, and a start with the tracing gates open calls this about fifteen
@@ -1366,7 +1382,7 @@ static void KeepPrune(HANDLE Directory)
     ExFreePoolWithTag(table, BC250_TAG);
 }
 
-void GuardLogKeep(void)
+static void KeepRing(void)
 {
     IO_STATUS_BLOCK io;
     HANDLE directory = NULL;
@@ -1381,8 +1397,6 @@ void GuardLogKeep(void)
     BOOLEAN created = FALSE;
     NTSTATUS status;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    if (GuardReadSetting(L"KeepLog", 0) == 0) return;
     // The directory first. The handle stays open while a new file is made, because the prune enumerates through it.
     status = KeepOpenDirectory(&directory);
     if (!NT_SUCCESS(status)) { KeepStatus(status); return; }
@@ -1477,7 +1491,21 @@ void GuardLogKeep(void)
     KeepStatus(status);
 }
 
+void GuardLogKeep(void)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (GuardReadSetting(L"KeepLog", 0) == 0) return;
+    KeepRing();
+}
+
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
+// A recording needs the final return even on the first install, when KeepLog is off.
+void GuardLogKeepRecording(void)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || KeAreAllApcsDisabled()) return;
+    KeepRing();
+}
+
 // All the bytes, or an error: ZwWriteFile can end with success before it wrote all of them.
 static NTSTATUS KeepWriteAll(HANDLE File, LONGLONG Offset, _In_reads_bytes_(Bytes) const void* Data, ULONG Bytes)
 {

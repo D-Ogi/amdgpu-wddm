@@ -258,6 +258,9 @@ typedef struct _BC250_DEVICE {
     // it with Profile. A start that cannot read it, or that finds another device, ends there, before anything uses it.
     ULONG RetainedDownFailed;
     ULONG PciId;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
+#endif
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
     PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
@@ -898,6 +901,8 @@ ULONG GuardLabAllocLogMiB(void);
 // Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
 // PnP entry leaves a file with its hardware accesses, or a line in the log that says why there is none.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
+// Keep the final result of a recorded Start with its file status, including when KeepLog is off.
+void GuardLogKeepRecording(void);
 // Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
 // Success only when all the bytes are written. Where the end of a write cannot come, above PASSIVE_LEVEL or with all
 // APCs disabled, it writes nothing and returns STATUS_INVALID_DEVICE_STATE.
@@ -908,6 +913,10 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
 // Lab flavour only (access_record.c): the build of the running image, TimeDateStamp and SizeOfImage of its PE header.
 // The stamp comes from the content of the image (/Brepro), and a signature changes neither of the two. PASSIVE_LEVEL.
 void AccessImage(_Out_ ULONG* Stamp, _Out_ ULONG* Bytes);
+// At PASSIVE_LEVEL, the recording's Begin for the start that opened it. Zero otherwise.
+ULONGLONG AccessAttempt(void);
+// Mark a completed report in the start recording that owns this attempt.
+BOOLEAN AccessInventorySaved(ULONGLONG Attempt);
 ULONGLONG GuardLabCommitPagingRingStart(void);
 extern unsigned long long bc250_sdma_lab_ring_start;    // shim/bc250_sdma.c, consumed at the SDMA0 bring-up
 extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 only in a lab control run
