@@ -273,6 +273,21 @@ NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Va
     return STATUS_SUCCESS;
 }
 
+// Descriptor-scoped golden TSC read (DIRQL- and PASSIVE-safe). Admits only the two validated,
+// 4-byte-aligned BAR5 offsets latched in Device->ClockTsc while MmioValid is set, supporting both
+// GC 10.1.3 (Cyan Skillfish) and IP-discovery-resolved Phoenix SMUIO 13.0.6 counters.
+NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
+{
+    *Value = 0;
+    if (Device == NULL || Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
+    if (Device->ClockTsc.MmioValid == 0u) return STATUS_ACCESS_DENIED;
+    if (Offset != Device->ClockTsc.UpperByteOffset && Offset != Device->ClockTsc.LowerByteOffset)
+        return STATUS_ACCESS_DENIED;
+    if (!GpuClockOffsetInBar(Offset, Device->MmioLength)) return STATUS_ACCESS_DENIED;
+    *Value = READ_REGISTER_ULONG((PULONG)&Device->Mmio[Offset / 4]);
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
     if (Device->Mmio == NULL || !Device->MmioWriteEnabled) return STATUS_DEVICE_NOT_READY;

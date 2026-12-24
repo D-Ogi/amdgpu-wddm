@@ -604,7 +604,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'hw-limits' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits" }
  Check 'phoenix-header-contract' { & python -I -B "$repo\tools\quality\m2_phoenix_contract.py" --clang-cl "$Workspace\toolchain\llvm-23.1.4-win64\bin\clang-cl.exe" }
  Check 'hw-limits-controls' {
-     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard','vram-cap','iommu-limit','caps-family','dma-bits-44','remapped-skip-syslimit','native-virtual-iommu','phys-transfer-iommu','iommu-caps-gate','map-aperture2-refuse')){
+     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard','vram-cap','iommu-limit','caps-family','dma-bits-44','remapped-skip-syslimit','native-virtual-iommu','phys-transfer-iommu','iommu-caps-gate','map-aperture2-refuse','vram-top-reserved','vram-tail-covers','clock-tsc-spread','clock-tsc-bounds','calibrate-clock-valid')){
          & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits-controls\$rule" -Mutation $rule
          if($LASTEXITCODE -ne 0){ exit 1 }
      }

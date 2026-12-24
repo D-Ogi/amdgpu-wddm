@@ -450,6 +450,7 @@ typedef struct {
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     const BC250_DEVICE_PROFILE* Profile;
     ULONG GpuCounterFreqKhz;
+    BC250_CLOCK_TSC_DESC ClockTsc;
     BC250_VRR_RANGE CommittedVrrRange;
     BC250_TARGET_TIMING CommittedVrrTiming;
     volatile LONG MpoCapsCalls;
@@ -516,19 +517,22 @@ static unsigned ReportsOf(LONGLONG address)
 /* BD-307: CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2 reports with plane 0 (the last PresentId) and without a plane. */
 static unsigned mpo_reports,mpo_empty,mpo_target;
 static ULONGLONG mpo_id,mpo_gpu_freq,mpo_gpu_counter;
-/* BD-412 / BD-439: SMUIO golden TSC mock for WddmReadGpuClockDirql inside WddmMpo3Notify. */
-static ULONG tsc_hi,tsc_lo;
+/* BD-412 / BD-439: descriptor-scoped golden TSC mock matching production mmio.c MmioReadClockTsc. */
+#define TEST_PHX_SMUIO_BASE1_DW 0x16A00ul
+static ULONG tsc_hi,tsc_lo,phx_tsc_hi,phx_tsc_lo;
 static int tsc_fail;
 static unsigned tsc_mmio_reads;
-static unsigned long long UmdCapsGpuCounterHz(void){return 100000000ull;}
-static unsigned long long UmdCapsDeviceGpuCounterHz(unsigned khz){return khz?((unsigned long long)khz*1000ull):UmdCapsGpuCounterHz();}
-static NTSTATUS MmioRead(const BC250_DEVICE *d,ULONG offset,ULONG *value)
+static NTSTATUS MmioReadClockTsc(const BC250_DEVICE *d,ULONG offset,ULONG *value)
 {
     ++tsc_mmio_reads;
     *value=0;
     if(d==NULL || d->Mmio==NULL || tsc_fail) return STATUS_DEVICE_NOT_READY;
+    if(d->ClockTsc.MmioValid==0u) return STATUS_ACCESS_DENIED;
+    if(offset!=d->ClockTsc.UpperByteOffset && offset!=d->ClockTsc.LowerByteOffset) return STATUS_ACCESS_DENIED;
     if(offset==BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish){*value=tsc_hi;return STATUS_SUCCESS;}
     if(offset==BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish){*value=tsc_lo;return STATUS_SUCCESS;}
+    if(offset==(TEST_PHX_SMUIO_BASE1_DW + BC250_SMUIO_13_0_6_GOLDEN_TSC_UPPER_DW) * 4ul){*value=phx_tsc_hi;return STATUS_SUCCESS;}
+    if(offset==(TEST_PHX_SMUIO_BASE1_DW + BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW) * 4ul){*value=phx_tsc_lo;return STATUS_SUCCESS;}
     return STATUS_ACCESS_DENIED;
 }
 static DXGKARGCB_NOTIFY_INTERRUPT_DATA fault_data;
@@ -953,9 +957,13 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
     d->PciId=0x13FE1002ul;d->DcnCaps=Bc250DcnCapsForPciId(d->PciId);d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
+    GpuClockResolveDesc(d->Profile->GcVersion,0u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        0,0ul,&d->ClockTsc);
     d->DcnFirmwareKnown=TRUE;d->DcnFirmwarePitch=d->Post.Pitch;d->DcnPlaneFormats=TRUE;
     d->DcnPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
-    tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;tsc_mmio_reads=0;
+    tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;phx_tsc_hi=0x000000ABul;phx_tsc_lo=0xCDEF1234ul;tsc_fail=0;tsc_mmio_reads=0;
     w->PrimaryAddress.QuadPart=0x1000;w->PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbSynchronizeExecution=TestSync;
     d->Dxgk.DxgkCbNotifyInterrupt=TestNotify;d->Dxgk.DxgkCbQueueDpc=TestQueueDpc;
@@ -3754,23 +3762,57 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull) && qpc>q0);
-    /* 5b. Non-GC-10.1.3 profile (Phoenix GC 11.0.1 and NULL) with MMIO mapped -> zero Cyan Skillfish MMIO reads, QPC fallback. */
-    d.Mmio=(volatile ULONG*)&d;d.PciId=0x15BF1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1101;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    /* 5b. Phoenix GC 11.0.1 without SMUIO base 1 -> ClockTsc.MmioValid == 0, zero MMIO reads, QPC fallback at 99.81 MHz. */
+    d.Mmio=(volatile ULONG*)&d;d.PciId=0x15BF1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1101;
+    GpuClockResolveDesc(d.Profile->GcVersion,0u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        0,0ul,&d.ClockTsc);
+    mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
     Vblank(&d);
-    CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
-          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
-    /* Non-100 MHz live counter frequency propagates to DIRQL VSync reports too. */
-    d.GpuCounterFreqKhz=27000u;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==99810000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,99810000ull));
+    /* Phoenix GC 11.0.1 with latched SMUIO 13.0.6 base 1 -> reads Phoenix golden TSC at 99.81 MHz at DIRQL. */
+    GpuClockResolveDesc(d.Profile->GcVersion,0u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        1,TEST_PHX_SMUIO_BASE1_DW,&d.ClockTsc);
+    mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==99810000ull && mpo_gpu_counter==0x000000ABCDEF1234ull);
+    /* Live GpuCounterFreqKhz populated after start takes precedence over latched ClockTsc baseline (both MMIO and QPC). */
+    d.GpuCounterFreqKhz=27000u;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==27000000ull && mpo_gpu_counter==0x000000ABCDEF1234ull);
+    d.ClockTsc.MmioValid=0u;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==27000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,27000000ull));
+    /* Non-100 MHz frequency latched directly in ClockTsc with GpuCounterFreqKhz == 0 propagates too. */
     d.GpuCounterFreqKhz=0u;
-    d.Profile=NULL;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    GpuClockResolveDesc(d.Profile->GcVersion,25000u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        1,TEST_PHX_SMUIO_BASE1_DW,&d.ClockTsc);
+    mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==25000000ull && mpo_gpu_counter==0x000000ABCDEF1234ull);
+    d.Profile=NULL;
+    GpuClockResolveDesc(0u,0u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        0,0ul,&d.ClockTsc);
+    mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
     /* 5c. GC 10.1.3 with all-ones TSC (powered down BAR) -> QPC fallback. */
-    d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1013;tsc_hi=0xFFFFFFFFul;tsc_lo=0xFFFFFFFFul;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
+    d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1013;
+    GpuClockResolveDesc(d.Profile->GcVersion,0u,1,0x80000ul,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+                        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+                        0,0ul,&d.ClockTsc);
+    tsc_hi=0xFFFFFFFFul;tsc_lo=0xFFFFFFFFul;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));

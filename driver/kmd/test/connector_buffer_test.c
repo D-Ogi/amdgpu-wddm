@@ -3,6 +3,7 @@
 /* Actual production body with host-only allocation/mapping callbacks. */
 #include <stdint.h>
 #include "display_start.h"     /* BD-341: the display-start state */
+#include "memory_limits.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,7 +13,7 @@ typedef size_t SIZE_T;
 typedef int NTSTATUS;
 typedef struct {LONGLONG QuadPart;} PHYSICAL_ADDRESS;
 typedef struct {
-    ULONGLONG DisplayReservationEnd,VramLength;
+    ULONGLONG DisplayReservationEnd,VramLength,VramTopReserved;
     void* RuntimeFramebuffer;
     SIZE_T RuntimeFramebufferLength;
     PHYSICAL_ADDRESS VramPhysical,RuntimeFramebufferPhysical;
@@ -131,5 +132,12 @@ int main(void)
     CHECK(ConnectorBufferPrepare(&d)==STATUS_NO_MEMORY);CHECK(!maps);empty(&d);
     init(&d);d.VramLength=UINT64_MAX;postOffset=(ULONGLONG)MAXLONGLONG;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
+    /* Per-adapter VramTopReserved shrinks the usable VRAM ceiling below VramLength. */
+    init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;
+    d.VramLength=CONNECTOR_BUFFER_BYTES+(64ull<<20)-1;d.VramTopReserved=64ull<<20;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_NO_MEMORY);CHECK(!maps);empty(&d);
+    d.VramLength=CONNECTOR_BUFFER_BYTES+(64ull<<20);
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);CHECK(maps==1&&zeros==1);
+    ConnectorBufferRelease(&d);
     printf("connector buffer: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -8,14 +8,15 @@
 
 NTSTATUS ConnectorBufferPrepare(BC250_DEVICE* Device)
 {
+    const ULONGLONG topReserved = Bc250ResolveVramTopReserved(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
     ULONGLONG offset, bytes, end, limit;
     PHYSICAL_ADDRESS physical;
     if (Device->DisplayReservationEnd || Device->RuntimeFramebuffer)
         return STATUS_INVALID_DEVICE_STATE;
     if (!WddmFullTableSelected() || !Device->DcnWriteEnabled || !Device->VramEnabled ||
         !Device->VramWriteEnabled || !VramFramebufferOffset(Device,&offset) ||
-        Device->VramLength<=BC250_VRAM_TOP_RESERVED) return STATUS_NOT_SUPPORTED;
-    limit=Device->VramLength-BC250_VRAM_TOP_RESERVED;
+        Device->VramLength<=topReserved) return STATUS_NOT_SUPPORTED;
+    limit=Device->VramLength-topReserved;
     // BD-341: without a firmware display the range is what the firmware can still scan out of at the bottom of VRAM.
     if (!VramFramebufferExtent(Device,&offset,&bytes) || offset>limit || bytes>limit-offset)
         return STATUS_INVALID_PARAMETER;

@@ -349,6 +349,7 @@ static NTSTATUS CursorShow(_In_ BC250_DEVICE* Device, _Inout_ DCN_CURSOR* c, _Ou
 NTSTATUS DcnCursorPrepare(_Inout_ BC250_DEVICE* Device)
 {
     const ULONGLONG bytes = 2ull * BC250_CURSOR_BUFFER_BYTES;
+    const ULONGLONG topReserved = Bc250ResolveVramTopReserved(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
     ULONGLONG offset, limit;
     DCN_CURSOR* c;
     ULONG setting;
@@ -360,9 +361,9 @@ NTSTATUS DcnCursorPrepare(_Inout_ BC250_DEVICE* Device)
     // Before WddmStart, which sets Device->FullWddm from the same selection.
     else if (!WddmFullTableSelected() || !Device->DcnWriteEnabled || !Device->RuntimeFramebuffer ||
              !Device->DisplayReservationEnd ||
-             Device->VramLength <= BC250_VRAM_TOP_RESERVED) status = STATUS_DEVICE_NOT_READY;
+             Device->VramLength <= topReserved) status = STATUS_DEVICE_NOT_READY;
     if (!NT_SUCCESS(status)) goto done;
-    limit = Device->VramLength - BC250_VRAM_TOP_RESERVED;
+    limit = Device->VramLength - topReserved;
     if (Device->DisplayReservationEnd > MAXULONGLONG - 65535ull) { status = STATUS_INVALID_PARAMETER; goto done; }
     offset = (Device->DisplayReservationEnd + 65535ull) & ~65535ull;
     if (offset > limit || bytes > limit - offset) { status = STATUS_NO_MEMORY; goto done; }

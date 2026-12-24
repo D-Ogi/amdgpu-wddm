@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid')]
     [string]$Mutation = 'none'
 )
 
@@ -52,6 +52,7 @@ function Edit([string]$Text, [string]$Old, [string]$New) {
 }
 
 $mmioBar = (Body "$repo/driver/kmd/mmio.c" 'HasRegisterRange', 'MmioFindRegisterBarEx') -join "`n"
+$clockTscProd = ((Body "$repo/driver/kmd/mmio.c" 'MmioReadClockTsc') + (Body "$repo/driver/kmd/wddm.c" 'Bc250WddmCalibrateGpuClock')) -join "`n"
 $doorbellBar = (Body "$repo/driver/kmd/gpumem.c" 'FindDoorbellBar') -join "`n"
 $pspLayout = (Body "$repo/driver/kmd/psp.c" 'LayOut') -join "`n"
 # Adapt LayOut for the 20-image synthetic test fixture without altering its logic.
@@ -105,6 +106,7 @@ $pspShim = (Get-Content -Raw "$repo/driver/shim/bc250_psp.c").Replace("`r`n", "`
 $pteShim = (Get-Content -Raw "$repo/driver/shim/bc250_pte.c").Replace("`r`n", "`n")
 $guardHdr = (Get-Content -Raw "$repo/driver/kmd/umd_submit_guard.h").Replace("`r`n", "`n")
 $memLimitsHdr = (Get-Content -Raw "$repo/driver/kmd/memory_limits.h").Replace("`r`n", "`n")
+$gpuClockHdr = (Get-Content -Raw "$repo/driver/kmd/gpu_clock.h").Replace("`r`n", "`n")
 $capsDispatchHdr = (Get-Content -Raw "$repo/driver/kmd/umd_caps_dispatch.h").Replace("`r`n", "`n")
 
 # Splice the actual VidMm IOMMU PTE setup from driver/kmd/vidmm.c, and WDDM IOMMU guards/caps from driver/kmd/wddm.c.
@@ -274,6 +276,21 @@ switch ($Mutation) {
     'map-aperture2-refuse' {
         $vidmmSysLimitFn = Edit $vidmmSysLimitFn "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_NOT_SUPPORTED;" "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_SUCCESS;"
     }
+    'vram-top-reserved' {
+        $memLimitsHdr = Edit $memLimitsHdr 'return deviceTopReserved != 0ull ? deviceTopReserved : defaultTopReserved;' '(void)deviceTopReserved; return defaultTopReserved;'
+    }
+    'vram-tail-covers' {
+        $memLimitsHdr = Edit $memLimitsHdr 'return Bc250ResolveVramTopReserved(deviceTopReserved, defaultTopReserved) >= requiredTailBytes ? 1 : 0;' '(void)deviceTopReserved; (void)defaultTopReserved; (void)requiredTailBytes; return 1;'
+    }
+    'clock-tsc-spread' {
+        $gpuClockHdr = Edit $gpuClockHdr 'if (Refclk10Khz == 0u || Refclk10Khz == 10000u)' 'if (Refclk10Khz == 0u)'
+    }
+    'clock-tsc-bounds' {
+        $gpuClockHdr = Edit $gpuClockHdr 'return ByteOffset <= BarBytes - 4ul ? 1 : 0;' '(void)BarBytes; return 1;'
+    }
+    'calibrate-clock-valid' {
+        $clockTscProd = Edit $clockTscProd 'if (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0)' 'if (device != NULL && device->Mmio != NULL)'
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -282,12 +299,14 @@ $template = Edit $template '/* ACTUAL_DOORBELL_BAR */' $doorbellBar
 $template = Edit $template '/* ACTUAL_PSP_LAYOUT */' $pspLayout
 $template = Edit $template '/* ACTUAL_WDDM_GUARDS */' $wddmGuards
 $template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
+$template = Edit $template '/* ACTUAL_CLOCK_TSC */' $clockTscProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)
 [IO.File]::WriteAllText("$Out/bc250_pte.c", $pteShim)
 [IO.File]::WriteAllText("$Out/umd_submit_guard.h", $guardHdr)
 [IO.File]::WriteAllText("$Out/memory_limits.h", $memLimitsHdr)
+[IO.File]::WriteAllText("$Out/gpu_clock.h", $gpuClockHdr)
 [IO.File]::WriteAllText("$Out/umd_caps_dispatch.h", $capsDispatchHdr)
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

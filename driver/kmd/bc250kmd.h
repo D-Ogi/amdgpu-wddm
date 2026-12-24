@@ -92,6 +92,8 @@
 #include "display_path.h"    // the types of the commit interface of the display path
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
+#include "gpu_clock.h"
+#include "memory_limits.h"
 #include "device_profile.h"
 #include "display_backend.h"
 #include "display_bridge.h"
@@ -496,13 +498,19 @@ typedef struct _BC250_DEVICE {
     BOOLEAN DmaRemappingActive;         // TRUE only when an IOMMU DMA-remapping domain is active
     PHYSICAL_ADDRESS VramPhysical;      // system physical address of VRAM byte 0
     ULONGLONG VramLength;
+    // Per-adapter top-of-VRAM tail reserve; written solely by VramStart (or a future family VRAM start),
+    // cleared by VramStop / Bc250StopDevice. 0 resolves to BC250_VRAM_TOP_RESERVED.
+    ULONGLONG VramTopReserved;
     // Phoenix / Hawk Point (GC 11.0.x) UMD caps input snapshot populated by a Phoenix start procedure.
     // Must be allocated from POOL_FLAG_NON_PAGED with tag BC250_TAG, immutable from start until stop
     // (freed in Bc250StopDevice after WddmStop/IhStop). Stays NULL on BC-250 (GC 10.1.3 uses umd_caps_blob).
     struct bc250_phoenix_caps_input* PhoenixCaps;
-    // Live GPU timestamp counter frequency in kHz (0 -> 100 MHz baseline from umd_caps_blob).
+    // Live GPU timestamp counter frequency in kHz (0 -> family baseline).
     // Stored as a scalar in non-paged BC250_DEVICE so DIRQL/DISPATCH_LEVEL clock reads need no pointer dereference.
     ULONG GpuCounterFreqKhz;
+    // Start-latched golden TSC descriptor (frequency + BAR5 offsets + valid flag) for both
+    // PASSIVE CalibrateGpuClock and DIRQL VSync timestamps. Cleared on stop.
+    BC250_CLOCK_TSC_DESC ClockTsc;
     volatile LONG BoardMemoryProviderId; // immutable after start capture until stop
     ULONG BoardClass;                   // BC250_BOARD_CLASS, captured by BoardMemoryIdentityCapture
     ULONG BoardMemoryReason;
@@ -1071,6 +1079,7 @@ _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioMap(_In_ const BC250_DEVICE* Device,
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registers);
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device);    // inventory.c
 NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
+NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value);
 NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
 NTSTATUS MmioGartWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value);

@@ -20,6 +20,7 @@
 #include "bc250_pte.h"
 #include "bc250kmd_escape.h"
 #include "device_profile.h"
+#include "gpu_clock.h"
 #include "memory_limits.h"
 #include "umd_submit_guard.h"
 #include "umd_caps_dispatch.h"
@@ -44,6 +45,8 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182L)
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
 #define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023L)
+#define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3L)
+#define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022L)
 #define DXGK_WHICHSPACE_CONFIG 0u
 #define PCI_BAR0_OFFSET 0x10
 #define PAGE_SIZE 4096u
@@ -76,6 +79,12 @@ typedef struct _BC250_DEVICE {
     } Dxgk;
     struct { PCM_RESOURCE_LIST TranslatedResourceList; } DeviceInfo;
     const BC250_MOCK_PROFILE* Profile;
+    volatile ULONG* Mmio;
+    ULONG MmioLength;
+    ULONG GpuCounterFreqKhz;
+    BC250_CLOCK_TSC_DESC ClockTsc;
+    volatile LONG CalibrateFallbackLogged;
+    void* Wddm;
 } BC250_DEVICE;
 
 static unsigned checks, failures;
@@ -839,8 +848,156 @@ static void TestUmdCapsDispatch(void)
     CHECK(UmdCapsDeviceGpuCounterHz(27000u) == 27000000ull);
     CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(10, 1, 3), 0, 0u) == 100000000ull);
     CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 1, 27000u) == 27000000ull);
-    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 0, 27000u) == 100000000ull);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 0, 27000u) == BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 1, 0u) == BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 4), 0, 0u) == BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ);
     CHECK(Bc250DeviceGpuCounterHz(0u, 1, 27000u) == 100000000ull);
+}
+
+/* ---- 9. Spliced production MmioReadClockTsc & Bc250WddmCalibrateGpuClock + VramTopReserved -------------------- */
+typedef struct _MOCK_CAL_WDDM { UINT NodeCount; } MOCK_CAL_WDDM;
+typedef struct _DXGKARG_CALIBRATEGPUCLOCK {
+    ULONGLONG GpuClockCounter;
+    ULONGLONG CpuClockCounter;
+    ULONGLONG GpuFrequency;
+} DXGKARG_CALIBRATEGPUCLOCK;
+#define BC250_WDDM MOCK_CAL_WDDM
+#define BC250_WDDM_NODE_COUNT 2u
+#define BC250_WDDM_NODE_3D 0u
+#define BC250_WDDM_NODE_COPY 1u
+#define BC250_WDDM_NODE_COMPUTE 2u
+#define WddmDdiCalibrateGpuClock 0
+#define READ_REGISTER_ULONG(p) (*(const volatile ULONG*)(p))
+static unsigned calMmioReads;
+static LONGLONG calQpcTick = 10000000ll;
+static unsigned long long CalibrateCpu(void* Context)
+{
+    (void)Context;
+    calQpcTick += 10ll;
+    return (unsigned long long)calQpcTick;
+}
+static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER* Frequency)
+{
+    LARGE_INTEGER r;
+    if (Frequency != NULL) Frequency->QuadPart = 10000000ll;
+    calQpcTick += 10ll;
+    r.QuadPart = calQpcTick;
+    return r;
+}
+static MOCK_CAL_WDDM* WddmOf(HANDLE h) { return h ? (MOCK_CAL_WDDM*)((BC250_DEVICE*)h)->Wddm : NULL; }
+static int WddmFirstCalls(MOCK_CAL_WDDM* w, int id) { (void)w; (void)id; return 0; }
+NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
+static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
+{
+    ULONG value = 0;
+    NTSTATUS status;
+    ++calMmioReads;
+    status = MmioReadClockTsc((const BC250_DEVICE*)Context, Offset, &value);
+    *Value = value;
+    return NT_SUCCESS(status) ? 0 : 1;
+}
+/* ACTUAL_CLOCK_TSC */
+#undef BC250_WDDM
+
+static void TestClockTscAndVramTopReserved(void)
+{
+    BC250_CLOCK_TSC_DESC desc;
+    BC250_DEVICE calDev;
+    MOCK_CAL_WDDM calWddm = { 3u };
+    DXGKARG_CALIBRATEGPUCLOCK calOut;
+    static ULONG mockBar5[0x80000u / 4u];
+    ULONG val = 0;
+
+    /* Per-adapter VramTopReserved resolution and tail non-overlap coverage checks. */
+    CHECK(Bc250ResolveVramTopReserved(0ull, 32ull << 20) == (32ull << 20));
+    CHECK(Bc250ResolveVramTopReserved(64ull << 20, 32ull << 20) == (64ull << 20));
+    CHECK(Bc250ResolveVramTopReserved(16ull << 20, 32ull << 20) == (16ull << 20));
+    CHECK(Bc250VramTailCovers(0ull, 32ull << 20, 32ull << 20) == 1);
+    CHECK(Bc250VramTailCovers(64ull << 20, 32ull << 20, 32ull << 20) == 1);
+    CHECK(Bc250VramTailCovers(16ull << 20, 32ull << 20, 32ull << 20) == 0);
+    CHECK(Bc250VramTailCovers(16ull << 20, 32ull << 20, 8ull << 20) == 1);
+    CHECK(Bc250VramTailCovers(1ull << 20, 32ull << 20, 2ull << 20) == 0);
+
+    /* Phoenix APU spread-spectrum reference clock (Linux soc21.c:258-267: 10000 -> 9981 -> 99.81 MHz). */
+    CHECK(GpuClockPhoenixRefclkHz(0u) == BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ);
+    CHECK(GpuClockPhoenixRefclkHz(10000u) == 99810000ull);
+    CHECK(GpuClockPhoenixRefclkHz(9981u) == 99810000ull);
+    CHECK(GpuClockPhoenixRefclkHz(2700u) == 27000000ull);
+
+    /* Start-latched TSC descriptor bounds and family dispatch. */
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, 0x5AC14ul, 0x5AC18ul, 0, 0ul, &desc);
+    CHECK(desc.MmioValid == 1u && desc.FrequencyHz == 100000000ull &&
+          desc.UpperByteOffset == 0x5AC14ul && desc.LowerByteOffset == 0x5AC18ul);
+
+    /* BAR5 too small to cover the 32-bit register at 0x5AC18 fails closed. */
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x5AC1Bul, 0x5AC14ul, 0x5AC18ul, 0, 0ul, &desc);
+    CHECK(desc.MmioValid == 0u && desc.UpperByteOffset == 0ul && desc.LowerByteOffset == 0ul);
+
+    /* Phoenix SMUIO 13.0.6 base 1 resolution + bounds check. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, 0x5AC14ul, 0x5AC18ul, 1, 0x16A00ul, &desc);
+    CHECK(desc.MmioValid == 1u && desc.FrequencyHz == 99810000ull &&
+          desc.UpperByteOffset == 0x5A8B4ul && desc.LowerByteOffset == 0x5A8B8ul);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x5A8B8ul, 0x5AC14ul, 0x5AC18ul, 1, 0x16A00ul, &desc);
+    CHECK(desc.MmioValid == 0u && desc.UpperByteOffset == 0ul && desc.LowerByteOffset == 0ul);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, 0x5AC14ul, 0x5AC18ul, 0, 0ul, &desc);
+    CHECK(desc.MmioValid == 0u && desc.FrequencyHz == 99810000ull);
+
+    /* Spliced production MmioReadClockTsc: admits only latched TSC offsets inside BAR5. */
+    memset(mockBar5, 0, sizeof(mockBar5));
+    mockBar5[0x5AC14u / 4u] = 0x00000012ul;
+    mockBar5[0x5AC18u / 4u] = 0x3456789Aul;
+    mockBar5[0x5A8B4u / 4u] = 0x000000ABul;
+    mockBar5[0x5A8B8u / 4u] = 0xCDEF1234ul;
+    memset(&calDev, 0, sizeof(calDev));
+    calDev.Mmio = mockBar5;
+    calDev.MmioLength = sizeof(mockBar5);
+    calDev.Wddm = &calWddm;
+
+    /* Invalid/unlatched ClockTsc refuses every read. */
+    CHECK(MmioReadClockTsc(&calDev, 0x5AC14ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    CHECK(MmioReadClockTsc(NULL, 0x5AC14ul, &val) == STATUS_DEVICE_NOT_READY);
+
+    /* GC 10.1.3 descriptor: reads Cyan Skillfish offsets, rejects Phoenix and unrelated offsets. */
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, calDev.MmioLength, 0x5AC14ul, 0x5AC18ul, 0, 0ul, &calDev.ClockTsc);
+    CHECK(MmioReadClockTsc(&calDev, 0x5AC14ul, &val) == STATUS_SUCCESS && val == 0x00000012ul);
+    CHECK(MmioReadClockTsc(&calDev, 0x5AC18ul, &val) == STATUS_SUCCESS && val == 0x3456789Aul);
+    CHECK(MmioReadClockTsc(&calDev, 0x5A8B4ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    CHECK(MmioReadClockTsc(&calDev, 0x100ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+
+    /* Spliced production Bc250WddmCalibrateGpuClock: GC 10.1.3 hardware read at 100 MHz. */
+    calMmioReads = 0;
+    CHECK(Bc250WddmCalibrateGpuClock(&calDev, BC250_WDDM_NODE_3D, 0u, &calOut) == STATUS_SUCCESS);
+    CHECK(calMmioReads > 0 && calOut.GpuFrequency == 100000000ull && calOut.GpuClockCounter == 0x000000123456789Aull);
+    CHECK(Bc250WddmCalibrateGpuClock(&calDev, 99u, 0u, &calOut) == STATUS_INVALID_PARAMETER);
+
+    /* Phoenix SMUIO 13.0.6 descriptor: reads Phoenix offsets at 99.81 MHz, rejects Cyan offsets. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, calDev.MmioLength, 0x5AC14ul, 0x5AC18ul, 1, 0x16A00ul, &calDev.ClockTsc);
+    CHECK(MmioReadClockTsc(&calDev, 0x5A8B4ul, &val) == STATUS_SUCCESS && val == 0x000000ABul);
+    CHECK(MmioReadClockTsc(&calDev, 0x5A8B8ul, &val) == STATUS_SUCCESS && val == 0xCDEF1234ul);
+    CHECK(MmioReadClockTsc(&calDev, 0x5AC14ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    calMmioReads = 0;
+    CHECK(Bc250WddmCalibrateGpuClock(&calDev, BC250_WDDM_NODE_COMPUTE, 0u, &calOut) == STATUS_SUCCESS);
+    CHECK(calMmioReads > 0 && calOut.GpuFrequency == 99810000ull && calOut.GpuClockCounter == 0x000000ABCDEF1234ull);
+
+    /* Live GpuCounterFreqKhz populated after start overrides latched ClockTsc baseline in CalibrateGpuClock. */
+    calDev.GpuCounterFreqKhz = 27000u;
+    calMmioReads = 0;
+    CHECK(Bc250WddmCalibrateGpuClock(&calDev, BC250_WDDM_NODE_3D, 0u, &calOut) == STATUS_SUCCESS);
+    CHECK(calMmioReads > 0 && calOut.GpuFrequency == 27000000ull && calOut.GpuClockCounter == 0x000000ABCDEF1234ull);
+    calDev.GpuCounterFreqKhz = 0u;
+
+    /* Shrinking BAR5 below Phoenix offset rejects in MmioReadClockTsc even if MmioValid was set. */
+    calDev.MmioLength = 0x5A8B8ul;
+    CHECK(MmioReadClockTsc(&calDev, 0x5A8B8ul, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+    calDev.MmioLength = sizeof(mockBar5);
+
+    /* Phoenix without SMUIO base 1 (MmioValid == 0): zero MMIO reads, QPC fallback at 99.81 MHz. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, calDev.MmioLength, 0x5AC14ul, 0x5AC18ul, 0, 0ul, &calDev.ClockTsc);
+    calDev.CalibrateFallbackLogged = 0;
+    calMmioReads = 0;
+    CHECK(Bc250WddmCalibrateGpuClock(&calDev, BC250_WDDM_NODE_3D, 0u, &calOut) == STATUS_SUCCESS);
+    CHECK(calMmioReads == 0 && calOut.GpuFrequency == 99810000ull && calDev.CalibrateFallbackLogged == 1 &&
+          calOut.GpuClockCounter == GpuClockScale(calOut.CpuClockCounter, 10000000ull, 99810000ull));
 }
 
 int main(void)
@@ -853,6 +1010,7 @@ int main(void)
     TestSubmitGuard();
     TestVramAndIommuLimits();
     TestUmdCapsDispatch();
+    TestClockTscAndVramTopReserved();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

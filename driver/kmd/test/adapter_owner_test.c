@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "adapter_owner.h"
+#include "gpu_clock.h"
 typedef void* PDEVICE_OBJECT;
 typedef UCHAR KIRQL;
 C_ASSERT(sizeof(KSPIN_LOCK) == sizeof(SRWLOCK));
@@ -48,6 +49,8 @@ typedef struct _BC250_DEVICE {
  int DisplayBackend;
  const void* DcnCaps;
  ULONG GpuCounterFreqKhz;
+ BC250_CLOCK_TSC_DESC ClockTsc;
+ ULONGLONG VramTopReserved;
  void* PhoenixCaps;
  LONG PostDisplayStopStatus;
  volatile LONG StartVisibilityPending;
@@ -224,8 +227,15 @@ int main(void) {
  CHECK(Bc250AddDevice(&pdoB,&b)==0);
  CHECK(((BC250_DEVICE*)b)->DmaRemappingCapable==TRUE && ((BC250_DEVICE*)b)->DmaRemappingActive==FALSE);
  ((BC250_DEVICE*)b)->StopDone=FALSE; ((BC250_DEVICE*)b)->DmaRemappingActive=TRUE;
+ ((BC250_DEVICE*)b)->GpuCounterFreqKhz=99810u;
+ ((BC250_DEVICE*)b)->ClockTsc.FrequencyHz=99810000ull; ((BC250_DEVICE*)b)->ClockTsc.UpperByteOffset=0x5A8B4ul;
+ ((BC250_DEVICE*)b)->ClockTsc.LowerByteOffset=0x5A8B8ul; ((BC250_DEVICE*)b)->ClockTsc.MmioValid=1u;
+ ((BC250_DEVICE*)b)->VramTopReserved=64ull<<20;
  CHECK(Bc250StopDevice(b)==STATUS_SUCCESS);
  CHECK(((BC250_DEVICE*)b)->DmaRemappingActive==FALSE && ((BC250_DEVICE*)b)->DmaRemappingCapable==TRUE);
+ CHECK(((BC250_DEVICE*)b)->GpuCounterFreqKhz==0 && ((BC250_DEVICE*)b)->ClockTsc.FrequencyHz==0 &&
+       ((BC250_DEVICE*)b)->ClockTsc.UpperByteOffset==0 && ((BC250_DEVICE*)b)->ClockTsc.LowerByteOffset==0 &&
+       ((BC250_DEVICE*)b)->ClockTsc.MmioValid==0 && ((BC250_DEVICE*)b)->VramTopReserved==0);
  CHECK(Bc250RemoveDevice(b)==0);
  admittedRow.DmaRemappingCapable=0u;
  // Concurrent AddDevice: exactly one can initialize global state.

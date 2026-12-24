@@ -136,9 +136,9 @@ if ($RecordBeforeCleanup) {
     $pnp=$pnp.Replace("failed:`r`n","failed:`r`n    GuardRecordStartFailed(status);`r`n")
 }
 if ($NoColdReserveCheck) {
-    $check='status = VramFirmwareRangeBelowTop(device, BC250_VRAM_TOP_RESERVED);'
+    $check='status = VramFirmwareRangeBelowTop(device, topReserved);'
     if (!$pnp.Contains($check)) { throw 'pnp.c has no cold scan-out reserve check to drop' }
-    $pnp=$pnp.Replace($check,'(void)VramFirmwareRangeBelowTop(device, BC250_VRAM_TOP_RESERVED); status=STATUS_SUCCESS; /* negative control */')
+    $pnp=$pnp.Replace($check,'(void)VramFirmwareRangeBelowTop(device, topReserved); status=STATUS_SUCCESS; /* negative control */')
 }
 if ($NoIdentityCheck) {
     $check='status = PnpReadIdentity(device);'

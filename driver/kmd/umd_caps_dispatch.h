@@ -11,6 +11,7 @@
 #define BC250_UMD_CAPS_DISPATCH_H
 
 #include "asic_ip.h"
+#include "gpu_clock.h"
 #include "umd_caps.h"
 #include "../contract/bc250_umd_caps_phoenix.h"
 
@@ -93,16 +94,19 @@ BC250_UMD_CAPS_DISPATCH_INLINE int Bc250UmdCapsFillPhoenix(
     return BC250_PHX_CAPS_OK;
 }
 
-/* Per-device GPU timestamp counter frequency in Hz. Uses live Phoenix kHz when valid;
- * keeps the Cyan Skillfish counter frequency for GC 10.1.3 and QPC-scaled fallbacks. */
+/* Per-device GPU timestamp counter frequency in Hz. Uses live Phoenix kHz when valid,
+ * Phoenix APU spread-spectrum default (99.81 MHz) for Phoenix/Hawk Point when unset,
+ * and the Cyan Skillfish counter frequency for GC 10.1.3 and unknown-family fallbacks. */
 BC250_UMD_CAPS_DISPATCH_INLINE unsigned long long Bc250DeviceGpuCounterHz(
     unsigned gcVersion,
     int phoenixCapsValid,
     unsigned phoenixCounterKhz)
 {
-    if (Bc250UmdCapsFamilyOf(gcVersion) == BC250_UMD_CAPS_FAMILY_PHOENIX &&
-        phoenixCapsValid != 0 && phoenixCounterKhz != 0u) {
-        return UmdCapsDeviceGpuCounterHz(phoenixCounterKhz);
+    if (Bc250UmdCapsFamilyOf(gcVersion) == BC250_UMD_CAPS_FAMILY_PHOENIX) {
+        if (phoenixCapsValid != 0 && phoenixCounterKhz != 0u) {
+            return UmdCapsDeviceGpuCounterHz(phoenixCounterKhz);
+        }
+        return BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ;
     }
     return UmdCapsGpuCounterHz();
 }

@@ -148,4 +148,24 @@ BC250_MEM_LIMITS_INLINE int Bc250PhysicalTransferAllowed(
     return 1;
 }
 
+/* Resolve per-adapter top-of-VRAM reservation (GART, PSP TMR/ring, and kernel pool tail).
+ * A zero device value falls back to defaultTopReserved (BC250_VRAM_TOP_RESERVED = 32 MiB on BC-250);
+ * a non-zero adapter value lets another GPU family reserve a different tail size without hardcoding. */
+BC250_MEM_LIMITS_INLINE unsigned long long Bc250ResolveVramTopReserved(
+    unsigned long long deviceTopReserved,
+    unsigned long long defaultTopReserved)
+{
+    return deviceTopReserved != 0ull ? deviceTopReserved : defaultTopReserved;
+}
+
+/* Verify that the resolved top-of-VRAM reservation covers a kernel tail consumer (pool, PSP,
+ * GART, or SMU metrics page) so VidMm's offered segment cannot overlap that tail at runtime. */
+BC250_MEM_LIMITS_INLINE int Bc250VramTailCovers(
+    unsigned long long deviceTopReserved,
+    unsigned long long defaultTopReserved,
+    unsigned long long requiredTailBytes)
+{
+    return Bc250ResolveVramTopReserved(deviceTopReserved, defaultTopReserved) >= requiredTailBytes ? 1 : 0;
+}
+
 #endif /* BC250_MEMORY_LIMITS_H */

@@ -120,7 +120,9 @@ static NTSTATUS ZeroVram(_In_ const BC250_DEVICE* Device, ULONGLONG Offset, SIZE
 // The window must be inside VRAM, above the firmware framebuffer, and the carve-out identified (vram.c).
 static NTSTATUS CheckWindow(_In_ const BC250_DEVICE* Device)
 {
-    if (!Device->VramEnabled || Device->VramLength < 2 * BC250_GART_WINDOW) return STATUS_DEVICE_NOT_READY;
+    if (!Device->VramEnabled ||
+        !Bc250VramTailCovers(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED, BC250_GART_WINDOW) ||
+        Device->VramLength < 2 * BC250_GART_WINDOW) return STATUS_DEVICE_NOT_READY;
     // vram.c's range, also the cold scan-out reserve of a start without a firmware display (BD-341).
     return VramFirmwareRangeBelowTop(Device, BC250_GART_WINDOW);
 }

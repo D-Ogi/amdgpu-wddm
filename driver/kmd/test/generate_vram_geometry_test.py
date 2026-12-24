@@ -20,6 +20,7 @@ args = parser.parse_args()
 parts = []
 functions = [
     ('vram.c', 'NTSTATUS VramStart('),
+    ('vram.c', 'void VramStop('),
     ('vram.c', 'BOOLEAN VramFramebufferOffset('),
     ('vram.c', 'BOOLEAN VramFramebufferExtent('),
     ('vram.c', 'NTSTATUS VramFirmwareRangeBelowTop('),

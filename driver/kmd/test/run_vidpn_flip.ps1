@@ -256,9 +256,9 @@ $mutations = [ordered]@{
     'mpo3-gpu-clock-zero' = @{ find = "    WddmReadGpuClockDirql(Device, &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuFrequency,`n                          &mpo.CrtcVsyncWithMultiPlaneOverlay2.GpuClockCounter);"
         with = '    (void)WddmReadGpuClockDirql;'
         why = 'WddmMpo3Notify leaves GpuFrequency and GpuClockCounter zero (BD-412)' }
-    'mpo3-gpu-clock-no-ip' = @{ find = "Device->Profile != NULL &&`n        GpuClockHasCyanSkillfishTsc(Device->Profile->GcVersion) &&"
-        with = '1 &&'
-        why = 'WddmReadGpuClockDirql reads Cyan Skillfish TSC offsets on a non-GC-10.1.3 GPU' }
+    'mpo3-gpu-clock-no-ip' = @{ find = 'Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&'
+        with = 'Device->Mmio != NULL &&'
+        why = 'WddmReadGpuClockDirql ignores ClockTsc.MmioValid and reads MMIO when no TSC descriptor is valid' }
 }
 
 # The lab flavour's controls (-Lab): the witnesses read after the shipping decision and never change it.

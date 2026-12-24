@@ -195,7 +195,9 @@ static PUCHAR MapVram(_In_ const BC250_DEVICE* Device, ULONGLONG BelowEnd, SIZE_
 // The window must be inside VRAM and above the firmware framebuffer, wherever the firmware says that is.
 static NTSTATUS CheckWindow(_In_ const BC250_DEVICE* Device)
 {
-    if (!Device->VramEnabled || Device->VramLength < 2 * BC250_PSP_TOP_WINDOW) return STATUS_DEVICE_NOT_READY;
+    if (!Device->VramEnabled ||
+        !Bc250VramTailCovers(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED, BC250_PSP_TOP_WINDOW) ||
+        Device->VramLength < 2 * BC250_PSP_TOP_WINDOW) return STATUS_DEVICE_NOT_READY;
     // vram.c's range, also the cold scan-out reserve of a start without a firmware display (BD-341).
     return VramFirmwareRangeBelowTop(Device, BC250_PSP_TOP_WINDOW);
 }

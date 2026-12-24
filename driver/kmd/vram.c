@@ -92,6 +92,7 @@ NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
     Device->VramWriteEnabled = FALSE;
     Device->VramPhysical.QuadPart = 0;
     Device->VramLength = 0;
+    Device->VramTopReserved = 0;
     InterlockedExchange64(&Device->UmaActiveBytes, 0);
     Device->VramMcBase = 0;
     Device->Bar0Physical.QuadPart = 0;
@@ -131,6 +132,8 @@ NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
 
     Device->VramPhysical.QuadPart = (LONGLONG)physBase;
     Device->VramLength = length;
+    // VramStart is the single writer of VramTopReserved for this start (cleared in VramStop / Bc250StopDevice).
+    Device->VramTopReserved = BC250_VRAM_TOP_RESERVED;
     InterlockedExchange64(&Device->UmaActiveBytes, (LONG64)length);
     Device->VramMcBase = mcBase;
     Device->VramEnabled = TRUE;
@@ -145,6 +148,7 @@ void VramStop(_Inout_ BC250_DEVICE* Device)
     InterlockedExchange64(&Device->UmaActiveBytes, 0);
     Device->VramEnabled = FALSE;
     Device->VramWriteEnabled = FALSE;
+    Device->VramTopReserved = 0;
 }
 
 // Where in VRAM the firmware's framebuffer is, if its address is inside one of the two views we know. Not static:

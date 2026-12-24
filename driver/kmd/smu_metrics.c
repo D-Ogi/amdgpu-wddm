@@ -95,6 +95,7 @@ void SmuMetricsStart(BC250_DEVICE* Device)
 {
     BC250_SMU_METRICS* m = &Device->SmuMetrics;
     BOOLEAN refused = InterlockedCompareExchange(&g_SmuMetricsRefused, 0, 0) != 0;
+    const ULONGLONG topReserved = Bc250ResolveVramTopReserved(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
     BOOLEAN tableOk = FALSE;
     ULONGLONG offset = 0;
 
@@ -105,7 +106,8 @@ void SmuMetricsStart(BC250_DEVICE* Device)
     m->TableMc = 0;
     m->Physical.QuadPart = 0;
     if (m->Enabled && !refused && Device->FullWddm && Device->Smu.Online && Device->VramEnabled &&
-        Device->VramLength > BC250_VRAM_TOP_RESERVED) {
+        Bc250VramTailCovers(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED, BC250_VRAM_GART_BELOW) &&
+        Device->VramLength > topReserved) {
         offset = Device->VramLength - BC250_VRAM_SMU_TABLE_BELOW;
         m->TableMc = Device->VramMcBase + offset;
         if (bc250_smu_metrics_table_allowed(m->TableMc, Device->VramMcBase, Device->VramLength)) {

@@ -1692,24 +1692,25 @@ static BOOLEAN WddmHasOwedFlip(_In_ const BC250_WDDM* Wddm)
 static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Value)
 {
     ULONG value = 0;
-    NTSTATUS status = MmioRead((const BC250_DEVICE*)Context, Offset, &value);
+    NTSTATUS status = MmioReadClockTsc((const BC250_DEVICE*)Context, Offset, &value);
     *Value = value;
     return NT_SUCCESS(status) ? 0 : 1;
 }
 
 // BD-412 / BD-439: DIRQL-safe GPU clock timestamp for DXGK_INTERRUPT_CRTC_VSYNC_WITH_MULTIPLANE_OVERLAY2.
-// Reads the SMUIO golden TSC only on a GC 10.1.3 profile (Cyan Skillfish SMUIO counter) with mapped MMIO;
-// falls back to KeQueryPerformanceCounter scaled to gpuHz when MMIO is absent, a read fails, or on other families.
+// Reads the start-latched SMUIO golden TSC descriptor (Device->ClockTsc) when MMIO is mapped and valid;
+// live non-zero Device->GpuCounterFreqKhz takes precedence over the start-latched baseline frequency.
 static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Frequency, _Out_ ULONGLONG* Counter)
 {
-    const unsigned long long gpuHz = UmdCapsDeviceGpuCounterHz(Device != NULL ? Device->GpuCounterFreqKhz : 0u);
+    const unsigned long long gpuHz = GpuClockEffectiveHz(
+        Device != NULL ? &Device->ClockTsc : NULL,
+        Device != NULL ? Device->GpuCounterFreqKhz : 0u);
     unsigned long hi = 0, lo = 0;
 
     *Frequency = gpuHz;
-    if (Device != NULL && Device->Mmio != NULL && Device->Profile != NULL &&
-        GpuClockHasCyanSkillfishTsc(Device->Profile->GcVersion) &&
-        GpuClockRead(Device, CalibrateRead, BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
-                     BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish, &hi, &lo) == 0)
+    if (Device != NULL && Device->Mmio != NULL && Device->ClockTsc.MmioValid != 0 &&
+        GpuClockRead(Device, CalibrateRead, Device->ClockTsc.UpperByteOffset,
+                     Device->ClockTsc.LowerByteOffset, &hi, &lo) == 0)
     {
         *Counter = ((ULONGLONG)hi << 32) | (ULONGLONG)lo;
         return;
@@ -5730,10 +5731,11 @@ void WddmDpc(_Inout_ BC250_DEVICE* Device)
 static BOOLEAN WddmMemoryLayout(_In_ const BC250_DEVICE* Device, _Out_ ULONGLONG* Offset, _Out_ ULONGLONG* Length,
                                 _Out_ ULONGLONG* TableOffset, _Out_ ULONGLONG* TableLength)
 {
+    const ULONGLONG topReserved = Bc250ResolveVramTopReserved(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
     ULONGLONG fbOffset,framebufferEnd=0,rawEnd,available,limit,tableBytes;
     *Offset=*Length=*TableOffset=*TableLength=0;
-    if (!Device->VramEnabled || Device->VramLength<=BC250_VRAM_TOP_RESERVED) return FALSE;
-    limit=Device->VramLength-BC250_VRAM_TOP_RESERVED;
+    if (!Device->VramEnabled || Device->VramLength<=topReserved) return FALSE;
+    limit=Device->VramLength-topReserved;
     // A missing BAR0 identity is not proof that the displayed POST buffer lies
     // outside VRAM. Resolve it through either verified view before admitting VidMm.
     // BD-341: a start without a firmware display has the firmware's possible scan-out range at offset 0.
@@ -10691,7 +10693,9 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
     UINT nodeCount = (wddm != NULL) ? wddm->NodeCount : BC250_WDDM_NODE_COUNT;
-    const unsigned long long gpuHz = UmdCapsDeviceGpuCounterHz(device != NULL ? device->GpuCounterFreqKhz : 0u);
+    const unsigned long long gpuHz = GpuClockEffectiveHz(
+        device != NULL ? &device->ClockTsc : NULL,
+        device != NULL ? device->GpuCounterFreqKhz : 0u);
     GPU_CLOCK_PAIR pair = {0};
     int error;
 
@@ -10701,10 +10705,10 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
         !(NodeOrdinal == BC250_WDDM_NODE_COMPUTE && nodeCount > BC250_WDDM_NODE_COMPUTE))
         return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(pClockCalibration, sizeof(*pClockCalibration));
-    if (device != NULL && device->Profile != NULL && GpuClockHasCyanSkillfishTsc(device->Profile->GcVersion)) {
+    if (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0) {
         error = GpuClockCalibrate(device, CalibrateRead, CalibrateCpu,
-                                  BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
-                                  BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish, &pair);
+                                  device->ClockTsc.UpperByteOffset,
+                                  device->ClockTsc.LowerByteOffset, &pair);
     } else {
         error = 3;
     }
@@ -10720,8 +10724,8 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
             : (ULONGLONG)qpc.QuadPart;
         pClockCalibration->CpuClockCounter = (ULONGLONG)qpc.QuadPart;
         if (device != NULL && InterlockedCompareExchange(&device->CalibrateFallbackLogged, 1, 0) == 0)
-            GuardLog("wddm: CalibrateGpuClock: TSC read skipped/failed (%d: 1 refused, 2 all ones, 3 non-GC10.1.3), "
-                     "the QPC scaled to %llu Hz stands in", error, gpuHz);
+            GuardLog("wddm: CalibrateGpuClock: TSC read skipped/failed (%d: 1 refused, 2 all ones, 3 no TSC desc), "
+                     "QPC scaled to %llu Hz stands in", error, gpuHz);
     }
     if (WddmFirstCalls(wddm, WddmDdiCalibrateGpuClock))
         GuardLog("wddm: CalibrateGpuClock node %u, frequency %llu, gpu %llu (tsc %08lX:%08lX%s), cpu %llu, window %llu",

@@ -94,7 +94,7 @@ typedef struct {
     const BC250_DEVICE_PROFILE* Profile;
     BOOLEAN FullWddm, VramEnabled, VramWriteEnabled, DmaRemappingActive;
     PHYSICAL_ADDRESS VramPhysical, Bar0Physical;
-    ULONGLONG VramLength, VramMcBase, Bar0Length, DisplayReservationEnd;
+    ULONGLONG VramLength, VramTopReserved, VramMcBase, Bar0Length, DisplayReservationEnd;
     UCHAR LargePageLayout;
     BOOLEAN LargePages, SystemPages64K, SystemSizes64K;
     PAGING_APERTURE WddmAperture;

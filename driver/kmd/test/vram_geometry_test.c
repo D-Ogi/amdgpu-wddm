@@ -53,7 +53,7 @@ typedef struct {LONGLONG QuadPart;} PHYSICAL_ADDRESS;
 typedef struct {
  struct {ULONGLONG bytes;} WddmAperture;
  void* Mmio;BOOLEAN VramEnabled,VramWriteEnabled;
- PHYSICAL_ADDRESS VramPhysical,Bar0Physical;ULONGLONG VramLength,VramMcBase,Bar0Length,DisplayReservationEnd;
+ PHYSICAL_ADDRESS VramPhysical,Bar0Physical;ULONGLONG VramLength,VramTopReserved,VramMcBase,Bar0Length,DisplayReservationEnd;
  UCHAR LargePageLayout;BOOLEAN LargePages;
  struct {ULONG Pitch,Height;PHYSICAL_ADDRESS PhysicAddress;} Post;
  unsigned long DisplayStart;          /* BD-341: display_start.h */
@@ -569,6 +569,24 @@ int main(void){
   CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
   init(&d,8);fb_base_override=0xFFFFFFFFul;fb_top_override=0xFFFFFFFFul; /* bus-error all-ones rejected */
   CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
+  /* Per-adapter VramTopReserved (ADR 0022): VramStart latches BC250_VRAM_TOP_RESERVED, a zero field falls back
+   * to BC250_VRAM_TOP_RESERVED, and a larger per-adapter reserve (e.g. 64 MiB) shrinks the offered segment. */
+  init(&d,3);
+  CHECK(VramStart(&d)==0 && d.VramEnabled && d.VramTopReserved==BC250_VRAM_TOP_RESERVED);
+  CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen) && table+tablelen<=d.VramLength-BC250_VRAM_TOP_RESERVED);
+  {
+   ULONGLONG defaultEnd=table+tablelen;
+   d.VramTopReserved=64ull<<20;
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+   CHECK(table+tablelen<=d.VramLength-(64ull<<20) && (table+tablelen)<defaultEnd);
+   d.VramTopReserved=d.VramLength;
+   CHECK(!WddmMemoryLayout(&d,&off,&len,&table,&tablelen) && !off && !len && !table && !tablelen);
+   d.VramTopReserved=0;
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen) && (table+tablelen)==defaultEnd);
+   d.VramTopReserved=64ull<<20;
+   VramStop(&d);
+   CHECK(!d.VramEnabled && !d.VramWriteEnabled && d.VramTopReserved==0 && d.UmaActiveBytes==0);
+  }
  }
  printf("VRAM geometry: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

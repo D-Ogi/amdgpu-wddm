@@ -57,6 +57,7 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #include "dcn_scale.h"
 #include "dcn_cursor_shape.h"
 #include "display_start.h"
+#include "memory_limits.h"
 
 typedef struct { UINT Value; } DXGK_POINTERFLAGS;
 typedef struct { ULONG VidPnSourceId; DXGK_POINTERFLAGS Flags; UINT Width, Height, Pitch; const void* pPixels; UINT XHot, YHot; }
@@ -70,7 +71,7 @@ typedef struct _BC250_DEVICE {
     unsigned long DisplayStart;
     BOOLEAN FullWddm, DcnWriteEnabled, VidPnFlipEnabled, DcnPlaneScaled;
     void* RuntimeFramebuffer;
-    ULONGLONG DisplayReservationEnd, VramLength;
+    ULONGLONG DisplayReservationEnd, VramLength, VramTopReserved;
     PHYSICAL_ADDRESS VramPhysical;
     volatile LONG DcnSurfaceSequence;
     BC250_SCALER_PLAN DcnPlaneShape;
@@ -230,6 +231,15 @@ static void Prepare(void)
     Fresh(1); fullTable = 0; CHECK(DcnCursorPrepare(&device) == STATUS_DEVICE_NOT_READY && !device.Cursor);
     Fresh(1); device.VramLength = BC250_VRAM_TOP_RESERVED + 0x01240000ull;
     CHECK(DcnCursorPrepare(&device) == STATUS_NO_MEMORY && !device.Cursor && device.DisplayReservationEnd == 0x01234567ull);
+    /* Per-adapter VramTopReserved (64 MiB) shrinks usable VRAM for DcnCursorPrepare. */
+    Fresh(1); device.VramTopReserved = 64ull << 20;
+    device.VramLength = 64ull << 20;
+    CHECK(DcnCursorPrepare(&device) == STATUS_DEVICE_NOT_READY && !device.Cursor);
+    device.VramLength = (64ull << 20) + 0x01240000ull;
+    CHECK(DcnCursorPrepare(&device) == STATUS_NO_MEMORY && !device.Cursor);
+    device.VramLength = (64ull << 20) + 0x01240000ull + 2ull * BC250_CURSOR_BUFFER_BYTES;
+    CHECK(DcnCursorPrepare(&device) == STATUS_SUCCESS && device.Cursor && maps == 1);
+    DcnCursorRelease(&device);
     Fresh(1); CHECK(DcnCursorPrepare(&device) == STATUS_SUCCESS && device.Cursor && maps == 1);
     /* Two surfaces after the handoff buffer, 64 KiB aligned, out of every VidMm segment, cleared. */
     CHECK(device.DisplayReservationEnd == ((0x01234567ull + 65535ull) & ~65535ull) + 2ull * BC250_CURSOR_BUFFER_BYTES);

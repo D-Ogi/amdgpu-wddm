@@ -10,6 +10,7 @@
  * classes that the extracted WddmStop walks. */
 #include "gdi_render.h"
 #include "display_backend.h"
+#include "gpu_clock.h"
 typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef unsigned UINT;
@@ -72,6 +73,8 @@ typedef struct _BC250_DEVICE {
     BOOLEAN StopDone;
     BOOLEAN DmaRemappingActive;
     ULONG GpuCounterFreqKhz;
+    BC250_CLOCK_TSC_DESC ClockTsc;
+    ULONGLONG VramTopReserved;
     void* PhoenixCaps;
     void *Framebuffer;
     size_t FramebufferLength;
@@ -257,6 +260,8 @@ static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
     d->Wddm=w;d->Framebuffer=post;d->FramebufferLength=sizeof(post);d->FullWddm=1;d->DcnVsyncArmed=1;w->VSyncArmed=1;d->Started=1;
     d->StartVisibilityPending=1;
     d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
+    d->GpuCounterFreqKhz=99810u;d->ClockTsc.FrequencyHz=99810000ull;d->ClockTsc.UpperByteOffset=0x5A8B4ul;
+    d->ClockTsc.LowerByteOffset=0x5A8B8ul;d->ClockTsc.MmioValid=1u;d->VramTopReserved=64ull<<20;
     ownerIdentity=&ownedPdo;d->PhysicalDeviceObject=&ownedPdo;d->Smu.BoardAllowed=d->Hwmon.BoardAllowed=TRUE;
     /* A start that observes the clock passively, and the two tiers it may hold: the unbind clears all three. */
     d->Smu.PassiveClock=1;d->Smu.OcTier=2;d->Smu.WideUv=1;d->OcTier=2;
@@ -283,6 +288,8 @@ int main(void)
     CHECK(d.PostDisplayStopAttempted && d.PostDisplayStopStatus==STATUS_SUCCESS);
     CHECK(postIs(0) && releases==1 && d.StopDone);  /* WDDM 1.2: black before the visible handover; BD-090 give-back */
     CHECK(d.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && d.DcnCaps == NULL);
+    CHECK(d.GpuCounterFreqKhz == 0 && d.ClockTsc.FrequencyHz == 0 && d.ClockTsc.UpperByteOffset == 0 &&
+          d.ClockTsc.LowerByteOffset == 0 && d.ClockTsc.MmioValid == 0 && d.VramTopReserved == 0);
     /* BD-090, the self-check: the release names what it handed back, and the stop keeps that line too. */
     CHECK(handoffModel.calls==1 && healthLocks==0);
     CHECK(logged("post-display release: target 2424833 started 1 runtime changed 0 valid 0"));

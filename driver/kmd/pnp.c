@@ -7,6 +7,7 @@
 #include "dpaudio_seq.h"
 #include "hdmi_link.h"
 #include "power_loss.h"
+#include "regs.generated.h"
 #include "state_kernel.h"
 
 NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_ PVOID* MiniportDeviceContext)
@@ -330,6 +331,16 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
 
     NoteInterruptResource(device);
     MmioStart(device);      // maps nothing unless the registry gate is open; never fails the start
+    GpuClockResolveDesc(
+        device->Profile != NULL ? device->Profile->GcVersion : 0u,
+        device->GpuCounterFreqKhz,
+        device->Mmio != NULL ? 1 : 0,
+        device->MmioLength,
+        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
+        BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
+        0,
+        0u,
+        &device->ClockTsc);
     if (device->DisplayStart == BC250_DISPLAY_START_NO_POST)
     {
         // No pipe of the firmware's to hold black: record what the pipe is instead, for the cold mode set, and
@@ -382,11 +393,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // BD-341: the cold scan-out reserve at the bottom of VRAM must stay below the reserved tail at the top (the
         // GART, PSP and pool windows, bc250kmd.h). A stale pipe can give a reserve that reaches into the tail, and the
         // firmware could then scan out of memory that those owners write. Refuse the start, do not pass silently.
+        const ULONGLONG topReserved = Bc250ResolveVramTopReserved(device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
         GuardStartStep(L"ColdScanoutReserve");
-        status = VramFirmwareRangeBelowTop(device, BC250_VRAM_TOP_RESERVED);
+        status = VramFirmwareRangeBelowTop(device, topReserved);
         if (!NT_SUCCESS(status)) {
             GuardLog("vram: cold scan-out reserve 0x%lX in the top 0x%llX of VRAM 0x%llX, status 0x%08X",
-                     device->ColdScanoutBytes, BC250_VRAM_TOP_RESERVED, device->VramLength, (ULONG)status);
+                     device->ColdScanoutBytes, topReserved, device->VramLength, (ULONG)status);
             GuardStartFailureMark();
             goto failed;
         }
@@ -610,6 +622,8 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     VramStop(device);
     device->DmaRemappingActive = FALSE;
     device->GpuCounterFreqKhz = 0;
+    RtlZeroMemory(&device->ClockTsc, sizeof(device->ClockTsc));
+    device->VramTopReserved = 0;
     device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
     device->DcnCaps = NULL;
     if (device->PhoenixCaps != NULL) {

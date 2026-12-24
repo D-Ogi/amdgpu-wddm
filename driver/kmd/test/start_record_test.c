@@ -318,9 +318,12 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Start)(struct _BC250_DEVICE* Device, PVOID* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
 #include "display_backend.h"
-typedef struct { unsigned DisplayRoute; } FAKE_PROFILE;
-static const FAKE_PROFILE fakeDisplayProfile = { 1u };
-static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u };
+#include "gpu_clock.h"
+#include "memory_limits.h"
+#include "regs.generated.h"
+typedef struct { unsigned DisplayRoute; unsigned GcVersion; } FAKE_PROFILE;
+static const FAKE_PROFILE fakeDisplayProfile = { 1u, BC250_IP_VERSION(10, 1, 3) };
+static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u, BC250_IP_VERSION(11, 0, 1) };
 typedef struct _BC250_DEVICE {
     void* PhysicalDeviceObject;
     ULONG PciId;
@@ -335,6 +338,7 @@ typedef struct _BC250_DEVICE {
     FAKE_IF Dxgk;
     FAKE_POST Post;
     void* Mmio;
+    ULONG MmioLength;
     LONG RetainedPowerPhase;
     unsigned long long DisplayReservationEnd,RuntimeFramebufferLength;
     LONG RuntimePostValid,RuntimeDisplayChanged;
@@ -344,8 +348,10 @@ typedef struct _BC250_DEVICE {
     volatile LONG FirmwarePipesHeld;
     BOOLEAN VramEnabled, DmaRemappingActive;
     ULONG GpuCounterFreqKhz;
+    BC250_CLOCK_TSC_DESC ClockTsc;
     void* PhoenixCaps;
     unsigned long long VramLength;
+    unsigned long long VramTopReserved;
     LONG StartVisibilityPending;
     LONG CommitBlankPending;
     NTSTATUS PostDisplayStopStatus;
@@ -510,8 +516,8 @@ static NTSTATUS DisplayPrepareInheritedTiming(BC250_DEVICE* d)
 }
 static void NoteInterruptResource(BC250_DEVICE* d) { (void)d; }
 static void MmioStart(BC250_DEVICE* d)
-{ d->Mmio = mmioAvailable ? d : NULL; StartEvent(EVENT_MMIO); }
-static void MmioStop(BC250_DEVICE* d) { d->Mmio = NULL; mmioStops++; }
+{ d->Mmio = mmioAvailable ? d : NULL; d->MmioLength = mmioAvailable ? 0x80000ul : 0ul; StartEvent(EVENT_MMIO); }
+static void MmioStop(BC250_DEVICE* d) { d->Mmio = NULL; d->MmioLength = 0ul; mmioStops++; }
 static NTSTATUS DcnSetVisibility(BC250_DEVICE* d, BOOLEAN visible)
 {
     NTSTATUS status = blankStatus[blankCalls ? 1 : 0];
@@ -543,8 +549,10 @@ static NTSTATUS SmuOwnerStart(void* s, void* mmio) { (void)s; (void)mmio; smuSta
 static BOOLEAN vramOpen;
 static unsigned rangeCalls;
 static unsigned long long rangeTop;
+static unsigned long long vramTopOverride;
 static NTSTATUS rangeStatus;
-static void VramStart(BC250_DEVICE* d) { d->VramEnabled = vramOpen; d->VramLength = vramOpen ? 431ull << 20 : 0; }
+static void VramStart(BC250_DEVICE* d)
+{ d->VramEnabled = vramOpen; d->VramLength = vramOpen ? 431ull << 20 : 0; d->VramTopReserved = vramOpen ? vramTopOverride : 0; }
 static NTSTATUS VramFirmwareRangeBelowTop(const BC250_DEVICE* d, unsigned long long top)
 { (void)d; rangeCalls++; rangeTop = top; StartEvent(EVENT_RANGE); return rangeStatus; }
 // The VBIOS capture around HardwareInfoWrite (BD-245): the fixture has no firmware, so the capture fails and the
@@ -1346,24 +1354,35 @@ int main(void)
         CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_INSUFFICIENT_RESOURCES);
     }
 
-    // Per-adapter DisplayBackend & DcnCaps latching during StartDevice:
-    // DCN 2.01 reports 1 source / 1 child; render-only (DisplayRoute == 0) and unknown display IP
-    // fail closed to DisplayBackend == NONE, DcnCaps == NULL, 0 sources / 0 children.
+    // Per-adapter DisplayBackend, DcnCaps, ClockTsc, and VramTopReserved latching during StartDevice:
+    // DCN 2.01 reports 1 source / 1 child and latches Cyan Skillfish TSC; render-only Phoenix
+    // fails closed to DisplayBackend == NONE, DcnCaps == NULL, 0 sources / 0 children, 99.81 MHz QPC TSC.
     {
         Reset();
         CHECK(Start() == STATUS_SUCCESS);
         CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_DCN_2_01 && dev.DcnCaps == &Bc250DcnCaps201);
         CHECK(outputSources == 1 && outputChildren == 1);
+        CHECK(dev.ClockTsc.MmioValid == 1u && dev.ClockTsc.FrequencyHz == 100000000ull &&
+              dev.ClockTsc.UpperByteOffset == BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish &&
+              dev.ClockTsc.LowerByteOffset == BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish);
 
         Reset(); dev.Profile = &fakeRenderOnlyProfile;
         CHECK(Start() == STATUS_SUCCESS);
         CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
         CHECK(outputSources == 0 && outputChildren == 0);
+        CHECK(dev.ClockTsc.MmioValid == 0u && dev.ClockTsc.FrequencyHz == 99810000ull &&
+              dev.ClockTsc.UpperByteOffset == 0ul && dev.ClockTsc.LowerByteOffset == 0ul);
 
         Reset(); dev.PciId = 0x15BF1002ul;
         CHECK(Start() == STATUS_SUCCESS);
         CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
         CHECK(outputSources == 0 && outputChildren == 0);
+
+        /* Custom per-adapter VramTopReserved set by VramStart flows into VramFirmwareRangeBelowTop. */
+        Reset(); iface.DxgkCbAcquirePostDisplayOwnership = AcquirePostEmpty; vramOpen = TRUE;
+        vramTopOverride = 64ull << 20;
+        CHECK(Start() == STATUS_SUCCESS && rangeCalls == 1 && rangeTop == (64ull << 20));
+        vramTopOverride = 0;
     }
 
     CHECK(connectorPrepares>0 && connectorStarts>0 && connectorDirty==0);

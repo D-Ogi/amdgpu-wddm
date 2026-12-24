@@ -210,6 +210,80 @@ static void TestScale(void)
     CHECK(GpuClockHasCyanSkillfishTsc(0x000A0103u) == 0);
     CHECK(GpuClockHasCyanSkillfishTsc(BC250_IP_VERSION_FULL(10, 1, 3, 0, 1)) == 0);
     CHECK(GpuClockHasCyanSkillfishTsc(0u) == 0);
+
+    CHECK(GpuClockHasPhoenixTsc(BC250_IP_VERSION(11, 0, 1)) == 1);
+    CHECK(GpuClockHasPhoenixTsc(BC250_IP_VERSION(11, 0, 4)) == 1);
+    CHECK(GpuClockHasPhoenixTsc(BC250_IP_VERSION(11, 0, 0)) == 0);
+    CHECK(GpuClockHasPhoenixTsc(BC250_IP_VERSION(10, 1, 3)) == 0);
+    CHECK(GpuClockHasPhoenixTsc(0u) == 0);
+
+    CHECK(GpuClockPhoenixRefclkHz(0u) == 99810000ull);
+    CHECK(GpuClockPhoenixRefclkHz(10000u) == 99810000ull);
+    CHECK(GpuClockPhoenixRefclkHz(9981u) == 99810000ull);
+    CHECK(GpuClockPhoenixRefclkHz(2700u) == 27000000ull);
+    CHECK(GpuClockPhoenixRefclkHz(2500u) == 25000000ull);
+}
+
+static void TestResolveDesc(void)
+{
+    BC250_CLOCK_TSC_DESC d;
+
+    /* NULL out pointer is a safe no-op. */
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, UPPER, LOWER, 0, 0ul, NULL);
+
+    /* GC 10.1.3 with mapped 512 KiB BAR5: valid Cyan Skillfish TSC at 100 MHz. */
+    memset(&d, 0xA5, sizeof(d));
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, UPPER, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 1u && d.FrequencyHz == 100000000ull && d.UpperByteOffset == UPPER && d.LowerByteOffset == LOWER);
+
+    /* GC 10.1.3 without MMIO or with short/unaligned/equal/zero offsets fails closed. */
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 0, 0x80000ul, UPPER, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u && d.FrequencyHz == 100000000ull && d.UpperByteOffset == 0ul && d.LowerByteOffset == 0ul);
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, LOWER + 3ul, UPPER, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u && d.UpperByteOffset == 0ul && d.LowerByteOffset == 0ul);
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, LOWER + 4ul, UPPER, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 1u && d.UpperByteOffset == UPPER && d.LowerByteOffset == LOWER);
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, UPPER + 2ul, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u);
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, UPPER, UPPER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u);
+    GpuClockResolveDesc(BC250_IP_VERSION(10, 1, 3), 0u, 1, 0x80000ul, 0ul, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u);
+
+    /* Phoenix GC 11.0.1 / Hawk Point GC 11.0.4: 99.81 MHz spread default, SMUIO 13.0.6 offsets from base 1. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, UPPER, LOWER, 0, 0ul, &d);
+    CHECK(d.MmioValid == 0u && d.FrequencyHz == 99810000ull && d.UpperByteOffset == 0ul && d.LowerByteOffset == 0ul);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 1u && d.FrequencyHz == 99810000ull &&
+          d.UpperByteOffset == (0x16A2Dul * 4ul) && d.LowerByteOffset == (0x16A2Eul * 4ul));
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 4), 27000u, 1, 0x100000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 1u && d.FrequencyHz == 27000000ull &&
+          d.UpperByteOffset == 0x5A8B4ul && d.LowerByteOffset == 0x5A8B8ul);
+
+    /* Phoenix fail-closed checks: zero base 1, overflow base 1, BAR5 too small, MMIO absent. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, UPPER, LOWER, 1, 0ul, &d);
+    CHECK(d.MmioValid == 0u && d.FrequencyHz == 99810000ull);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0xFFFFFFFFul, UPPER, LOWER, 1, 0x3FFFFFFFul, &d);
+    CHECK(d.MmioValid == 0u);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x5A8B8ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 0u);
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 0, 0x80000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 0u);
+
+    /* Unknown / discrete RDNA3 family: never uses Cyan or Phoenix offsets; preserves CounterFreqKhz override. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 0), 0u, 1, 0x80000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 0u && d.FrequencyHz == 100000000ull && d.UpperByteOffset == 0ul && d.LowerByteOffset == 0ul);
+    GpuClockResolveDesc(0u, 25000u, 1, 0x80000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(d.MmioValid == 0u && d.FrequencyHz == 25000000ull);
+
+    /* GpuClockEffectiveHz: live non-zero CounterFreqKhz takes precedence over start-latched ClockTsc baseline. */
+    GpuClockResolveDesc(BC250_IP_VERSION(11, 0, 1), 0u, 1, 0x80000ul, UPPER, LOWER, 1, 0x16A00ul, &d);
+    CHECK(GpuClockEffectiveHz(&d, 0u) == 99810000ull);
+    CHECK(GpuClockEffectiveHz(&d, 27000u) == 27000000ull);
+    CHECK(GpuClockEffectiveHz(NULL, 27000u) == 27000000ull);
+    CHECK(GpuClockEffectiveHz(NULL, 0u) == 100000000ull);
+    memset(&d, 0, sizeof(d));
+    CHECK(GpuClockEffectiveHz(&d, 0u) == 100000000ull);
 }
 
 int main(void)
@@ -219,6 +293,7 @@ int main(void)
     TestNarrowest();
     TestRatio();
     TestScale();
+    TestResolveDesc();
     printf("gpu_clock_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

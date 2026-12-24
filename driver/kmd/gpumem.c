@@ -125,7 +125,8 @@ NTSTATUS GpuMemStart(_Inout_ BC250_DEVICE* Device)
 
     Device->GpuMem = NULL;
     if (!Device->MmioGfxEnabled || Device->Gart == NULL || !Device->VramEnabled) return STATUS_SUCCESS;
-    if (Device->VramLength < 2 * BC250_GPUMEM_POOL_BELOW || !PoolIsAboveFramebuffer(Device))
+    if (!Bc250VramTailCovers(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED, BC250_GPUMEM_POOL_BELOW) ||
+        Device->VramLength < 2 * BC250_GPUMEM_POOL_BELOW || !PoolIsAboveFramebuffer(Device))
     {
         GuardLog("gpumem: the top 32 MB of VRAM are not clear of the firmware framebuffer, no GPU memory");
         return STATUS_SUCCESS;

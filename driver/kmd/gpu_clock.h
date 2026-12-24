@@ -13,6 +13,25 @@
 
 #define GPU_CLOCK_SAMPLES 3u        // pairs taken per calibration; the narrowest one is kept
 
+#define BC250_CLOCK_TSC_DEFAULT_HZ          100000000ull
+// Linux v7.3 drivers/gpu/drm/amd/amdgpu/soc21.c:258-267 (soc21_get_xclk): Phoenix/Hawk Point APUs
+// run the nominal 100 MHz reference clock with spread spectrum at 99.81 MHz (9981 x 10 kHz).
+#define BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ   99810000ull
+// Linux v7.3 drivers/gpu/drm/amd/include/asic_reg/smuio/smuio_13_0_6_offset.h:44-47 (BASE_IDX 1):
+// regGOLDEN_TSC_COUNT_UPPER = 0x002d, regGOLDEN_TSC_COUNT_LOWER = 0x002e (DWORD offsets from SMUIO base 1).
+#define BC250_SMUIO_13_0_6_GOLDEN_TSC_UPPER_DW 0x002Dul
+#define BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW 0x002Eul
+
+// Start-latched per-adapter golden TSC descriptor stored in non-paged BC250_DEVICE so both
+// PASSIVE_LEVEL DxgkDdiCalibrateGpuClock and DIRQL VSync timestamping read from one source with
+// zero pointer chasing or dynamic IP lookup.
+typedef struct _BC250_CLOCK_TSC_DESC {
+    unsigned long long FrequencyHz;
+    unsigned long UpperByteOffset;
+    unsigned long LowerByteOffset;
+    unsigned char MmioValid;
+} BC250_CLOCK_TSC_DESC;
+
 // One register read: returns 0 and sets *Value, or nonzero when the read could not be made.
 typedef int (*GPU_CLOCK_READ)(void* Context, unsigned long Offset, unsigned long* Value);
 // The CPU counter (KeQueryPerformanceCounter in the driver).
@@ -71,6 +90,87 @@ static __inline int GpuClockCalibrate(void* Context, GPU_CLOCK_READ Read, GPU_CL
 static __inline int GpuClockHasCyanSkillfishTsc(unsigned GcVersion)
 {
     return GcVersion == BC250_IP_VERSION(10, 1, 3) ? 1 : 0;
+}
+
+static __inline int GpuClockHasPhoenixTsc(unsigned GcVersion)
+{
+    return (GcVersion == BC250_IP_VERSION(11, 0, 1) || GcVersion == BC250_IP_VERSION(11, 0, 4)) ? 1 : 0;
+}
+
+// Convert VBIOS gfx_info v3.0 golden_tsc_count_lower_refclk (10 kHz units) to Hz, applying Linux v7.3
+// soc21.c:258-267 (soc21_get_xclk) APU spread-spectrum adjustment (10000 -> 9981 -> 99.81 MHz).
+static __inline unsigned long long GpuClockPhoenixRefclkHz(unsigned Refclk10Khz)
+{
+    if (Refclk10Khz == 0u || Refclk10Khz == 10000u)
+        return BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ;
+    return (unsigned long long)Refclk10Khz * 10000ull;
+}
+
+static __inline int GpuClockOffsetInBar(unsigned long ByteOffset, unsigned long BarBytes)
+{
+    if (ByteOffset == 0ul || (ByteOffset & 3ul) != 0ul || BarBytes < 4ul)
+        return 0;
+    return ByteOffset <= BarBytes - 4ul ? 1 : 0;
+}
+
+// Effective GPU timestamp frequency in Hz: live non-zero CounterFreqKhz (populated later in start,
+// e.g. from VFCT/VBIOS) takes precedence over the start-latched ClockTsc baseline; otherwise use
+// Desc->FrequencyHz, falling back to BC250_CLOCK_TSC_DEFAULT_HZ (100 MHz).
+static __inline unsigned long long GpuClockEffectiveHz(const BC250_CLOCK_TSC_DESC* Desc, unsigned CounterFreqKhz)
+{
+    if (CounterFreqKhz != 0u)
+        return (unsigned long long)CounterFreqKhz * 1000ull;
+    if (Desc != 0 && Desc->FrequencyHz != 0ull)
+        return Desc->FrequencyHz;
+    return BC250_CLOCK_TSC_DEFAULT_HZ;
+}
+
+// Resolve a per-adapter start-latched golden TSC descriptor. Fail closed (MmioValid = 0, offsets = 0)
+// whenever MMIO is absent, BAR5 does not cover both 4-byte-aligned 32-bit registers, SMUIO base 1 is
+// unavailable or overflows, or the GC IP family has no proven golden TSC register layout.
+static __inline void GpuClockResolveDesc(
+    unsigned GcVersion,
+    unsigned CounterFreqKhz,
+    int HasMmio,
+    unsigned long MmioLength,
+    unsigned long CyanUpperByteOffset,
+    unsigned long CyanLowerByteOffset,
+    int HasSmuioBase1,
+    unsigned long SmuioBase1Dword,
+    BC250_CLOCK_TSC_DESC* Out)
+{
+    if (Out == 0)
+        return;
+    Out->UpperByteOffset = 0ul;
+    Out->LowerByteOffset = 0ul;
+    Out->MmioValid = 0u;
+    if (GpuClockHasPhoenixTsc(GcVersion)) {
+        Out->FrequencyHz = CounterFreqKhz != 0u
+            ? (unsigned long long)CounterFreqKhz * 1000ull
+            : BC250_CLOCK_TSC_PHOENIX_SPREAD_HZ;
+        if (HasMmio != 0 && HasSmuioBase1 != 0 && SmuioBase1Dword != 0ul &&
+            SmuioBase1Dword <= 0x3FFFFFFFul - BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW) {
+            const unsigned long upper = (SmuioBase1Dword + BC250_SMUIO_13_0_6_GOLDEN_TSC_UPPER_DW) * 4ul;
+            const unsigned long lower = (SmuioBase1Dword + BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW) * 4ul;
+            if (GpuClockOffsetInBar(upper, MmioLength) && GpuClockOffsetInBar(lower, MmioLength)) {
+                Out->UpperByteOffset = upper;
+                Out->LowerByteOffset = lower;
+                Out->MmioValid = 1u;
+            }
+        }
+        return;
+    }
+    Out->FrequencyHz = CounterFreqKhz != 0u
+        ? (unsigned long long)CounterFreqKhz * 1000ull
+        : BC250_CLOCK_TSC_DEFAULT_HZ;
+    if (GpuClockHasCyanSkillfishTsc(GcVersion) && HasMmio != 0 &&
+        CyanUpperByteOffset != CyanLowerByteOffset &&
+        GpuClockOffsetInBar(CyanUpperByteOffset, MmioLength) &&
+        GpuClockOffsetInBar(CyanLowerByteOffset, MmioLength)) {
+        Out->UpperByteOffset = CyanUpperByteOffset;
+        Out->LowerByteOffset = CyanLowerByteOffset;
+        Out->MmioValid = 1u;
+    }
 }
 
 // Ticks of a From Hz counter in a To Hz counter (the fallback: the CPU counter at 10 MHz into 100 MHz ticks). Exact,
