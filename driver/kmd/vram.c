@@ -9,11 +9,11 @@
 // Nothing is kept mapped: every access maps one page and unmaps it again. The display path never calls in here.
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"
+#include "memory_limits.h"
 #include "regs.generated.h"
 #include "lab_gate.h"          // BD-167: Access()/VramEscape() below are the lab-only VRAM read/write escape
 
 #define PCI_BAR0_OFFSET 0x10
-#define BC250_VRAM_MAX_LENGTH (16ull << 30)
 // The only place VRAM_WRITE accepts: one page, 240 MB into VRAM. Inside BAR0's 256 MB, so both paths see it,
 // and far above the firmware's framebuffer at the bottom of VRAM (checked again at run time).
 #define BC250_VRAM_TEST_OFFSET 0x0F000000ull
@@ -83,7 +83,7 @@ static BOOLEAN IsOutsideOsMemory(ULONGLONG Start, ULONGLONG Length)
 NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
 {
     ULONG offset = 0, base = 0, top = 0, memsize = 0;
-    ULONGLONG length;
+    ULONGLONG length = 0, physBase = 0, mcBase = 0;
     NTSTATUS status;
 
     Device->VramEnabled = FALSE;
@@ -105,11 +105,9 @@ NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
         GuardLog("vram: location registers not readable (0x%08X)", status);
         return STATUS_SUCCESS;
     }
-    // Same arithmetic as gfxhub_v2_0_get_fb_location / get_mc_fb_offset and gmc_v10_0_mc_init: units of 16 MB.
-    base &= 0x00FFFFFF;
-    top &= 0x00FFFFFF;
-    length = top >= base ? ((ULONGLONG)(top - base) + 1) << 24 : 0;
-    if (offset == 0 || length == 0 || length > BC250_VRAM_MAX_LENGTH)
+    // Same arithmetic as gfxhub_v2_0_get_fb_location / get_mc_fb_offset and gmc_v10_0_mc_init: units of 16 MB,
+    // bounded by the 44-bit hardware GMC physical address format (memory_limits.h).
+    if (!Bc250VramRangeValid(offset, base, top, &length, &physBase, &mcBase))
     {
         GuardLog("vram: implausible location: offset 0x%X base 0x%X top 0x%X", offset, base, top);
         return STATUS_SUCCESS;
@@ -121,18 +119,18 @@ NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
         GuardLog("vram: GC length 0x%llX disagrees with NBIO MEMSIZE %u MiB", length, memsize);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
-    if (!IsOutsideOsMemory((ULONGLONG)offset << 24, length))
+    if (!IsOutsideOsMemory(physBase, length))
     {
-        GuardLog("vram: 0x%llX + 0x%llX overlaps memory the OS owns, staying away", (ULONGLONG)offset << 24, length);
+        GuardLog("vram: 0x%llX + 0x%llX overlaps memory the OS owns, staying away", physBase, length);
         return STATUS_SUCCESS;
     }
     status = FindBar0(Device, &Device->Bar0Physical, &Device->Bar0Length);
     if (!NT_SUCCESS(status)) GuardLog("vram: BAR0 not identified (0x%08X), physical path only", status);
 
-    Device->VramPhysical.QuadPart = (LONGLONG)((ULONGLONG)offset << 24);
+    Device->VramPhysical.QuadPart = (LONGLONG)physBase;
     Device->VramLength = length;
     InterlockedExchange64(&Device->UmaActiveBytes, (LONG64)length);
-    Device->VramMcBase = (ULONGLONG)base << 24;
+    Device->VramMcBase = mcBase;
     Device->VramEnabled = TRUE;
     Device->VramWriteEnabled = (GuardReadSetting(L"EnableVramWrite", 0) == 1);
     GuardLog("vram: 0x%llX + 0x%llX, MC 0x%llX, BAR0 0x%llX + 0x%llX, writes %s", Device->VramPhysical.QuadPart, length,

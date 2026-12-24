@@ -9,7 +9,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family')]
     [string]$Mutation = 'none'
 )
 
@@ -101,6 +101,23 @@ static int ProductionStageCFamilyGate(const BC250_DEVICE* device)
 
 $pspShim = (Get-Content -Raw "$repo/driver/shim/bc250_psp.c").Replace("`r`n", "`n")
 $guardHdr = (Get-Content -Raw "$repo/driver/kmd/umd_submit_guard.h").Replace("`r`n", "`n")
+$memLimitsHdr = (Get-Content -Raw "$repo/driver/kmd/memory_limits.h").Replace("`r`n", "`n")
+$capsDispatchHdr = (Get-Content -Raw "$repo/driver/kmd/umd_caps_dispatch.h").Replace("`r`n", "`n")
+
+# Splice the actual VidMm system_limit selection from driver/kmd/vidmm.c.
+$vidmmFn = @(Body "$repo/driver/kmd/vidmm.c" 'VidMmStartLayout')[0]
+$vidmmSysLimitLine = SliceBetween $vidmmFn '    g_VidMm.Pte.system_limit = Device->DmaRemappingActive' '    // 64 KiB host pages'
+$vidmmSysLimitFn = @"
+static unsigned long long ProductionVidMmSystemLimit(int dmaRemappingActive, unsigned long long osLimit)
+{
+    struct { struct { unsigned long long system_limit; } Pte; } g_VidMm = { { 0ull } };
+    struct { int DmaRemappingActive; } devBox = { dmaRemappingActive }, *Device = &devBox;
+    #define VidMmSystemLimit() (osLimit)
+$vidmmSysLimitLine
+    #undef VidMmSystemLimit
+    return g_VidMm.Pte.system_limit;
+}
+"@
 
 switch ($Mutation) {
     'bar2' { $doorbellBar = Edit $doorbellBar 'Bc250DoorbellLengthValid(d->u.Memory.Length)' '(d->u.Memory.Length == BC250_DOORBELL_LENGTH)' }
@@ -115,6 +132,12 @@ switch ($Mutation) {
         $wddmGuards = Edit $wddmGuards '!Bc250UmdSubmitFamilySupported(Device->Profile->GcVersion)' '0'
         $wddmGuards = Edit $wddmGuards 'Bc250UmdSubmitFamilySupported(device->Profile->GcVersion)' '1'
     }
+    'vram-cap' { $memLimitsHdr = Edit $memLimitsHdr '#define BC250_VRAM_HW_ADDR_LIMIT  (1ull << 44)' '#define BC250_VRAM_HW_ADDR_LIMIT  (16ull << 30)' }
+    'iommu-limit' {
+        $memLimitsHdr = Edit $memLimitsHdr 'return dmaRemappingActive != 0 ? 0ull : osPhysicalLimit;' '(void)dmaRemappingActive; return osPhysicalLimit;'
+        $vidmmSysLimitFn = Edit $vidmmSysLimitFn 'Device->DmaRemappingActive' '0'
+    }
+    'caps-family' { $capsDispatchHdr = Edit $capsDispatchHdr 'return BC250_UMD_CAPS_FAMILY_NONE;' 'return BC250_UMD_CAPS_FAMILY_GC_10_1_3;' }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -122,10 +145,13 @@ $template = Edit $template '/* ACTUAL_MMIO_BAR */' $mmioBar
 $template = Edit $template '/* ACTUAL_DOORBELL_BAR */' $doorbellBar
 $template = Edit $template '/* ACTUAL_PSP_LAYOUT */' $pspLayout
 $template = Edit $template '/* ACTUAL_WDDM_GUARDS */' $wddmGuards
+$template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)
 [IO.File]::WriteAllText("$Out/umd_submit_guard.h", $guardHdr)
+[IO.File]::WriteAllText("$Out/memory_limits.h", $memLimitsHdr)
+[IO.File]::WriteAllText("$Out/umd_caps_dispatch.h", $capsDispatchHdr)
 
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
@@ -136,10 +162,10 @@ $env:INCLUDE = ''; $env:LIB = ''
 $flags = '/nologo', '/TC', '/W4', '/WX', '/O2', '/MT', '/wd4201', '/wd4214'
 if ($Mutation -ne 'none') { $flags += '/wd4189', '/wd4702', '/wd4101', '/wd4505' }
 & "$($msvc.FullName)\bin\Hostx64\x64\cl.exe" $flags `
-    "/I$Out" "/I$repo\driver\kmd" "/I$repo\driver\shim\include" "/I$repo\driver\amdgpu-import" "/I$repo\third_party\linux-amdgpu" `
+    "/I$Out" "/I$repo\driver\kmd" "/I$repo\driver\contract" "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" "/I$repo\driver\shim\include" "/I$repo\driver\amdgpu-import" "/I$repo\third_party\linux-amdgpu" `
     "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" `
     "/Fo$Out\" "/Fe$Out\hw_limits_test.exe" `
-    "$Out\actual.c" "$Out\bc250_psp.c" `
+    "$Out\actual.c" "$Out\bc250_psp.c" "$repo\driver\shim\bc250_pte.c" "$repo\driver\shim\bc250_gart.c" "$repo\driver\kmd\umd_caps.c" `
     /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw 'hw_limits_test compile failed' }
 

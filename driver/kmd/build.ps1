@@ -134,7 +134,7 @@ if ((-not $CompileOnly) -and (-not $ExportCommandsOnly)) {
     $QualityWorkspace = $packageContext.workspace
     $packageContext | ConvertTo-Json | Set-Content (Join-Path $Out 'package-context.json') -Encoding utf8
 }
-$shimInc = @("/I$repo\driver\shim\include", "/I$repo\driver\common\board", "/I$repo\driver\amdgpu-import", "/I$repo\third_party\linux-amdgpu", "/I$repo\third_party\libdrm", '/DBC250_SHIM_KERNEL')
+$shimInc = @("/I$repo\driver\shim\include", "/I$repo\driver\common\board", "/I$repo\driver\contract\third_party", "/I$repo\driver\contract\uapi-shim", "/I$repo\driver\amdgpu-import", "/I$repo\third_party\linux-amdgpu", "/I$repo\third_party\libdrm", '/DBC250_SHIM_KERNEL')
 $shimSources = @("$repo\driver\shim\shim.c", "$repo\driver\shim\bc250_gmc.c", "$repo\driver\shim\bc250_gart.c", "$repo\driver\shim\bc250_pte.c", "$repo\driver\shim\bc250_psp.c", "$repo\driver\shim\bc250_uma.c")
 $shimSources += @("$repo\driver\shim\bc250_ddc.c", "$repo\driver\shim\bc250_dual_mode.c")
 $shimSources += @("$repo\driver\shim\bc250_hdmi_audio.c")

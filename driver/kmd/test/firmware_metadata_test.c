@@ -4,6 +4,7 @@
 #include <string.h>
 #include "bc250_psp.h"
 #include "../umd_caps.h"
+#include "../umd_caps_dispatch.h"
 #include "../../contract/bc250_umd_firmware.h"
 // M15.14 increment 2: the branch now writes a second optional trailer, so the extracted case block needs
 // its contract as well. BOOLEAN is the driver's; here it is the one field of the wddm stub below.
@@ -25,6 +26,18 @@ typedef unsigned char BOOLEAN;
 #define STATUS_INVALID_IMAGE_FORMAT (-3L)
 #define STATUS_INVALID_PARAMETER (-4L)
 #define STATUS_BUFFER_TOO_SMALL (-5L)
+#define STATUS_NOT_SUPPORTED (-6L)
+#define STATUS_DEVICE_DATA_ERROR (-7L)
+#define STATUS_INSUFFICIENT_RESOURCES (-8L)
+#define POOL_FLAG_PAGED 1u
+#define BC250_TAG 'dK52'
+static unsigned poolAllocs, poolFrees;
+static int failPoolAlloc;
+static void* ExAllocatePool2(unsigned long flags, size_t bytes, unsigned long tag)
+{(void)flags;(void)tag;if(failPoolAlloc)return NULL;poolAllocs++;return calloc(1,bytes);}
+static void ExFreePoolWithTag(void* p, unsigned long tag)
+{(void)tag;if(p){poolFrees++;free(p);}}
+typedef struct { unsigned GcVersion; } BC250_DEVICE_PROFILE;
 #define NT_SUCCESS(s) ((s)>=0)
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define BC250_WDDM_REPORTED_LEVEL 0x2900
@@ -68,6 +81,8 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     // in a start (pnp.c). 0 is no device, so it matches no display IP row. The two committed values are the
     // wire bit depth (8 or 10; 0 is the 8 bpc default) and the source format of the path that is on screen.
     ULONG PciId;
+    const BC250_DEVICE_PROFILE* Profile;
+    struct bc250_phoenix_caps_input* PhoenixCaps;
     volatile long CommittedWireBpc;
     ULONG CommittedSourceFormat;
 } BC250_DEVICE;
@@ -157,6 +172,9 @@ static int ReadFiles(const char* dir,BC250_PSP_FILES* files)
 int main(int argc,char**argv)
 {
     BC250_PSP_FILES files={0};BC250_PSP psp={0};BC250_DEVICE d={0};
+    static const BC250_DEVICE_PROFILE gc1013Profile = { BC250_IP_VERSION(10, 1, 3) };
+    static const BC250_DEVICE_PROFILE gc1101Profile = { BC250_IP_VERSION(11, 0, 1) };
+    static const BC250_DEVICE_PROFILE gc1200Profile = { BC250_IP_VERSION(12, 0, 0) };
     struct bc250_umd_firmware fw,historical;
     unsigned char out[UMD_CAPS_BYTES],expected[UMD_CAPS_BYTES];
     QUERY q={out,sizeof(out)};unsigned i,before;
@@ -174,6 +192,7 @@ int main(int argc,char**argv)
     CHECK(fw.me_version==historical.me_version+17 && fw.mec2_feature==historical.mec2_feature+3);
     CHECK(fw.mec_feature==historical.mec_feature && !fw.smc_version && !fw.reserved);
     d.Psp=&psp;
+    d.Profile=&gc1013Profile;
     CompleteLoad(&psp,-1,10,11,fw);
     CHECK(!psp.Loaded && !psp.Firmware.me_version);
     memset(out,0xA5,sizeof(out));memcpy(expected,out,sizeof(out));
@@ -538,6 +557,106 @@ int main(int argc,char**argv)
         }
     }
     CHECK(identityQueries==1); // no caps size and no refused size reached the identity answer
+    // Multi-GPU UMDRIVERPRIVATE capability dispatch (ADR 0022):
+    // 1. Phoenix (GC 11.0.1) without populated caps fails closed (STATUS_DEVICE_NOT_READY), zero SMU reads, untouched output.
+    {
+        unsigned char ext[BC250_ADAPTER_CAPS_BYTES];
+        struct bc250_umd_private phxOut;
+        struct bc250_adapter_identity phxId;
+        QUERY extQ = { ext, sizeof(ext), NULL };
+        struct bc250_phoenix_caps_input phx = {0};
+
+        d.Profile = &gc1101Profile;
+        d.PhoenixCaps = NULL;
+        d.StartInfo.AdapterLuid.LowPart = 0x55AA15BFu;
+        d.StartInfo.AdapterLuid.HighPart = 7;
+        memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
+        before = smuReads;
+        q.pOutputData = out; q.OutputDataSize = sizeof(out);
+        CHECK(QueryCaps(&d, &q) == STATUS_DEVICE_NOT_READY);
+        CHECK(smuReads == before && !memcmp(out, expected, sizeof(out)));
+
+        // 2. Phoenix (GC 11.0.1) with valid live caps builds a v3 1472-byte Phoenix blob + LUID trailer, zero SMU reads.
+        phx.pci_device_id = 0x15BFu;
+        phx.pci_rev = 0xC1u;
+        phx.chip_rev = 0u;
+        phx.external_rev = 0x01u;
+        phx.gfx_ip_ver_32 = BC250_IP_VERSION(11, 0, 1);
+        phx.sdma_ip_ver_32 = BC250_IP_VERSION(6, 0, 1);
+        phx.num_se = 1u;
+        phx.num_sa_per_se = 2u;
+        phx.num_cu_per_sa = 6u;
+        phx.cu_bitmap[0][0] = 0x3Fu;
+        phx.cu_bitmap[0][1] = 0x3Fu;
+        phx.num_rb_pipes = 4u;
+        phx.enabled_rb_pipes_mask = 0xFu;
+        phx.num_tcc_blocks = 4u;
+        phx.tcc_disabled_mask = 0u;
+        phx.gb_addr_config = 0x00000044u;
+        phx.gl2c_cache_size_kb = 2048u;
+        phx.vram_bytes = 4ull << 30;
+        phx.gtt_bytes = 8ull << 30;
+        phx.gpu_counter_freq_khz = 100000u;
+        phx.min_engine_clock_khz = 800000u;
+        phx.max_engine_clock_khz = 2700000u;
+        phx.min_memory_clock_khz = 400000u;
+        phx.max_memory_clock_khz = 3750000u;
+        phx.fw.me_version = 1u;
+        phx.fw.pfp_version = 2u;
+        phx.fw.mec_version = 3u;
+        phx.submittable_node_mask = 0x1u;
+        d.PhoenixCaps = &phx;
+        wddm->NodeCount = 2;
+        memset(ext, 0xA5, sizeof(ext));
+        before = smuReads;
+        CHECK(QueryCaps(&d, &extQ) == STATUS_SUCCESS);
+        CHECK(smuReads == before);
+        memcpy(&phxOut, ext, sizeof(phxOut));
+        memcpy(&phxId, ext + BC250_ADAPTER_IDENTITY_OFFSET, sizeof(phxId));
+        CHECK(phxOut.magic == BC250_UMD_PRIVATE_MAGIC && phxOut.version == BC250_UMD_PRIVATE_VERSION);
+        CHECK(phxOut.size == UMD_CAPS_BYTES && phxOut.device.family == BC250_PHX_FAMILY_ID);
+        CHECK(phxOut.device.device_id == 0x15BFu && phxOut.device.cu_active_number == 12u);
+        CHECK(phxOut.hw_ip[AMDGPU_HW_IP_GFX].ip_discovery_version == 0x000B0001u);
+        CHECK((phxOut.flags & BC250_UMD_F_MULTI_IB_SUBMIT) != 0u);
+        CHECK(phxOut.submittable_node_mask == 0x1u);
+        CHECK(phxId.magic == BC250_ADAPTER_IDENTITY_MAGIC && phxId.luid_low == 0x55AA15BFu && phxId.luid_high == 7);
+
+        // NodeCount == 3 opens compute node bit 2 on Phoenix too.
+        wddm->NodeCount = 3;
+        CHECK(QueryCaps(&d, &q) == STATUS_SUCCESS);
+        memcpy(&phxOut, out, sizeof(phxOut));
+        CHECK(phxOut.submittable_node_mask == 0x5u && phxOut.hw_ip[AMDGPU_HW_IP_COMPUTE].available_rings == 1u);
+
+        // NodeCount == 2 refuses a Phoenix input that tries to advertise compute node bit 2, leaving out untouched.
+        wddm->NodeCount = 2;
+        phx.submittable_node_mask = 0x5u;
+        memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
+        CHECK(QueryCaps(&d, &q) == STATUS_DEVICE_DATA_ERROR && !memcmp(out, expected, sizeof(out)));
+
+        // Invalid Phoenix caps fields fail closed without overwriting caller output.
+        phx.submittable_node_mask = 0x1u;
+        phx.gb_addr_config = 0u;
+        memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
+        CHECK(QueryCaps(&d, &q) == STATUS_DEVICE_DATA_ERROR && !memcmp(out, expected, sizeof(out)));
+
+        // OOM during Phoenix scratch allocation fails closed with STATUS_INSUFFICIENT_RESOURCES and untouched output.
+        phx.gb_addr_config = 0x00000044u;
+        failPoolAlloc = 1;
+        memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
+        CHECK(QueryCaps(&d, &q) == STATUS_INSUFFICIENT_RESOURCES && !memcmp(out, expected, sizeof(out)));
+        failPoolAlloc = 0;
+
+        // 3. Unknown GC family (12.0.0) and NULL profile fail closed with STATUS_NOT_SUPPORTED, never leaking BC-250 bytes.
+        d.Profile = &gc1200Profile;
+        memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
+        before = smuReads;
+        CHECK(QueryCaps(&d, &q) == STATUS_NOT_SUPPORTED && smuReads == before && !memcmp(out, expected, sizeof(out)));
+
+        d.Profile = NULL;
+        CHECK(QueryCaps(&d, &q) == STATUS_NOT_SUPPORTED && smuReads == before && !memcmp(out, expected, sizeof(out)));
+        CHECK(poolAllocs > 0u && poolAllocs == poolFrees);
+        d.Profile = &gc1013Profile;
+    }
     for(i=0;i<BC250_FILE_COUNT;i++)free(files.Data[i]);
     printf("firmware metadata/query: %u checks, %u failures\n",checks,failures);
     return failures?1:0;

@@ -330,7 +330,9 @@ typedef struct _BC250_DEVICE {
     unsigned long DisplayStart;
     ULONG ColdScanoutBytes;
     volatile LONG FirmwarePipesHeld;
-    BOOLEAN VramEnabled;
+    BOOLEAN VramEnabled, DmaRemappingActive;
+    ULONG GpuCounterFreqKhz;
+    void* PhoenixCaps;
     unsigned long long VramLength;
     LONG StartVisibilityPending;
     LONG CommitBlankPending;

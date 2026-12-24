@@ -446,6 +446,7 @@ typedef struct {
     volatile LONG CommittedVrrActive, LastProgrammedVTotalMin, LastProgrammedVTotalMax;
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     const BC250_DEVICE_PROFILE* Profile;
+    ULONG GpuCounterFreqKhz;
     BC250_VRR_RANGE CommittedVrrRange;
     BC250_TARGET_TIMING CommittedVrrTiming;
 } BC250_DEVICE;
@@ -516,6 +517,7 @@ static ULONG tsc_hi,tsc_lo;
 static int tsc_fail;
 static unsigned tsc_mmio_reads;
 static unsigned long long UmdCapsGpuCounterHz(void){return 100000000ull;}
+static unsigned long long UmdCapsDeviceGpuCounterHz(unsigned khz){return khz?((unsigned long long)khz*1000ull):UmdCapsGpuCounterHz();}
 static NTSTATUS MmioRead(const BC250_DEVICE *d,ULONG offset,ULONG *value)
 {
     ++tsc_mmio_reads;
@@ -3753,6 +3755,12 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
+    /* Non-100 MHz live counter frequency propagates to DIRQL VSync reports too. */
+    d.GpuCounterFreqKhz=27000u;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    Vblank(&d);
+    CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==27000000ull &&
+          mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,27000000ull));
+    d.GpuCounterFreqKhz=0u;
     d.Profile=NULL;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&

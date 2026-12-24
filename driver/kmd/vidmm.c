@@ -19,6 +19,7 @@
 #include "bc250kmd.h"
 #include "bc250_dma.h"
 #include "bc250_pte.h"
+#include "memory_limits.h"
 #include "paging_pt_shadow.h"
 #include "paging_aperture_state.h"
 
@@ -225,7 +226,9 @@ NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffs
         NTSTATUS large = VidMmLargePageContext(Device, SegmentOffset, &g_VidMm.Pte);
         if (!NT_SUCCESS(large)) return large;
     }
-    g_VidMm.Pte.system_limit = VidMmSystemLimit();
+    g_VidMm.Pte.system_limit = Device->DmaRemappingActive
+        ? Bc250VidMmSystemLimit(1, 0ull)
+        : Bc250VidMmSystemLimit(0, VidMmSystemLimit());
     // 64 KiB host pages need no layout: a host page arrives as its own physical address (bc250_pte.h).
     if (Device->SystemPages64K) g_VidMm.Pte.system_64k = 1;
     g_VidMm.Write = (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
@@ -276,8 +279,15 @@ NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffs
         }
     }
     g_VidMm.Ready = TRUE;
-    GuardLog("vidmm: table segment %u at physical 0x%llX + 0x%llX, host memory below 0x%llX, updates are %s", TableSegmentId,
-             g_VidMm.SegmentPhysical, TableLength, g_VidMm.Pte.system_limit, g_VidMm.Write ? "WRITTEN" : "planned only (EnableGpuVa closed)");
+    if (Device->DmaRemappingActive) {
+        GuardLog("vidmm: table seg %u at 0x%llX + 0x%llX, host DMA-remapped, updates %s",
+                 TableSegmentId, g_VidMm.SegmentPhysical, TableLength,
+                 g_VidMm.Write ? "WRITTEN" : "plan only");
+    } else {
+        GuardLog("vidmm: table segment %u at physical 0x%llX + 0x%llX, host memory below 0x%llX, updates are %s", TableSegmentId,
+                 g_VidMm.SegmentPhysical, TableLength, g_VidMm.Pte.system_limit,
+                 g_VidMm.Write ? "WRITTEN" : "planned only (EnableGpuVa closed)");
+    }
     GuardLog("vidmm: VRAM segment %u at physical 0x%llX + 0x%llX, large pages %s", VramSegmentId, g_VidMm.Pte.vram_base,
              g_VidMm.Pte.vram_size, !g_VidMm.Pte.large_pages ? "off" :
              g_VidMm.Pte.huge_pages_only ? "2 MiB at level 1 only (base on 2 MiB)" : "2 MiB at level 1 and 1 GiB at level 2");

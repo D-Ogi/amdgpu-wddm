@@ -53,11 +53,14 @@ $env:LIB = ''
 # driver\kmd\build.ps1. /kernel itself is dropped (it is a code-generation switch for a driver image)
 # and /GS- stays so that no security cookie from the kernel libraries is needed.
 $incKm = @("/I$here", "/I$kmd",
+    "/I$repo\driver\shim\include", "/I$repo\driver\common\board",
+    "/I$repo\driver\contract\third_party", "/I$repo\driver\contract\uapi-shim",
+    "/I$repo\driver\amdgpu-import", "/I$repo\third_party\linux-amdgpu", "/I$repo\third_party\libdrm",
     "/I$wdk\Include\$KitVersion\km", "/I$wdk\Include\$KitVersion\km\crt",
     "/I$wdk\Include\$KitVersion\shared", "/I$sdk\Include\$KitVersion\shared",
     "/I$sdk\Include\$KitVersion\um")
 $kmFlags = @('/nologo', '/c', '/TC', '/GS-', '/W4', '/WX', '/Od', '/Zi', '/Zp8',
-    '/wd4201', '/wd4214',
+    '/wd4201', '/wd4214', '/DBC250_CONTRACT_KERNEL', '/DBC250_SHIM_KERNEL',
     '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C',
     '/D_WIN32_WINNT=0x0A00', '/DNDEBUG')
 

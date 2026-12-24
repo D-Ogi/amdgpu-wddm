@@ -48,6 +48,7 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "mpo3_track.h"          // BD-307: plane 0 of the WDDM 2.1 MPO3 DDIs, its PresentId and its plane rule
 #include "amd_identity.h"        // the 608-byte AMD identity answer per process (FSR 4)
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
+#include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
 #include <limits.h>               // UINT_MAX, ULLONG_MAX: the UNKNOWN values of shared/d3dkmdt.h (BD-170 E5)
 // shared/d3dkmdt.h writes DXGK_PRIMITIVE_API_SEQUENCE_NUMBER_UNKNOWN as ULONGLONG_MAX, a name of ntintsafe.h. That
 // header redefines stdint.h's UINT32_MAX in this file, so the name gets limits.h's value of the same type instead.
@@ -1684,7 +1685,7 @@ static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Val
 // falls back to KeQueryPerformanceCounter scaled to gpuHz when MMIO is absent, a read fails, or on other families.
 static void WddmReadGpuClockDirql(_In_ BC250_DEVICE* Device, _Out_ ULONGLONG* Frequency, _Out_ ULONGLONG* Counter)
 {
-    const unsigned long long gpuHz = UmdCapsGpuCounterHz();
+    const unsigned long long gpuHz = UmdCapsDeviceGpuCounterHz(Device != NULL ? Device->GpuCounterFreqKhz : 0u);
     unsigned long hi = 0, lo = 0;
 
     *Frequency = gpuHz;
@@ -6529,9 +6530,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     {
         struct bc250_umd_firmware firmware;
         ULONG smuVersion;
-        // Keep the measured hardware template, replacing its historical
+        BC250_UMD_CAPS_FAMILY capsFamily;
+        // Keep the measured hardware template for GC 10.1.3, replacing its historical
         // firmware replies with this session's successful load/start snapshot.
-        // Both helpers only copy caches; no file or mailbox I/O in this DDI.
+        // Dispatch GC 11.0.x (Phoenix / Hawk Point) to the pure-C v3 serializer and fail
+        // closed for any unknown graphics family. No file or mailbox I/O in this DDI.
         if (QueryAdapterInfo->pOutputData == NULL) { status = STATUS_INVALID_PARAMETER; break; }
         if (!Bc250CapsQueryExtentSupported(QueryAdapterInfo->OutputDataSize)) {
             status = STATUS_INVALID_PARAMETER;
@@ -6545,21 +6548,38 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             break;
         }
         if (QueryAdapterInfo->OutputDataSize < UMD_CAPS_BYTES) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        status=PspReadFirmware(device,&firmware);
-        if(!NT_SUCCESS(status))break;
-        status=SmuReadFirmwareVersion(&device->Smu,&smuVersion);
-        if(!NT_SUCCESS(status))break;
-        firmware.smc_version=smuVersion;
-        RtlCopyMemory(QueryAdapterInfo->pOutputData, umd_caps_blob, UMD_CAPS_BYTES);
-        RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));
-        // num_cu, and with it RADV's scratch sizing, follows the registers of this start (cumode.c).
-        CuModePatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
-        VramPatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
-        // Node 2 is a node a UMD may open a context on and submit to (bc250_umd_private.h, submittable_node_mask).
-        if (wddm != NULL && wddm->NodeCount > BC250_WDDM_NODE_COMPUTE)
-            UmdCapsOpenNode(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, BC250_WDDM_NODE_COMPUTE);
-        // Advertise native multi-IB BC2S submission (1..UMD_BLOB_SUBMIT_MAX_IBS) on GFX and COMPUTE.
-        UmdCapsSetFlags(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, UMD_CAPS_F_MULTI_IB_SUBMIT);
+        capsFamily = Bc250UmdCapsFamilyOf(device->Profile != NULL ? device->Profile->GcVersion : 0u);
+        if (capsFamily == BC250_UMD_CAPS_FAMILY_GC_10_1_3) {
+            status=PspReadFirmware(device,&firmware);
+            if(!NT_SUCCESS(status))break;
+            status=SmuReadFirmwareVersion(&device->Smu,&smuVersion);
+            if(!NT_SUCCESS(status))break;
+            firmware.smc_version=smuVersion;
+            RtlCopyMemory(QueryAdapterInfo->pOutputData, umd_caps_blob, UMD_CAPS_BYTES);
+            RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));
+            // num_cu, and with it RADV's scratch sizing, follows the registers of this start (cumode.c).
+            CuModePatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
+            VramPatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
+            // Node 2 is a node a UMD may open a context on and submit to (bc250_umd_private.h, submittable_node_mask).
+            if (wddm != NULL && wddm->NodeCount > BC250_WDDM_NODE_COMPUTE)
+                UmdCapsOpenNode(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, BC250_WDDM_NODE_COMPUTE);
+            // Advertise native multi-IB BC2S submission (1..UMD_BLOB_SUBMIT_MAX_IBS) on GFX and COMPUTE.
+            UmdCapsSetFlags(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, UMD_CAPS_F_MULTI_IB_SUBMIT);
+        } else if (capsFamily == BC250_UMD_CAPS_FAMILY_PHOENIX) {
+            struct bc250_umd_private* scratch;
+            int phxRc;
+            if (device->PhoenixCaps == NULL) { status = STATUS_DEVICE_NOT_READY; break; }
+            scratch = (struct bc250_umd_private*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*scratch), BC250_TAG);
+            if (scratch == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
+            phxRc = Bc250UmdCapsFillPhoenix(device->PhoenixCaps, wddm != NULL ? wddm->NodeCount : 0u,
+                                            scratch, QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+            ExFreePoolWithTag(scratch, BC250_TAG);
+            if (phxRc != BC250_PHX_CAPS_OK) { status = STATUS_DEVICE_DATA_ERROR; break; }
+            status = STATUS_SUCCESS;
+        } else {
+            status = STATUS_NOT_SUPPORTED;
+            break;
+        }
         // DXGK_START_INFO.AdapterLuid is supplied by dxgkrnl at StartDevice.
         // Keep old-sized queries byte-compatible; never emit a partial trailer.
         if (QueryAdapterInfo->OutputDataSize >= BC250_ADAPTER_CAPS_BYTES) {
@@ -10542,7 +10562,7 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
     UINT nodeCount = (wddm != NULL) ? wddm->NodeCount : BC250_WDDM_NODE_COUNT;
-    const unsigned long long gpuHz = UmdCapsGpuCounterHz();
+    const unsigned long long gpuHz = UmdCapsDeviceGpuCounterHz(device != NULL ? device->GpuCounterFreqKhz : 0u);
     GPU_CLOCK_PAIR pair = {0};
     int error;
 

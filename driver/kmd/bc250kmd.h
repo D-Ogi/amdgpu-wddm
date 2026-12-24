@@ -94,6 +94,8 @@
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
 #include "opm.h"                // BD-410: the OPM interface and the DxgkDdiQueryInterface log
 
+struct bc250_phoenix_caps_input; // ADR 0022: forward-declared Phoenix/Hawk Point v3 UMD caps input
+
 C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9);
 
 // ADR 0019 B1 ABI gate. Sizes are the ones the lab's dxgkrnl (22621.6199) copies or allocates for a 0xE003
@@ -475,8 +477,16 @@ typedef struct _BC250_DEVICE {
     // The VRAM carve-out, all zero unless the EnableVram gate was open at start (vram.c).
     BOOLEAN VramEnabled;
     BOOLEAN VramWriteEnabled;
+    BOOLEAN DmaRemappingActive;         // TRUE only when an IOMMU DMA-remapping domain is active
     PHYSICAL_ADDRESS VramPhysical;      // system physical address of VRAM byte 0
     ULONGLONG VramLength;
+    // Phoenix / Hawk Point (GC 11.0.x) UMD caps input snapshot populated by a Phoenix start procedure.
+    // Must be allocated from POOL_FLAG_NON_PAGED with tag BC250_TAG, immutable from start until stop
+    // (freed in Bc250StopDevice after WddmStop/IhStop). Stays NULL on BC-250 (GC 10.1.3 uses umd_caps_blob).
+    struct bc250_phoenix_caps_input* PhoenixCaps;
+    // Live GPU timestamp counter frequency in kHz (0 -> 100 MHz baseline from umd_caps_blob).
+    // Stored as a scalar in non-paged BC250_DEVICE so DIRQL/DISPATCH_LEVEL clock reads need no pointer dereference.
+    ULONG GpuCounterFreqKhz;
     volatile LONG BoardMemoryProviderId; // immutable after start capture until stop
     ULONG BoardClass;                   // BC250_BOARD_CLASS, captured by BoardMemoryIdentityCapture
     ULONG BoardMemoryReason;

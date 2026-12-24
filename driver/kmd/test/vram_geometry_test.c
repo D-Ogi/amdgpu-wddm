@@ -6,6 +6,7 @@
 #include "regs.generated.h"
 #include "umd_caps.h"
 #include "paging_window.h"
+#include "memory_limits.h"
 typedef void* PVOID;
 typedef unsigned char* PUCHAR;
 #define RtlCopyMemory(p,s,n) memcpy(p,s,n)
@@ -25,7 +26,6 @@ typedef int BOOLEAN;
 typedef unsigned char UCHAR;
 #define MAXULONG 0xffffffffUL
 #define MAXULONGLONG (~0ull)
-#define BC250_VRAM_MAX_LENGTH (16ull<<30)
 #define BC250_VRAM_TOP_RESERVED (32ull<<20)
 #define BC250_GART_WINDOW (2ull<<20)
 #define BC250_GART_SCRATCH_OFFSET 4096ull
@@ -66,15 +66,16 @@ struct bc250_gmc_inputs {u64 gart_table_mc,mem_scratch_mc,dummy_page_dma;int nor
 typedef struct {const BC250_DEVICE* Device;struct fake_adev Adev;int TableBo,Sequence,SetUp;PHYSICAL_ADDRESS DummyPhysical;} BC250_GART;
 static unsigned checks,failures,os_checks;
 static ULONG gc_gib,nbio_mib;
+static ULONG fb_offset_override,fb_base_override,fb_top_override;
 static int missing_bar,shim_mismatch;
 #define CHECK(x) do {checks++;if(!(x)){failures++;printf("FAIL line%d: %s\n",__LINE__,#x);}}while(0)
 static ULONG GuardReadSetting(const wchar_t* name,ULONG fallback){(void)name;(void)fallback;return 1;}
 static NTSTATUS MmioRead(const BC250_DEVICE* d,ULONG offset,ULONG* value){
  (void)d;
  switch(offset){
- case BC250_REG_GC_GCMC_VM_FB_OFFSET:*value=0x270;break;
- case BC250_REG_GC_GCMC_VM_FB_LOCATION_BASE:*value=0x8000;break;
- case BC250_REG_GC_GCMC_VM_FB_LOCATION_TOP:*value=0x8000+gc_gib*64-1;break;
+ case BC250_REG_GC_GCMC_VM_FB_OFFSET:*value=fb_offset_override?fb_offset_override:0x270;break;
+ case BC250_REG_GC_GCMC_VM_FB_LOCATION_BASE:*value=fb_base_override?fb_base_override:0x8000;break;
+ case BC250_REG_GC_GCMC_VM_FB_LOCATION_TOP:*value=fb_top_override?fb_top_override:(0x8000+gc_gib*64-1);break;
  case BC250_REG_NBIO_RCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE:*value=nbio_mib;break;
  default:CHECK(0);return -1;
  }return 0;
@@ -96,6 +97,7 @@ static int bc250_gmc_setup(struct fake_adev* adev,const struct bc250_gmc_inputs*
 static void init(BC250_DEVICE* d,ULONG gib){
  memset(d,0,sizeof(*d));d->WddmAperture.bytes=384ull<<20;d->Mmio=d;d->Post.Pitch=7680;d->Post.Height=1200;
  d->Post.PhysicAddress.QuadPart=0xc0000000ull;gc_gib=gib;nbio_mib=gib*1024;missing_bar=0;shim_mismatch=0;os_checks=0;
+ fb_offset_override=0;fb_base_override=0;fb_top_override=0;
 }
 static void check_caps(BC250_DEVICE* d, ULONGLONG expected)
 {
@@ -545,6 +547,26 @@ int main(void){
    init(&d,gib);CHECK(VramStart(&d)==0);
    CHECK(VramFramebufferExtent(&d,&fbOffset,&fbBytes) && fbOffset==0 && fbBytes==7680ull*1200);
   }
+ }
+ /* Hardware-format VRAM limit (ADR 0022): >16 GiB GPUs/APUs (24 GiB, 64 GiB) succeed;
+  * corrupt 24-bit all-ones (256 TiB > 44-bit) or >24-bit FB_OFFSET stay refused. */
+ {
+  static const ULONG largeGibs[]={24,64};
+  BC250_DEVICE d;ULONGLONG off=0,len=0,table=0,tablelen=0;
+  unsigned k;
+  for(k=0;k<sizeof(largeGibs)/sizeof(largeGibs[0]);k++){
+   init(&d,largeGibs[k]);
+   CHECK(VramStart(&d)==0 && d.VramEnabled && d.VramLength==((ULONGLONG)largeGibs[k]<<30));
+   CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen) && len>0);
+  }
+  init(&d,8);fb_offset_override=0x01000000ul;
+  CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
+  init(&d,8);fb_base_override=0x00000001ul;fb_top_override=0x00FFFFFFul;
+  CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
+  init(&d,8);fb_offset_override=0x000FFFFFul; /* 16 TiB - 16 MiB + 8 GiB overflows 44-bit limit */
+  CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
+  init(&d,8);fb_base_override=0xFFFFFFFFul;fb_top_override=0xFFFFFFFFul; /* bus-error all-ones rejected */
+  CHECK(VramStart(&d)==0 && !d.VramEnabled && d.VramLength==0 && !os_checks);
  }
  printf("VRAM geometry: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

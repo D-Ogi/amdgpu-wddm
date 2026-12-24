@@ -590,6 +590,12 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     GartStop(device);       // final firmware restore and owner destruction
     if (device->FullWddm) GfxTraceRlcState(device,"after-gart-stop");
     VramStop(device);
+    device->DmaRemappingActive = FALSE;
+    device->GpuCounterFreqKhz = 0;
+    if (device->PhoenixCaps != NULL) {
+        ExFreePoolWithTag(device->PhoenixCaps, BC250_TAG);
+        device->PhoenixCaps = NULL;
+    }
     ConnectorBufferRelease(device);
     MmioStop(device);
     DisplayUnmapFramebuffer(device);

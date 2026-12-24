@@ -16,8 +16,11 @@
 
 #include "bc250_mmio_bar.h"
 #include "bc250_psp.h"
+#include "bc250_pte.h"
 #include "bc250kmd_escape.h"
+#include "memory_limits.h"
 #include "umd_submit_guard.h"
+#include "umd_caps_dispatch.h"
 
 /* Verify verbatim Linux v7.3 RLC firmware header sizes. */
 C_ASSERT(sizeof(struct common_firmware_header) == 32);
@@ -469,6 +472,152 @@ static void TestSubmitGuard(void)
     CHECK(ProductionStageCFamilyGate(&dNull) == 0);
 }
 
+/* ---- 7. Hardware-format VRAM & IOMMU system_limit tests (with real bc250_pte.c round-trip) -------------------- */
+/* ACTUAL_VIDMM_SYSTEM_LIMIT */
+static void TestVramAndIommuLimits(void)
+{
+    unsigned long long len = 99ull, phys = 99ull, mc = 99ull;
+    struct bc250_pte_context ctx;
+    u64 pte = 0ull;
+
+    /* Valid BC-250 8 GiB and >16 GiB (24 GiB, 64 GiB) hardware ranges. */
+    CHECK(Bc250VramRangeValid(0x270ul, 0x8000ul, 0x81FFul, &len, &phys, &mc) == 1);
+    CHECK(len == (8ull << 30) && phys == (0x270ull << 24) && mc == (0x8000ull << 24));
+    CHECK(Bc250VramRangeValid(0x270ul, 0x8000ul, 0x85FFul, &len, &phys, &mc) == 1 && len == (24ull << 30));
+    CHECK(Bc250VramRangeValid(0x270ul, 0x8000ul, 0x8FFFul, &len, &phys, &mc) == 1 && len == (64ull << 30));
+    /* Exact 44-bit ceiling fits; one 16 MiB unit past 44-bit ceiling fails and zeroes outputs. */
+    CHECK(Bc250VramRangeValid(0x000FFFFFul, 0x0ul, 0x0ul, &len, &phys, &mc) == 1 &&
+          phys + len == BC250_VRAM_HW_ADDR_LIMIT);
+    CHECK(Bc250VramRangeValid(0x000FFFFFul, 0x0ul, 0x1ul, &len, &phys, &mc) == 0 && len == 0 && phys == 0 && mc == 0);
+    /* Zero offset, >24-bit offset/base/top (including bus-error 0xFFFFFFFF), inverted base/top, and 256 TiB fail closed. */
+    CHECK(Bc250VramRangeValid(0ul, 0x8000ul, 0x81FFul, &len, &phys, &mc) == 0);
+    CHECK(Bc250VramRangeValid(0x01000000ul, 0x8000ul, 0x81FFul, &len, &phys, &mc) == 0);
+    CHECK(Bc250VramRangeValid(0x270ul, 0xFFFFFFFFul, 0xFFFFFFFFul, &len, &phys, &mc) == 0);
+    CHECK(Bc250VramRangeValid(0x270ul, 0x01008000ul, 0x010081FFul, &len, &phys, &mc) == 0);
+    CHECK(Bc250VramRangeValid(0x270ul, 0x81FFul, 0x8000ul, &len, &phys, &mc) == 0);
+    CHECK(Bc250VramRangeValid(0x270ul, 0x0ul, 0x00FFFFFFul, &len, &phys, &mc) == 0);
+
+    /* IOMMU system_limit switch (direct + spliced vidmm.c expression). */
+    CHECK(Bc250VidMmSystemLimit(0, 16ull << 30) == (16ull << 30));
+    CHECK(Bc250VidMmSystemLimit(1, 16ull << 30) == 0ull);
+    CHECK(ProductionVidMmSystemLimit(0, 16ull << 30) == (16ull << 30));
+    CHECK(ProductionVidMmSystemLimit(1, 16ull << 30) == 0ull);
+
+    /* Real bc250_pte.c round-trip: a remapped IOMMU address at 512 GiB (>16 GiB CPU RAM) is refused
+     * under physical mode and accepted under DMA-remapping mode, while >48-bit addresses stay refused. */
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.units = BC250_PTE_ADDR_PAGES;
+    ctx.aperture = BC250_PTE_VM;
+    ctx.system_segment = 0u;
+    ctx.vram_segment = 1u;
+    ctx.vram_base = 0x270000000ull;
+    ctx.vram_size = 8ull << 30;
+    ctx.system_limit = ProductionVidMmSystemLimit(0, 16ull << 30);
+    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) != 0);
+    ctx.system_limit = ProductionVidMmSystemLimit(1, 16ull << 30);
+    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) == 0);
+    CHECK((pte & AMDGPU_PTE_ADDR_MASK) == (512ull << 30));
+    /* Above 48-bit PTE physical address format: still refused even with system_limit == 0. */
+    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 48) >> 12, &pte) != 0);
+}
+
+/* ---- 8. UMD capability dispatch & GPU counter frequency tests ------------------------------------------------- */
+static void TestUmdCapsDispatch(void)
+{
+    struct bc250_phoenix_caps_input phx;
+    struct bc250_umd_private scratch, out;
+    unsigned char raw[UMD_CAPS_BYTES], sentinel[UMD_CAPS_BYTES];
+
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(10, 1, 3)) == BC250_UMD_CAPS_FAMILY_GC_10_1_3);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 0, 1)) == BC250_UMD_CAPS_FAMILY_PHOENIX);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 0, 4)) == BC250_UMD_CAPS_FAMILY_PHOENIX);
+    /* Discrete RDNA3 GPUs (Navi 31/33/32) must not route to the Phoenix APU serializer. */
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 0, 0)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 0, 2)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 0, 3)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(10, 1, 0)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(11, 5, 0)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(BC250_IP_VERSION(12, 0, 0)) == BC250_UMD_CAPS_FAMILY_NONE);
+    CHECK(Bc250UmdCapsFamilyOf(0u) == BC250_UMD_CAPS_FAMILY_NONE);
+
+    memset(&phx, 0, sizeof(phx));
+    phx.pci_device_id = 0x15BFu;
+    phx.pci_rev = 0xC1u;
+    phx.external_rev = 0x01u;
+    phx.gfx_ip_ver_32 = BC250_IP_VERSION(11, 0, 1);
+    phx.sdma_ip_ver_32 = BC250_IP_VERSION(6, 0, 1);
+    phx.num_se = 1u;
+    phx.num_sa_per_se = 2u;
+    phx.num_cu_per_sa = 6u;
+    phx.cu_bitmap[0][0] = 0x3Fu;
+    phx.cu_bitmap[0][1] = 0x3Fu;
+    phx.num_rb_pipes = 4u;
+    phx.enabled_rb_pipes_mask = 0xFu;
+    phx.num_tcc_blocks = 4u;
+    phx.gb_addr_config = 0x00000044u;
+    phx.gl2c_cache_size_kb = 2048u;
+    phx.vram_bytes = 4ull << 30;
+    phx.gtt_bytes = 8ull << 30;
+    phx.gpu_counter_freq_khz = 27000u;
+    phx.min_engine_clock_khz = 800000u;
+    phx.max_engine_clock_khz = 2700000u;
+    phx.fw.me_version = 1u;
+    phx.fw.pfp_version = 2u;
+    phx.fw.mec_version = 3u;
+    phx.submittable_node_mask = 0x1u;
+
+    memset(&out, 0xA5, sizeof(out));
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, &out, sizeof(out)) == BC250_PHX_CAPS_OK);
+    CHECK(out.magic == BC250_UMD_PRIVATE_MAGIC && out.version == BC250_UMD_PRIVATE_VERSION);
+    CHECK(out.submittable_node_mask == 0x1u && (out.flags & BC250_UMD_F_MULTI_IB_SUBMIT) != 0u);
+    CHECK(out.device.gpu_counter_freq == 27000u);
+
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 3u, &scratch, &out, sizeof(out)) == BC250_PHX_CAPS_OK);
+    CHECK(out.submittable_node_mask == 0x5u && out.hw_ip[AMDGPU_HW_IP_COMPUTE].available_rings == 1u);
+
+    /* Explicit max_submitted_ibs handling across nodeCount=2 vs nodeCount=3. */
+    phx.max_submitted_ibs[AMDGPU_HW_IP_GFX] = 4u;
+    phx.max_submitted_ibs[AMDGPU_HW_IP_DMA] = 4u;
+    phx.max_submitted_ibs[AMDGPU_HW_IP_COMPUTE] = 0u;
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 3u, &scratch, &out, sizeof(out)) == BC250_PHX_CAPS_OK);
+    CHECK(out.submittable_node_mask == 0x1u && out.hw_ip[AMDGPU_HW_IP_COMPUTE].available_rings == 0u);
+    phx.max_submitted_ibs[AMDGPU_HW_IP_COMPUTE] = 4u;
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 3u, &scratch, &out, sizeof(out)) == BC250_PHX_CAPS_OK);
+    CHECK(out.submittable_node_mask == 0x5u && out.hw_ip[AMDGPU_HW_IP_COMPUTE].available_rings == 1u);
+    memset(sentinel, 0x5Au, sizeof(sentinel));
+    memcpy(raw, sentinel, sizeof(raw));
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, raw, sizeof(raw)) == BC250_PHX_CAPS_ERR_MAX_IBS);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+    phx.max_submitted_ibs[AMDGPU_HW_IP_GFX] = 0u;
+    phx.max_submitted_ibs[AMDGPU_HW_IP_DMA] = 0u;
+    phx.max_submitted_ibs[AMDGPU_HW_IP_COMPUTE] = 0u;
+
+    /* Short buffer, NULL pointers, bad flags, and nodeCount<=2 with compute bit set leave output untouched. */
+    memcpy(raw, sentinel, sizeof(raw));
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, raw, UMD_CAPS_BYTES - 1u) == BC250_PHX_CAPS_ERR_NULL);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+    CHECK(Bc250UmdCapsFillPhoenix(NULL, 2u, &scratch, raw, sizeof(raw)) == BC250_PHX_CAPS_ERR_NULL);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, NULL, sizeof(raw)) == BC250_PHX_CAPS_ERR_NULL);
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, NULL, raw, sizeof(raw)) == BC250_PHX_CAPS_ERR_NULL);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+    phx.flags = 0x80000000u;
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, raw, sizeof(raw)) == BC250_PHX_CAPS_ERR_FLAGS);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+    phx.flags = 0u;
+    phx.submittable_node_mask = 0x5u;
+    CHECK(Bc250UmdCapsFillPhoenix(&phx, 2u, &scratch, raw, sizeof(raw)) == BC250_PHX_CAPS_ERR_NODE_MASK);
+    CHECK(memcmp(raw, sentinel, sizeof(raw)) == 0);
+
+    /* Per-device GPU counter frequency dispatch. */
+    CHECK(UmdCapsDeviceGpuCounterHz(0u) == 100000000ull);
+    CHECK(UmdCapsDeviceGpuCounterHz(27000u) == 27000000ull);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(10, 1, 3), 0, 0u) == 100000000ull);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 1, 27000u) == 27000000ull);
+    CHECK(Bc250DeviceGpuCounterHz(BC250_IP_VERSION(11, 0, 1), 0, 27000u) == 100000000ull);
+    CHECK(Bc250DeviceGpuCounterHz(0u, 1, 27000u) == 100000000ull);
+}
+
 int main(void)
 {
     TestBar5();
@@ -477,6 +626,8 @@ int main(void)
     TestStagingBytes();
     TestPspOver16Commands();
     TestSubmitGuard();
+    TestVramAndIommuLimits();
+    TestUmdCapsDispatch();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

@@ -570,7 +570,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
  Check 'hw-limits' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits" }
  Check 'hw-limits-controls' {
-     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard')){
+     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard','vram-cap','iommu-limit','caps-family')){
          & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits-controls\$rule" -Mutation $rule
          if($LASTEXITCODE -ne 0){ exit 1 }
      }

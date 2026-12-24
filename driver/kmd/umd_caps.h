@@ -74,6 +74,13 @@ static __inline unsigned long long UmdCapsGpuCounterHz(void)
             (unsigned long long)p[3] << 24) * 1000ull;
 }
 
+// Per-device GPU timestamp counter frequency in Hz: live non-zero kHz when populated by the
+// adapter start procedure, otherwise the 100 MHz baseline from umd_caps_blob. Safe at any IRQL.
+static __inline unsigned long long UmdCapsDeviceGpuCounterHz(unsigned counterFreqKhz)
+{
+    return counterFreqKhz != 0u ? (unsigned long long)counterFreqKhz * 1000ull : UmdCapsGpuCounterHz();
+}
+
 #if UMD_CAPS_BYTES != BC250_ADAPTER_IDENTITY_OFFSET
 #error Adapter identity trailer must follow the legacy caps exactly
 #endif

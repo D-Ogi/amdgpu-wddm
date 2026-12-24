@@ -27,6 +27,7 @@
 #define PAGE_SIZE 0x1000        // wdm.h; table_budget.h takes it when it is there
 #include "bc250_gmc.h"
 #include "bc250_pte.h"
+#include "memory_limits.h"
 #include "display_start.h"
 #include "dcn_translate.h"
 #include "paging_aperture_state.h"
@@ -85,7 +86,7 @@ typedef struct {
 
 // The members of BC250_DEVICE (bc250kmd.h) that the extracted text reads, with its names and types.
 typedef struct {
-    BOOLEAN FullWddm, VramEnabled, VramWriteEnabled;
+    BOOLEAN FullWddm, VramEnabled, VramWriteEnabled, DmaRemappingActive;
     PHYSICAL_ADDRESS VramPhysical, Bar0Physical;
     ULONGLONG VramLength, VramMcBase, Bar0Length, DisplayReservationEnd;
     UCHAR LargePageLayout;

@@ -35,7 +35,9 @@ typedef struct _BC250_DEVICE {
  const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
  void* DisplayBridgeContext;
  int Rotation,Smu,Hwmon,GartLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
- BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted;
+ BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingActive;
+ ULONG GpuCounterFreqKhz;
+ void* PhoenixCaps;
  LONG PostDisplayStopStatus;
  volatile LONG StartVisibilityPending;
  volatile LONG CommitBlankPending;

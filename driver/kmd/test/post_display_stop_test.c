@@ -67,6 +67,9 @@ typedef struct _BC250_DEVICE {
     BOOLEAN PostDisplayStopAttempted;
     NTSTATUS PostDisplayStopStatus;
     BOOLEAN StopDone;
+    BOOLEAN DmaRemappingActive;
+    ULONG GpuCounterFreqKhz;
+    void* PhoenixCaps;
     void *Framebuffer;
     size_t FramebufferLength;
     DXGK_DISPLAY_INFORMATION Post;
@@ -92,6 +95,7 @@ typedef struct _BC250_DEVICE {
 #define D3DDDI_ID_UNINITIALIZED 0xffffffffu
 #define BC250_WDDM_STOP_DRAIN_MS 1          // BD-114: the stop drain has its own bound now, not the watchdog budget
 #define BC250_WDDM_TAG 1
+#define BC250_TAG 2
 #define KernelMode 0
 #define StageStopEnter 70
 #define StageStopDone 79
@@ -108,6 +112,7 @@ static int logged(const char* line)
 { unsigned i;for(i=0;i<logCount && i<128;i++)if(strcmp(logLines[i],line)==0)return 1;return 0; }
 static int ownedPdo,foreignPdo;
 static void* ownerIdentity;
+static void DriverStateSetBoardAllowed(BOOLEAN allowed) { (void)allowed; }
 static int AdapterOwnerIs(void* identity){return identity && identity==ownerIdentity;}
 /* Reset by init(), so these are "in this run", unlike the totals the stubs below count. */
 static struct {unsigned joined,smu,restores,vidmm,objects,unmaps,dpm,hdmiStops;NTSTATUS result,hdmiResult;} model;

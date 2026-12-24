@@ -56,7 +56,7 @@ if($OmitRuntimeFirmware){$generatorArgs+='--omit-runtime-firmware'}
 & python (Join-Path $here 'generate-firmware-metadata-test.py') @generatorArgs
 if($LASTEXITCODE -ne 0){throw 'source extraction failed'}
 
-$incUser = @("/I$Out", "/I$shim\include", "/I$imports", "/I$amdhdr",
+$incUser = @("/I$Out", "/I$repo\driver\contract\third_party", "/I$repo\driver\contract\uapi-shim", "/I$shim\include", "/I$imports", "/I$amdhdr",
     "/I$sdk\Include\$KitVersion\ucrt", "/I$sdk\Include\$KitVersion\um", "/I$sdk\Include\$KitVersion\shared",
     "/I$($msvc.FullName)\include")
 
