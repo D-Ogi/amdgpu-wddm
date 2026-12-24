@@ -294,31 +294,41 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // the driver keeps. BD-341: a firmware that found no monitor at POST lights nothing, and Windows then hands over
     // no display (a failure or a zero geometry). That is not a reason to fail the start: the GPU is still there, and
     // Windows needs a started adapter to see a monitor that arrives later. The start then continues with no inherited
-    // timing and no framebuffer.
-    GuardStartStep(L"AcquirePostDisplayOwnership");
-    status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
-    // Its own step: the firmware answered, and what it answered may have no display in it. That is a BIOS or
-    // seamless-boot question, not a driver one, and the two must not read the same in the record.
-    GuardStartStep(L"PostDisplayGeometry");
-    // BD-090: what Windows handed over, logged before the check, so that the record of a start names it.
-    // After a PnP stop this is what the release below returned (pnputil /restart-device), or zeros after it failed.
-    GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
-             device->Post.Width, device->Post.Height, device->Post.Pitch, (ULONG)device->Post.ColorFormat,
-             (ULONGLONG)device->Post.PhysicAddress.QuadPart, device->Post.TargetId);
-    // BD-341: the one decision about the display side of this start (display_start.h). Everything below, and every
-    // part of the driver after it, reads DisplayStart and not the geometry.
-    device->DisplayStart = Bc250DisplayStartClassify(status, device->Post.Width, device->Post.Height,
-        device->Post.Pitch, (ULONGLONG)device->Post.PhysicAddress.QuadPart);
-    GuardStartDisplay(device->DisplayStart);
-    if (device->DisplayStart == BC250_DISPLAY_START_NO_POST)
+    // timing and no framebuffer. Render-only adapters (0 sources, 0 children) never take POST display ownership.
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend))
     {
-        // Nothing of a partial answer is used: every reader of Post sees zeros, and none of them divides by them.
         RtlZeroMemory(&device->Post, sizeof(device->Post));
-        GuardLog("post display: none (status 0x%08X); the start continues without an inherited display", status);
+        device->DisplayStart = BC250_DISPLAY_START_NO_POST;
+        GuardStartDisplay(device->DisplayStart);
+        GuardLog("post display: skipped (display backend %s)", Bc250DisplayBackendName(device->DisplayBackend));
     }
     else
-        GuardLog("post display %ux%u pitch %u format %u target %u", device->Post.Width, device->Post.Height,
-                 device->Post.Pitch, (ULONG)device->Post.ColorFormat, device->Post.TargetId);
+    {
+        GuardStartStep(L"AcquirePostDisplayOwnership");
+        status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
+        // Its own step: the firmware answered, and what it answered may have no display in it. That is a BIOS or
+        // seamless-boot question, not a driver one, and the two must not read the same in the record.
+        GuardStartStep(L"PostDisplayGeometry");
+        // BD-090: what Windows handed over, logged before the check, so that the record of a start names it.
+        // After a PnP stop this is what the release below returned (pnputil /restart-device), or zeros after it failed.
+        GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
+                 device->Post.Width, device->Post.Height, device->Post.Pitch, (ULONG)device->Post.ColorFormat,
+                 (ULONGLONG)device->Post.PhysicAddress.QuadPart, device->Post.TargetId);
+        // BD-341: the one decision about the display side of this start (display_start.h). Everything below, and every
+        // part of the driver after it, reads DisplayStart and not the geometry.
+        device->DisplayStart = Bc250DisplayStartClassify(status, device->Post.Width, device->Post.Height,
+            device->Post.Pitch, (ULONGLONG)device->Post.PhysicAddress.QuadPart);
+        GuardStartDisplay(device->DisplayStart);
+        if (device->DisplayStart == BC250_DISPLAY_START_NO_POST)
+        {
+            // Nothing of a partial answer is used: every reader of Post sees zeros, and none of them divides by them.
+            RtlZeroMemory(&device->Post, sizeof(device->Post));
+            GuardLog("post display: none (status 0x%08X); the start continues without an inherited display", status);
+        }
+        else
+            GuardLog("post display %ux%u pitch %u format %u target %u", device->Post.Width, device->Post.Height,
+                     device->Post.Pitch, (ULONG)device->Post.ColorFormat, device->Post.TargetId);
+    }
     GuardStage(StageStartPostDisplayAcquired);
 
     if (device->DisplayStart == BC250_DISPLAY_START_INHERITED)
@@ -414,15 +424,19 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
             HardwareInfoWrite(device, NULL, 0);
         AtomFirmwareRelease(&fw);
     }
-    status=ConnectorBufferPrepare(device);
-    GuardLog("connector: handoff reservation status %08lX",(ULONG)status);
-    // The hardware pointer's two surfaces, after the handoff buffer and before WddmStart lays out the segments. Never
-    // fails the start (dcn_cursor.c).
-    if (NT_SUCCESS(status)) (void)DcnCursorPrepare(device);
-    DisplayLogFramebufferSample(device);   // after VramStart, so the carve-out view exists when that gate is open
-    // The sample keeps what firmware left. The logo keeps its default, but is drawn behind the startup blank;
-    // only the later OS visibility request may expose a frame. Never fails the start (display.c).
-    DisplayDrawBootLogo(device);
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+        status=ConnectorBufferPrepare(device);
+        GuardLog("connector: handoff reservation status %08lX",(ULONG)status);
+        // The hardware pointer's two surfaces, after the handoff buffer and before WddmStart lays out the segments. Never
+        // fails the start (dcn_cursor.c).
+        if (NT_SUCCESS(status)) (void)DcnCursorPrepare(device);
+    }
+    if (Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+        DisplayLogFramebufferSample(device);   // after VramStart, so the carve-out view exists when that gate is open
+        // The sample keeps what firmware left. The logo keeps its default, but is drawn behind the startup blank;
+        // only the later OS visibility request may expose a frame. Never fails the start (display.c).
+        DisplayDrawBootLogo(device);
+    }
     GartStart(device);      // same rule
     PspStart(device);       // same rule
     GpuMemStart(device);    // same rule
@@ -442,7 +456,8 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // A single immutable signal keeps those two contracts exactly consistent.
     // BD-341: without a firmware display there is no signal to capture, no mode list to build from it and no stream
     // to add audio to. InheritedSignalValid stays FALSE, and every VidPN path that needs it refuses by itself.
-    if (device->DisplayStart == BC250_DISPLAY_START_INHERITED)
+    if (device->DisplayStart == BC250_DISPLAY_START_INHERITED &&
+        Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
     {
         GuardStartStep(L"DisplayPrepareInheritedTiming");
         status=DisplayPrepareInheritedTiming(device);
@@ -465,7 +480,8 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // The seamless-boot point: the firmware's DP stream is now ours, and Linux adds audio to such a stream here
         // (link_dpms.c). Never fails the start; refuses and writes nothing unless its preconditions hold (dpaudio.c).
         HdmiLinkStartAudio(device,FALSE);
-    } else if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Start != NULL) {
+    } else if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&
+               device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Start != NULL) {
         NTSTATUS bridgeStatus = device->DisplayBridgeOps->Start(device, &device->DisplayBridgeContext);
         if (!NT_SUCCESS(bridgeStatus)) {
             GuardLog("start: external display bridge start (no-post) 0x%08lX", (ULONG)bridgeStatus);
@@ -477,18 +493,20 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     InterlockedExchange(&device->RetainedPowerPhase,BC250_POWER_ACTIVE);
     // The initial admission keeps the inherited timing, with visibility held false. Subsequent HPD events
     // go through the passive owner and an OS-selected VidPN transaction.
-    GuardStartStep(L"ConnectorStart");
-    status=ConnectorStart(device);
-    // A connector that cannot be admitted or planned has programmed nothing, so
-    // the firmware's stream is still on the wire and the static inherited path
-    // owns the display (connector.c, BD-169). Only a refusal of that path itself
-    // leaves nothing to present, and that one still fails the start (#38).
-    if (!NT_SUCCESS(status) && ConnectorRefusalKeepsDisplay(device)) {
-        GuardLog("connector: start refused 0x%08lX; the static inherited path keeps the firmware stream",
-                 (ULONG)status);
-        status=STATUS_SUCCESS;
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+        GuardStartStep(L"ConnectorStart");
+        status=ConnectorStart(device);
+        // A connector that cannot be admitted or planned has programmed nothing, so
+        // the firmware's stream is still on the wire and the static inherited path
+        // owns the display (connector.c, BD-169). Only a refusal of that path itself
+        // leaves nothing to present, and that one still fails the start (#38).
+        if (!NT_SUCCESS(status) && ConnectorRefusalKeepsDisplay(device)) {
+            GuardLog("connector: start refused 0x%08lX; the static inherited path keeps the firmware stream",
+                     (ULONG)status);
+            status=STATUS_SUCCESS;
+        }
+        if (!NT_SUCCESS(status)) goto failed;
     }
-    if (!NT_SUCCESS(status)) goto failed;
     // Connector setup may replace the pipe. Recheck the final output before publishing a successful start.
     // BD-341: a start without a firmware display lit nothing and blanked nothing, so there is nothing to recheck.
     if (device->DisplayStart == BC250_DISPLAY_START_INHERITED)
@@ -564,7 +582,8 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     // The next display owner needs a visible handoff. This also unwinds a failed start before the first OS TRUE.
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
-    DcnCursorStop(device);  // the hardware pointer off before any owner below changes the pipe (dcn_cursor.c)
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+        DcnCursorStop(device);  // the hardware pointer off before any owner below changes the pipe (dcn_cursor.c)
     wasStarted=device->Started;
     HangDetectorStop(device);     // first: a stop may legitimately wait, and the detector must not judge it
     GuardRecordStopBegin(device); // closes health and saves the pre-teardown log without KeepLog
@@ -572,20 +591,22 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     // The stop starts a separate episode. With KeepLog off, the only text file for a recorded
     // lab start can belong to the stop that unwinds it.
     GuardLogKeepEpisode(L"stop");
-    connectorStatus=ConnectorStop(device); // drains passive work before any MMIO/power teardown
+    connectorStatus=Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) ? ConnectorStop(device) : STATUS_SUCCESS; // drains passive work before any MMIO/power teardown
     device->InheritedSignalValid=FALSE;
     CpuStop(device);        // first: a trial's revert needs the mailbox, which SmuOwnerStop below takes away
     DpmStop(device);        // the floor while the owner is still online, then no governor tick
     SmuMetricsStop(device); // after DpmStop: no tick reads the page any more
     FanStop(device, BC250_FAN_REASON_STOP);    // after DpmStop (no step runs), before HwmonStop: the fan to the board
     HwmonStop(&device->Hwmon);  // after DpmStop: the governor thread is the one that samples it
-    DpAudioStop(device);        // before WddmStop/DcnStop, with BAR5 mapped: the next owner inherits AUDIO_ENABLED 0
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+        DpAudioStop(device);        // before WddmStop/DcnStop, with BAR5 mapped: the next owner inherits AUDIO_ENABLED 0
     if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Stop != NULL) {
         device->DisplayBridgeOps->Stop(device, device->DisplayBridgeContext);
     }
     device->DisplayBridgeContext = NULL;
     device->DisplayBridgeOps = NULL;
-    HdmiLinkStop(device);       // restore the inherited DVI encoder before BAR5 or power goes away
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+        HdmiLinkStop(device);       // restore the inherited DVI encoder before BAR5 or power goes away
     SmuOwnerStop(&device->Smu); // join clients before any engine/translation teardown
     BoardProviderUnbind(device); // Only after fan hand-back and the final mailbox client.
     BoardMemoryIdentityClear(device);
@@ -607,7 +628,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     {
         NTSTATUS displayRestore, encoderRestore;
         displayRestore=device->PostDisplayStopStatus;
-        encoderRestore=HdmiLinkRelease(device);
+        encoderRestore=Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) ? HdmiLinkRelease(device) : STATUS_SUCCESS;
         if (!NT_SUCCESS(encoderRestore)) device->PostDisplayStopStatus=STATUS_DEVICE_DATA_ERROR;
         if (!NT_SUCCESS(connectorStatus)) device->PostDisplayStopStatus=connectorStatus;
         // BD-090: the three results that decide the display handoff, in one line of the stop's kept file.
@@ -620,7 +641,8 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     GartPrepareStop(device);
     GfxStop(device);        // destroy storage while the GART owner/table remain available
     GartStop(device);       // final firmware restore and owner destruction
-    if (device->FullWddm) GfxTraceRlcState(device,"after-gart-stop");
+    if (device->FullWddm && Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile))
+        GfxTraceRlcState(device,"after-gart-stop");
     VramStop(device);
     device->DmaRemappingActive = FALSE;
     device->GpuCounterFreqKhz = 0;
@@ -662,6 +684,12 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
     // TargetId: one active output; the actual id is returned below.
     RtlZeroMemory(DisplayInfo,sizeof(*DisplayInfo));
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+        GuardLog("post-display release: skipped (display backend %s)", Bc250DisplayBackendName(device->DisplayBackend));
+        (void)Bc250StopDevice(MiniportDeviceContext);
+        GuardLogKeep();
+        return STATUS_NOT_SUPPORTED;
+    }
     // BD-090: the release's own lines, in the ring and so in the stop's kept file. After a pnputil restart that
     // leaves a black screen, the first question is whether dxgkrnl called this function at all.
     GuardLog("post-display release: target %lu started %u runtime changed %ld valid %ld", (ULONG)TargetId,
@@ -670,14 +698,18 @@ NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(_In_ PVOID MiniportDevice
     // The next owner needs a visible handoff: the startup hold (BD-179) ends here, before the target below.
     InterlockedExchange(&device->StartVisibilityPending,0);
     InterlockedExchange(&device->CommitBlankPending,0);
-    // The next owner gets no hardware pointer of ours, and the link the handoff may enable below does not bring it back.
-    DcnCursorStop(device);
-    // dispmprt.md, required steps 2, 5 and 6 (connector_link.c, ConnectorLinkHandoff): a target with no display
-    // connected answers STATUS_NOT_SUPPORTED, and a link that an OS or a physical detach turned off gets a target
-    // again, black, on the reserved buffer. Before the teardown, which takes the writer and BAR5 away.
-    StartHealthEnter(device);
-    (void)ConnectorLinkHandoff(device,&handoff);
-    StartHealthLeave(device);
+    RtlZeroMemory(&handoff,sizeof(handoff));
+    handoff.Action=BC250_LINK_HANDOFF_STATIC;
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+        // The next owner gets no hardware pointer of ours, and the link the handoff may enable below does not bring it back.
+        DcnCursorStop(device);
+        // dispmprt.md, required steps 2, 5 and 6 (connector_link.c, ConnectorLinkHandoff): a target with no display
+        // connected answers STATUS_NOT_SUPPORTED, and a link that an OS or a physical detach turned off gets a target
+        // again, black, on the reserved buffer. Before the teardown, which takes the writer and BAR5 away.
+        StartHealthEnter(device);
+        (void)ConnectorLinkHandoff(device,&handoff);
+        StartHealthLeave(device);
+    }
     GuardLog("post-display release: link %s detached-mode %lu timing %lux%lu %lu kHz status %08lX",
              handoff.Action<BC250_LINK_HANDOFF_ACTIONS?linkAction[handoff.Action]:"?",handoff.Detached,
              handoff.Width,handoff.Height,handoff.PixelKhz,(ULONG)handoff.Status);
@@ -729,11 +761,13 @@ void Bc250ResetDevice(_In_ const PVOID MiniportDeviceContext)
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
 
     if (device == NULL || !AdapterOwnerIs(device->PhysicalDeviceObject)) return;
-    DcnCursorOffQuiet(device);      // the hardware pointer is ours too: register writes only (dcn_cursor.c)
-    if (device->Modeset.PipeChanged || device->RuntimeDisplayChanged)
-    {
-        (void)DcnRestorePostDisplaySerialized(device);
-        ModesetRestoreQuiet(device);
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+        DcnCursorOffQuiet(device);      // the hardware pointer is ours too: register writes only (dcn_cursor.c)
+        if (device->Modeset.PipeChanged || device->RuntimeDisplayChanged)
+        {
+            (void)DcnRestorePostDisplaySerialized(device);
+            ModesetRestoreQuiet(device);
+        }
     }
     FanResetDevice(device);
 }
@@ -801,14 +835,17 @@ void Bc250DpcRoutine(_In_ const PVOID MiniportDeviceContext)
     WddmGpuFencesFromDpc((BC250_DEVICE*)MiniportDeviceContext);
     // ADR 0011 point 3 step 3: the hardware vsync's own report, same shape - a no-op unless Device->DcnVsyncAcked
     // says an interrupt found a real VUPDATE_NO_LOCK event since the last time this ran.
-    if (IhTakeVsync((BC250_DEVICE*)MiniportDeviceContext))
-        DcnVsyncFromVector((BC250_DEVICE*)MiniportDeviceContext);
-    WddmDcnVsync((BC250_DEVICE*)MiniportDeviceContext);
-    DcnCursorPlaneDpc((BC250_DEVICE*)MiniportDeviceContext); // a scaled plane can change under a stationary pointer
+    if (Bc250DisplayBackendAllowsDcn201(((BC250_DEVICE*)MiniportDeviceContext)->DisplayBackend)) {
+        if (IhTakeVsync((BC250_DEVICE*)MiniportDeviceContext))
+            DcnVsyncFromVector((BC250_DEVICE*)MiniportDeviceContext);
+        WddmDcnVsync((BC250_DEVICE*)MiniportDeviceContext);
+        DcnCursorPlaneDpc((BC250_DEVICE*)MiniportDeviceContext); // a scaled plane can change under a stationary pointer
+    }
     // BD-170 r6: E5's notification and drain record, a no-op unless E5 queued this DPC (wddm.c's WddmFlipFault).
     WddmFlipFaultDpc((BC250_DEVICE*)MiniportDeviceContext);
     WddmDpc((BC250_DEVICE*)MiniportDeviceContext);      // returns at once unless the full table is in use
-    ConnectorDpc((BC250_DEVICE*)MiniportDeviceContext);
+    if (Bc250DisplayBackendAllowsDcn201(((BC250_DEVICE*)MiniportDeviceContext)->DisplayBackend))
+        ConnectorDpc((BC250_DEVICE*)MiniportDeviceContext);
     ProgressExit(ProgressSiteDeviceDpc, 0);
 }
 

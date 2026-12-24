@@ -72,7 +72,9 @@ int main(void){
  reset();event_pending=vector_pending=1;fail_write=1;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&dev.DcnVsyncAckFailed==1);
  reset();event_pending=1;Bc250DpcRoutine(&dev);CHECK(acks==0&&dev.DcnVsyncDpcPolls==0);
  CHECK(connector_calls==1 && connector_device==&dev); // HPD work does not require a VSync vector.
- reset();event_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
- reset();event_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
+ reset();event_pending=1;vector_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
+ {unsigned preCursor=cursor_dpcs;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&cursor_dpcs==preCursor&&connector_calls==0&&fault_dpcs==1);}
+ reset();event_pending=1;vector_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
+ {unsigned preCursor=cursor_dpcs;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&cursor_dpcs==preCursor&&connector_calls==0&&fault_dpcs==1);}
  puts("PASS: connector delegation, coalesced vector, repeated DPC, ISR idempotence, disabled, sync/read/write faults, no-vector");return 0;
 }

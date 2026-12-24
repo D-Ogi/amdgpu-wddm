@@ -1050,6 +1050,16 @@
         "host"
       ]
     },
+    "post-display-stop-no-render-only-skip": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-no-render-only-display-skip": {
+      "inputs": [
+        "host"
+      ]
+    },
     "scanout-geometry": {
       "inputs": [
         "host"

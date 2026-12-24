@@ -259,6 +259,11 @@ void FbdumpEscape(_In_ const BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FBDUMP* 
     Data->Reason[0] = '\0';
     RtlZeroMemory(Data->Pixels, sizeof(Data->Pixels));
 
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend))
+    {
+        FbdumpRefuse(Data, STATUS_NOT_SUPPORTED, "display backend is not DCN 2.01");
+        return;
+    }
     if (Device->Mmio == NULL)
     {
         FbdumpRefuse(Data, STATUS_DEVICE_NOT_READY, "BAR5 not mapped (EnableMmio is closed)");
@@ -1243,6 +1248,7 @@ NTSTATUS DcnBeginStartVisibility(_Inout_ BC250_DEVICE* Device, _Out_ BOOLEAN* To
     ULONG active=0,peer=0;
     NTSTATUS status;
     *Touched=FALSE;
+    if(!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend))return STATUS_NOT_SUPPORTED;
     if(!Device->Mmio || !Device->DcnWriteEnabled)return STATUS_DEVICE_NOT_READY;
     status=MmioDcnRead(Device,BC250_REG_DMU_OTG0_OTG_CONTROL,&active);
     if(NT_SUCCESS(status))status=MmioDcnRead(Device,BC250_REG_DMU_OTG1_OTG_CONTROL,&peer);
@@ -1359,6 +1365,7 @@ NTSTATUS DcnRestorePostDisplay(_Inout_ BC250_DEVICE* Device)
 // selects it, and high IRQL alone is not an authorization to bypass the writer protocol.
 NTSTATUS DcnRestorePostDisplaySerialized(_Inout_ BC250_DEVICE* Device)
 {
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (InterlockedExchange(&Device->CommittedVrrActive, 0) != 0 &&
         Device->Mmio != NULL && Device->DcnWriteEnabled)
     {

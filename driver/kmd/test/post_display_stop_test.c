@@ -9,6 +9,7 @@
 /* Plain integers, and the runner's include path holds driver\kmd: the count of the refusal
  * classes that the extracted WddmStop walks. */
 #include "gdi_render.h"
+#include "device_profile.h"
 #include "display_backend.h"
 #include "gpu_clock.h"
 typedef int32_t NTSTATUS;
@@ -86,6 +87,7 @@ typedef struct _BC250_DEVICE {
     size_t RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
     volatile long ApertureOffered;
+    const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
     const BC250_DCN_CAPS* DcnCaps;
 } BC250_DEVICE;
@@ -124,7 +126,9 @@ static void* ownerIdentity;
 static void DriverStateSetBoardAllowed(BOOLEAN allowed) { (void)allowed; }
 static int AdapterOwnerIs(void* identity){return identity && identity==ownerIdentity;}
 /* Reset by init(), so these are "in this run", unlike the totals the stubs below count. */
-static struct {unsigned joined,smu,restores,vidmm,objects,unmaps,dpm,hdmiStops;NTSTATUS result,hdmiResult;} model;
+static struct {unsigned joined,smu,restores,vidmm,objects,unmaps,dpm,hdmiStops,connectorStops,rlcTraces,bridgeStops;NTSTATUS result,hdmiResult;} model;
+static void MockBridgeStop(BC250_DEVICE* d, PVOID ctx) { (void)d; (void)ctx; model.bridgeStops++; }
+static const BC250_DISPLAY_BRIDGE_OPS mockBridgeOps = { MockBridgeStop };
 static void WddmGpuFence(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFencePaging(BC250_DEVICE*d){(void)d;}
 static void WddmGpuFenceCompute(BC250_DEVICE*d){(void)d;}
@@ -148,7 +152,7 @@ static void KeFlushQueuedDpcs(void){model.joined++;}
    RuntimePost on the reserved buffer can be restored (DcnRuntimeSurfaceAuthorized). */
 static NTSTATUS DcnStop(BC250_DEVICE*d)
 {
-    CHECK(d->StartVisibilityPending==0);CHECK(model.smu && d->Framebuffer);CHECK(!d->Smu.BoardAllowed && !d->Hwmon.BoardAllowed);CHECK(model.objects==0 && model.vidmm==0);model.restores++;
+    CHECK(d->StartVisibilityPending==0);CHECK(model.smu && (d->Framebuffer || !Bc250DisplayBackendHasDisplay(d->DisplayBackend)));CHECK(!d->Smu.BoardAllowed && !d->Hwmon.BoardAllowed);CHECK(model.objects==0 && model.vidmm==0);model.restores++;
     if(d->RuntimeDisplayChanged && (!d->RuntimePostValid || d->RuntimePost.PhysicAddress.QuadPart!=d->RuntimeFramebufferPhysical.QuadPart))
         return STATUS_DEVICE_NOT_READY;
     return model.result;
@@ -188,7 +192,7 @@ static void GuardRecordStopDone(BC250_DEVICE*d){(void)d;CHECK(model.unmaps==1);}
 /* board_memory_service.c, board_memory_identity.c: the stop path ends the board memory operation and
    drops the captured identity. Neither one is what this test is about. */
 static void BoardMemoryStop(BC250_DEVICE*d){(void)d;}
-static NTSTATUS ConnectorStop(BC250_DEVICE*d){CHECK(d->StartVisibilityPending==0);CHECK(model.smu==0 && model.unmaps==0);return STATUS_SUCCESS;}
+static NTSTATUS ConnectorStop(BC250_DEVICE*d){CHECK(d->StartVisibilityPending==0);CHECK(model.smu==0 && model.unmaps==0);model.connectorStops++;return STATUS_SUCCESS;}
 static void ConnectorBufferRelease(BC250_DEVICE*d){CHECK(model.restores==1);d->RuntimeFramebuffer=NULL;}
 static void BoardMemoryIdentityClear(BC250_DEVICE*d){CHECK(!d->Smu.BoardAllowed && !d->Hwmon.BoardAllowed);}
 static void GuardStage(int s){(void)s;}
@@ -242,7 +246,7 @@ STOP_STUB(GfxStop)
 STOP_STUB(GartStop)
 STOP_STUB(VramStop)
 STOP_STUB(MmioStop)
-static void GfxTraceRlcState(BC250_DEVICE*d,const char*s){(void)d;(void)s;}
+static void GfxTraceRlcState(BC250_DEVICE*d,const char*s){(void)d;(void)s;model.rlcTraces++;}
 static void DisplayUnmapFramebuffer(BC250_DEVICE*d){CHECK(model.restores==1);d->Framebuffer=NULL;model.unmaps++;}
 static unsigned retireSignals;
 /* KMD196: a held submission is woken after Stopping is set and before anything it could touch is detached or freed. */
@@ -252,6 +256,12 @@ static void GfxRetireSignal(BC250_DEVICE*d)
 static char buckets[16];
 static unsigned char post[64];  /* the POST framebuffer the release fills with black */
 static int postIs(unsigned char v){size_t i;for(i=0;i<sizeof(post);i++)if(post[i]!=v)return 0;return 1;}
+static const BC250_DEVICE_PROFILE g_phoenixProfile = {
+    BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", "gc_11_0_1",
+    BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_NONE,
+    1u, 1u, 6u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
+    BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_TABLE, 44u, 1u
+};
 static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
 {
     memset(d,0,sizeof(*d));memset(w,0,sizeof(*w));memset(o,0,sizeof(*o));memset(&model,0,sizeof(model));retireSignals=0;cpuStopped=0;
@@ -259,6 +269,7 @@ static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
     memset(&handoffModel,0,sizeof(handoffModel));memset(logLines,0,sizeof(logLines));logCount=keptThrough=healthLocks=0;
     d->Wddm=w;d->Framebuffer=post;d->FramebufferLength=sizeof(post);d->FullWddm=1;d->DcnVsyncArmed=1;w->VSyncArmed=1;d->Started=1;
     d->StartVisibilityPending=1;
+    d->Profile=&g_Bc250DeviceProfiles[0];
     d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
     d->GpuCounterFreqKhz=99810u;d->ClockTsc.FrequencyHz=99810000ull;d->ClockTsc.UpperByteOffset=0x5A8B4ul;
     d->ClockTsc.LowerByteOffset=0x5A8B8ul;d->ClockTsc.MmioValid=1u;d->VramTopReserved=64ull<<20;
@@ -411,5 +422,32 @@ int main(void)
     CHECK(logged("post-display release: link no-sink detached-mode 0 timing 0x0 0 kHz status C00000BB"));
     CHECK(logged("post-display release: handed back nothing, status C00000BB: no display connected"));
     CHECK(Bc250StopDevice(&d)==STATUS_SUCCESS && model.restores==1 && releases==1);
+    /* Render-only Phoenix (GC 11.0.1, DisplayBackend == NONE): StopDeviceAndReleasePostDisplayOwnership tears down
+       cleanly, returns STATUS_NOT_SUPPORTED with zeroed DisplayInfo, never touches DCN 2.01 cursor/connector/audio/
+       HDMI/handoff or Cyan Skillfish RLC trace, and never zeroes an unowned framebuffer. */
+    {
+        unsigned preAudio = dpaudioStops;
+        init(&d,&w,&o);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.DcnCaps=NULL;
+        memset(&info,0xcc,sizeof(info));
+        CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(&d,BC250_CHILD_UID,&info)==STATUS_NOT_SUPPORTED);
+        CHECK(info.Width==0 && info.Height==0 && info.Pitch==0 && info.PhysicAddress.QuadPart==0);
+        CHECK(d.StopDone && model.unmaps==1 && releases==1 && postIs(0xab));
+        CHECK(cursorStops==0 && handoffModel.calls==0 && model.connectorStops==0 && dpaudioStops==preAudio &&
+              model.hdmiStops==0 && model.rlcTraces==0);
+        CHECK(logged("post-display release: skipped (display backend none)"));
+        CHECK(Bc250StopDevice(&d)==STATUS_SUCCESS && model.unmaps==1 && releases==1);
+    }
+    /* Ordinary StopDevice on render-only Phoenix skips all DCN 2.01 and Cyan Skillfish RLC paths,
+       while still unwinding any bound DisplayBridgeOps cleanly. */
+    {
+        unsigned preAudio = dpaudioStops;
+        init(&d,&w,&o);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.DcnCaps=NULL;
+        d.DisplayBridgeOps=&mockBridgeOps;d.DisplayBridgeContext=&d;
+        d.Framebuffer=NULL;d.FramebufferLength=0;
+        CHECK(Bc250StopDevice(&d)==STATUS_SUCCESS && d.StopDone && model.unmaps==1 && releases==1);
+        CHECK(cursorStops==0 && model.connectorStops==0 && dpaudioStops==preAudio &&
+              model.hdmiStops==0 && model.rlcTraces==0 && model.bridgeStops==1 &&
+              d.DisplayBridgeOps==NULL && d.DisplayBridgeContext==NULL);
+    }
     printf("post display stop: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

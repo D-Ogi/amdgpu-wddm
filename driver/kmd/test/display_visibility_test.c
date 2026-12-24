@@ -527,13 +527,17 @@ int main(void)
         // Non-DCN-2.01 display backends fail closed with zero MMIO/sync calls.
         {
             unsigned syncs_before=model.sync_calls, writes_before=model.writes;
+            BOOLEAN touched=TRUE;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
             CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);
             CHECK(DcnSetVisibility(&d,FALSE)==STATUS_NOT_SUPPORTED && model.writes==writes_before);
+            CHECK(DcnBeginStartVisibility(&d,&touched)==STATUS_NOT_SUPPORTED && !touched && model.writes==writes_before);
             model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
+            touched=TRUE;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
             CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);
             CHECK(DcnSetVisibility(&d,FALSE)==STATUS_NOT_SUPPORTED && model.writes==writes_before);
+            CHECK(DcnBeginStartVisibility(&d,&touched)==STATUS_NOT_SUPPORTED && !touched && model.writes==writes_before);
             model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
         }

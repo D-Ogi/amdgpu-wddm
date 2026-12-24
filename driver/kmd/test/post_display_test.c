@@ -597,12 +597,15 @@ int main(void)
         init(&d,fb);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.RuntimeDisplayChanged=1;
         (void)DcnStop(&d);
         CHECK(modeset_stops==1 && !logged("dcnflip: stop: no firmware display to restore"));
-        // Non-DCN-2.01 display backends skip DCN 2.01 MMIO and modeset stop cleanly.
+        // Non-DCN-2.01 display backends skip DCN 2.01 MMIO and modeset stop cleanly, and
+        // fail closed on DcnRestorePostDisplaySerialized without touching VRR or MMIO.
         {
             unsigned before;
-            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;before=model.writes;
+            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.CommittedVrrActive=1;before=model.writes;
+            CHECK(DcnRestorePostDisplaySerialized(&d)==STATUS_NOT_SUPPORTED && d.CommittedVrrActive==1 && model.writes==before && !hubp_writes);
             CHECK(DcnStop(&d)==STATUS_SUCCESS && modeset_stops==0 && model.writes==before && !hubp_writes && scanout_unmaps==1 && cursor_stops==0);
-            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;before=model.writes;
+            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;d.CommittedVrrActive=1;before=model.writes;
+            CHECK(DcnRestorePostDisplaySerialized(&d)==STATUS_NOT_SUPPORTED && d.CommittedVrrActive==1 && model.writes==before && !hubp_writes);
             CHECK(DcnStop(&d)==STATUS_SUCCESS && modeset_stops==0 && model.writes==before && !hubp_writes && scanout_unmaps==1 && cursor_stops==0);
         }
     }

@@ -39,6 +39,8 @@
 #                      a function that it does not know: the resource cases must fail.
 #   -NoInventoryCheck  ADR 0022: the start goes on with other hardware blocks than the driver has code for, so it
 #                      programs them with wrong addresses: the inventory cases must fail.
+#   -NoRenderOnlyDisplaySkip  Render-only (DisplayBackend == NONE) takes UEFI POST display ownership and runs DCN 2.01
+#                             startup blanking/connector steps: the render-only cases must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
@@ -46,7 +48,7 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
       [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck,
-      [switch]$NoResourceCheck,[switch]$NoInventoryCheck)
+      [switch]$NoResourceCheck,[switch]$NoInventoryCheck,[switch]$NoRenderOnlyDisplaySkip)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -164,6 +166,11 @@ if ($NoChildBegin) {
     $begin='ConnectorChildBegin(device);'
     if (!$pnp.Contains($begin)) { throw 'pnp.c has no ConnectorChildBegin call to drop' }
     $pnp=$pnp.Replace($begin,'/* negative control: no child ring begin */')
+}
+if ($NoRenderOnlyDisplaySkip) {
+    $guard='if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend))'
+    if (!$pnp.Contains($guard)) { throw 'pnp.c has no render-only display skip guard to drop' }
+    $pnp=$pnp.Replace($guard,'if (device->Started && !device->Started)')
 }
 [IO.File]::WriteAllText((Join-Path $Out 'pnp_actual.inc'),$pnp)
 # Execute the real stop admission and startup-hold release before the modeled

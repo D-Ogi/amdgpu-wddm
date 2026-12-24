@@ -480,7 +480,9 @@ static void Snap(PCWSTR name, PWSTR out, SIZE_T room)
 }
 // BD-341: how often each display step of the inherited path ran, so that a start without a firmware display can show
 // that it ran none of them.
-static unsigned fbMaps, timingCalls, modesetCalls, audioCalls, coldPipeLogs;
+static unsigned fbMaps, fbSampleCalls, timingCalls, modesetCalls, audioCalls, coldPipeLogs, postAcquireCalls, bridgeStarts;
+static NTSTATUS MockBridgeStart(BC250_DEVICE* d, PVOID* ctx) { (void)d; bridgeStarts++; *ctx = d; return STATUS_SUCCESS; }
+static const BC250_DISPLAY_BRIDGE_OPS mockBridgeOps = { MockBridgeStart };
 /* The cold pipe read answers amdgpu's firmware scan-out size; this value stands for one. */
 #define COLD_SCANOUT_BYTES 0x7E9000ul
 static ULONG ModesetReadColdPipe(BC250_DEVICE* d) { (void)d; coldPipeLogs++; return COLD_SCANOUT_BYTES; }
@@ -496,7 +498,7 @@ static NTSTATUS DisplayMapFramebuffer(BC250_DEVICE* d)
     return fbStatus;
 }
 static void DisplayUnmapFramebuffer(BC250_DEVICE* d) { (void)d; }
-static void DisplayLogFramebufferSample(BC250_DEVICE* d) { (void)d; }
+static void DisplayLogFramebufferSample(BC250_DEVICE* d) { (void)d; fbSampleCalls++; }
 static void DisplayDrawBootLogo(BC250_DEVICE* d)
 { (void)d; logoCalls++; visibleAtLogo = hardwareVisible; StartEvent(EVENT_LOGO); }
 // GitHub #38: the real step names its registers through GuardStartDetail when it refuses (display_timing_refused.h).
@@ -637,12 +639,13 @@ static NTSTATUS GetDeviceInfoFails(void* h, ULONG* info) { (void)h; (void)info; 
 static NTSTATUS AcquirePost(void* h, FAKE_POST* p)
 {
     (void)h;
+    postAcquireCalls++;
     p->Width = 1920; p->Height = 1080; p->Pitch = 7680; p->ColorFormat = 1; p->TargetId = 1;
     p->PhysicAddress.QuadPart = 0x10000000;
     return STATUS_SUCCESS;
 }
-static NTSTATUS AcquirePostFails(void* h, FAKE_POST* p) { (void)h; memset(p, 0, sizeof(*p)); return STATUS_DEVICE_NOT_READY; }
-static NTSTATUS AcquirePostEmpty(void* h, FAKE_POST* p) { (void)h; memset(p, 0, sizeof(*p)); return STATUS_SUCCESS; }
+static NTSTATUS AcquirePostFails(void* h, FAKE_POST* p) { (void)h; postAcquireCalls++; memset(p, 0, sizeof(*p)); return STATUS_DEVICE_NOT_READY; }
+static NTSTATUS AcquirePostEmpty(void* h, FAKE_POST* p) { (void)h; postAcquireCalls++; memset(p, 0, sizeof(*p)); return STATUS_SUCCESS; }
 // BD-341: partial answers. Each has one zero field of a display that cannot be scanned out, or a failure status with
 // a geometry left in the buffer; none of it may survive into Post.
 static NTSTATUS AcquirePostNoPitch(void* h, FAKE_POST* p) { NTSTATUS s = AcquirePost(h, p); p->Pitch = 0; return s; }
@@ -672,7 +675,7 @@ static void Reset(void)
     originalCauseAtStop = 0;
     admissionCalls = mmioStops = 0;
     cursorPrepares = cursorStops = cursorBufferSeen = 0;
-    fbMaps = timingCalls = modesetCalls = audioCalls = coldPipeLogs = 0;
+    fbMaps = fbSampleCalls = timingCalls = modesetCalls = audioCalls = coldPipeLogs = postAcquireCalls = bridgeStarts = 0;
     childBegins = rangeCalls = 0; rangeTop = 0; rangeStatus = STATUS_SUCCESS; vramOpen = FALSE;
     outputCalls = readyAtOutput = 0; outputDisplayStart = 99; outputConnected = childConnected = FALSE;
     blankStatus[0] = blankStatus[1] = restoreStatus = STATUS_SUCCESS;
@@ -1366,24 +1369,37 @@ int main(void)
               dev.ClockTsc.UpperByteOffset == BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish &&
               dev.ClockTsc.LowerByteOffset == BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish);
 
-        Reset(); dev.Profile = &fakeRenderOnlyProfile;
-        CHECK(Start() == STATUS_SUCCESS);
-        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
-        CHECK(outputSources == 0 && outputChildren == 0);
-        CHECK(dev.ClockTsc.MmioValid == 0u && dev.ClockTsc.FrequencyHz == 99810000ull &&
-              dev.ClockTsc.UpperByteOffset == 0ul && dev.ClockTsc.LowerByteOffset == 0ul);
+        {
+            unsigned prePrepares = connectorPrepares, preStarts = connectorStarts;
+            Reset(); dev.Profile = &fakeRenderOnlyProfile; dev.DisplayBridgeOps = &mockBridgeOps;
+            CHECK(Start() == STATUS_SUCCESS);
+            CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
+            CHECK(dev.DisplayStart == BC250_DISPLAY_START_NO_POST && dev.Post.Width == 0 && dev.Post.PhysicAddress.QuadPart == 0);
+            CHECK(postAcquireCalls == 0 && fbMaps == 0 && fbSampleCalls == 0 && admissionCalls == 0 && blankCalls == 0 && logoCalls == 0);
+            CHECK(timingCalls == 0 && modesetCalls == 0 && audioCalls == 0 && coldPipeLogs == 0 && cursorPrepares == 0 && bridgeStarts == 0);
+            CHECK(connectorPrepares == prePrepares && connectorStarts == preStarts);
+            CHECK(outputSources == 0 && outputChildren == 0);
+            CHECK(dev.ClockTsc.MmioValid == 0u && dev.ClockTsc.FrequencyHz == 99810000ull &&
+                  dev.ClockTsc.UpperByteOffset == 0ul && dev.ClockTsc.LowerByteOffset == 0ul);
+            CHECK(LoggedTimes("post display: skipped (display backend none)") == 1);
+        }
 
         /* Render-only NO_POST start with mapped BAR5 must not call ModesetReadColdPipe (DCN 2.01 registers). */
         Reset(); dev.Profile = &fakeRenderOnlyProfile;
         iface.DxgkCbAcquirePostDisplayOwnership = AcquirePostEmpty;
         CHECK(Start() == STATUS_SUCCESS);
-        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && coldPipeLogs == 0 &&
+        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && postAcquireCalls == 0 && fbSampleCalls == 0 && coldPipeLogs == 0 &&
               dev.ColdScanoutBytes == BC250_DISPLAY_START_VGA_ALLOCATION);
 
-        Reset(); dev.PciId = 0x15BF1002ul;
-        CHECK(Start() == STATUS_SUCCESS);
-        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
-        CHECK(outputSources == 0 && outputChildren == 0);
+        {
+            unsigned prePrepares = connectorPrepares, preStarts = connectorStarts;
+            Reset(); dev.PciId = 0x15BF1002ul; dev.DisplayBridgeOps = &mockBridgeOps;
+            CHECK(Start() == STATUS_SUCCESS);
+            CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
+            CHECK(postAcquireCalls == 0 && fbMaps == 0 && fbSampleCalls == 0 && admissionCalls == 0 && blankCalls == 0 && logoCalls == 0 && bridgeStarts == 0);
+            CHECK(cursorPrepares == 0 && connectorPrepares == prePrepares && connectorStarts == preStarts);
+            CHECK(outputSources == 0 && outputChildren == 0);
+        }
 
         /* Custom per-adapter VramTopReserved set by VramStart flows into VramFirmwareRangeBelowTop. */
         Reset(); iface.DxgkCbAcquirePostDisplayOwnership = AcquirePostEmpty; vramOpen = TRUE;

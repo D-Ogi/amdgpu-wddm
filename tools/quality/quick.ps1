@@ -989,6 +989,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='display-visibility';s='driver\kmd\test\run_display_visibility.ps1';a=@('-Root',$Workspace)}
   @{n='post-display-stop';s='driver\kmd\test\run_post_display_stop.ps1';a=@('-Root',$Workspace)}
   @{n='post-display-stop-no-handoff';s='driver\kmd\test\run_post_display_stop.ps1';a=@('-Root',$Workspace,'-SkipHandoff');Fails=$true}
+  @{n='post-display-stop-no-render-only-skip';s='driver\kmd\test\run_post_display_stop.ps1';a=@('-Root',$Workspace,'-NoRenderOnlyStopSkip');Fails=$true}
   @{n='scanout-geometry';s='driver\kmd\test\run_scanout_geometry.ps1';a=@('-Root',$Workspace)}
   @{n='post-display';s='driver\kmd\test\run_post_display.ps1';a=@('-Root',$Workspace)}
   @{n='post-display-old-runtime-order';s='driver\kmd\test\run_post_display.ps1';a=@('-Root',$Workspace,'-OldRuntimeOrder');Fails=$true}
@@ -1137,6 +1138,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-no-child-begin';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoChildBegin');Fails=$true}
   @{n='start-record-no-inventory-check';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoInventoryCheck');Fails=$true}
   @{n='start-record-no-start-output';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoStartOutput');Fails=$true}
+  @{n='start-record-no-render-only-display-skip';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoRenderOnlyDisplaySkip');Fails=$true}
   # WDDM 2.6: the start record in memory and the AddDevice record, which DxgkDdiCollectDiagnosticInfo reads.
   @{n='start-record-no-memory-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoMemoryRecord');Fails=$true}
   @{n='start-record-add-identity-first';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-AddIdentityFirst');Fails=$true}
