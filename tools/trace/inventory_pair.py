@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check one planned Phoenix H1 inventory stop on the host.
 

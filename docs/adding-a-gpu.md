@@ -109,9 +109,9 @@ Use it also to prove that a first start writes nothing outside of its list.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`. It ignores the stalls and the sleeps, because their number depends on the time. The option `--waits` compares the ones outside of a poll too.
 - After the trial, set `LabAccessRecord` to 0 in `Parameters`. Save a copy of the files.
 - Start Windows again. Until the driver loads again, it can still write files when Windows stops or removes a device.
-- Save the remaining files. Delete only the files of this trial from the log directory. The driver does not delete them.
+- Save the remaining files. Remove only the files of this trial from the log directory. The driver does not remove them.
 - Restore the initial setting in `DefaultsV2`.
-- Restore the initial setting in `Parameters` or leave `LabAccessRecord` at 0 there to keep recording disabled. If you delete this value, a value of 1 in `DefaultsV2` enables recording at the next load.
+- Restore the initial setting in `Parameters` or leave `LabAccessRecord` at 0 there to keep recording disabled. If you remove this value, a value of 1 in `DefaultsV2` enables recording at the next load.
 
 | What can be missing | Cause | Line in the driver log |
 |---|---|---|

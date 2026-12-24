@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "74c357c99678fa54c02b28eb591f0b530cbad138",
+ "head": "d930323983e91d7b3856db3128ce476071c5cbdb",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5604,
+  "ours": 5613,
   "mixed": 79,
   "foreign": 120
  },
@@ -3465,6 +3465,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/inventory_report.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/inventory_report.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/ip_discovery.c": {
    "state": "tracked",
    "class": "ours",
@@ -4801,6 +4811,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/inventory_report_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/inventory_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5418,6 +5433,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_inventory.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_inventory_report.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22870,12 +22890,37 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/trace/inventory_pair.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/trace/inventory_report.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/trace/phoenix_h1.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/trace/summarize_init.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
   },
   "tools/trace/test_access_record.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/trace/test_inventory_pair.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/trace/test_inventory_report.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

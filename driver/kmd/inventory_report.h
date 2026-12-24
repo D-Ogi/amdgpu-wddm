@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* A Nagi adapter inventory from one start. The file is little endian.
  * The input structures are in memory only. Do not write their object bytes.

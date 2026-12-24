@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """A complete synthetic inventory and the raw records of the same start."""
 from dataclasses import replace
