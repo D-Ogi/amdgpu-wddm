@@ -55,6 +55,7 @@ typedef struct {
     long RuntimePostValid, RuntimeDisplayChanged, StartVisibilityPending, CommitBlankPending;
     unsigned long DisplayStart, ColdScanoutBytes;
     long FirmwarePipesHeld;
+    volatile LONG IommuExclusiveBlocking;
 } BC250_DEVICE;
 typedef void* PDXGK_START_INFO;
 typedef void* PDXGKRNL_INTERFACE;

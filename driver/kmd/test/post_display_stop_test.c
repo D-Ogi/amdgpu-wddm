@@ -12,6 +12,7 @@
 #include "device_profile.h"
 #include "display_backend.h"
 #include "gpu_clock.h"
+#include "wddm29_iommu_bridge.h"
 typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef unsigned UINT;
@@ -73,6 +74,9 @@ typedef struct _BC250_DEVICE {
     NTSTATUS PostDisplayStopStatus;
     BOOLEAN StopDone;
     BOOLEAN DmaRemappingActive;
+    int IommuLock;
+    BC250_WDDM29_IOMMU_STATE Iommu;
+    volatile long IommuExclusiveBlocking;
     ULONG GpuCounterFreqKhz;
     BC250_CLOCK_TSC_DESC ClockTsc;
     ULONGLONG VramTopReserved;
@@ -136,6 +140,8 @@ static void WddmGpuFencesFromDpc(BC250_DEVICE*d){(void)d;}
 static void KeDelayExecutionThread(int k,int a,LARGE_INTEGER*t){(void)k;(void)a;(void)t;}
 static void KeAcquireSpinLock(int*l,KIRQL*i){(void)l;*i=0;}
 static void KeReleaseSpinLock(int*l,KIRQL i){(void)l;(void)i;}
+static void ExAcquireFastMutex(int*l){CHECK(*l==0);*l=1;}
+static void ExReleaseFastMutex(int*l){CHECK(*l==1);*l=0;}
 static void KeCancelTimer(int*t){(void)t;}
 static void KeRemoveQueueDpc(int*d){(void)d;}
 static long InterlockedExchange(volatile long*p,long v){long old=*p;*p=v;return old;}
@@ -271,6 +277,9 @@ static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
     d->Wddm=w;d->Framebuffer=post;d->FramebufferLength=sizeof(post);d->FullWddm=1;d->DcnVsyncArmed=1;w->VSyncArmed=1;d->Started=1;
     d->StartVisibilityPending=1;
     d->Profile=&g_Bc250DeviceProfiles[0];
+    (void)Bc250Wddm29IommuInit(&d->Iommu, Bc250DeviceProfileDmaAddressBits(d->Profile));
+    (void)Bc250Wddm29SetAdapterStarted(&d->Iommu, 1u);
+    d->IommuExclusiveBlocking=0;
     d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
     d->GpuCounterFreqKhz=99810u;d->ClockTsc.FrequencyHz=99810000ull;d->ClockTsc.UpperByteOffset=0x5A8B4ul;
     d->ClockTsc.LowerByteOffset=0x5A8B8ul;d->ClockTsc.MmioValid=1u;d->VramTopReserved=64ull<<20;
@@ -302,6 +311,7 @@ int main(void)
     CHECK(d.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && d.DcnCaps == NULL);
     CHECK(d.GpuCounterFreqKhz == 0 && d.ClockTsc.FrequencyHz == 0 && d.ClockTsc.UpperByteOffset == 0 &&
           d.ClockTsc.LowerByteOffset == 0 && d.ClockTsc.MmioValid == 0 && d.VramTopReserved == 0);
+    CHECK(d.Iommu.AdapterStarted == 0u && d.Iommu.State == BC250_WDDM29_EXCL_NORMAL && d.IommuExclusiveBlocking == 0 && d.IommuLock == 0);
     /* BD-090, the self-check: the release names what it handed back, and the stop keeps that line too. */
     CHECK(handoffModel.calls==1 && healthLocks==0);
     CHECK(logged("post-display release: target 2424833 started 1 runtime changed 0 valid 0"));
@@ -449,6 +459,39 @@ int main(void)
         CHECK(cursorStops==0 && model.connectorStops==0 && dpaudioStops==preAudio &&
               model.hdmiStops==0 && model.rlcTraces==0 && model.bridgeStops==1 &&
               d.DisplayBridgeOps==NULL && d.DisplayBridgeContext==NULL);
+        CHECK(d.Iommu.AdapterStarted == 0u && d.Iommu.State == BC250_WDDM29_EXCL_NORMAL && d.IommuExclusiveBlocking == 0 && d.IommuLock == 0);
+    }
+    /* Forced StopDevice on a started adapter while IOMMU exclusive access is ACTIVE transitions cleanly to
+       NORMAL / stopped while advancing DomainEpoch monotonically (1 -> 2) and preserving BeginCount. */
+    {
+        unsigned q = 0u;
+        init(&d,&w,&o);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.DcnCaps=NULL;
+        d.Framebuffer=NULL;d.FramebufferLength=0;
+        CHECK(Bc250Wddm29IommuInit(&d.Iommu,44u)==BC250_WDDM29_OK);
+        CHECK(Bc250Wddm29SetAdapterStarted(&d.Iommu,1u)==BC250_WDDM29_OK);
+        CHECK(Bc250Wddm29BeginExclusiveStart(&d.Iommu,&q)==BC250_WDDM29_OK && q==1u);
+        CHECK(Bc250Wddm29BeginExclusiveCommit(&d.Iommu,1)==BC250_WDDM29_OK);
+        d.IommuExclusiveBlocking=1;
+        CHECK(Bc250StopDevice(&d)==STATUS_SUCCESS && d.StopDone);
+        CHECK(d.Iommu.AdapterStarted == 0u && d.Iommu.State == BC250_WDDM29_EXCL_NORMAL &&
+              d.Iommu.DmaAddressBits == 44u && d.Iommu.DomainEpoch == 2ULL && d.Iommu.BeginCount == 1ULL &&
+              d.IommuExclusiveBlocking == 0 && d.IommuLock == 0);
+        CHECK(logged("stop: IOMMU exclusive state 2 (started 1) handled on stop (rc -4)"));
+    }
+    /* StopDevice during a pre-start ACTIVE exclusive window (AdapterStarted == 0) must PRESERVE the
+       OS-held exclusive window (State == ACTIVE, DomainEpoch, BeginCount, IommuExclusiveBlocking == 1). */
+    {
+        unsigned q = 0u;
+        init(&d,&w,&o);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.DcnCaps=NULL;
+        d.Framebuffer=NULL;d.FramebufferLength=0;
+        CHECK(Bc250Wddm29IommuInit(&d.Iommu,44u)==BC250_WDDM29_OK);
+        CHECK(Bc250Wddm29BeginExclusiveStart(&d.Iommu,&q)==BC250_WDDM29_OK && q==0u);
+        d.IommuExclusiveBlocking=1;
+        CHECK(Bc250StopDevice(&d)==STATUS_SUCCESS && d.StopDone);
+        CHECK(d.Iommu.AdapterStarted == 0u && d.Iommu.State == BC250_WDDM29_EXCL_ACTIVE &&
+              d.Iommu.DomainEpoch == 1ULL && d.Iommu.BeginCount == 1ULL &&
+              d.IommuExclusiveBlocking == 1 && d.IommuLock == 0);
+        CHECK(logged("stop: IOMMU exclusive state 2 (started 0) handled on stop (rc -4)"));
     }
     printf("post display stop: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

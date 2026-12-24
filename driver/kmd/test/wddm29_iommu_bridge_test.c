@@ -384,11 +384,66 @@ static void test_unmap_aperture(void)
     ap.FallbackDummyPage = 0ULL;
 
     /* 5. Exclusive access & RECOVERING block Unmap too. */
+    CHECK(Bc250Wddm29ExclusiveBlocking(&st) == 0);
     CHECK(Bc250Wddm29BeginExclusiveStart(&st, &quiesce) == BC250_WDDM29_OK);
+    CHECK(Bc250Wddm29ExclusiveBlocking(&st) == 1);
     CHECK(Bc250Wddm29EmitUnmapAperture(&st, &ap, &req, 0u, ptes, 4u, &written, &next) == BC250_WDDM29_ERR_EXCLUSIVE_ACTIVE);
     CHECK(Bc250Wddm29BeginExclusiveCommit(&st, 1) == BC250_WDDM29_OK);
+    CHECK(Bc250Wddm29ExclusiveBlocking(&st) == 1);
     CHECK(Bc250Wddm29EndExclusive(&st, &needsRec) == BC250_WDDM29_OK);
+    CHECK(Bc250Wddm29ExclusiveBlocking(&st) == 1);
     CHECK(Bc250Wddm29EmitUnmapAperture(&st, &ap, &req, 0u, ptes, 4u, &written, &next) == BC250_WDDM29_ERR_EXCLUSIVE_ACTIVE);
+    CHECK(Bc250Wddm29CompleteRecovery(&st, st.DomainEpoch) == BC250_WDDM29_OK);
+    CHECK(Bc250Wddm29ExclusiveBlocking(&st) == 0);
+
+    /* 6. Bc250Wddm29ExclusiveBlocking edge cases: NULL/zeroed safe (0), corrupt state / sticky flags fail closed (1). */
+    CHECK(Bc250Wddm29ExclusiveBlocking(NULL) == 0);
+    {
+        BC250_WDDM29_IOMMU_STATE z;
+        memset(&z, 0, sizeof(z));
+        CHECK(Bc250Wddm29ExclusiveBlocking(&z) == 0);
+        z.NeedsGartRecovery = 1u;
+        CHECK(Bc250Wddm29ExclusiveBlocking(&z) == 1);
+        z.NeedsGartRecovery = 0u;
+        z.NeedsTlbInvalidate = 1u;
+        CHECK(Bc250Wddm29ExclusiveBlocking(&z) == 1);
+        z.NeedsTlbInvalidate = 0u;
+        z.State = 99u;
+        CHECK(Bc250Wddm29ExclusiveBlocking(&z) == 1);
+    }
+
+    /* 7. Bc250Wddm29ForceStopAdapter: preserves pre-start ACTIVE window, monotonically advances DomainEpoch on started forced stop. */
+    {
+        BC250_WDDM29_IOMMU_STATE f;
+        unsigned fq = 0u;
+        CHECK(Bc250Wddm29ForceStopAdapter(NULL, 44u) == BC250_WDDM29_ERR_NULL);
+        /* Uninitialized struct re-initializes cleanly. */
+        memset(&f, 0, sizeof(f));
+        CHECK(Bc250Wddm29ForceStopAdapter(&f, 44u) == BC250_WDDM29_OK);
+        CHECK(f.State == BC250_WDDM29_EXCL_NORMAL && f.DomainEpoch == 1ULL && f.DmaAddressBits == 44u);
+        /* Pre-start ACTIVE window is preserved verbatim (DomainEpoch, BeginCount, State stay intact). */
+        CHECK(Bc250Wddm29BeginExclusiveStart(&f, &fq) == BC250_WDDM29_OK && fq == 0u);
+        CHECK(f.State == BC250_WDDM29_EXCL_ACTIVE && f.BeginCount == 1ULL);
+        CHECK(Bc250Wddm29ForceStopAdapter(&f, 44u) == BC250_WDDM29_OK);
+        CHECK(f.State == BC250_WDDM29_EXCL_ACTIVE && f.AdapterStarted == 0u &&
+              f.DomainEpoch == 1ULL && f.BeginCount == 1ULL && Bc250Wddm29ExclusiveBlocking(&f) == 1);
+        CHECK(Bc250Wddm29EndExclusive(&f, NULL) == BC250_WDDM29_OK && f.DomainEpoch == 2ULL);
+        /* Started adapter interrupted in ACTIVE advances DomainEpoch monotonically (2 -> 3) and keeps counts. */
+        CHECK(Bc250Wddm29SetAdapterStarted(&f, 1u) == BC250_WDDM29_OK);
+        CHECK(Bc250Wddm29BeginExclusiveStart(&f, &fq) == BC250_WDDM29_OK && fq == 1u);
+        CHECK(Bc250Wddm29BeginExclusiveCommit(&f, 1) == BC250_WDDM29_OK);
+        CHECK(f.BeginCount == 2ULL && f.EndCount == 1ULL && f.DomainEpoch == 2ULL);
+        CHECK(Bc250Wddm29ForceStopAdapter(&f, 44u) == BC250_WDDM29_OK);
+        CHECK(f.State == BC250_WDDM29_EXCL_NORMAL && f.AdapterStarted == 0u &&
+              f.DomainEpoch == 3ULL && f.BeginCount == 2ULL && f.EndCount == 1ULL &&
+              Bc250Wddm29ExclusiveBlocking(&f) == 0);
+        /* UINT64_MAX DomainEpoch wraps safely to 1 (never 0). */
+        CHECK(Bc250Wddm29SetAdapterStarted(&f, 1u) == BC250_WDDM29_OK);
+        f.DomainEpoch = ~0ULL;
+        CHECK(Bc250Wddm29BeginExclusiveStart(&f, &fq) == BC250_WDDM29_OK && fq == 1u);
+        CHECK(Bc250Wddm29ForceStopAdapter(&f, 44u) == BC250_WDDM29_OK);
+        CHECK(f.DomainEpoch == 1ULL && f.State == BC250_WDDM29_EXCL_NORMAL && f.AdapterStarted == 0u);
+    }
 }
 
 int main(void)

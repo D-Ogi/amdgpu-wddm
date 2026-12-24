@@ -9,7 +9,7 @@ Required slots cover what this driver must implement for its declared feature se
 | Layer | Required coverage | Remaining | Raw WDK total | Scope |
 |---|---:|---:|---:|---|
 | Direct3D 12 UMD | **94.5%** (189 / 200) | 11 slots | 89.3% (192 / 215) | DDI build 0122 (WDK 10.0.28000) |
-| Kernel-mode WDDM | **83.1%** (64 / 77) | 13 slots | 49.0% (72 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
+| Kernel-mode WDDM | **83.1%** (64 / 77) | 13 slots | 50.3% (74 / 147) | Up to WDDM 2.9 (WDK 10.0.26100) |
 
 ## Direct3D 12 user-mode DDI
 
@@ -50,17 +50,17 @@ Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0
 </details>
 
 <details>
-<summary>Full WDK treemap and version details (72 / 147 raw slots)</summary>
+<summary>Full WDK treemap and version details (74 / 147 raw slots)</summary>
 
 <img src="kmd-ddi.svg" width="860" alt="Treemap of the kernel-mode DDI slots">
 
-`DRIVER_INITIALIZATION_DATA` (`km/dispmprt.h`, WDK 10.0.26100) up to WDDM 2.9. The 34 slots of WDDM 3.0 and later stay outside counts (all versions: 72 / 181, 39.8%). Classes of the 147 counted slots: 77 applicable, 54 optional and 16 not applicable.
+`DRIVER_INITIALIZATION_DATA` (`km/dispmprt.h`, WDK 10.0.26100) up to WDDM 2.9. The 34 slots of WDDM 3.0 and later stay outside counts (all versions: 74 / 181, 40.9%). Classes of the 147 counted slots: 77 applicable, 54 optional and 16 not applicable.
 
 </details>
 
 ## Counting rules
 
-- **Done:** the table stores a function that returns success and does work (24 kernel-mode and 10 user-mode done slots refuse some inputs).
+- **Done:** the table stores a function that returns success and does work (26 kernel-mode and 10 user-mode done slots refuse some inputs).
 - **Not done:** stubs that only log, count, zero memory, return failure constants or use `FailSafe` or `NULL`.
 - **Applicability:** `tools/docs/ddi_applicability.json` classifies every slot as `applicable`, `optional` or `not-applicable` with WDK and Microsoft documentation sources.
 - **Static audit:** the script reads source code only and writes every slot to `docs/status/status.json`. Done means implemented, not lab-tested.

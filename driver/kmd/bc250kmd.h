@@ -94,6 +94,7 @@
 #include "gpu_capabilities.h"
 #include "gpu_clock.h"
 #include "memory_limits.h"
+#include "wddm29_iommu_bridge.h"
 #include "device_profile.h"
 #include "display_backend.h"
 #include "display_bridge.h"
@@ -497,6 +498,9 @@ typedef struct _BC250_DEVICE {
     BOOLEAN VramWriteEnabled;
     BOOLEAN DmaRemappingCapable;        // latched in Bc250AddDevice from Device->Profile for pre-start IOMMU queries
     BOOLEAN DmaRemappingActive;         // TRUE only when an IOMMU DMA-remapping domain is active
+    FAST_MUTEX IommuLock;               // PASSIVE_LEVEL: serializes Iommu exclusive-access & start/stop transitions
+    BC250_WDDM29_IOMMU_STATE Iommu;     // per-adapter WDDM 2.9 IOMMU exclusive-access state (wddm29_iommu_bridge.h)
+    volatile LONG IommuExclusiveBlocking; // atomic snapshot of Bc250Wddm29ExclusiveBlocking(&Iommu) for DIRQL/DISPATCH guards
     PHYSICAL_ADDRESS VramPhysical;      // system physical address of VRAM byte 0
     ULONGLONG VramLength;
     // Per-adapter top-of-VRAM tail reserve; written solely by VramStart (or a future family VRAM start),

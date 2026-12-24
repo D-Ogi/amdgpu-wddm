@@ -80,7 +80,7 @@ typedef struct {
     volatile LONG PagingOpSeen[32];
 } BC250_WDDM;
 #define BC250_WDDM_WINDOW_LOG_CALLS 64
-typedef struct { int Unused; } BC250_DEVICE;
+typedef struct { volatile LONG IommuExclusiveBlocking; } BC250_DEVICE;
 typedef struct { ULONGLONG RootPhysical; int Captures; } BC250_WDDM_OBJECT;
 #define BC250_WDDM_MAGIC_CONTEXT 0x43545854u
 #define PAGING_PRIVATE_HEADER_BYTES 16u
@@ -115,6 +115,7 @@ static LONG InterlockedIncrement(volatile LONG* p) { return ++*p; }
 static LONG64 InterlockedIncrement64(volatile LONG64* p) { return ++*p; }
 static LONG64 InterlockedAdd64(volatile LONG64* p, LONG64 v) { return *p += v; }
 static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG o = *p; *p = v; return o; }
+static LONG InterlockedCompareExchange(volatile LONG* p, LONG ex, LONG cmp) { LONG o = *p; if (o == cmp) *p = ex; return o; }
 static void KeEnterCriticalRegion(void) {}
 static void KeLeaveCriticalRegion(void) {}
 static void ExAcquirePushLockExclusive(int* l) { CHECK(*l == 0); *l = 1; }
@@ -228,6 +229,7 @@ static DXGKARG_BUILDPAGINGBUFFER build;
 static void Fresh(DXGK_BUILDPAGINGBUFFER_OPERATION Operation, DXGK_PAGETABLEUPDATE_MODE Mode, UINT Offset)
 {
     memset(&wddm_state, 0, sizeof(wddm_state));
+    memset(&device_state, 0, sizeof(device_state));
     memset(&mock, 0, sizeof(mock));
     memset(&build, 0, sizeof(build));
     builder_calls = vidmm_calls = publishes = published_words = journal_updates = journal_notes = 0;
@@ -458,6 +460,15 @@ int main(void)
     CHECK(Ddi() == STATUS_NOT_SUPPORTED && builder_calls == 0 && publishes == 0);
     CHECK(wddm_state.PagingInnerFailures == 1 && wddm_state.PagingContractRefusals == 1);
     CHECK(strstr(op_log, "operation 17 segment 2") != NULL);
+
+    /* WDDM 2.9 IOMMU exclusive-access guard: refuses paging buffer builds with STATUS_DEVICE_NOT_READY
+     * without touching builders or publishing records while IommuExclusiveBlocking is nonzero. */
+    Fresh(DXGK_OPERATION_FILL, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
+    device_state.IommuExclusiveBlocking = 1;
+    mock.status = STATUS_SUCCESS; mock.moved = 4096;
+    CHECK(Ddi() == STATUS_DEVICE_NOT_READY && builder_calls == 0 && publishes == 0 && journal_notes == 0);
+    CHECK(wddm_state.PagingInnerFailures == 1 && wddm_state.PagingContractRefusals == 1);
+    device_state.IommuExclusiveBlocking = 0;
 
     /* Direct capacity selection forwards DmaBufferGpuVirtualAddress and clamps dmaFree (including 0 when 24 < privateFree < 96). */
     Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);

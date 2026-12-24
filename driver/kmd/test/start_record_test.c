@@ -320,10 +320,12 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
 #include "display_backend.h"
 #include "gpu_clock.h"
 #include "memory_limits.h"
+#include "wddm29_iommu_bridge.h"
 #include "regs.generated.h"
-typedef struct { unsigned DisplayRoute; unsigned GcVersion; } FAKE_PROFILE;
-static const FAKE_PROFILE fakeDisplayProfile = { 1u, BC250_IP_VERSION(10, 1, 3) };
-static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u, BC250_IP_VERSION(11, 0, 1) };
+typedef struct { unsigned DisplayRoute; unsigned GcVersion; unsigned DmaAddressBits; } FAKE_PROFILE;
+static const FAKE_PROFILE fakeDisplayProfile = { 1u, BC250_IP_VERSION(10, 1, 3), 48u };
+static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u, BC250_IP_VERSION(11, 0, 1), 44u };
+static unsigned Bc250DeviceProfileDmaAddressBits(const FAKE_PROFILE* row) { return (row && row->DmaAddressBits >= 16u && row->DmaAddressBits <= 48u) ? row->DmaAddressBits : 48u; }
 typedef struct _BC250_DEVICE {
     void* PhysicalDeviceObject;
     ULONG PciId;
@@ -347,6 +349,9 @@ typedef struct _BC250_DEVICE {
     ULONG ColdScanoutBytes;
     volatile LONG FirmwarePipesHeld;
     BOOLEAN VramEnabled, DmaRemappingActive;
+    int IommuLock;
+    BC250_WDDM29_IOMMU_STATE Iommu;
+    LONG IommuExclusiveBlocking;
     ULONG GpuCounterFreqKhz;
     BC250_CLOCK_TSC_DESC ClockTsc;
     void* PhoenixCaps;
@@ -611,6 +616,9 @@ static void OcTierStart(BC250_DEVICE* d) { (void)d; }
 static void DpmStart(BC250_DEVICE* d) { (void)d; }
 static void CpuStart(BC250_DEVICE* d) { (void)d; }
 static void InterlockedExchange(LONG* t, LONG v) { *t = v; }
+static LONG InterlockedCompareExchange(volatile LONG* t, LONG ex, LONG cmp) { LONG o = *t; if (o == cmp) *t = ex; return o; }
+static void ExAcquireFastMutex(int* m) { if (*m != 0) abort(); *m = 1; }
+static void ExReleaseFastMutex(int* m) { if (*m != 1) abort(); *m = 0; }
 static unsigned stops;
 #include "stop_visibility_actual.inc"
 // The real teardown logs through its own subsystems: the ring grows while it runs, which is why the record marks
@@ -695,6 +703,8 @@ static void Reset(void)
     dev.PhysicalDeviceObject = &ownedPdo;
     dev.PciId = 0x13FE1002ul;
     dev.Profile = &fakeDisplayProfile;
+    (void)Bc250Wddm29IommuInit(&dev.Iommu, Bc250DeviceProfileDmaAddressBits(dev.Profile));
+    dev.IommuExclusiveBlocking = 0;
     iface.Size = (ULONG)sizeof(iface);
     iface.DeviceHandle = &iface;
     iface.DxgkCbGetDeviceInformation = GetDeviceInfo;
@@ -1405,7 +1415,23 @@ int main(void)
         Reset(); iface.DxgkCbAcquirePostDisplayOwnership = AcquirePostEmpty; vramOpen = TRUE;
         vramTopOverride = 64ull << 20;
         CHECK(Start() == STATUS_SUCCESS && rangeCalls == 1 && rangeTop == (64ull << 20));
+        CHECK(dev.Iommu.AdapterStarted == 1u && dev.IommuExclusiveBlocking == 0 && dev.IommuLock == 0);
         vramTopOverride = 0;
+
+        /* WDDM 2.9 IOMMU exclusive access active during StartDevice must fail closed at entry with
+           STATUS_DEVICE_BUSY: zero MMIO/display/GPU/stop calls, StopDone stays TRUE, and pre-start ACTIVE survives. */
+        {
+            unsigned q = 0u;
+            Reset();
+            dev.StopDone = TRUE;
+            CHECK(Bc250Wddm29BeginExclusiveStart(&dev.Iommu, &q) == BC250_WDDM29_OK && q == 0u);
+            dev.IommuExclusiveBlocking = Bc250Wddm29ExclusiveBlocking(&dev.Iommu);
+            CHECK(Start() == STATUS_DEVICE_BUSY && !dev.Started && dev.StopDone && dev.IommuLock == 0);
+            CHECK(stops == 0 && informationCalls == 0 && gpuCalls == 0 && blankCalls == 0 && guardCounts == 0);
+            CHECK(dev.Iommu.State == BC250_WDDM29_EXCL_ACTIVE && dev.Iommu.DomainEpoch == 1ULL &&
+                  dev.Iommu.BeginCount == 1ULL && dev.IommuExclusiveBlocking == 1);
+            CHECK(LoggedTimes("start: refused while IOMMU exclusive access active") == 1);
+        }
     }
 
     CHECK(connectorPrepares>0 && connectorStarts>0 && connectorDirty==0);

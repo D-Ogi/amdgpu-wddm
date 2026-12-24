@@ -2212,6 +2212,9 @@
     },
     "phoenix-e2e-integration": {
       "timeout": 900
+    },
+    "wddm29-iommu-wiring": {
+      "inputs": ["host", "clang-host"]
     }
   },
   "toolchain_environment": [

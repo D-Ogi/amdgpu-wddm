@@ -8909,7 +8909,15 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
     // The DDI has a restricted return contract. Unsupported-operation/error
     // handling is still tracked in docs/archive/research/m9-dma-contract-audit.md; empty SUCCESS is
     // not proof of a completed transfer or invalidation.
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
+
+    // WDDM 2.9 IOMMU exclusive-access guard: refuse paging buffer builds while a domain switch
+    // or post-exclusive GART/TLB recovery is active (wddm29_iommu_bridge.h).
+    if (device != NULL && InterlockedCompareExchange(&device->IommuExclusiveBlocking, 0, 0) != 0) {
+        if (wddm != NULL) InterlockedIncrement(&wddm->PagingInnerFailures);
+        return STATUS_DEVICE_NOT_READY;
+    }
 
     // Which operations VidMm asks for is the other half of stage A's evidence, and it decides what stage B has to
     // build first. All of them are counted; only the first few are logged.
@@ -9269,6 +9277,12 @@ static NTSTATUS Bc250WddmSubmitCommandImpl(_In_ const HANDLE hAdapter, _In_ cons
     if (WddmFirstCalls(WddmOf(hAdapter), WddmDdiSubmitCommand))
         GuardLog("wddm: SubmitCommand fence %u node %u flags 0x%08X segment %u size %u", pSubmitCommand->SubmissionFenceId,
                  node, pSubmitCommand->Flags.Value, pSubmitCommand->DmaBufferSegmentId, pSubmitCommand->DmaBufferSize);
+    if (device != NULL && InterlockedCompareExchange(&device->IommuExclusiveBlocking, 0, 0) != 0) {
+        if (pSubmitCommand->DmaBufferSubmissionStartOffset != pSubmitCommand->DmaBufferSubmissionEndOffset)
+            WddmFailSubmission(device, pSubmitCommand->SubmissionFenceId, node);
+        else WddmCompleteSoftware(device, pSubmitCommand->SubmissionFenceId, node);
+        return STATUS_SUCCESS;
+    }
     // Physical submission offsets and private-record offsets are different byte spaces.
     // Validate both before forming a pointer; the parser requires exact command coverage.
     if (node == BC250_WDDM_NODE_COPY && device->Wddm != NULL &&
@@ -9699,6 +9713,19 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
         GuardLog("wddm: SubmitCommandVirtual fence %u node %u flags 0x%08X va 0x%llX size %u",
                  pSubmitCommand->SubmissionFenceId, node, pSubmitCommand->Flags.Value,
                  (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize);
+
+    // WDDM 2.9 IOMMU exclusive-access guard: never touch GPU hardware while an exclusive window
+    // or post-exclusive recovery is active. DxgkDdiSubmitCommandVirtual may only fail with
+    // STATUS_INVALID_PARAMETER, so keep the non-malformed runtime refusal contract (WddmFailSubmission).
+    if (device != NULL && InterlockedCompareExchange(&device->IommuExclusiveBlocking, 0, 0) != 0)
+    {
+        if (pSubmitCommand->DmaBufferSize != 0 || pSubmitCommand->DmaBufferUmdPrivateDataSize != 0 ||
+            pSubmitCommand->Flags.Present || (context != NULL && context->UmdContext))
+            WddmFailSubmission(device, pSubmitCommand->SubmissionFenceId, node);
+        else
+            WddmCompleteSoftware(device, pSubmitCommand->SubmissionFenceId, node);
+        return STATUS_SUCCESS;
+    }
 
     // Node 1 retrieves commands only from this submission's OS-owned private buffer.
     // The record headers bind addresses to byte ranges; there is no global lookup/clamping.
@@ -14717,6 +14744,8 @@ C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetVidPnSourceAddressWi
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiPostMultiPlaneOverlayPresent) >= BC250_WDDM_TABLE_TAIL_START);
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetMultiPlaneOverlayCaps) >= BC250_WDDM_TABLE_TAIL_START);
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiGetPostCompositionCaps) >= BC250_WDDM_TABLE_TAIL_START);
+C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiBeginExclusiveAccess) >= BC250_WDDM_TABLE_TAIL_START);
+C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiEndExclusiveAccess) >= BC250_WDDM_TABLE_TAIL_START);
 // Swizzling ranges are gone from WDDM, so the two DDIs must stay NULL and the cap must stay 0; the pair is here so
 // that the connection is visible where the table is built.
 C_ASSERT(FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiReleaseSwizzlingRange) >
@@ -14772,6 +14801,8 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiSetTimingsFromVidPn) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiDisplayDetectControl) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiQueryConnectionChange) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiBeginExclusiveAccess) &&
+            offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiEndExclusiveAccess) &&
             offset != FIELD_OFFSET(DRIVER_INITIALIZATION_DATA, DxgkDdiCollectDiagnosticInfo) &&
 #if BC250_WDDM_REPORTED_LEVEL >= 0x2500 && \
     (BC250_DCN_HDR10_ANY_PROVEN || (BC250_DCN_HDR10_ANY_WITNESS && defined(AMDGPU_WDDM_LAB_FLAVOUR)))
@@ -14946,6 +14977,72 @@ BC250_WDDM_TRACED_DDI(DXGKDDI_QUERYCONNECTIONCHANGE, QueryConnectionChange, DXGK
 BC250_WDDM_TRACED_DDI(DXGKDDI_SETTARGETGAMMA, SetTargetGamma, const DXGKARG_SETTARGETGAMMA*)
 BC250_WDDM_TRACED_DDI(DXGKDDI_SETTARGETADJUSTEDCOLORIMETRY2, SetTargetAdjustedColorimetry2, PDXGKARG_SETTARGETADJUSTEDCOLORIMETRY2)
 
+// WDDM 2.4/2.9 IOMMU exclusive-access DDIs (nc-d3dkmddi-dxgkddi_beginexclusiveaccess.md).
+// Pre-start / stopped adapters (AdapterStarted == 0) transition cleanly with zero MMIO; started
+// adapters fail closed and roll back until a live family hardware-quiesce backend is wired
+// (BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED stays 0 so caps never advertise started-adapter support).
+static DXGKDDI_BEGINEXCLUSIVEACCESS Bc250WddmBeginExclusiveAccess;
+static NTSTATUS Bc250WddmBeginExclusiveAccess(IN_CONST_HANDLE hAdapter,
+                                              IN_PDXGKARG_BEGINEXCLUSIVEACCESS pBeginExclusiveAccess)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    unsigned quiesceNeeded = 0u;
+    ULONGLONG beginCount = 0ull;
+    int rc;
+
+    if (device == NULL || pBeginExclusiveAccess == NULL) return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    ExAcquireFastMutex(&device->IommuLock);
+    rc = Bc250Wddm29BeginExclusiveStart(&device->Iommu, &quiesceNeeded);
+    if (rc != BC250_WDDM29_OK) {
+        ExReleaseFastMutex(&device->IommuLock);
+        GuardLog("wddm: BeginExclusiveAccess refused (rc %d)", rc);
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    if (quiesceNeeded == 0u) {
+        beginCount = device->Iommu.BeginCount;
+        InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+        ExReleaseFastMutex(&device->IommuLock);
+        GuardLog("wddm: BeginExclusiveAccess pre-start/stopped ok (begin %llu)", beginCount);
+        return STATUS_SUCCESS;
+    }
+    (void)Bc250Wddm29BeginExclusiveCommit(&device->Iommu, 0);
+    InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+    ExReleaseFastMutex(&device->IommuLock);
+    GuardLog("wddm: BeginExclusiveAccess refused on started adapter (quiesce backend not wired)");
+    return STATUS_NOT_SUPPORTED;
+}
+
+static DXGKDDI_ENDEXCLUSIVEACCESS Bc250WddmEndExclusiveAccess;
+static NTSTATUS Bc250WddmEndExclusiveAccess(IN_CONST_HANDLE hAdapter,
+                                            IN_PDXGKARG_ENDEXCLUSIVEACCESS pEndExclusiveAccess)
+{
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    unsigned needsRecovery = 0u;
+    ULONGLONG domainEpoch = 0ull, endCount = 0ull;
+    int rc;
+
+    if (device == NULL || pEndExclusiveAccess == NULL) return STATUS_INVALID_PARAMETER;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    ExAcquireFastMutex(&device->IommuLock);
+    rc = Bc250Wddm29EndExclusive(&device->Iommu, &needsRecovery);
+    if (rc != BC250_WDDM29_OK) {
+        ExReleaseFastMutex(&device->IommuLock);
+        GuardLog("wddm: EndExclusiveAccess refused (rc %d)", rc);
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    domainEpoch = device->Iommu.DomainEpoch;
+    endCount = device->Iommu.EndCount;
+    InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+    ExReleaseFastMutex(&device->IommuLock);
+    if (needsRecovery == 0u) {
+        GuardLog("wddm: EndExclusiveAccess pre-start/stopped ok (epoch %llu end %llu)", domainEpoch, endCount);
+        return STATUS_SUCCESS;
+    }
+    GuardLog("wddm: EndExclusiveAccess recovery backend not wired (epoch %llu)", domainEpoch);
+    return STATUS_NOT_SUPPORTED;
+}
+
 void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
 {
     RtlZeroMemory(Data, sizeof(*Data));
@@ -15102,6 +15199,16 @@ void WddmBuildTable(_Out_ DRIVER_INITIALIZATION_DATA* Data)
 #else
     (void)Bc250WddmTracedSetTargetGamma;
     (void)Bc250WddmTracedSetTargetAdjustedColorimetry2;
+#endif
+
+#if BC250_WDDM_REPORTED_LEVEL >= 0x2400
+    // WDDM 2.4/2.9 IOMMU exclusive-access pair (wddm29_iommu_bridge.h). Pre-start/stopped transitions succeed
+    // with zero MMIO; started-adapter quiesce fails closed until BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED == 1.
+    Data->DxgkDdiBeginExclusiveAccess = Bc250WddmBeginExclusiveAccess;
+    Data->DxgkDdiEndExclusiveAccess = Bc250WddmEndExclusiveAccess;
+#else
+    (void)Bc250WddmBeginExclusiveAccess;
+    (void)Bc250WddmEndExclusiveAccess;
 #endif
 
 #if BC250_WDDM_REPORTED_LEVEL >= 0x2600

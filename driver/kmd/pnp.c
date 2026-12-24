@@ -49,6 +49,9 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     device->PhysicalDeviceObject = PhysicalDeviceObject;
     device->Profile = profile;
     device->DmaRemappingCapable = Bc250DeviceProfileDmaRemappingCapable(profile) ? TRUE : FALSE;
+    ExInitializeFastMutex(&device->IommuLock);
+    (void)Bc250Wddm29IommuInit(&device->Iommu, Bc250DeviceProfileDmaAddressBits(profile));
+    device->IommuExclusiveBlocking = 0;
     device->VidMmPteGen = 1;
     device->StopDone = TRUE; // No hardware start has been attempted yet.
     device->Rotation = D3DKMDT_VPPR_IDENTITY;
@@ -191,6 +194,10 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     *NumberOfVideoPresentSources = 0;
     *NumberOfChildren = 0;
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_BUSY;
+    if (InterlockedCompareExchange(&device->IommuExclusiveBlocking, 0, 0) != 0) {
+        GuardLog("start: refused while IOMMU exclusive access active");
+        return STATUS_DEVICE_BUSY;
+    }
     // M455: durable admission belongs to StartDevice, not DriverEntry/AddDevice.
     // A failed commit must leave hardware untouched and the handoff retryable.
     status=DriverStateActivateDevice(device->PhysicalDeviceObject);
@@ -516,6 +523,18 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         status=DcnSetVisibility(device,FALSE);
         if (!NT_SUCCESS(status)) goto failed;
     }
+    {
+        int iommuRc;
+        ExAcquireFastMutex(&device->IommuLock);
+        iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 1u);
+        InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+        ExReleaseFastMutex(&device->IommuLock);
+        if (iommuRc != BC250_WDDM29_OK) {
+            GuardLog("start: refused while IOMMU exclusive access active (rc %d)", iommuRc);
+            status = STATUS_DEVICE_BUSY;
+            goto failed;
+        }
+    }
     device->Started = TRUE;
     *NumberOfVideoPresentSources = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
     *NumberOfChildren = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
@@ -647,6 +666,23 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
         GfxTraceRlcState(device,"after-gart-stop");
     VramStop(device);
     device->DmaRemappingActive = FALSE;
+    {
+        unsigned iommuPrevState = 0u, iommuPrevStarted = 0u;
+        int iommuRc;
+        ExAcquireFastMutex(&device->IommuLock);
+        iommuPrevState = device->Iommu.State;
+        iommuPrevStarted = device->Iommu.AdapterStarted;
+        iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
+        if (iommuRc != BC250_WDDM29_OK) {
+            (void)Bc250Wddm29ForceStopAdapter(&device->Iommu, Bc250DeviceProfileDmaAddressBits(device->Profile));
+        }
+        InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+        ExReleaseFastMutex(&device->IommuLock);
+        if (iommuRc != BC250_WDDM29_OK) {
+            GuardLog("stop: IOMMU exclusive state %u (started %u) handled on stop (rc %d)",
+                     iommuPrevState, iommuPrevStarted, iommuRc);
+        }
+    }
     device->GpuCounterFreqKhz = 0;
     RtlZeroMemory(&device->ClockTsc, sizeof(device->ClockTsc));
     device->VramTopReserved = 0;
@@ -1003,6 +1039,19 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
 {
     BC250_DEVICE* device=(BC250_DEVICE*)MiniportDeviceContext;
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_NOT_READY;
+    if (DeviceUid==DISPLAY_ADAPTER_HW_ID) {
+        unsigned iommuState;
+        int iommuBlocking;
+        ExAcquireFastMutex(&device->IommuLock);
+        iommuState = device->Iommu.State;
+        iommuBlocking = Bc250Wddm29ExclusiveBlocking(&device->Iommu);
+        ExReleaseFastMutex(&device->IommuLock);
+        if (iommuBlocking != 0) {
+            GuardLog("power: adapter state %u refused during IOMMU exclusive access (state %u)",
+                     (ULONG)DevicePowerState, iommuState);
+            return STATUS_DEVICE_BUSY;
+        }
+    }
     if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&
         !Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)) {
         GuardLog("power: adapter state %u unsupported for non-GC10.1.3 profile",(ULONG)DevicePowerState);

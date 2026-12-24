@@ -6,6 +6,7 @@
 #include <string.h>
 #include "adapter_owner.h"
 #include "gpu_clock.h"
+#include "wddm29_iommu_bridge.h"
 typedef void* PDEVICE_OBJECT;
 typedef UCHAR KIRQL;
 C_ASSERT(sizeof(KSPIN_LOCK) == sizeof(SRWLOCK));
@@ -35,8 +36,9 @@ struct _BC250_DEVICE;
 typedef struct _BC250_DISPLAY_BRIDGE_OPS {
  void (*Stop)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
-typedef struct { unsigned DmaRemappingCapable; } BC250_DEVICE_PROFILE;
+typedef struct { unsigned DmaRemappingCapable; unsigned DmaAddressBits; } BC250_DEVICE_PROFILE;
 static int Bc250DeviceProfileDmaRemappingCapable(const BC250_DEVICE_PROFILE* row) { return (row && row->DmaRemappingCapable) ? 1 : 0; }
+static unsigned Bc250DeviceProfileDmaAddressBits(const BC250_DEVICE_PROFILE* row) { return (row && row->DmaAddressBits >= 16u && row->DmaAddressBits <= 48u) ? row->DmaAddressBits : 48u; }
 static int Bc250DisplayBackendAllowsDcn201(int backend) { (void)backend; return 1; }
 static int Bc250DeviceProfileHasCyanSkillfishMmio(const BC250_DEVICE_PROFILE* row) { (void)row; return 1; }
 typedef const wchar_t* PCWSTR;
@@ -45,8 +47,10 @@ typedef struct _BC250_DEVICE {
  void* PhysicalDeviceObject;
  const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
  void* DisplayBridgeContext;
- int Rotation,Smu,Hwmon,GartLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
+ int Rotation,Smu,Hwmon,GartLock,IommuLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
  BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingCapable,DmaRemappingActive;
+ BC250_WDDM29_IOMMU_STATE Iommu;
+ volatile LONG IommuExclusiveBlocking;
  volatile LONG64 VidMmPteGen;
  int DisplayBackend;
  const void* DcnCaps;
@@ -103,7 +107,9 @@ static void release(void* value) { InterlockedIncrement(&frees); free(value); }
 #define DpAudioInitialize(...) touch()
 #define ModesetInitialize(...) touch()
 #define ConnectionChangeInitialize(...) touch()
-#define ExInitializeFastMutex(...) touch()
+#define ExInitializeFastMutex(m) do { *(m) = 0; touch(); } while (0)
+static void ExAcquireFastMutex(int* m) { CHECK(*m == 0); *m = 1; touch(); }
+static void ExReleaseFastMutex(int* m) { CHECK(*m == 1); *m = 0; touch(); }
 #define ExInitializePushLock(...) touch()
 #define KeInitializeSpinLock(...) touch()
 #define KeInitializeEvent(...) touch()

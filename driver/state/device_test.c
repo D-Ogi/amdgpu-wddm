@@ -16,7 +16,7 @@ typedef void *PDEVICE_OBJECT;
 typedef struct { ULONG Attributes; } OBJECT_ATTRIBUTES;
 typedef struct { ULONG unused; } DXGK_START_INFO,*PDXGK_START_INFO;
 typedef struct { ULONG unused; } DXGKRNL_INTERFACE,*PDXGKRNL_INTERFACE;
-typedef struct { PDEVICE_OBJECT PhysicalDeviceObject; BOOLEAN InheritedSignalValid,GpuStopUnconfirmed; } BC250_DEVICE;
+typedef struct { PDEVICE_OBJECT PhysicalDeviceObject; BOOLEAN InheritedSignalValid,GpuStopUnconfirmed; volatile LONG IommuExclusiveBlocking; } BC250_DEVICE;
 #define NT_SUCCESS(s) ((s)>=0)
 #define STATUS_SUCCESS 0L
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xc0000001L)

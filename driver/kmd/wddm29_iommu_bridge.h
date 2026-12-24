@@ -383,6 +383,58 @@ Bc250Wddm29AllowGpuWork(const BC250_WDDM29_IOMMU_STATE *State)
             State->NeedsGartRecovery == 0u && State->NeedsTlbInvalidate == 0u) ? 1 : 0;
 }
 
+/* Return 1 iff State is currently inside an IOMMU exclusive-access or unrecovered
+ * post-exclusive window (QUIESCING, ACTIVE, RECOVERING, corrupt State, or pending
+ * GART/TLB recovery). Safe on zero-initialized test structs (returns 0). */
+BC250_WDDM29_INLINE int
+Bc250Wddm29ExclusiveBlocking(const BC250_WDDM29_IOMMU_STATE *State)
+{
+    if (State == 0) {
+        return 0;
+    }
+    return (State->State != BC250_WDDM29_EXCL_NORMAL ||
+            State->NeedsGartRecovery != 0u ||
+            State->NeedsTlbInvalidate != 0u) ? 1 : 0;
+}
+
+/* Forced StopDevice cleanup when Bc250Wddm29SetAdapterStarted(State, 0) fails:
+ * - Uninitialized/corrupt state: re-initializes via Bc250Wddm29IommuInit().
+ * - Pre-start active exclusive window (AdapterStarted == 0 && State == ACTIVE):
+ *   PRESERVES State == ACTIVE, DomainEpoch, BeginCount, and EndCount so a failed
+ *   or stray StopDevice cannot destroy an OS-held pre-start IOMMU domain switch.
+ * - Started adapter interrupted in QUIESCING/ACTIVE: transitions to stopped
+ *   NORMAL while monotonically advancing DomainEpoch (never regressing to 1)
+ *   and preserving BeginCount/EndCount. */
+BC250_WDDM29_INLINE int
+Bc250Wddm29ForceStopAdapter(BC250_WDDM29_IOMMU_STATE *State, unsigned DmaAddressBits)
+{
+    unsigned long long nextEpoch;
+
+    if (State == 0) {
+        return BC250_WDDM29_ERR_NULL;
+    }
+    if (!Bc250Wddm29StateInitialized(State)) {
+        return Bc250Wddm29IommuInit(State, DmaAddressBits);
+    }
+    if (State->AdapterStarted == 0u && State->State == BC250_WDDM29_EXCL_ACTIVE) {
+        return BC250_WDDM29_OK;
+    }
+    if (State->State == BC250_WDDM29_EXCL_NORMAL || State->State == BC250_WDDM29_EXCL_RECOVERING) {
+        return Bc250Wddm29SetAdapterStarted(State, 0u);
+    }
+    nextEpoch = State->DomainEpoch + 1ULL;
+    if (nextEpoch == 0ULL) {
+        nextEpoch = 1ULL;
+    }
+    State->DomainEpoch = nextEpoch;
+    State->AdapterStarted = 0u;
+    State->QuiescePriorState = BC250_WDDM29_EXCL_NORMAL;
+    State->NeedsGartRecovery = 0u;
+    State->NeedsTlbInvalidate = 0u;
+    State->State = BC250_WDDM29_EXCL_NORMAL;
+    return BC250_WDDM29_OK;
+}
+
 /* Read and validate one 4 KiB page address from a pre-copied BC250_WDDM29_ADL_RAW.
  * Rejects reserved flags, OOB indices, shift overflow, PFN 0 (NULL IOVA), and
  * any address bit outside AddrMask (44-bit / 48-bit). */
