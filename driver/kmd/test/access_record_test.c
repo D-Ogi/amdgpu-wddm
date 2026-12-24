@@ -180,7 +180,8 @@ static LARGE_INTEGER CounterRead(LARGE_INTEGER* frequency)
     return now;
 }
 #define KeQueryPerformanceCounter(f) CounterRead(f)
-#define KeQuerySystemTime(t) ((t)->QuadPart = 0x01DC000000000000ll)
+static LONGLONG systemTime = 0x01DC000000000000ll;
+#define KeQuerySystemTime(t) ((t)->QuadPart = systemTime)
 #define PsGetCurrentThreadId() ((HANDLE)(ULONG_PTR)GetCurrentThreadId())
 #define HandleToULong(h) ((ULONG)(ULONG_PTR)(h))
 static UCHAR irqlNow;
@@ -203,12 +204,38 @@ static void LockTake(KSPIN_LOCK* l, KIRQL* old)
 static ULONGLONG RtlCmDecodeMemIoResource(PCM_PARTIAL_RESOURCE_DESCRIPTOR d, PULONGLONG start)
 { *start = d->Start; return d->Length; }
 
-static char lastLog[256];
+/* Observe the last write, its completion, the report of the file result, the return and the keep.
+ * Ordinary log checks still inspect the recorder line, which precedes the final return. */
+static char lastLog[256], startReturn[160];
+static char fileOrder[12];
+static unsigned observed;
+static BOOL observeStart, keepEnabled = TRUE;
+static void Observe(char step)
+{
+    if (!observeStart) return;
+    if (observed >= sizeof(fileOrder) - 1) { CHECK(FALSE); return; }
+    fileOrder[observed++] = step;
+    fileOrder[observed] = 0;
+}
 static void GuardLog(const char* format, ...)
 {
     va_list a;
-    va_start(a, format); vsnprintf(lastLog, sizeof(lastLog), format, a); va_end(a);
+    va_start(a, format);
+    if (strstr(format, "access: start return ") == format) {
+        vsnprintf(startReturn, sizeof(startReturn), format, a);
+        Observe('R');
+    } else {
+        vsnprintf(lastLog, sizeof(lastLog), format, a);
+        if (strstr(lastLog, "access: start 0x") == lastLog) Observe('B');
+    }
+    va_end(a);
     if (atLog) { atLog = FALSE; HoldRead(); openWhenWaited = FALSE; }
+}
+static void KeepRing(void) { Observe('K'); }
+static ULONG GuardReadSetting(const WCHAR* key, ULONG fallback)
+{
+    CHECK(!wcscmp(key, L"KeepLog") && fallback == 0);
+    return keepEnabled;
 }
 
 #include "access_record.h"
@@ -279,8 +306,13 @@ static NTSTATUS ZwWriteFile(HANDLE file, void* event, void* apc, void* apcContex
     return STATUS_SUCCESS;
 }
 static NTSTATUS ZwFlushBuffersFile(HANDLE file, IO_STATUS_BLOCK* io)
-{ (void)io; ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
-static NTSTATUS ZwClose(HANDLE handle) { (void)handle; openHandles--; return STATUS_SUCCESS; }
+{ (void)io; Observe('F'); ((SAVED*)file)->Flushed = NT_SUCCESS(flushAnswer); return flushAnswer; }
+static NTSTATUS ZwClose(HANDLE handle)
+{
+    if (handle != LOGS) Observe('C');
+    openHandles--;
+    return STATUS_SUCCESS;
+}
 #define KeepStatus(status) ((void)(status), keepLogStatuses++)
 static BOOLEAN apcsOff;
 #define KeAreAllApcsDisabled() apcsOff
@@ -300,6 +332,7 @@ static NTSTATUS RtlStringCchPrintfW(WCHAR* to, size_t count, const WCHAR* format
     va_start(a, format); n = _vsnwprintf_s(to, count, _TRUNCATE, format, a); va_end(a);
     return n < 0 ? (NTSTATUS)0x80000005L : STATUS_SUCCESS;
 }
+/* ACTUAL_KEEP_RULES */
 /* ACTUAL_WRITER */
 
 /* ---- the driver: entries that a scenario fills -------------------------------------------------------------------- */
@@ -874,7 +907,32 @@ static void InventoryRead(void)
         return;
     }
     ReadOne();
+    systemTime += 10000;    /* The file time can differ from the recording number. */
     CHECK(AccessInventorySaved(attempt));
+}
+
+static NTSTATUS ObservedStart(NTSTATUS written, const char* order)
+{
+    NTSTATUS status;
+    char expected[160];
+    LARGE_INTEGER time;
+
+    KeQuerySystemTime(&time);
+    observed = 0;
+    fileOrder[0] = startReturn[0] = 0;
+    observeStart = TRUE;
+    status = Start();
+    observeStart = FALSE;
+    CHECK(!strcmp(fileOrder, order) && openHandles == 0);
+    if (*order) {
+        if (fileCount) CHECK(files[0].Head.Begin == (ULONGLONG)time.QuadPart);
+        sprintf_s(expected, sizeof(expected), "access: start return 0x%08X, attempt %llu, file 0x%08X",
+                  (ULONG)status, (ULONGLONG)time.QuadPart, (ULONG)written);
+        CHECK(!strcmp(startReturn, expected));
+    } else {
+        CHECK(!startReturn[0]);
+    }
+    return status;
 }
 
 static void InventoryFileResults(void)
@@ -885,50 +943,88 @@ static void InventoryFileResults(void)
     startAnswer = STATUS_REQUEST_ABORTED;
 
     ForgetFiles();
-    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
     CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && files[0].Head.Records == 1);
 
     ForgetFiles(); badWrite = 1;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(STATUS_UNEXPECTED_IO_ERROR, "CBRK") == STATUS_CANNOT_MAKE &&
+          fileCount == 1 && files[0].Writes == 1 && !files[0].Flushed);
     ForgetFiles(); badWrite = 2;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    CHECK(ObservedStart(STATUS_UNEXPECTED_IO_ERROR, "CBRK") == STATUS_CANNOT_MAKE &&
+          fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
     badWrite = 0;
     ForgetFiles(); createAnswer = ioError;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    CHECK(ObservedStart(ioError, "BRK") == STATUS_CANNOT_MAKE && fileCount == 0);
     createAnswer = STATUS_SUCCESS;
 
     ForgetFiles(); flushAnswer = ioError;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
     CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && strstr(lastLog, "file 0xC0000185") != NULL);
     ForgetFiles(); startBody = ReadOne; startAnswer = STATUS_CANNOT_MAKE;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
     CHECK(files[0].Head.Status == (ULONG)STATUS_CANNOT_MAKE && strstr(lastLog, "file 0xC0000185") != NULL);
     ForgetFiles(); startAnswer = STATUS_UNSUCCESSFUL;
-    CHECK(Start() == STATUS_UNSUCCESSFUL && fileCount == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_UNSUCCESSFUL && fileCount == 1 && !files[0].Flushed);
     ForgetFiles(); startAnswer = STATUS_REQUEST_ABORTED;
-    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
     ForgetFiles(); startAnswer = STATUS_SUCCESS;
-    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && !files[0].Flushed);
     flushAnswer = STATUS_SUCCESS;
 
     ForgetFiles(); startBody = InventoryRead; startAnswer = STATUS_REQUEST_ABORTED;
     poolFails = TRUE;
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_CANNOT_MAKE && fileCount == 0);
     poolFails = FALSE;
     startAnswer = STATUS_REQUEST_ABORTED;
     AccessRecordEnable(0);
-    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_CANNOT_MAKE && fileCount == 0);
     AccessRecordEnable(1);
     startAnswer = STATUS_REQUEST_ABORTED;
-    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed && openHandles == 0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
     /* A state or PnP failure can give the same status before InventoryAdmit. */
     ForgetFiles(); startBody = NULL; flushAnswer = ioError;
-    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
     flushAnswer = STATUS_SUCCESS;
     ForgetFiles(); AccessRecordEnable(0);
-    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_REQUEST_ABORTED && fileCount == 0);
     AccessRecordEnable(1);
     startAnswer = STATUS_SUCCESS; startBody = NULL;
+    ForgetFiles();
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && files[0].Flushed);
+    /* A recorded start keeps the result even on the first install, with KeepLog off. */
+    ForgetFiles(); keepEnabled = FALSE;
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_SUCCESS && fileCount == 1 && files[0].Flushed);
+    ForgetFiles(); startBody = InventoryRead; startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(ObservedStart(STATUS_SUCCESS, "FCBRK") == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    ForgetFiles(); flushAnswer = ioError;
+    CHECK(ObservedStart(ioError, "FCBRK") == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); flushAnswer = STATUS_SUCCESS; createAnswer = ioError;
+    CHECK(ObservedStart(ioError, "BRK") == STATUS_CANNOT_MAKE && fileCount == 0);
+    createAnswer = STATUS_SUCCESS;
+    startBody = NULL; startAnswer = STATUS_SUCCESS;
+    AccessRecordEnable(0);
+    CHECK(ObservedStart(STATUS_SUCCESS, "") == STATUS_SUCCESS && fileCount == 0);
+    AccessRecordEnable(1);
+    keepEnabled = TRUE;
+    ForgetFiles(); apcsOff = TRUE;
+    CHECK(ObservedStart(STATUS_INVALID_DEVICE_STATE, "BR") == STATUS_SUCCESS && fileCount == 0);
+    apcsOff = FALSE;
+    /* Other callers still use KeepLog. Neither entry may write above PASSIVE_LEVEL. */
+    observed = 0;
+    fileOrder[0] = 0;
+    observeStart = TRUE;
+    keepEnabled = FALSE;
+    GuardLogKeep();
+    CHECK(observed == 0);
+    keepEnabled = TRUE;
+    irqlNow = DISPATCH_LEVEL;
+    GuardLogKeep();
+    GuardLogKeepRecording();
+    CHECK(observed == 0);
+    irqlNow = PASSIVE_LEVEL;
+    GuardLogKeep();
+    CHECK(!strcmp(fileOrder, "K"));
+    observeStart = FALSE;
     CHECK(!AccessInventorySaved(0) && !AccessInventorySaved(1));
 }
 

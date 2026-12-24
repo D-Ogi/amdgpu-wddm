@@ -28,6 +28,11 @@
 #   foreign  a start for another device object changes the interface of the adapter that runs
 #   attempt  a report can take the number of the preceding recording
 #   result   an inventory stop ignores a failed recording write
+#   keeplog  a recorded start loses its result when KeepLog is off
+#   logapcs  a recorded start can wait for file I/O with special APCs disabled
+#   clock    the return line has the time after Start instead of its recording number
+#   answer   the final log still says planned stop after a write error
+#   logorder the text log is kept before it gets the final return
 #   open     a closed recording still gives a start number
 #   prior    a report from a previous start changes the result of a later start
 #   short    a write that ends with success before its last byte counts as a complete one
@@ -45,7 +50,7 @@
 #   ranges   the file of a stop does not have the memory ranges of the device
 #   moved    the ranges of the first start stay, also when Windows gives other ones at the next start
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','length','failed','refused','taken','early','foreign','short','attempt','result','prior','open','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','length','failed','refused','taken','early','foreign','short','attempt','result','prior','open','answer','logorder','clock','keeplog','logapcs','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -56,6 +61,10 @@ $ordinal=[StringComparison]::Ordinal
 $first=$guard.IndexOf('static NTSTATUS KeepWriteAll(',$ordinal);$last=$guard.IndexOf("`nNTSTATUS GuardKeepBinary(",$ordinal)
 if($first -lt 0 -or $last -lt $first){throw 'guard.c has no KeepWriteAll with GuardKeepBinary after it'}
 $writer=$guard.Substring($first,$guard.IndexOf("`n}`n",$last,$ordinal)+3-$first)
+$begin=$guard.IndexOf('void GuardLogKeep(void)',$ordinal)
+$end=$guard.IndexOf("`nvoid GuardLogKeepRecording(void)",$ordinal)
+if($begin -lt 0 -or $end -lt $begin -or $first -lt $end){throw 'guard.c has no keep rules before KeepWriteAll'}
+$rules=$guard.Substring($begin,$guard.IndexOf("`n}`n",$end,$ordinal)+3-$begin)+"#endif`n"
 function Edit([string]$Text,[string]$Old,[string]$New) {
     if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}
     return $Text.Replace($Old,$New)
@@ -84,6 +93,15 @@ switch($Mutation) {
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
     'open'    {$source=Edit $source 'if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_OPEN) == 0) return 0;' ''}
     'prior'   {$source=Edit $source 'g_Access.InventorySaved = FALSE;' '(void)0;'}
+    'keeplog' {$source=Edit $source 'GuardLogKeepRecording();' 'GuardLogKeep();'}
+    'logapcs' {$rules=Edit $rules ' || KeAreAllApcsDisabled()' ''}
+    'clock'   {$source=Edit $source 'ULONGLONG attempt = AccessAttempt();' 'LARGE_INTEGER now; KeQuerySystemTime(&now); ULONGLONG attempt = (ULONGLONG)now.QuadPart;'}
+    'answer'  {$source=Edit $source ', status, attempt, written);' ', STATUS_REQUEST_ABORTED, attempt, written);'}
+    'logorder' {
+        $line='        GuardLog("access: start return 0x%08X, attempt %llu, file 0x%08X", status, attempt, written);'
+        $keep='        GuardLogKeepRecording();'
+        $source=Edit $source "$line`n$keep" "$keep`n$line"
+    }
     'result'  {$source=Edit $source 'written = RecordingEnd("start", status);' 'written = RecordingEnd("start", status); written = STATUS_SUCCESS;'}
     'attempt' {$source=Edit $source 'if (InterlockedCompareExchangePointer(&g_Access.StartThread, NULL, NULL) != PsGetCurrentThreadId()) return 0;' ''}
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
@@ -105,10 +123,10 @@ switch($Mutation) {
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
-foreach($place in '/* ACTUAL_RECORDER */','/* ACTUAL_WRITER */'){
+foreach($place in '/* ACTUAL_RECORDER */','/* ACTUAL_KEEP_RULES */','/* ACTUAL_WRITER */'){
     if($template.Split(@($place),[StringSplitOptions]::None).Count -ne 2){throw "The test has no single place $place"}
 }
-[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_WRITER */',$writer).Replace('/* ACTUAL_RECORDER */',$source))
+[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_KEEP_RULES */',$rules).Replace('/* ACTUAL_WRITER */',$writer).Replace('/* ACTUAL_RECORDER */',$source))
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"

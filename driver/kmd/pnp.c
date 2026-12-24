@@ -192,9 +192,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     WddmGateConsume();
     BoardMemoryIdentityClear(device);
     GuardStage(StageStartEnter);
-    // One kept log file for this whole start, however many checkpoints it writes (guard.c GuardLogKeep). Does
-    // nothing unless KeepLog is 1 in the active state generation; the file goes to the Logs child of the driver's
-    // shared state directory, which `bc250kmd_cli state paths` prints.
+    // KeepLog saves checkpoints to one file per episode in Logs under the shared directory.
+    // In the lab, a recorded start also saves the result in the current episode with KeepLog off.
+    // The command bc250kmd_cli state paths shows the directory.
     GuardLogKeepEpisode(L"start");
     // BD-122: from here on the registry record belongs to THIS attempt, whatever an earlier boot left behind, and
     // every exit below that does not reach a started device writes its reason into it (guard.c, StartRecord). The
@@ -540,8 +540,8 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     HangDetectorStop();     // first: a stop may legitimately wait, and the detector must not judge it
     GuardRecordStopBegin(device); // closes health and saves the pre-teardown log without KeepLog
     GuardStage(StageStopEnter);
-    // The stop gets its own kept log file, so that it is not appended to the start's (guard.c GuardLogKeep). A stop
-    // that unwinds a failed start therefore leaves two files, which is how it should read.
+    // The stop starts a separate episode. With KeepLog off, the only text file for a recorded
+    // lab start can belong to the stop that unwinds it.
     GuardLogKeepEpisode(L"stop");
     connectorStatus=ConnectorStop(device); // drains passive work before any MMIO/power teardown
     device->InheritedSignalValid=FALSE;

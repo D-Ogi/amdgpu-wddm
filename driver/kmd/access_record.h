@@ -70,7 +70,7 @@ typedef struct _BC250_ACCESS_HEADER {
                                             /* BC250_ACCESS_MAPS, or that dxgkrnl did not unmap, since the load of the */
                                             /* driver. Not 0: a mapping that still lives can be missing here, and its */
                                             /* addresses then have no range */
-    unsigned Status;                        /* the NTSTATUS that the entry returned */
+    unsigned Status;                        /* entry status before the access file write. Start can return a write error. */
     unsigned DriverVersion;
     unsigned ImageStamp, ImageBytes;        /* TimeDateStamp and SizeOfImage of the driver image: which build it was */
     unsigned long long Begin;               /* system time, 100 ns units since 1601 (UTC) */

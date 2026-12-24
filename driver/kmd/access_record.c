@@ -565,7 +565,8 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
     status = Bc250StartDevice(MiniportDeviceContext, DxgkStartInfo, DxgkInterface, NumberOfVideoPresentSources,
                               NumberOfChildren);
     if (opened) {
-        // RecordingEnd releases the buffer. A new start can then change InventorySaved.
+        // Save both fields before RecordingEnd releases the buffer for the next start.
+        ULONGLONG attempt = AccessAttempt();
         BOOLEAN saved = g_Access.InventorySaved;
         NTSTATUS written;
 
@@ -573,7 +574,9 @@ NTSTATUS AccessStartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_ST
         written = RecordingEnd("start", status);
         // A refusal before the inventory can have the same status. Only a saved report means a planned stop.
         if (saved && status == STATUS_REQUEST_ABORTED && written != STATUS_SUCCESS)
-            return STATUS_CANNOT_MAKE;
+            status = STATUS_CANNOT_MAKE;
+        GuardLog("access: start return 0x%08X, attempt %llu, file 0x%08X", status, attempt, written);
+        GuardLogKeepRecording();
     }
     return status;
 }
