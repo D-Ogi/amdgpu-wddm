@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "8fea5dafad00b60aa961c098b0a24325d95c49ef",
+ "head": "df7d3562d558696c21400ffbdcfa546164fb9677",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5772,
+  "ours": 5774,
   "mixed": 79,
   "foreign": 120
  },
@@ -5067,6 +5067,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_e2e_integration_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_host_ops_bridge_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5678,6 +5683,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_caps_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_e2e_integration.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -2209,6 +2209,9 @@
         "host",
         "clang-host"
       ]
+    },
+    "phoenix-e2e-integration": {
+      "timeout": 900
     }
   },
   "toolchain_environment": [
