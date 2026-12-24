@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "61dc551b0a600d4ffad0a89aa57720077624acb7",
+ "head": "e4851d02e631847ed05dc4be35fe5ec3e4e89b07",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5737,
+  "ours": 5742,
   "mixed": 79,
   "foreign": 120
  },
@@ -3695,6 +3695,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_submit_bridge.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/plane_format.h": {
    "state": "tracked",
    "class": "ours",
@@ -5002,6 +5007,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_submit_bridge_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/post_display_stop_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5563,6 +5573,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_perf_data.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_submit_bridge.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -10116,6 +10131,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/probe-adapter-select.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/process-witness-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10232,6 +10252,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/stdio-log.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/umd/d3d12/test-probe-adapter-select.cpp": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
