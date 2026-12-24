@@ -1243,6 +1243,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-caps-bridge-compute-max-ibs';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-CopyComputeMaxIbsClosed');Fails=$true}
   @{n='phoenix-caps-bridge-all-vram-vis';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-AssumeAllVramVisible');Fails=$true}
   @{n='phoenix-caps-bridge-skip-ext-rev';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-SkipExternalRevCheck');Fails=$true}
+  @{n='phoenix-inventory-bridge';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-inventory-bridge-non-phoenix-hwids';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-CopyNonPhoenixHwids');Fails=$true}
+  @{n='phoenix-inventory-bridge-skip-duplicate';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-SkipDuplicateCheck');Fails=$true}
+  @{n='phoenix-inventory-bridge-truncate-bases';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-TruncateExcessBases');Fails=$true}
+  @{n='phoenix-inventory-bridge-accept-unverified-msi';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-AcceptUnverifiedMsi');Fails=$true}
+  @{n='phoenix-inventory-bridge-skip-tmr';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-SkipTmrReserve');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}
