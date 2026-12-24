@@ -1,0 +1,464 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/*
+ * Nagi Phoenix isolated library boundary (ADR 0022).
+ *
+ * Plain C types only. No struct amdgpu_device, no Linux kernel headers,
+ * and no WDK headers cross this boundary. All exported symbols carry
+ * the nagi_phx_ prefix so Phoenix objects never collide with BC-250
+ * kernel objects when linked into one driver binary.
+ */
+#ifndef NAGI_PHOENIX_API_H
+#define NAGI_PHOENIX_API_H
+
+#if defined(_KERNEL_MODE) && defined(_MSC_VER) && !defined(__clang__)
+#include <stddef.h>
+typedef unsigned char      uint8_t;
+typedef unsigned short     uint16_t;
+typedef unsigned int       uint32_t;
+typedef unsigned long long uint64_t;
+typedef signed char        int8_t;
+typedef short              int16_t;
+typedef int                int32_t;
+typedef long long          int64_t;
+#if !defined(__cplusplus) && !defined(__bool_true_false_are_defined)
+typedef _Bool bool;
+#define true  1
+#define false 0
+#define __bool_true_false_are_defined 1
+#endif
+#else
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define NAGI_PHX_API_VERSION 1u
+
+/* Target family constants (Phoenix / Lenovo Legion Go 1002:15BF rev 0x04). */
+#define NAGI_PHX_PCI_VENDOR_AMD      0x1002u
+#define NAGI_PHX_PCI_DEVICE_PHOENIX  0x15BFu
+#define NAGI_PHX_PCI_SUBSYS_VENDOR   0x17AAu
+#define NAGI_PHX_PCI_SUBSYS_DEVICE   0x3812u
+#define NAGI_PHX_PCI_REVISION_LEGION 0x04u
+
+/* Standardized IRQL levels mirroring Windows PASSIVE / APC / DISPATCH / DIRQL. */
+#define NAGI_PHX_IRQL_PASSIVE  0u
+#define NAGI_PHX_IRQL_APC      1u
+#define NAGI_PHX_IRQL_DISPATCH 2u
+#define NAGI_PHX_IRQL_DIRQL    3u
+
+/* Return codes (0 = success, negative = failure). */
+#define NAGI_PHX_OK              0
+#define NAGI_PHX_ERR_INVALID    -22   /* -EINVAL */
+#define NAGI_PHX_ERR_NOMEM      -12   /* -ENOMEM */
+#define NAGI_PHX_ERR_IO         -5    /* -EIO */
+#define NAGI_PHX_ERR_NODEV      -19   /* -ENODEV */
+#define NAGI_PHX_ERR_BUSY       -16   /* -EBUSY */
+#define NAGI_PHX_ERR_TIMEOUT    -110  /* -ETIMEDOUT */
+#define NAGI_PHX_ERR_NOTSUPP    -95   /* -EOPNOTSUPP */
+#define NAGI_PHX_ERR_OVERFLOW   -75   /* -EOVERFLOW */
+#define NAGI_PHX_ERR_IRQL       -1001
+#define NAGI_PHX_ERR_ALLOWLIST  -1002
+#define NAGI_PHX_ERR_NOT_READY  -1003 /* "Not readable now" (distinct from idle) */
+#define NAGI_PHX_ERR_TRAP       -1004
+#define NAGI_PHX_ERR_GART_LOSS  -1005
+#define NAGI_PHX_ERR_MSI_COUNT  -1006
+
+/* Full AMD IP version word matching Linux drivers/gpu/drm/amd/amdgpu/amdgpu_ip.h:78-86:
+ * IP_VERSION(mj, mn, rv) = ((mj << 24) | (mn << 16) | (rv << 8)), e.g. GC 11.0.1 = 0x0B000100u. */
+#define NAGI_PHX_IP_VER(maj, min, rev) \
+    ((((uint32_t)(maj) & 0xFFu) << 24) | (((uint32_t)(min) & 0xFFu) << 16) | (((uint32_t)(rev) & 0xFFu) << 8))
+
+/* Hardware IP discovery IDs matching Linux drivers/gpu/drm/amd/include/soc15_hw_ip.h. */
+#define NAGI_PHX_HWID_MP1    1u
+#define NAGI_PHX_HWID_SMUIO  4u
+#define NAGI_PHX_HWID_GC     11u
+#define NAGI_PHX_HWID_VCN    12u
+#define NAGI_PHX_HWID_MMHUB  34u
+#define NAGI_PHX_HWID_ATHUB  35u
+#define NAGI_PHX_HWID_OSSSYS 40u
+#define NAGI_PHX_HWID_HDP    41u
+#define NAGI_PHX_HWID_SDMA0  42u
+#define NAGI_PHX_HWID_LSDMA  91u
+#define NAGI_PHX_HWID_NBIF   108u
+#define NAGI_PHX_HWID_MP0    255u
+#define NAGI_PHX_HWID_DMU    271u
+
+/* Hub identifiers matching Linux AMDGPU_GFXHUB(0) and AMDGPU_MMHUB0(0). */
+#define NAGI_PHX_HUB_GFX0  0u
+#define NAGI_PHX_HUB_MM0   8u
+
+/* Limits. */
+#define NAGI_PHX_MAX_BASES         8u
+#define NAGI_PHX_MAX_IP_ROWS       32u
+#define NAGI_PHX_MAX_RESERVED      16u
+#define NAGI_PHX_MAX_FW_SECTIONS   32u
+#define NAGI_PHX_MAX_PSP_CMDS      32u
+#define NAGI_PHX_ESCAPE_PSP_CMDS   16u
+#define NAGI_PHX_TRAP_NAME_MAX     96u
+#define NAGI_PHX_MAX_JOURNAL_STEPS 16u
+#define NAGI_PHX_PSP_FIXED_STAGING 0x200000u /* 2 MiB */
+
+/* Opaque per-adapter handle (zero global mutable state across instances). */
+typedef struct NagiPhxAdapter NagiPhxAdapter;
+
+/* Reserved VRAM / framebuffer range that must never be overwritten (ADR 0022). */
+typedef struct NagiPhxRange {
+    uint64_t start;
+    uint64_t size;
+} NagiPhxRange;
+
+/* MSI message-count provenance (DXGK_DEVICE_INFO.TranslatedResourceList lacks Raw.MessageCount;
+ * never fabricate msi_message_count = 1 from the INF cap alone). */
+typedef enum NagiPhxMsiCountState {
+    NAGI_PHX_MSI_COUNT_UNKNOWN         = 0,
+    NAGI_PHX_MSI_COUNT_VERIFIED        = 1,
+    NAGI_PHX_MSI_COUNT_LINE_OR_INVALID = 2
+} NagiPhxMsiCountState;
+
+/* Three-state harvest status (zero-initialized value is UNKNOWN, never PRESENT). */
+typedef enum NagiPhxHarvestState {
+    NAGI_PHX_HARVEST_UNKNOWN   = 0,
+    NAGI_PHX_HARVEST_PRESENT   = 1,
+    NAGI_PHX_HARVEST_HARVESTED = 2
+} NagiPhxHarvestState;
+
+/* Single source of truth for one IP discovery row (die, hw_id, instance, version, harvest, bases). */
+typedef struct NagiPhxIpRow {
+    uint16_t die;
+    uint16_t hw_id;      /* NAGI_PHX_HWID_* (soc15_hw_ip.h) */
+    uint8_t  instance;
+    uint8_t  harvest;    /* NagiPhxHarvestState (0=UNKNOWN, 1=PRESENT, 2=HARVESTED) */
+    uint8_t  base_count; /* Number of valid entries in bases[] (0..NAGI_PHX_MAX_BASES) */
+    uint8_t  reserved;
+    uint32_t version;    /* Full NAGI_PHX_IP_VER(maj, min, rev) word */
+    uint32_t bases[NAGI_PHX_MAX_BASES];
+} NagiPhxIpRow;
+
+/* Per-adapter inventory passed across the boundary (plain C, no PCI ID lookups after admission).
+ * Note: the full M3 raw discovery read, checksum check, and report are produced by the common
+ * Windows/M1 layer before creating a Phoenix adapter. */
+typedef struct NagiPhxInventory {
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint16_t subsys_vendor_id;
+    uint16_t subsys_device_id;
+    uint8_t  revision_id;
+    uint8_t  reserved_pad[3];
+
+    /* Single IP table: every discovered block (GC, MMHUB, HDP, NBIF, OSSSYS, SDMA0, MP0, MP1,
+     * DMU, VCN, SMUIO, ATHUB, LSDMA, etc.) keyed by (die, hw_id, instance). */
+    uint32_t     ip_row_count;
+    NagiPhxIpRow ip_rows[NAGI_PHX_MAX_IP_ROWS];
+
+    /* BAR geometry from Windows resources (never BC-250 hardcoded sizes). */
+    uint64_t bar0_fb_start;
+    uint64_t bar0_fb_len;
+    uint64_t bar2_doorbell_start;
+    uint64_t bar2_doorbell_len;
+    uint64_t bar5_mmio_start;
+    uint64_t bar5_mmio_len;
+
+    /* Single-MSI enforcement: M3 inventory permits UNKNOWN (0 IRQ enable);
+     * M4+ IRQ enable requires VERIFIED and msi_message_count == 1. */
+    NagiPhxMsiCountState msi_count_state;
+    uint32_t             msi_message_count;
+    uint32_t             msi_message_number;
+    uint32_t             msi_reserved;
+
+    /* Bare-metal x86-64 APU vs passthrough (controls amdgpu_device_flush_hdp, ADR 0022). */
+    bool     is_apu;
+    bool     is_passthrough;
+    bool     enable_mes;
+    bool     enable_uni_mes;
+    bool     enable_umsch_mm;
+    bool     has_dc_support;
+    bool     gart_pd_in_system; /* true: gart_pd_addr is host system DMA/PA (sets SYSTEM|SNOOPED|VALID); false: VRAM PA (sets VALID) */
+    bool     reserved_bool[1];
+
+    /* Aperture and VM geometry (ADR 0022).
+     * gart_pd_addr is a raw 4 KiB-aligned physical address (bits [63:48] and [11:0] must be 0);
+     * amdgpu_gmc_pd_addr() applies GFX11 AMDGPU_PTE_VALID (and SYSTEM|SNOOPED if gart_pd_in_system). */
+    uint64_t vram_start;
+    uint64_t vram_size;
+    uint64_t vram_base_offset;
+    uint64_t gart_start;
+    uint64_t gart_size;
+    uint64_t rmmio_remap_offset;
+    uint64_t dummy_page_pa;
+    uint64_t mem_scratch_gpu_addr;
+    uint64_t gart_pd_addr;
+    uint32_t vm_num_level;
+    uint32_t vm_block_size;
+    uint64_t vm_max_pfn;
+
+    /* Reserved ranges that BO allocation must never intersect (e.g. GOP surface). */
+    uint32_t      reserved_range_count;
+    NagiPhxRange  reserved_ranges[NAGI_PHX_MAX_RESERVED];
+} NagiPhxInventory;
+
+/* DMA buffer descriptor returned by host allocator callback.
+ * in_system: true if placed in host system memory (GTT/DMA PA in phys_addr);
+ *            false if placed in VRAM (VRAM MC address in gpu_mc_addr). */
+typedef struct NagiPhxDmaBo {
+    void    *handle;
+    void    *cpu_va;
+    uint64_t gpu_mc_addr;
+    uint64_t phys_addr;
+    uint64_t size;
+    bool     in_system;
+    uint8_t  reserved_pad[7];
+} NagiPhxDmaBo;
+
+/* Host callback table: every hardware, OS, memory, and trap operation goes through this
+ * per-adapter table so the exact same library binary runs in WDK kernel mode and host tests. */
+typedef struct NagiPhxHostOps {
+    void *ctx;
+
+    /* MMIO and indirect registers (dword offsets, allow-listed by host). */
+    uint32_t (*rreg32)(void *ctx, uint32_t dword_off, uint32_t acc_flags);
+    void     (*wreg32)(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_flags);
+    uint32_t (*indirect_rreg32)(void *ctx, uint32_t reg_addr);
+    void     (*indirect_wreg32)(void *ctx, uint32_t reg_addr, uint32_t val);
+    uint64_t (*indirect_rreg64)(void *ctx, uint32_t reg_addr);
+    void     (*indirect_wreg64)(void *ctx, uint32_t reg_addr, uint64_t val);
+    uint32_t (*pcie_rreg32)(void *ctx, uint32_t reg_addr);
+    void     (*pcie_wreg32)(void *ctx, uint32_t reg_addr, uint32_t val);
+    uint32_t (*pciep_rreg32)(void *ctx, uint32_t reg_addr);
+    void     (*pciep_wreg32)(void *ctx, uint32_t reg_addr, uint32_t val);
+    void     (*wdoorbell32)(void *ctx, uint32_t index, uint32_t val);
+    void     (*wdoorbell64)(void *ctx, uint32_t index, uint64_t val);
+
+    /* Optional allow-list check (returns true if dword_off is allowed for this adapter). */
+    bool     (*allow_mmio)(void *ctx, uint32_t dword_off, bool is_write);
+
+    /* PCI config space. */
+    int      (*pci_read_config32)(void *ctx, int where, uint32_t *out_val);
+    void     (*pci_set_master)(void *ctx);
+
+    /* Pool memory (NonPagedPoolNx in KMD, heap in host tests). */
+    void    *(*alloc_zero)(void *ctx, size_t bytes);
+    void     (*free_mem)(void *ctx, void *ptr);
+
+    /* DMA BO and GART mapping callbacks (alloc_dma_bo requires free_dma_bo to prevent leaks). */
+    int      (*alloc_dma_bo)(void *ctx, uint64_t size, uint32_t align, uint32_t domain, NagiPhxDmaBo *out_bo);
+    void     (*free_dma_bo)(void *ctx, const NagiPhxDmaBo *bo);
+    int      (*recover_gart)(void *ctx, uint32_t *out_restored_count);
+    void     (*release_all_bos)(void *ctx);
+
+    /* IRQL, synchronization, thread identity, time, and workitems.
+     * lock_acquire(ctx, lock_word, irq_safe): raises IRQL (DISPATCH if !irq_safe, device DIRQL
+     * if irq_safe), acquires *lock_word using a strict atomic 0 = unlocked / 1 = locked
+     * test-and-set protocol directly on *lock_word (never EX_SPIN_LOCK or a separate external
+     * lock object, so DIRQL non-blocking try-lock on *lock_word excludes DISPATCH holders),
+     * and returns an opaque token passed back to lock_release.
+     * lock_release(ctx, lock_word, token, irq_safe): stores 0 (release) to *lock_word and
+     * restores IRQL from token.
+     * current_thread_id(): returns a non-zero OS thread identifier (e.g. PsGetCurrentThreadId).
+     * Thread scopes are strictly PASSIVE_LEVEL-only (also valid across Phoenix spin_lock()
+     * regions); DISPATCH_LEVEL DPCs and DIRQL ISRs never enter thread scopes. */
+    uint32_t (*current_irql)(void *ctx);
+    uint64_t (*lock_acquire)(void *ctx, uint32_t *lock_word, bool irq_safe);
+    void     (*lock_release)(void *ctx, uint32_t *lock_word, uint64_t token, bool irq_safe);
+    uint64_t (*current_thread_id)(void);
+    void     (*stall_us)(void *ctx, uint32_t usec);
+    void     (*sleep_ms)(void *ctx, uint32_t msec);
+    uint64_t (*monotonic_ns)(void *ctx);
+    bool     (*schedule_work)(void *ctx, void (*fn)(void *), void *arg, uint32_t delay_ms);
+    bool     (*cancel_work_sync)(void *ctx, void *arg);
+
+    /* Firmware and read-only VFCT BIOS access (load_firmware requires release_firmware). */
+    int      (*load_firmware)(void *ctx, const char *name, const uint8_t **out_data, size_t *out_size);
+    void     (*release_firmware)(void *ctx, const uint8_t *data);
+    int      (*read_vfct)(void *ctx, uint8_t *out_buf, size_t buf_len, size_t *out_len);
+
+    /* Bounded logging and trap notification.
+     * If on_trap is NULL, a fatal trap executes __fastfail immediately. */
+    void     (*log_msg)(void *ctx, uint32_t level, const char *msg);
+    void     (*on_trap)(void *ctx, const char *symbol_name, uint32_t irql, int error_code);
+} NagiPhxHostOps;
+
+/* Acquire journal bitmask for order procedures (ADR 0022). */
+typedef enum NagiPhxStepId {
+    NAGI_PHX_STEP_INVENTORY   = 0,
+    NAGI_PHX_STEP_NBIO        = 1,
+    NAGI_PHX_STEP_MMHUB       = 2,
+    NAGI_PHX_STEP_GMC         = 3,
+    NAGI_PHX_STEP_IH          = 4,
+    NAGI_PHX_STEP_PSP         = 5,
+    NAGI_PHX_STEP_SMU         = 6,
+    NAGI_PHX_STEP_GFXHUB      = 7,
+    NAGI_PHX_STEP_GFX         = 8,
+    NAGI_PHX_STEP_MES         = 9,
+    NAGI_PHX_STEP_SDMA        = 10,
+    NAGI_PHX_STEP_COUNT       = 11
+} NagiPhxStepId;
+
+typedef struct NagiPhxAcquireJournal {
+    uint32_t acquired_mask;
+    uint32_t unwound_mask;
+    uint32_t acquire_order[NAGI_PHX_MAX_JOURNAL_STEPS];
+    uint32_t acquire_count;
+    uint32_t unwind_order[NAGI_PHX_MAX_JOURNAL_STEPS];
+    uint32_t unwind_count;
+    int32_t  failed_step;     /* -1 if none */
+    int32_t  last_error;
+} NagiPhxAcquireJournal;
+
+/* Graphics core power / readability state (ADR 0022: "not readable now" != "idle"). */
+typedef enum NagiPhxGfxPowerState {
+    NAGI_PHX_GFX_POWER_UNKNOWN     = 0,
+    NAGI_PHX_GFX_POWER_ON          = 1,
+    NAGI_PHX_GFX_POWER_GFXOFF      = 2,
+    NAGI_PHX_GFX_POWER_D3          = 3,
+    NAGI_PHX_GFX_POWER_MODERN_S0IX = 4,
+    NAGI_PHX_GFX_POWER_HIBERNATE   = 5,
+    NAGI_PHX_GFX_POWER_RESETTING   = 6
+} NagiPhxGfxPowerState;
+
+/* Firmware section descriptor (RLC v2.0..v2.3 & PSP staging). */
+typedef struct NagiPhxFwSection {
+    uint32_t offset;
+    uint32_t size;
+    uint32_t psp_fw_type;
+} NagiPhxFwSection;
+
+typedef enum NagiPhxStagingMode {
+    NAGI_PHX_STAGING_NONE         = 0,
+    NAGI_PHX_STAGING_FIXED_2M     = 1,
+    NAGI_PHX_STAGING_DYNAMIC_POOL = 2
+} NagiPhxStagingMode;
+
+typedef struct NagiPhxStagingPlan {
+    uint32_t           section_count;
+    uint32_t           total_aligned_bytes;
+    uint32_t           escape_snapshot_count;
+    NagiPhxStagingMode mode;
+} NagiPhxStagingPlan;
+
+/* Service catalog metadata entry (ADR 0021 line 72 contract audit). */
+typedef struct NagiPhxServiceDesc {
+    const char *name;
+    char        bucket;   /* 'A'..'F' */
+    const char *owner;
+    uint32_t    max_irql;
+    bool        may_wait;
+    bool        is_trap;
+} NagiPhxServiceDesc;
+
+/* Adapter runtime status snapshot. */
+typedef struct NagiPhxStatus {
+    bool                 started;
+    bool                 trapped;
+    int32_t              last_error;
+    uint32_t             trap_count;
+    uint32_t             active_allocs;
+    uint32_t             gfxoff_refcount;
+    uint32_t             hdp_device_flushes;
+    uint32_t             hdp_direct_flushes;
+    uint32_t             gart_recover_calls;
+    int32_t              gart_recover_error;
+    NagiPhxGfxPowerState gfx_power_state;
+    char                 last_trap_symbol[NAGI_PHX_TRAP_NAME_MAX];
+} NagiPhxStatus;
+
+/* ---- 1. Lifecycle & Inventory ---- */
+/* Max IRQL: PASSIVE (create/destroy), DIRQL (validate/adapter_size/get_status/get_journal).
+ * May wait: yes (destroy), no (create/validate/adapter_size/get_status/get_journal). */
+size_t nagi_phx_adapter_size(void);
+int    nagi_phx_validate_inventory(const NagiPhxInventory *inv);
+int    nagi_phx_adapter_create(const NagiPhxInventory *inv,
+                               const NagiPhxHostOps *ops,
+                               NagiPhxAdapter **out_adapter);
+void   nagi_phx_adapter_destroy(NagiPhxAdapter *adapter);
+int    nagi_phx_get_status(const NagiPhxAdapter *adapter, NagiPhxStatus *out_status);
+int    nagi_phx_get_journal(const NagiPhxAdapter *adapter, NagiPhxAcquireJournal *out_journal);
+
+/* ---- 2. Order Owner (ADR 0022) ---- */
+/* Max IRQL: PASSIVE_LEVEL. May wait: yes (bounded). */
+int    nagi_phx_order_start(NagiPhxAdapter *adapter);
+int    nagi_phx_order_stop(NagiPhxAdapter *adapter);
+int    nagi_phx_order_d3(NagiPhxAdapter *adapter);
+int    nagi_phx_order_modern_standby_enter(NagiPhxAdapter *adapter);
+int    nagi_phx_order_modern_standby_exit(NagiPhxAdapter *adapter);
+int    nagi_phx_order_hibernate(NagiPhxAdapter *adapter);
+int    nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter);
+
+/* ---- 3. Address Space Owner (GMC 11.0, MMHUB 3.0.1, GFXHUB 3.0, HDP 5.2.1, VM) ---- */
+/* Max IRQL: PASSIVE_LEVEL (init/resume/fini/alloc), DIRQL (flush_hdp/mc2pa/flush_tlb). */
+int      nagi_phx_addr_init_nbio_mmhub(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_init_gfxhub(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_gmc_hw_init(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_gmc_resume(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_gmc_sw_fini(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_flush_hdp_device(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_flush_hdp_direct(NagiPhxAdapter *adapter);
+int      nagi_phx_addr_alloc_vm_inv_eng(NagiPhxAdapter *adapter, uint32_t vmhub, uint32_t *out_eng);
+int      nagi_phx_addr_alloc_vmid(NagiPhxAdapter *adapter, uint32_t *out_vmid);
+int      nagi_phx_addr_free_vmid(NagiPhxAdapter *adapter, uint32_t vmid);
+int      nagi_phx_addr_flush_gpu_tlb(NagiPhxAdapter *adapter, uint32_t vmid, uint32_t vmhub, uint32_t eng);
+uint64_t nagi_phx_addr_mc2pa(const NagiPhxAdapter *adapter, uint64_t mc_addr);
+
+/* ---- 4. Firmware & PSP Owner (ADR 0022) ---- */
+/* Max IRQL: PASSIVE_LEVEL (list/parse/plan can run at DISPATCH_LEVEL, no wait). */
+int    nagi_phx_fw_list(bool include_vcn, const char *const **out_names, uint32_t *out_count);
+int    nagi_phx_fw_enumerate_rlc(const uint8_t *file_data,
+                                 uint32_t file_size,
+                                 NagiPhxFwSection *out_secs,
+                                 uint32_t max_secs,
+                                 uint32_t *out_count);
+int    nagi_phx_fw_plan_staging(const NagiPhxFwSection *secs,
+                                uint32_t sec_count,
+                                NagiPhxStagingPlan *out_plan);
+
+/* MES 11.0 legacy queue parameters matching Linux v7.3 mes_v11_0.c:750-785,1075-1100. */
+typedef struct NagiPhxMesLegacyQueue {
+    uint32_t queue_type;      /* 0 = GFX, 1 = COMPUTE, 2 = SDMA */
+    uint32_t doorbell_off;
+    uint32_t pipe_id;
+    uint32_t queue_id;
+    uint32_t vmid;
+    uint32_t sched_version;   /* MES scheduler version (for remove_queue_after_reset >= 0x60) */
+    uint64_t mqd_mc_addr;
+    uint64_t wptr_mc_addr;
+    bool     is_reset_action; /* True only for AMDGPU_UNMAP_QUEUES_ACTION_RESET_QUEUES */
+    bool     reserved[7];
+} NagiPhxMesLegacyQueue;
+
+/* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
+int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
+int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
+int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);
+int    nagi_phx_queue_mes_build_map_legacy(const NagiPhxMesLegacyQueue *q,
+                                           uint32_t out_dwords[64]);
+int    nagi_phx_queue_mes_build_unmap_legacy(const NagiPhxMesLegacyQueue *q,
+                                             uint32_t out_dwords[64]);
+int    nagi_phx_queue_mes_build_reset_legacy(const NagiPhxMesLegacyQueue *q,
+                                             uint32_t out_dwords[64]);
+int    nagi_phx_irq_validate_msi(const NagiPhxAdapter *adapter);
+int    nagi_phx_irq_decode_iv(const uint32_t raw_iv[8],
+                              uint32_t *out_client_id,
+                              uint32_t *out_src_id,
+                              uint32_t *out_ring_id,
+                              uint32_t *out_vmid,
+                              uint64_t *out_timestamp);
+
+/* ---- 6. Closed Service Contract & Negative-Path Verification ---- */
+/* Read-only service catalog (all 18-block external imports, ADR 0021 line 72). */
+const NagiPhxServiceDesc *nagi_phx_service_catalog(uint32_t *out_count);
+/* Exercises real unmodified AMD out-of-scope / IRQL paths through the library boundary. */
+int    nagi_phx_check_sleep_irql(NagiPhxAdapter *adapter, uint32_t msec);
+int    nagi_phx_check_doorbell_bounds(NagiPhxAdapter *adapter, uint32_t index, uint32_t val);
+int    nagi_phx_check_unimplemented_trap(NagiPhxAdapter *adapter, const char *symbol_name);
+int    nagi_phx_check_workitem_reclaim(NagiPhxAdapter *adapter, uint32_t iterations);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* NAGI_PHOENIX_API_H */

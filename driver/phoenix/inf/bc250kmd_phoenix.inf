@@ -1,0 +1,97 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+; bc250kmd_phoenix.inf: Nagi (amdgpu-wddm) family INF for Phoenix (Lenovo Legion Go).
+; M2 host-only template; NOT part of any release package until M1 admission and board
+; gates land on main and M7 passes (ADR 0022).
+;
+; Hardware ID matches ONLY Lenovo Legion Go Phoenix (1002:15BF, SUBSYS 17AA:3812, REV 04).
+; Requests a single MSI message (MessageNumberLimit = 1). Contains ZERO BC-250 board,
+; fan, core-unlock, CMOS, EFI stage, TPM filter, or tuning defaults.
+
+[Version]
+Signature   = "$Windows NT$"
+Class       = Display
+ClassGuid   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %Provider%
+CatalogFile = bc250kmd_phoenix.cat
+DriverVer   = 12/22/2026,0.7.216.123
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%
+
+[SourceDisksFiles]
+bc250kmd.sys = 1
+psp_13_0_4_toc.bin = 1
+psp_13_0_4_ta.bin = 1
+gc_11_0_1_imu.bin = 1
+gc_11_0_1_rlc.bin = 1
+gc_11_0_1_pfp.bin = 1
+gc_11_0_1_me.bin = 1
+gc_11_0_1_mec.bin = 1
+gc_11_0_1_mes_2.bin = 1
+gc_11_0_1_mes1.bin = 1
+sdma_6_0_1.bin = 1
+dcn_3_1_4_dmcub.bin = 1
+
+[Manufacturer]
+%Provider% = Models,NTamd64.10.0...22631
+
+[Models.NTamd64.10.0...22631]
+%DeviceName% = Phoenix_Install, PCI\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04
+
+[Phoenix_Install]
+FeatureScore = F8
+CopyFiles    = Phoenix_Files
+AddReg       = Phoenix_PackageIdentity
+
+[Phoenix_PackageIdentity]
+HKR,, ProductPackageVersion, 0x00000000, %PackageProductVersion%
+HKR,, NagiFamily, 0x00000000, "phoenix"
+
+[Phoenix_Files]
+bc250kmd.sys
+; Phoenix 11-file baseline firmware set (no BC-250 cyan_skillfish2_* blobs).
+psp_13_0_4_toc.bin
+psp_13_0_4_ta.bin
+gc_11_0_1_imu.bin
+gc_11_0_1_rlc.bin
+gc_11_0_1_pfp.bin
+gc_11_0_1_me.bin
+gc_11_0_1_mec.bin
+gc_11_0_1_mes_2.bin
+gc_11_0_1_mes1.bin
+sdma_6_0_1.bin
+dcn_3_1_4_dmcub.bin
+
+; Single-MSI cap for M2-M5 (ADR 0022). The driver checks the actual
+; OS-assigned interrupt descriptors at start and never fabricates MessageCount = 1.
+[Phoenix_Install.HW]
+AddReg = Phoenix_Msi
+
+[Phoenix_Msi]
+HKR, "Interrupt Management", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", , 0x00000010
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MSISupported, 0x00010001, 1
+HKR, "Interrupt Management\MessageSignaledInterruptProperties", MessageNumberLimit, 0x00010001, 1
+
+[Phoenix_Install.Services]
+AddService = bc250kmd, 0x00000002, Phoenix_Service
+
+[Phoenix_Service]
+DisplayName    = %ServiceName%
+ServiceType    = 1                   ; SERVICE_KERNEL_DRIVER
+StartType      = 3                   ; SERVICE_DEMAND_START
+ErrorControl   = 0                   ; SERVICE_ERROR_IGNORE: failed start must never stop boot
+LoadOrderGroup = Video
+ServiceBinary  = %13%\bc250kmd.sys
+
+[Strings]
+PackageProductVersion = "0.7.216.123"
+Provider              = "Nagi (amdgpu-wddm)"
+DiskName              = "Nagi Phoenix installation media"
+DeviceName            = "AMD Radeon Graphics"
+ServiceName           = "Nagi kernel-mode driver (amdgpu-wddm)"
