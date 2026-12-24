@@ -73,6 +73,7 @@ typedef union {
 #include "../connector_diag.h"
 #include "../dcn_cursor_shape.h"
 #include "../device_profile.h"
+#include "../display_backend.h"
 #include "device_rows.h"
 #define _NTDDK_ 1
 typedef void* PVOID;
@@ -91,6 +92,7 @@ typedef struct _BC250_DEVICE {
     ULONG AdjustedColorimetry[12];
     ULONG TargetSdrWhiteLevel;
     const BC250_DEVICE_PROFILE* Profile;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
     PVOID DisplayBridgeContext;
     BOOLEAN DcnWriteEnabled, VidPnFlipEnabled, SourceVisible, ModeActive, InheritedSignalValid;
@@ -867,6 +869,7 @@ static void reset(unsigned kind)
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
     inherited_restores=inherited_frees=nested_primary=hdmi_fail_once=0;
     device.Mmio=&fake_mmio;device.PciId=0x13FE1002ul;device.DcnCaps=Bc250DcnCapsForPciId(device.PciId);device.Profile=DeviceRow(0x1002u,0x13FEu);
+    device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     hdr_meta_resets=vrr_state_resets=dp_info_writes=dp_info_stops=hdmi_hdr_updates=hdmi_vrr_updates=optc_drr_sets=optc_drr_disables=dp_msa_ignore_writes=last_tx_on_khz=0;
     dp_msa_ignore_last=-1;
     rundown_fail=0;rundown_refs=0;cec_guarded_data=NULL;
@@ -3119,6 +3122,47 @@ static void cec_lifecycle(void)
     CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.NtStatus == (ULONG)STATUS_SUCCESS);
     CHECK(req.TxStatus == BC250_CEC_TX_OK && req.TxCount == 1u && cec_tx_submits == 1u);
     balanced();
+
+    /* Non-DCN-2.01 backends fail closed on hardware CEC ops with zero AUX writes while SW query still works. */
+    {
+        static const BC250_DISPLAY_BACKEND blockedBackends[2] = {
+            BC250_DISPLAY_BACKEND_NONE, BC250_DISPLAY_BACKEND_DCN_3_1_4
+        };
+        unsigned bi;
+        for (bi = 0; bi < 2u; ++bi) {
+            unsigned prevCtrl = cec_ctrl_writes, prevTx = cec_tx_submits;
+            device.DisplayBackend = blockedBackends[bi];
+            memset(&req, 0, sizeof(req));
+            req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+            req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_SET_CONFIG;
+            req.ConfigFlags = BC250_CEC_CFG_ENABLE; req.LogicalAddrMask = 0x0010u;
+            ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+            CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_NOT_SUPPORTED);
+            CHECK(cec_ctrl_writes == prevCtrl && cec_tx_submits == prevTx);
+
+            memset(&req, 0, sizeof(req));
+            req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+            req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_TRANSMIT;
+            req.MsgLen = 2u; req.Msg[0] = 0x40u; req.Msg[1] = 0x04u;
+            ConnectorCecRequest(&device, &req, TRUE, hwFlags.Value);
+            CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_NOT_SUPPORTED);
+            CHECK(cec_ctrl_writes == prevCtrl && cec_tx_submits == prevTx);
+
+            memset(&req, 0, sizeof(req));
+            req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+            req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+            ConnectorCecRequest(&device, &req, FALSE, swFlags.Value);
+            CHECK(req.Status == BC250_ESCAPE_STATUS_DONE && req.NtStatus == (ULONG)STATUS_SUCCESS);
+        }
+        device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        memset(&req, 0, sizeof(req));
+        req.Magic = BC250_ESCAPE_MAGIC; req.Command = BC250_ESCAPE_RUN_CEC;
+        req.AbiVersion = BC250_CEC_ABI; req.Op = BC250_CEC_OP_QUERY_INFO;
+        ConnectorCecRequest(NULL, &req, FALSE, swFlags.Value);
+        CHECK(req.Status == BC250_ESCAPE_STATUS_REFUSED && req.NtStatus == (ULONG)STATUS_INVALID_PARAMETER);
+        ConnectorCecRequest(&device, NULL, FALSE, swFlags.Value);
+        CHECK(rundown_refs == 0u);
+    }
 
     /* Queue 10 RX frames (> 8 ring depth) in mock DPCD, harvest via ConnectorLinkCheck (one frame per IRQ),
      * and verify RxRingOverflows, RxCount, NextRxSeq propagate cleanly without clobbering link.Failure/Step. */

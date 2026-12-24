@@ -14,6 +14,12 @@ typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
 #include "gc_10_1_0_sh_mask.h"
 #include "device_profile.h"
 
+static const BC250_DEVICE_PROFILE testPhoenixProfile = {
+    .GcVersion = BC250_IP_VERSION(11, 0, 1),
+    .SdmaVersion = BC250_IP_VERSION(6, 0, 1),
+    .DcnVersion = BC250_DCN_NONE
+};
+
 typedef int NTSTATUS, BOOLEAN;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -320,7 +326,7 @@ static void reset(void)
     model.Enabled = 1; model.Grbm = bc250_gfx_wave_broadcast_value(); model.SqIndex = entryIndex;
     model.Owner = 1; device.PhysicalDeviceObject = &pdoIdentity;
     model.InterruptTime = 1000; model.SystemTime = 2000;
-    device.Started = 1; device.Gfx = &testGfx; device.GpuMem = &testGfx;
+    device.Started = 1; device.Profile = &g_Bc250DeviceProfiles[0]; device.Gfx = &testGfx; device.GpuMem = &testGfx;
     testGfx.SetUp = 1; testGfx.StagesDone = BC250_GFX_STAGE_INTERRUPTS;
     testAdev.backend = &oldBackend;
     testSnapshot.Header.Kind = BC250_WAVE_KIND_PRE_KILL;
@@ -569,6 +575,29 @@ int main(void)
     CHECK(capture() == STATUS_DEVICE_NOT_READY && !model.GartCalls && !model.Accesses);
     reset(); device.PhysicalDeviceObject = &oldBackend;
     CHECK(capture() == STATUS_DEVICE_NOT_READY && !model.GartCalls && !model.Accesses);
+
+    /* Non-GC-10.1.3 profiles and NULL inputs fail closed before any lock or MMIO access. */
+    reset();
+    CHECK(GfxCaptureWaves(&device, NULL) == STATUS_INVALID_PARAMETER);
+    CHECK(!model.Accesses && !model.GartCalls && !model.ShimCalls && !model.LockCount);
+    reset();
+    CHECK(GfxCaptureWaves(NULL, &testSnapshot) == STATUS_NOT_SUPPORTED);
+    CHECK(testSnapshot.Header.Result == STATUS_NOT_SUPPORTED && !model.Accesses && !model.GartCalls && !model.LockCount);
+    reset(); device.Profile = &testPhoenixProfile;
+    CHECK(GfxCaptureWaves(&device, &testSnapshot) == STATUS_NOT_SUPPORTED);
+    CHECK(testSnapshot.Header.Result == STATUS_NOT_SUPPORTED && testSnapshot.Header.WaveCount == 0);
+    CHECK(!model.Accesses && !model.GartCalls && !model.ShimCalls && !model.LockCount);
+    reset(); device.Profile = NULL;
+    CHECK(GfxCaptureWaves(&device, &testSnapshot) == STATUS_NOT_SUPPORTED);
+    CHECK(testSnapshot.Header.Result == STATUS_NOT_SUPPORTED && !model.Accesses && !model.GartCalls && !model.LockCount);
+    reset(); device.Profile = &testPhoenixProfile;
+    {
+        D3DDDI_ESCAPEFLAGS flags = {0};
+        flags.NoAdapterSynchronization = 1;
+        WaveEscape(&device, &response, flags.Value);
+        CHECK(response.Status == BC250_ESCAPE_STATUS_REFUSED && response.NtStatus == STATUS_NOT_SUPPORTED);
+        CHECK(response.Snapshot.Header.Result == STATUS_NOT_SUPPORTED && !model.Accesses && !model.GartCalls);
+    }
 
     /* Register data and SQ_CMD are never admitted as a write destination. */
     reset();

@@ -159,9 +159,13 @@ static void IhFaultReport(_In_ const BC250_DEVICE* Device, _In_ const BC250_IH_F
     ULONG status = 0, lo = 0, hi = 0, refused = 0;
     ULONGLONG latched;
 
-    if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_STATUS, &status))) refused++;
-    if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_ADDR_LO32, &lo))) refused++;
-    if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_ADDR_HI32, &hi))) refused++;
+    if (Device != NULL && Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_STATUS, &status))) refused++;
+        if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_ADDR_LO32, &lo))) refused++;
+        if (!NT_SUCCESS(MmioRead(Device, BC250_REG_GC_GCVM_L2_PROTECTION_FAULT_ADDR_HI32, &hi))) refused++;
+    } else {
+        refused = 3;
+    }
     latched = (((ULONGLONG)hi << 32) | lo) << 12;        // the registers hold the page frame, not the byte
     GuardLog("ih: GPU FAULT va 0x%llX vmid %lu %s %s ring 0x%lX src 0x%lX src1 0x%lX, %lu in the second before, "
              "%llu total, burst %lu",
@@ -177,8 +181,9 @@ static void IhFaultReport(_In_ const BC250_DEVICE* Device, _In_ const BC250_IH_F
     // KMD214: with the VMID pool a VMID belongs to one root only for a while, so the VMID alone no longer names
     // the process. Who held the vector's VMID, and the latch's when it differs (gfx.c, from the table and the
     // history of retired tenancies).
-    GfxVmidReport(Device, "ih: GPU FAULT vector", (ULONG)Fault->VmId);
-    if (refused == 0 && BC250_GCVM_FAULT_VMID(status) != (ULONG)Fault->VmId)
+    if (Device != NULL)
+        GfxVmidReport(Device, "ih: GPU FAULT vector", (ULONG)Fault->VmId);
+    if (Device != NULL && refused == 0 && BC250_GCVM_FAULT_VMID(status) != (ULONG)Fault->VmId)
         GfxVmidReport(Device, "ih: GPU FAULT latch", BC250_GCVM_FAULT_VMID(status));
 }
 

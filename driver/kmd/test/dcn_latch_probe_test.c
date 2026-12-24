@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "dcn_latch_probe.h"
+#include "display_backend.h"
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "flip_state.h"
@@ -23,6 +24,7 @@ typedef struct {
 #define D3DKMDT_FREQUENCY_NOTSPECIFIED 0xfffffffful
 typedef struct _BC250_DEVICE {
     void *Mmio, *RuntimeFramebuffer;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     BOOLEAN VidPnFlipEnabled,VramEnabled,DcnWriteEnabled,RuntimePostValid;
     LONG RetainedPowerPhase,RuntimeDisplayChanged;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;
@@ -176,6 +178,7 @@ static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG card,ULONG pitch,
 static void Setup(BC250_DEVICE *d)
 {
     memset(d,0,sizeof(*d));d->Mmio=d;d->RuntimeFramebuffer=d;
+    d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;
     d->RuntimePost=d->Post;d->RuntimePostValid=1;
     d->InheritedSignalValid=1;d->InheritedSignal.ScanLineOrdering=D3DDDI_VSSLO_PROGRESSIVE;
@@ -417,6 +420,10 @@ int main(int argc,char** argv)
     Setup(&d);CHECK(DcnLatchProbe(NULL,0,&r)==r.Status && !NT_SUCCESS(r.Status));
     Setup(&d);CHECK(DcnLatchProbe(&d,Bc250LatchArmCount,&r)==r.Status && !NT_SUCCESS(r.Status));
     Setup(&d);CHECK(DcnLatchProbe(&d,0,NULL)==STATUS_INVALID_PARAMETER);
+    Setup(&d);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+    CHECK(DcnLatchProbe(&d,0,&r)==STATUS_NOT_SUPPORTED && r.Status==STATUS_NOT_SUPPORTED && !reads && !writes && !programs && !ended);
+    Setup(&d);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    CHECK(DcnLatchProbe(&d,0,&r)==STATUS_NOT_SUPPORTED && r.Status==STATUS_NOT_SUPPORTED && !reads && !writes && !programs && !ended);
     printf("latch probe: %u checks, %u failures (software H1/H2 and fault injection only)\n",checks,fails);
     return fails?1:0;
 }

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include "bc250kmd_escape.h"
 #include "display_io.h"
+#include "display_backend.h"
 #include "power_phase.h"
 typedef unsigned char BOOLEAN;
 typedef unsigned long ULONG;
@@ -22,6 +23,7 @@ typedef unsigned char KIRQL;
 #define STATUS_DEVICE_BUSY ((NTSTATUS)0x80000011L)
 #define STATUS_DEVICE_DATA_ERROR ((NTSTATUS)0xc000009cL)
 #define STATUS_IO_DEVICE_ERROR ((NTSTATUS)0xc0000185L)
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xc00000bbL)
 #define NT_SUCCESS(x) ((NTSTATUS)(x) >= 0)
 #define RtlZeroMemory(p,n) memset(p,0,n)
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
@@ -53,6 +55,7 @@ typedef struct {
 } BC250_CONNECTOR;
 typedef struct {
     BC250_CONNECTOR Connector;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     BOOLEAN FullWddm;
     ULONG DisplayStart;
     /* The dispatcher fixture includes this helper fixture and uses these fields. */
@@ -123,6 +126,7 @@ static NTSTATUS ConnectionChangeReportMonitor(BC250_DEVICE* d,ULONG targetId,BOO
 static void Reset(BC250_DEVICE* d,BC250_ESCAPE_CONNECTOR_REPLUG_DATA* p)
 {
     memset(d,0,sizeof(*d));memset(p,0,sizeof(*p));
+    d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d->FullWddm=TRUE;d->Connector.Running=d->Connector.Enabled=1;
     d->Connector.Generation=19;d->Connector.WorkItem=d;d->Connector.Idle=1;
     d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbQueueDpc=Queue;d->Dxgk.DxgkCbIndicateChildStatus=MockIndicateChildStatus;
@@ -172,6 +176,14 @@ int main(void)
     Reset(&d,&p);Irql=2;generation=99;queued=TRUE;
     CHECK(ConnectorReplug(&d,&generation,&queued)==STATUS_INVALID_DEVICE_STATE);
     CHECK(!generation && !queued && !Queues);
+    /* Non-DCN-2.01 backends and NULL device refuse replug with STATUS_NOT_SUPPORTED and zero DPC queues. */
+    Reset(&d,&p);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;Refused(&d,&p,flags.Value,STATUS_NOT_SUPPORTED);
+    Reset(&d,&p);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;Refused(&d,&p,flags.Value,STATUS_NOT_SUPPORTED);
+    Reset(&d,&p);generation=99;queued=TRUE;
+    CHECK(ConnectorReplug(NULL,&generation,&queued)==STATUS_NOT_SUPPORTED);
+    CHECK(!generation && !queued && !Queues);
+    CHECK(ConnectorReplug(&d,NULL,&queued)==STATUS_INVALID_PARAMETER && !Queues);
+    CHECK(ConnectorReplug(&d,&generation,NULL)==STATUS_INVALID_PARAMETER && !Queues);
     Reset(&d,&p);ConnectorReplugEscape(&d,&p,flags.Value);d.Connector.Running=0;ConnectorDpc(&d);
     CHECK(Queues==1 && WorkQueues==0); // Stop wins after the request, before its DPC.
     /* BD-195: a failed disable re-arms the worker at most CONNECTOR_DISABLE_REARMS (3) times for one generation. A new

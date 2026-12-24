@@ -76,14 +76,22 @@ typedef struct { USHORT Version, Revision; ULONG Count; CM_PARTIAL_RESOURCE_DESC
 typedef struct { int InterfaceType; ULONG BusNumber; CM_PARTIAL_RESOURCE_LIST PartialResourceList; } CM_FULL_RESOURCE_DESCRIPTOR;
 typedef struct { ULONG Count; CM_FULL_RESOURCE_DESCRIPTOR List[1]; } CM_RESOURCE_LIST, *PCM_RESOURCE_LIST;
 
+typedef struct _BC250_CONNECTOR {
+    volatile LONG Running, Enabled, Suspended;
+    volatile LONG Refusals, Interrupts, Generation, Pending, RxInterrupts, RxPending;
+    struct { unsigned Events; } Hpd;
+} BC250_CONNECTOR;
+
 typedef struct _BC250_DEVICE {
     struct {
         HANDLE DeviceHandle;
         NTSTATUS (*DxgkCbReadDeviceSpace)(HANDLE, ULONG, PVOID, ULONG, ULONG, PULONG);
+        BOOLEAN (*DxgkCbQueueDpc)(HANDLE);
     } Dxgk;
     struct { PCM_RESOURCE_LIST TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    BC250_CONNECTOR Connector;
     volatile ULONG* Mmio;
     ULONG MmioLength;
     BOOLEAN MmioWriteEnabled;
@@ -1386,11 +1394,23 @@ static BOOLEAN GfxFenceObserved(const BC250_DEVICE* Device, ULONG* Value)
     return TRUE;
 }
 static void GfxVmidReport(const BC250_DEVICE* Device, const char* Tag, ULONG Vmid)
-{ (void)Device; (void)Tag; (void)Vmid; diagVmidReports++; }
+{ CHECK(Device != NULL); (void)Tag; (void)Vmid; diagVmidReports++; }
 static BOOLEAN GfxPagingSlots(const BC250_DEVICE* Device, ULONG* Fence, ULONG* Marker)
 { (void)Device; diagPagingSlotCalls++; *Fence = 1u; *Marker = 2u; return TRUE; }
+static unsigned diagHpdCalls, diagDpcQueues;
+static LONG ReadAtomic(volatile LONG* p) { return *p; }
+static int Bc250HpdInterrupt(void* hpd, int* sense, int* rx)
+{
+    (void)hpd;
+    diagHpdCalls++;
+    *sense = 1;
+    *rx = 0;
+    return 1;
+}
+static BOOLEAN DiagMockQueueDpc(HANDLE h) { (void)h; diagDpcQueues++; return TRUE; }
 #define MmioRead DiagMockMmioRead
 /* ACTUAL_WDDM_DIAG_GUARDS */
+/* ACTUAL_ESCAPE_ISR_GUARDS */
 #undef MmioRead
 
 static void TestWddmGc1013DiagGuards(void)
@@ -1468,6 +1488,76 @@ static void TestWddmGc1013DiagGuards(void)
     CHECK(diagMmioReads == 0u);
 }
 
+static void TestEscapeAndIsrMultiGpuGuards(void)
+{
+    static const BC250_DEVICE_PROFILE phx = {
+        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", "gc_11_0_1",
+        BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_NONE,
+        1u, 1u, 6u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_TABLE, 44u, 1u
+    };
+    BC250_DEVICE cyanDev, phxDev, nullProfDev, dcn314Dev;
+    BC250_IH_FAULT_STATE fault;
+
+    memset(&cyanDev, 0, sizeof(cyanDev));
+    memset(&phxDev, 0, sizeof(phxDev));
+    memset(&nullProfDev, 0, sizeof(nullProfDev));
+    memset(&dcn314Dev, 0, sizeof(dcn314Dev));
+    memset(&fault, 0, sizeof(fault));
+    cyanDev.Profile = &g_Bc250DeviceProfiles[0];
+    cyanDev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    cyanDev.Connector.Running = 1;
+    cyanDev.Connector.Enabled = 1;
+    cyanDev.Connector.Hpd.Events = 1u;
+    cyanDev.Dxgk.DxgkCbQueueDpc = DiagMockQueueDpc;
+    phxDev.Profile = &phx;
+    phxDev.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    phxDev.Connector.Running = 1;
+    phxDev.Connector.Enabled = 1;
+    phxDev.Connector.Hpd.Events = 1u;
+    phxDev.Dxgk.DxgkCbQueueDpc = DiagMockQueueDpc;
+    dcn314Dev.Profile = &phx;
+    dcn314Dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    dcn314Dev.Connector.Running = 1;
+    dcn314Dev.Connector.Enabled = 1;
+    dcn314Dev.Connector.Hpd.Events = 1u;
+    dcn314Dev.Dxgk.DxgkCbQueueDpc = DiagMockQueueDpc;
+
+    /* 1. GfxTraceRlcState: 3 reads on GC 10.1.3; 0 reads on Phoenix / NULL profile / NULL device. */
+    diagMmioReads = 0;
+    GfxTraceRlcState(&cyanDev, "test");
+    CHECK(diagMmioReads == 3u);
+    diagMmioReads = 0;
+    GfxTraceRlcState(&phxDev, "test");
+    GfxTraceRlcState(&nullProfDev, "test");
+    GfxTraceRlcState(NULL, "test");
+    CHECK(diagMmioReads == 0u);
+
+    /* 2. IhFaultReport: 3 GCVM reads + latch VMID report on GC 10.1.3; 0 reads + vector-only VMID on Phoenix. */
+    fault.FirstVa = 0x12340000ull;
+    fault.VmId = 7u; /* differs from DiagMockMmioRead latch VMID */
+    diagMmioReads = diagVmidReports = 0;
+    IhFaultReport(&cyanDev, &fault);
+    CHECK(diagMmioReads == 3u && diagVmidReports == 2u);
+    diagMmioReads = diagVmidReports = 0;
+    IhFaultReport(&phxDev, &fault);
+    CHECK(diagMmioReads == 0u && diagVmidReports == 1u);
+    diagMmioReads = diagVmidReports = 0;
+    IhFaultReport(&nullProfDev, &fault);
+    CHECK(diagMmioReads == 0u && diagVmidReports == 1u);
+    diagMmioReads = diagVmidReports = 0;
+    IhFaultReport(NULL, &fault);
+    CHECK(diagMmioReads == 0u && diagVmidReports == 0u);
+
+    /* 3. ConnectorInterrupt: runs HPD ISR on DCN 2.01; returns FALSE with 0 HPD/DPC calls on NONE/DCN 3.1.4/NULL. */
+    diagHpdCalls = diagDpcQueues = 0;
+    CHECK(ConnectorInterrupt(&cyanDev) == TRUE && diagHpdCalls == 1u && diagDpcQueues == 1u);
+    diagHpdCalls = diagDpcQueues = 0;
+    CHECK(ConnectorInterrupt(&phxDev) == FALSE && diagHpdCalls == 0u && diagDpcQueues == 0u);
+    CHECK(ConnectorInterrupt(&dcn314Dev) == FALSE && diagHpdCalls == 0u && diagDpcQueues == 0u);
+    CHECK(ConnectorInterrupt(NULL) == FALSE && diagHpdCalls == 0u && diagDpcQueues == 0u);
+}
+
 int main(void)
 {
     TestBar5();
@@ -1482,6 +1572,7 @@ int main(void)
     TestCyanSkillfishMmioGuards();
     TestWddm29ApertureAndGfxGuards();
     TestWddmGc1013DiagGuards();
+    TestEscapeAndIsrMultiGpuGuards();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

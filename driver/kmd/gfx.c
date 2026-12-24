@@ -555,8 +555,10 @@ static int RunEngineStage(BC250_DEVICE* Device, struct amdgpu_device* Adev, ULON
 void GfxTraceRlcState(_In_ const BC250_DEVICE* Device, _In_ const char* Phase)
 {
     ULONG control=0, status2=0;
-    NTSTATUS controlStatus=MmioRead(Device,BC250_REG_GC_RLC_CNTL,&control);
-    NTSTATUS busyStatus=MmioRead(Device,BC250_REG_GC_GRBM_STATUS2,&status2);
+    NTSTATUS controlStatus, busyStatus;
+    if (Device == NULL || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return;
+    controlStatus=MmioRead(Device,BC250_REG_GC_RLC_CNTL,&control);
+    busyStatus=MmioRead(Device,BC250_REG_GC_GRBM_STATUS2,&status2);
     GuardLog("gfx: RLC %s CNTL 0x%08X read 0x%08X STATUS2 0x%08X read 0x%08X",
              Phase,control,(ULONG)controlStatus,status2,(ULONG)busyStatus);
     // AMD gfx_v10_0_soft_reset also classifies CP/GFX from GRBM_STATUS.
@@ -1873,8 +1875,10 @@ NTSTATUS GfxCaptureWaves(BC250_DEVICE* Device, BC250_WAVE_SNAPSHOT* Snapshot)
     ULONG savedIndex = 0;
     BOOLEAN indexSaved = FALSE, captureOwned = FALSE, broadcastRestored = TRUE;
     NTSTATUS status = STATUS_DEVICE_NOT_READY, cleanup;
-    BC250_WAVE_HEADER* h = &Snapshot->Header;
+    BC250_WAVE_HEADER* h;
 
+    if (Snapshot == NULL) return STATUS_INVALID_PARAMETER;
+    h = &Snapshot->Header;
     h->AbiVersion = BC250_WAVE_ABI_VERSION;
     h->DriverVersion = BC250_KMD_VERSION;
     h->Bytes = sizeof(*h);
@@ -1884,6 +1888,11 @@ NTSTATUS GfxCaptureWaves(BC250_DEVICE* Device, BC250_WAVE_SNAPSHOT* Snapshot)
         h->EndTime100ns = h->StartTime100ns;
         h->Result = STATUS_INVALID_DEVICE_STATE;
         return STATUS_INVALID_DEVICE_STATE;
+    }
+    if (Device == NULL || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        h->EndTime100ns = h->StartTime100ns;
+        h->Result = STATUS_NOT_SUPPORTED;
+        return STATUS_NOT_SUPPORTED;
     }
     // Lifecycle takes these in this order, exclusively for GFX teardown. GartLock
     // also excludes the SQ_CMD kill, the other shim sequences and selector users.

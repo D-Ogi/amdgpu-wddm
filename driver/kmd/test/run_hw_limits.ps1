@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard', 'wddm-timeout-snapshot-guard', 'wddm-paging-timeout-guard', 'wddm-submit-progress-guard', 'wddm-adapter-sample-guard')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard', 'wddm-timeout-snapshot-guard', 'wddm-paging-timeout-guard', 'wddm-submit-progress-guard', 'wddm-adapter-sample-guard', 'gfx-trace-rlc-guard', 'ih-fault-report-guard', 'connector-interrupt-guard')]
     [string]$Mutation = 'none'
 )
 
@@ -471,6 +471,11 @@ $wddmPagingTimeoutFn = (Body "$repo/driver/kmd/wddm.c" 'WddmPagingTimeoutSnapsho
 $wddmAdapterSampleSlice = SliceBetween $wddmDiagRaw 'static const ULONG g_AdapterWitnessRegisters[BC250_ADAPTER_SAMPLE_REGISTERS] = {' 'static ULONG WddmAdapterKill('
 $wddmDiagProd = "$wddmTimeoutSlice`n$wddmProgressFn`n$wddmPagingTimeoutFn`n$wddmAdapterSampleSlice"
 
+$gfxTraceRlcFn = (Body "$repo/driver/kmd/gfx.c" 'GfxTraceRlcState') -join "`n"
+$ihFaultReportFn = (Body "$repo/driver/kmd/ih.c" 'IhFaultReport') -join "`n"
+$connectorInterruptFn = (Body "$repo/driver/kmd/connector.c" 'ConnectorInterrupt') -join "`n"
+$escapeIsrProd = "$gfxTraceRlcFn`n$ihFaultReportFn`n$connectorInterruptFn"
+
 switch ($Mutation) {
     'bar2' { $doorbellBar = Edit $doorbellBar 'Bc250DoorbellLengthValid(d->u.Memory.Length)' '(d->u.Memory.Length == BC250_DOORBELL_LENGTH)' }
     'rlc-v24' {
@@ -550,6 +555,15 @@ switch ($Mutation) {
     'wddm-adapter-sample-guard' {
         $wddmDiagProd = Edit $wddmDiagProd 'if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return;' 'if (!Device) return;'
     }
+    'gfx-trace-rlc-guard' {
+        $escapeIsrProd = Edit $escapeIsrProd 'if (Device == NULL || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return;' 'if (Device == NULL) return;'
+    }
+    'ih-fault-report-guard' {
+        $escapeIsrProd = Edit $escapeIsrProd 'if (Device != NULL && Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {' 'if (Device != NULL) {'
+    }
+    'connector-interrupt-guard' {
+        $escapeIsrProd = Edit $escapeIsrProd 'if (Device == NULL || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;' 'if (Device == NULL) return FALSE;'
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -562,6 +576,7 @@ $template = Edit $template '/* ACTUAL_CLOCK_TSC */' $clockTscProd
 $template = Edit $template '/* ACTUAL_CYAN_MMIO */' $cyanMmioProd
 $template = Edit $template '/* ACTUAL_APERTURE_IOMMU */' $apertureIommuProd
 $template = Edit $template '/* ACTUAL_WDDM_DIAG_GUARDS */' $wddmDiagProd
+$template = Edit $template '/* ACTUAL_ESCAPE_ISR_GUARDS */' $escapeIsrProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)

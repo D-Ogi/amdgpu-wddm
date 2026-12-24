@@ -541,12 +541,15 @@ static void DebounceDpc(PKDPC Dpc, PVOID Context, PVOID Arg1, PVOID Arg2)
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 NTSTATUS ConnectorReplug(BC250_DEVICE* Device, ULONG* Generation, BOOLEAN* DpcQueued)
 {
-    BC250_CONNECTOR* c = &Device->Connector;
+    BC250_CONNECTOR* c;
     KIRQL irql;
     NTSTATUS status = STATUS_DEVICE_NOT_READY;
+    if (Generation == NULL || DpcQueued == NULL) return STATUS_INVALID_PARAMETER;
     *Generation = 0;
     *DpcQueued = FALSE;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    if (Device == NULL || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    c = &Device->Connector;
     // Same admission lock as ConnectorDrain. Queue before releasing it, so stop
     // cannot finish its DPC drain and then receive this request. No MMIO or
     // operation mutex here: the existing PASSIVE worker owns disable/discovery.
@@ -567,8 +570,10 @@ NTSTATUS ConnectorReplug(BC250_DEVICE* Device, ULONG* Generation, BOOLEAN* DpcQu
 
 BOOLEAN ConnectorInterrupt(BC250_DEVICE* Device)
 {
-    BC250_CONNECTOR* c = &Device->Connector;
+    BC250_CONNECTOR* c;
     int sense, rx, handled;
+    if (Device == NULL || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
+    c = &Device->Connector;
     if (!ReadAtomic(&c->Running) || !ReadAtomic(&c->Enabled) || ReadAtomic(&c->Suspended)) return FALSE;
     handled = Bc250HpdInterrupt(&c->Hpd, &sense, &rx);
     if (handled <= 0) {

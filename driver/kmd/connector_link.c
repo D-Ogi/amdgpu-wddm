@@ -2810,16 +2810,18 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
 {
     D3DDDI_ESCAPEFLAGS swFlags={0},hwFlags={0};
     BC250_ESCAPE_CEC reply;
-    const ULONG abi=Data->AbiVersion;
-    const ULONG op=Data->Op;
-    const ULONG inLa=Data->LogicalAddrMask;
-    const ULONG inCfg=Data->ConfigFlags;
-    const ULONG inRetries=Data->TxRetries;
-    const ULONG inLen=Data->MsgLen;
-    const ULONG inRes0=Data->Reserved[0];
-    const ULONG inRes1=Data->Reserved[1];
+    ULONG abi,op,inLa,inCfg,inRetries,inLen,inRes0,inRes1;
     UCHAR inMsg[BC250_CEC_MAX_MSG_BYTES];
     BOOLEAN isSwOp,isHwOp;
+    if(!Data) return;
+    abi=Data->AbiVersion;
+    op=Data->Op;
+    inLa=Data->LogicalAddrMask;
+    inCfg=Data->ConfigFlags;
+    inRetries=Data->TxRetries;
+    inLen=Data->MsgLen;
+    inRes0=Data->Reserved[0];
+    inRes1=Data->Reserved[1];
     RtlCopyMemory(inMsg,Data->Msg,sizeof(inMsg));
 
     // Build the full reply in a nonpaged stack local so Data (Escape->pPrivateDriverData,
@@ -2835,6 +2837,7 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
     reply.PhysAddr=BC250_CEC_PHYS_INVALID;
     reply.TxStatus=BC250_CEC_TX_NONE;
 
+    if(!Device) {*Data=reply;return;}
     if(abi!=BC250_CEC_ABI || (inRes0 | inRes1)!=0u) {*Data=reply;return;}
     isSwOp=(op==BC250_CEC_OP_QUERY_INFO || op==BC250_CEC_OP_POP_RX)?TRUE:FALSE;
     isHwOp=(op==BC250_CEC_OP_SET_CONFIG || op==BC250_CEC_OP_TRANSMIT)?TRUE:FALSE;
@@ -2888,6 +2891,11 @@ void ConnectorCecRequest(BC250_DEVICE* Device,BC250_ESCAPE_CEC* Data,BOOLEAN Adm
         if(!(inCfg & BC250_CEC_CFG_ENABLE) && (inCfg & BC250_CEC_CFG_SNOOPING)) {*Data=reply;return;}
     } else {
         if(inLen==0u || inLen>BC250_CEC_MAX_MSG_BYTES) {*Data=reply;return;}
+    }
+    if(!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        reply.NtStatus=(ULONG)STATUS_NOT_SUPPORTED;
+        *Data=reply;
+        return;
     }
 
     {

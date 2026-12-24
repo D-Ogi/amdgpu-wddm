@@ -267,6 +267,9 @@ long DcnLatchProbe(BC250_DEVICE* Device, unsigned long Arm, BC250_LATCH_PROBE_RE
     if (!Device || Arm>=Bc250LatchArmCount || KeGetCurrentIrql()!=PASSIVE_LEVEL) {
         Result->Status=STATUS_INVALID_PARAMETER;return Result->Status;
     }
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        Result->Status=STATUS_NOT_SUPPORTED;return Result->Status;
+    }
     RtlZeroMemory(&c,sizeof(c));c.Device=Device;c.Result=Result;c.Io.Context=Device;c.Io.Read=LatchRead;
     c.Start=KeQueryPerformanceCounter(&frequency).QuadPart;c.Frequency=frequency.QuadPart;
     if (c.Frequency<=0 || c.Frequency>MAXLONGLONG/500) {
