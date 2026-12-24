@@ -1280,6 +1280,17 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='wddm29-iommu-bridge-above-44bit';s='driver\kmd\test\run_wddm29_iommu_bridge.ps1';a=@('-Root',$Workspace,'-AllowAbove44BitIova');Fails=$true}
   @{n='wddm29-iommu-bridge-valid-zero-unmap';s='driver\kmd\test\run_wddm29_iommu_bridge.ps1';a=@('-Root',$Workspace,'-ValidUnmapZeroDummy');Fails=$true}
   @{n='wddm29-iommu-bridge-allow-uninit';s='driver\kmd\test\run_wddm29_iommu_bridge.ps1';a=@('-Root',$Workspace,'-AllowUninitState');Fails=$true}
+  @{n='phoenix-power-bridge';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-power-bridge-allow-d1d2';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowD1D2State');Fails=$true}
+  @{n='phoenix-power-bridge-hib-to-d3';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-MapHibernateToD3');Fails=$true}
+  @{n='phoenix-power-bridge-poison-resume';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowResumeWhenPoisoned');Fails=$true}
+  @{n='phoenix-power-bridge-tdr-in-d3';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowTdrInD3');Fails=$true}
+  @{n='phoenix-power-bridge-skip-s0ix-verify';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-SkipS0ixPowerVerify');Fails=$true}
+  @{n='phoenix-power-bridge-iommu-work';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowWorkDuringIommu');Fails=$true}
+  @{n='phoenix-power-bridge-clear-d3-fail';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-ClearD3FenceOnFail');Fails=$true}
+  @{n='phoenix-power-bridge-gc-mmio-gfxoff';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowGcMmioInGfxOff');Fails=$true}
+  @{n='phoenix-power-bridge-skip-sync-started';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-SkipSyncStartedCheck');Fails=$true}
+  @{n='phoenix-power-bridge-gc-mmio-poisoned';s='driver\kmd\test\run_phoenix_power_bridge.ps1';a=@('-Root',$Workspace,'-AllowGcMmioWhenPoisoned');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}
