@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "c0292ca30009334ff3b93cfdaf20d3a2cfc68da8",
+ "head": "639c5751044bea11a065cdc3bc6a16c35ec5706f",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5760,
+  "ours": 5763,
   "mixed": 79,
   "foreign": 120
  },
@@ -3705,6 +3705,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_host_ops_bridge.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_inventory_bridge.h": {
    "state": "tracked",
    "class": "ours",
@@ -5052,6 +5057,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_host_ops_bridge_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_inventory_bridge_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5648,6 +5658,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_caps_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_host_ops_bridge.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

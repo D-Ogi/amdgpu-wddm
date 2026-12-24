@@ -1262,6 +1262,15 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-irq-bridge-stop-on-more-data';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-StopOnMoreData');Fails=$true}
   @{n='phoenix-irq-bridge-ignore-stale-epoch';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-IgnoreStaleEpoch');Fails=$true}
   @{n='phoenix-irq-bridge-skip-desync-check';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-SkipDesyncCheck');Fails=$true}
+  @{n='phoenix-host-ops-bridge';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-host-ops-bridge-accept-positive-err';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-AcceptPositiveError');Fails=$true}
+  @{n='phoenix-host-ops-bridge-skip-quarantine-poison';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-SkipQuarantinePoison');Fails=$true}
+  @{n='phoenix-host-ops-bridge-allow-asym-bo';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-AllowAsymmetricBoPair');Fails=$true}
+  @{n='phoenix-host-ops-bridge-skip-recover-gart';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-SkipRecoverGartCheck');Fails=$true}
+  @{n='phoenix-host-ops-bridge-ignore-vcn-gate';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-IgnoreVcnGate');Fails=$true}
+  @{n='phoenix-host-ops-bridge-skip-reserved';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-SkipReservedOverlap');Fails=$true}
+  @{n='phoenix-host-ops-bridge-allow-premature-disarm';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-AllowPrematureDisarm');Fails=$true}
+  @{n='phoenix-host-ops-bridge-drain-unhalted';s='driver\kmd\test\run_phoenix_host_ops_bridge.ps1';a=@('-Root',$Workspace,'-DrainWithoutGpuHalt');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}
