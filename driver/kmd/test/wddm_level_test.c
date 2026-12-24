@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include "wddm_level.h"
 #include "dcn_caps.h"
+#include "display_backend.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -145,6 +146,18 @@ int main(int argc, char** argv)
         CHECK(Bc250DcnCapsSetTimingsCap21(&rowNone));
         CHECK(!Bc250DcnCapsSetTimingsCap21(&rowWitness));
         CHECK(!Bc250DcnCapsSetTimingsCap21(&rowProven));
+        /* Display-backend coupling: a render-only adapter (NONE) NEVER clamps to WDDM 2.1 even if a row says NONE,
+         * whereas display backends (DCN_2_01, DCN_3_1_4) obey the row's SetTimings gate. */
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_NONE, &rowNone));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_NONE, &rowProven));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_NONE, NULL));
+        CHECK(Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, &rowNone));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, &rowWitness));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, &rowProven));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, NULL));
+        CHECK(Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_3_1_4, &rowNone));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_3_1_4, &rowProven));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_3_1_4, NULL));
         /* Bc250WddmLevelCap lowers a level above 2.1 with clamp display-ip, and leaves 2.0/2.1 untouched. */
         r = Bc250WddmLevelResolve(0, 0, BC250_WDDM_LEVEL_DEFAULT, IFACE_29, OS_22631);
         Bc250WddmLevelCap(&r, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);

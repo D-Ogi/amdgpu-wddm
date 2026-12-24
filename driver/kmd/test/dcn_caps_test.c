@@ -3,7 +3,10 @@
 // Host test of per-IP display capabilities and promotion gates in dcn_caps.h.
 // Compiled in both release and lab flavours (with/without AMDGPU_WDDM_LAB_FLAVOUR).
 #include <stdio.h>
+#include <string.h>
 #include "../dcn_caps.h"
+#include "../device_profile.h"
+#include "../display_backend.h"
 
 static unsigned g_checks, g_failures;
 #define CHECK(x) do { ++g_checks; if (!(x)) { ++g_failures; fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #x); } } while (0)
@@ -105,6 +108,51 @@ int main(void)
     CHECK(Bc250DcnCapsVrr(&synth));
     synth.DrrArch = BC250_DCN_DRR_NONE;
     CHECK(!Bc250DcnCapsVrr(&synth));
+
+    // Explicit 3-state DisplayBackend selection and WDDM 2.1 clamp decoupling.
+    {
+        const BC250_PCI_IDENTITY bc250Id = { 0x1002u, 0x13FEu, 0u, 0u };
+        const BC250_DEVICE_PROFILE* bc250 = Bc250DeviceProfileMatch(
+            g_Bc250DeviceProfiles,
+            (unsigned)(sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0])),
+            &bc250Id);
+        BC250_DEVICE_PROFILE renderOnly;
+        BC250_DCN_CAPS noSetTimings = *c;
+        noSetTimings.SetTimings = BC250_DCN_SET_TIMINGS_NONE;
+
+        CHECK(bc250 != 0);
+        CHECK(Bc250DisplayBackendSelect((unsigned)bc250->DisplayRoute, c) == BC250_DISPLAY_BACKEND_DCN_2_01);
+        CHECK(Bc250DisplayBackendSelect(0u, c) == BC250_DISPLAY_BACKEND_NONE);
+        CHECK(Bc250DisplayBackendSelect((unsigned)bc250->DisplayRoute, 0) == BC250_DISPLAY_BACKEND_NONE);
+        renderOnly = *bc250;
+        renderOnly.DisplayRoute = BC250_DISPLAY_NONE;
+        CHECK(Bc250DisplayBackendSelect((unsigned)renderOnly.DisplayRoute, c) == BC250_DISPLAY_BACKEND_NONE);
+        synth = *c;
+        synth.Version = BC250_DCN_NONE;
+        CHECK(Bc250DisplayBackendSelect((unsigned)bc250->DisplayRoute, &synth) == BC250_DISPLAY_BACKEND_NONE);
+
+        CHECK(!Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND_NONE));
+        CHECK(Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND_DCN_2_01));
+        CHECK(Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND_DCN_3_1_4));
+
+        CHECK(!Bc250DisplayBackendAllowsDcn201(BC250_DISPLAY_BACKEND_NONE));
+        CHECK(Bc250DisplayBackendAllowsDcn201(BC250_DISPLAY_BACKEND_DCN_2_01));
+        CHECK(!Bc250DisplayBackendAllowsDcn201(BC250_DISPLAY_BACKEND_DCN_3_1_4));
+
+        // Render-only (NONE) NEVER clamps WDDM 2.9 to 2.1, even if a display row marks SetTimings NONE.
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_NONE, &noSetTimings));
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_NONE, 0));
+        // Active display backend with SetTimings == PROVEN stays uncapped (WDDM 2.9).
+        CHECK(!Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, c));
+        // Active display backend with SetTimings == NONE still clamps to WDDM 2.1.
+        CHECK(Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_2_01, &noSetTimings));
+        CHECK(Bc250DisplayBackendShouldCapWddm21(BC250_DISPLAY_BACKEND_DCN_3_1_4, &noSetTimings));
+
+        CHECK(strcmp(Bc250DisplayBackendName(BC250_DISPLAY_BACKEND_NONE), "none") == 0);
+        CHECK(strcmp(Bc250DisplayBackendName(BC250_DISPLAY_BACKEND_DCN_2_01), "dcn-2.01") == 0);
+        CHECK(strcmp(Bc250DisplayBackendName(BC250_DISPLAY_BACKEND_DCN_3_1_4), "dcn-3.1.4") == 0);
+        CHECK(strcmp(Bc250DisplayBackendName((BC250_DISPLAY_BACKEND)99), "unknown") == 0);
+    }
 
     printf("dcn_caps_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

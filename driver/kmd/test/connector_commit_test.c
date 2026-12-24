@@ -113,6 +113,7 @@ typedef struct {
     NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
     NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
 } DXGK_VIDPN_INTERFACE;
+#include "dcn_caps.h"
 /* The fields of the device that the commit of the connector route reads or writes. */
 typedef struct _BC250_DEVICE {
     struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;
@@ -124,9 +125,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG CommitBlankPending;
     LONG CommitPowerOnly,CommitPowerCalls;
     ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation,PciId,WddmLevel;
+    const BC250_DCN_CAPS* DcnCaps;
 } BC250_DEVICE;
 #include "edid.h"
-#include "dcn_caps.h"
 #include "wire_format.h"
 #include "dcn_scale.h"
 #include "display_modes.h"
@@ -359,6 +360,7 @@ static void Reset(void)
     memset(&d,0,sizeof(d));memset(&call,0,sizeof(call));memset(&sink,0,sizeof(sink));
     d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;d.FullWddm=1;d.ComposedSourceModes=1;d.DcnPlaneFormats=1;d.VidPnFlipEnabled=1;
     d.CommittedSourceFormat=21;d.CommittedSourceWidth=640;d.CommittedSourceHeight=480;d.Rotation=D3DKMDT_VPPR_IDENTITY;
+    d.DcnCaps=&Bc250DcnCaps201;
     call.hFunctionalVidPn=&vidpnHandle;
     sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
     t[0].PixelClockKhz=148500;t[0].HActive=1920;t[0].HBlank=280;t[0].VActive=1080;t[0].VBlank=45;

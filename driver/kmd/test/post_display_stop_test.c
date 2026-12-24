@@ -9,6 +9,7 @@
 /* Plain integers, and the runner's include path holds driver\kmd: the count of the refusal
  * classes that the extracted WddmStop walks. */
 #include "gdi_render.h"
+#include "display_backend.h"
 typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef unsigned UINT;
@@ -82,6 +83,8 @@ typedef struct _BC250_DEVICE {
     size_t RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
     volatile long ApertureOffered;
+    BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
 } BC250_DEVICE;
 #include "connector_handoff.h"
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
@@ -253,6 +256,7 @@ static void init(BC250_DEVICE*d,BC250_WDDM*w,BC250_WDDM_OBJECT*o)
     memset(&handoffModel,0,sizeof(handoffModel));memset(logLines,0,sizeof(logLines));logCount=keptThrough=healthLocks=0;
     d->Wddm=w;d->Framebuffer=post;d->FramebufferLength=sizeof(post);d->FullWddm=1;d->DcnVsyncArmed=1;w->VSyncArmed=1;d->Started=1;
     d->StartVisibilityPending=1;
+    d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->DcnCaps=&Bc250DcnCaps201;
     ownerIdentity=&ownedPdo;d->PhysicalDeviceObject=&ownedPdo;d->Smu.BoardAllowed=d->Hwmon.BoardAllowed=TRUE;
     /* A start that observes the clock passively, and the two tiers it may hold: the unbind clears all three. */
     d->Smu.PassiveClock=1;d->Smu.OcTier=2;d->Smu.WideUv=1;d->OcTier=2;
@@ -278,6 +282,7 @@ int main(void)
     CHECK(info.Width==1920 && info.Height==1200 && info.Pitch==7680 && info.PhysicAddress.QuadPart==d.Post.PhysicAddress.QuadPart && info.TargetId==BC250_CHILD_UID);
     CHECK(d.PostDisplayStopAttempted && d.PostDisplayStopStatus==STATUS_SUCCESS);
     CHECK(postIs(0) && releases==1 && d.StopDone);  /* WDDM 1.2: black before the visible handover; BD-090 give-back */
+    CHECK(d.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && d.DcnCaps == NULL);
     /* BD-090, the self-check: the release names what it handed back, and the stop keeps that line too. */
     CHECK(handoffModel.calls==1 && healthLocks==0);
     CHECK(logged("post-display release: target 2424833 started 1 runtime changed 0 valid 0"));
@@ -337,6 +342,7 @@ int main(void)
         CHECK(Bc250StopDeviceAndReleasePostDisplayOwnership(i==3?NULL:&d,BC250_CHILD_UID,&info)==STATUS_DEVICE_NOT_READY);
         CHECK(model.smu==0 && model.joined==0 && model.restores==0 && model.unmaps==0 && model.objects==0 && model.hdmiStops==0);
         CHECK(d.Started && !d.StopDone && d.StartVisibilityPending==1 && d.Smu.BoardAllowed && d.Hwmon.BoardAllowed && postIs(0xab));
+        CHECK(d.DisplayBackend == BC250_DISPLAY_BACKEND_DCN_2_01 && d.DcnCaps == &Bc250DcnCaps201);
         CHECK(info.Width==0 && info.Height==0 && info.Pitch==0 && info.PhysicAddress.QuadPart==0 && stopEpisodes==7);
         CHECK(handoffModel.calls==0 && logCount==0);   /* not this driver's device: no link touched, no line */
     }}

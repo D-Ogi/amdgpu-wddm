@@ -7,6 +7,7 @@
 #include <string.h>
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
+#include "display_backend.h"
 typedef int32_t NTSTATUS;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -26,6 +27,7 @@ typedef struct {
     struct { UINT Height; } Post,RuntimePost;
     BOOLEAN RuntimePostValid;
     volatile long CommittedVrrActive, CommittedVrrMaxVTotal;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     BC250_WDDM *Wddm;
 } BC250_DEVICE;
 static long InterlockedCompareExchange(volatile long* p,long v,long expected){long o=*p;if(o==expected)*p=v;return o;}
@@ -73,7 +75,7 @@ int main(void)
 {
     BC250_WDDM w={0};BC250_DEVICE d={0};DXGKARG_GETSCANLINE line={0};
     ULONGLONG observed,old,next;unsigned phase,i;
-    w.VSyncTargetId=0;d.Wddm=&w;d.Post.Height=1200;d.VidPnFlipEnabled=1;d.VramEnabled=1;d.Mmio=&model;
+    w.VSyncTargetId=0;d.Wddm=&w;d.Post.Height=1200;d.VidPnFlipEnabled=1;d.VramEnabled=1;d.Mmio=&model;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     // Exercise 8 and 12 GiB geometry and a high-dword address transition.
     d.VramPhysical.QuadPart=0x400000000ull;d.VramMcBase=0x800000000ull;
     for(i=0;i<2;i++){
@@ -134,6 +136,15 @@ int main(void)
     CHECK(!line.InVerticalBlank && line.ScanLine==1080 && d.Post.Height==1200);
     d.RuntimePostValid=FALSE;
     CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.ScanLine==600);
+    // Non-DCN-2.01 display backends fail closed with STATUS_NOT_SUPPORTED and zero MMIO reads.
+    {
+        unsigned reads_before = model.reads;
+        d.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+        CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
+        d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
+        d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    }
     printf("DCN observation: %u checks, %u failures\n",checks,failures);
     return failures?1:0;
 }

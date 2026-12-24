@@ -7,6 +7,7 @@
 #include "regs.generated.h"
 #include "dcn_2_0_1_sh_mask.h"
 #include "display_start.h"
+#include "display_backend.h"
 typedef unsigned long ULONG;
 typedef long LONG;
 typedef int32_t NTSTATUS;
@@ -42,6 +43,7 @@ typedef struct {struct {unsigned PathPowerTransition,PathPoweredOff;} Flags;} DX
 /* VISIBILITY_EVENT_TYPE */
 typedef struct {
     BC250_WDDM* Wddm;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     void *Mmio,*Framebuffer;size_t FramebufferLength;
     BOOLEAN DcnWriteEnabled,DcnBlanked,SourceVisible,VidPnFlipEnabled;
     volatile LONG StartVisibilityPending;
@@ -211,7 +213,7 @@ int main(void)
     BC250_DEVICE d={0};BC250_WDDM w={0};DXGKARG_SETVIDPNSOURCEVISIBILITY visible={0};
     ULONG fb[16],before[16];unsigned i,writes,arms;
     const ULONG other=OTG0_OTG_GLOBAL_SYNC_STATUS__VSTARTUP_INT_EN_MASK|OTG0_OTG_GLOBAL_SYNC_STATUS__VREADY_INT_EN_MASK;
-    d.Wddm=&w;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
+    d.Wddm=&w;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Mmio=&model;d.Framebuffer=fb;d.FramebufferLength=sizeof(fb);d.DcnWriteEnabled=TRUE;d.VidPnFlipEnabled=TRUE;d.SourceVisible=TRUE;
     d.Dxgk.DxgkCbSynchronizeExecution=MockSync;d.Dxgk.DxgkCbQueueDpc=MockQueue;
     model.sync=other|ALL_CLEAR;
     color_model.otg0=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;   // a running OTG unless a case says otherwise (BD-195)
@@ -522,6 +524,19 @@ int main(void)
         race_flip_on_blank_write=0;
         CHECK(model.sync_calls>syncs_before && !d.CommitBlankPending && d.DcnBlanked);
         CHECK((model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK)!=0);}
+        // Non-DCN-2.01 display backends fail closed with zero MMIO/sync calls.
+        {
+            unsigned syncs_before=model.sync_calls, writes_before=model.writes;
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);
+            CHECK(DcnSetVisibility(&d,FALSE)==STATUS_NOT_SUPPORTED && model.writes==writes_before);
+            model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);
+            CHECK(DcnSetVisibility(&d,FALSE)==STATUS_NOT_SUPPORTED && model.writes==writes_before);
+            model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+        }
     }
     printf("display visibility/sync: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -9,6 +9,7 @@
 #include "wave_snapshot.h"
 #include "../shim/include/bc250_hip_journal.h"
 #include "escape_commands.h"
+#include "display_backend.h"
 #define C_ASSERT(x) _Static_assert(x,#x)
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define RtlZeroMemory(p,n) memset(p,0,n)
@@ -21,7 +22,8 @@ typedef int BOOLEAN;
 typedef void* HANDLE;
 typedef struct {void* Mmio;int FullWddm;volatile long DcnSurfaceSequence;volatile long RetainedPowerPhase;
     /* BD-332: the per-IP row this start looked up. The stub only has to give the address; the row is not read here. */
-    BOOLEAN GpuCapabilityValid;unsigned long GpuCapability;} BC250_DEVICE;
+    BOOLEAN GpuCapabilityValid;unsigned long GpuCapability;
+    BC250_DISPLAY_BACKEND DisplayBackend;} BC250_DEVICE;
 /* WDK 10.0.26100 d3dukmdt.h: HardwareAccess 0x1, NoAdapterSynchronization 0x8. */
 typedef union {ULONG Value;struct {ULONG HardwareAccess:1,Unused:2,NoAdapterSynchronization:1;};} D3DDDI_ESCAPEFLAGS;
 typedef struct {void*pPrivateDriverData;ULONG PrivateDriverDataSize;D3DDDI_ESCAPEFLAGS Flags;HANDLE hKmdProcessHandle;} DXGKARG_ESCAPE;
@@ -88,7 +90,7 @@ static void Prepare(BC250_ESCAPE_DCN_OBSERVE*o)
 int main(void)
 {
     BC250_DEVICE d={0};BC250_ESCAPE_DCN_OBSERVE o;
-    d.Mmio=(void*)1;d.FullWddm=TRUE;d.DcnSurfaceSequence=12;
+    d.Mmio=(void*)1;d.FullWddm=TRUE;d.DcnSurfaceSequence=12;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     DXGKARG_ESCAPE e={&o,sizeof(o),{1},0};unsigned flag;
     C_ASSERT(sizeof(o)==128);
     Prepare(&o);CHECK(Bc250Escape(&d,&e)==STATUS_SUCCESS);
@@ -180,6 +182,16 @@ int main(void)
         CHECK(Bc250Escape(&d,&ce)==STATUS_SUCCESS && TestCec.Calls==1 && !reads && !others);
         CHECK(TestCec.Device==&d && TestCec.Data==&c);
         TestCecReset();
+    }
+    /* Non-DCN-2.01 backends fail closed with STATUS_NOT_SUPPORTED and zero MMIO reads. */
+    {
+        Prepare(&o);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+        CHECK(Bc250Escape(&d,&e)==STATUS_SUCCESS && o.Status==BC250_ESCAPE_STATUS_REFUSED &&
+              o.NtStatus==(ULONG)STATUS_NOT_SUPPORTED && o.ValidMask==0 && reads==0);
+        Prepare(&o);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        CHECK(Bc250Escape(&d,&e)==STATUS_SUCCESS && o.Status==BC250_ESCAPE_STATUS_REFUSED &&
+              o.NtStatus==(ULONG)STATUS_NOT_SUPPORTED && o.ValidMask==0 && reads==0);
+        d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     }
     printf("DCN observer: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

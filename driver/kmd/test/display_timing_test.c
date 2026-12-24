@@ -77,6 +77,7 @@ typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled,VidP
        looks up the display IP row with it, and 0 matches no row, so 0 is a
        device whose wire stays 8 bpc SDR. */
     ULONG PciId;
+    const BC250_DCN_CAPS* DcnCaps;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
@@ -552,7 +553,7 @@ int main(int argc,char** argv)
         CHECK(Bc250PathWireDecode(0,BC250_WIRE_FMT_DEFAULT,BC250_WIRE_CS_SDR,&bpc,&hdr) && bpc==8u && !hdr);
         /* And the commit that carries it. The identity decides: an id that matches no row, 0 below, admits no
          * HDR10, whatever the row of this board says. */
-        d.PciId=0x13FE1002ul;
+        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
         RtlZeroMemory(&wire,sizeof(wire));
         wire.TargetId=BC250_CHILD_UID;wire.Flags=BC250_PATH_ACTIVE;
         testConnectorEnabled=TRUE;testSinkConnected=TRUE;testConnectorCommitStatus=STATUS_SUCCESS;
@@ -579,7 +580,7 @@ int main(int argc,char** argv)
             CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
         }
         /* An identity that no row matches admits nothing above 8 bpc SDR, and the plain tuple still commits. */
-        d.PciId=0;
+        d.PciId=0;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
         wire.WireFormat=BC250_WIRE_FMT_RGB10;wire.OutputColorSpace=BC250_WIRE_CS_HDR10;
         testConnectorCommits=0;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,1,&wireResult)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
@@ -594,7 +595,7 @@ int main(int argc,char** argv)
         wire.TargetId=BC250_CHILD_UID;
         CHECK(DisplayPathCommit(&d,wireCommit.hFunctionalVidPn,&wire,0,&wireResult)==STATUS_INVALID_PARAMETER);
         CHECK(!testConnectorCommits);
-        d.PciId=0x13FE1002ul;
+        d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
         testConnectorEnabled=FALSE;testSinkConnected=FALSE;testConnectorCommitStatus=STATUS_SUCCESS;
     }
     {

@@ -91,6 +91,7 @@
 #include "board_memory_service.h"
 #include "gpu_capabilities.h"
 #include "device_profile.h"
+#include "display_backend.h"
 #include "display_bridge.h"
 #include "ps5_platform.h"
 #include "blit_map_cache.h"     // BD-289: the CPU present blit's kept source and destination mappings
@@ -264,6 +265,8 @@ typedef struct _BC250_DEVICE {
     BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
 #endif
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
+    BC250_DISPLAY_BACKEND DisplayBackend; // latched in StartDevice after identity/inventory; NONE is fail-closed render-only
+    const BC250_DCN_CAPS* DcnCaps;        // latched per-IP display caps for this adapter (NULL when unknown/none)
     BC250_VIDMM* VidMm;                 // per-adapter VidMm page-table and aperture state (vidmm.c)
     volatile LONG64 VidMmPteGen;        // per-adapter monotonic PTE/TLB generation (lock-free, DISPATCH-safe)
     volatile LONG ApertureOffered;      // QUERYSEGMENT4 offered segment 2 (lock-free for NoAdapterSynchronization escapes)

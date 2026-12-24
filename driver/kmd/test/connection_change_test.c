@@ -16,6 +16,7 @@
 #include <stdint.h>
 #include "connection_change.h"
 #include "set_timings.h"
+#include "display_backend.h"
 
 #define CHECK(x) do { checks++; if (!(x)) { printf("FAIL line %d: %s\n", __LINE__, #x); failures++; } } while (0)
 
@@ -54,6 +55,7 @@ typedef ULONG DXGK_CONNECTION_STATUS;
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
 #define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184L)
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
 #define STATUS_ALREADY_COMPLETE ((NTSTATUS)0x000000FFL)
 #define D3DKMDT_VOT_OTHER 0ul
 #define BC250_CHILD_UID 0x250001ul
@@ -80,6 +82,7 @@ typedef struct {
     volatile LONG CallsQueryChange;
 } BC250_CONNECTION_CHANGE_STATE;
 typedef struct _BC250_DEVICE {
+    BC250_DISPLAY_BACKEND DisplayBackend;
     BC250_CONNECTION_CHANGE_STATE ConnectionChange;
     struct {
         HANDLE DeviceHandle;
@@ -115,6 +118,7 @@ static void test_detect_control_enablehpd(void)
     DXGKARG_QUERYCONNECTIONCHANGE q;
 
     memset(&dev, 0, sizeof(dev));
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
     dev.Dxgk.DeviceHandle = &dev;
     dev.Dxgk.DxgkCbIndicateConnectorChange = MockIndicateConnectorChange;
     ConnectionChangeInitialize(&dev);
@@ -166,6 +170,26 @@ static void test_detect_control_enablehpd(void)
           q.ConnectionChange.ConnectionStatus == WDDM_CONNECTION_MONITOR_CONNECTED &&
           q.ConnectionChange.MonitorConnect.LinkTargetType == TECH_DP_EXTERNAL);
     CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
+
+    /* Non-DCN-2.01 display backends (NONE and DCN_3_1_4) fail closed with STATUS_NOT_SUPPORTED and 0 polls/notifies. */
+    {
+        static const BC250_DISPLAY_BACKEND blocked[2] = {
+            BC250_DISPLAY_BACKEND_NONE,
+            BC250_DISPLAY_BACKEND_DCN_3_1_4
+        };
+        unsigned bi;
+        for (bi = 0; bi < 2; bi++) {
+            cc_notifies = 0; cc_polls = 0;
+            dev.DisplayBackend = blocked[bi];
+            ctrl.Type = WDDM_DDCT_ENABLEHPD; ctrl.TargetId = BC250_CHILD_UID;
+            CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
+            ctrl.Type = WDDM_DDCT_POLLALL;
+            CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
+            CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_NOT_SUPPORTED);
+            CHECK(cc_notifies == 0 && cc_polls == 0);
+        }
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    }
 }
 
 static int all_rising(WDDM_CONNECTION_QUEUE* q, unsigned long long* last, unsigned long* popped)

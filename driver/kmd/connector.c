@@ -789,12 +789,12 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
         }
         if (status == BC250_DISP_STATUS_NOT_SUPPORTED &&
             next->Sink.Phase == BC250_SINK_PHASE_PARSE &&
-            Bc250DcnCapsPcon(Bc250DcnCapsForPciId(device->PciId)) &&
+            Bc250DcnCapsPcon(device->DcnCaps) &&
             Bc250SinkApplyPconLimit(&next->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul)) {
             next->Sink.Phase = BC250_SINK_PHASE_READY;
             next->Sink.Status = STATUS_SUCCESS;
             status = STATUS_SUCCESS;
-        } else if (NT_SUCCESS(status) && Bc250DcnCapsPcon(Bc250DcnCapsForPciId(device->PciId))) {
+        } else if (NT_SUCCESS(status) && Bc250DcnCapsPcon(device->DcnCaps)) {
             (void)Bc250SinkApplyPconLimit(&next->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul);
         }
         if (!NT_SUCCESS(status)) goto done;
@@ -1038,7 +1038,7 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
     }
     snapshot->Sink.TargetCount = Bc250EdidTargetList(&snapshot->Sink.Info,
         snapshot->Sink.MaxPixelClockKhz, 4096ul, 2160ul, snapshot->Sink.Targets, BC250_EDID_MAX_MODES);
-    if (Bc250DcnCapsPcon(Bc250DcnCapsForPciId(Device->PciId))) {
+    if (Bc250DcnCapsPcon(Device->DcnCaps)) {
         (void)Bc250SinkApplyPconLimit(&snapshot->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul);
     }
     c->StartKind=(ULONG)snapshot->Sink.Kind;c->StartAdapter=(ULONG)snapshot->Sink.Adapter.type;

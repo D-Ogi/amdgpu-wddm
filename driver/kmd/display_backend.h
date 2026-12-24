@@ -1,0 +1,64 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Explicit 3-state per-adapter display backend selection and capability gating.
+ * Pure C, WDK-free so both KMD and host unit tests compile the exact same rules. */
+#ifndef BC250_DISPLAY_BACKEND_H
+#define BC250_DISPLAY_BACKEND_H
+
+#include "dcn_caps.h"
+
+typedef enum _BC250_DISPLAY_BACKEND {
+    BC250_DISPLAY_BACKEND_NONE = 0,      /* Render-only (0 sources, 0 children) or unsupported display IP */
+    BC250_DISPLAY_BACKEND_DCN_2_01 = 1,  /* Cyan Skillfish / Oberon DCN 2.01 display backend */
+    BC250_DISPLAY_BACKEND_DCN_3_1_4 = 2  /* Reserved for Phoenix DCN 3.1.4 display backend */
+} BC250_DISPLAY_BACKEND;
+
+/* Select the per-adapter display backend once at StartDevice from the admitted DisplayRoute
+ * (0 == BC250_DISPLAY_NONE) and per-IP display capability row. Fails closed to NONE for any
+ * unknown or unimplemented display IP. */
+static inline BC250_DISPLAY_BACKEND Bc250DisplayBackendSelect(
+    unsigned DisplayRoute,
+    const BC250_DCN_CAPS* DcnCaps)
+{
+    if (DisplayRoute == 0u || DcnCaps == 0)
+        return BC250_DISPLAY_BACKEND_NONE;
+    if (DcnCaps->Version == BC250_DCN_2_01)
+        return BC250_DISPLAY_BACKEND_DCN_2_01;
+    return BC250_DISPLAY_BACKEND_NONE;
+}
+
+/* Nonzero when the adapter exposes an active display backend (sources/children > 0). */
+static inline int Bc250DisplayBackendHasDisplay(BC250_DISPLAY_BACKEND Backend)
+{
+    return Backend == BC250_DISPLAY_BACKEND_DCN_2_01 ||
+           Backend == BC250_DISPLAY_BACKEND_DCN_3_1_4;
+}
+
+/* Nonzero ONLY for the DCN 2.01 backend. Every DCN 2.01 register/DDI path checks this
+ * before touching hardware or DCN 2.01 state so non-DCN-2.01 adapters cannot reach it. */
+static inline int Bc250DisplayBackendAllowsDcn201(BC250_DISPLAY_BACKEND Backend)
+{
+    return Backend == BC250_DISPLAY_BACKEND_DCN_2_01;
+}
+
+/* Nonzero when an active display backend's IP row marks SetTimingsFromVidPn NONE and therefore
+ * caps WDDMVersion at 2.1. Render-only adapters (Backend == NONE) never take the display-IP clamp
+ * so they remain at WDDM 2.9 cleanly. */
+static inline int Bc250DisplayBackendShouldCapWddm21(
+    BC250_DISPLAY_BACKEND Backend,
+    const BC250_DCN_CAPS* DcnCaps)
+{
+    return Bc250DisplayBackendHasDisplay(Backend) && Bc250DcnCapsSetTimingsCap21(DcnCaps);
+}
+
+static inline const char* Bc250DisplayBackendName(BC250_DISPLAY_BACKEND Backend)
+{
+    switch (Backend) {
+    case BC250_DISPLAY_BACKEND_NONE:      return "none";
+    case BC250_DISPLAY_BACKEND_DCN_2_01:  return "dcn-2.01";
+    case BC250_DISPLAY_BACKEND_DCN_3_1_4: return "dcn-3.1.4";
+    default:                              return "unknown";
+    }
+}
+
+#endif /* BC250_DISPLAY_BACKEND_H */

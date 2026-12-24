@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdbool.h>
+#include "display_backend.h"
 typedef long LONG,NTSTATUS;typedef long long LONG64;typedef unsigned long ULONG;
 typedef bool BOOLEAN;typedef void *PVOID;typedef unsigned long long ULONGLONG;
 #define TRUE true
@@ -16,7 +17,7 @@ typedef bool BOOLEAN;typedef void *PVOID;typedef unsigned long long ULONGLONG;
 #define _In_
 #endif
 typedef struct {
- void *Mmio;BOOLEAN VidPnFlipEnabled;
+ void *Mmio;BOOLEAN VidPnFlipEnabled;BC250_DISPLAY_BACKEND DisplayBackend;
  LONG DcnVsyncArmed,DcnVsyncNoMmio,DcnVsyncFlipDisabled,DcnVsyncUnarmed;
  LONG DcnVsyncReadFailed,DcnVsyncRefused,DcnVsyncLastStatus,DcnVsyncNoEvent;
  LONG DcnVsyncAckFailed,DcnVsyncTicks,DcnVsyncAcked;
@@ -56,7 +57,7 @@ static void WddmFlipFaultDpc(BC250_DEVICE*d){(void)d;fault_dpcs++;}
 static void ConnectorDpc(BC250_DEVICE*d){connector_calls++;connector_device=d;}
 #include "vsync_dpc_actual.inc"
 static BC250_DEVICE dev;
-static void reset(void){memset(&dev,0,sizeof(dev));dev.Mmio=&dev;dev.VidPnFlipEnabled=true;dev.DcnVsyncArmed=1;dev.Dxgk.DxgkCbQueueDpc=queue;dev.Dxgk.DxgkCbSynchronizeExecution=sync_call;event_pending=vector_pending=synchronized=fail_sync=fail_read=fail_write=0;acks=reports=queues=connector_calls=fault_dpcs=0;connector_device=NULL;}
+static void reset(void){memset(&dev,0,sizeof(dev));dev.Mmio=&dev;dev.VidPnFlipEnabled=true;dev.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;dev.DcnVsyncArmed=1;dev.Dxgk.DxgkCbQueueDpc=queue;dev.Dxgk.DxgkCbSynchronizeExecution=sync_call;event_pending=vector_pending=synchronized=fail_sync=fail_read=fail_write=0;acks=reports=queues=connector_calls=fault_dpcs=0;connector_device=NULL;}
 #define CHECK(x) do{if(!(x)){printf("FAIL line%d: %s\n",__LINE__,#x);return 1;}}while(0)
 int main(void){
  reset();synchronized=1;CHECK(!DcnVsyncInterrupt(&dev));synchronized=0;
@@ -71,5 +72,7 @@ int main(void){
  reset();event_pending=vector_pending=1;fail_write=1;Bc250DpcRoutine(&dev);CHECK(acks==0&&reports==0&&dev.DcnVsyncAckFailed==1);
  reset();event_pending=1;Bc250DpcRoutine(&dev);CHECK(acks==0&&dev.DcnVsyncDpcPolls==0);
  CHECK(connector_calls==1 && connector_device==&dev); // HPD work does not require a VSync vector.
+ reset();event_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
+ reset();event_pending=1;dev.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;synchronized=1;CHECK(!DcnVsyncInterrupt(&dev) && acks==0 && event_pending==1);synchronized=0;
  puts("PASS: connector delegation, coalesced vector, repeated DPC, ISR idempotence, disabled, sync/read/write faults, no-vector");return 0;
 }

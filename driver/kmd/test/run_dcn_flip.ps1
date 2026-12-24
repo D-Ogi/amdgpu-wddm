@@ -36,7 +36,7 @@ if($Mutation) {
     # BD-195: a link writer that sets RuntimeDisplayChanged without adopting the reserved buffer (31v2's detach).
     $t='if (InterlockedCompareExchange(&Device->RuntimeDisplayChanged, 0, 0) || !Device->RuntimeFramebuffer'
     # BD-407: a start that decodes the firmware's plane format with no proven row of the display IP (dcn_caps.h).
-    $g='if (!Bc250DcnCapsPrimary(Bc250DcnCapsForPciId(Device->PciId), 4u))'
+    $g='!Bc250DcnCapsPrimary(Device->DcnCaps, 4u)'
     $m=@{PendingOnly=@($p,'if (NT_SUCCESS(status) && !pendingSet)');AddressOnly=@($p,'if (NT_SUCCESS(status) && primary == request)')
          BoundAtStart=@($b,'if (us - record.ProgramUs >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US ||');OverrunUncounted=@($o,'(void)0;')
          PollAfterStall=@($s,'if (steps > BC250_DCN_IMMEDIATE_OBSERVE_US && (us - record.ProgramUs >= (LONG)BC250_DCN_IMMEDIATE_OBSERVE_US ||')
@@ -50,7 +50,7 @@ if($Mutation) {
          BridgeRetireOneFrame=@($f,'#define BC250_DCN_WRITER_RETIRE_US 50u')
          BridgeRetireOld30ms=@($f,'#define BC250_DCN_WRITER_RETIRE_US 30000u')
          BridgeAdoptIgnored=@($t,'if (Device != NULL || !Device->RuntimeFramebuffer'); CursorPlaneLost=@('if (cursorPlaneChanged) DcnCursorPlaneChanged(Device);','if (cursorPlaneChanged) (void)DcnCursorPlaneChanged;')
-         IpRowIgnored=@($g,'if (Device == NULL)')
+         IpRowIgnored=@($g,'0')
          ImmediateGuardDropped=@('if (Immediate && !DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat))','if (Immediate && ((void)DcnFlipIsAddressOnly(Device, Shape, Pitch, PlaneFormat), 0))')}[$Mutation]
     $anchors=if($Mutation -eq 'OverrunUncounted'){2}else{1}
     if(([regex]::Matches($text,[regex]::Escape($m[0]))).Count -ne $anchors){throw "$Mutation mutation anchor changed"}

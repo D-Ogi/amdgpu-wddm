@@ -234,7 +234,8 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     // Independent of the Gart/Psp/Gfx/Ih chain above (DMU is not behind any of them): EnableMmio and
     // EnableDcnWrite together, exactly as ADR 0011 point 3 step 2 asks. Read only once mapping succeeded, so
     // this is already "EnableMmio == 1 && EnableDcnWrite == 1" without saying so twice.
-    Device->DcnWriteEnabled = (GuardReadSetting(L"EnableDcnWrite", 0) == 1);
+    Device->DcnWriteEnabled = Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) &&
+                              (GuardReadSetting(L"EnableDcnWrite", 0) == 1);
     // 0.7.24 (ADR 0011 point 3 step 3): a fourth link in the same chain - EnableVidPnFlip on top of
     // Device->DcnWriteEnabled, which already means EnableMmio && EnableDcnWrite. wddm.c and dcn.c read this one
     // field; neither reads the registry itself.
@@ -387,6 +388,7 @@ NTSTATUS MmioIhWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 NTSTATUS MmioDcnRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioDcnAllow, BC250_MMIO_DCN_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -439,7 +441,8 @@ NTSTATUS MmioDcnWriteEx(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Val
 {
     NTSTATUS status;
 
-    if (Device->Mmio == NULL || !Device->DcnWriteEnabled) status = STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) status = STATUS_NOT_SUPPORTED;
+    else if (Device->Mmio == NULL || !Device->DcnWriteEnabled) status = STATUS_DEVICE_NOT_READY;
     else if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !DcnWriteAllowed(Offset))
         status = STATUS_ACCESS_DENIED;
     else

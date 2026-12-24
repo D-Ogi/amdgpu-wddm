@@ -15,6 +15,7 @@
 #include "../display_rotation.h"
 // BD-407: dcn.c's DcnPlaneFormatsOpen, extracted below, reads the plane format rule of this header.
 #include "../plane_format.h"
+#include "../dcn_caps.h"
 // BD-223 step R3: the record parser's version answer rides along with every DirectFlip flag, in both flavours.
 #define FLIP_SHOWN (BC250_SCANOUT_CAPS_DIRECT_FLIP|BC250_SCANOUT_CAPS_DISPLAYABLE)
 typedef long NTSTATUS;
@@ -83,6 +84,7 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     // in a start (pnp.c). 0 is no device, so it matches no display IP row. The two committed values are the
     // wire bit depth (8 or 10; 0 is the 8 bpc default) and the source format of the path that is on screen.
     ULONG PciId;
+    const BC250_DCN_CAPS* DcnCaps;
     const BC250_DEVICE_PROFILE* Profile;
     struct bc250_phoenix_caps_input* PhoenixCaps;
     volatile long CommittedWireBpc;
@@ -97,8 +99,6 @@ static int GuardDesktopKillSwitch(void){return testDesktopKillSwitch;}
 static long InterlockedCompareExchange(volatile long* p,long v,long c){long old=*p;if(old==c)*p=v;return old;}
 /* ntintsafe.h's plain read without a fence, which the trailer uses for the committed source format. */
 static ULONG ReadULongNoFence(const ULONG* p){return *p;}
-/* The production HDR10 state of a display IP row, the real header with no includes of its own. */
-#include "../dcn_caps.h"
 /* The WDK name of the format the trailer compares against. wddm.c holds the two equal with a C_ASSERT against
    the WDK header, which this harness does not have. */
 #ifndef D3DDDIFMT_A2B10G10R10
@@ -391,19 +391,19 @@ int main(int argc,char**argv)
             const unsigned int full=capable?(planes|tenBit):planes;
             /* The queries of this block are not the ones the branch below counts. */
             const unsigned questionsBefore=planeFormatQuestions;
-            d.PciId=0x13FE1002ul;d.CommittedWireBpc=10;d.CommittedSourceFormat=AMDGPU_WDDM_D3DDDI_A2B10G10R10;
+            d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.CommittedWireBpc=10;d.CommittedSourceFormat=AMDGPU_WDDM_D3DDDI_A2B10G10R10;
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
             CHECK(scanout.flags==full);
             /* An identity that matches no row has no HDR10 and therefore no 10-bit source mode. */
-            d.PciId=0;
+            d.PciId=0;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
             CHECK(scanout.flags==planes);
             /* An 8 bpc wire, whatever the source format says. */
-            d.PciId=0x13FE1002ul;d.CommittedWireBpc=8;
+            d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.CommittedWireBpc=8;
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
@@ -420,7 +420,7 @@ int main(int argc,char**argv)
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));
             CHECK(scanout.flags==FLIP_SHOWN);
-            d.DcnPlaneFormats=1;d.CommittedWireBpc=0;d.CommittedSourceFormat=0;d.PciId=0;
+            d.DcnPlaneFormats=1;d.CommittedWireBpc=0;d.CommittedSourceFormat=0;d.PciId=0;d.DcnCaps=NULL;
             memset(extended,0xA5,sizeof(extended));
             CHECK(QueryCaps(&d,&extendedQuery)==STATUS_SUCCESS);
             memcpy(&scanout,extended+BC250_SCANOUT_CAPS_OFFSET,sizeof(scanout));

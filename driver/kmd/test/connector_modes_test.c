@@ -92,11 +92,12 @@ typedef struct {
     NTSTATUS (*pfnAcquireTargetModeSet)(void*,ULONG,void**,const DXGK_VIDPNTARGETMODESET_INTERFACE**);
     NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
 } DXGK_VIDPN_INTERFACE;
-/* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
-typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULONG PciId;
-    struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "edid.h"
 #include "dcn_caps.h"
+/* DcnPlaneFormats and Modeset.InheritedFixed: the two start facts of the plane format rule (plane_format.h). */
+typedef struct { int ComposedSourceModes; int FullWddm; int DcnPlaneFormats; ULONG PciId;
+    const BC250_DCN_CAPS* DcnCaps;
+    struct { int InheritedFixed; } Modeset; } BC250_DEVICE;
 #include "../shim/bc250_sink.h"
 #include "vrr_policy.h"
 #include "display_modes.h"

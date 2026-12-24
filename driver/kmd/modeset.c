@@ -292,7 +292,7 @@ static void ReadMonitor(_Inout_ BC250_DEVICE* Device)
     // Read optional DP 1.3/1.4 extended capabilities AFTER EDID (so slow/deferring optional DPCD registers
     // can never starve EDID) and only when a DCN feature that uses them is enabled for this flavour.
     {
-        const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
+        const BC250_DCN_CAPS* dcnCaps = Device->DcnCaps;
         unsigned extRead = 0u;
         if (m->DpcdValid && (Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps) ||
                              Bc250DcnCapsPcon(dcnCaps) || Bc250DcnCapsDsc(dcnCaps))) {

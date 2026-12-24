@@ -751,7 +751,7 @@ static NTSTATUS PlanWire(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TA
     if(t->PixelClockKhz>(protocol==BC250_LINK_DP?BC250_DP_MAX_PIXEL_KHZ:300000ul)) {
         Refusal->Check=LINK_PLAN_CLOCK_CEILING;return STATUS_NOT_SUPPORTED;
     }
-    const BC250_DCN_CAPS* dcnCaps=Bc250DcnCapsForPciId(c->Device->PciId);
+    const BC250_DCN_CAPS* dcnCaps=c->Device->DcnCaps;
     const int pconAdmitted=(Bc250DcnCapsPcon(dcnCaps) && Bc250PconCapable(Sink))?1:0;
     if(WireBpc!=8u || Hdr10) {
         if(WireBpc!=10u || !Bc250DcnCapsHdr10(dcnCaps) ||
@@ -793,7 +793,7 @@ static NTSTATUS PlanWire(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TA
         Refusal->Check=LINK_PLAN_DTO_WINDOW;return STATUS_NOT_SUPPORTED;
     }
     status=PlanDisplay(c,Class,m,Refusal);
-    if(NT_SUCCESS(status) && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(c->Device->PciId))) {
+    if(NT_SUCCESS(status) && Bc250DcnCapsVrr(c->Device->DcnCaps)) {
         if(Bc250VrrComputeRange(Sink,t,BC250_VRR_OPTC2_MAX_VTOTAL,&m->VrrRange))
             m->VrrEligible=TRUE;
     }
@@ -1660,7 +1660,7 @@ NTSTATUS ConnectorLinkCheck(BC250_DEVICE* Device,const BC250_SINK* Sink,ULONG Ge
         }
     }
     if(NT_SUCCESS(status) && c->ActivePconFrlGbps>0u &&
-       Bc250DcnCapsPcon(Bc250DcnCapsForPciId(Device->PciId))) {
+       Bc250DcnCapsPcon(Device->DcnCaps)) {
         BC250_DP_PCON_IO pconIo;
         PconIoInit(c,&pconIo);
         if(Bc250DpPconCheckActive(&pconIo,c->Current.PconPlan.MinFrlGbps,NULL)!=BC250_DP_PCON_OK)
@@ -1792,7 +1792,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
         status=Bc250AuxOpenForDetection(&c->Aux,&c->Io);
         if(!NT_SUCCESS(status))SaveFailure(c,status);
         if(NT_SUCCESS(status)) {
-            const BOOLEAN pconEn=Bc250DcnCapsPcon(Bc250DcnCapsForPciId(d->PciId))?TRUE:FALSE;
+            const BOOLEAN pconEn=Bc250DcnCapsPcon(d->DcnCaps)?TRUE:FALSE;
             BC250_DP_PCON_IO pconIo;
             PconIoInit(c,&pconIo);
             if(pconEn && m->PconPlan.Mode==BC250_PCON_MODE_FRL && m->PconPlan.SourceCtl) {
@@ -1936,7 +1936,7 @@ static NTSTATUS Apply(CONNECTOR_LINK* c,LINK_MODE* m,const UCHAR* Caps,const BC2
         LINK_CALL(c,BC250_LINK_HDMI_MUTE,Bc250HdmiStreamMute(&c->Hdmi,0)?STATUS_IO_DEVICE_ERROR:STATUS_SUCCESS);
     }
     ClearDeviceVrrState(d);
-    if(m->VrrEligible && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(d->PciId))) {
+    if(m->VrrEligible && Bc250DcnCapsVrr(d->DcnCaps)) {
         BOOLEAN vrrReady=TRUE;
         BOOLEAN auxOpenedHere=FALSE;
         if(m->Protocol==BC250_LINK_DP) {
@@ -2086,7 +2086,7 @@ NTSTATUS ConnectorLinkCommitResult(BC250_DEVICE* Device,const BC250_CONNECTOR_SN
         BOOLEAN sameWire;
         if(c->Active && c->Current.Valid && c->UsedPconColorConv) {
             BC250_PCON_PLAN chkPlan;
-            const BC250_DCN_CAPS* dc=Bc250DcnCapsForPciId(Device->PciId);
+            const BC250_DCN_CAPS* dc=Device->DcnCaps;
             if(Bc250DcnCapsPcon(dc) && Bc250PconCapable(&Snapshot->Sink) &&
                Bc250PconPlanMode(&Snapshot->Sink,Timing,reqBpc,reqHdr10?1:0,
                                  c->PconFrlLimitGbps,c->PconFrlBlocked?1:0,&chkPlan)) {
@@ -2372,7 +2372,7 @@ NTSTATUS ConnectorLinkOverlayCheck(BC250_DEVICE* Device,
     status=KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY,&state);
     if (!NT_SUCCESS(status)) goto done;
     Out->Result=Bc250OverlayDescribe(Description,
-        Bc250DcnCapsForPci(c->Firmware.Identity.VendorId,c->Firmware.Identity.DeviceId),
+        Device->DcnCaps,
         &input,c->DmlWorkspace,Bc250Dml201WorkspaceSize(),plan);
     KeRestoreExtendedProcessorState(&state);
     Out->Described=plan->Described;
@@ -2530,7 +2530,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE* Device,BC250_LINK_HANDOFF* Handoff)
     if(!c || c->Suspended) {Handoff->Action=BC250_LINK_HANDOFF_SUSPENDED;Handoff->Status=STATUS_DEVICE_NOT_READY;}
     else if(c->Active) {
         if(c->Current.Valid && (c->Current.WireBpc==10u || c->Current.Hdr10 || c->UsedPconColorConv || c->UsedDsc)) {
-            const BC250_DCN_CAPS* dc=Bc250DcnCapsForPciId(Device->PciId);
+            const BC250_DCN_CAPS* dc=Device->DcnCaps;
             if(Bc250DcnCapsPcon(dc) && Bc250PconCapable(&snap->Sink)) {
                 BC250_PCON_PLAN hp;
                 ULONG ti;
@@ -2716,7 +2716,7 @@ NTSTATUS ConnectorLinkUpdateHdrMeta(BC250_DEVICE* Device,ULONG Generation,
     CONNECTOR_LINK* c;
     NTSTATUS status=STATUS_SUCCESS;
     if(!Device || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
-    if(!Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)))return STATUS_NOT_SUPPORTED;
+    if(!Bc250DcnCapsHdr10(Device->DcnCaps))return STATUS_NOT_SUPPORTED;
     c=Device->ConnectorLink;
     if(!c || !c->Active || c->Suspended || !c->Current.Valid || !c->Current.Hdr10 ||
        !ConnectorGenerationCurrent(Device,Generation) || c->Generation!=Generation)
@@ -2763,7 +2763,7 @@ NTSTATUS ConnectorLinkUpdateVrrState(BC250_DEVICE* Device,ULONG Generation,ULONG
     CONNECTOR_LINK* c;
     NTSTATUS status=STATUS_SUCCESS;
     if(!Device || KeGetCurrentIrql()!=PASSIVE_LEVEL)return STATUS_INVALID_PARAMETER;
-    if(!Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)))return STATUS_NOT_SUPPORTED;
+    if(!Bc250DcnCapsVrr(Device->DcnCaps))return STATUS_NOT_SUPPORTED;
     c=Device->ConnectorLink;
     if(!c || !c->Active || c->Suspended || !c->Current.Valid || !c->Current.VrrEligible || !c->UsedVrr ||
        !ConnectorGenerationCurrent(Device,Generation) || c->Generation!=Generation)

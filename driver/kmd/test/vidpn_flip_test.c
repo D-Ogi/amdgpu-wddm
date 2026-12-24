@@ -421,6 +421,7 @@ typedef struct {
     volatile LONG CommitBlankPending;
     BC250_WDDM *Wddm;
     ULONG PciId;
+    const BC250_DCN_CAPS* DcnCaps;
     ULONG WddmLevel;
     ULONG DcnCurrentPitch, DcnFirmwarePitch, DcnPlaneFormat;
     BOOLEAN DcnFirmwareKnown, DcnPlaneFormats;
@@ -950,7 +951,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
     w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
-    d->PciId=0x13FE1002ul;d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
+    d->PciId=0x13FE1002ul;d->DcnCaps=Bc250DcnCapsForPciId(d->PciId);d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
     d->DcnFirmwareKnown=TRUE;d->DcnFirmwarePitch=d->Post.Pitch;d->DcnPlaneFormats=TRUE;
     d->DcnPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     tsc_hi=0x00000012ul;tsc_lo=0x3456789Aul;tsc_fail=0;tsc_mmio_reads=0;
@@ -3753,7 +3754,7 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull) && qpc>q0);
     /* 5b. Non-GC-10.1.3 profile (Phoenix GC 11.0.1 and NULL) with MMIO mapped -> zero Cyan Skillfish MMIO reads, QPC fallback. */
-    d.Mmio=(volatile ULONG*)&d;d.PciId=0x15BF1002ul;d.Profile=&test_profile_gc1101;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
+    d.Mmio=(volatile ULONG*)&d;d.PciId=0x15BF1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1101;mmio0=tsc_mmio_reads;mpo_gpu_freq=0;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
@@ -3768,7 +3769,7 @@ static void VSyncOwedFlipDrainAndGpuClock(void)
     CHECK(tsc_mmio_reads==mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));
     /* 5c. GC 10.1.3 with all-ones TSC (powered down BAR) -> QPC fallback. */
-    d.PciId=0x13FE1002ul;d.Profile=&test_profile_gc1013;tsc_hi=0xFFFFFFFFul;tsc_lo=0xFFFFFFFFul;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
+    d.PciId=0x13FE1002ul;d.DcnCaps=Bc250DcnCapsForPciId(d.PciId);d.Profile=&test_profile_gc1013;tsc_hi=0xFFFFFFFFul;tsc_lo=0xFFFFFFFFul;mmio0=tsc_mmio_reads;mpo_gpu_counter=0;
     Vblank(&d);
     CHECK(tsc_mmio_reads>mmio0 && mpo_gpu_freq==100000000ull &&
           mpo_gpu_counter==GpuClockScale((ULONGLONG)qpc,10000000ull,100000000ull));

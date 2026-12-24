@@ -5028,7 +5028,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         // PROVEN enables by default in both flavours; WITNESS keeps default 0 in both flavours and admits explicit
         // LabScaledPlane opt-in in lab builds; NONE and MPO-inert desktop routes stay 0 everywhere.
         {
-            const ULONG ipState = Bc250DcnCapsScaledPlane0State(Bc250DcnCapsForPciId(Device->PciId));
+            const ULONG ipState = Bc250DcnCapsScaledPlane0State(Device->DcnCaps);
             const int gpuDesktop = (wddm->GpuPresentGate && wddm->CddDwmInterop) ? 1 : 0;
             const int killSwitch = GuardDesktopKillSwitch();
             const int dwmDxvk = GuardDesktopDxvk();
@@ -6070,9 +6070,9 @@ void WddmLevelStart(_Inout_ BC250_DEVICE* Device)
     level = Bc250WddmLevelResolve(NT_SUCCESS(status), stored,
                                   NT_SUCCESS(status) ? stored : GuardReadSetting(BC250_WDDM_LEVEL_SETTING, BC250_WDDM_LEVEL_DEFAULT),
                                   Device->Dxgk.Version, os.dwBuildNumber);
-    // A start whose display IP row marks SetTimingsFromVidPn NONE is capped at WDDM 2.1; a start with no row
-    // (NULL) or with WITNESS/PROVEN is not capped.
-    if (Bc250DcnCapsSetTimingsCap21(Bc250DcnCapsForPciId(Device->PciId)))
+    // An active display backend whose IP row marks SetTimingsFromVidPn NONE caps WDDMVersion at 2.1.
+    // A render-only adapter (DisplayBackend == NONE) or a backend with WITNESS/PROVEN is not capped.
+    if (Bc250DisplayBackendShouldCapWddm21(Device->DisplayBackend, Device->DcnCaps))
         Bc250WddmLevelCap(&level, BC250_WDDM_LEVEL_2_1, BC250_WDDM_CLAMP_DISPLAY_IP);
     Device->WddmLevel = level.Level;
     Device->WddmLevelSource = level.Source;
@@ -6091,6 +6091,8 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // A query before a successful start uses the gate-closed node count.
     // Required WDDM/VidMm resource failures now fail StartDevice.
     UINT nodeCount = (wddm != NULL) ? wddm->NodeCount : BC250_WDDM_NODE_COUNT;
+
+    const BOOLEAN hasDisplay = Bc250DisplayBackendHasDisplay(Device->DisplayBackend) ? TRUE : FALSE;
 
     if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     // The caller's buffer, not our sizeof: this driver is compiled at interface 2.9 and will run under a dxgkrnl that
@@ -6125,9 +6127,9 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     //    and the scan-out gate). The compositor's user-mode driver answers CheckDirectFlipSupport from the
     //    scan-out caps trailer, and SetVidPnSourceAddress scans out a primary that Bc250ScanoutAdmit admits
     //    (M844). With the handshake off no client is offered a flip.
-    caps->SupportSmoothRotation = TRUE;
+    caps->SupportSmoothRotation = hasDisplay;
     caps->SupportPerEngineTDR = TRUE;
-    caps->SupportDirectFlip = TRUE;
+    caps->SupportDirectFlip = hasDisplay;
     caps->SupportSurpriseRemoval = FALSE;
     // BD-403: from 2.4 dxgkrnl passes hContext NULL to DxgkDdiPresent for an independent-flip token, and the HLK
     // job "WDDM2.4 Mandatory Caps" requires the bit at 2.4 or later. Bc250WddmPresent answers such a call without a
@@ -6137,7 +6139,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // bit 2 asks 2 below level 2.2; release never sets MPO_PLANE1 and always reports 1). The count is the trailer's
     // (WddmMpoFlags), which the front reports too. SupportMultiPlaneOverlayImmediateFlip is set below after
     // FlipCaps.FlipImmediateMmIo; MaxQueuedMultiPlaneOverlayFlipVSync stays 0 (no flip overwrite).
-    if (Device->Wddm && (((BC250_WDDM*)Device->Wddm)->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
+    if (hasDisplay && Device->Wddm && (((BC250_WDDM*)Device->Wddm)->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK)) {
         caps->SupportMultiPlaneOverlay = TRUE;
         caps->MaxOverlayPlanes = bc250_scanout_mpo_planes(WddmMpoFlags(((BC250_WDDM*)Device->Wddm)->ScaledPlane,
                                                                         Device->WddmLevel));
@@ -6234,7 +6236,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // DMA_BUFFER_BOUNDARY claims, and claiming NONE invites the TDR reset loop. LowIrqlPreemptCommand because stage
     // A's PreemptCommand touches nothing.
     caps->SchedulingCaps.MultiEngineAware = 1;
-    caps->SchedulingCaps.VSyncPowerSaveAware = 1;
+    caps->SchedulingCaps.VSyncPowerSaveAware = hasDisplay ? 1 : 0;
     caps->SchedulingCaps.PreemptionAware = 1;
     caps->SchedulingCaps.LowIrqlPreemptCommand = 1;
     caps->PreemptionCaps.GraphicsPreemptionGranularity = D3DKMDT_GRAPHICS_PREEMPTION_DMA_BUFFER_BOUNDARY;
@@ -6279,22 +6281,24 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // pending vsync flip to the same address is promoted, and a flip that still arrives with a DMA buffer
     // is refused (WddmPresentDmaFlip). The cap stands with the flip gate closed too (EnableVidPnFlip): then nothing
     // is programmed or observed and the DDI returns success, as for every flip. docs/design/vidpn-flip.md section 7.
-    caps->FlipCaps.FlipOnVSyncMmIo = 1;
-    caps->FlipCaps.FlipImmediateMmIo = BC250_WDDM_FLIP_IMMEDIATE_MMIO;
-    caps->FlipCaps.FlipIndependent = 1;
-    caps->MaxQueuedFlipOnVSync = 1;
-    // BD-223: advertise SupportMultiPlaneOverlayImmediateFlip whenever MPO is active at WDDM 2.1+ and
-    // FlipImmediateMmIo is set. Address-only immediate flips execute immediately; shape, pitch, or format
-    // changes demote to next-VSync with HsyncInterruptCompletion (WddmFlipTransaction, DcnFlipSourceAddressShaped).
-    caps->SupportMultiPlaneOverlayImmediateFlip =
-        WddmMpoImmediateFlipSupported(caps->SupportMultiPlaneOverlay, caps->FlipCaps.FlipImmediateMmIo,
-                                      Device->WddmLevel);
+    if (hasDisplay) {
+        caps->FlipCaps.FlipOnVSyncMmIo = 1;
+        caps->FlipCaps.FlipImmediateMmIo = BC250_WDDM_FLIP_IMMEDIATE_MMIO;
+        caps->FlipCaps.FlipIndependent = 1;
+        caps->MaxQueuedFlipOnVSync = 1;
+        // BD-223: advertise SupportMultiPlaneOverlayImmediateFlip whenever MPO is active at WDDM 2.1+ and
+        // FlipImmediateMmIo is set. Address-only immediate flips execute immediately; shape, pitch, or format
+        // changes demote to next-VSync with HsyncInterruptCompletion (WddmFlipTransaction, DcnFlipSourceAddressShaped).
+        caps->SupportMultiPlaneOverlayImmediateFlip =
+            WddmMpoImmediateFlipSupported(caps->SupportMultiPlaneOverlay, caps->FlipCaps.FlipImmediateMmIo,
+                                          Device->WddmLevel);
+    }
 
     // The hardware pointer (dcn_cursor.c): only when this start reserved the cursor
     // surfaces and a pipe that this driver programs, with a 256-wide cursor in its plan, is on the screen. Otherwise
     // MaxPointerWidth/Height stay 0 and dxgkrnl draws the cursor into the image it presents, as in the display-only
     // build. 256 is the DCN 2.0 cursor's own limit (dcn_cursor_shape.h); all three pointer kinds are converted.
-    if (DcnCursorCaps((BC250_DEVICE*)Device)) {
+    if (hasDisplay && DcnCursorCaps((BC250_DEVICE*)Device)) {
         caps->MaxPointerWidth = BC250_CURSOR_MAX_SIZE;
         caps->MaxPointerHeight = BC250_CURSOR_MAX_SIZE;
         caps->PointerCaps.Value = BC250_POINTER_CAPS;
@@ -6484,14 +6488,16 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         if (QueryAdapterInfo->pOutputData == NULL ||
             QueryAdapterInfo->OutputDataSize < sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION)) { status = STATUS_BUFFER_TOO_SMALL; break; }
         RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
-        if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId))) {
-            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
-            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
-            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
-        }
-        if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId))) {
-            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
-            if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
+        if (Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+            if (Bc250DcnCapsHdr10(device->DcnCaps)) {
+                DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
+                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
+                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
+            }
+            if (Bc250DcnCapsVrr(device->DcnCaps)) {
+                DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
+                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
+            }
         }
         status = STATUS_SUCCESS;
         break;
@@ -6624,7 +6630,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             // R10G10B10A2) only after the firmware's format was captured at WddmStart, which ran before this.
             // BD-197: and only while the flip path programs them, which is the rule of DcnPlaneFormatsOpen.
             if (DcnPlaneFormatsOpen(device)) scanout.flags |= BC250_SCANOUT_CAPS_PLANE_FORMATS;
-            if (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)) &&
+            if (Bc250DcnCapsHdr10(device->DcnCaps) &&
                 (scanout.flags & BC250_SCANOUT_CAPS_PLANE_FORMATS) &&
                 InterlockedCompareExchange(&device->CommittedWireBpc, 0, 0) == 10 &&
                 ReadULongNoFence(&device->CommittedSourceFormat) == (ULONG)D3DDDIFMT_A2B10G10R10)
@@ -13182,7 +13188,7 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
     device->PendingVrrVTotalMin = 0u;
     device->PendingVrrVTotalMax = 0u;
     if (device->VidPnFlipEnabled &&
-        Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+        Bc250DcnCapsVrr(device->DcnCaps) &&
         InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0 &&
         Bc250VrrComputeVTotalForDuration(&device->CommittedVrrRange, &device->CommittedVrrTiming,
                                          args->Duration, &vrrMin, &vrrMax,
@@ -13490,7 +13496,7 @@ static BOOLEAN WddmMpo3KeepLocked(_In_ PVOID Context)
     if (keep->Plane) Bc250Mpo3Kept(&keep->Wddm->Mpo3, keep->PresentId);
     else Bc250Mpo3Enter(&keep->Wddm->Mpo3);
     if (device != NULL && device->VidPnFlipEnabled &&
-        Bc250DcnCapsVrr(Bc250DcnCapsForPciId(device->PciId)) &&
+        Bc250DcnCapsVrr(device->DcnCaps) &&
         InterlockedCompareExchange(&device->CommittedVrrActive, 0, 0) != 0)
     {
         ULONG vrrState = BC250_VRR_STATE_INACTIVE, vrrFixedHz = 0u;
@@ -13577,7 +13583,7 @@ static void WddmMpo3PlaneOf(_In_ BC250_DEVICE* Device, UINT PlaneCount, UINT Sou
     }
     P->ModeWidth = DisplaySourceWidth(Device);
     P->ModeHeight = DisplaySourceHeight(Device);
-    P->AllowHdr10 = (Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) &&
+    P->AllowHdr10 = (Bc250DcnCapsHdr10(Device->DcnCaps) &&
                      InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0) ? 1u : 0u;
 }
 
@@ -13762,7 +13768,7 @@ static void WddmPlaneRequestOf(_In_ BC250_DEVICE* Device, _In_ const BC250_WDDM*
     if (R->PlaneFormat != BC250_PLANE_FORMAT_ARGB8888 && !DcnPlaneFormatsOpen(Device))
         R->PlaneFormat = BC250_PLANE_FORMAT_NONE;
     {
-        const BOOLEAN hdr10Cap = Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)) ? TRUE : FALSE;
+        const BOOLEAN hdr10Cap = Bc250DcnCapsHdr10(Device->DcnCaps) ? TRUE : FALSE;
         const BOOLEAN hdr10Active = hdr10Cap && InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) != 0;
         R->TenBitSource = (hdr10Cap &&
             InterlockedCompareExchange(&Device->CommittedWireBpc, 0, 0) == 10 &&
@@ -14021,7 +14027,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
 static void WddmMpo3ProcessHdrMeta(_In_ BC250_DEVICE* Device, _In_opt_ const DXGK_HDR_METADATA* HdrMeta)
 {
     if (HdrMeta == NULL) return;
-    if (!Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId))) return;
+    if (!Bc250DcnCapsHdr10(Device->DcnCaps)) return;
     if (InterlockedCompareExchange(&Device->CommittedHdr10, 0, 0) == 0) return;
     if (HdrMeta->Type == D3DDDI_HDR_METADATA_TYPE_HDR10 &&
         HdrMeta->Size >= sizeof(D3DDDI_HDR_METADATA_HDR10) &&
@@ -14680,12 +14686,13 @@ static NTSTATUS Bc250UpdateMonitorLinkInfo(_In_ const HANDLE hAdapter, _Inout_ D
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (pArgs->VideoPresentTargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     // UsageHints is the input; the two output members are written in full.
     pArgs->MonitorLinkInfo.Capabilities.Value = 0;
     RtlZeroMemory(&pArgs->MonitorLinkInfo.DitheringSupport, sizeof(pArgs->MonitorLinkInfo.DitheringSupport));
     {
-        const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(device->PciId);
+        const BC250_DCN_CAPS* dcnCaps = device->DcnCaps;
         if ((Bc250DcnCapsHdr10(dcnCaps) || Bc250DcnCapsVrr(dcnCaps)) && ConnectorIsEnabled(device)) {
             BC250_CONNECTOR_SNAPSHOT* snap = ConnectorSnapshotAcquire(device);
             if (snap != NULL) {
@@ -14711,6 +14718,7 @@ static NTSTATUS Bc250SetTargetGamma(_In_ const HANDLE hAdapter, _In_ const DXGKA
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     // Wave D1c keeps CM/MPCC_OGAM in unity bypass; accept default/uninitialized ramps and refuse custom LUTs cleanly.
     if (pArgs->GammaRamp.Type == D3DDDI_GAMMARAMP_DEFAULT ||
@@ -14725,6 +14733,7 @@ static NTSTATUS Bc250SetTargetAdjustedColorimetry2(_In_ const HANDLE hAdapter,
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     if (device == NULL || pArgs == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (pArgs->TargetId != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     device->AdjustedColorimetry = pArgs->AdjustedColorimetry;
     device->TargetSdrWhiteLevel = pArgs->SdrWhiteLevel;

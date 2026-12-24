@@ -121,6 +121,8 @@ NTSTATUS Bc250SetTimingsFromVidPn(_In_ const HANDLE hAdapter,
         return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL)
         return STATUS_INVALID_DEVICE_STATE;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+        return STATUS_NOT_SUPPORTED;
     if (SetTimings->PathCount > 0 && SetTimings->pSetTimingPathInfo == NULL)
         return STATUS_INVALID_PARAMETER;
     if (SetTimings->PathCount > 1)

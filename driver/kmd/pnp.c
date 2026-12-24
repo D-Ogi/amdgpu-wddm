@@ -271,8 +271,19 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     GuardStartStep(L"DeviceInventory");
     status = InventoryAdmit(device);
     if (!NT_SUCCESS(status)) goto failed;
+    {
+        const BC250_DCN_CAPS* rawDcnCaps = Bc250DcnCapsForPciId(device->PciId);
+        device->DisplayBackend = Bc250DisplayBackendSelect(
+            device->Profile != NULL ? (unsigned)device->Profile->DisplayRoute : 0u,
+            rawDcnCaps);
+        device->DcnCaps = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? rawDcnCaps : NULL;
+        GuardLog("display: backend %s (dcn_ver %u, route %u)",
+                 Bc250DisplayBackendName(device->DisplayBackend),
+                 rawDcnCaps != NULL ? rawDcnCaps->Version : 0u,
+                 device->Profile != NULL ? (unsigned)device->Profile->DisplayRoute : 0u);
+    }
     // The DXGK_DRIVERCAPS.WDDMVersion of this start (ADR 0019 stage B4): fixed before dxgkrnl first asks for it. It
-    // needs the PCI identity, because the display IP row caps the WDDM level when its SetTimings state is NONE.
+    // needs the display backend and IP row, because an active display IP whose SetTimings state is NONE caps at 2.1.
     WddmLevelStart(device);
     BoardMemoryIdentityCapture(device);
     BoardProviderBind(device);
@@ -472,8 +483,8 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         if (!NT_SUCCESS(status)) goto failed;
     }
     device->Started = TRUE;
-    *NumberOfVideoPresentSources = 1;
-    *NumberOfChildren = 1;
+    *NumberOfVideoPresentSources = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
+    *NumberOfChildren = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
     // BD-343: the output state before the engines, so that the ready time of a start without output counts from
     // StartHealthReady, as a visible start's counts from its first visible mode.
     StartHealthOutput(device,device->DisplayStart,ConnectorChildConnected(device));
@@ -598,6 +609,8 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     VramStop(device);
     device->DmaRemappingActive = FALSE;
     device->GpuCounterFreqKhz = 0;
+    device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    device->DcnCaps = NULL;
     if (device->PhoenixCaps != NULL) {
         ExFreePoolWithTag(device->PhoenixCaps, BC250_TAG);
         device->PhoenixCaps = NULL;
@@ -786,8 +799,14 @@ NTSTATUS Bc250QueryChildRelations(_In_ const PVOID MiniportDeviceContext,
                                   _Inout_updates_bytes_(ChildRelationsSize) PDXGK_CHILD_DESCRIPTOR ChildRelations,
                                   _In_ ULONG ChildRelationsSize)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
     ULONG hpd;
     // dxgkrnl sizes the array for NumberOfChildren + 1; the terminating entry stays zeroed.
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+        if (ChildRelationsSize < sizeof(DXGK_CHILD_DESCRIPTOR)) return STATUS_BUFFER_TOO_SMALL;
+        RtlZeroMemory(ChildRelations, ChildRelationsSize);
+        return STATUS_SUCCESS;
+    }
     if (ChildRelationsSize < 2 * sizeof(DXGK_CHILD_DESCRIPTOR)) return STATUS_BUFFER_TOO_SMALL;
     ChildRelations[0].ChildDeviceType = TypeVideoOutput;
     // BD-341: the connector owns the answer (ConnectorChildHpd, display_start.h). It is what this start delivers:
@@ -822,6 +841,8 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     // (dispmprt.h:338-343), and this driver's compiled view of the structure is the larger one. So: write only
     // inside the first 12 bytes, which is what the two arms below do, and never zero, copy or assign the whole
     // structure - that would write past the end of what dxgkrnl allocated.
+    if (!Bc250DisplayBackendHasDisplay(((BC250_DEVICE*)MiniportDeviceContext)->DisplayBackend))
+        return STATUS_INVALID_PARAMETER;
     if (ChildStatus->ChildUid != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     switch (ChildStatus->Type)
     {
@@ -838,6 +859,8 @@ NTSTATUS Bc250QueryChildStatus(_In_ const PVOID MiniportDeviceContext, _Inout_ P
     case StatusRotation:
         ChildStatus->Rotation.Angle = 0;
         return STATUS_SUCCESS;
+    case StatusUninitialized:
+    case StatusMiracastConnection:
     default:
         return STATUS_NOT_SUPPORTED;
     }
@@ -849,6 +872,7 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
     BC250_DEVICE* device=MiniportDeviceContext;
     // The EDID of the monitor as modeset.c read it over DP AUX at start (EnableDisplayModes 1 or 2), in the pieces
     // dxgkrnl and Monitor.sys ask for; STATUS_MONITOR_NO_DESCRIPTOR without one, as before display modes.
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
     if (ChildUid != BC250_CHILD_UID) return STATUS_INVALID_PARAMETER;
     if (ConnectorIsEnabled(device)) {
         BC250_CONNECTOR_SNAPSHOT* snapshot=ConnectorSnapshotAcquire(device);

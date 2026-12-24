@@ -1531,7 +1531,7 @@ static NTSTATUS DisplayQueryVidPnInterface(BC250_DEVICE* Device, D3DKMDT_HVIDPN 
 {
     NTSTATUS status;
     if (OutIsV2) *OutIsV2 = FALSE;
-    if (Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)) &&
+    if (Bc250DcnCapsVrr(Device->DcnCaps) &&
         Device->WddmLevel >= BC250_WDDM_LEVEL_2_9) {
         status = Device->Dxgk.DxgkCbQueryVidPnInterface(Handle, DXGK_VIDPN_INTERFACE_VERSION_V2, OutVidPn);
         if (NT_SUCCESS(status)) {
@@ -1550,7 +1550,7 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
     const DXGK_VIDPNTARGETMODESET_INTERFACE* set = NULL;
     ULONG i, offered = 0, pixelLimit = 0, rateLimit = 0, pconFrlLimit = 0;
     BOOLEAN pconFrlBlocked = FALSE;
-    const BC250_DCN_CAPS* dcnCaps = Bc250DcnCapsForPciId(Device->PciId);
+    const BC250_DCN_CAPS* dcnCaps = Device->DcnCaps;
     const int pconAdmitted = Bc250DcnCapsPcon(dcnCaps) && Bc250PconCapable(&Snapshot->Sink);
     const int hdr10Sink = Bc250DcnCapsHdr10(dcnCaps) && Bc250SinkSupportsHdr10Ex(&Snapshot->Sink, pconAdmitted);
     NTSTATUS status = VidPn->pfnCreateNewTargetModeSet(VidPnHandle, BC250_CHILD_UID, &handle, &set);
@@ -1572,7 +1572,7 @@ static NTSTATUS ConnectorOfferTargets(BC250_DEVICE* Device, const BC250_CONNECTO
                 pixelLimit, rateLimit, pconAdmitted, hdr10Sink, pconFrlLimit, pconFrlBlocked ? 1 : 0)) {
             mode->WireFormatAndPreference.Rgb |= D3DKMDT_BITS_PER_COMPONENT_10;
         }
-        if (VidPnIsV2 && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId))) {
+        if (VidPnIsV2 && Bc250DcnCapsVrr(Device->DcnCaps)) {
             BC250_VRR_RANGE vrrRange;
             if (Bc250VrrComputeRange(&Snapshot->Sink, &Snapshot->Sink.Targets[i], BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)) {
                 mode->MinimumVSyncFreq.Numerator = vrrRange.MinRefreshUhz;
@@ -1705,7 +1705,7 @@ static NTSTATUS ConnectorVidPn(BC250_DEVICE* Device, D3DKMDT_HVIDPN Handle,
             BC250_VRR_RANGE vrrRange;
             if (source.Format.Graphics.PixelFormat != D3DDDIFMT_A8R8G8B8 ||
                 (PathFlags & (BC250_PATH_WIRE_10BPC | BC250_PATH_WIRE_HDR10)) != 0 ||
-                (active && Bc250DcnCapsVrr(Bc250DcnCapsForPciId(Device->PciId)) &&
+                (active && Bc250DcnCapsVrr(Device->DcnCaps) &&
                  Bc250VrrComputeRange(&snapshot->Sink, timing, BC250_VRR_OPTC2_MAX_VTOTAL, &vrrRange)))
                 linkFlags &= ~BC250_PATH_PRESERVE_INHERITED;
             status = ConnectorLinkCommitResult(Device, snapshot, active ? timing : NULL,
@@ -2149,7 +2149,7 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         unsigned wireBpc = 8u;
         int hdr10 = 0;
         ULONG commitFlags = Path->Flags;
-        (void)Bc250PathWireDecode(Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(device->PciId)),
+        (void)Bc250PathWireDecode(Bc250DcnCapsHdr10(device->DcnCaps),
             Path->WireFormat, Path->OutputColorSpace, &wireBpc, &hdr10);
         if (wireBpc == 10u) commitFlags |= BC250_PATH_WIRE_10BPC;
         if (hdr10) commitFlags |= BC250_PATH_WIRE_HDR10;
@@ -2302,7 +2302,7 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     // 8-bit SDR are admitted only when the display IP Hdr10 gate is open and the dynamic connector owns the link.
     if (Count != 1) status = STATUS_INVALID_PARAMETER;
     else if (Paths->TargetId != BC250_CHILD_UID ||
-             !Bc250PathWireDecode(Bc250DcnCapsHdr10(Bc250DcnCapsForPciId(Device->PciId)),
+             !Bc250PathWireDecode(Bc250DcnCapsHdr10(Device->DcnCaps),
                  Paths->WireFormat, Paths->OutputColorSpace, &wireBpc, &hdr10) ||
              ((wireBpc != 8u || hdr10) && !ConnectorIsEnabled(Device)))
         status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;

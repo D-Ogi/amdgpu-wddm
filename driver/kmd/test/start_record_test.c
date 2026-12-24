@@ -317,8 +317,16 @@ struct _BC250_DEVICE;
 typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Start)(struct _BC250_DEVICE* Device, PVOID* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
+#include "display_backend.h"
+typedef struct { unsigned DisplayRoute; } FAKE_PROFILE;
+static const FAKE_PROFILE fakeDisplayProfile = { 1u };
+static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u };
 typedef struct _BC250_DEVICE {
     void* PhysicalDeviceObject;
+    ULONG PciId;
+    const FAKE_PROFILE* Profile;
+    BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
     PVOID DisplayBridgeContext;
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, Started, FullWddm;
@@ -674,6 +682,8 @@ static void Reset(void)
     stateReady = 1;
     ownerIdentity = &ownedPdo;
     dev.PhysicalDeviceObject = &ownedPdo;
+    dev.PciId = 0x13FE1002ul;
+    dev.Profile = &fakeDisplayProfile;
     iface.Size = (ULONG)sizeof(iface);
     iface.DeviceHandle = &iface;
     iface.DxgkCbGetDeviceInformation = GetDeviceInfo;
@@ -1334,6 +1344,26 @@ int main(void)
         CHECK(hookReads == 2 && hookMixed == 0);
         GuardAddRecordView(&hookPdoA, &view);
         CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_INSUFFICIENT_RESOURCES);
+    }
+
+    // Per-adapter DisplayBackend & DcnCaps latching during StartDevice:
+    // DCN 2.01 reports 1 source / 1 child; render-only (DisplayRoute == 0) and unknown display IP
+    // fail closed to DisplayBackend == NONE, DcnCaps == NULL, 0 sources / 0 children.
+    {
+        Reset();
+        CHECK(Start() == STATUS_SUCCESS);
+        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_DCN_2_01 && dev.DcnCaps == &Bc250DcnCaps201);
+        CHECK(outputSources == 1 && outputChildren == 1);
+
+        Reset(); dev.Profile = &fakeRenderOnlyProfile;
+        CHECK(Start() == STATUS_SUCCESS);
+        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
+        CHECK(outputSources == 0 && outputChildren == 0);
+
+        Reset(); dev.PciId = 0x15BF1002ul;
+        CHECK(Start() == STATUS_SUCCESS);
+        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);
+        CHECK(outputSources == 0 && outputChildren == 0);
     }
 
     CHECK(connectorPrepares>0 && connectorStarts>0 && connectorDirty==0);

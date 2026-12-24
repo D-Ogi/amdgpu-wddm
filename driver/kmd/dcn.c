@@ -66,6 +66,9 @@ void DcnObserve(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_DCN_OBSERVE* 
     if (EscapeFlags!=1u || requestedAbi!=BC250_DCN_OBSERVE_ABI) {
         Data->NtStatus=(ULONG)STATUS_INVALID_PARAMETER; return;
     }
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        Data->NtStatus=(ULONG)STATUS_NOT_SUPPORTED; return;
+    }
     if (Device->Mmio==NULL) { Data->NtStatus=(ULONG)STATUS_DEVICE_NOT_READY; return; }
     Data->SequenceBefore=(ULONG)InterlockedCompareExchange(&Device->DcnSurfaceSequence,0,0);
     for (i=0;i<RTL_NUMBER_OF(offsets);i++) {
@@ -124,6 +127,12 @@ void DcnEscape(_In_ const BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_DCN* Data)
     Data->Otg0VupdateKeepoutEn = 0;
     RtlZeroMemory(Data->Regs, sizeof(Data->Regs));
 
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend))
+    {
+        Data->NtStatus = (unsigned long)STATUS_NOT_SUPPORTED;
+        Data->Status = BC250_ESCAPE_STATUS_REFUSED;
+        return;
+    }
     if (Device->Mmio == NULL)
     {
         GuardLog("dcn: BAR5 not mapped (EnableMmio is closed)");
@@ -497,7 +506,8 @@ void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
     ULONG config = 0, crossbar = 0, cnvc = 0, control = 0, mpcc = 0, lut = 0, decoded;
     NTSTATUS status;
     if (Device->Mmio == NULL || Device->DcnPlaneFormats) return;
-    if (!Bc250DcnCapsPrimary(Bc250DcnCapsForPciId(Device->PciId), 4u))
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) ||
+        !Bc250DcnCapsPrimary(Device->DcnCaps, 4u))
     {
         GuardLog("dcnflip: plane format: no display IP row with a proven 32-bit primary for PCI %04lX:%04lX, BGRA8 only",
                  Device->PciId & 0xFFFFul, Device->PciId >> 16);
@@ -529,7 +539,7 @@ void DcnCaptureFirmwareFormat(_Inout_ BC250_DEVICE* Device)
     // BD-407: the 64-bit plan class of this start, from the same row. It needs the decoded format too: a format
     // of 8 bytes a pixel restores to the firmware's values as each other format does. The third input is the lab
     // switch of the witness (docs/archive/design/fp16-scanout.md). The switch is not built, so no start is a witness.
-    Device->DcnPrimary64 = (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Bc250DcnCapsForPciId(Device->PciId), 8u, 0);
+    Device->DcnPrimary64 = (BOOLEAN)Bc250DcnCapsPrimaryPlanned(Device->DcnCaps, 8u, 0);
 }
 
 // M87's single-pipe flip, shared by the escape and the high-IRQL WDDM DDI.
@@ -633,7 +643,9 @@ NTSTATUS DcnUpdateVrrDrr(_Inout_ BC250_DEVICE* Device, ULONG VTotalMin, ULONG VT
 {
     NTSTATUS status;
     ULONG value = 0, waited = 0;
-    if (Device == NULL || Device->Mmio == NULL || !Device->DcnWriteEnabled ||
+    if (Device == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    if (Device->Mmio == NULL || !Device->DcnWriteEnabled ||
         VTotalMin < 4u || VTotalMax < VTotalMin || VTotalMax > BC250_VRR_OPTC2_MAX_VTOTAL)
         return STATUS_INVALID_PARAMETER;
     status = MmioDcnWriteEx(Device, BC250_REG_DMU_OTG0_OTG_MASTER_UPDATE_LOCK, 1, TRUE);
@@ -958,6 +970,11 @@ void DcnFlipEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_DCNFLIP* D
     Data->Underflow = 0;
     RtlZeroMemory(Data->Reason, sizeof(Data->Reason));
 
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend))
+    {
+        Refuse(Data, STATUS_NOT_SUPPORTED, "diagnostic flip refused: display backend is not DCN 2.01");
+        return;
+    }
     // The WDDM DDI owns OTG0 while VidPn flips are enabled. Diagnostics must
     // not interleave another lock/address/unlock transaction with that owner.
     // DcnStop calls the core directly after WDDM has quiesced, so restoration
@@ -1138,6 +1155,7 @@ static NTSTATUS DcnSetVisibilityCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Visib
     ULONG value, waited=0, color, wanted;
     BOOLEAN stopped=FALSE;
     NTSTATUS status;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     // A mode commit can restore a surface before the OS grants visibility.
     // Keep the startup hold through those internal restore calls. The OS DDI
     // bypasses it without publishing an early release to another caller.
@@ -2043,6 +2061,10 @@ NTSTATUS DcnStop(_Inout_ BC250_DEVICE* Device)
     NTSTATUS status, shape;
     LONG changed=InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0);
     ULONG hubp=0;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        DcnUnmapScanout(Device);
+        return STATUS_SUCCESS;
+    }
     // The hardware pointer first: the next owner of the firmware surface reads no cursor of ours (dcn_cursor.c).
     DcnCursorStop(Device);
     DcnUnmapScanout(Device);
@@ -2166,6 +2188,7 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
     BOOLEAN cursorPlaneChanged;
 
     *Wrote = FALSE;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->VidPnFlipEnabled) return STATUS_DEVICE_NOT_READY;
     width=Shape ? Shape->SourceWidth : DisplaySourceWidth(Device);
     height=Shape ? Shape->SourceHeight : DisplaySourceHeight(Device);
@@ -2508,6 +2531,7 @@ NTSTATUS DcnReadScanLine(_In_ const BC250_DEVICE* Device, _Out_ BOOLEAN* InBlank
     ULONG bounds, total, position, start, end, line;
     NTSTATUS status;
 
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
     status = MmioDcnRead(Device, BC250_REG_DMU_OTG0_OTG_V_BLANK_START_END, &bounds);
     if (!NT_SUCCESS(status)) return status;
@@ -2576,6 +2600,7 @@ NTSTATUS DcnVsyncEnable(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
     BC250_DCN_VSYNC_CHANGE change;
     BOOLEAN returned=FALSE;
     NTSTATUS status;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio==NULL || Device->Dxgk.DxgkCbSynchronizeExecution==NULL) return STATUS_DEVICE_NOT_READY;
     change.Device=Device;change.On=On;change.Status=STATUS_DEVICE_NOT_READY;
     // The miniport has one interrupt message (M38). The graphics callback is
@@ -2601,7 +2626,7 @@ void DcnLogVsyncSnapshot(_In_ const BC250_DEVICE* Device)
     ULONG valid = 0, i;
     ULONGLONG begin, end;
 
-    if (!Device->VidPnFlipEnabled || Device->Mmio == NULL) return;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !Device->VidPnFlipEnabled || Device->Mmio == NULL) return;
     begin = KeQueryInterruptTime();
     for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
     {
@@ -2637,7 +2662,7 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
     ULONG v[RTL_NUMBER_OF(offsets)] = {0};
     ULONG valid = 0, i;
 
-    if (!Device->VidPnFlipEnabled || Device->Mmio == NULL) return;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !Device->VidPnFlipEnabled || Device->Mmio == NULL) return;
     for (i = 0; i < RTL_NUMBER_OF(offsets); ++i)
     {
         if (i == FifoStatus && (!(valid & (1u << FeCntl)) || !(v[FeCntl] & DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON_MASK)))
@@ -2665,6 +2690,7 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
     ULONG status;
 
     InterlockedExchange64(&Device->DcnVsyncEntryTime, (LONG64)KeQueryInterruptTime());
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;
     if (Device->Mmio == NULL) { InterlockedIncrement(&Device->DcnVsyncNoMmio); return FALSE; }
     if (!Device->VidPnFlipEnabled) { InterlockedIncrement(&Device->DcnVsyncFlipDisabled); return FALSE; }
     if (Device->DcnVsyncArmed == 0) { InterlockedIncrement(&Device->DcnVsyncUnarmed); return FALSE; }

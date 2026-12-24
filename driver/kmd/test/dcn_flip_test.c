@@ -51,7 +51,10 @@ typedef struct {
 } BC250_DCN_IMMEDIATE_RECORD;
 /* Modeset.PipeChanged: a committed scaled display mode (modeset.c); the escape refuses while it is set.
    M15.14: the plane format state DcnCaptureFirmwareFormat fills and DcnPlaneFormatRegisters reads. */
+#include "display_backend.h"
 typedef struct { volatile long DcnLockTimeouts; int VidPnFlipEnabled;
+    BC250_DISPLAY_BACKEND DisplayBackend;
+    const BC250_DCN_CAPS* DcnCaps;
     struct { BOOLEAN PipeChanged, InheritedFixed; ULONG InheritedSupport; } Modeset;
     void *Mmio;
     BOOLEAN DcnWriteEnabled, VramEnabled, DcnFirmwareKnown, DcnDiverged, DcnBlanked, SourceVisible;
@@ -683,6 +686,8 @@ static void SourceDevice(BC250_DEVICE *d)
 {
     memset(d, 0, sizeof(*d)); memset(&model, 0, sizeof(model));
     d->Mmio = &model; d->VidPnFlipEnabled = TRUE; d->DcnWriteEnabled = TRUE;
+    d->DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    d->DcnCaps = &Bc250DcnCaps201;
     d->VramEnabled = TRUE; d->VramMcBase = 0x100000; d->VramPhysical.QuadPart = 0x200000;
     d->VramLength = 0x400000;
     d->SourceWidth = d->Post.Width = d->RuntimePost.Width = 64;
@@ -1300,6 +1305,8 @@ int main(void)
         BC250_PLANE_REGISTERS regs;
         ULONG f;
         fmt.Mmio = &model; fmt.PciId = UNIT_A_PCI_ID;
+        fmt.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        fmt.DcnCaps = Bc250DcnCapsForPciId(UNIT_A_PCI_ID);
         memset(&model,0,sizeof(model));
         model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
         CHECK(!DcnPlaneFormatRegisters(&fmt, BC250_PLANE_FORMAT_ARGB8888, &regs));   /* nothing captured yet */
@@ -1352,6 +1359,8 @@ int main(void)
             for (i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
                 BC250_DEVICE other = {0};
                 other.Mmio = &model; other.PciId = UNIT_A_PCI_ID;
+                other.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+                other.DcnCaps = Bc250DcnCapsForPciId(UNIT_A_PCI_ID);
                 memset(&model,0,sizeof(model));
                 model.config = bad[i][0]; model.crossbar = bad[i][1]; model.cnvc = bad[i][2];
                 DcnCaptureFirmwareFormat(&other);
@@ -1365,6 +1374,8 @@ int main(void)
         {
             BC250_DEVICE none = {0};
             none.PciId = UNIT_A_PCI_ID;
+            none.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+            none.DcnCaps = Bc250DcnCapsForPciId(UNIT_A_PCI_ID);
             memset(&model,0,sizeof(model));
             DcnCaptureFirmwareFormat(&none);
             CHECK(!none.DcnPlaneFormats && model.capture_reads == 0);
@@ -1380,6 +1391,8 @@ int main(void)
             for (i = 0; i < sizeof(noRow) / sizeof(noRow[0]); i++) {
                 BC250_DEVICE other = {0};
                 other.Mmio = &model; other.PciId = noRow[i];
+                other.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+                other.DcnCaps = Bc250DcnCapsForPciId(noRow[i]);
                 memset(&model,0,sizeof(model));
                 model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
                 CHECK(Bc250DcnCapsForPciId(noRow[i]) == NULL);
@@ -1397,6 +1410,8 @@ int main(void)
                 for (i = 0; i < sizeof(row201) / sizeof(row201[0]); i++) {
                     BC250_DEVICE other = {0};
                     other.Mmio = &model; other.PciId = row201[i];
+                    other.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+                    other.DcnCaps = Bc250DcnCapsForPciId(row201[i]);
                     memset(&model,0,sizeof(model));
                     model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
                     DcnCaptureFirmwareFormat(&other);
@@ -1404,11 +1419,42 @@ int main(void)
                     CHECK(DcnPlaneFormatsOpen(&other));
                 }
             }
+            /* Non-DCN-2.01 display backends (NONE and DCN_3_1_4) read 0 registers even with a populated DcnCaps row. */
+            {
+                static const BC250_DISPLAY_BACKEND blocked[2] = {
+                    BC250_DISPLAY_BACKEND_NONE,
+                    BC250_DISPLAY_BACKEND_DCN_3_1_4
+                };
+                for (i = 0; i < 2; i++) {
+                    BC250_DEVICE other = {0};
+                    ULONGLONG phys = 0;
+                    BOOLEAN wrote = TRUE;
+                    other.Mmio = &model; other.PciId = UNIT_A_PCI_ID;
+                    other.DisplayBackend = blocked[i];
+                    other.DcnCaps = &Bc250DcnCaps201;
+                    other.VidPnFlipEnabled = TRUE; other.DcnWriteEnabled = TRUE; other.VramEnabled = TRUE;
+                    memset(&model, 0, sizeof(model));
+                    model.config = fwConfig; model.crossbar = fwCrossbar; model.cnvc = fwCnvc;
+                    DcnCaptureFirmwareFormat(&other);
+                    CHECK(!other.DcnPlaneFormats && model.capture_reads == 0 && model.writes == 0);
+                    CHECK(DcnFlipSourceAddress(&other, 0x101000, 256, BC250_PLANE_FORMAT_ARGB8888, 4096, FALSE,
+                                               &phys, &wrote) == STATUS_NOT_SUPPORTED);
+                    CHECK(!wrote && model.writes == 0);
+                }
+            }
         }
     }
     {
         BC250_ESCAPE_DCNFLIP data={0};
         unsigned writes=model.writes;
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+        device.VidPnFlipEnabled=0;device.Modeset.PipeChanged=0;
+        DcnFlipEscape(&device,&data);
+        CHECK(data.NtStatus==(unsigned long)STATUS_NOT_SUPPORTED && escape_calls==0 && model.writes==writes);
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+        DcnFlipEscape(&device,&data);
+        CHECK(data.NtStatus==(unsigned long)STATUS_NOT_SUPPORTED && escape_calls==0 && model.writes==writes);
+        device.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
         device.VidPnFlipEnabled=1;
         DcnFlipEscape(&device,&data);
         CHECK(data.NtStatus==(unsigned long)STATUS_DEVICE_BUSY && escape_calls==0);
@@ -1446,6 +1492,8 @@ int main(void)
         const ULONGLONG bridgeCard = UINT64_C(0x80000000000);
         static unsigned char fakeRt[4];
         dev.Mmio = &model; dev.VidPnFlipEnabled = 1; dev.DcnWriteEnabled = 1; dev.VramEnabled = 1;
+        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        dev.DcnCaps = &Bc250DcnCaps201;
         dev.VramPhysical.QuadPart = 0x100000000ll; dev.VramMcBase = UINT64_C(0x80000000000);
         dev.VramLength = 0x100000000ull; dev.SourceWidth = 1920; dev.SourceHeight = 1080;
         dev.Post.Width = 1920; dev.Post.Height = 1080; dev.Post.Pitch = 7680;

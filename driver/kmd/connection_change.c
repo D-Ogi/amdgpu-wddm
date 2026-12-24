@@ -159,6 +159,7 @@ NTSTATUS Bc250DisplayDetectControl(_In_ const HANDLE hAdapter,
 
     if (device == NULL || Control == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsDetectControl);
 
@@ -229,6 +230,7 @@ NTSTATUS Bc250QueryConnectionChange(_In_ const HANDLE hAdapter,
 
     if (device == NULL || Query == NULL) return STATUS_INVALID_PARAMETER;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     s = &device->ConnectionChange;
     call = InterlockedIncrement(&s->CallsQueryChange);
 

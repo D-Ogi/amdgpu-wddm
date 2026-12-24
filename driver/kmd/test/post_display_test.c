@@ -20,6 +20,7 @@ typedef struct _BC250_DCN_REG_INFO { const char* Name; unsigned long Offset; } B
 #include "dcn_translate.h"
 #include "display_rotation.h"
 #include "dcn_scale.h"      /* BD-223: BC250_SCALER_PLAN, the shape argument of the write sequence */
+#include "display_backend.h"
 typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef long LONG;
@@ -60,6 +61,7 @@ typedef struct _BC250_DEVICE {
     unsigned long DisplayStart;      /* BD-341: display_start.h */
     volatile long CommittedVrrActive;
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
+    BC250_DISPLAY_BACKEND DisplayBackend;
 } BC250_DEVICE;
 #include "connector_surface.h"
 #define TRUE 1
@@ -277,7 +279,7 @@ static void init(BC250_DEVICE*d,ULONG*fb)
     d->Mmio=&model;d->Framebuffer=fb;d->FramebufferLength=96;
     d->VramEnabled=TRUE;d->VramPhysical.QuadPart=0x400000000ll;d->VramLength=0x100000000ull;
     d->Post.Width=4;d->Post.Height=3;d->Post.Pitch=32;d->Post.ColorFormat=D3DDDIFMT_X8R8G8B8;
-    d->DcnWriteEnabled=1;d->DcnFirmwareKnown=1;d->DcnFirmwarePitch=32;
+    d->DcnWriteEnabled=1;d->DcnFirmwareKnown=1;d->DcnFirmwarePitch=32;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d->DcnFirmwareAddress=0x470000000ull;d->DcnCurrentAddress=0x480000000ull;d->DcnDiverged=1;
     model.scanned=d->DcnCurrentAddress;model.pitch=15;model.latch_delay=300;
 }
@@ -595,6 +597,14 @@ int main(void)
         init(&d,fb);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.RuntimeDisplayChanged=1;
         (void)DcnStop(&d);
         CHECK(modeset_stops==1 && !logged("dcnflip: stop: no firmware display to restore"));
+        // Non-DCN-2.01 display backends skip DCN 2.01 MMIO and modeset stop cleanly.
+        {
+            unsigned before;
+            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;before=model.writes;
+            CHECK(DcnStop(&d)==STATUS_SUCCESS && modeset_stops==0 && model.writes==before && !hubp_writes && scanout_unmaps==1 && cursor_stops==0);
+            init(&d,fb);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;before=model.writes;
+            CHECK(DcnStop(&d)==STATUS_SUCCESS && modeset_stops==0 && model.writes==before && !hubp_writes && scanout_unmaps==1 && cursor_stops==0);
+        }
     }
     // Ordinary restore cannot bypass startup blanking, but a validated crash
     // display is an explicit ownership transfer and must remain available.
