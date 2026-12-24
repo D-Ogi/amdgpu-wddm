@@ -636,6 +636,8 @@ typedef struct _BC250_DEVICE {
     volatile LONG CalibrateFallbackLogged;
     volatile LONG MpoCapsCalls;
     volatile LONG TracedCalls[18];      // C_ASSERTed against TracedCount in wddm.c
+    volatile LONG AmdIdentityLogLines;  // amd_identity.c: per-adapter lab log line cap
+    BOOLEAN StopRecordPending;          // guard.c: per-adapter unconfirmed-stop record in flight
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
 #endif
@@ -1010,7 +1012,7 @@ void GuardStartRecordView(_Out_ BC250_START_RECORD_VIEW* View);
 void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status);
 void GuardAddRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_ADD_RECORD_VIEW* View);
 void GuardRecordStopBegin(BC250_DEVICE* Device);
-void GuardRecordStopDone(void);
+void GuardRecordStopDone(BC250_DEVICE* Device);
 // M15.12: one ResetEngine verdict (hang_recovery.h) into the HangRecovery state records, counters and Last*, flushed
 // so it outlives a 0x116 and the reboot. PASSIVE_LEVEL; failures are logged, never returned.
 void GuardRecordHangRecovery(ULONG Verdict, ULONG Seq, ULONG Fence, ULONG Kills, ULONG Micros, BOOLEAN WavesPending);

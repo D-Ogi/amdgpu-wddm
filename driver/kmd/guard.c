@@ -2302,8 +2302,6 @@ void GuardReleaseStart(void)
 // status: StopDevice has no argument with dxgkrnl's reason for stopping it.
 // StartStage/HealthFlags precede teardown. Log ends at that same entry point,
 // not after cleanup has replaced the ring. BootId and generation identify it.
-static BOOLEAN g_StopRecordPending;
-
 static NTSTATUS StopRecordOpen(_Out_ HANDLE* Key)
 {
     HANDLE parameters;
@@ -2325,7 +2323,8 @@ void GuardRecordStopBegin(BC250_DEVICE* Device)
     WCHAR time[32], generation[24], epoch[24];
     ULONG stage=(ULONG)GuardLastStage(), lines=0, mark=GuardLogSequence();
     NTSTATUS status, first=STATUS_SUCCESS;
-    g_StopRecordPending=FALSE;
+    if (Device==NULL) return;
+    Device->StopRecordPending=FALSE;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL) { StartHealthFault(Device); return; }
     StartHealthStop(Device,&health);
     // A previous confirmed boot/start is not this generation's confirmation.
@@ -2368,17 +2367,17 @@ void GuardRecordStopBegin(BC250_DEVICE* Device)
     if (NT_SUCCESS(first)) first=WriteStringOrClear(key,L"Result",L"stopping");
     if (NT_SUCCESS(first)) first=ZwFlushKey(key);
     ZwClose(key);
-    g_StopRecordPending=NT_SUCCESS(first);
+    Device->StopRecordPending=NT_SUCCESS(first);
     GuardLog("stop record: stage %lu health 0x%lX, %lu lines, write 0x%08X",stage,health.Flags,lines,first);
 }
 
-void GuardRecordStopDone(void)
+void GuardRecordStopDone(BC250_DEVICE* Device)
 {
     HANDLE key;
     WCHAR time[32];
     NTSTATUS status, first=STATUS_SUCCESS;
-    if (!g_StopRecordPending) return;
-    g_StopRecordPending=FALSE;
+    if (Device==NULL || !Device->StopRecordPending) return;
+    Device->StopRecordPending=FALSE;
     if (KeGetCurrentIrql()!=PASSIVE_LEVEL || !DriverStateReady()) return;
     status=StopRecordOpen(&key);
     if (!NT_SUCCESS(status)) { GuardLog("stop record: finish open failed 0x%08X",status); return; }

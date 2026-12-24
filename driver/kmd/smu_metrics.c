@@ -22,8 +22,8 @@
 //   - Rate-limited. At most one read per BC250_SMU_METRICS_PERIOD_MS (1 s), from the governor thread only, and none
 //     while a power transition holds the governor (DpmTick returns before this file is called). The escape reads
 //     the published copy and sends nothing.
-//   - Never a retry loop. A refusal or a timeout ends the reader for the rest of this driver image's life, which is
-//     this boot unless the driver itself is replaced (g_SmuMetricsRefused); three tables in a row that fail the
+//   - Never a retry loop. A refusal or a timeout ends the reader for the rest of this adapter object's life, which is
+//     this boot unless the device is removed (Device->SmuMetrics.Refused); three tables in a row that fail the
 //     checks end it for this start. Either way the governor runs on as before, and the reading is "no reading".
 //   - No new SMU writer. The messages go through the existing owner and its lock (smu.c), on their own allowlist,
 //     with the arguments fixed by this page. The address messages go out once per owner start.
@@ -33,10 +33,6 @@
 
 #define SMU_METRICS_SETTING L"EnableSmuMetrics"
 #define SMU_METRICS_LAYOUT_SETTING L"SmuMetricsLayout"
-
-// A refusal latches here for as long as this driver image is loaded: a later start of the adapter (a PnP stop, a
-// display-only restart) sends nothing again. Interlocked only.
-static volatile LONG g_SmuMetricsRefused;
 
 static const char* const g_SmuMetricsState[] = { "off", "waiting", "ok", "refused", "no table", "bad table" };
 C_ASSERT(ARRAYSIZE(g_SmuMetricsState) == BC250_SMU_METRICS_STATE_COUNT);
@@ -94,7 +90,7 @@ void SmuMetricsInitialize(BC250_DEVICE* Device)
 void SmuMetricsStart(BC250_DEVICE* Device)
 {
     BC250_SMU_METRICS* m = &Device->SmuMetrics;
-    BOOLEAN refused = InterlockedCompareExchange(&g_SmuMetricsRefused, 0, 0) != 0;
+    BOOLEAN refused = InterlockedCompareExchange(&m->Refused, 0, 0) != 0;
     const ULONGLONG topReserved = Bc250ResolveVramTopReserved(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
     BOOLEAN tableOk = FALSE;
     ULONGLONG offset = 0;
@@ -167,7 +163,7 @@ void SmuMetricsSample(BC250_DEVICE* Device)
     RtlZeroMemory(copy, sizeof(copy));
     status = SmuReadMetrics(&Device->Smu, m->TableMc, m->Page, copy, sizeof(copy));
     ended = bc250_smu_metrics_record(&m->Reader, NowMs(), status, copy, sizeof(copy));
-    if (ended) InterlockedExchange(&g_SmuMetricsRefused, 1);
+    if (ended) InterlockedExchange(&m->Refused, 1);
     Publish(m);
     if (layout != m->Reader.layout)
         GuardLog("smu metrics: %s layout latched after %lu tables in a row", LayoutText(m->Reader.layout),

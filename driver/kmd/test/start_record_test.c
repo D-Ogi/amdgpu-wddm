@@ -342,7 +342,7 @@ typedef struct _BC250_DEVICE {
     LONG RetainedPowerPhase;
     unsigned long long DisplayReservationEnd,RuntimeFramebufferLength;
     LONG RuntimePostValid,RuntimeDisplayChanged;
-    BOOLEAN SourceVisible, DcnWriteEnabled, PostDisplayStopAttempted;
+    BOOLEAN SourceVisible, DcnWriteEnabled, PostDisplayStopAttempted, StopRecordPending;
     unsigned long DisplayStart;
     ULONG ColdScanoutBytes;
     volatile LONG FirmwarePipesHeld;

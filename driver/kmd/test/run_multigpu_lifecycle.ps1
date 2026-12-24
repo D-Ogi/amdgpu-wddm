@@ -71,7 +71,8 @@ if ($Mutation -eq 'none') {
     $forbidden = @(
         'g_FanDevice', 'g_Presents', 'g_SummaryNoteRate', 'GfxLabCrossed',
         'labRetiredOnce', 'g_LabGdiKernelSkips', 'g_LabGdiDispatchDrops',
-        'g_LabGdiSubmits', 'g_CalibrateFallbackLogged', 'g_MpoCapsCalls', 'g_TracedCalls'
+        'g_LabGdiSubmits', 'g_CalibrateFallbackLogged', 'g_MpoCapsCalls', 'g_TracedCalls',
+        'g_SmuMetricsRefused', 'g_AmdIdentityLogLines', 'g_StopRecordPending'
     )
     $kmdFiles = Get-ChildItem "$repo/driver/kmd/*.c"
     foreach ($kf in $kmdFiles) {

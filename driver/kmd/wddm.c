@@ -6666,8 +6666,8 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         // AMD's 608-byte identity block, which our UMDs never ask for: the FSR 4 answer per process (amd_identity.c).
         if (Bc250AmdIdentityExtent(QueryAdapterInfo->OutputDataSize)) {
             status = AmdIdentityQuery(WddmProcessIdentity(QueryAdapterInfo->hKmdProcessHandle),
-                device->GpuCapabilityValid ? &device->GpuCapability : NULL, QueryAdapterInfo->pOutputData,
-                QueryAdapterInfo->OutputDataSize);
+                device->GpuCapabilityValid ? &device->GpuCapability : NULL, &device->AmdIdentityLogLines,
+                QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
             break;
         }
         if (QueryAdapterInfo->OutputDataSize < UMD_CAPS_BYTES) { status = STATUS_BUFFER_TOO_SMALL; break; }

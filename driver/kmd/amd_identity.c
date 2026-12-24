@@ -25,11 +25,12 @@
 
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 #define AMD_IDENTITY_LOG_LINES 32
-static volatile LONG g_AmdIdentityLogLines;
 
-static BOOLEAN AmdIdentityLogSlot(void)
+static BOOLEAN AmdIdentityLogSlot(_Inout_opt_ volatile LONG* LogLines)
 {
-    return InterlockedIncrement(&g_AmdIdentityLogLines) <= AMD_IDENTITY_LOG_LINES;
+    if (LogLines == NULL || InterlockedCompareExchange(LogLines, 0, 0) >= AMD_IDENTITY_LOG_LINES)
+        return FALSE;
+    return InterlockedIncrement(LogLines) <= AMD_IDENTITY_LOG_LINES;
 }
 #endif
 
@@ -94,7 +95,8 @@ void AmdIdentityProcessCreate(_Out_ BC250_AMD_IDENTITY_PROCESS* Process, _In_rea
 }
 
 NTSTATUS AmdIdentityQuery(_In_opt_ BC250_AMD_IDENTITY_PROCESS* Process,
-    _In_opt_ const BC250_GPU_CAPABILITY* Capability, _Out_writes_bytes_(Bytes) void* Out, UINT Bytes)
+    _In_opt_ const BC250_GPU_CAPABILITY* Capability, _Inout_opt_ volatile LONG* LogLines,
+    _Out_writes_bytes_(Bytes) void* Out, UINT Bytes)
 {
     unsigned int shell = BC250_AMD_IDENTITY_SHELL_NONE, names = 0, source = 0;
     int on, claim = Capability != NULL && Capability->Fsr4Claim != BC250_FSR4_CLAIM_NONE;
@@ -109,25 +111,28 @@ NTSTATUS AmdIdentityQuery(_In_opt_ BC250_AMD_IDENTITY_PROCESS* Process,
     // name alone, without the shell's; then its first 31 characters and the value of the first one). They measure
     // the form of dxgkrnl's name. They are written here and not at CreateProcess, so that only processes that ask
     // for the identity use log lines.
-    if ((Process == NULL || InterlockedExchange(&Process->Logged, 1) == 0) && AmdIdentityLogSlot()) {
+    if ((Process == NULL || InterlockedExchange(&Process->Logged, 1) == 0) && AmdIdentityLogSlot(LogLines)) {
         GuardLog("fsr4-identity: query image %s source %s revision 0x%02X names 0x%X shell %u",
             (Process != NULL && Process->Image[0]) ? Process->Image : "-", Bc250AmdIdentitySourceName(source),
             (on && claim) ? Capability->RevisionClaim : Capability != NULL ? Capability->RevisionOwn : 0u,
             names, shell);
-        if (Process != NULL && AmdIdentityLogSlot())
+        if (Process != NULL && AmdIdentityLogSlot(LogLines))
             GuardLog("fsr4-identity: dxgkrnl name %s ptr %lu chars %lu end %lu at %lu names 0x%lX",
                 Process->Image[0] ? Process->Image : "-", Process->NamePointer, Process->NameChars, Process->NameEnd,
                 Process->NameFileAt, Process->NameFlags);
-        if (Process != NULL && AmdIdentityLogSlot())
+        if (Process != NULL && AmdIdentityLogSlot(LogLines))
             GuardLog("fsr4-identity: dxgkrnl head %s first 0x%04lX", Process->Head[0] ? Process->Head : "-",
                 Process->NameFirst);
     }
+#else
+    (void)LogLines;
 #endif
     return STATUS_SUCCESS;
 }
 
 void AmdIdentityEscape(_In_opt_ BC250_AMD_IDENTITY_PROCESS* Process,
-    _In_opt_ const BC250_GPU_CAPABILITY* Capability, _Inout_ BC250_ESCAPE_PROCESS_POLICY* Data)
+    _In_opt_ const BC250_GPU_CAPABILITY* Capability, _Inout_opt_ volatile LONG* LogLines,
+    _Inout_ BC250_ESCAPE_PROCESS_POLICY* Data)
 {
     unsigned int imageFlags, names, shell, source = 0, word = 0, before;
     int on, claim = Capability != NULL && Capability->Fsr4Claim != BC250_FSR4_CLAIM_NONE;
@@ -171,12 +176,14 @@ void AmdIdentityEscape(_In_opt_ BC250_AMD_IDENTITY_PROCESS* Process,
     if (before != word &&
         (Data->FsrIdentity != BC250_PROCESS_POLICY_FSR_UNSET ||
          ((imageFlags & BC250_AMD_IDENTITY_NAME_LISTED) && !(Process->NameFlags & BC250_AMD_IDENTITY_NAME_LISTED))) &&
-        AmdIdentityLogSlot()) {
+        AmdIdentityLogSlot(LogLines)) {
         char image[48];
         AmdIdentityNarrow(image, sizeof(image), (const WCHAR*)Data->Image, BC250_PROCESS_POLICY_IMAGE_CHARS);
         GuardLog("fsr4-identity: shell image %s FsrUpgrade %lu source %s revision 0x%02X names 0x%X",
             image[0] ? image : "-", Data->FsrIdentity, Bc250AmdIdentitySourceName(source),
             (on && claim) ? Capability->RevisionClaim : Capability != NULL ? Capability->RevisionOwn : 0u, names);
     }
+#else
+    (void)LogLines;
 #endif
 }

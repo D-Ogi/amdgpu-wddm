@@ -77,6 +77,7 @@ typedef struct {void* Psp;int GartLock,GpuStopUnconfirmed,Smu;
     // only has to give the address; the row's fields are not read here.
     BOOLEAN GpuCapabilityValid;
     unsigned long GpuCapability;
+    volatile long AmdIdentityLogLines;
     ULONG WddmLevel;    // BD-223 Part S: WDDMVersion of the start, passed to WddmMpoFlags
     // BD-223: compositor escape state checked for BC250_SCANOUT_CAPS_DESKTOP_GPU
     volatile long DesktopCompositorReported,DesktopCpuCompositor;
@@ -116,8 +117,8 @@ typedef struct {void* pOutputData;ULONG OutputDataSize;void* hKmdProcessHandle;}
 static unsigned identityQueries;
 static void* identityProcess;
 static void* WddmProcessIdentity(void* process){return process;}
-static NTSTATUS AmdIdentityQuery(void* process,const void* capability,void* out,ULONG bytes)
-{(void)capability;identityQueries++;identityProcess=process;CHECK(out!=NULL && bytes==BC250_AMD_IDENTITY_BYTES);return STATUS_SUCCESS;}
+static NTSTATUS AmdIdentityQuery(void* process,const void* capability,volatile long* logLines,void* out,ULONG bytes)
+{(void)capability;(void)logLines;identityQueries++;identityProcess=process;CHECK(out!=NULL && bytes==BC250_AMD_IDENTITY_BYTES);return STATUS_SUCCESS;}
 // The adapter's WDDM table, of which the extracted branch reads one start-latched byte: whether this
 // start publishes the DirectFlip handshake. WddmStart computes it from the operator's switch ANDed with
 // every start-latched fact the flip path needs; here it is set directly, which is what lets the test

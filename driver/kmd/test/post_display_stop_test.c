@@ -184,7 +184,7 @@ static unsigned cursorStops;
 static void DcnCursorStop(BC250_DEVICE*d){(void)d;CHECK(model.smu==0 && model.restores==0 && model.unmaps==0);cursorStops++;}
 static void StartHealthClose(BC250_DEVICE*d){(void)d;}
 static void GuardRecordStopBegin(BC250_DEVICE*d){StartHealthClose(d);CHECK(model.unmaps==0);}
-static void GuardRecordStopDone(void){CHECK(model.unmaps==1);}
+static void GuardRecordStopDone(BC250_DEVICE*d){(void)d;CHECK(model.unmaps==1);}
 /* board_memory_service.c, board_memory_identity.c: the stop path ends the board memory operation and
    drops the captured identity. Neither one is what this test is about. */
 static void BoardMemoryStop(BC250_DEVICE*d){(void)d;}

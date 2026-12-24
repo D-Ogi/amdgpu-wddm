@@ -414,7 +414,8 @@ static void fill_ex_c0(void)
     SmuMetricsStop(&device);
 }
 
-/* Last: the latch is the image's (a static in smu_metrics.c), as on the lab. */
+/* Per-adapter refusal latch (Device->SmuMetrics.Refused): persists across starts of the same adapter object
+ * without poisoning a second adapter object. */
 static void refusal(void)
 {
     BC250_DPM_METRICS x;
@@ -441,11 +442,14 @@ static void refusal(void)
     native_setting_present = 1; native_setting_value = 0;
     SmuMetricsStart(&device);
     CHECK(!SmuMetricsFill(&device, &x) && x.MetricsState == BC250_DPM_METRICS_OFF);
-    /* A new device object in the same driver image (unit_a initializes it again): still latched. */
+    /* A separate adapter object initialized by AddDevice is not poisoned by the first adapter's refusal. */
     unit_a();
+    good_table();
     SmuMetricsStart(&device);
-    ticks(5000);
-    CHECK(native_maps == 0 && native_reads == 0);
+    ticks(3000);
+    CHECK(native_maps == 1 && native_reads == 3 && SmuMetricsFill(&device, &x));
+    SmuMetricsStop(&device);
+    CHECK(native_unmaps == 1);
 }
 
 int main(void)

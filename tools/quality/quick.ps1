@@ -616,6 +616,13 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
          if($LASTEXITCODE -ne 0){ exit 1 }
      }
  }
+ Check 'multigpu-two-adapter' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_multigpu_two_adapter.ps1" -Root $Workspace -Out "$Out\multigpu-two-adapter" }
+ Check 'multigpu-two-adapter-controls' {
+     foreach($rule in @('smu-metrics-shared-refusal','amd-identity-shared-log','hang-stop-early','adapter-owner-single-lock')){
+         & pwsh -NoProfile -File "$repo\driver\kmd\test\run_multigpu_two_adapter.ps1" -Root $Workspace -Out "$Out\multigpu-two-adapter-controls\$rule" -Mutation $rule
+         if($LASTEXITCODE -ne 0){ exit 1 }
+     }
+ }
  Check 'ip-discovery' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_ip_discovery.ps1" -Root $Workspace -Out "$Out\ip-discovery" }
  Check 'ip-discovery-controls' {
      foreach($rule in @('image','table','end','record','die','cut','vcn','variant','wide')){

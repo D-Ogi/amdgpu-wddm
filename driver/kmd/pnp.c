@@ -640,7 +640,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     // confirmed healthy (guard.c). A start that failed calls this function with Started still FALSE: it keeps it.
     if (wasStarted) GuardReleaseStart();
     GuardStage(StageStopDone);
-    GuardRecordStopDone();
+    GuardRecordStopDone(device);
     // Last, so that the file holds the stop as well. Does nothing unless KeepLog is 1 (Data key of the active state
     // generation): dxgkrnl may end a full WDDM start by itself and unload the driver after, ring and all (E16 run 1).
     GuardLogKeep();

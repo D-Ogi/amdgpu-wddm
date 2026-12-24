@@ -120,6 +120,7 @@ static ULONG GuardReadSetting(_In_z_ PCWSTR name, ULONG fallback)
 /* ---- the device ----------------------------------------------------------------------------------------- */
 
 #include "bc250kmd_escape.h"
+#include "memory_limits.h"
 #include "smu_metrics.h"
 
 typedef struct _BC250_SMU_OWNER_NATIVE {
@@ -133,6 +134,7 @@ typedef struct _BC250_DEVICE {
     BOOLEAN VramEnabled;
     PHYSICAL_ADDRESS VramPhysical;
     ULONGLONG VramLength;
+    ULONGLONG VramTopReserved;
     ULONGLONG VramMcBase;
     BC250_SMU_OWNER_NATIVE Smu;
     BC250_SMU_METRICS SmuMetrics;
