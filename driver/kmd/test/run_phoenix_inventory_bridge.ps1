@@ -148,6 +148,36 @@ unsigned long bc250_phx_inv_probe_before(const BC250_IP_TABLE *table,
 '@ | Set-Content -Encoding ascii $kernBefore
     & (Join-Path $bin 'cl.exe') @kernFlags @incKern "/Fo$Out\phoenix_inventory_bridge_kernel_before_gfx.obj" $kernBefore
     if ($LASTEXITCODE -ne 0) { throw 'phoenix inventory bridge kernel compile-check (before bc250_gfx.h) failed' }
+
+    $llvmDir = Get-ChildItem (Join-Path $Root 'toolchain') -Directory -Filter 'llvm-*-win64' -ErrorAction SilentlyContinue |
+        Sort-Object Name | Select-Object -Last 1
+    if (-not $llvmDir) { throw 'clang-cl toolchain directory (llvm-*-win64) not found' }
+    $clang = Join-Path $llvmDir.FullName 'bin\clang-cl.exe'
+    if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
+    $clangKernFlags = @(
+        '/nologo', '/c', '/TC', '/kernel', '/GS-', '/W4', '/WX', '/O2', '/Zp8',
+        '-Wno-unused-function', '-Wno-microsoft-anon-tag', '-Wno-pragma-pack',
+        '/DBC250_SHIM_KERNEL',
+        '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C',
+        '/D_WIN32_WINNT=0x0A00', '/DNDEBUG'
+    )
+    $incClangKern = @(
+        "/I$Out",
+        "/I$repo\driver\kmd",
+        "/I$repo\driver\shim\include",
+        "/I$repo\driver\amdgpu-import",
+        "/I$repo\third_party\linux-amdgpu",
+        "/I$repo\driver\phoenix\include",
+        "/imsvc$wdk\Include\$KitVersion\km",
+        "/imsvc$wdk\Include\$KitVersion\km\crt",
+        "/imsvc$wdk\Include\$KitVersion\shared",
+        "/imsvc$sdk\Include\$KitVersion\shared",
+        "/imsvc$sdk\Include\$KitVersion\um"
+    )
+    & $clang @clangKernFlags @incClangKern "/Fo$Out\phoenix_inventory_bridge_clang_after_gfx.obj" $kernAfter
+    if ($LASTEXITCODE -ne 0) { throw 'phoenix inventory bridge clang-cl kernel compile-check (after bc250_gfx.h) failed' }
+    & $clang @clangKernFlags @incClangKern "/Fo$Out\phoenix_inventory_bridge_clang_before_gfx.obj" $kernBefore
+    if ($LASTEXITCODE -ne 0) { throw 'phoenix inventory bridge clang-cl kernel compile-check (before bc250_gfx.h) failed' }
 }
 
 . "$PSScriptRoot\host_native.ps1"

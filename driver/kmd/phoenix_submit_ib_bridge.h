@@ -40,7 +40,7 @@
  * with bc250_gfx.h compile cleanly with identical 1-byte bool ABI and zero C2371/C4005/
  * -Wmacro-redefined warnings. */
 #if !defined(__cplusplus)
-#if defined(bool)
+#if defined(bool) && !defined(__bool_true_false_are_defined)
 #define BC250_PHX_SUBIB_BRIDGE_RESTORE_BOOL_MACRO 1
 #pragma push_macro("bool")
 #pragma push_macro("true")

@@ -27,11 +27,12 @@
 
 #include <stddef.h>
 
-/* Isolate amdgpu.h's `#define bool bc250_shim_bool` around nagi_phoenix_api.h in WDK
- * /kernel C translation units so both include orders with bc250_gfx.h compile cleanly
- * with identical 1-byte bool ABI and zero C2371. */
-#if defined(_KERNEL_MODE) && defined(_MSC_VER) && !defined(__clang__) && !defined(__cplusplus)
-#if defined(bool)
+/* Isolate amdgpu.h's `#define bool bc250_shim_bool` around nagi_phoenix_api.h in both
+ * MSVC and clang-cl (kernel and user mode) C translation units so both include orders
+ * with bc250_gfx.h compile cleanly with identical 1-byte bool ABI and zero C2371/C4005/
+ * -Wmacro-redefined warnings. */
+#if !defined(__cplusplus)
+#if defined(bool) && !defined(__bool_true_false_are_defined)
 #define BC250_PHX_INV_BRIDGE_RESTORE_BOOL_MACRO 1
 #pragma push_macro("bool")
 #pragma push_macro("true")
@@ -44,7 +45,7 @@
 
 #include "../phoenix/include/nagi_phoenix_api.h"
 
-#if defined(_KERNEL_MODE) && defined(_MSC_VER) && !defined(__clang__) && !defined(__cplusplus)
+#if !defined(__cplusplus)
 #if defined(BC250_PHX_INV_BRIDGE_RESTORE_BOOL_MACRO)
 #pragma pop_macro("false")
 #pragma pop_macro("true")

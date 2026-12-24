@@ -23,14 +23,14 @@
 #ifndef BC250_PHOENIX_CAPS_BRIDGE_H
 #define BC250_PHOENIX_CAPS_BRIDGE_H
 
-/* In WDK /kernel C translation units that also include driver/shim/include/amdgpu.h
- * (via bc250_gfx.h), amdgpu.h defines `#define bool bc250_shim_bool` (unsigned char)
- * without setting __bool_true_false_are_defined, whereas nagi_phoenix_api.h emits
- * `typedef _Bool bool;`. Isolate the macro around nagi_phoenix_api.h and mark `bool`
- * as defined afterward so both include orders compile cleanly with zero C2371 and
- * identical 1-byte bool ABI. */
-#if defined(_KERNEL_MODE) && defined(_MSC_VER) && !defined(__clang__) && !defined(__cplusplus)
-#if defined(bool)
+/* In C translation units that also include driver/shim/include/amdgpu.h (via bc250_gfx.h),
+ * amdgpu.h defines `#define bool bc250_shim_bool` (unsigned char) without setting
+ * __bool_true_false_are_defined, whereas nagi_phoenix_api.h emits `typedef _Bool bool;`
+ * (MSVC /kernel) or includes <stdbool.h> (clang-cl / user mode). Isolate the macro around
+ * nagi_phoenix_api.h so both include orders compile cleanly across MSVC and clang-cl with
+ * zero C2371/C4005/-Wmacro-redefined warnings and identical 1-byte bool ABI. */
+#if !defined(__cplusplus)
+#if defined(bool) && !defined(__bool_true_false_are_defined)
 #define BC250_PHX_BRIDGE_RESTORE_BOOL_MACRO 1
 #pragma push_macro("bool")
 #pragma push_macro("true")
@@ -43,7 +43,7 @@
 
 #include "../phoenix/include/nagi_phoenix_api.h"
 
-#if defined(_KERNEL_MODE) && defined(_MSC_VER) && !defined(__clang__) && !defined(__cplusplus)
+#if !defined(__cplusplus)
 #if defined(BC250_PHX_BRIDGE_RESTORE_BOOL_MACRO)
 #pragma pop_macro("false")
 #pragma pop_macro("true")

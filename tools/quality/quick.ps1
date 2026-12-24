@@ -1256,6 +1256,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-submit-ib-bridge-skip-bytes-to-dw';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipBytesToDwords');Fails=$true}
   @{n='phoenix-submit-ib-bridge-skip-sdma-align32';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipSdmaAlign32');Fails=$true}
   @{n='phoenix-submit-ib-bridge-skip-seq-match';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipSeqMatch');Fails=$true}
+  @{n='phoenix-irq-bridge';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-irq-bridge-identity-queue-node';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-IdentityQueueToNode');Fails=$true}
+  @{n='phoenix-irq-bridge-drop-fault-mask';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-DropFaultMask');Fails=$true}
+  @{n='phoenix-irq-bridge-stop-on-more-data';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-StopOnMoreData');Fails=$true}
+  @{n='phoenix-irq-bridge-ignore-stale-epoch';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-IgnoreStaleEpoch');Fails=$true}
+  @{n='phoenix-irq-bridge-skip-desync-check';s='driver\kmd\test\run_phoenix_irq_bridge.ps1';a=@('-Root',$Workspace,'-SkipDesyncCheck');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}
