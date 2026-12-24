@@ -22,7 +22,7 @@ static PCWSTR VbiosPartNumber(const UCHAR *Rom, ULONG Length,
 {
     USHORT strOff;
     SIZE_T i;
-    if (Length < ATOM_STRING_START_OFFSET + 2) return NULL;
+    if (!Rom || Length < ATOM_STRING_START_OFFSET + 2) return NULL;
     if (Rom[ATOM_STRING_COUNT_OFFSET] == 0) return NULL;
     strOff = (USHORT)Rom[ATOM_STRING_START_OFFSET] |
              ((USHORT)Rom[ATOM_STRING_START_OFFSET + 1] << 8);
@@ -69,10 +69,15 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
 
     chip = ChipTableLookup((USHORT)(Device->PciId >> 16));
     if (!chip) {
-        for (i = 0; Device->Profile->ChipName[i] != '\0' && i < RTL_NUMBER_OF(profileChip) - 1; i++)
-            profileChip[i] = (UCHAR)Device->Profile->ChipName[i];
-        profileChip[i] = L'\0';
-        chip = profileChip;
+        if (Device->Profile != NULL && Device->Profile->ChipName != NULL &&
+            Device->Profile->ChipName[0] != '\0') {
+            for (i = 0; Device->Profile->ChipName[i] != '\0' && i < RTL_NUMBER_OF(profileChip) - 1; i++)
+                profileChip[i] = (UCHAR)Device->Profile->ChipName[i];
+            profileChip[i] = L'\0';
+            chip = profileChip;
+        } else {
+            chip = L"Radeon Graphics";
+        }
     }
     RtlStringCchPrintfW(adapter, RTL_NUMBER_OF(adapter), L"AMD %s", chip);
 

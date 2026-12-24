@@ -804,6 +804,11 @@
         "host"
       ]
     },
+    "perf-data-controls": {
+      "inputs": [
+        "host"
+      ]
+    },
     "driver-version": {
       "inputs": [
         "host"

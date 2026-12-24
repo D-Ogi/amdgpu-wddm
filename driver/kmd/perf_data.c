@@ -148,20 +148,20 @@ static NTSTATUS PerfCaps(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Q
 }
 
 // BiosVersion: the VBIOS part number, which is what amdgpu reports as vbios_version. GpuArchitecture: the graphics
-// IP version of the part's row in asic_ip.h, empty without a row.
+// IP version of the admitted device profile (falling back to asic_ip.h when no profile version is latched), empty
+// when unknown.
 static NTSTATUS PerfGpuVersion(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Query)
 {
     DXGK_GPUVERSION* out = (DXGK_GPUVERSION*)Query->pOutputData;
-    BC250_ASIC_IP ip;
+    unsigned gcVersion;
     NTSTATUS status = PerfInputStatus(Bc250PerfAdapterInput(Query->pInputData, Query->InputDataSize));
 
     if (!NT_SUCCESS(status)) return status;
     if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(out, Query->OutputDataSize);
     Bc250PerfCopyName((unsigned short*)out->BiosVersion, (const unsigned short*)Device->VbiosPartNumber);
-    RtlZeroMemory(&ip, sizeof(ip));         // the lookup writes only a row it found
-    (void)Bc250AsicIpLookup(BC250_PCI_VENDOR(Device->PciId), BC250_PCI_DEVICE(Device->PciId), &ip);
-    Bc250PerfArchitecture(ip.Gc, (unsigned short*)out->GpuArchitecture);
+    gcVersion = Bc250PerfResolveGcVersion(Device->Profile != NULL ? Device->Profile->GcVersion : 0u, Device->PciId);
+    Bc250PerfArchitecture(gcVersion, (unsigned short*)out->GpuArchitecture);
     return STATUS_SUCCESS;
 }
 

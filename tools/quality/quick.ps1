@@ -795,6 +795,12 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'history-buffer' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_history_buffer.ps1" -Root $Workspace -Out "$Out\history-buffer" -Kits "$Kits" }
  # BD-404: the performance data of QueryAdapterInfo (perf_data.h): the input words, the units, the main fan, the names.
  Check 'perf-data' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_perf_data.ps1" -Root $Workspace -Out "$Out\perf-data" -Kits "$Kits" }
+ Check 'perf-data-controls' {
+     foreach($rule in @('gpuversion-profile-ignored','hwinfo-chip-fallback')){
+         & pwsh -NoProfile -File "$repo\driver\kmd\test\run_perf_data.ps1" -Root $Workspace -Out "$Out\perf-data-controls\$rule" -Kits "$Kits" -Mutation $rule
+         if($LASTEXITCODE -ne 0){ exit 1 }
+     }
+ }
  # The installer owns version mapping; KMD must not rewrite OS device properties.
  Check 'driver-version' { & powershell -NoProfile -File "$repo\tools\release\test-version-identity.ps1" }
  Check 'umd-app-settings' { $env:BC250_ROOT=$Workspace; & pwsh -NoProfile -File "$repo\tools\build\test-umd-app-settings.ps1" -OutputDir "$Out\umd-app-settings" }

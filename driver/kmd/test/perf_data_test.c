@@ -8,8 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "../asic_ip.h"
-#include "../perf_data.h"
+#include "asic_ip.h"
+#include "perf_data.h"
 
 static int g_failures, g_checks;
 #define CHECK(cond) \
@@ -249,6 +249,107 @@ static void TestNames(void)
     memset(name, 0xA5, sizeof(name));
     Bc250PerfCopyName(name, NULL);
     CHECK(NameZeroFrom(name, 0u));
+
+    // Bc250PerfResolveGcVersion: profile GC version takes precedence (Phoenix 11.0.1, Hawk Point 11.0.4,
+    // BC-250 10.1.3), falling back to asic_ip.h when profileGcVersion == 0.
+    CHECK(Bc250PerfResolveGcVersion(BC250_IP_VERSION(11, 0, 1), 0x15BF1002u) == BC250_IP_VERSION(11, 0, 1));
+    CHECK(Bc250PerfResolveGcVersion(BC250_IP_VERSION(11, 0, 4), 0x15BF1002u) == BC250_IP_VERSION(11, 0, 4));
+    CHECK(Bc250PerfResolveGcVersion(BC250_IP_VERSION(10, 1, 3), 0x13FE1002u) == BC250_IP_VERSION(10, 1, 3));
+    CHECK(Bc250PerfResolveGcVersion(0u, 0x13FE1002u) == BC250_IP_VERSION(10, 1, 3));
+    CHECK(Bc250PerfResolveGcVersion(0u, 0x15BF1002u) == 0u);
+    CHECK(Bc250PerfResolveGcVersion(0u, 0x99991002u) == 0u);
+    memset(name, 0xA5, sizeof(name));
+    Bc250PerfArchitecture(Bc250PerfResolveGcVersion(BC250_IP_VERSION(11, 0, 1), 0x15BF1002u), name);
+    CHECK(NameIs(name, "GC 11.0.1"));
+    CHECK(NameZeroFrom(name, 9u));
+}
+
+/* ACTUAL_PERF_AND_HWINFO */
+
+static void TestProductionPerfGpuVersionAndHwinfo(void)
+{
+    MOCK_PROFILE profPhx = { BC250_IP_VERSION(11, 0, 1), "Phoenix" };
+    MOCK_PROFILE profBc250 = { BC250_IP_VERSION(10, 1, 3), "Cyan Skillfish" };
+    MOCK_PROFILE profEmptyName = { BC250_IP_VERSION(11, 0, 4), "" };
+    MOCK_PROFILE profNullName = { BC250_IP_VERSION(11, 0, 4), NULL };
+    MOCK_PROFILE profZeroGc = { 0u, "Viola" };
+    MOCK_PROFILE profLongName = { BC250_IP_VERSION(11, 0, 1), "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" };
+    MOCK_PROFILE profHighBit = { BC250_IP_VERSION(11, 0, 1), "P\xE9x" };
+    BC250_DEVICE dev;
+    DXGK_GPUVERSION out;
+    DXGKARG_QUERYADAPTERINFO q;
+    unsigned idx = 0u;
+    WCHAR biosBuf[32];
+    UCHAR rom[0x90];
+    PCWSTR chip;
+
+    /* Spliced PerfGpuVersion: Phoenix (0x15BF) reports "GC 11.0.1" from Device->Profile->GcVersion. */
+    memset(&dev, 0, sizeof(dev));
+    dev.PciId = 0x15BF1002u;
+    dev.Profile = &profPhx;
+    dev.VbiosPartNumber[0] = L'1'; dev.VbiosPartNumber[1] = L'1'; dev.VbiosPartNumber[2] = L'3';
+    q.pInputData = &idx; q.InputDataSize = sizeof(idx);
+    q.pOutputData = &out; q.OutputDataSize = sizeof(out);
+    memset(&out, 0xA5, sizeof(out));
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameIs((const unsigned short*)out.BiosVersion, "113"));
+    CHECK(NameIs((const unsigned short*)out.GpuArchitecture, "GC 11.0.1"));
+
+    /* BC-250 (0x13FE) with profile, with GcVersion == 0 profile, and with NULL profile all report "GC 10.1.3". */
+    dev.PciId = 0x13FE1002u;
+    dev.Profile = &profBc250;
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameIs((const unsigned short*)out.GpuArchitecture, "GC 10.1.3"));
+    dev.Profile = &profZeroGc;
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameIs((const unsigned short*)out.GpuArchitecture, "GC 10.1.3"));
+    dev.Profile = NULL;
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameIs((const unsigned short*)out.GpuArchitecture, "GC 10.1.3"));
+
+    /* Non-NULL profile with GcVersion == 0 on Viola (0x13DA) and unknown device stay empty cleanly. */
+    dev.PciId = 0x13DA1002u;
+    dev.Profile = &profZeroGc;
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameZeroFrom((const unsigned short*)out.GpuArchitecture, 0u));
+    dev.PciId = 0x99991002u;
+    dev.Profile = NULL;
+    CHECK(PerfGpuVersion(&dev, &q) == STATUS_SUCCESS);
+    CHECK(NameZeroFrom((const unsigned short*)out.GpuArchitecture, 0u));
+
+    /* Spliced VbiosPartNumber: NULL Rom with non-zero Length fails closed without dereference. */
+    CHECK(VbiosPartNumber(NULL, 0x200u, biosBuf, 32u) == NULL);
+    memset(rom, 0, sizeof(rom));
+    rom[0x2fu] = 1u;
+    rom[0x6eu] = 0x80u;
+    rom[0x6fu] = 0x00u;
+    memcpy(rom + 0x80u, "113-PHX-001", 11u);
+    CHECK(VbiosPartNumber(rom, sizeof(rom), biosBuf, 32u) == biosBuf);
+    CHECK(NameIs((const unsigned short*)biosBuf, "113-PHX-001"));
+
+    /* Spliced hwinfo chip resolution: ChipTable -> Profile->ChipName -> "Radeon Graphics" fallback. */
+    dev.PciId = 0x13FE1002u; dev.Profile = &profBc250;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcscmp(chip, L"Cyan Skillfish") == 0);
+    dev.PciId = 0x15BF1002u; dev.Profile = &profPhx;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcscmp(chip, L"Phoenix") == 0);
+    dev.Profile = NULL;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcscmp(chip, L"Radeon Graphics") == 0);
+    dev.Profile = &profEmptyName;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcscmp(chip, L"Radeon Graphics") == 0);
+    dev.Profile = &profNullName;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcscmp(chip, L"Radeon Graphics") == 0);
+    /* >31-char ChipName is truncated cleanly at 31 chars + NUL; high-bit byte zero-extends via (UCHAR). */
+    dev.Profile = &profLongName;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && wcslen(chip) == 31u && chip[31] == L'\0' && chip[0] == L'A' && chip[30] == L'4');
+    dev.Profile = &profHighBit;
+    chip = ProductionHwinfoResolveChip(&dev);
+    CHECK(chip != NULL && chip[0] == L'P' && chip[1] == (WCHAR)0x00E9u && chip[2] == L'x' && chip[3] == L'\0');
 }
 
 int main(void)
@@ -261,6 +362,7 @@ int main(void)
     TestCaps();
     TestMainFan();
     TestNames();
+    TestProductionPerfGpuVersionAndHwinfo();
     printf("perf_data_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

@@ -172,8 +172,20 @@ static __inline unsigned Bc250PerfPutDecimal(unsigned short* Out, unsigned At, u
     return At;
 }
 
+// Resolve the GC IP version reported in DXGK_GPUVERSION.GpuArchitecture: prefer the admitted device profile
+// (covers every GPU family such as Phoenix GC 11.0.1 without duplicating PCI rows in asic_ip.h), falling back
+// to asic_ip.h only when no profile version is latched.
+static __inline unsigned Bc250PerfResolveGcVersion(unsigned ProfileGcVersion, unsigned PciId)
+{
+    BC250_ASIC_IP ip;
+    if (ProfileGcVersion != 0u) return ProfileGcVersion;
+    ip.Gc = 0u;
+    if (Bc250AsicIpLookup(BC250_PCI_VENDOR(PciId), BC250_PCI_DEVICE(PciId), &ip)) return ip.Gc;
+    return 0u;
+}
+
 // "GC major.minor.revision" from amdgpu's IP_VERSION packing (asic_ip.h), the graphics IP of the part. 0, for a part
-// without a row in the IP table, gives an empty name. The rest of the array is zero.
+// without a known GC IP version, gives an empty name. The rest of the array is zero.
 static __inline void Bc250PerfArchitecture(unsigned GcVersion, unsigned short Out[BC250_PERF_NAME_CHARS])
 {
     unsigned i, at = 0u;
