@@ -1,11 +1,11 @@
 {
  "base": "2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f",
- "head": "10b908ab7cfb38afb649e1070962161e691b0106",
+ "head": "5367487637fcefe88ef39cfc12b2fa8779a21a71",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
-  "2ecf5bc90a18": 170
+  "2ecf5bc90a18faf8ed54d2e54f5bb973fdfc445f": 170
  },
  "added": 6,
  "changed": 16,
@@ -87,7 +87,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-28",
-   "last_change": "2026-09-28",
+   "last_change": "2026-12-22",
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
   },
