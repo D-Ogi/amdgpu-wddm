@@ -59,13 +59,30 @@ C_ASSERT(BC250_INTEROP_END_NONE == BC250_INTEROP_SESSION_END_NONE &&
          BC250_INTEROP_END_ADAPTER_D3 == BC250_INTEROP_SESSION_END_ADAPTER_D3);
 C_ASSERT(PowerActionSleep == 2 && PowerActionShutdownOff == 6);     // bc250_interop_system_action's range
 
-// The adapters the power callback walks: listed by InteropStart, delisted by InteropStop and InteropRemove. Lock
-// order: g_InteropListLock, then an adapter's Lock; nothing takes the list lock while holding an adapter's.
+// The adapters the power callback walks: listed by InteropStart (only display-capable Cyan Skillfish adapters),
+// delisted by InteropStop and InteropRemove. Lock order everywhere: g_InteropListLock, then an adapter's Lock,
+// then SnapLock; nothing takes the list lock while holding an adapter's. Every write to any adapter's
+// Session.marked runs under g_InteropListLock so multi-adapter session ownership checks are race-free.
 static LIST_ENTRY g_InteropList;
 static KMUTEX g_InteropListLock;
 static BC250_POWER_NOTIFY g_InteropPower;
 static volatile LONG g_InteropPowerAbove;       // notifications that came above PASSIVE_LEVEL: nothing written
 
+static BOOLEAN InteropDeviceSupported(const BC250_DEVICE* Device)
+{
+    return Device != NULL &&
+           Bc250DisplayBackendHasDisplay(Device->DisplayBackend) &&
+           Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile);
+}
+
+static void InteropListLock(void)
+{
+    KeWaitForSingleObject(&g_InteropListLock, Executive, KernelMode, FALSE, NULL);
+}
+static void InteropListUnlock(void)
+{
+    KeReleaseMutex(&g_InteropListLock, FALSE);
+}
 static void InteropLock(BC250_INTEROP_STATE* S)
 {
     KeWaitForSingleObject(&S->Lock, Executive, KernelMode, FALSE, NULL);
@@ -86,7 +103,9 @@ static void InteropPublish(BC250_INTEROP_STATE* S)
 
 void InteropInitialize(BC250_DEVICE* Device)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
+    if (Device == NULL) return;
+    s = &Device->Interop;
     KeInitializeMutex(&s->Lock, 0);
     KeInitializeSpinLock(&s->SnapLock);
     InitializeListHead(&s->Link);
@@ -130,17 +149,41 @@ static ULONG InteropSettingFlags(const struct bc250_interop_value* V, ULONG Abse
     return V->state == BC250_INTEROP_ABSENT ? Absent : V->state == BC250_INTEROP_UNREADABLE ? Unreadable : 0;
 }
 
-static void InteropList(BC250_INTEROP_STATE* S, BOOLEAN In)
+// Caller holds g_InteropListLock.
+static void InteropListAddLocked(BC250_INTEROP_STATE* S)
 {
-    KeWaitForSingleObject(&g_InteropListLock, Executive, KernelMode, FALSE, NULL);
-    if (In && !S->Listed) InsertTailList(&g_InteropList, &S->Link);
-    if (!In && S->Listed) RemoveEntryList(&S->Link);
-    S->Listed = In;
-    KeReleaseMutex(&g_InteropListLock, FALSE);
+    if (!S->Listed) {
+        InsertTailList(&g_InteropList, &S->Link);
+        S->Listed = TRUE;
+    }
 }
 
-// Caller holds Lock. The volatile record first: a marker without it would read as a dead boot on a restart of this
-// one. Best effort: a failure is counted and logged, and the next BEGIN or UP tries again.
+// Caller holds g_InteropListLock.
+static BOOLEAN InteropListRemoveLocked(BC250_INTEROP_STATE* S)
+{
+    BOOLEAN wasListed = S->Listed;
+    if (wasListed) {
+        RemoveEntryList(&S->Link);
+        InitializeListHead(&S->Link);
+        S->Listed = FALSE;
+    }
+    return wasListed;
+}
+
+// Caller holds g_InteropListLock. Every write to any adapter's Session.marked runs under g_InteropListLock,
+// so checking sibling marked state here is race-free without nesting two adapter locks.
+static BOOLEAN InteropAnyOtherMarkedLocked(const BC250_INTEROP_STATE* Exclude)
+{
+    PLIST_ENTRY entry;
+    for (entry = g_InteropList.Flink; entry != &g_InteropList; entry = entry->Flink) {
+        const BC250_INTEROP_STATE* other = CONTAINING_RECORD(entry, BC250_INTEROP_STATE, Link);
+        if (other != Exclude && other->Session.marked != 0) return TRUE;
+    }
+    return FALSE;
+}
+
+// Caller holds g_InteropListLock and Lock. The volatile record first: a marker without it would read as a dead boot
+// on a restart of this one. Best effort: a failure is counted and logged, and the next BEGIN or UP tries again.
 static void InteropMark(BC250_INTEROP_STATE* S, PCSTR Why)
 {
     ULONG bootId = SharedUserData->BootId;
@@ -157,23 +200,31 @@ static void InteropMark(BC250_INTEROP_STATE* S, PCSTR Why)
              status);
 }
 
-// Caller holds Lock. A failed delete keeps the marker and marked: the next event that ends the session tries again.
+// Caller holds g_InteropListLock and Lock. Only the last marked adapter deletes the shared InteropSession on disk;
+// while a sibling adapter still holds a live session, keep the marker intact. A failed delete keeps the marker and
+// marked so the next event that ends the session tries again.
 static void InteropUnmark(BC250_INTEROP_STATE* S, ULONG End)
 {
     static const char* const why[] = {"none", "device stop", "last user gone", "system power transition",
                                       "adapter down for a system action"};
-    NTSTATUS status;
-    (void)InteropStore(INTEROP_SETTING_LAST_END, End);
-    status = InteropDelete(INTEROP_SETTING_SESSION);
-    GuardLog("interop: session unmarked (%s), status 0x%08X", End < RTL_NUMBER_OF(why) ? why[End] : "?", status);
-    if (!NT_SUCCESS(status)) return;
+    const BOOLEAN siblingMarked = InteropAnyOtherMarkedLocked(S);
+    if (!siblingMarked) {
+        NTSTATUS status;
+        (void)InteropStore(INTEROP_SETTING_LAST_END, End);
+        status = InteropDelete(INTEROP_SETTING_SESSION);
+        GuardLog("interop: session unmarked (%s), status 0x%08X", End < RTL_NUMBER_OF(why) ? why[End] : "?", status);
+        if (!NT_SUCCESS(status)) return;
+    } else {
+        GuardLog("interop: adapter session unmarked (%s); shared marker kept for another adapter",
+                 End < RTL_NUMBER_OF(why) ? why[End] : "?");
+    }
     S->Session.marked = 0;
     S->Work.Unmarks++;
     S->Work.LastEnd = End;
     S->Work.Flags &= ~BC250_INTEROP_FLAG_SESSION;
 }
 
-// Caller holds Lock: one event through the policy, its answer carried out, the snapshot published.
+// Caller holds g_InteropListLock and Lock: one event through the policy, its answer carried out, snapshot published.
 static void InteropEvent(BC250_INTEROP_STATE* S, unsigned int Event, PCSTR Why)
 {
     struct bc250_interop_step step;
@@ -190,6 +241,7 @@ static void InteropEvent(BC250_INTEROP_STATE* S, unsigned int Event, PCSTR Why)
 // \Callback\PowerState. PO_CB_SYSTEM_STATE_LOCK with Argument2 0: a system sleep or shutdown is imminent, sent
 // before the system set-power IRP; 1: the system is back in S0. The registry calls need PASSIVE_LEVEL; a
 // notification above it is counted and left to the adapter's D3.
+static CALLBACK_FUNCTION InteropPowerCallback;
 static VOID InteropPowerCallback(PVOID Context, PVOID Argument1, PVOID Argument2)
 {
     PLIST_ENTRY entry;
@@ -199,7 +251,7 @@ static VOID InteropPowerCallback(PVOID Context, PVOID Argument1, PVOID Argument2
     if ((ULONG_PTR)Argument1 != PO_CB_SYSTEM_STATE_LOCK) return;
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) { InterlockedIncrement(&g_InteropPowerAbove); return; }
     event = Argument2 == NULL ? BC250_INTEROP_EVENT_SYSTEM_DOWN : BC250_INTEROP_EVENT_UP;
-    KeWaitForSingleObject(&g_InteropListLock, Executive, KernelMode, FALSE, NULL);
+    InteropListLock();
     for (entry = g_InteropList.Flink; entry != &g_InteropList; entry = entry->Flink) {
         BC250_INTEROP_STATE* s = CONTAINING_RECORD(entry, BC250_INTEROP_STATE, Link);
         InteropLock(s);
@@ -208,7 +260,7 @@ static VOID InteropPowerCallback(PVOID Context, PVOID Argument1, PVOID Argument2
         InteropEvent(s, event, "system back in S0");
         InteropUnlock(s);
     }
-    KeReleaseMutex(&g_InteropListLock, FALSE);
+    InteropListUnlock();
 }
 
 // DriverEntry, before the DDI table is handed over. Never fails the load: without the callback the adapter's D3
@@ -219,6 +271,7 @@ void InteropDriverInit(void)
 
     InitializeListHead(&g_InteropList);
     KeInitializeMutex(&g_InteropListLock, 0);
+    g_InteropPowerAbove = 0;
     status = PowerNotifyRegister(&g_InteropPower, InteropPowerCallback, NULL);
     GuardLog("interop: \\Callback\\PowerState registration 0x%08X", status);
 }
@@ -233,23 +286,53 @@ void InteropDriverUnload(void)
 
 // WddmStart, before the adapter state is published: decides both switches for this start. PASSIVE_LEVEL.
 // Never fails the start; every read or write failure closes toward "off".
-void InteropStart(BC250_DEVICE* Device, _Out_ BOOLEAN* GpuPresent, _Out_ BOOLEAN* CddInterop)
+// Render-only and non-Cyan-Skillfish adapters skip interop completely so they never advertise Cyan Skillfish DWM
+// blit interop, never join the power list, and never read or mutate the shared Parameters registry values.
+void InteropStart(BC250_DEVICE* Device, _Out_opt_ BOOLEAN* GpuPresent, _Out_opt_ BOOLEAN* CddInterop)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
+    BC250_INTEROP_SNAP snap;
     struct bc250_interop_inputs in;
     struct bc250_interop_decision d;
     struct bc250_interop_value lastEnd;
     ULONG bootRecord = 0, bootId = SharedUserData->BootId;
     NTSTATUS persist = STATUS_SUCCESS;
+    BOOLEAN otherMarked;
 
-    *GpuPresent = *CddInterop = FALSE;
-    InteropList(s, TRUE);
+    if (GpuPresent != NULL) *GpuPresent = FALSE;
+    if (CddInterop != NULL) *CddInterop = FALSE;
+    if (Device == NULL || GpuPresent == NULL || CddInterop == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    s = &Device->Interop;
+    if (!InteropDeviceSupported(Device)) {
+        InteropListLock();
+        (void)InteropListRemoveLocked(s);
+        InteropLock(s);
+        RtlZeroMemory(&s->Work, sizeof(s->Work));
+        RtlZeroMemory(&s->Session, sizeof(s->Session));
+        s->Work.Reason = BC250_INTEROP_REASON_NOT_RUN;
+        s->Work.Generation = Device->StartHealth.Generation;
+        InteropPublish(s);
+        InteropUnlock(s);
+        InteropListUnlock();
+        GuardLog("interop: skipped on non-Cyan-Skillfish or render-only adapter (display backend %u)",
+                 (UINT)Device->DisplayBackend);
+        return;
+    }
+
+    InteropListLock();
     InteropLock(s);
+    otherMarked = InteropAnyOtherMarkedLocked(s);
     RtlZeroMemory(&s->Work, sizeof(s->Work));
     RtlZeroMemory(&s->Session, sizeof(s->Session));
     in.blit = InteropQuery(INTEROP_SETTING_BLIT);
     in.cdd = InteropQuery(INTEROP_SETTING_CDD);
-    in.session = InteropQuery(INTEROP_SETTING_SESSION);
+    if (otherMarked) {
+        // Another live adapter owns the active session marker of this boot; do not treat it as stale or delete it.
+        in.session.state = BC250_INTEROP_ABSENT;
+        in.session.value = 0;
+    } else {
+        in.session = InteropQuery(INTEROP_SETTING_SESSION);
+    }
     in.closed = InteropQuery(INTEROP_SETTING_CLOSED);
     lastEnd = InteropQuery(INTEROP_SETTING_LAST_END);
     in.boot_record = NT_SUCCESS(GuardVolatileQuery(INTEROP_BOOT_KEY, INTEROP_BOOT_VALUE, &bootRecord)) && bootRecord == 1;
@@ -263,7 +346,7 @@ void InteropStart(BC250_DEVICE* Device, _Out_ BOOLEAN* GpuPresent, _Out_ BOOLEAN
     }
     if (d.clear_closed) (void)InteropDelete(INTEROP_SETTING_CLOSED);
     // A failed close keeps the marker: the next start sees the same dead session and tries again.
-    if (d.clear_session && NT_SUCCESS(persist)) (void)InteropDelete(INTEROP_SETTING_SESSION);
+    if (d.clear_session && !otherMarked && NT_SUCCESS(persist)) (void)InteropDelete(INTEROP_SETTING_SESSION);
     (void)InteropStore(INTEROP_SETTING_LAST_STATE, d.effective | (d.requested << 8));
     (void)InteropStore(INTEROP_SETTING_LAST_REASON, d.reason);
 
@@ -282,94 +365,139 @@ void InteropStart(BC250_DEVICE* Device, _Out_ BOOLEAN* GpuPresent, _Out_ BOOLEAN
     s->Work.PreviousEnd = lastEnd.state == BC250_INTEROP_PRESENT ? lastEnd.value : BC250_INTEROP_END_NONE;
     s->Work.Generation = Device->StartHealth.Generation;
     if (g_InteropPower.Registration) s->Work.Flags |= BC250_INTEROP_FLAG_POWER_CALLBACK;
+    snap = s->Work;
     InteropPublish(s);
+    InteropListAddLocked(s);
     InteropUnlock(s);
+    InteropListUnlock();
 
     *GpuPresent = (d.effective & BC250_INTEROP_BLIT) != 0;
     *CddInterop = (d.effective & BC250_INTEROP_CDD) != 0;
     if (d.persist_close)
         GuardLog("interop: the last boot died with the GPU DWM path in use (marker of boot %lu, this boot %lu): "
                  "EnableGpuPresentBlit and EnableCddDwmInterop closed, reason %lu (%s), durable status 0x%08X",
-                 s->Work.SessionBootId, bootId, d.reason, bc250_interop_reason_name(d.reason), persist);
+                 snap.SessionBootId, bootId, d.reason, bc250_interop_reason_name(d.reason), persist);
     else if (d.flags & BC250_INTEROP_DECISION_UNCLEAN)
         GuardLog("interop: the last boot died in a session (marker of boot %lu); both switches were already 0",
-                 s->Work.SessionBootId);
+                 snap.SessionBootId);
     else if (d.flags & BC250_INTEROP_DECISION_STALE)
-        GuardLog("interop: a marker of this boot (%lu) left by an earlier start was cleared", s->Work.SessionBootId);
+        GuardLog("interop: a marker of this boot (%lu) left by an earlier start was cleared", snap.SessionBootId);
     GuardLog("interop: requested 0x%lX effective 0x%lX reason %lu (%s) closed-reason %lu flags 0x%lX "
              "blit %lu cdd %lu previous-end %lu",
              d.requested, d.effective, d.reason, bc250_interop_reason_name(d.reason), d.closed_reason,
-             s->Work.Flags, in.blit.value, in.cdd.value, s->Work.PreviousEnd);
+             snap.Flags, in.blit.value, in.cdd.value, snap.PreviousEnd);
 }
 
 // The first interop Blt present of a DDI device (wddm.c): mark the session before the path is used. Present is
-// PASSIVE_LEVEL; anything above is refused (FALSE) and the caller does not count the device. The mark is best
-// effort: a failure is counted and logged, the switches stay as the start latched them. During a system power
-// transition the device is counted and nothing is marked.
+// PASSIVE_LEVEL; anything above is refused (FALSE) and the caller does not count the device. An unlisted adapter
+// (render-only, non-Cyan-Skillfish, or stopped) is also refused. The mark is best effort: a failure is counted and
+// logged, the switches stay as the start latched them. During a system power transition the device is counted and
+// nothing is marked.
 BOOLEAN InteropUserBegin(BC250_DEVICE* Device)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return FALSE;
+    s = &Device->Interop;
+    InteropListLock();
+    if (!s->Listed) {
+        InteropListUnlock();
+        return FALSE;
+    }
     InteropLock(s);
     InteropEvent(s, BC250_INTEROP_EVENT_BEGIN, "first interop present of a device");
     InteropUnlock(s);
+    InteropListUnlock();
     return TRUE;
 }
 
 // DestroyDevice of a DDI device InteropUserBegin counted. PASSIVE_LEVEL.
 void InteropUserEnd(BC250_DEVICE* Device)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    s = &Device->Interop;
+    InteropListLock();
     InteropLock(s);
-    InteropEvent(s, BC250_INTEROP_EVENT_END, "");
+    if (s->Listed || s->Session.users != 0 || s->Session.marked != 0)
+        InteropEvent(s, BC250_INTEROP_EVENT_END, "");
     InteropUnlock(s);
+    InteropListUnlock();
 }
 
 // Bc250StopDevice, after WddmStop: an orderly stop is not a death, whatever devices dxgkrnl left.
 void InteropStop(BC250_DEVICE* Device)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
+    BOOLEAN wasListed;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
-    InteropList(s, FALSE);
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    s = &Device->Interop;
+    InteropListLock();
+    wasListed = InteropListRemoveLocked(s);
     InteropLock(s);
-    InteropEvent(s, BC250_INTEROP_EVENT_STOP, "");
+    if (wasListed || s->Session.users != 0 || s->Session.marked != 0 || s->Session.down != 0)
+        InteropEvent(s, BC250_INTEROP_EVENT_STOP, "");
     InteropUnlock(s);
+    InteropListUnlock();
 }
 
-// Bc250RemoveDevice, before the device's memory goes: the power callback must not find it. Idempotent.
+// Bc250RemoveDevice, before the device's memory goes: the power callback must not find it, and if a prior stop
+// failed to delete the marker (or surprise removal bypassed stop), unmark before teardown so the next clean boot
+// does not see an orphaned InteropSession. Idempotent with zero registry traffic after a clean InteropStop.
 void InteropRemove(BC250_DEVICE* Device)
 {
-    if (KeGetCurrentIrql() == PASSIVE_LEVEL) InteropList(&Device->Interop, FALSE);
+    BC250_INTEROP_STATE* s;
+
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    s = &Device->Interop;
+    InteropListLock();
+    (void)InteropListRemoveLocked(s);
+    InteropLock(s);
+    if (s->Session.users != 0 || s->Session.marked != 0)
+        InteropEvent(s, BC250_INTEROP_EVENT_STOP, "");
+    InteropUnlock(s);
+    InteropListUnlock();
 }
 
 // Bc250SetPowerState for the adapter, PASSIVE_LEVEL: down for a system action (sleep, hibernate, shutdown) ends
 // the session like the power callback; D0 is the way back. Device-level transitions (PowerActionNone) leave it.
 void InteropAdapterPower(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_ACTION Action)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
     unsigned int event;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
     if (State == PowerDeviceD0) event = BC250_INTEROP_EVENT_UP;
     else if (bc250_interop_system_action((unsigned int)Action)) event = BC250_INTEROP_EVENT_ADAPTER_DOWN;
     else return;
+    s = &Device->Interop;
+    InteropListLock();
+    if (!s->Listed) {
+        InteropListUnlock();
+        return;
+    }
     InteropLock(s);
-    if (event == BC250_INTEROP_EVENT_UP && !s->Session.down) { InteropUnlock(s); return; }
+    if (event == BC250_INTEROP_EVENT_UP && !s->Session.down) {
+        InteropUnlock(s);
+        InteropListUnlock();
+        return;
+    }
     GuardLog("interop: adapter to D%d for action %d (users %lu, marked %d)", (int)State - 1, (int)Action,
              s->Session.users, s->Session.marked);
     InteropEvent(s, event, "adapter back in D0");
     InteropUnlock(s);
+    InteropListUnlock();
 }
 
 void InteropLogSummary(BC250_DEVICE* Device)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
     BC250_INTEROP_SNAP snap;
     KIRQL irql;
+    if (Device == NULL) return;
+    s = &Device->Interop;
     KeAcquireSpinLock(&s->SnapLock, &irql);
     snap = s->Snap;
     KeReleaseSpinLock(&s->SnapLock, irql);
@@ -382,11 +510,12 @@ void InteropLogSummary(BC250_DEVICE* Device)
 // BC250_ESCAPE_RUN_INTEROP. Software state only: NoAdapterSynchronization=1, open to every caller.
 void InteropRequest(BC250_DEVICE* Device, BC250_ESCAPE_INTEROP* Data, ULONG EscapeFlags)
 {
-    BC250_INTEROP_STATE* s = &Device->Interop;
+    BC250_INTEROP_STATE* s;
     D3DDDI_ESCAPEFLAGS expectedFlags = {0};
     BC250_INTEROP_SNAP snap;
     KIRQL irql;
 
+    if (Data == NULL) return;
     expectedFlags.NoAdapterSynchronization = 1;
     Data->Version = BC250_KMD_VERSION;
     Data->Status = BC250_ESCAPE_STATUS_REFUSED;
@@ -395,8 +524,9 @@ void InteropRequest(BC250_DEVICE* Device, BC250_ESCAPE_INTEROP* Data, ULONG Esca
     Data->BlitSetting = Data->CddSetting = Data->BootId = Data->SessionBootId = 0;
     Data->Users = Data->Marks = Data->Unmarks = Data->MarkFailures = Data->PreviousEnd = Data->LastEnd = 0;
     Data->Generation = 0;
-    if (Data->AbiVersion != BC250_INTEROP_ABI || Data->Op != BC250_INTEROP_OP_READ || Data->Reserved[0] ||
-        Data->Reserved[1] || EscapeFlags != expectedFlags.Value) return;
+    if (Device == NULL || Data->AbiVersion != BC250_INTEROP_ABI || Data->Op != BC250_INTEROP_OP_READ ||
+        Data->Reserved[0] || Data->Reserved[1] || EscapeFlags != expectedFlags.Value) return;
+    s = &Device->Interop;
     if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
         Data->NtStatus = (ULONG)STATUS_DELETE_PENDING;
         return;

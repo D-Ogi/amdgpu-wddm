@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "8816a2593d46038579656ede90d594290acbf925",
+ "head": "c0d57b9ffed6e128b6c0c0100e7c0ced0add9c30",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5747,
+  "ours": 5748,
   "mixed": 79,
   "foreign": 120
  },
@@ -4817,6 +4817,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/inherited_vidpn_fixture.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/interop_lifecycle_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

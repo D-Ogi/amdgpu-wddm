@@ -842,6 +842,11 @@
         "host"
       ]
     },
+    "interop-policy-controls": {
+      "inputs": [
+        "host"
+      ]
+    },
     "escape-abi": {
       "inputs": [
         "host"
