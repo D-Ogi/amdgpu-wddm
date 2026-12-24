@@ -197,10 +197,10 @@ static NTSTATUS GfxPagingBuildFlush(BC250_DEVICE* d, ULONGLONG Root, PVOID Dma, 
     *Written = mock.written; *Unsupported = mock.unsupported;
     return mock.status;
 }
-static BOOLEAN VidMmRootPhysical(const ULONGLONG* Address, ULONGLONG* Root) { *Root = *Address; return TRUE; }
-static BOOLEAN VidMmTranslatePaging(ULONGLONG Root, ULONGLONG Va, ULONGLONG* Pa, BOOLEAN* System)
-{ (void)Root; (void)Va; *Pa = 0; *System = FALSE; return FALSE; }
-static NTSTATUS VidMmUpdatePageTable(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u) { (void)u; ++vidmm_calls; return mock.vidmm; }
+static BOOLEAN VidMmRootPhysical(const BC250_DEVICE* d, const ULONGLONG* Address, ULONGLONG* Root) { (void)d; *Root = *Address; return TRUE; }
+static BOOLEAN VidMmTranslatePaging(BC250_DEVICE* d, ULONGLONG Root, ULONGLONG Va, ULONGLONG* Pa, BOOLEAN* System)
+{ (void)d; (void)Root; (void)Va; *Pa = 0; *System = FALSE; return FALSE; }
+static NTSTATUS VidMmUpdatePageTable(BC250_DEVICE* d, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u) { (void)d; (void)u; ++vidmm_calls; return mock.vidmm; }
 static void PagingJournalUpdate(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, ULONG Start, ULONG Count,
                                 ULONGLONG Dma, BOOLEAN Cpu)
 { (void)u; (void)Dma; ++journal_updates; journal_start = Start; journal_count = Count; journal_cpu = Cpu; }
@@ -210,9 +210,9 @@ static void PagingJournalNote(ULONG Kind, ULONGLONG Va, HANDLE Allocation, ULONG
     (void)Va; (void)Allocation; (void)Dma; (void)Flags;
     ++journal_notes; journal_kind = Kind; journal_bytes = Bytes; journal_failure = Failure;
 }
-static NTSTATUS WddmPublishPagingRecord(DXGKARG_BUILDPAGINGBUFFER* b, ULONG Written, BOOLEAN Update, ULONG Start,
+static NTSTATUS WddmPublishPagingRecord(BC250_DEVICE* d, DXGKARG_BUILDPAGINGBUFFER* b, ULONG Written, BOOLEAN Update, ULONG Start,
                                         ULONG Next)
-{ (void)b; (void)Update; (void)Start; (void)Next; ++publishes; published_words += Written; return mock.publish; }
+{ (void)d; (void)b; (void)Update; (void)Start; (void)Next; ++publishes; published_words += Written; return mock.publish; }
 
 #include "paging_build_actual.inc"
 

@@ -115,19 +115,19 @@ typedef struct _BC250_VIDMM {
     PULONG Table64KBits;
 } BC250_VIDMM;
 
-static BC250_VIDMM g_VidMm;
-// Monotonic generation bumped on every CPU or SDMA page-table mutation and TLB flush event (vm_flush_elide.h).
-// Lock-free interlocked operations so DISPATCH_LEVEL paging submit/retire paths can bump safely.
-static volatile LONG64 g_VidMmPteGen = 1;
-
-LONG64 VidMmBumpPteGen(void)
+// Monotonic per-adapter generation bumped on every CPU or SDMA page-table mutation and TLB flush event
+// (vm_flush_elide.h). Lock-free interlocked operations on BC250_DEVICE::VidMmPteGen so DISPATCH_LEVEL
+// paging submit/retire paths can bump safely even before VidMmStartLayout or after VidMmStop.
+LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device)
 {
-    return InterlockedIncrement64(&g_VidMmPteGen);
+    if (Device == NULL) return 0;
+    return InterlockedIncrement64(&Device->VidMmPteGen);
 }
 
-LONG64 VidMmReadPteGen(void)
+LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device)
 {
-    return InterlockedCompareExchange64(&g_VidMmPteGen, 0, 0);
+    if (Device == NULL) return 0;
+    return InterlockedCompareExchange64(&Device->VidMmPteGen, 0, 0);
 }
 
 // dxgmms2 numbers the levels from the leaf: level 0 names pages, everything above names a lower table
@@ -182,11 +182,13 @@ static NTSTATUS VidMmLargePageContext(_In_ const BC250_DEVICE* Device, ULONGLONG
     return STATUS_SUCCESS;
 }
 
-NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
+NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
                           ULONGLONG TableOffset, ULONGLONG TableLength, ULONG TableSegmentId)
 {
-    RtlZeroMemory(&g_VidMm, sizeof(g_VidMm));
-    ExInitializePushLock(&g_VidMm.CpuUpdateLock);
+    BC250_VIDMM* vm;
+    if (Device == NULL) return STATUS_INVALID_PARAMETER;
+    VidMmStop(Device);
+    (void)InterlockedCompareExchange64(&Device->VidMmPteGen, 1, 0);
     if (!Device->FullWddm || !Device->VramEnabled || SegmentLength == 0) return STATUS_SUCCESS;
     if (((SegmentOffset|SegmentLength) & (PAGE_SIZE-1)) != 0 ||
         SegmentOffset > Device->VramLength || SegmentLength > Device->VramLength-SegmentOffset ||
@@ -204,145 +206,157 @@ NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffs
         if (TableOffset!=SegmentOffset || TableLength!=SegmentLength) return STATUS_INVALID_PARAMETER;
     } else if (TableOffset<SegmentOffset+SegmentLength && SegmentOffset<TableOffset+TableLength)
         return STATUS_INVALID_PARAMETER;
+    vm = (BC250_VIDMM*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*vm), BC250_VIDMM_SHADOW_TAG);
+    if (vm == NULL) return STATUS_INSUFFICIENT_RESOURCES;
+    ExInitializePushLock(&vm->CpuUpdateLock);
+    Device->VidMm = vm;
     // SegmentMapping covers table storage only. Application leaf addresses are
     // independently bounded by Pte.vram_base/vram_size below.
-    g_VidMm.SegmentPhysical = (ULONGLONG)Device->VramPhysical.QuadPart + TableOffset;
-    g_VidMm.SegmentLength = TableLength;
+    vm->SegmentPhysical = (ULONGLONG)Device->VramPhysical.QuadPart + TableOffset;
+    vm->SegmentLength = TableLength;
     // Settled by E18 run 001: PageAddress is a page frame number (a level 1 entry 0x1FD732 names the level 0 table at
     // segment offset 0x1FD732000), host memory is segment 0, level 0 is the leaf and level 3 the root.
-    g_VidMm.Pte.units = BC250_PTE_ADDR_PAGES;
-    g_VidMm.Pte.aperture = BC250_PTE_VM;
-    g_VidMm.Pte.system_segment = 0;
-    g_VidMm.Pte.vram_segment = VramSegmentId;
+    vm->Pte.units = BC250_PTE_ADDR_PAGES;
+    vm->Pte.aperture = BC250_PTE_VM;
+    vm->Pte.system_segment = 0;
+    vm->Pte.vram_segment = VramSegmentId;
     // The walker wants physical addresses for VRAM pages and tables, not MC ones: amdgpu converts with
     // amdgpu_gmc_vram_mc2pa() (mc - vram_start + vram_base_offset) in gmc_v10_0_get_vm_pde()/get_vm_pte(), and
     // vram_base_offset is the FB offset register, which is what vram.c keeps as VramPhysical.
-    g_VidMm.Pte.vram_base = (ULONGLONG)Device->VramPhysical.QuadPart + SegmentOffset;
-    g_VidMm.Pte.vram_size = SegmentLength;
+    vm->Pte.vram_base = (ULONGLONG)Device->VramPhysical.QuadPart + SegmentOffset;
+    vm->Pte.vram_size = SegmentLength;
     if (TableSegmentId!=VramSegmentId) {
-        g_VidMm.Pte.table_segment=TableSegmentId;
-        g_VidMm.Pte.table_base=g_VidMm.SegmentPhysical;
-        g_VidMm.Pte.table_size=TableLength;
+        vm->Pte.table_segment=TableSegmentId;
+        vm->Pte.table_base=vm->SegmentPhysical;
+        vm->Pte.table_size=TableLength;
     }
     {
-        NTSTATUS large = VidMmLargePageContext(Device, SegmentOffset, &g_VidMm.Pte);
-        if (!NT_SUCCESS(large)) return large;
+        NTSTATUS large = VidMmLargePageContext(Device, SegmentOffset, &vm->Pte);
+        if (!NT_SUCCESS(large)) { VidMmStop(Device); return large; }
     }
-    g_VidMm.Pte.system_limit = Device->DmaRemappingActive
+    vm->Pte.system_limit = Device->DmaRemappingActive
         ? Bc250VidMmSystemLimit(1, 0ull)
         : Bc250VidMmSystemLimit(0, VidMmSystemLimit());
     // 64 KiB host pages need no layout: a host page arrives as its own physical address (bc250_pte.h).
-    if (Device->SystemPages64K) g_VidMm.Pte.system_64k = 1;
-    g_VidMm.Write = (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
+    if (Device->SystemPages64K) vm->Pte.system_64k = 1;
+    vm->Write = (GuardReadSetting(L"EnableGpuVa", 0) == 1) && Device->VramWriteEnabled;
     // Page-table update/walk paths must not allocate a mapping while building
     // DMA. Establish the bounded table extent once at start.
-    if (g_VidMm.Write) {
+    if (vm->Write) {
         PHYSICAL_ADDRESS physical;
         unsigned tables=PagingPtShadowTableCount(BC250_VIDMM_PAGING_VA_BYTES,BC250_VIDMM_LEVELS);
         unsigned slots=tables*2u+1u; // <=50% occupancy; no growth during paging callbacks
         PAGING_PT_SHADOW_SLOT* storage;
-        if (tables==0) return STATUS_INVALID_PARAMETER;
+        if (tables==0) { VidMmStop(Device); return STATUS_INVALID_PARAMETER; }
         storage=(PAGING_PT_SHADOW_SLOT*)ExAllocatePool2(POOL_FLAG_PAGED,
             (SIZE_T)slots*sizeof(*storage),BC250_VIDMM_SHADOW_TAG);
-        if (storage==NULL) { g_VidMm.Write=FALSE; return STATUS_INSUFFICIENT_RESOURCES; }
-        (void)PagingPtShadowInit(&g_VidMm.Shadow,storage,slots);
+        if (storage==NULL) { VidMmStop(Device); return STATUS_INSUFFICIENT_RESOURCES; }
+        (void)PagingPtShadowInit(&vm->Shadow,storage,slots);
         GuardLog("vidmm: logical paging state %u tables, %u slots, %llu bytes reserved",tables,slots,
                  (ULONGLONG)((SIZE_T)slots*sizeof(*storage)));
-        physical.QuadPart = (LONGLONG)g_VidMm.SegmentPhysical;
-        g_VidMm.SegmentMapping = (PUCHAR)MmMapIoSpaceEx(physical,(SIZE_T)TableLength,PAGE_READWRITE|PAGE_NOCACHE);
-        if (g_VidMm.SegmentMapping == NULL) {
-            ExFreePoolWithTag(g_VidMm.Shadow.Slots,BC250_VIDMM_SHADOW_TAG);
-            g_VidMm.Shadow.Slots=NULL;
-            g_VidMm.Write = FALSE;
+        physical.QuadPart = (LONGLONG)vm->SegmentPhysical;
+        vm->SegmentMapping = (PUCHAR)MmMapIoSpaceEx(physical,(SIZE_T)TableLength,PAGE_READWRITE|PAGE_NOCACHE);
+        if (vm->SegmentMapping == NULL) {
+            VidMmStop(Device);
             return STATUS_INSUFFICIENT_RESOURCES;
         }
-        if (g_VidMm.Pte.system_64k) {
+        if (vm->Pte.system_64k) {
             // One bit for each table page: 2 KiB for the largest table segment (64 MiB). Without it the start
             // has no 64 KiB pages rather than 64 KiB pages it cannot account for.
             const ULONG pages=(ULONG)(TableLength/PAGE_SIZE);
             const SIZE_T bytes=(((SIZE_T)pages+63)/64)*sizeof(ULONGLONG);   // RtlCheckBit reads 64-bit words
-            g_VidMm.Table64KBits=(PULONG)ExAllocatePool2(POOL_FLAG_PAGED,bytes,BC250_VIDMM_SHADOW_TAG);
-            if (g_VidMm.Table64KBits==NULL) {
-                VidMmStop();
+            vm->Table64KBits=(PULONG)ExAllocatePool2(POOL_FLAG_PAGED,bytes,BC250_VIDMM_SHADOW_TAG);
+            if (vm->Table64KBits==NULL) {
+                VidMmStop(Device);
                 return STATUS_INSUFFICIENT_RESOURCES;
             }
-            RtlInitializeBitMap(&g_VidMm.Table64K,g_VidMm.Table64KBits,pages);
+            RtlInitializeBitMap(&vm->Table64K,vm->Table64KBits,pages);
         }
     }
-    if (g_VidMm.Write && Device->WddmAperture.bytes) {
+    if (vm->Write && Device->WddmAperture.bytes) {
         // One shadow entry per page of this start's aperture (ApertureSegmentMegabytes): 768 KiB of paged
         // pool at the 384 MiB default, 512 KiB at 256. PagingApertureStateInit refuses a size it cannot hold.
         unsigned pages=(unsigned)(Device->WddmAperture.bytes/PAGE_SIZE);
         ULONGLONG* storage=(ULONGLONG*)ExAllocatePool2(POOL_FLAG_PAGED,
             (SIZE_T)pages*sizeof(ULONGLONG),BC250_VIDMM_SHADOW_TAG);
-        if (!storage) return STATUS_INSUFFICIENT_RESOURCES;
-        if (!PagingApertureStateInit(&g_VidMm.Aperture,&Device->WddmAperture,storage,pages)) {
-            ExFreePoolWithTag(storage,BC250_VIDMM_SHADOW_TAG);return STATUS_INVALID_PARAMETER;
+        if (!storage) { VidMmStop(Device); return STATUS_INSUFFICIENT_RESOURCES; }
+        if (!PagingApertureStateInit(&vm->Aperture,&Device->WddmAperture,storage,pages)) {
+            ExFreePoolWithTag(storage,BC250_VIDMM_SHADOW_TAG);
+            VidMmStop(Device);
+            return STATUS_INVALID_PARAMETER;
         }
     }
-    g_VidMm.Ready = TRUE;
+    vm->Ready = TRUE;
     if (Device->DmaRemappingActive) {
         GuardLog("vidmm: table seg %u at 0x%llX + 0x%llX, host DMA-remapped, updates %s",
-                 TableSegmentId, g_VidMm.SegmentPhysical, TableLength,
-                 g_VidMm.Write ? "WRITTEN" : "plan only");
+                 TableSegmentId, vm->SegmentPhysical, TableLength,
+                 vm->Write ? "WRITTEN" : "plan only");
     } else {
         GuardLog("vidmm: table segment %u at physical 0x%llX + 0x%llX, host memory below 0x%llX, updates are %s", TableSegmentId,
-                 g_VidMm.SegmentPhysical, TableLength, g_VidMm.Pte.system_limit,
-                 g_VidMm.Write ? "WRITTEN" : "planned only (EnableGpuVa closed)");
+                 vm->SegmentPhysical, TableLength, vm->Pte.system_limit,
+                 vm->Write ? "WRITTEN" : "planned only (EnableGpuVa closed)");
     }
-    GuardLog("vidmm: VRAM segment %u at physical 0x%llX + 0x%llX, large pages %s", VramSegmentId, g_VidMm.Pte.vram_base,
-             g_VidMm.Pte.vram_size, !g_VidMm.Pte.large_pages ? "off" :
-             g_VidMm.Pte.huge_pages_only ? "2 MiB at level 1 only (base on 2 MiB)" : "2 MiB at level 1 and 1 GiB at level 2");
+    GuardLog("vidmm: VRAM segment %u at physical 0x%llX + 0x%llX, large pages %s", VramSegmentId, vm->Pte.vram_base,
+             vm->Pte.vram_size, !vm->Pte.large_pages ? "off" :
+             vm->Pte.huge_pages_only ? "2 MiB at level 1 only (base on 2 MiB)" : "2 MiB at level 1 and 1 GiB at level 2");
     // Only on a start that asked for them: the two lines above are those of every earlier driver.
-    if (g_VidMm.Pte.system_64k)
+    if (vm->Pte.system_64k)
         GuardLog("vidmm: 64 KiB host pages on: a 64 KiB table entry is 16 leaf entries, fragment 4 (%s)",
-                 g_VidMm.Table64KBits ? "tables tracked" : "plan only");
+                 vm->Table64KBits ? "tables tracked" : "plan only");
     return STATUS_SUCCESS;
 }
 
-NTSTATUS VidMmStart(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId)
+NTSTATUS VidMmStart(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId)
 {
     return VidMmStartLayout(Device,SegmentOffset,SegmentLength,VramSegmentId,
                            SegmentOffset,SegmentLength,VramSegmentId);
 }
 
-void VidMmStop(void)
+void VidMmStop(_Inout_ BC250_DEVICE* Device)
 {
+    BC250_VIDMM* vm;
+    if (Device == NULL) return;
+    vm = Device->VidMm;
+    if (vm == NULL) return;
     KeEnterCriticalRegion();
-    ExAcquirePushLockExclusive(&g_VidMm.CpuUpdateLock);
-    g_VidMm.Ready = FALSE;
-    g_VidMm.Write = FALSE;
-    if (g_VidMm.SegmentMapping != NULL) {
-        MmUnmapIoSpace(g_VidMm.SegmentMapping,(SIZE_T)g_VidMm.SegmentLength);
-        g_VidMm.SegmentMapping = NULL;
+    ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
+    vm->Ready = FALSE;
+    vm->Write = FALSE;
+    if (vm->SegmentMapping != NULL) {
+        MmUnmapIoSpace(vm->SegmentMapping,(SIZE_T)vm->SegmentLength);
+        vm->SegmentMapping = NULL;
     }
-    if (g_VidMm.Aperture.entries!=NULL) {
-        ExFreePoolWithTag(g_VidMm.Aperture.entries,BC250_VIDMM_SHADOW_TAG);
-        RtlZeroMemory(&g_VidMm.Aperture,sizeof(g_VidMm.Aperture));
+    if (vm->Aperture.entries!=NULL) {
+        ExFreePoolWithTag(vm->Aperture.entries,BC250_VIDMM_SHADOW_TAG);
+        RtlZeroMemory(&vm->Aperture,sizeof(vm->Aperture));
     }
-    if (g_VidMm.Shadow.Slots!=NULL) {
-        ExFreePoolWithTag(g_VidMm.Shadow.Slots,BC250_VIDMM_SHADOW_TAG);
-        RtlZeroMemory(&g_VidMm.Shadow,sizeof(g_VidMm.Shadow));
+    if (vm->Shadow.Slots!=NULL) {
+        ExFreePoolWithTag(vm->Shadow.Slots,BC250_VIDMM_SHADOW_TAG);
+        RtlZeroMemory(&vm->Shadow,sizeof(vm->Shadow));
     }
-    if (g_VidMm.Table64KBits!=NULL) {
-        ExFreePoolWithTag(g_VidMm.Table64KBits,BC250_VIDMM_SHADOW_TAG);
-        g_VidMm.Table64KBits=NULL;
-        RtlZeroMemory(&g_VidMm.Table64K,sizeof(g_VidMm.Table64K));
+    if (vm->Table64KBits!=NULL) {
+        ExFreePoolWithTag(vm->Table64KBits,BC250_VIDMM_SHADOW_TAG);
+        vm->Table64KBits=NULL;
+        RtlZeroMemory(&vm->Table64K,sizeof(vm->Table64K));
     }
-    ExReleasePushLockExclusive(&g_VidMm.CpuUpdateLock);
+    ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
+    Device->VidMm = NULL;
+    ExFreePoolWithTag(vm, BC250_VIDMM_SHADOW_TAG);
 }
 
 // Called only after DMA/private capacity has been accepted, before publication.
 // Copy page identities under the same lock as other logical paging state. The
 // MDL is OS-owned for this callback; no pointer is retained beyond it.
-NTSTATUS VidMmCommitPagingAperture(const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next)
+NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     ULONGLONG first,total,span,begin,pages[PAGING_APERTURE_BATCH_PAGES];
     ULONG count,i;
     PMDL mdl=NULL;
     BOOLEAN unmap;
     NTSTATUS status=STATUS_INVALID_PARAMETER;
+    if (!vm) return STATUS_DEVICE_NOT_READY;
     if (!Build || Next<=Start || Next-Start>PAGING_APERTURE_BATCH_PAGES) return status;
     count=Next-Start;unmap=Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT;
     if (unmap) {
@@ -375,46 +389,49 @@ NTSTATUS VidMmCommitPagingAperture(const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG
 #endif
     } else return status;
     if (Next>total) return status;
-    KeEnterCriticalRegion();ExAcquirePushLockExclusive(&g_VidMm.CpuUpdateLock);
+    KeEnterCriticalRegion();ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
     // The aperture's page count is this start's (Aperture.count, set at start and cleared at stop under this
     // lock), so the bound is read under the lock too. The state calls below check the same range again.
-    if (!g_VidMm.Ready || !g_VidMm.Write) status=STATUS_DEVICE_NOT_READY;
-    else if (first>=g_VidMm.Aperture.count || Next>g_VidMm.Aperture.count-first) status=STATUS_INVALID_PARAMETER;
-    else if (unmap ? PagingApertureStateUnmap(&g_VidMm.Aperture,(unsigned)(first+Start),count) :
-             PagingApertureStateMap(&g_VidMm.Aperture,(unsigned)(first+Start),count,pages,~4095ull))
+    if (!vm->Ready || !vm->Write) status=STATUS_DEVICE_NOT_READY;
+    else if (first>=vm->Aperture.count || Next>vm->Aperture.count-first) status=STATUS_INVALID_PARAMETER;
+    else if (unmap ? PagingApertureStateUnmap(&vm->Aperture,(unsigned)(first+Start),count) :
+             PagingApertureStateMap(&vm->Aperture,(unsigned)(first+Start),count,pages,~4095ull))
         status=STATUS_SUCCESS;
-    ExReleasePushLockExclusive(&g_VidMm.CpuUpdateLock);KeLeaveCriticalRegion();
+    ExReleasePushLockExclusive(&vm->CpuUpdateLock);KeLeaveCriticalRegion();
     return status;
 }
 
-BOOLEAN VidMmResolveAperture(ULONGLONG Mc, ULONG Bytes, ULONGLONG* Physical)
+BOOLEAN VidMmResolveAperture(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONG Bytes, ULONGLONG* Physical)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
     *Physical=0;
-    KeEnterCriticalRegion();ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result=g_VidMm.Ready && g_VidMm.Write &&
-        PagingApertureStateResolve(&g_VidMm.Aperture,Mc,Bytes,Physical);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);KeLeaveCriticalRegion();
+    if (!vm) return FALSE;
+    KeEnterCriticalRegion();ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result=vm->Ready && vm->Write &&
+        PagingApertureStateResolve(&vm->Aperture,Mc,Bytes,Physical);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);KeLeaveCriticalRegion();
     return result;
 }
 
-BOOLEAN VidMmApertureRangeValid(ULONGLONG Mc, ULONGLONG Bytes)
+BOOLEAN VidMmApertureRangeValid(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONGLONG Bytes)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     ULONGLONG offset,physical;BOOLEAN result=FALSE;
-    if (!Bytes || Mc>MAXULONGLONG-Bytes) return FALSE;
-    KeEnterCriticalRegion();ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    if (!g_VidMm.Ready || !g_VidMm.Write || Mc<g_VidMm.Aperture.aperture.mc) goto Done;
-    offset=Mc-g_VidMm.Aperture.aperture.mc;
-    if (offset>=g_VidMm.Aperture.aperture.bytes || Bytes>g_VidMm.Aperture.aperture.bytes-offset) goto Done;
+    if (!vm || !Bytes || Mc>MAXULONGLONG-Bytes) return FALSE;
+    KeEnterCriticalRegion();ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    if (!vm->Ready || !vm->Write || Mc<vm->Aperture.aperture.mc) goto Done;
+    offset=Mc-vm->Aperture.aperture.mc;
+    if (offset>=vm->Aperture.aperture.bytes || Bytes>vm->Aperture.aperture.bytes-offset) goto Done;
     while (Bytes) {
         ULONG count=PAGE_SIZE-(ULONG)(Mc&(PAGE_SIZE-1));
         if (count>Bytes) count=(ULONG)Bytes;
-        if (!PagingApertureStateResolve(&g_VidMm.Aperture,Mc,count,&physical)) goto Done;
+        if (!PagingApertureStateResolve(&vm->Aperture,Mc,count,&physical)) goto Done;
         Bytes-=count;Mc+=count;
     }
     result=TRUE;
 Done:
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);KeLeaveCriticalRegion();
+    ExReleasePushLockShared(&vm->CpuUpdateLock);KeLeaveCriticalRegion();
     return result;
 }
 
@@ -424,10 +441,9 @@ Done:
 // Keep interlocked work per nonempty bucket, not per PTE. No cache policy changes.
 // Slots: the hardware entries of one DXGK_PTE in Entries, 16 for an update of a 64 KiB table and else 1. The
 // first slot of an entry has the flags of all of them.
-static void VidMmCountEncoding(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+static void VidMmCountEncoding(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
                                ULONG Start, ULONG Count, const ULONGLONG* Entries, ULONG Slots)
 {
-    BC250_VIDMM* vm=&g_VidMm;
     LONG64 coherent[3]={0},noncoherent[3]={0},mismatch[3]={0};
     LONG64 seen[BC250_VIDMM_SEGMENT_IDS]={0}; // 256 bytes, one interlocked add per named segment
     LONG64 large=0,tables64k=0;
@@ -472,10 +488,9 @@ static void VidMmCountEncoding(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Upd
 
 // A PTE bc250_pte_from_dxgk refused: count it by the segment it named, and log the first few with the
 // path, level and raw fields. Gpu: the GPU_PHYSICAL encoder, which before 0.7.216.8 refused silently.
-static void VidMmNoteRefusal(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, const DXGK_PTE* Pte,
+static void VidMmNoteRefusal(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, const DXGK_PTE* Pte,
                              BOOLEAN Gpu)
 {
-    BC250_VIDMM* vm=&g_VidMm;
     ULONG segment=(ULONG)((Pte->Flags&BC250_DXGK_PTE_SEGMENT_MASK)>>BC250_DXGK_PTE_SEGMENT_SHIFT);
     LONG64 n=InterlockedIncrement64(&vm->RefusedSegment[segment&(BC250_VIDMM_SEGMENT_IDS-1)]);
     if (Gpu) InterlockedIncrement(&vm->GpuRefused);
@@ -489,18 +504,18 @@ static void VidMmNoteRefusal(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Updat
 
 // The hardware entries of one DXGK_PTE of this update: 16 for a 64 KiB page table on a start that reported
 // them, else 1. An update with Use64KBPages that this returns 1 for is refused by the callers' checks.
-ULONG VidMmPageTableEntrySlots(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
+ULONG VidMmPageTableEntrySlots(_In_ const BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
 {
-    return (Update != NULL && Update->Flags.Use64KBPages && Update->PageTableLevel == 0 &&
-            g_VidMm.Pte.system_64k != 0) ? BC250_VIDMM_PAGE_64K_SLOTS : 1u;
+    const BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
+    return (vm != NULL && Update != NULL && Update->Flags.Use64KBPages && Update->PageTableLevel == 0 &&
+            vm->Pte.system_64k != 0) ? BC250_VIDMM_PAGE_64K_SLOTS : 1u;
 }
 
 // An update with Use64KBPages that cannot be a 64 KiB table of this start: 64 KiB tables not reported (every
 // start without the switch), a level above the leaf, or the second array of dual PTE mode, which this driver
 // does not report. Counted and logged, then refused by the caller. FALSE: nothing to object to.
-static BOOLEAN VidMmRefuse64K(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, BOOLEAN Gpu)
+static BOOLEAN VidMmRefuse64K(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, BOOLEAN Gpu)
 {
-    BC250_VIDMM* vm=&g_VidMm;
     if (!Update->Flags.Use64KBPages) return FALSE;
     InterlockedIncrement64(&vm->Asked64K);
     if (vm->Pte.system_64k && Update->PageTableLevel == 0 && Update->pPageTableEntries64KB == NULL) return FALSE;
@@ -577,27 +592,28 @@ static void VidMmNotePublished(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPD
 // pre-RUN GPU_PHYSICAL bootstrap only. Encode a bounded snapshot before touching
 // the table: a bad later entry must not leave a partly updated table. The wrapper
 // serializes the embedded snapshot; no pool allocation or4KiB stack array here.
-static NTSTATUS VidMmUpdatePageTableLocked(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
+static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     UINT level, i;
     ULONG slots, tableEntries;
     BOOLEAN cpu, logCall;
     ULONGLONG tableOffset,tablePhysical=0;
     int shadowStatus=PAGING_PT_MISSING;
-    ULONGLONG* entries = vm->CpuEntries;
+    ULONGLONG* entries;
     volatile ULONGLONG* table = NULL;
     NTSTATUS status = STATUS_SUCCESS;
 
     if (Update == NULL) return STATUS_INVALID_PARAMETER;
-    if (!vm->Ready || !vm->Write || vm->SegmentLength < PAGE_SIZE) return STATUS_DEVICE_NOT_READY;
+    if (vm == NULL || !vm->Ready || !vm->Write || vm->SegmentLength < PAGE_SIZE) return STATUS_DEVICE_NOT_READY;
+    entries = vm->CpuEntries;
     level = Update->PageTableLevel;
     cpu = Update->UpdateMode == DXGK_PAGETABLEUPDATE_CPU_VIRTUAL;
     tableOffset = cpu ? 0 : Update->PageTableAddress.GpuPhysical.SegmentOffset;
     // A 64 KiB table has 32 entries of 16 slots each; every other table 512 entries of one slot.
-    slots = VidMmPageTableEntrySlots(Update);
+    slots = VidMmPageTableEntrySlots(Device, Update);
     tableEntries = BC250_VIDMM_PTES / slots;
-    if (level >= BC250_VIDMM_LEVELS || VidMmRefuse64K(Update,FALSE) ||
+    if (level >= BC250_VIDMM_LEVELS || VidMmRefuse64K(vm, Update, FALSE) ||
         Update->pPageTableEntries == NULL || Update->NumPageTableEntries == 0 ||
         Update->StartIndex >= tableEntries ||
         Update->NumPageTableEntries > tableEntries - Update->StartIndex ||
@@ -616,7 +632,7 @@ static NTSTATUS VidMmUpdatePageTableLocked(_In_ const DXGK_BUILDPAGINGBUFFER_UPD
             const DXGK_PTE* pte = Update->pPageTableEntries + (Update->Flags.Repeat ? 0 : i);
             if (VidMmEncodeEntry(vm,level,slots,pte,&entries[(SIZE_T)i*slots]) != 0) {
                 InterlockedIncrement(&vm->Refused);
-                VidMmNoteRefusal(Update,pte,FALSE);
+                VidMmNoteRefusal(vm, Update, pte, FALSE);
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }
@@ -624,7 +640,7 @@ static NTSTATUS VidMmUpdatePageTableLocked(_In_ const DXGK_BUILDPAGINGBUFFER_UPD
             if (pte->Flags & BC250_DXGK_PTE_VALID) InterlockedIncrement64(&vm->Valid[level]);
         }
         if (NT_SUCCESS(status)) {
-            VidMmCountEncoding(Update,0,Update->NumPageTableEntries,entries,slots);
+            VidMmCountEncoding(vm, Update, 0, Update->NumPageTableEntries, entries, slots);
             if (cpu) table = (volatile ULONGLONG*)Update->PageTableAddress.CpuVirtual;
             else {
                 if (vm->SegmentMapping == NULL) status = STATUS_DEVICE_NOT_READY;
@@ -688,26 +704,28 @@ static NTSTATUS VidMmUpdatePageTableLocked(_In_ const DXGK_BUILDPAGINGBUFFER_UPD
 // PASSIVE_LEVEL. Lock order: optional device GfxPagingLock first, then this
 // snapshot lock. No path under CpuUpdateLock acquires the device lock. Stop joins
 // active CPU updates before closing gates. PnP serializes start/reinitialization.
-NTSTATUS VidMmUpdatePageTable(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
+NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     NTSTATUS status;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     // Bump both before and after the CPU page-table write so no concurrent submit can latch a clean
     // generation across an in-progress PTE mutation.
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     KeEnterCriticalRegion();
-    ExAcquirePushLockExclusive(&g_VidMm.CpuUpdateLock);
-    status = VidMmUpdatePageTableLocked(Update);
-    ExReleasePushLockExclusive(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
+    status = VidMmUpdatePageTableLocked(Device, Update);
+    ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     return status;
 }
 
-void VidMmSetRootPageTable(_In_ const DXGKARG_SETROOTPAGETABLE* Root)
+void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
 
-    if (!vm->Ready) return;
+    if (vm == NULL || !vm->Ready) return;
     // Stage B programs no VM context: the root is where the witness starts its walk, and stage C's first job.
     if (InterlockedIncrement(&vm->Roots) <= BC250_VIDMM_LOG_CALLS)
         GuardLog("vidmm: root page table %u:0x%llX = physical 0x%llX, %u entries (the VMID is pointed at it by the first packet)",
@@ -719,57 +737,58 @@ void VidMmSetRootPageTable(_In_ const DXGKARG_SETROOTPAGETABLE* Root)
 // No CPU table writes: the caller queues the returned values on SDMA. Validating
 // the whole source before emitting avoids accepting a malformed later entry after
 // an earlier chunk has already been submitted. The OS owns source lifetime here.
-// Entries gets Count * VidMmPageTableEntrySlots(Update) values: 16 for each entry of a 64 KiB table (32 entries,
+// Entries gets Count * VidMmPageTableEntrySlots(Device, Update) values: 16 for each entry of a 64 KiB table (32 entries,
 // indexed in 64 KiB units), one for each entry of any other table. Physical is where the first of them goes.
-BOOLEAN VidMmEncodePageTable(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+BOOLEAN VidMmEncodePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
                             ULONG Start, ULONG Count, _Out_ ULONGLONG* Physical,
                             _Out_ ULONGLONG* Entries)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     UINT i;
     ULONG slots, tableEntries, j;
     ULONGLONG table;
-    if (Update == NULL || Entries == NULL || Physical == NULL) return FALSE;
-    slots = VidMmPageTableEntrySlots(Update);
+    if (vm == NULL || Update == NULL || Entries == NULL || Physical == NULL) return FALSE;
+    slots = VidMmPageTableEntrySlots(Device, Update);
     tableEntries = BC250_VIDMM_PTES / slots;
     if (Update->UpdateMode != DXGK_PAGETABLEUPDATE_GPU_PHYSICAL ||
-        Update->PageTableLevel >= BC250_VIDMM_LEVELS || VidMmRefuse64K(Update,TRUE) ||
+        Update->PageTableLevel >= BC250_VIDMM_LEVELS || VidMmRefuse64K(vm, Update, TRUE) ||
         Update->pPageTableEntries == NULL || Update->NumPageTableEntries == 0 ||
         Update->StartIndex >= tableEntries ||
         Update->NumPageTableEntries > tableEntries - Update->StartIndex ||
         Start > Update->NumPageTableEntries || Count == 0 || Count > Update->NumPageTableEntries - Start ||
-        !VidMmRootPhysical(&Update->PageTableAddress.GpuPhysical,&table)) return FALSE;
+        !VidMmRootPhysical(Device, &Update->PageTableAddress.GpuPhysical, &table)) return FALSE;
     for (i = 0; i < Update->NumPageTableEntries; i++) {
         const DXGK_PTE* pte = Update->pPageTableEntries + (Update->Flags.Repeat ? 0 : i);
         u64 entry[BC250_VIDMM_PAGE_64K_SLOTS];
         if (VidMmEncodeEntry(vm,Update->PageTableLevel,slots,pte,entry) != 0) {
-            VidMmNoteRefusal(Update,pte,TRUE);
+            VidMmNoteRefusal(vm, Update, pte, TRUE);
             return FALSE;
         }
         if (i >= Start && i - Start < Count)
             for (j = 0; j < slots; j++) Entries[(SIZE_T)(i - Start) * slots + j] = entry[j];
     }
-    VidMmCountEncoding(Update,Start,Count,Entries,slots);
+    VidMmCountEncoding(vm, Update, Start, Count, Entries, slots);
     *Physical = table + ((ULONGLONG)Update->StartIndex + Start) * slots * sizeof(ULONGLONG);
     return TRUE;
 }
 
 // Commit only a successfully constructed and capacity-accepted GPU batch.
 // Source entries remain OS-owned and immutable throughout BuildPagingBuffer.
-NTSTATUS VidMmCommitPagingUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+NTSTATUS VidMmCommitPagingUpdate(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
                                  ULONG Start, ULONG Count)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     ULONGLONG physical;
     int result;
     NTSTATUS status=STATUS_SUCCESS;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
     if (!vm->Ready || !vm->Write || vm->Shadow.Slots==NULL) status=STATUS_DEVICE_NOT_READY;
-    else if (!VidMmEncodePageTable(Update,Start,Count,&physical,vm->CpuEntries)) status=STATUS_INVALID_PARAMETER;
+    else if (!VidMmEncodePageTable(Device, Update, Start, Count, &physical, vm->CpuEntries)) status=STATUS_INVALID_PARAMETER;
     else {
         // CpuEntries holds the hardware entries of the slice: at most 32 entries of 16 slots, or 512 of one.
-        const ULONG slots=VidMmPageTableEntrySlots(Update);
+        const ULONG slots=VidMmPageTableEntrySlots(Device, Update);
         result=PagingPtShadowApply(&vm->Shadow,physical & ~(ULONGLONG)(PAGE_SIZE-1),
             (unsigned)((physical & (PAGE_SIZE-1))/sizeof(ULONGLONG)),Count*slots,vm->CpuEntries,0);
         // Only pinned paging-process tables were registered during CPU initialization.
@@ -779,7 +798,7 @@ NTSTATUS VidMmCommitPagingUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETAB
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     return status;
 }
 
@@ -794,12 +813,12 @@ static BOOLEAN VidMmTable64KMarked(BC250_VIDMM* Vm, ULONGLONG Physical)
 // Hardware slot stride (1 for 4 KB tables, 16 for 64 KiB tables) for CopyPageTableEntries between two
 // 4 KiB-aligned physical table pages. Neither marked -> 1; both marked -> 16; mismatched (one 64 KiB,
 // one 4 KB) -> FALSE (DXGK_BUILDPAGINGBUFFER_COPY_RANGE has one NumPageTableEntries for both tables).
-BOOLEAN VidMmCopyPageTableSlots(ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots)
+BOOLEAN VidMmCopyPageTableSlots(_Inout_ BC250_DEVICE* Device, ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN src64k, dst64k;
     *Slots=1u;
-    if ((SourceTable | DestinationTable) & (PAGE_SIZE - 1)) return FALSE;
+    if (vm == NULL || ((SourceTable | DestinationTable) & (PAGE_SIZE - 1))) return FALSE;
     if (!vm->Pte.system_64k) return TRUE;
     KeEnterCriticalRegion();
     ExAcquirePushLockShared(&vm->CpuUpdateLock);
@@ -820,12 +839,13 @@ BOOLEAN VidMmCopyPageTableSlots(ULONGLONG SourceTable, ULONGLONG DestinationTabl
 // registered pinned paging tables participate; no allocation or GPU write here.
 // Count is in 8-byte hardware slots (NumPageTableEntries * slots: 1 per entry for
 // 4 KB tables, 16 per entry for 64 KiB tables).
-NTSTATUS VidMmCommitPagingCopy(ULONGLONG Source, ULONGLONG Destination, ULONG Count)
+NTSTATUS VidMmCommitPagingCopy(_Inout_ BC250_DEVICE* Device, ULONGLONG Source, ULONGLONG Destination, ULONG Count)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     NTSTATUS status=STATUS_SUCCESS;
     BOOLEAN src64k, dst64k;
     int result;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     if (((Source|Destination)&7ull)!=0) return STATUS_INVALID_PARAMETER;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
@@ -856,16 +876,17 @@ NTSTATUS VidMmCommitPagingCopy(ULONGLONG Source, ULONGLONG Destination, ULONG Co
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     return status;
 }
 
 // A capacity-accepted physical table fill changes logical construction state,
 // not the live CPU/GPU table. No allocation and no hardware write here.
-NTSTATUS VidMmCommitPagingFill(ULONGLONG Physical, ULONGLONG Bytes, ULONG Pattern)
+NTSTATUS VidMmCommitPagingFill(_Inout_ BC250_DEVICE* Device, ULONGLONG Physical, ULONGLONG Bytes, ULONG Pattern)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     NTSTATUS status=STATUS_SUCCESS;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
     if (!vm->Ready || !vm->Write || !vm->Shadow.Slots) status=STATUS_DEVICE_NOT_READY;
@@ -884,15 +905,16 @@ NTSTATUS VidMmCommitPagingFill(ULONGLONG Physical, ULONGLONG Bytes, ULONG Patter
     }
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     return status;
 }
 
-NTSTATUS VidMmCommitPagingTransfer(const BC250_PAGING_COPY_SLICE* Slice)
+NTSTATUS VidMmCommitPagingTransfer(_Inout_ BC250_DEVICE* Device, const BC250_PAGING_COPY_SLICE* Slice)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     NTSTATUS status=STATUS_SUCCESS;
     int result;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Slice || Slice->DestinationSystem || !Slice->Bytes) return STATUS_INVALID_PARAMETER;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
@@ -913,10 +935,11 @@ NTSTATUS VidMmCommitPagingTransfer(const BC250_PAGING_COPY_SLICE* Slice)
 
 // Publication has accepted DMA/private capacity; apply exactly the emitted group.
 // The descriptor and captured identities are borrowed only during this call.
-NTSTATUS VidMmCommitPagingGraph(const PAGING_GRAPH_BATCH* Graph)
+NTSTATUS VidMmCommitPagingGraph(_Inout_ BC250_DEVICE* Device, const PAGING_GRAPH_BATCH* Graph)
 {
-    BC250_VIDMM* vm=&g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     NTSTATUS status=STATUS_SUCCESS;
+    if (vm == NULL) return STATUS_DEVICE_NOT_READY;
     if(!Graph)return STATUS_INVALID_PARAMETER;
     KeEnterCriticalRegion();
     ExAcquirePushLockExclusive(&vm->CpuUpdateLock);
@@ -954,13 +977,13 @@ static BOOLEAN VidMmLargePage(const BC250_VIDMM* Vm, UINT Level, const struct bc
 
 // A root page table address as VidMm gives it, as the physical address the VMID's base register wants (without
 // amdgpu's VALID bit: gfx.c's shim call adds it). FALSE for anything that is not a page inside the segment.
-BOOLEAN VidMmRootPhysical(_In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical)
+BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical)
 {
-    const BC250_VIDMM* vm = &g_VidMm;
+    const BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
 
     *Physical = 0;
     // Plan-only mode (EnableGpuVa closed) has no root: tables nobody wrote are not tables to point a GPU at.
-    if (!vm->Ready || !vm->Write || vm->SegmentLength < PAGE_SIZE || Address->SegmentId != (vm->Pte.table_size ? vm->Pte.table_segment : vm->Pte.vram_segment) ||
+    if (vm == NULL || !vm->Ready || !vm->Write || vm->SegmentLength < PAGE_SIZE || Address->SegmentId != (vm->Pte.table_size ? vm->Pte.table_segment : vm->Pte.vram_segment) ||
         (Address->SegmentOffset & (PAGE_SIZE - 1)) != 0 || Address->SegmentOffset > vm->SegmentLength - PAGE_SIZE)
         return FALSE;
     *Physical = vm->SegmentPhysical + Address->SegmentOffset;
@@ -970,15 +993,14 @@ BOOLEAN VidMmRootPhysical(_In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULO
 // PASSIVE_LEVEL page-table walk through the retained NC segment mapping.
 // The public shared lock protects mapping lifetime and excludes CPU updates.
 // Ordering against GPU PTE writes still follows OS paging dependencies.
-static BOOLEAN VidMmTranslateViewLocked(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, BOOLEAN Logical, BOOLEAN RequireRead, BOOLEAN RequireWrite)
+static BOOLEAN VidMmTranslateViewLocked(const BC250_VIDMM* vm, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, BOOLEAN Logical, BOOLEAN RequireRead, BOOLEAN RequireWrite)
 {
-    const BC250_VIDMM* vm = &g_VidMm;
     ULONGLONG table = RootPhysical;
     int level;
 
     *Physical = 0;
     *System = FALSE;
-    if (!vm->Ready || !vm->Write || (Logical ? vm->Shadow.Slots==NULL : vm->SegmentMapping==NULL) || vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
+    if (vm == NULL || !vm->Ready || !vm->Write || (Logical ? vm->Shadow.Slots==NULL : vm->SegmentMapping==NULL) || vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
         (Va >> (PAGE_SHIFT + 9 * BC250_VIDMM_LEVELS)) != 0 || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FALSE;
     for (level = BC250_VIDMM_LEVELS - 1; level >= 0; level--)
@@ -1017,38 +1039,40 @@ static BOOLEAN VidMmTranslateViewLocked(ULONGLONG RootPhysical, ULONGLONG Va, _O
     return TRUE;
 }
 
-static BOOLEAN VidMmTranslateLocked(ULONGLONG RootPhysical, ULONGLONG Va,
+static BOOLEAN VidMmTranslateLocked(const BC250_VIDMM* vm, ULONGLONG RootPhysical, ULONGLONG Va,
                                       _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
 {
-    return VidMmTranslateViewLocked(RootPhysical,Va,Physical,System,FALSE,FALSE,FALSE);
+    return VidMmTranslateViewLocked(vm, RootPhysical, Va, Physical, System, FALSE, FALSE, FALSE);
 }
 
 // Construction view includes accepted, possibly not-yet-executed PTE updates.
 // A missing logical entry is a refusal, never a fallback to stale GPU memory.
-BOOLEAN VidMmTranslatePaging(ULONGLONG RootPhysical, ULONGLONG Va,
+BOOLEAN VidMmTranslatePaging(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va,
                              _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
+    if (vm == NULL || KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result=VidMmTranslateViewLocked(RootPhysical,Va,Physical,System,TRUE,FALSE,FALSE);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result=VidMmTranslateViewLocked(vm, RootPhysical, Va, Physical, System, TRUE, FALSE, FALSE);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     return result;
 }
 
 // Native SDMA consumes the GPU permissions, unlike the physical fallback.
 // Check the construction view, including PTE updates queued before this work.
-BOOLEAN VidMmTranslatePagingAccess(ULONGLONG RootPhysical, ULONGLONG Va,
+BOOLEAN VidMmTranslatePagingAccess(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va,
     BOOLEAN Write, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
+    if (vm == NULL || KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result=VidMmTranslateViewLocked(RootPhysical,Va,Physical,System,TRUE,TRUE,Write);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result=VidMmTranslateViewLocked(vm, RootPhysical, Va, Physical, System, TRUE, TRUE, Write);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     return result;
 }
@@ -1060,19 +1084,18 @@ BOOLEAN VidMmTranslatePagingAccess(ULONGLONG RootPhysical, ULONGLONG Va,
 //   - Level 0 leaf table: scans consecutive slots index..511 in that same 4 KiB table page (zero L3/L2/L1
 //     re-walks), coalescing physically contiguous pages that each satisfy valid, permissions, system match,
 //     and VidMmLocalPageAllowed. Never infers contiguity from fragment bits alone (guards mixed 64K/4K tables).
-static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
+static BOOLEAN VidMmTranslateViewSpanLocked(const BC250_VIDMM* vm, ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
                                             _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System,
                                             _Out_ ULONGLONG* SpanBytes, BOOLEAN Logical,
                                             BOOLEAN RequireRead, BOOLEAN RequireWrite)
 {
-    const BC250_VIDMM* vm = &g_VidMm;
     ULONGLONG table = RootPhysical;
     int level;
 
     *Physical = 0;
     *System = FALSE;
     *SpanBytes = 0;
-    if (!MaxBytes || Va > MAXULONGLONG - MaxBytes ||
+    if (vm == NULL || !MaxBytes || Va > MAXULONGLONG - MaxBytes ||
         !vm->Ready || !vm->Write || (Logical ? vm->Shadow.Slots==NULL : vm->SegmentMapping==NULL) ||
         vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
         (Va >> (PAGE_SHIFT + 9 * BC250_VIDMM_LEVELS)) != 0 || KeGetCurrentIrql() != PASSIVE_LEVEL)
@@ -1166,27 +1189,29 @@ static BOOLEAN VidMmTranslateViewSpanLocked(ULONGLONG RootPhysical, ULONGLONG Va
     return FALSE;
 }
 
-BOOLEAN VidMmTranslatePagingAccessSpan(ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
+BOOLEAN VidMmTranslatePagingAccessSpan(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes,
     BOOLEAN Write, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; *SpanBytes=0; return FALSE; }
+    if (vm == NULL || KeGetCurrentIrql()!=PASSIVE_LEVEL) { *Physical=0; *System=FALSE; *SpanBytes=0; return FALSE; }
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result=VidMmTranslateViewSpanLocked(RootPhysical,Va,MaxBytes,Physical,System,SpanBytes,TRUE,TRUE,Write);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result=VidMmTranslateViewSpanLocked(vm, RootPhysical, Va, MaxBytes, Physical, System, SpanBytes, TRUE, TRUE, Write);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     return result;
 }
 
-BOOLEAN VidMmTranslate(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
+BOOLEAN VidMmTranslate(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
+    if (vm == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) { *Physical=0; *System=FALSE; return FALSE; }
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result = VidMmTranslateLocked(RootPhysical,Va,Physical,System);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result = VidMmTranslateLocked(vm, RootPhysical, Va, Physical, System);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     return result;
 }
@@ -1195,10 +1220,9 @@ BOOLEAN VidMmTranslate(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Ph
 // of the BO can show PM4 while this page does not: the PTE would then name the wrong frame, or the
 // write would still be sitting in a write-combine buffer. The first four dwords of M125 matched the
 // IB only because that VA was page-aligned. PASSIVE_LEVEL.
-static BOOLEAN VidMmProbeIbLocked(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
+static BOOLEAN VidMmProbeIbLocked(const BC250_VIDMM* vm, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
                      _Out_ BOOLEAN* System, _Out_writes_(BC250_IB_PROBE_DWORDS) ULONG* Dwords)
 {
-    const BC250_VIDMM* vm = &g_VidMm;
     ULONGLONG table = RootPhysical;
     ULONGLONG leaf = 0;
     ULONG i;
@@ -1208,7 +1232,7 @@ static BOOLEAN VidMmProbeIbLocked(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ UL
     *Physical = 0;
     *System = FALSE;
     for (i = 0; i < BC250_IB_PROBE_DWORDS; i++) Dwords[i] = 0;
-    if (!vm->Ready || !vm->Write || vm->SegmentMapping==NULL || vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
+    if (vm == NULL || !vm->Ready || !vm->Write || vm->SegmentMapping==NULL || vm->SegmentLength < PAGE_SIZE || RootPhysical == 0 ||
         (Va >> (PAGE_SHIFT + 9 * BC250_VIDMM_LEVELS)) != 0 || KeGetCurrentIrql() != PASSIVE_LEVEL)
         return FALSE;
     for (level = BC250_VIDMM_LEVELS - 1; level >= 0; level--)
@@ -1260,17 +1284,18 @@ static BOOLEAN VidMmProbeIbLocked(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ UL
 
 // CPU table-map lifetime and PTE CPU writers share the same lock as other walks.
 // This is a diagnostic snapshot, not GPU synchronization or proof of pinning.
-BOOLEAN VidMmProbeIb(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
+BOOLEAN VidMmProbeIb(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
                      _Out_ BOOLEAN* System, _Out_writes_(BC250_IB_PROBE_DWORDS) ULONG* Dwords)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN result;
     *Leaf=0;*Physical=0;*System=FALSE;
     RtlZeroMemory(Dwords,BC250_IB_PROBE_DWORDS*sizeof(ULONG));
-    if (KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
+    if (vm == NULL || KeGetCurrentIrql()!=PASSIVE_LEVEL) return FALSE;
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    result=VidMmProbeIbLocked(RootPhysical,Va,Leaf,Physical,System,Dwords);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    result=VidMmProbeIbLocked(vm, RootPhysical, Va, Leaf, Physical, System, Dwords);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     if (!result) {
         *Leaf=0;*Physical=0;*System=FALSE;
@@ -1279,12 +1304,12 @@ BOOLEAN VidMmProbeIb(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf
     return result;
 }
 
-void VidMmSummary(void)
+void VidMmSummary(_In_ const BC250_DEVICE* Device)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     UINT level, segment;
 
-    if (!vm->Ready) { GuardLog("vidmm summary: not running"); return; }
+    if (vm == NULL || !vm->Ready) { GuardLog("vidmm summary: not running"); return; }
     for (level = 0; level < BC250_VIDMM_LEVELS; level++)
         GuardLog("vidmm summary: level %u: %ld calls, %lld entries, %lld valid", level, vm->Calls[level],
                  vm->Entries[level], vm->Valid[level]);
@@ -1354,13 +1379,15 @@ void VidMmSummary(void)
 
 // Only CPU-initialized pinned paging tables have a construction shadow.
 // A privileged application root must not be mistaken for an incomplete shadow.
-BOOLEAN VidMmPagingRootTracked(ULONGLONG Root)
+BOOLEAN VidMmPagingRootTracked(_In_ const BC250_DEVICE* Device, ULONGLONG Root)
 {
+    BC250_VIDMM* vm = (Device != NULL) ? Device->VidMm : NULL;
     BOOLEAN tracked;
+    if (vm == NULL) return FALSE;
     KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&g_VidMm.CpuUpdateLock);
-    tracked=(BOOLEAN)(PagingPtShadowCanApply(&g_VidMm.Shadow,Root,0,1,0)==PAGING_PT_OK);
-    ExReleasePushLockShared(&g_VidMm.CpuUpdateLock);
+    ExAcquirePushLockShared(&vm->CpuUpdateLock);
+    tracked=(BOOLEAN)(PagingPtShadowCanApply(&vm->Shadow,Root,0,1,0)==PAGING_PT_OK);
+    ExReleasePushLockShared(&vm->CpuUpdateLock);
     KeLeaveCriticalRegion();
     return tracked;
 }

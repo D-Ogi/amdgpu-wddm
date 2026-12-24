@@ -54,6 +54,7 @@ typedef LONG NTSTATUS;
 #define DISPATCH_LEVEL 2
 static UCHAR g_Irql;
 static UCHAR KeGetCurrentIrql(void) { return g_Irql; }
+#define POOL_FLAG_NON_PAGED 0x40ull
 #define POOL_FLAG_PAGED 0x100ull
 typedef ULONG_PTR EX_PUSH_LOCK;
 #define ExInitializePushLock(lock) (*(lock) = 0)
@@ -86,6 +87,7 @@ typedef struct {
     UINT SupportedReadSegmentSet, SupportedWriteSegmentSet;
 } DXGK_ALLOCATIONINFO;
 
+typedef struct _BC250_VIDMM BC250_VIDMM;
 // The members of BC250_DEVICE (bc250kmd.h) that the extracted text reads, with its names and types.
 typedef struct {
     BOOLEAN FullWddm, VramEnabled, VramWriteEnabled, DmaRemappingActive;
@@ -96,6 +98,8 @@ typedef struct {
     PAGING_APERTURE WddmAperture;
     struct { ULONG Pitch, Height; PHYSICAL_ADDRESS PhysicAddress; } Post;
     unsigned long DisplayStart, ColdScanoutBytes;
+    BC250_VIDMM* VidMm;
+    volatile LONG64 VidMmPteGen;
 } BC250_DEVICE;
 // The members of BC250_WDDM and BC250_WDDM_OBJECT (wddm.c) that the lines of WddmCreateAdmit write.
 typedef struct {
@@ -141,10 +145,10 @@ static void* MmMapIoSpaceEx(PHYSICAL_ADDRESS Physical, SIZE_T Bytes, ULONG Prote
     g_Tables = (PUCHAR)calloc(1, Bytes); g_TableBytes = Bytes;
     return g_Tables;
 }
-static void MmUnmapIoSpace(void* Mapping, SIZE_T Bytes) { (void)Bytes; free(Mapping); g_Tables = NULL; g_TableBytes = 0; }
+static void MmUnmapIoSpace(void* Mapping, SIZE_T Bytes) { (void)Bytes; free(Mapping); if (Mapping == g_Tables) { g_Tables = NULL; g_TableBytes = 0; } }
 
-void VidMmStop(void);
-BOOLEAN VidMmRootPhysical(_In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
+void VidMmStop(_Inout_ BC250_DEVICE* Device);
+BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
 
 /* ACTUAL_SOURCE */
 
@@ -203,8 +207,9 @@ static ULONGLONG g_SegmentOffset, g_SegmentLength, g_TableOffset, g_TableLength,
 static NTSTATUS Start(ULONG LargePages, ULONG SmallCarveout, int Pages64K, int Sizes64K)
 {
     BC250_DEVICE* d = &g_Device;
-    VidMmStop();
+    VidMmStop(d);
     memset(d, 0, sizeof(*d));
+    d->VidMmPteGen = 1;
     d->FullWddm = TRUE; d->VramEnabled = TRUE; d->VramWriteEnabled = TRUE;
     d->VramPhysical.QuadPart = (LONGLONG)UNIT_BASE; d->VramLength = UNIT_BYTES; d->VramMcBase = UNIT_MC_BASE;
     d->Post.Pitch = 2560 * 4; d->Post.Height = 1440; d->Post.PhysicAddress = d->VramPhysical;
@@ -246,13 +251,13 @@ static BOOLEAN Gpu(DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, UINT Slice)
     do {
         ULONGLONG physical = 0;
         UINT count = u->NumPageTableEntries - start;
-        const ULONG slots = VidMmPageTableEntrySlots(u);
+        const ULONG slots = VidMmPageTableEntrySlots(&g_Device, u);
         if (count > Slice) count = Slice;
-        if (!VidMmEncodePageTable(u, start, count, &physical, entries)) return FALSE;
+        if (!VidMmEncodePageTable(&g_Device, u, start, count, &physical, entries)) return FALSE;
         g_Encodes++;
         if (physical < g_TableBase || physical - g_TableBase > g_TableBytes - (SIZE_T)count * slots * 8) return FALSE;
         memcpy(g_Tables + (SIZE_T)(physical - g_TableBase), entries, (SIZE_T)count * slots * 8);
-        if (VidMmCommitPagingUpdate(u, start, count) != STATUS_SUCCESS) return FALSE;
+        if (VidMmCommitPagingUpdate(&g_Device, u, start, count) != STATUS_SUCCESS) return FALSE;
         g_Encodes++;
         start += count;
     } while (start < u->NumPageTableEntries);
@@ -279,7 +284,7 @@ static ULONGLONG Walk(ULONGLONG va, BOOLEAN* System)
 {
     ULONGLONG physical = 0;
     BOOLEAN system = FALSE;
-    const BOOLEAN ok = VidMmTranslateViewLocked(g_TableBase + T_ROOT, va, &physical, &system, FALSE, FALSE, FALSE);
+    const BOOLEAN ok = VidMmTranslateViewLocked(g_Device.VidMm, g_TableBase + T_ROOT, va, &physical, &system, FALSE, FALSE, FALSE);
     if (System) *System = system;
     return ok ? physical : 0;
 }
@@ -295,8 +300,8 @@ static ULONGLONG TableSum(void)
 }
 // A start that fails has no table memory: the cases of that start are failures, not a crash of the test.
 #define STARTED(...) do { const NTSTATUS started = Start(__VA_ARGS__); \
-                          CHECK(started == STATUS_SUCCESS && g_Tables != NULL); \
-                          if (started != STATUS_SUCCESS || g_Tables == NULL) { VidMmStop(); return; } } while (0)
+                          CHECK(started == STATUS_SUCCESS && g_Tables != NULL && g_Device.VidMm != NULL); \
+                          if (started != STATUS_SUCCESS || g_Tables == NULL || g_Device.VidMm == NULL) { VidMmStop(&g_Device); return; } } while (0)
 #define REFUSED(call) do { const ULONGLONG before = TableSum(); CHECK(!(call)); CHECK(TableSum() == before); } while (0)
 
 static void Hierarchy(void)
@@ -310,7 +315,7 @@ static void Hierarchy(void)
 // ---- both features on --------------------------------------------------------------------------------------------
 static void BothOn(void)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm;
     DXGK_PTE ptes[512];
     DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u;
     BOOLEAN system;
@@ -318,6 +323,7 @@ static void BothOn(void)
     char line[200];
 
     STARTED(1, 1, 1, 1);
+    vm = g_Device.VidMm;
     // The layout and the context: the 2 MiB layout of vram_geometry_test.c, with 64 KiB host pages next to it.
     CHECK(g_Device.LargePageLayout == BC250_LARGE_PAGE_LAYOUT_HUGE && g_Device.LargePages && g_Device.SystemPages64K);
     CHECK(UNIT_BASE + g_SegmentOffset == HUGE_VRAM && g_SegmentLength == HUGE_BYTES);
@@ -375,17 +381,17 @@ static void BothOn(void)
         CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_L1, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_L1), 1) == PAGING_PT_OK);
         CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 0, 512, (const PAGING_PT_U64*)(g_Tables + T_A), 1) == PAGING_PT_OK);
         // 2 MiB huge page: full 2 MiB, mid-page offset, and >2 MiB clamped to remaining bytes of the huge page.
-        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0), 4ull << 20, TRUE, &pa, &sys, &span) &&
+        CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(1, 0), 4ull << 20, TRUE, &pa, &sys, &span) &&
               pa == 0x453600000ull && !sys && span == MIB2);
-        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0x12345), 4ull << 20, TRUE, &pa, &sys, &span) &&
+        CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(1, 0x12345), 4ull << 20, TRUE, &pa, &sys, &span) &&
               pa == 0x453612345ull && !sys && span == MIB2 - 0x12345ull);
-        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0x12345), 0x5000ull, FALSE, &pa, &sys, &span) &&
+        CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(1, 0x12345), 0x5000ull, FALSE, &pa, &sys, &span) &&
               pa == 0x453612345ull && !sys && span == 0x5000ull);
         // Contiguous 128 KiB host pages coalesce in one span, stopping exactly at the host->VRAM boundary (0x20000).
-        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x5123), 0x40000ull, TRUE, &pa, &sys, &span) &&
+        CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0x5123), 0x40000ull, TRUE, &pa, &sys, &span) &&
               pa == 0x10f1e5123ull && sys && span == 0x20000ull - 0x5123ull);
         // Next span starts at 0x20000 in VRAM and coalesces all 16 pages (64 KiB), stopping at invalid slot 48.
-        CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x20000), 0x40000ull, TRUE, &pa, &sys, &span) &&
+        CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0x20000), 0x40000ull, TRUE, &pa, &sys, &span) &&
               pa == 0x46D280000ull && !sys && span == 0x10000ull);
         // Non-contiguous and RO leaf entries inside the same table split cleanly and enforce Write=TRUE.
         {
@@ -394,25 +400,25 @@ static void BothOn(void)
             const PAGING_PT_U64 discont = (0x10f900000ull) | (orig1 & 0xFFFull);
             // Slot 1 RO: read-only walk still coalesces 128 KiB, write walk stops after slot 0 (4 KiB) and refuses slot 1.
             CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &ro1, 0) == PAGING_PT_OK);
-            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
+            CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
                   pa == 0x10f1e0000ull && sys && span == 0x20000ull);
-            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, TRUE, &pa, &sys, &span) &&
+            CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, TRUE, &pa, &sys, &span) &&
                   pa == 0x10f1e0000ull && sys && span == 0x1000ull);
-            CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x1000ull, TRUE, &pa, &sys, &span) &&
+            CHECK(!VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x1000ull, TRUE, &pa, &sys, &span) &&
                   pa == 0 && !sys && span == 0);
             // Slot 1 discontinuous PA: span stops after slot 0 even for read-only walk, then slot 1 starts its own 4 KiB span.
             CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &discont, 0) == PAGING_PT_OK);
-            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
+            CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0), 0x20000ull, FALSE, &pa, &sys, &span) &&
                   pa == 0x10f1e0000ull && sys && span == 0x1000ull);
-            CHECK(VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x20000ull, FALSE, &pa, &sys, &span) &&
+            CHECK(VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0x1000), 0x20000ull, FALSE, &pa, &sys, &span) &&
                   pa == 0x10f900000ull && sys && span == 0x1000ull);
             // Restore slot 1 in shadow so subsequent BothOn() steps see clean state.
             CHECK(PagingPtShadowApply(&vm->Shadow, TABLE_BASE + T_A, 1, 1, &orig1, 0) == PAGING_PT_OK);
         }
         // Invalid slot at 0x30000 and MaxBytes=0 fail closed with zeroed outputs.
-        CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(2, 0x30000), 0x1000ull, FALSE, &pa, &sys, &span) &&
+        CHECK(!VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(2, 0x30000), 0x1000ull, FALSE, &pa, &sys, &span) &&
               pa == 0 && !sys && span == 0);
-        CHECK(!VidMmTranslatePagingAccessSpan(TABLE_BASE + T_ROOT, VA(1, 0), 0, FALSE, &pa, &sys, &span) &&
+        CHECK(!VidMmTranslatePagingAccessSpan(&g_Device, TABLE_BASE + T_ROOT, VA(1, 0), 0, FALSE, &pa, &sys, &span) &&
               pa == 0 && !sys && span == 0);
     }
     CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_A) && !VidMmTable64KMarked(vm, TABLE_BASE + T_L1));
@@ -464,22 +470,22 @@ static void BothOn(void)
     {
         ULONG copySlots = 0;
         CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_C));
-        CHECK(VidMmCopyPageTableSlots(TABLE_BASE + T_A, TABLE_BASE + T_C, &copySlots) && copySlots == 16u);
-        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A, TABLE_BASE + T_C + 16 * 8, 16) == STATUS_SUCCESS &&
+        CHECK(VidMmCopyPageTableSlots(&g_Device, TABLE_BASE + T_A, TABLE_BASE + T_C, &copySlots) && copySlots == 16u);
+        CHECK(VidMmCommitPagingCopy(&g_Device, TABLE_BASE + T_A, TABLE_BASE + T_C + 16 * 8, 16) == STATUS_SUCCESS &&
               vm->Copies64K == 1 && vm->Copies64KRefused == 0);
         // Unaligned 64 KiB copy (offset or slot count not a multiple of 16 slots) is refused.
-        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A + 8, TABLE_BASE + T_C, 16) == STATUS_INVALID_PARAMETER &&
+        CHECK(VidMmCommitPagingCopy(&g_Device, TABLE_BASE + T_A + 8, TABLE_BASE + T_C, 16) == STATUS_INVALID_PARAMETER &&
               vm->Copies64KRefused == 1);
-        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_A, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
+        CHECK(VidMmCommitPagingCopy(&g_Device, TABLE_BASE + T_A, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
               vm->Copies64KRefused == 2);
         // Mixed 4 KB -> 64 KiB copy is refused by both the slot query and the commit.
-        CHECK(!VidMmCopyPageTableSlots(TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && vm->Copies64KRefused == 3);
-        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
+        CHECK(!VidMmCopyPageTableSlots(&g_Device, TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && vm->Copies64KRefused == 3);
+        CHECK(VidMmCommitPagingCopy(&g_Device, TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_INVALID_PARAMETER &&
               vm->Copies64KRefused == 4);
-        CHECK(VidMmCommitPagingFill(TABLE_BASE + T_C, 4096, 0) == STATUS_SUCCESS);
+        CHECK(VidMmCommitPagingFill(&g_Device, TABLE_BASE + T_C, 4096, 0) == STATUS_SUCCESS);
         CHECK(!VidMmTable64KMarked(vm, TABLE_BASE + T_C) && vm->Tables64KReused == 1 && vm->Tables64KSplit == 0);
-        CHECK(VidMmCopyPageTableSlots(TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && copySlots == 1u);
-        CHECK(VidMmCommitPagingCopy(TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_SUCCESS && vm->Copies64KRefused == 4);
+        CHECK(VidMmCopyPageTableSlots(&g_Device, TABLE_BASE + T_B, TABLE_BASE + T_C, &copySlots) && copySlots == 1u);
+        CHECK(VidMmCommitPagingCopy(&g_Device, TABLE_BASE + T_B, TABLE_BASE + T_C, 4) == STATUS_SUCCESS && vm->Copies64KRefused == 4);
         CHECK(VidMmTable64KMarked(vm, TABLE_BASE + T_A));                                       // the other table is not touched
     }
 
@@ -555,7 +561,7 @@ static void BothOn(void)
     // observations each (the build and the publication); six refusals.
     CHECK(g_Encodes == 2 * (2 + 1 + 1 + 3 + 1 + 1 + 1 + 5 + 1 + 1 + 1 + 3 + 1));
     LogReset();
-    VidMmSummary();
+    VidMmSummary(&g_Device);
     CHECK(Logged("vidmm summary: large pages reported, level 1 only (base on 2 MiB)"));
     CHECK(Logged("vidmm summary: level 1 large pages encoded 4, refused 6"));
     CHECK(Logged("vidmm summary: level 2 large pages encoded 0, refused 1"));
@@ -573,12 +579,13 @@ static void BothOn(void)
 // ---- one feature, and none ---------------------------------------------------------------------------------------
 static void OtherArms(void)
 {
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm;
     BOOLEAN system;
 
     // The 2 MiB layout alone: the 2 MiB page is the entry it was with both, a 64 KiB table is refused as by every
     // earlier driver.
     STARTED(1, 1, 0, 0);
+    vm = g_Device.VidMm;
     CHECK(vm->Pte.vram_base == HUGE_VRAM && vm->Pte.large_pages == 1 && vm->Pte.huge_pages_only == 1 && vm->Pte.system_64k == 0);
     CHECK(vm->Table64KBits == NULL && !Logged("64 KiB host pages on"));
     Hierarchy();
@@ -587,7 +594,7 @@ static void OtherArms(void)
     REFUSED(GpuOne(1, T_L1, 2, TABLE_POINTER | PAGE_64K, T_A >> 12, 0));
     REFUSED(GpuOne(0, T_A, 0, HOST_RW, 0x10f1e0, 1));
     CHECK(vm->Refused64K == 1 && vm->Asked64K == 1 && vm->Updates64K == 0);
-    LogReset(); VidMmSummary();
+    LogReset(); VidMmSummary(&g_Device);
     CHECK(Logged("vidmm summary: large pages reported, level 1 only (base on 2 MiB)") &&
           Logged("vidmm summary: level 1 large pages encoded 2, refused 0") &&
           Logged("vidmm summary: 64 KiB host pages not reported") && Logged("vidmm summary: 64 KiB updates refused 1") &&
@@ -596,6 +603,7 @@ static void OtherArms(void)
     // 64 KiB host pages alone, on the plain layout of tester.38: the 64 KiB entries are what they were with both
     // (a VRAM page from the base of this layout), a 2 MiB page is refused as by every earlier driver on this unit.
     STARTED(1, 0, 1, 1);
+    vm = g_Device.VidMm;
     CHECK(g_Device.LargePageLayout == BC250_LARGE_PAGE_LAYOUT_NONE && !g_Device.LargePages);
     CHECK(UNIT_BASE + g_SegmentOffset == PLAIN_VRAM && g_SegmentLength == PLAIN_BYTES && UNIT_BASE + g_TableOffset == TABLE_BASE);
     CHECK(vm->Pte.vram_base == PLAIN_VRAM && vm->Pte.large_pages == 0 && vm->Pte.huge_pages_only == 0 && vm->Pte.system_64k == 1);
@@ -611,7 +619,7 @@ static void OtherArms(void)
     REFUSED(GpuOne(1, T_L1, 1, VRAM_LARGE, 0x400000ull >> 12, 0));
     REFUSED(GpuOne(1, T_L1, 1, VRAM_LARGE, 0x1B0000ull >> 12, 0));      // the offset whose address is on 2 MiB here
     CHECK(vm->RefusedLarge[1] == 2 && vm->EncodedLarge[1] == 0);
-    LogReset(); VidMmSummary();
+    LogReset(); VidMmSummary(&g_Device);
     CHECK(Logged("vidmm summary: large pages not reported") && Logged("vidmm summary: level 1 large pages encoded 0, refused 2") &&
           Logged("vidmm summary: 64 KiB host pages reported") &&
           Logged("vidmm summary: 64 KiB entries: fragment 4 1, no fragment 1, refused 0"));
@@ -622,6 +630,7 @@ static void OtherArms(void)
         unsigned largePages;
         for (largePages = 0; largePages < 2; largePages++) {
             STARTED(largePages, 0, 0, 0);
+            vm = g_Device.VidMm;
             CHECK(g_Device.LargePageLayout == BC250_LARGE_PAGE_LAYOUT_NONE && !g_Device.LargePages && !g_Device.SystemPages64K);
             CHECK(UNIT_BASE + g_SegmentOffset == PLAIN_VRAM && g_SegmentLength == PLAIN_BYTES &&
                   UNIT_BASE + g_TableOffset == TABLE_BASE && g_TableLength == TABLE_BYTES);
@@ -637,12 +646,12 @@ static void OtherArms(void)
             REFUSED(GpuOne(1, T_L1, 1, VRAM_LARGE, 0x400000ull >> 12, 0));
             REFUSED(GpuOne(1, T_L1, 2, TABLE_POINTER | PAGE_64K, T_A >> 12, 0));
             REFUSED(GpuOne(0, T_A, 0, HOST_RW, 0x10f1e0, 1));
-            LogReset(); VidMmSummary();
+            LogReset(); VidMmSummary(&g_Device);
             CHECK(Logged("vidmm summary: large pages not reported") && Logged("vidmm summary: 64 KiB host pages not reported"));
             CHECK(Logged("vidmm summary: level 1 large pages encoded 0, refused 1") && Logged("vidmm summary: 64 KiB updates refused 1"));
         }
     }
-    VidMmStop();
+    VidMmStop(&g_Device);
 }
 
 // ---- the size and the alignment of a UMD allocation -------------------------------------------------------------
@@ -738,12 +747,13 @@ static void Sizes(void)
 static void GiantGapTables(void)
 {
     BC250_DEVICE* d = &g_Device;
-    BC250_VIDMM* vm = &g_VidMm;
+    BC250_VIDMM* vm;
     BOOLEAN system;
     NTSTATUS started;
 
-    VidMmStop();
+    VidMmStop(d);
     memset(d, 0, sizeof(*d));
+    d->VidMmPteGen = 1;
     d->FullWddm = TRUE; d->VramEnabled = TRUE; d->VramWriteEnabled = TRUE;
     d->VramPhysical.QuadPart = 0x270000000ll; d->VramLength = 8ull << 30; d->VramMcBase = UNIT_MC_BASE;
     d->Post.Pitch = 2560 * 4; d->Post.Height = 1440; d->Post.PhysicAddress = d->VramPhysical;
@@ -759,8 +769,9 @@ static void GiantGapTables(void)
     g_TableBase = (ULONGLONG)d->VramPhysical.QuadPart + g_TableOffset;
     started = VidMmStartLayout(d, g_SegmentOffset, g_SegmentLength, BC250_WDDM_SEGMENT_VRAM,
                                g_TableOffset, g_TableLength, BC250_WDDM_SEGMENT_TABLES);
-    CHECK(started == STATUS_SUCCESS && g_Tables != NULL);
-    if (started != STATUS_SUCCESS || g_Tables == NULL) { VidMmStop(); return; }
+    CHECK(started == STATUS_SUCCESS && g_Tables != NULL && d->VidMm != NULL);
+    if (started != STATUS_SUCCESS || g_Tables == NULL || d->VidMm == NULL) { VidMmStop(d); return; }
+    vm = d->VidMm;
     CHECK(d->LargePageLayout == BC250_LARGE_PAGE_LAYOUT_GIANT && d->LargePages);
     CHECK(g_SegmentOffset == 0x10000000ull && g_SegmentLength == 0x1EE000000ull);
     CHECK(g_TableOffset == UNIT_RESERVED_END && g_TableLength == BC250_TABLE_BUDGET_CAP);
@@ -784,7 +795,133 @@ static void GiantGapTables(void)
     CHECK(GpuOne(1, T_L1, 2, TABLE_POINTER | PAGE_64K, T_A >> 12, 0) && Entry(T_L1, 2) == ((g_TableBase + T_A) | 1));
     CHECK(GpuOne(0, T_A, 0, HOST_RW, 0x10f1e0, 1));
     CHECK(Walk(VA(2, 0x2345), &system) == 0x10f1e2345ull && system);
-    VidMmStop();
+    VidMmStop(d);
+}
+
+// Two-adapter isolation: two BC250_DEVICE instances running concurrently with distinct VRAM layouts,
+// IOMMU system_limit policies, 64 KiB page-table states, PTE generations, and independent VidMmStop.
+static BOOLEAN GpuOnDevice(BC250_DEVICE* d, ULONGLONG tableBase, ULONGLONG tableBytes,
+                           DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u)
+{
+    static ULONGLONG entries[512];
+    ULONGLONG physical = 0;
+    const ULONG slots = VidMmPageTableEntrySlots(d, u);
+    if (!VidMmEncodePageTable(d, u, 0, u->NumPageTableEntries, &physical, entries)) return FALSE;
+    if (d->VidMm == NULL || d->VidMm->SegmentMapping == NULL) return FALSE;
+    if (physical < tableBase || physical - tableBase > tableBytes - (SIZE_T)u->NumPageTableEntries * slots * 8) return FALSE;
+    memcpy(d->VidMm->SegmentMapping + (SIZE_T)(physical - tableBase), entries, (SIZE_T)u->NumPageTableEntries * slots * 8);
+    return VidMmCommitPagingUpdate(d, u, 0, u->NumPageTableEntries) == STATUS_SUCCESS;
+}
+
+static void TwoAdapterIsolation(void)
+{
+    BC250_DEVICE devA, devB;
+    ULONGLONG segOffA, segLenA, tblOffA, tblLenA, tblBaseA;
+    ULONGLONG segOffB, segLenB, tblOffB, tblLenB, tblBaseB;
+    DXGK_PTE pte;
+    DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE u;
+    ULONGLONG physA = 0, physB = 0;
+    BOOLEAN sysA = FALSE, sysB = FALSE;
+    D3DGPU_PHYSICAL_ADDRESS rootAddr;
+
+    memset(&devA, 0, sizeof(devA));
+    memset(&devB, 0, sizeof(devB));
+    devA.VidMmPteGen = 1;
+    devB.VidMmPteGen = 1;
+
+    // Adapter A: 2 MiB large-page layout + 64 KiB host pages, no DMA remapping (system_limit == HOST_LIMIT).
+    devA.FullWddm = TRUE; devA.VramEnabled = TRUE; devA.VramWriteEnabled = TRUE;
+    devA.VramPhysical.QuadPart = (LONGLONG)UNIT_BASE; devA.VramLength = UNIT_BYTES; devA.VramMcBase = UNIT_MC_BASE;
+    devA.Post.Pitch = 2560 * 4; devA.Post.Height = 1440; devA.Post.PhysicAddress = devA.VramPhysical;
+    devA.DisplayStart = BC250_DISPLAY_START_INHERITED;
+    devA.DisplayReservationEnd = UNIT_RESERVED_END;
+    devA.LargePageLayout = BC250_LARGE_PAGE_LAYOUT_GIANT; devA.LargePages = TRUE;
+    devA.SystemPages64K = TRUE; devA.SystemSizes64K = TRUE;
+    WddmSettleLargePageLayout(&devA, 1);
+    CHECK(WddmMemoryLayout(&devA, &segOffA, &segLenA, &tblOffA, &tblLenA));
+    tblBaseA = (ULONGLONG)devA.VramPhysical.QuadPart + tblOffA;
+    CHECK(VidMmStartLayout(&devA, segOffA, segLenA, BC250_WDDM_SEGMENT_VRAM,
+                           tblOffA, tblLenA, BC250_WDDM_SEGMENT_TABLES) == STATUS_SUCCESS);
+
+    // Adapter B: different VRAM base, plain 4 KiB layout, DMA remapping active (system_limit == 0).
+    devB.FullWddm = TRUE; devB.VramEnabled = TRUE; devB.VramWriteEnabled = TRUE;
+    devB.DmaRemappingActive = TRUE;
+    devB.VramPhysical.QuadPart = 0x0000000500000000ll; devB.VramLength = UNIT_BYTES; devB.VramMcBase = UNIT_MC_BASE;
+    devB.Post.Pitch = 2560 * 4; devB.Post.Height = 1440; devB.Post.PhysicAddress = devB.VramPhysical;
+    devB.DisplayStart = BC250_DISPLAY_START_INHERITED;
+    devB.DisplayReservationEnd = UNIT_RESERVED_END;
+    CHECK(WddmMemoryLayout(&devB, &segOffB, &segLenB, &tblOffB, &tblLenB));
+    tblBaseB = (ULONGLONG)devB.VramPhysical.QuadPart + tblOffB;
+    CHECK(VidMmStartLayout(&devB, segOffB, segLenB, BC250_WDDM_SEGMENT_VRAM,
+                           tblOffB, tblLenB, BC250_WDDM_SEGMENT_TABLES) == STATUS_SUCCESS);
+
+    CHECK(devA.VidMm != NULL && devB.VidMm != NULL && devA.VidMm != devB.VidMm);
+    CHECK(devA.VidMm->SegmentMapping != NULL && devB.VidMm->SegmentMapping != NULL && devA.VidMm->SegmentMapping != devB.VidMm->SegmentMapping);
+    CHECK(devA.VidMm->Pte.system_limit == HOST_LIMIT && devB.VidMm->Pte.system_limit == 0ull);
+    CHECK(devA.VidMm->Pte.system_64k == 1 && devB.VidMm->Pte.system_64k == 0);
+    CHECK(devA.VidMm->SegmentPhysical == tblBaseA && devB.VidMm->SegmentPhysical == tblBaseB && tblBaseA != tblBaseB);
+
+    // Independent PTE generations: bumping A does not touch B, and bumping B does not touch A.
+    {
+        const LONG64 genA0 = VidMmReadPteGen(&devA);
+        const LONG64 genB0 = VidMmReadPteGen(&devB);
+        CHECK(VidMmBumpPteGen(&devA) == genA0 + 1);
+        CHECK(VidMmReadPteGen(&devA) == genA0 + 1 && VidMmReadPteGen(&devB) == genB0);
+        CHECK(VidMmBumpPteGen(&devB) == genB0 + 1);
+        CHECK(VidMmReadPteGen(&devA) == genA0 + 1 && VidMmReadPteGen(&devB) == genB0 + 1);
+    }
+
+    // Build independent hierarchies at the exact same VA on A (2 MiB + 64 KiB) and B (4 KiB), verify distinct PAs.
+    memset(&pte, 0, sizeof(pte));
+    pte.Flags = TABLE_POINTER; pte.PageAddress = T_L2 >> 12;
+    u = Update(3, T_ROOT, 0, 1, &pte, 0);
+    CHECK(GpuOnDevice(&devA, tblBaseA, tblLenA, &u) && GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+    pte.PageAddress = T_L1 >> 12;
+    u = Update(2, T_L2, 0, 1, &pte, 0);
+    CHECK(GpuOnDevice(&devA, tblBaseA, tblLenA, &u) && GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+
+    // Adapter A maps VA(2, 0) via 64 KiB host page; Adapter B refuses 64 KiB and maps VA(2, 0) via 4 KiB VRAM page.
+    pte.Flags = TABLE_POINTER | PAGE_64K; pte.PageAddress = T_A >> 12;
+    u = Update(1, T_L1, 2, 1, &pte, 0);
+    CHECK(GpuOnDevice(&devA, tblBaseA, tblLenA, &u));
+    CHECK(!GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+    pte.Flags = HOST_RW; pte.PageAddress = 0x10f1e0;
+    u = Update(0, T_A, 0, 1, &pte, 1);
+    CHECK(GpuOnDevice(&devA, tblBaseA, tblLenA, &u));
+    CHECK(!GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+    CHECK(devA.VidMm->Tables64K == 1 && devA.VidMm->Refused64K == 0);
+    CHECK(devB.VidMm->Tables64K == 0 && devB.VidMm->Refused64K == 1);
+
+    pte.Flags = TABLE_POINTER; pte.PageAddress = T_B >> 12;
+    u = Update(1, T_L1, 2, 1, &pte, 0);
+    CHECK(GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+    pte.Flags = VRAM_RWX; pte.PageAddress = 0x1000ull >> 12;
+    u = Update(0, T_B, 0, 1, &pte, 0);
+    CHECK(GpuOnDevice(&devB, tblBaseB, tblLenB, &u));
+
+    CHECK(VidMmTranslateViewLocked(devA.VidMm, tblBaseA + T_ROOT, VA(2, 0x123), &physA, &sysA, FALSE, FALSE, FALSE) &&
+          physA == 0x10f1e0123ull && sysA);
+    CHECK(VidMmTranslateViewLocked(devB.VidMm, tblBaseB + T_ROOT, VA(2, 0x123), &physB, &sysB, FALSE, FALSE, FALSE) &&
+          physB == (ULONGLONG)devB.VramPhysical.QuadPart + segOffB + 0x1123ull && !sysB);
+
+    // Stopping adapter B frees B cleanly and fails closed on B without affecting adapter A.
+    VidMmStop(&devB);
+    CHECK(devB.VidMm == NULL && devA.VidMm != NULL);
+    memset(&rootAddr, 0, sizeof(rootAddr));
+    rootAddr.SegmentId = BC250_WDDM_SEGMENT_TABLES;
+    rootAddr.SegmentOffset = T_ROOT;
+    CHECK(!VidMmRootPhysical(&devB, &rootAddr, &physB) && physB == 0);
+    CHECK(VidMmRootPhysical(&devA, &rootAddr, &physA) && physA == tblBaseA + T_ROOT);
+    CHECK(VidMmCommitPagingUpdate(&devB, &u, 0, 1) == STATUS_DEVICE_NOT_READY);
+    CHECK(!VidMmEncodePageTable(&devB, &u, 0, 1, &physB, &physA));
+    CHECK(VidMmTranslateViewLocked(devA.VidMm, tblBaseA + T_ROOT, VA(2, 0x123), &physA, &sysA, FALSE, FALSE, FALSE) &&
+          physA == 0x10f1e0123ull && sysA);
+
+    // Double stop is a safe no-op.
+    VidMmStop(&devB);
+    VidMmStop(&devA);
+    CHECK(devA.VidMm == NULL);
+    VidMmStop(&devA);
 }
 
 int main(void)
@@ -793,6 +930,7 @@ int main(void)
     OtherArms();
     Sizes();
     GiantGapTables();
+    TwoAdapterIsolation();
     printf("large pages combined: %u checks, %u failures\n", g_Checks, g_Failures);
     return g_Failures ? 1 : 0;
 }

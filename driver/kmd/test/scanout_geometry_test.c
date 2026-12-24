@@ -52,6 +52,7 @@ typedef struct {
  int DcnPlaneFormats;ULONG DcnPlaneFormat;   /* M15.14 (dcn.c DcnCaptureFirmwareFormat) */
  int DcnPlaneScaled;                         /* BD-223: plane 0 has a shape of its own size */
  BC250_BLIT_MAP_CACHE DcnBlitMaps;           /* BD-289 second form: the blit's kept mappings (blit_map_cache.h) */
+ volatile LONG ApertureOffered;
 } BC250_DEVICE;
 /* Display modes (bc250kmd.h): the committed source size, else the inherited one. No mode is committed here. */
 static ULONG DisplaySourceWidth(const BC250_DEVICE *d){return d->Post.Width;}
@@ -86,15 +87,15 @@ typedef struct {
  STANDARD_DATA *pCreateSharedPrimarySurfaceData,*pCreateShadowSurfaceData,*pCreateStagingSurfaceData,*pCreateGdiSurfaceData;
  PVOID pAllocationPrivateDriverData,pResourcePrivateDriverData;
 } DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA;
-typedef struct {volatile LONG GdiSurfaceTypesLogged;BC250_STDALLOC_COUNTERS StdAlloc;ULONG OsBuildNumber;BOOLEAN GpuPresentGate;} BC250_WDDM;
+typedef struct {BC250_DEVICE *Device;volatile LONG GdiSurfaceTypesLogged;BC250_STDALLOC_COUNTERS StdAlloc;ULONG OsBuildNumber;BOOLEAN GpuPresentGate;} BC250_WDDM;
 #define D3DKMDT_STANDARDALLOCATION_SHAREDPRIMARYSURFACE 1
 #define D3DKMDT_STANDARDALLOCATION_SHADOWSURFACE 2
 #define D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE 3
 #define D3DKMDT_STANDARDALLOCATION_GDISURFACE 4
 #define D3DDDIFMT_A8R8G8B8 21
 #define WddmDdiGetStandardAllocationDriverData 0
-static BC250_WDDM adapter;
-static BOOLEAN g_ApertureOffered;
+static BC250_DEVICE adapterDevice;
+static BC250_WDDM adapter = { &adapterDevice };
 static BC250_WDDM *WddmOf(HANDLE h){return h ? &adapter : NULL;}
 static BOOLEAN WddmFirstCalls(BC250_WDDM *w,int call){(void)w;(void)call;return FALSE;}
 /* BD-289: the scan-out mutex (dcn.c DcnScanoutLock) as a depth count on this one thread; the mapping rule itself is
@@ -193,7 +194,7 @@ static void StagingDdiChecks(void){
   STANDARD_DATA data={0};DXGKARG_GETSTANDARDALLOCATIONDRIVERDATA request={0};
   BC250_WDDM_ALLOCATION_PRIVATE allocation;ULONG resource[6];
   ULONG expected=gate&&aperture?16u:0u;
-  adapter.OsBuildNumber=22631;adapter.GpuPresentGate=(BOOLEAN)gate;g_ApertureOffered=(BOOLEAN)aperture;
+  adapter.OsBuildNumber=22631;adapter.GpuPresentGate=(BOOLEAN)gate;adapterDevice.ApertureOffered=(LONG)aperture;
   data.Width=1546;data.Height=831;data.Pitch=123;
   request.StandardAllocationType=D3DKMDT_STANDARDALLOCATION_STAGINGSURFACE;request.pCreateStagingSurfaceData=&data;
   CHECK(Bc250WddmGetStandardAllocationDriverData(&adapter,&request)==STATUS_SUCCESS);
@@ -209,7 +210,7 @@ static void StagingDdiChecks(void){
                     resource[4]==BC250_SURFACE_RESOURCE_CPU_READ);
   else CHECK(request.pResourcePrivateDriverData==NULL && resource[1]==0xcdcdcdcdul);
  }
- adapter.OsBuildNumber=0;adapter.GpuPresentGate=0;g_ApertureOffered=0;
+ adapter.OsBuildNumber=0;adapter.GpuPresentGate=0;adapterDevice.ApertureOffered=0;
 }
 int main(void){
  const ULONG widths[]={1366,1440,1680,1920,2560};

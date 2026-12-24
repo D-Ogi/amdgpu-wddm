@@ -230,6 +230,8 @@ typedef struct _BC250_VISIBILITY_EVENT {
     LONGLONG BeginQpc, EndQpc;
 } BC250_VISIBILITY_EVENT;
 
+typedef struct _BC250_VIDMM BC250_VIDMM;
+
 typedef struct _BC250_DEVICE {
     BC250_START_HEALTH_STATE StartHealth;
     BC250_CU_MODE_STATE CuMode;        // cumode.c: 24 or 40 CUs, the boot guard, what the caps report
@@ -262,6 +264,9 @@ typedef struct _BC250_DEVICE {
     BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
 #endif
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
+    BC250_VIDMM* VidMm;                 // per-adapter VidMm page-table and aperture state (vidmm.c)
+    volatile LONG64 VidMmPteGen;        // per-adapter monotonic PTE/TLB generation (lock-free, DISPATCH-safe)
+    volatile LONG ApertureOffered;      // QUERYSEGMENT4 offered segment 2 (lock-free for NoAdapterSynchronization escapes)
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
     PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
     ULONG PowerWitness;                 // BC250_POWER_WITNESS_*, from the per-IP data of PciId
@@ -1624,11 +1629,11 @@ NTSTATUS GfxPagingBuildCopyPageEx(BC250_DEVICE* Device, const BC250_PAGING_ENDPO
 NTSTATUS GfxPagingBuildVirtualCopyPage(BC250_DEVICE* Device, ULONGLONG Root,
     ULONGLONG SourceVa, ULONGLONG DestinationVa, ULONG Bytes, BOOLEAN ForceSnapshot,
     PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
-BOOLEAN VidMmResolveAperture(ULONGLONG Mc, ULONG Bytes, ULONGLONG* Physical);
-BOOLEAN VidMmApertureRangeValid(ULONGLONG Mc, ULONGLONG Bytes);
-NTSTATUS VidMmCommitPagingAperture(const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next);
-NTSTATUS VidMmCommitPagingTransfer(const BC250_PAGING_COPY_SLICE* Slice);
-NTSTATUS VidMmCommitPagingGraph(const PAGING_GRAPH_BATCH* Graph);
+BOOLEAN VidMmResolveAperture(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONG Bytes, ULONGLONG* Physical);
+BOOLEAN VidMmApertureRangeValid(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONGLONG Bytes);
+NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next);
+NTSTATUS VidMmCommitPagingTransfer(_Inout_ BC250_DEVICE* Device, const BC250_PAGING_COPY_SLICE* Slice);
+NTSTATUS VidMmCommitPagingGraph(_Inout_ BC250_DEVICE* Device, const PAGING_GRAPH_BATCH* Graph);
 NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination, ULONGLONG Progress, ULONG Bytes,
     PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
@@ -1906,28 +1911,28 @@ void WddmGpuFenceCompute(_Inout_ BC250_DEVICE* Device);  // node 2's WddmGpuFenc
 // VidMmEncodePageTable writes Count * slots hardware entries, and its Physical is the first of them.
 #define BC250_VIDMM_PAGE_64K_BYTES (64ull*1024)
 #define BC250_VIDMM_PAGE_64K_SLOTS 16u
-ULONG VidMmPageTableEntrySlots(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
-BOOLEAN VidMmCopyPageTableSlots(ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots);
-NTSTATUS VidMmStartLayout(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
+ULONG VidMmPageTableEntrySlots(_In_ const BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
+BOOLEAN VidMmCopyPageTableSlots(_Inout_ BC250_DEVICE* Device, ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots);
+NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
                           ULONGLONG TableOffset, ULONGLONG TableLength, ULONG TableSegmentId);
-NTSTATUS VidMmStart(_In_ const BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId);
-void VidMmStop(void);
-BOOLEAN VidMmEncodePageTable(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+NTSTATUS VidMmStart(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId);
+void VidMmStop(_Inout_ BC250_DEVICE* Device);
+BOOLEAN VidMmEncodePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
                             ULONG Start, ULONG Count, _Out_ ULONGLONG* Physical,
-                            _Out_ ULONGLONG* Entries);   // Count * VidMmPageTableEntrySlots(Update) values
-NTSTATUS VidMmCommitPagingFill(ULONGLONG Physical, ULONGLONG Bytes, ULONG Pattern);
-NTSTATUS VidMmCommitPagingCopy(ULONGLONG Source, ULONGLONG Destination, ULONG Count);
-NTSTATUS VidMmCommitPagingUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG Start, ULONG Count);
-BOOLEAN VidMmTranslatePagingAccess(ULONGLONG RootPhysical, ULONGLONG Va, BOOLEAN Write, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
-BOOLEAN VidMmTranslatePagingAccessSpan(ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes, BOOLEAN Write,
+                            _Out_ ULONGLONG* Entries);   // Count * VidMmPageTableEntrySlots(Device, Update) values
+NTSTATUS VidMmCommitPagingFill(_Inout_ BC250_DEVICE* Device, ULONGLONG Physical, ULONGLONG Bytes, ULONG Pattern);
+NTSTATUS VidMmCommitPagingCopy(_Inout_ BC250_DEVICE* Device, ULONGLONG Source, ULONGLONG Destination, ULONG Count);
+NTSTATUS VidMmCommitPagingUpdate(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG Start, ULONG Count);
+BOOLEAN VidMmTranslatePagingAccess(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, BOOLEAN Write, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
+BOOLEAN VidMmTranslatePagingAccessSpan(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, ULONGLONG MaxBytes, BOOLEAN Write,
                                        _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes);
-BOOLEAN VidMmTranslatePaging(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
-NTSTATUS VidMmUpdatePageTable(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
-LONG64 VidMmBumpPteGen(void);
-LONG64 VidMmReadPteGen(void);
-void VidMmSetRootPageTable(_In_ const DXGKARG_SETROOTPAGETABLE* Root);
-BOOLEAN VidMmRootPhysical(_In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
-BOOLEAN VidMmTranslate(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
+BOOLEAN VidMmTranslatePaging(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
+NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
+LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device);
+LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device);
+void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root);
+BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
+BOOLEAN VidMmTranslate(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
 // How many dwords VidMmProbeIb copies, starting at Va rather than at the base of the page.
 // 240 is the whole unclamped fill_g1 IB (960 bytes) and stays inside one 4K page when Va
 // is page-aligned, which every UMD IB so far has been.
@@ -1935,9 +1940,9 @@ BOOLEAN VidMmTranslate(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Ph
 // The leaf entry VidMmTranslate decoded, plus up to BC250_IB_PROBE_DWORDS dwords at Va.
 // Dwords stay 0 when the page is not system memory, the address is not one this driver may map,
 // or the dword would cross into the next page. PASSIVE_LEVEL. The walk is VidMmTranslate's.
-BOOLEAN VidMmProbeIb(ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
+BOOLEAN VidMmProbeIb(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Leaf, _Out_ ULONGLONG* Physical,
                      _Out_ BOOLEAN* System, _Out_writes_(BC250_IB_PROBE_DWORDS) ULONG* Dwords);
-void VidMmSummary(void);
+void VidMmSummary(_In_ const BC250_DEVICE* Device);
 void WddmSummary(_In_ BC250_DEVICE* Device);        // writes the DDI counter tables into the log ring, or beside
                                                     // it under GuardLogSummaryBegin (BD-097). It does nothing
                                                     // when the gate is closed, so the escape can call it either way
@@ -1946,7 +1951,7 @@ void WddmCounters(_In_ const BC250_DEVICE* Device, _Out_ LONG* Blits, _Out_ LONG
 // while a writer is programming. The caller holds StartHealth.Lock over an open witness (start_health.c).
 BOOLEAN WddmPrimaryProgrammed(_In_ const BC250_DEVICE* Device, _Out_ ULONG* Sequence);
 
-BOOLEAN VidMmPagingRootTracked(ULONGLONG Root);
+BOOLEAN VidMmPagingRootTracked(_In_ const BC250_DEVICE* Device, ULONGLONG Root);
 NTSTATUS GfxPagingBuildVirtualPtes(BC250_DEVICE* Device, ULONGLONG Source,
     ULONGLONG Destination, ULONG Entries, PVOID Buffer, ULONGLONG DmaBase,
     ULONG Offset, ULONG Free, struct PAGING_NATIVE_RESULT* Built);

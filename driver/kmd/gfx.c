@@ -483,7 +483,7 @@ static void TearDown(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     Bc250VmidResetAll(&Gfx->Vmid, &Gfx->VmidHistory);
     Bc250VmFlushRingReset(&Gfx->GfxFlushState);
     Bc250VmFlushRingReset(&Gfx->ComputeFlushState);
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Gfx->Sequence.Device);
     if (Gfx->Dispatch) { bc250_gfx_dispatch_teardown(Adev); Gfx->Dispatch = FALSE; }
     bc250_sdma_teardown(Adev);
     bc250_gfx_teardown(Adev);
@@ -1383,7 +1383,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
     // Do not reopen or signal here. ResetEngine still has to commit its WDDM queue
     // and scheduler boundary under the same lock as the private timeout latch.
     Bc250VmFlushRingReset(Compute ? &gfx->ComputeFlushState : &gfx->GfxFlushState);
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     ExReleaseFastMutex(&gfx->ComputeRingLock);
     ExReleaseFastMutex(&gfx->GfxRingLock);
     ExReleaseFastMutex(&Device->GartLock);
@@ -1526,7 +1526,7 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
     // Section 7: a KIQ that did not answer is not trusted by the next stop either.
     if (r != 0 && Bc250QueueResetKiqStep(res.step)) Device->GpuStopUnconfirmed = TRUE;
     Bc250VmFlushRingReset(Compute ? &gfx->ComputeFlushState : &gfx->GfxFlushState);
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     ExReleaseFastMutex(&gfx->ComputeRingLock);
     ExReleaseFastMutex(&gfx->GfxRingLock);
     ExReleaseFastMutex(&Device->GartLock);
@@ -1745,7 +1745,7 @@ ULONG GfxPagingQueueReset(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Step, _Out_
     else *Step = BC250_SDMA_QRESET_STEP_DONE;
     // Section 7: an engine that the reset touched and did not prove is not trusted by the next stop either.
     if (Bc250SdmaQueueResetUnconfirmed(*Step)) Device->GpuStopUnconfirmed = TRUE;
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     ExReleaseFastMutex(&Device->GartLock);
     *Micros = (ULONG)((KeQueryInterruptTime() - start) / 10ull);
 
@@ -2360,7 +2360,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
         if (Gfx->RingVmFlushGate)
         {
             const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-            const LONG64 pteGenBefore = VidMmReadPteGen();
+            const LONG64 pteGenBefore = VidMmReadPteGen(Device);
             const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->GfxFlushState, Gfx->RingVmFlushElideGate,
                                                          decision.Claim ? TRUE : FALSE, pagingBefore,
                                                          Vmid, RootPhysical, claimGen, pteGenBefore);
@@ -2402,7 +2402,7 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
                 {
                     const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
                     Bc250VmFlushRecord(&Gfx->GfxFlushState, pagingBefore, pagingAfter,
-                                       Vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen());
+                                       Vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen(Device));
                     Bc250RingCtxRecord(&Gfx->GfxFlushState, submitCtx, Vmid, RootPhysical, claimGen);
                     InterlockedIncrement(&Gfx->RingVmFlushes);
                     if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
@@ -2841,7 +2841,7 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
     else InterlockedIncrement(&Gfx->HotSubmitLinesSkipped);
     {
         const BOOLEAN pagingBefore = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
-        const LONG64 pteGenBefore = VidMmReadPteGen();
+        const LONG64 pteGenBefore = VidMmReadPteGen(Device);
         const BOOLEAN needFlush = Bc250VmFlushNeeded(&Gfx->ComputeFlushState, Gfx->RingVmFlushElideGate,
                                                      decision.Claim ? TRUE : FALSE, pagingBefore,
                                                      vmid, RootPhysical, claimGen, pteGenBefore);
@@ -2875,7 +2875,7 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
         {
             const BOOLEAN pagingAfter = (InterlockedCompareExchange(&Gfx->PagingSubmitInFlight, 0, 0) != 0);
             Bc250VmFlushRecord(&Gfx->ComputeFlushState, pagingBefore, pagingAfter,
-                               vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen());
+                               vmid, RootPhysical, claimGen, pteGenBefore, VidMmReadPteGen(Device));
             InterlockedIncrement(&Gfx->RingVmFlushes);
             if (!decision.Claim) InterlockedIncrement(&Gfx->RingVmFlushSame);
         }
@@ -3876,7 +3876,7 @@ BOOLEAN GfxPagingReopenAfterReset(_Inout_ BC250_DEVICE* Device)
     idle = pending == 0 || (gfx->PagingDevicePtr != NULL && bc250_fence_reached(observed, gfx->PagingSubmitSeq));
     if (idle && pending != 0)
     {
-        (void)VidMmBumpPteGen();
+        (void)VidMmBumpPteGen(Device);
         (void)InterlockedCompareExchange(&gfx->PagingSubmitInFlight, 0, pending);
     }
     if (idle)
@@ -3940,7 +3940,7 @@ static BOOLEAN GfxPagingFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG S
     if ((ULONG)bc250_sdma_fence_read(gfx->PagingDevicePtr, BC250_PAGING_FENCE_SLOT) != Seq) return FALSE;
     // Bump PTE generation BEFORE clearing PagingSubmitInFlight so any submit that observes
     // PagingSubmitInFlight == 0 also observes the post-retirement generation and flushes TLB.
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     if (gfx->PagingSubmitSeq == Seq) InterlockedExchange(&gfx->PagingSubmitInFlight, 0);
     return TRUE;
 }
@@ -4078,7 +4078,7 @@ static int PagingResolve(void* Context, PAGING_U64 Va, unsigned Bytes, PAGING_U6
     BC250_PAGING_STREAM* stream = (BC250_PAGING_STREAM*)Context;
     ULONGLONG physical = 0;
     BOOLEAN system = FALSE;
-    if (!VidMmTranslatePaging(stream->Root, Va, &physical, &system)) {
+    if (!VidMmTranslatePaging(stream->Device, stream->Root, Va, &physical, &system)) {
         stream->Unsupported = BC250PagingNoTranslation; return 0;
     }
     if (system) {
@@ -4151,7 +4151,7 @@ static int PagingResolvePhysical(BC250_PHYSICAL_STREAM* Stream,
     if (!Bytes || offset>=Endpoint->Length || Bytes>Endpoint->Length-offset) return 0;
     if (Endpoint->Aperture) {
         if (Endpoint->Mdl || !Stream->Common.Gfx->PagingWindowReady ||
-            !VidMmResolveAperture(Address,Bytes,&physical) ||
+            !VidMmResolveAperture(Stream->Common.Device,Address,Bytes,&physical) ||
             ((physical & ~(ULONGLONG)(PAGE_SIZE-1)) & ~AMDGPU_PTE_ADDR_MASK)!=0) return 0;
         *Mc=physical | PAGING_SYSTEM_ADDRESS;
     } else if (Endpoint->Mdl!=NULL) {
@@ -5112,10 +5112,10 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
     gfx = (BC250_GFX*)Device->Gfx;
     if (gfx == NULL) { *Unsupported = BC250PagingNotReady; status = STATUS_DEVICE_NOT_READY; goto Done; }
     if (gfx->PagingCpuBootstrap) {
-        if (StartEntry != 0 || !VidMmEncodePageTable(Update,0,1,&physical,entries)) {
+        if (StartEntry != 0 || !VidMmEncodePageTable(Device,Update,0,1,&physical,entries)) {
             status = STATUS_INVALID_PARAMETER; goto Done;
         }
-        status = VidMmUpdatePageTable(Update);
+        status = VidMmUpdatePageTable(Device,Update);
         if (NT_SUCCESS(status)) *NextEntry = Update->NumPageTableEntries;
         goto Done;
     }
@@ -5128,13 +5128,13 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
     budget &= ~gfx->PagingRing->funcs->align_mask;
     // One entry of the update is `slots` hardware entries: 1, or 16 for a 64 KiB page table (vidmm.c). count and
     // the multipass position stay in entries of the update, so a slice never ends inside a 64 KiB entry.
-    slots = VidMmPageTableEntrySlots(Update);
+    slots = VidMmPageTableEntrySlots(Device,Update);
     if (budget < 14u + 2u * slots) { status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; goto Done; }
     count = (budget - 14u) / 2u;
     if (count > RTL_NUMBER_OF(entries)) count = RTL_NUMBER_OF(entries);
     count /= slots;
     if (count > Update->NumPageTableEntries - StartEntry) count = Update->NumPageTableEntries - StartEntry;
-    if (!VidMmEncodePageTable(Update,StartEntry,count,&physical,entries) ||
+    if (!VidMmEncodePageTable(Device,Update,StartEntry,count,&physical,entries) ||
         !PagingPhysicalToMc(physical,count*slots*8u,(ULONGLONG)Device->VramPhysical.QuadPart,
                             Device->VramMcBase,Device->VramLength,&mc)) {
         status = STATUS_INVALID_PARAMETER; goto Done;
@@ -5143,7 +5143,7 @@ NTSTATUS GfxPagingBuildUpdate(_Inout_ BC250_DEVICE* Device,
     result = bc250_sdma_paging_update_ptes(gfx->PagingDevicePtr,(u32*)DmaBuffer,budget,mc,
                                           entries,count*slots,scratch,1u+3u*(DmaBufferOffset/4u),&written);
     if (result == BC250_SDMA_PAGING_OK) {
-        (void)VidMmBumpPteGen();
+        (void)VidMmBumpPteGen(Device);
         *DwordsWritten = written; *NextEntry = StartEntry + count;
         if (*NextEntry != Update->NumPageTableEntries) status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
     } else if (result == BC250_SDMA_PAGING_INSUFFICIENT) status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
@@ -5186,14 +5186,14 @@ NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         gfx->PagingRing==NULL || gfx->PagingCopyStaging.size<PAGE_SIZE) {
         *Unsupported=BC250PagingNotReady;status=STATUS_DEVICE_NOT_READY;goto Done;
     }
-    if (!VidMmTranslatePaging(Root,Range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
-        !VidMmTranslatePaging(Root,Range->DstPageTableAddress,&dstTable,&destinationSystem)) {
+    if (!VidMmTranslatePaging(Device,Root,Range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
+        !VidMmTranslatePaging(Device,Root,Range->DstPageTableAddress,&dstTable,&destinationSystem)) {
         *Unsupported=BC250PagingNoTranslation;status=STATUS_INVALID_PARAMETER;goto Done;
     }
     if (sourceSystem || destinationSystem) {
         *Unsupported=BC250PagingSystemMemory;status=STATUS_INVALID_PARAMETER;goto Done;
     }
-    if (!VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+    if (!VidMmCopyPageTableSlots(Device,srcTable,dstTable,&slots)) {
         *Unsupported=BC250PagingNoTranslation;status=STATUS_INVALID_PARAMETER;goto Done;
     }
     tableEntries=512u/slots;
@@ -5277,7 +5277,7 @@ NTSTATUS GfxPagingBuildFlush(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
         if (result == BC250_SDMA_PAGING_OK) total = written;
     }
     if (result == BC250_SDMA_PAGING_OK) {
-        (void)VidMmBumpPteGen();
+        (void)VidMmBumpPteGen(Device);
         *DwordsWritten = total;
         if (pool) {
             LONG n = InterlockedIncrement(&gfx->VmidFlushes);
@@ -5516,7 +5516,7 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
     count &= ring->funcs->align_mask;
     if (count != 0) amdgpu_ring_insert_nop(ring, count);
     wptrBytes = ring->wptr << 2;
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     GfxSdmaPublishLocked(Device, ring);
     KeReleaseSpinLock(&gfx->Sdma0RingLock, irql);
 
@@ -5690,7 +5690,7 @@ static NTSTATUS GfxPowerRetainedLocked(BC250_DEVICE* Device, BC250_GFX* Gfx,
     Bc250VmidResetAll(&Gfx->Vmid,&Gfx->VmidHistory);
     Bc250VmFlushRingReset(&Gfx->GfxFlushState);
     Bc250VmFlushRingReset(&Gfx->ComputeFlushState);
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     KeMemoryBarrier();
     // From the first hardware write onward the prior halt verdict is invalid.
     Gfx->PowerSuspended=FALSE;
@@ -5889,7 +5889,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     gfx->RingVmFlushElideGate = (GuardReadSetting(L"EnableVmFlushElide", 1) != 0);
     Bc250VmFlushRingReset(&gfx->GfxFlushState);
     Bc250VmFlushRingReset(&gfx->ComputeFlushState);
-    (void)VidMmBumpPteGen();
+    (void)VidMmBumpPteGen(Device);
     // Node 2, the compute ring (docs/design/compute-node.md). EnableComputeQueue is the person's switch, in both
     // flavours ("Compute queue" in the control app): absent or 1 = open, 0 = closed, read once for this start.
     // Node 2 also needs every gate it rests on: EnableGpuSubmit (the ring), the paging node (node 2 is ordinal 2),

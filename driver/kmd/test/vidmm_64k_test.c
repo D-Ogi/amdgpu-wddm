@@ -47,7 +47,11 @@ typedef struct {
     TEST_BITMAP Table64K;
     PULONG Table64KBits;
 } BC250_VIDMM;
+typedef struct {
+    BC250_VIDMM* VidMm;
+} BC250_DEVICE;
 static BC250_VIDMM g_VidMm;
+static BC250_DEVICE g_Device;
 static ULONG g_Bits[2];
 static unsigned g_Refusals, g_Counted, g_CountedSlots, g_Logs, g_Failures;
 
@@ -55,13 +59,14 @@ static ULONG RtlCheckBit(TEST_BITMAP* map, ULONG bit) { return (map->Buffer[bit 
 static void RtlSetBit(TEST_BITMAP* map, ULONG bit) { map->Buffer[bit / 32] |= 1u << (bit % 32); }
 static void RtlClearBit(TEST_BITMAP* map, ULONG bit) { map->Buffer[bit / 32] &= ~(1u << (bit % 32)); }
 static void GuardLog(const char* format, ...) { (void)format; g_Logs++; }
-static void VidMmNoteRefusal(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, const DXGK_PTE* Pte, BOOLEAN Gpu)
-{ (void)Update; (void)Pte; (void)Gpu; g_Refusals++; }
-static void VidMmCountEncoding(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG Start, ULONG Count,
+static void VidMmNoteRefusal(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, const DXGK_PTE* Pte, BOOLEAN Gpu)
+{ (void)vm; (void)Update; (void)Pte; (void)Gpu; g_Refusals++; }
+static void VidMmCountEncoding(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG Start, ULONG Count,
                                const ULONGLONG* Entries, ULONG Slots)
-{ (void)Update; (void)Start; (void)Entries; g_Counted += Count; g_CountedSlots = Slots; }
-static BOOLEAN VidMmRootPhysical(const D3DGPU_PHYSICAL_ADDRESS* Address, ULONGLONG* Physical)
+{ (void)vm; (void)Update; (void)Start; (void)Entries; g_Counted += Count; g_CountedSlots = Slots; }
+static BOOLEAN VidMmRootPhysical(const BC250_DEVICE* Device, const D3DGPU_PHYSICAL_ADDRESS* Address, ULONGLONG* Physical)
 {
+    (void)Device;
     *Physical = 0;
     if (Address->SegmentId != TABLE_SEGMENT || (Address->SegmentOffset & 4095) != 0 ||
         Address->SegmentOffset > TABLE_BYTES - 4096) return FALSE;
@@ -86,6 +91,7 @@ static void Reset(u32 pages64k)
 {
     memset(&g_VidMm, 0, sizeof(g_VidMm));
     memset(g_Bits, 0, sizeof(g_Bits));
+    g_Device.VidMm = &g_VidMm;
     g_VidMm.Pte.units = BC250_PTE_ADDR_PAGES;
     g_VidMm.Pte.aperture = BC250_PTE_VM;
     g_VidMm.Pte.system_segment = 0;
@@ -134,9 +140,9 @@ int main(void)
     ptes[1].Flags = HOST_RW; ptes[1].PageAddress = 0x10f1f0;
     ptes[2].Flags = 0;       ptes[2].PageAddress = 0x123450;
     u = Update(0, 5, 3, ptes, 1);
-    CHECK(VidMmPageTableEntrySlots(&u) == 16);
+    CHECK(VidMmPageTableEntrySlots(&g_Device, &u) == 16);
     memset(entries, 0xA5, sizeof(entries));
-    CHECK(VidMmEncodePageTable(&u, 0, 3, &physical, entries));
+    CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries));
     CHECK(physical == table + 5 * 16 * 8);                          // entry 5 starts at slot 80
     CHECK(memcmp(entries, g_k64, sizeof(g_k64)) == 0);              // evidence E17 k64, slot by slot
     for (n = 0; n < 16; n++) CHECK(entries[16 + n] == 0x000000010f1f0267ull + n * 0x1000ull && entries[32 + n] == 0);
@@ -144,40 +150,40 @@ int main(void)
     CHECK(g_Counted == 3 && g_CountedSlots == 16 && g_Refusals == 0);
     // A slice of it: entries 1 and 2 of the update, at table entry 6 = slot 96.
     memset(entries, 0xA5, sizeof(entries));
-    CHECK(VidMmEncodePageTable(&u, 1, 2, &physical, entries));
+    CHECK(VidMmEncodePageTable(&g_Device, &u, 1, 2, &physical, entries));
     CHECK(physical == table + 6 * 16 * 8 && entries[0] == 0x000000010f1f0267ull && entries[15] == 0x000000010f1ff267ull);
     CHECK(entries[16] == 0 && entries[31] == 0 && entries[32] == 0xA5A5A5A5A5A5A5A5ull);
     // Repeat: one DXGK_PTE for every entry of the update.
     u = Update(0, 0, 32, ptes, 1); u.Flags.Repeat = 1;
-    CHECK(VidMmEncodePageTable(&u, 0, 32, &physical, entries) && physical == table);
+    CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 32, &physical, entries) && physical == table);
     for (i = 0; i < 32; i++) CHECK(memcmp(entries + i * 16, g_k64, sizeof(g_k64)) == 0);
     // The table bounds are those of 32 entries.
-    u = Update(0, 31, 1, ptes, 1); CHECK(VidMmEncodePageTable(&u, 0, 1, &physical, entries) && physical == table + 31 * 128);
-    u = Update(0, 32, 1, ptes, 1); CHECK(!VidMmEncodePageTable(&u, 0, 1, &physical, entries));
-    u = Update(0, 30, 3, ptes, 1); CHECK(!VidMmEncodePageTable(&u, 0, 3, &physical, entries));
-    u = Update(0, 0, 0, ptes, 1);  CHECK(!VidMmEncodePageTable(&u, 0, 1, &physical, entries));
-    u = Update(0, 0, 3, ptes, 1);  CHECK(!VidMmEncodePageTable(&u, 2, 2, &physical, entries));   // slice past the update
+    u = Update(0, 31, 1, ptes, 1); CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries) && physical == table + 31 * 128);
+    u = Update(0, 32, 1, ptes, 1); CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries));
+    u = Update(0, 30, 3, ptes, 1); CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries));
+    u = Update(0, 0, 0, ptes, 1);  CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries));
+    u = Update(0, 0, 3, ptes, 1);  CHECK(!VidMmEncodePageTable(&g_Device, &u, 2, 2, &physical, entries));   // slice past the update
     CHECK(g_Refusals == 0 && g_VidMm.Refused64K == 0);
     // A later entry that the translation refuses fails the whole update.
     ptes[1].Flags = HOST_RW | (1ull << 20);
     u = Update(0, 5, 3, ptes, 1);
-    CHECK(!VidMmEncodePageTable(&u, 0, 1, &physical, entries) && g_Refusals == 1);
+    CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries) && g_Refusals == 1);
     ptes[1].Flags = HOST_RW;
     // Not a 64 KiB table of this start: a level above the leaf, or the second array of dual PTE mode.
-    u = Update(1, 0, 1, ptes, 1); CHECK(VidMmPageTableEntrySlots(&u) == 1 && !VidMmEncodePageTable(&u, 0, 1, &physical, entries));
+    u = Update(1, 0, 1, ptes, 1); CHECK(VidMmPageTableEntrySlots(&g_Device, &u) == 1 && !VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries));
     u = Update(0, 0, 1, ptes, 1); u.pPageTableEntries64KB = ptes;
-    CHECK(!VidMmEncodePageTable(&u, 0, 1, &physical, entries) && g_VidMm.Refused64K == 2);
+    CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries) && g_VidMm.Refused64K == 2);
 
     // 2. The switch off: the update that section 1 accepts is refused, as by every earlier driver, and counted.
     Reset(0);
     u = Update(0, 5, 3, ptes, 1);
-    CHECK(VidMmPageTableEntrySlots(&u) == 1);
-    CHECK(!VidMmEncodePageTable(&u, 0, 3, &physical, entries) && g_VidMm.Refused64K == 1 && g_Counted == 0);
+    CHECK(VidMmPageTableEntrySlots(&g_Device, &u) == 1);
+    CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries) && g_VidMm.Refused64K == 1 && g_Counted == 0);
     // Every encode call with the flag is counted before any check, so a refused or repeated one shows too.
     CHECK(g_VidMm.Asked64K == 1);
-    CHECK(!VidMmEncodePageTable(&u, 0, 3, &physical, entries) && g_VidMm.Asked64K == 2);
+    CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries) && g_VidMm.Asked64K == 2);
     u.Flags.Use64KBPages = 0;
-    CHECK(VidMmEncodePageTable(&u, 0, 3, &physical, entries) && g_VidMm.Asked64K == 2);    // a 4 KB update is not one
+    CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries) && g_VidMm.Asked64K == 2);    // a 4 KB update is not one
 
     // 3. A 4 KB table is what it was, with the switch on or off: 512 entries, one slot each.
     for (i = 0; i < 2; i++) {
@@ -188,13 +194,13 @@ int main(void)
         ptes[3].Flags = 0;       ptes[3].PageAddress = 0;
         u = Update(0, 100, 4, ptes, 0);
         memset(entries, 0xA5, sizeof(entries));
-        CHECK(VidMmPageTableEntrySlots(&u) == 1 && VidMmEncodePageTable(&u, 1, 2, &physical, entries));
+        CHECK(VidMmPageTableEntrySlots(&g_Device, &u) == 1 && VidMmEncodePageTable(&g_Device, &u, 1, 2, &physical, entries));
         CHECK(physical == table + 101 * 8 && entries[2] == 0xA5A5A5A5A5A5A5A5ull && g_CountedSlots == 1);
         CHECK(bc250_pte_from_dxgk_level(&g_VidMm.Pte, 0, ptes[1].Flags, ptes[1].PageAddress, &leaf) == 0 && entries[0] == leaf);
         CHECK(entries[0] == 0x0000000222222067ull && entries[1] == 0x0000000333333067ull);       // no fragment
-        u = Update(0, 511, 1, ptes, 0); CHECK(VidMmEncodePageTable(&u, 0, 1, &physical, entries) && physical == table + 511 * 8);
-        u = Update(0, 512, 1, ptes, 0); CHECK(!VidMmEncodePageTable(&u, 0, 1, &physical, entries));
-        u = Update(0, 510, 3, ptes, 0); CHECK(!VidMmEncodePageTable(&u, 0, 3, &physical, entries));
+        u = Update(0, 511, 1, ptes, 0); CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries) && physical == table + 511 * 8);
+        u = Update(0, 512, 1, ptes, 0); CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 1, &physical, entries));
+        u = Update(0, 510, 3, ptes, 0); CHECK(!VidMmEncodePageTable(&g_Device, &u, 0, 3, &physical, entries));
         CHECK(g_VidMm.Refused64K == 0);
     }
 
@@ -205,7 +211,7 @@ int main(void)
     ptes[2].Flags = 0;       ptes[2].PageAddress = 0;                                              // invalid
     ptes[3].Flags = BC250_DXGK_PTE_VALID | BC250_DXGK_PTE_ZERO; ptes[3].PageAddress = 0;           // Zero
     u = Update(0, 0, 4, ptes, 1);
-    CHECK(VidMmEncodePageTable(&u, 0, 4, &physical, entries));
+    CHECK(VidMmEncodePageTable(&g_Device, &u, 0, 4, &physical, entries));
     VidMmNotePublished(&g_VidMm, &u, 0, 4, table, entries, 16);
     CHECK(g_VidMm.Updates64K == 1 && g_VidMm.Pages64KFragment == 1 && g_VidMm.Pages64KPlain == 1 &&
           g_VidMm.Pages64KInvalid == 1 && g_VidMm.Pages64KZero == 1 && g_VidMm.Tables64K == 1);

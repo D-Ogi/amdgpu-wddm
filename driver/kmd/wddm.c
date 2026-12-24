@@ -1308,7 +1308,6 @@ C_ASSERT(BC250_WDDM_NODE_COUNT == 1);
 C_ASSERT(BC250_WDDM_NODE_COPY < BC250_WDDM_NODE_COUNT_MAX);
 
 static BOOLEAN g_FullWddm;              // the gate, read once in DriverEntry
-static BOOLEAN g_ApertureOffered;       // QUERYSEGMENT4 described segment 2; CreateContext may only name it then
 
 // TRUE once WddmStop has begun. Read under the lock, because the whole point of the flag is the ordering.
 static BOOLEAN WddmStopping(_In_ BC250_WDDM* Wddm)
@@ -1485,6 +1484,7 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
 {
     ULONG reason = BC250_COMPOSITOR_REASON_ACCEPTED;
     const ULONG route = Data->Route;
+    const BOOLEAN apertureOffered = InterlockedCompareExchange(&Device->ApertureOffered, 0, 0) != 0;
 
     if (Data->AbiVersion != BC250_DESKTOP_COMPOSITOR_ABI) reason = BC250_COMPOSITOR_REASON_ABI;
     else if (!Bc250CompositorRouteValid(route)) reason = BC250_COMPOSITOR_REASON_ROUTE;
@@ -1500,7 +1500,7 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
             if (changes <= 8)
                 GuardLog("wddm: desktop compositor pid %lu is the %s UMD, route %lu, new GDI textures: %s",
                          Data->Pid, cpu ? "CPU" : "GPU", route,
-                         cpu ? (g_ApertureOffered ? "aperture, CPU view" : "VRAM, no aperture") : "VRAM");
+                         cpu ? (apertureOffered ? "aperture, CPU view" : "VRAM, no aperture") : "VRAM");
         }
         Data->Status = BC250_ESCAPE_STATUS_DONE;
         Data->NtStatus = (ULONG)STATUS_SUCCESS;
@@ -1515,7 +1515,7 @@ void WddmDesktopCompositorEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESC
     Data->Version = BC250_DESKTOP_COMPOSITOR_ABI;
     Data->Reason = reason;
     Data->CpuCompositor = (ULONG)InterlockedCompareExchange(&Device->DesktopCpuCompositor, 0, 0);
-    Data->ApertureOffered = g_ApertureOffered ? 1u : 0u;
+    Data->ApertureOffered = apertureOffered ? 1u : 0u;
     Data->Changes = (ULONG)InterlockedCompareExchange(&Device->DesktopCompositorChanges, 0, 0);
     Data->Placed = (ULONG)InterlockedCompareExchange(&Device->GdiCpuCompositorPlaced, 0, 0);
     Data->Refused = (ULONG)InterlockedCompareExchange(&Device->DesktopCompositorRefused, 0, 0);
@@ -4763,7 +4763,7 @@ void WddmSummary(_In_ BC250_DEVICE* Device)
     InteropLogSummary(Device);
     WddmSummaryOf(wddm);
     WddmGdiLiveSummary(wddm);
-    VidMmSummary();
+    VidMmSummary(Device);
 }
 
 // BC250_ESCAPE_GET_INFO (2026-09-22, the overlay's live panel): the two counters worth a glance from outside
@@ -4943,6 +4943,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     InterlockedExchange(&Device->DesktopCompositorChanges, 0);
     InterlockedExchange(&Device->DesktopCompositorRefused, 0);
     InterlockedExchange(&Device->GdiCpuCompositorPlaced, 0);
+    InterlockedExchange(&Device->ApertureOffered, 0);
     {
         int capability = 0;
         const int killSwitch = GuardDesktopKillSwitch();
@@ -5301,7 +5302,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
 Failed:
     // No WDDM object was published and no OS work was accepted. The coordinator
     // unwinds attempted hardware phases; PnP cleanup handles prepared objects.
-    if (vidmmPrepared) VidMmStop();
+    if (vidmmPrepared) VidMmStop(Device);
     RtlZeroMemory(&Device->WddmAperture,sizeof(Device->WddmAperture));
     Device->WddmApertureRequest = 0;
     Device->SystemPages64K = FALSE;
@@ -5612,7 +5613,8 @@ void WddmStop(_Inout_ BC250_DEVICE* Device)
         RtlZeroMemory(job,sizeof(*job));
     }
     wddm->PagingTail=NULL;
-    VidMmStop();
+    VidMmStop(Device);
+    InterlockedExchange(&Device->ApertureOffered, 0);
     // DcnStop already released the CPU scanout alias before the verified restore.
 
     // The counters are the point of stage A: all of them, once, at the stop. The state is ours alone now, so the
@@ -5932,15 +5934,15 @@ BOOLEAN WddmPreparePhysicalTransfer(const BC250_DEVICE* Device,
         !PagingStreamTokenDecode(FALSE,source.Address,destination.Address,bytes,Build->MultipassOffset,&progress))
         return FALSE;
     // Whole-range logical preflight once per DDI, not for every copy slice.
-    if ((source.Aperture && !VidMmApertureRangeValid(source.Address,bytes)) ||
-        (destination.Aperture && !VidMmApertureRangeValid(destination.Address,bytes))) return FALSE;
+    if ((source.Aperture && !VidMmApertureRangeValid(Device, source.Address, bytes)) ||
+        (destination.Aperture && !VidMmApertureRangeValid(Device, destination.Address, bytes))) return FALSE;
     *Source=source;*Destination=destination;*Progress=progress;
     return TRUE;
 }
 
 // Two passes, as documented: the first asks only for the count and no other member may be touched; the second
 // fills the array, which is iterated with the stride dxgkrnl gives and never with sizeof.
-static NTSTATUS WddmQuerySegment4(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
+static NTSTATUS WddmQuerySegment4(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
     DXGK_QUERYSEGMENTOUT4* out = (DXGK_QUERYSEGMENTOUT4*)Query->pOutputData;
     DXGK_SEGMENTDESCRIPTOR4* descriptor;
@@ -5954,11 +5956,11 @@ static NTSTATUS WddmQuerySegment4(_In_ const BC250_DEVICE* Device, _In_ const DX
     // whatever WddmStart's capture granted (ApertureSegmentMegabytes, 256 to 447 MiB), so the test is "a valid
     // captured aperture exists" rather than "it is 256 MiB": a start without one still offers no aperture.
     if (count != 0 && !PagingApertureBytesValid(Device->WddmAperture.bytes)) {
-        g_ApertureOffered=FALSE;
+        InterlockedExchange(&Device->ApertureOffered, 0);
         return STATUS_DEVICE_NOT_READY;
     }
     if (count != 0) count = 3;          // application local, aperture, table local
-    g_ApertureOffered = (count == 3);
+    InterlockedExchange(&Device->ApertureOffered, (count == 3) ? 1 : 0);
     if (out->NbSegment == 0)
     {
         out->NbSegment = count;
@@ -6861,7 +6863,8 @@ static NTSTATUS Bc250WddmCreateContext(_In_ const HANDLE hDevice, _Inout_ DXGKAR
     // With EnableVram closed no segment is declared at all, and a set naming one dxgkrnl never heard of would be
     // the same class of mistake; 0 is then the only answer left, and that configuration does not reach the CDD.
     pCreateContext->ContextInfo.DmaBufferSegmentSet =
-        g_ApertureOffered ? BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_APERTURE) : 0;
+        InterlockedCompareExchange(&parent->Device->ApertureOffered, 0, 0) != 0
+            ? BC250_WDDM_SEGMENT_SET(BC250_WDDM_SEGMENT_APERTURE) : 0;
     // UMD contexts retain the BC2S contract. Non-UMD contexts carry one bounded
     // software Present packet, built here and consumed only after scheduling.
     pCreateContext->ContextInfo.DmaBufferPrivateDataSize = umd ? UMD_BLOB_SUBMIT_BYTES : sizeof(BC250_PRESENT_PACKET);
@@ -6996,12 +6999,13 @@ static SIZE_T Bc250WddmGetRootPageTableSize(_In_ const HANDLE hAdapter, _Inout_ 
 static DXGKDDI_SETROOTPAGETABLE Bc250WddmSetRootPageTable;
 static VOID Bc250WddmSetRootPageTable(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETROOTPAGETABLE* pSetPageTable)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BOOLEAN first = WddmFirstCalls(WddmOf(hAdapter), WddmDdiSetRootPageTable);
     // The OS address is a segment and offset, resolved below for this context.
     if (first)
         GuardLog("wddm: SetRootPageTable segment %u offset 0x%llX, %u entries", pSetPageTable->Address.SegmentId,
                  pSetPageTable->Address.SegmentOffset, pSetPageTable->NumEntries);
-    VidMmSetRootPageTable(pSetPageTable);
+    VidMmSetRootPageTable(device, pSetPageTable);
     // Stage C: the context remembers where its page tables start; gfx.c points the VMID there before its packet.
     {
         BC250_WDDM_OBJECT* context = WddmObject(pSetPageTable->hContext, BC250_WDDM_MAGIC_CONTEXT);
@@ -7009,7 +7013,7 @@ static VOID Bc250WddmSetRootPageTable(_In_ const HANDLE hAdapter, _In_ const DXG
         BOOLEAN resolved = FALSE;
 
         if (context != NULL) {
-            resolved = VidMmRootPhysical(&pSetPageTable->Address, &physical);
+            resolved = VidMmRootPhysical(device, &pSetPageTable->Address, &physical);
             context->RootPhysical = resolved ? physical : 0;
         }
         if (first && KeGetCurrentIrql() <= DISPATCH_LEVEL)
@@ -7055,7 +7059,8 @@ static NTSTATUS Bc250WddmGetStandardAllocationDriverData(_In_ const HANDLE hAdap
     request.Fill = pData->pAllocationPrivateDriverData != NULL;
     request.Bytes = request.Fill ? pData->AllocationPrivateDriverDataSize : 0;
     request.OsBuild = wddm != NULL ? wddm->OsBuildNumber : 0;
-    request.StagingAperture = wddm != NULL && wddm->GpuPresentGate && g_ApertureOffered;
+    request.StagingAperture = wddm != NULL && wddm->GpuPresentGate && wddm->Device != NULL &&
+        InterlockedCompareExchange(&wddm->Device->ApertureOffered, 0, 0) != 0;
     request.ResourceFill = pData->pResourcePrivateDriverData != NULL;
     request.ResourceBytes = request.ResourceFill ? pData->ResourcePrivateDriverDataSize : 0;
     switch (pData->StandardAllocationType)
@@ -7246,6 +7251,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     ULONG gdiType=0;
     BC250_GDI_ALLOCATION_POLICY policy;
     int admission;
+    const BOOLEAN apertureOffered = InterlockedCompareExchange(&device->ApertureOffered, 0, 0) != 0;
 
     if (info->PrivateDriverDataSize == sizeof(BC250_WDDM_ALLOCATION_PRIVATE) && private != NULL &&
         private->Magic == BC250_WDDM_ALLOCATION_PRIVATE_MAGIC && private->Width == 64 && private->Height == 32)
@@ -7261,12 +7267,12 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
         UINT segment;
         UINT align;
 
-        if (st != UMD_BLOB_OK || !g_ApertureOffered)
+        if (st != UMD_BLOB_OK || !apertureOffered)
         {
             if (wddm != NULL && InterlockedIncrement(&wddm->UmdAllocRefused) <= BC250_WDDM_LOG_CALLS)
                 GuardLog("wddm: umd alloc refused, %s, private %u, segment %s",
                          st != UMD_BLOB_OK ? UmdBlobStatusText(st) : "no segment",
-                         info->PrivateDriverDataSize, g_ApertureOffered ? "yes" : "no");
+                         info->PrivateDriverDataSize, apertureOffered ? "yes" : "no");
             return BC250_CREATE_STEP_REFUSED;
         }
         object = WddmNewObject(device, BC250_WDDM_MAGIC_ALLOCATION);
@@ -7412,7 +7418,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     // Stage A can only size an allocation it described itself. An unknown blob is an honest failure: nothing
     // in the never-fail list reaches this DDI, and guessing a size would put VidMm and us out of step.
     admission = Bc250Lb7aAdmit(info->pPrivateDriverData, info->PrivateDriverDataSize, call->SharedCpu, call->CachedCpu,
-                               g_ApertureOffered, &gdiType, &policy);
+                               apertureOffered, &gdiType, &policy);
     *Slot = admission == BC250_LB7A_UNREAD ? BC250_GDI_SLOTS - 1 : Bc250GdiSlot(gdiType);
     if (admission != BC250_LB7A_ADMITTED)
     {
@@ -7424,7 +7430,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
 
     // Resource records can also request the aperture for type 0 (including the BD-135 CDD shadow).
     // Refuse before publishing any object if QUERYSEGMENT4 did not offer that segment.
-    if (!gdiType && call->RecordPolicy.Aperture && !g_ApertureOffered)
+    if (!gdiType && call->RecordPolicy.Aperture && !apertureOffered)
         return BC250_CREATE_STEP_REFUSED;
 
     object = WddmNewObject(device, BC250_WDDM_MAGIC_ALLOCATION);
@@ -7484,7 +7490,7 @@ static int WddmCreateAdmit(void* Context, unsigned long Index, unsigned long* Sl
     // contents that GDI draws into it. Only the placement changes: the object keeps type 1 and its LB7A blob, and the
     // GDI paths address the texture through its GPU virtual address in either segment (Bc250GdiCompositorPlacement).
     if (Bc250GdiCompositorPlacement(gdiType, InterlockedCompareExchange(&device->DesktopCpuCompositor, 0, 0) != 0,
-                                    g_ApertureOffered, &policy)) {
+                                    apertureOffered, &policy)) {
         const LONG placed = InterlockedIncrement(&device->GdiCpuCompositorPlaced);
         if (placed <= 4 || placed % 1000 == 0)
             GuardLog("wddm: standard texture %lu with a CPU view for the CPU compositor (%lux%lu, %llu bytes)",
@@ -7939,7 +7945,8 @@ static BOOLEAN WddmNativeAllocation(BC250_DEVICE* Device, BC250_WDDM_OBJECT* Con
     return TRUE;
 }
 
-static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
+static NTSTATUS WddmPublishPagingRecordCore(_Inout_ BC250_DEVICE* Device,
+                                        _Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
                                         ULONG Written, BOOLEAN Update, ULONG Start, ULONG Next,
                                         ULONGLONG CopySource, ULONGLONG CopyDestination, ULONG CopyCount,
                                         ULONGLONG FillPhysical, ULONGLONG FillBytes, ULONG FillPattern,
@@ -7967,28 +7974,28 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* B
     recordSize=PagingPrivateQueuedSize(recordKind,Written*4u);
     if (Update) {
         if (Next<=Start) { record[0]=0; return STATUS_INVALID_PARAMETER; }
-        status=VidMmCommitPagingUpdate(&Build->UpdatePageTable,Start,Next-Start);
+        status=VidMmCommitPagingUpdate(Device,&Build->UpdatePageTable,Start,Next-Start);
         if (!NT_SUCCESS(status)) { record[0]=0; return status; }
     }
     if (CopyCount!=0) {
-        status=VidMmCommitPagingCopy(CopySource,CopyDestination,CopyCount);
+        status=VidMmCommitPagingCopy(Device,CopySource,CopyDestination,CopyCount);
         if (!NT_SUCCESS(status)) { record[0]=0; return status; }
     }
     if (FillBytes) {
-        status=VidMmCommitPagingFill(FillPhysical,FillBytes,FillPattern);
+        status=VidMmCommitPagingFill(Device,FillPhysical,FillBytes,FillPattern);
         if (!NT_SUCCESS(status)) { record[0]=0; return status; }
     }
     if (Transfer) {
-        status=VidMmCommitPagingTransfer(Transfer);
+        status=VidMmCommitPagingTransfer(Device,Transfer);
         if (!NT_SUCCESS(status)) { record[0]=0;return status; }
     }
     if (Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT ||
         Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) {
-        status=VidMmCommitPagingAperture(Build,Start,Next);
+        status=VidMmCommitPagingAperture(Device,Build,Start,Next);
         if (!NT_SUCCESS(status)) {record[0]=0;return status;}
     }
     if(Graph) {
-        status=VidMmCommitPagingGraph(Graph);
+        status=VidMmCommitPagingGraph(Device,Graph);
         if(!NT_SUCCESS(status)){record[0]=0;return status;}
     }
     RtlCopyMemory(Build->pDmaBuffer,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Written*4u);
@@ -8000,27 +8007,27 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ DXGKARG_BUILDPAGINGBUFFER* B
     return STATUS_SUCCESS;
 }
 
-static NTSTATUS WddmPublishPagingRecordFull(DXGKARG_BUILDPAGINGBUFFER* Build,
+static NTSTATUS WddmPublishPagingRecordFull(_Inout_ BC250_DEVICE* Device, DXGKARG_BUILDPAGINGBUFFER* Build,
     ULONG Written, BOOLEAN Update, ULONG Start, ULONG Next,
     ULONGLONG CopySource, ULONGLONG CopyDestination, ULONG CopyCount,
     ULONGLONG FillPhysical, ULONGLONG FillBytes, ULONG FillPattern)
 {
-    return WddmPublishPagingRecordCore(Build,Written,Update,Start,Next,CopySource,CopyDestination,
+    return WddmPublishPagingRecordCore(Device,Build,Written,Update,Start,Next,CopySource,CopyDestination,
         CopyCount,FillPhysical,FillBytes,FillPattern,NULL,NULL);
 }
 
-static NTSTATUS WddmPublishPagingRecordEx(_Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
+static NTSTATUS WddmPublishPagingRecordEx(_Inout_ BC250_DEVICE* Device, _Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
                                         ULONG Written, BOOLEAN Update, ULONG Start, ULONG Next,
                                         ULONGLONG CopySource, ULONGLONG CopyDestination, ULONG CopyCount)
 {
-    return WddmPublishPagingRecordFull(Build,Written,Update,Start,Next,
+    return WddmPublishPagingRecordFull(Device,Build,Written,Update,Start,Next,
         CopySource,CopyDestination,CopyCount,0,0,0);
 }
 
-static NTSTATUS WddmPublishPagingRecord(_Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
+static NTSTATUS WddmPublishPagingRecord(_Inout_ BC250_DEVICE* Device, _Inout_ DXGKARG_BUILDPAGINGBUFFER* Build,
                                         ULONG Written, BOOLEAN Update, ULONG Start, ULONG Next)
 {
-    return WddmPublishPagingRecordEx(Build,Written,Update,Start,Next,0,0,0);
+    return WddmPublishPagingRecordEx(Device,Build,Written,Update,Start,Next,0,0,0);
 }
 
 
@@ -8030,7 +8037,7 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* Device, ULONGLONG Root
     DXGKARG_BUILDPAGINGBUFFER* Build)
 {
     ULONG originalOffset=Build->DmaBufferWriteOffset;
-    BOOLEAN tracked=VidMmPagingRootTracked(Root);
+    BOOLEAN tracked=VidMmPagingRootTracked(Device,Root);
     NTSTATUS status=STATUS_SUCCESS;
     if(!Root || !Build->DmaBufferGpuVirtualAddress || !Build->pDmaBuffer ||
        Build->MultipassOffset>Build->CopyPageTableEntries.NumRanges ||
@@ -8059,17 +8066,17 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* Device, ULONGLONG Root
         // to detect 64 KiB leaf tables (16 hardware slots per logical entry). Untracked privileged tables
         // need no CPU walk when 64 KiB host pages are off.
         if(tracked) {
-            if(!VidMmTranslatePaging(Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
-               !VidMmTranslatePaging(Root,range->DstPageTableAddress,&dstTable,&destinationSystem) ||
+            if(!VidMmTranslatePaging(Device,Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) ||
+               !VidMmTranslatePaging(Device,Root,range->DstPageTableAddress,&dstTable,&destinationSystem) ||
                sourceSystem || destinationSystem ||
-               !VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+               !VidMmCopyPageTableSlots(Device,srcTable,dstTable,&slots)) {
                 status=STATUS_INVALID_PARAMETER;break;
             }
         } else if(Device->SystemPages64K &&
-                  VidMmTranslate(Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) &&
-                  VidMmTranslate(Root,range->DstPageTableAddress,&dstTable,&destinationSystem) &&
+                  VidMmTranslate(Device,Root,range->SrcPageTableAddress,&srcTable,&sourceSystem) &&
+                  VidMmTranslate(Device,Root,range->DstPageTableAddress,&dstTable,&destinationSystem) &&
                   !sourceSystem && !destinationSystem) {
-            if(!VidMmCopyPageTableSlots(srcTable,dstTable,&slots)) {
+            if(!VidMmCopyPageTableSlots(Device,srcTable,dstTable,&slots)) {
                 status=STATUS_INVALID_PARAMETER;break;
             }
         }
@@ -8091,7 +8098,7 @@ static NTSTATUS WddmBuildNativePagingCopies(BC250_DEVICE* Device, ULONGLONG Root
             Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,built.Bytes,Root,
             built.IbOffset,built.IbDwords,built.CsaOffset)) {status=STATUS_INVALID_PARAMETER;break;}
         if(tracked) {
-            status=VidMmCommitPagingCopy(srcTable+srcOffset,dstTable+dstOffset,hwEntries);
+            status=VidMmCommitPagingCopy(Device,srcTable+srcOffset,dstTable+dstOffset,hwEntries);
             if(!NT_SUCCESS(status)){record[0]=0;break;}
         }
         Build->pDmaBuffer=(UCHAR*)Build->pDmaBuffer+built.Bytes;Build->DmaSize-=built.Bytes;
@@ -8132,11 +8139,11 @@ static NTSTATUS WddmBuildPagingCopies(_Inout_ BC250_DEVICE* Device, ULONGLONG Ro
         status=GfxPagingBuildCopyRange(Device,Root,range,(PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,
             Build->DmaBufferWriteOffset,freeBytes,&written,&source,&destination,&unsupported);
         if (!NT_SUCCESS(status)) break;
-        if (!VidMmCopyPageTableSlots(source & ~(ULONGLONG)(PAGE_SIZE-1),
+        if (!VidMmCopyPageTableSlots(Device,source & ~(ULONGLONG)(PAGE_SIZE-1),
                 destination & ~(ULONGLONG)(PAGE_SIZE-1),&copySlots)) {
             status=STATUS_INVALID_PARAMETER;break;
         }
-        status=WddmPublishPagingRecordEx(Build,written,FALSE,0,0,
+        status=WddmPublishPagingRecordEx(Device,Build,written,FALSE,0,0,
             source,destination,range->NumPageTableEntries*copySlots);
         if (!NT_SUCCESS(status)) break;
         Build->MultipassOffset++;
@@ -8163,7 +8170,7 @@ static NTSTATUS WddmBuildPhysicalFill(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGB
     if (!WddmLocalPagingEndpoint(Device,Build->Fill.Destination.SegmentId,
         (ULONGLONG)Build->Fill.Destination.SegmentAddress.QuadPart,0,bytes,&destination) ||
         ((destination.Address | bytes)&3)!=0 || !Build->pDmaBuffer) return STATUS_INVALID_PARAMETER;
-    if (destination.Aperture && !VidMmApertureRangeValid(destination.Address,bytes)) return STATUS_INVALID_PARAMETER;
+    if (destination.Aperture && !VidMmApertureRangeValid(Device,destination.Address,bytes)) return STATUS_INVALID_PARAMETER;
     if (!PagingStreamTokenDecode(TRUE,0,destination.Address,bytes,token,&start))
         return STATUS_INVALID_PARAMETER;
     if (start==bytes) return STATUS_SUCCESS;
@@ -8188,7 +8195,7 @@ static NTSTATUS WddmBuildPhysicalFill(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGB
             if (offset>MAXULONGLONG-physical) return STATUS_INVALID_PARAMETER;
             physical+=offset;fillBytes=next-start;
         }
-        publish=WddmPublishPagingRecordFull(Build,written,FALSE,0,0,0,0,0,
+        publish=WddmPublishPagingRecordFull(Device,Build,written,FALSE,0,0,0,0,0,
             physical,fillBytes,Build->Fill.FillPattern);
         if (!NT_SUCCESS(publish)) return publish;
     }
@@ -8212,7 +8219,7 @@ static BOOLEAN WddmNativeDataBounds(BC250_DEVICE* Device, ULONGLONG Root,
     end=base+Device->VramLength;
     while(done<Bytes) {
         ULONGLONG pa,span,next;BOOLEAN system;
-        if(!VidMmTranslatePagingAccessSpan(Root,Va+done,Bytes-done,Write,&pa,&system,&span) ||
+        if(!VidMmTranslatePagingAccessSpan(Device,Root,Va+done,Bytes-done,Write,&pa,&system,&span) ||
            !span || span>Bytes-done || pa>MAXULONGLONG-span)return FALSE;
         next=pa+span;
         if(system) {if(pa<end && base<next)return FALSE;}
@@ -8226,13 +8233,13 @@ static BOOLEAN WddmNativeDataBounds(BC250_DEVICE* Device, ULONGLONG Root,
 // Coarse physical bounds include holes between fragmented pages. When a DMA
 // span intersects those bounds, inspect actual backing before calling it an
 // alias. This bounded-memory walk never allocates or retains a PFN capture.
-static BOOLEAN WddmNativeRangeDisjoint(ULONGLONG Root, ULONGLONG Va,
+static BOOLEAN WddmNativeRangeDisjoint(BC250_DEVICE* Device, ULONGLONG Root, ULONGLONG Va,
     ULONGLONG Bytes, ULONGLONG Low, ULONGLONG High)
 {
     ULONGLONG done=0;
     while(done<Bytes) {
         ULONGLONG pa,span;BOOLEAN system;
-        if(!VidMmTranslatePagingAccessSpan(Root,Va+done,Bytes-done,FALSE,&pa,&system,&span) ||
+        if(!VidMmTranslatePagingAccessSpan(Device,Root,Va+done,Bytes-done,FALSE,&pa,&system,&span) ||
            !span || span>Bytes-done || pa>MAXULONGLONG-span || (pa<High && Low<pa+span))return FALSE;
         done+=span;
     }
@@ -8242,7 +8249,7 @@ static BOOLEAN WddmNativeRangeDisjoint(ULONGLONG Root, ULONGLONG Va,
 // The CPU writes OS-owned DMA storage. Prove the captured GPU root names the
 // same bytes on every page and permits the embedded CSA write. Do not create
 // another CPU mapping or infer cache coherence from matching physical addresses.
-static BOOLEAN WddmNativeDmaMapping(ULONGLONG Root, DXGKARG_BUILDPAGINGBUFFER* Build,
+static BOOLEAN WddmNativeDmaMapping(BC250_DEVICE* Device, ULONGLONG Root, DXGKARG_BUILDPAGINGBUFFER* Build,
     const PAGING_NATIVE_RESULT* Built, BOOLEAN Fill, ULONGLONG SrcLow, ULONGLONG SrcHigh,
     ULONGLONG DstLow, ULONGLONG DstHigh, ULONG* GapProofs)
 {
@@ -8255,24 +8262,24 @@ static BOOLEAN WddmNativeDmaMapping(ULONGLONG Root, DXGKARG_BUILDPAGINGBUFFER* B
         ULONGLONG pa,end;BOOLEAN system;
         ULONG count=PAGE_SIZE-(ULONG)((va+done)&(PAGE_SIZE-1));
         if(count>Built->Bytes-done)count=Built->Bytes-done;
-        if(!VidMmTranslatePagingAccess(Root,va+done,FALSE,&pa,&system) ||
+        if(!VidMmTranslatePagingAccess(Device,Root,va+done,FALSE,&pa,&system) ||
            pa!=(ULONGLONG)MmGetPhysicalAddress((UCHAR*)Build->pDmaBuffer+done).QuadPart ||
            pa>MAXULONGLONG-count)return FALSE;
         end=pa+count;
         // Data must not overwrite its commands/CSA, or source bytes become CSA.
         if(pa<DstHigh && DstLow<end) {
-            if(!WddmNativeRangeDisjoint(Root,destination,total,pa,end))return FALSE;
+            if(!WddmNativeRangeDisjoint(Device,Root,destination,total,pa,end))return FALSE;
             ++*GapProofs;
         }
         if(!Fill && pa<SrcHigh && SrcLow<end) {
-            if(!WddmNativeRangeDisjoint(Root,Build->TransferVirtual.SourceVirtualAddress,total,pa,end))return FALSE;
+            if(!WddmNativeRangeDisjoint(Device,Root,Build->TransferVirtual.SourceVirtualAddress,total,pa,end))return FALSE;
             ++*GapProofs;
         }
         done+=count;
     }
     {
         ULONGLONG pa;BOOLEAN system;
-        return VidMmTranslatePagingAccess(Root,va+Built->CsaOffset,TRUE,&pa,&system);
+        return VidMmTranslatePagingAccess(Device,Root,va+Built->CsaOffset,TRUE,&pa,&system);
     }
 }
 
@@ -8298,7 +8305,7 @@ static NTSTATUS WddmBuildNativeVirtual(BC250_DEVICE* Device, ULONGLONG Root,
         Build->DmaSize,Build->MultipassOffset,&built);
     if(status!=STATUS_SUCCESS && status!=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)return status;
     if(!built.Bytes)return status;
-    if(!WddmNativeDmaMapping(Root,Build,&built,Fill,srcLow,srcHigh,dstLow,dstHigh,&gapProofs))return STATUS_NOT_SUPPORTED;
+    if(!WddmNativeDmaMapping(Device,Root,Build,&built,Fill,srcLow,srcHigh,dstLow,dstHigh,&gapProofs))return STATUS_NOT_SUPPORTED;
     if(!PagingPrivateQueuedNativeHeader((unsigned*)Build->pDmaBufferPrivateData,Build->DmaBufferPrivateDataSize,
         Build->DmaBufferWriteOffset,Build->DmaBufferGpuVirtualAddress,built.Bytes,Root,
         built.IbOffset,built.IbDwords,built.CsaOffset))return STATUS_INVALID_PARAMETER;
@@ -8357,7 +8364,7 @@ static NTSTATUS WddmBuildVirtualFill(BC250_DEVICE* Device, ULONGLONG Root,
                 if (count>tableLength-(physical-tablePhysical)) {status=STATUS_INVALID_PARAMETER;break;}
                 fillBytes=count;
             }
-            status=WddmPublishPagingRecordFull(Build,written,FALSE,0,0,0,0,0,
+            status=WddmPublishPagingRecordFull(Device,Build,written,FALSE,0,0,0,0,0,
                 physical,fillBytes,Build->FillVirtual.FillPattern);
         }
         if (!NT_SUCCESS(status)) break;
@@ -8402,7 +8409,7 @@ static NTSTATUS WddmBuildVirtualTransfer(BC250_DEVICE* Device, ULONGLONG Root,
         if(status!=STATUS_NOT_SUPPORTED) {
             if(status!=STATUS_SUCCESS && status!=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)return status;
             if(written) {
-                NTSTATUS publish=WddmPublishPagingRecord(Build,written,FALSE,0,0);
+                NTSTATUS publish=WddmPublishPagingRecord(Device,Build,written,FALSE,0,0);
                 if(!NT_SUCCESS(publish))return publish;
             }
             Build->MultipassOffset=next;*Moved=status==STATUS_SUCCESS?bytes:0;
@@ -8443,7 +8450,7 @@ static NTSTATUS WddmBuildVirtualTransfer(BC250_DEVICE* Device, ULONGLONG Root,
             }
             commit=&slice;
         }
-        status=WddmPublishPagingRecordCore(Build,written,FALSE,0,0,0,0,0,0,0,0,commit,NULL);
+        status=WddmPublishPagingRecordCore(Device,Build,written,FALSE,0,0,0,0,0,0,0,0,commit,NULL);
         if (!NT_SUCCESS(status)) break;
         progress+=count;Build->MultipassOffset=nextToken;*Moved+=count;
         Build->DmaBufferWriteOffset+=written*4u;
@@ -8545,7 +8552,7 @@ static NTSTATUS WddmBuildCapturedVirtualTransfer(BC250_DEVICE* Device,ULONGLONG 
                 if(slice.Bytes>tableLength-(slice.DestinationPhysical-tablePhysical)){status=STATUS_INVALID_PARAMETER;break;}
                 commit=&slice;
             }
-            status=WddmPublishPagingRecordCore(Build,written,FALSE,0,0,0,0,0,0,0,0,commit,NULL);
+            status=WddmPublishPagingRecordCore(Device,Build,written,FALSE,0,0,0,0,0,0,0,0,commit,NULL);
             if(!NT_SUCCESS(status))break;
             capture->Progress=next;Build->DmaBufferWriteOffset+=written*4u;
         }
@@ -8566,7 +8573,7 @@ static NTSTATUS WddmBuildCapturedVirtualTransfer(BC250_DEVICE* Device,ULONGLONG 
             &written,&batch,&nextBand,&nextAction);
         if(!NT_SUCCESS(status))break;
         if(written) {
-            status=WddmPublishPagingRecordCore(Build,written,FALSE,0,0,0,0,0,0,0,0,NULL,&batch);
+            status=WddmPublishPagingRecordCore(Device,Build,written,FALSE,0,0,0,0,0,0,0,0,NULL,&batch);
             if(!NT_SUCCESS(status))break;
         }
         // Only an accepted exact batch advances the retained cursor. Keep filling
@@ -8612,7 +8619,7 @@ static NTSTATUS WddmBuildAperture(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGBUFFE
     status=GfxPagingBuildAperture(Device,&operation,Build->MultipassOffset,
         (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,&written,&next);
     if (written) {
-        publish=WddmPublishPagingRecord(Build,written,FALSE,Build->MultipassOffset,next);
+        publish=WddmPublishPagingRecord(Device,Build,written,FALSE,Build->MultipassOffset,next);
         if (!NT_SUCCESS(publish)) return publish;
         Build->MultipassOffset=next;
     }
@@ -8666,7 +8673,7 @@ static NTSTATUS WddmBuildPhysicalTransfer(BC250_DEVICE* Device, DXGKARG_BUILDPAG
             if (status==STATUS_NOT_SUPPORTED) return STATUS_INVALID_PARAMETER;
             if (status!=STATUS_SUCCESS && status!=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER) return status;
             if (written) {
-                publish=WddmPublishPagingRecord(Build,written,FALSE,0,0);
+                publish=WddmPublishPagingRecord(Device,Build,written,FALSE,0,0);
                 if (!NT_SUCCESS(publish)) return publish;
             }
             // Count logical transfer bytes once its entire command plan has
@@ -8700,7 +8707,7 @@ static NTSTATUS WddmBuildPhysicalTransfer(BC250_DEVICE* Device, DXGKARG_BUILDPAG
         status=GfxPagingBuildCopyPageEx(Device,&source,&destination,begin,(ULONG)(end-begin),overlap,
             (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,Build->DmaBufferWriteOffset,capacity,&written,&slice);
         if (!NT_SUCCESS(status)) break;
-        status=WddmPublishPagingRecordCore(Build,written,FALSE,0,0,0,0,0,0,0,0,
+        status=WddmPublishPagingRecordCore(Device,Build,written,FALSE,0,0,0,0,0,0,0,0,
             Build->Transfer.Destination.SegmentId==BC250_WDDM_SEGMENT_TABLES ? &slice : NULL,NULL);
         if (!NT_SUCCESS(status)) break;
         Build->MultipassOffset++;*Moved+=slice.Bytes;
@@ -8885,7 +8892,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
     // hold part of the update, and the journal does not record it.
     if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_UPDATE_PAGE_TABLE &&
         pBuildPagingBuffer->UpdatePageTable.UpdateMode == DXGK_PAGETABLEUPDATE_CPU_VIRTUAL) {
-        NTSTATUS status=VidMmUpdatePageTable(&pBuildPagingBuffer->UpdatePageTable);
+        NTSTATUS status=VidMmUpdatePageTable((BC250_DEVICE*)hAdapter,&pBuildPagingBuffer->UpdatePageTable);
         if (status != STATUS_SUCCESS) {
             LONG n = InterlockedIncrement(&wddm->PagingInnerFailures);
             if (n <= 16)
@@ -8938,7 +8945,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         else
         {
             ULONGLONG root = 0;
-            if (!VidMmRootPhysical(&pBuildPagingBuffer->FlushTlb.RootPageTableAddress,&root)) root = 0;
+            if (!VidMmRootPhysical((BC250_DEVICE*)hAdapter,&pBuildPagingBuffer->FlushTlb.RootPageTableAddress,&root)) root = 0;
             pagingStatus = GfxPagingBuildFlush((BC250_DEVICE*)hAdapter,root,
                 (PUCHAR)record+PAGING_PRIVATE_HEADER_BYTES,pBuildPagingBuffer->DmaBufferWriteOffset,
                 dmaFree,&written,&unsupported);
@@ -8964,7 +8971,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         }
         if (written != 0)
         {
-            if (!NT_SUCCESS(WddmPublishPagingRecord(pBuildPagingBuffer,written,update,startByte,nextByte)))
+            if (!NT_SUCCESS(WddmPublishPagingRecord((BC250_DEVICE*)hAdapter,pBuildPagingBuffer,written,update,startByte,nextByte)))
                 return STATUS_INVALID_PARAMETER; // inherited malformed-publication contract gap remains audited
             if (update) InterlockedIncrement(&wddm->PagingUpdatesBuilt);
             else InterlockedIncrement(&wddm->PagingFlushesBuilt);
@@ -9004,7 +9011,7 @@ static NTSTATUS Bc250WddmBuildPagingBuffer(HANDLE hAdapter, DXGKARG_BUILDPAGINGB
             ULONGLONG pa=0,root=context?context->RootPhysical:0;
             ULONGLONG va=Build->DmaBufferGpuVirtualAddress+Build->DmaBufferWriteOffset;
             ULONGLONG cpu=(ULONGLONG)MmGetPhysicalAddress(Build->pDmaBuffer).QuadPart;
-            BOOLEAN system=FALSE,mapped=VidMmTranslatePaging(root,va,&pa,&system);
+            BOOLEAN system=FALSE,mapped=VidMmTranslatePaging((BC250_DEVICE*)hAdapter,root,va,&pa,&system);
             if(root) {
                 InterlockedIncrement(&wddm->PagingDmaVaObserved);
                 if(mapped && system && pa==cpu)InterlockedIncrement(&wddm->PagingDmaVaMatched);
@@ -9173,7 +9180,7 @@ static __declspec(noinline) void WddmTraceUmdSubmitProbe(_Inout_ BC250_WDDM* Wdd
      * reads the system page the PTE names, at the IB's own offset, which is what the CP
      * fetches. The +32 and +56 lines are the M127 window. They are bytes in DRAM, not yet
      * a claim about which packet the CP executed. PASSIVE_LEVEL. */
-    ibMapped = VidMmProbeIb(RootPhysical, IbVa, &ibLeaf, &ibPhys, &ibSystem, ibDw);
+    ibMapped = VidMmProbeIb(Wddm->Device, RootPhysical, IbVa, &ibLeaf, &ibPhys, &ibSystem, ibDw);
     GuardLog("wddm: umd ib 0x%llX %lu bytes -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
              IbVa, IbBytes, ibMapped ? "phys" : "UNMAPPED", ibPhys,
              ibMapped ? (ibSystem ? " system" : " vram") : "", ibLeaf, ibDw[0], ibDw[1], ibDw[2], ibDw[3]);
@@ -9207,7 +9214,7 @@ static __declspec(noinline) void WddmTraceUmdSubmitProbe(_Inout_ BC250_WDDM* Wdd
             if (bc250_pm4_shader_addr((const u32 *)ibDw, ndw, &shaderVa, &lo, &hi, &hiWritten))
             {
                 /* Reuses ibDw. The slices above have already been logged. */
-                sMapped = VidMmProbeIb(RootPhysical, shaderVa, &sLeaf, &sPhys, &sSystem, ibDw);
+                sMapped = VidMmProbeIb(Wddm->Device, RootPhysical, shaderVa, &sLeaf, &sPhys, &sSystem, ibDw);
                 GuardLog("wddm: shader 0x%llX lo %08X hi %08X%s -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX",
                          shaderVa, lo, hi, hiWritten ? "" : " (hi not in packet)",
                          sMapped ? "phys" : "UNMAPPED", sPhys,
@@ -10681,8 +10688,9 @@ static BOOLEAN WddmCopyScanoutRows(PVOID Destination, SIZE_T DestinationBytes, U
 static int WddmPresentTranslate(void* Context, unsigned long long Va,
     unsigned long long* Physical, int* System)
 {
+    BC250_WDDM_OBJECT* object=(BC250_WDDM_OBJECT*)Context;
     BOOLEAN system=FALSE;
-    BOOLEAN result=VidMmTranslate(((BC250_WDDM_OBJECT*)Context)->RootPhysical,Va,Physical,&system);
+    BOOLEAN result=VidMmTranslate(object->Device,object->RootPhysical,Va,Physical,&system);
     *System=system;
     return result;
 }

@@ -31,12 +31,12 @@ typedef struct {NTSTATUS Fault;} BC250_SEQUENCE;
 #include "vmid_pool.h"   /* KMD214: the VMID table the power cycle empties, its tenancies into the history */
 #include "vm_flush_elide.h"
 static LONG64 pteGenBumps;
-static LONG64 VidMmBumpPteGen(void){return ++pteGenBumps;}
 struct mem {void*cpu;unsigned size;};
 struct amdgpu_ring {uint64_t wptr,wptr_old;int count_dw;unsigned contents[8];};
 struct amdgpu_device {void*backend;struct {struct mem wb_mem;struct {struct amdgpu_ring ring;}kiq[1];struct amdgpu_ring compute_ring[8],gfx_ring[1];unsigned num_compute_rings,num_gfx_rings;}gfx;struct {struct mem wb_mem;struct {struct amdgpu_ring ring;}instance[2];int num_instances;}sdma;};
 typedef struct {BC250_SEQUENCE Sequence;int SetUp,Failed,SubmitFailed,PagingSubmitFailed,PowerSuspended,PowerHaltFailed,PowerLostWork;unsigned StagesDone;int SubmitInFlight,PagingSubmitInFlight;unsigned RingOwes[4];int FencePage,SdmaFencePage,PagingReady;BC250_VMID_TABLE Vmid;BC250_VMID_HISTORY_RING VmidHistory;BC250_VM_FLUSH_RING_STATE GfxFlushState,ComputeFlushState;unsigned FenceSeq,SubmitSeq,PagingSubmitSeq;unsigned FenceData[8];} BC250_GFX;
 typedef struct {BC250_GFX*Gfx;int IhQuiet,GfxTlbBootstrap,GpuStopUnconfirmed,MmioGfxEnabled,GfxStopPrepared;int GfxPagingLock,GartLock;}BC250_DEVICE;
+static LONG64 VidMmBumpPteGen(BC250_DEVICE*d){(void)d;return ++pteGenBumps;}
 typedef void (*bc250_gfx_checkpoint_fn)(const char*);
 static unsigned checks,failures,closed,opened,sdmaHalt,gfxHalt,resets,rlcStop,stages,bootstrap,clears;
 static int irql,critical,pagingLock,gartLock,modelEnabled,pspLoaded,ihActive,modelQuiet,haltError,resetError,failStage,failBootstrap;

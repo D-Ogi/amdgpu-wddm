@@ -25,15 +25,15 @@ try {
     $gfxText = Get-Content -Raw -Path $gfxPath
     $checks = @(
         @{ Name = 'SubmitIbsLocked reader order';
-           Pattern = '(?s)static NTSTATUS SubmitIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
+           Pattern = '(?s)static NTSTATUS SubmitIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->GfxFlushState' },
         @{ Name = 'SubmitComputeIbsLocked reader order';
-           Pattern = '(?s)static NTSTATUS SubmitComputeIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
+           Pattern = '(?s)static NTSTATUS SubmitComputeIbsLocked\(.*?const BOOLEAN pagingBefore = \(InterlockedCompareExchange\(&Gfx->PagingSubmitInFlight, 0, 0\) != 0\);\s*const LONG64 pteGenBefore = VidMmReadPteGen\(Device\);\s*const BOOLEAN needFlush = Bc250VmFlushNeeded\(&Gfx->ComputeFlushState' },
         @{ Name = 'GfxSubmitPagingAccess pre-doorbell bump';
-           Pattern = '(?s)GfxSubmitPagingAccess\(.*?\(void\)VidMmBumpPteGen\(\);\s*GfxSdmaPublishLocked\(Device, ring\);' },
+           Pattern = '(?s)GfxSubmitPagingAccess\(.*?\(void\)VidMmBumpPteGen\(Device\);\s*GfxSdmaPublishLocked\(Device, ring\);' },
         @{ Name = 'GfxPagingFenceArrivedAccess pre-clear bump';
-           Pattern = '(?s)GfxPagingFenceArrivedAccess\(.*?\(void\)VidMmBumpPteGen\(\);\s*if \(gfx->PagingSubmitSeq == Seq\) InterlockedExchange\(&gfx->PagingSubmitInFlight, 0\);' },
+           Pattern = '(?s)GfxPagingFenceArrivedAccess\(.*?\(void\)VidMmBumpPteGen\(Device\);\s*if \(gfx->PagingSubmitSeq == Seq\) InterlockedExchange\(&gfx->PagingSubmitInFlight, 0\);' },
         @{ Name = 'GfxPagingReopenAfterReset pre-clear bump';
-           Pattern = '(?s)GfxPagingReopenAfterReset\(.*?\(void\)VidMmBumpPteGen\(\);\s*\(void\)InterlockedCompareExchange\(&gfx->PagingSubmitInFlight, 0, pending\);' }
+           Pattern = '(?s)GfxPagingReopenAfterReset\(.*?\(void\)VidMmBumpPteGen\(Device\);\s*\(void\)InterlockedCompareExchange\(&gfx->PagingSubmitInFlight, 0, pending\);' }
     )
     foreach ($c in $checks) {
         if ($gfxText -notmatch $c.Pattern) {

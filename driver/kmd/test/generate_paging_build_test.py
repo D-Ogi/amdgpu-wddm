@@ -57,9 +57,9 @@ if mutation == 'absorb-inner-failure':
     ddi = once(ddi, '            return pagingStatus;\n        }\n        if (written != 0)',
                '            /* negative control: the failure is absorbed */\n        }\n        if (written != 0)', mutation)
 elif mutation == 'cpu-virtual-ignore':
-    ddi = once(ddi, '        NTSTATUS status=VidMmUpdatePageTable(&pBuildPagingBuffer->UpdatePageTable);\n'
+    ddi = once(ddi, '        NTSTATUS status=VidMmUpdatePageTable((BC250_DEVICE*)hAdapter,&pBuildPagingBuffer->UpdatePageTable);\n'
                     '        if (status != STATUS_SUCCESS) {',
-               '        NTSTATUS status=VidMmUpdatePageTable(&pBuildPagingBuffer->UpdatePageTable);\n'
+               '        NTSTATUS status=VidMmUpdatePageTable((BC250_DEVICE*)hAdapter,&pBuildPagingBuffer->UpdatePageTable);\n'
                '        if (0) { /* negative control: the status is ignored */', mutation)
 elif mutation == 'unmarked-failure':
     ddi = once(ddi, '    return Status == STATUS_SUCCESS || Status == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER ? 0u : (ULONG)Status;\n',

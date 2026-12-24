@@ -67,8 +67,8 @@ constants = '\n'.join([
             'bc250kmd.h'),
     defines(wddm, ['BC250_WDDM_SEGMENT_VRAM', 'BC250_WDDM_SEGMENT_TABLES', 'BC250_WDDM_SEGMENT_APERTURE'], 'wddm.c'),
 ])
-# The state of vidmm.c as one text: its constants, the C_ASSERTs that tie them to bc250_pte.h, the struct, g_VidMm, g_VidMmPteGen.
-state = between(vidmm, '#define BC250_VIDMM_SHADOW_TAG', 'static volatile LONG64 g_VidMmPteGen = 1;', 'vidmm.c')
+# The state of vidmm.c as one text: its constants, the C_ASSERTs that tie them to bc250_pte.h, and BC250_VIDMM.
+state = between(vidmm, '#define BC250_VIDMM_SHADOW_TAG', '} BC250_VIDMM;', 'vidmm.c')
 vidmm_functions = [
     'LONG64 VidMmBumpPteGen(',
     'LONG64 VidMmReadPteGen(',

@@ -108,16 +108,16 @@ $capsDispatchHdr = (Get-Content -Raw "$repo/driver/kmd/umd_caps_dispatch.h").Rep
 
 # Splice the actual VidMm system_limit selection from driver/kmd/vidmm.c.
 $vidmmFn = @(Body "$repo/driver/kmd/vidmm.c" 'VidMmStartLayout')[0]
-$vidmmSysLimitLine = SliceBetween $vidmmFn '    g_VidMm.Pte.system_limit = Device->DmaRemappingActive' '    // 64 KiB host pages'
+$vidmmSysLimitLine = SliceBetween $vidmmFn '    vm->Pte.system_limit = Device->DmaRemappingActive' '    // 64 KiB host pages'
 $vidmmSysLimitFn = @"
 static unsigned long long ProductionVidMmSystemLimit(int dmaRemappingActive, unsigned long long osLimit)
 {
-    struct { struct { unsigned long long system_limit; } Pte; } g_VidMm = { { 0ull } };
+    struct { struct { unsigned long long system_limit; } Pte; } vmBox = { { 0ull } }, *vm = &vmBox;
     struct { int DmaRemappingActive; } devBox = { dmaRemappingActive }, *Device = &devBox;
     #define VidMmSystemLimit() (osLimit)
 $vidmmSysLimitLine
     #undef VidMmSystemLimit
-    return g_VidMm.Pte.system_limit;
+    return vm->Pte.system_limit;
 }
 "@
 

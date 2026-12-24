@@ -81,6 +81,7 @@ typedef struct _BC250_DEVICE {
     void* RuntimeFramebuffer;
     size_t RuntimeFramebufferLength;
     LARGE_INTEGER RuntimeFramebufferPhysical;
+    volatile long ApertureOffered;
 } BC250_DEVICE;
 #include "connector_handoff.h"
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
@@ -163,7 +164,7 @@ NTSTATUS ConnectorLinkHandoff(BC250_DEVICE*d,BC250_LINK_HANDOFF*h)
     }
     return h->Status;
 }
-static void VidMmStop(void){CHECK(model.joined && model.restores==1);model.vidmm++;}
+static void VidMmStop(BC250_DEVICE*d){(void)d;CHECK(model.joined && model.restores==1);model.vidmm++;}
 static void WddmSummaryOf(BC250_WDDM*w){(void)w;}
 static int IsListEmpty(LIST_ENTRY*h){return h->Flink==h;}
 static LIST_ENTRY*RemoveHeadList(LIST_ENTRY*h){LIST_ENTRY*e=h->Flink;h->Flink=e->Flink;h->Flink->Blink=h;return e;}
