@@ -1,17 +1,17 @@
 {
  "base": "3be3a5b074ded9af18d47c152ffccf92f831fa1c",
- "head": "8d7f5a9b47dd049098cc7a574db3346488bb9f89",
+ "head": "f9227c79d5e0367f467d68298ebf6ae6ffc69aae",
  "window": 10,
  "min_substantial": 6,
  "min_chars": 250,
  "upstream_trees_read": {
-  "3be3a5b074de": 10878
+  "3be3a5b074ded9af18d47c152ffccf92f831fa1c": 10878
  },
- "added": 264,
- "changed": 267,
+ "added": 268,
+ "changed": 268,
  "counts": {
-  "ours": 175,
-  "mixed": 286,
+  "ours": 179,
+  "mixed": 287,
   "foreign": 70
  },
  "files": {
@@ -879,6 +879,17 @@
    "class": "ours",
    "reason": "added by us, no comment form for this file type"
   },
+  "src/amd/packets/parse_cp_pm4_table_data_json.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
   "src/amd/vulkan/00-radv-defaults.conf": {
    "state": "changed",
    "authors": [
@@ -1129,7 +1140,7 @@
     "lonewolf0622"
    ],
    "first_change": "2026-09-26",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-23",
    "merge_change": true,
    "class": "mixed",
    "reason": "5e247e4c165d of lonewolf0622 brings the content of another project into this fork, MIT",
@@ -2299,7 +2310,7 @@
     "Konstantin Seurer"
    ],
    "first_change": "2026-09-26",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-23",
    "merge_change": true,
    "class": "mixed",
    "reason": "af7ba3bea50e of Konstantin Seurer brings the content of another project into this fork, MIT",
@@ -2539,7 +2550,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-10-02",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-23",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -2586,7 +2597,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-26",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-23",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file keeps lines of the upstream version"
@@ -3451,6 +3462,17 @@
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
+  "src/amd/vulkan/winsys/wddm2/radv_wddm2_bc250_caps.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
   "src/amd/vulkan/winsys/wddm2/radv_wddm2_bo.c": {
    "state": "added",
    "authors": [
@@ -3548,7 +3570,7 @@
    ],
    "foreign_authors": [],
    "first_change": "2026-09-26",
-   "last_change": "2026-12-21",
+   "last_change": "2026-12-23",
    "merge_change": true,
    "class": "mixed",
    "reason": "the file itself names another author: * Copyright \u00a9 2020 Valve Corporation"
@@ -3620,6 +3642,17 @@
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
+  "src/amd/vulkan/winsys/wddm2/tests/open_refusal_mock/vk_wddm2_dispatch_table.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
   "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_app_settings_test.c": {
    "state": "added",
    "authors": [
@@ -3683,6 +3716,28 @@
    "foreign_authors": [],
    "first_change": "2026-10-08",
    "last_change": "2026-10-08",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_open_refusal_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "src/amd/vulkan/winsys/wddm2/tests/radv_wddm2_phoenix_caps_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
    "class": "ours",
    "reason": "added by us, no block from the upstream tree"
   },
