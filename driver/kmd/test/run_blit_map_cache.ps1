@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
  [ValidateSet('none','per-present')][string]$Mutation='none')
 # BD-289 second form: the kept mappings of the CPU present blit (blit_map_cache.h), and their use in the driver

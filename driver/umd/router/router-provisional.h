@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The provisional start of the logon images (router-policy.h StartHealth::Provisional).
 //
 // The first start of a boot counts UnconfirmedStarts from 0 to 1 (driver/kmd/guard.c GuardCheckAndCountStart), and

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only health gate after one arm of a train validation, on unit A (Windows PowerShell 5.1, SSH session).
 # Generic: it names no train and no package, so one copy serves every train.
 #

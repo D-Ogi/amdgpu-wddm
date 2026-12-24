@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d10probe: which user-mode driver serves a Direct3D 10.0 application on this adapter, and whether it renders
 // correctly (BD-081).
 //

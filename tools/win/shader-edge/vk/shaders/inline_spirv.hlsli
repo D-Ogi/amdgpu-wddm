@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Inline SPIR-V helpers of the Vulkan shader edge-case client. Technique from Erfan Ahmadi, "Inline SPIR-V"
 // (https://erfan-ahmadi.github.io/blog/inline-spirv/): the DXC attributes vk::ext_instruction, vk::ext_reference,
 // vk::ext_capability and vk::ext_extension make DXC emit one exact SPIR-V instruction for each call, so a test

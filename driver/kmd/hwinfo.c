@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-245: HardwareInformation registry values for the display adapter.
 // Written once per start, after the board identity and VRAM are known.
 #include "bc250kmd.h"

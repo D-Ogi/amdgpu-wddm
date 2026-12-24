@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_vector_types.h - the short vector types of the BC-250 HIP runtime (M16, route B, step 3).
 //
 // Why it exists: clang supplies HIP mathematics, but no HIP type. A HIP program expects the

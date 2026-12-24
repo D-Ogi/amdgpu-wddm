@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 float4 vs_main(uint id : SV_VertexID) : SV_Position {
     float2 vertices[4] = { float2(-1,-1), float2(-1,1), float2(1,1), float2(1,-1) };
     return float4(vertices[id], 0, 1);

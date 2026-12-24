@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the progress screen's model (src/WorkingView.cs): what the Checking and Working screens show for a run,
 // and which engine events change the screen in place. The events that change nothing on the screen (a 'step' for
 // every change of an install, the install action) leave its key as it was, so the window draws nothing for them; a

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // SST RGB8 at RBR, HBR, HBR2 and HBR3. The caller owns the PHY and AUX for the entire call.
 // Hardware callbacks return zero on success and must each have a finite bound.
 #pragma once

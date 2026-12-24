@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # R16 indexed list isolation
 
 After M585's persistent desktop triangles, extend the state-transition matrix

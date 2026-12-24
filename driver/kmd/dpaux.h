@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DisplayPort AUX transactions through the DCN 2.0.1 software AUX engine (DP_AUX0, the DDC1 pads on unit A), and the
 // EDID read over I2C-over-AUX. Plain C over display_io.h: modeset.c runs it at PASSIVE_LEVEL with BAR5 and a busy
 // stall, driver\kmd\test\dpaux_test.c runs it against a model of the engine.

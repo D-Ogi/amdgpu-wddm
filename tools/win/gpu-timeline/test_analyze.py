@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests for analyze.py: the C selftest file (exact shares), a random GPU timeline with known truth sampled the way the
 lab tool samples it (estimates within tolerance, per frame too), the lite set, failed reads and format checks.
 

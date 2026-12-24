@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The DirectFlip handshake: a D3D11_1 front in the desktop router
 
 M15.14 asks that a fullscreen or borderless game is scanned out from its own swap-chain buffer, so that

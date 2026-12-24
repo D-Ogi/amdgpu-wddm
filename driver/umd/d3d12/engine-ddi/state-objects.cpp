@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: ray tracing state objects (D105-D107), the properties of one (D110-D113) and AddToStateObject (D115,
 // D116), on the engine's ID3D12Device5, ID3D12Device7 and ID3D12StateObjectProperties. SetPipelineState1 and
 // DispatchRays (L63, L64) are in commands.cpp.

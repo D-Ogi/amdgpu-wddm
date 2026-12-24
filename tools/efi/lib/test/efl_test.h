@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* What every host test file of tools/efi shares: the check counter and a file reader. Each test file includes
  * this header once and gives its counts to the runner (stage/test/host_main.c). */
 #ifndef EFL_TEST_H

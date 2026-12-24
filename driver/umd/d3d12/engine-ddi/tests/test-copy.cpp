@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 1: the first functional path. UPLOAD -> DEFAULT -> READBACK through DDI heaps and resources, one
 // DIRECT command list with CopyBufferRegion and a transition barrier, execute_command_lists on an engine queue,
 // fence completion, MapHeap readback and a word-exact compare. The upload buffer is destroyed while its copy is

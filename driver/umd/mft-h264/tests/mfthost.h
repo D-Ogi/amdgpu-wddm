@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Shared declarations of the host test. Nothing here ships; this is the test harness only.
 
 #pragma once

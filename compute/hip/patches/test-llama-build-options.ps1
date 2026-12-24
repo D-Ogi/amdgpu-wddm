@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Invoke the actual builder through a recording CMake fixture. No compiler or GPU runs.
 param(
     [Parameter(Mandatory=$true)][string]$Out,

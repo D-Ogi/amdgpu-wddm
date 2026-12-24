@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Nagi (`amdgpu-wddm`) installation guide
 
 This guide covers installing, updating, troubleshooting and removing the Nagi Windows 11 driver.

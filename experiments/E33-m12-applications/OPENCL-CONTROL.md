@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # OpenCL integer and local-memory control
 
 Status: source compiled with MSVC19.44, C11, /W4 /WX on2026-09-25.

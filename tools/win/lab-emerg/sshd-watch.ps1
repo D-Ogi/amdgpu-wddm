@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (Windows PowerShell 5.1, task "Lab sshd watch", SYSTEM, at startup; install-sshd-watch.ps1 registers it):
 # the local watch of the BD-051 sshd accept stall.
 #

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Scheduled independently of SSH. Owns candidate execution and restoration.
 param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][string]$Tool,
  [Parameter(Mandatory)][long]$Origin,[Parameter(Mandatory)][long]$Frequency)

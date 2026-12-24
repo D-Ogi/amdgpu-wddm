@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the lab's sshd watch (sshd-watch.ps1, BD-051).
 
 The watch runs under the local Windows PowerShell 5.1, the engine of the lab, against a stand-in sshd on 127.0.0.1:

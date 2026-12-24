@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * BC-250 DPM policy (include/bc250_dpm.h, docs/design/dpm.md). Pure: no locks, no time source, no

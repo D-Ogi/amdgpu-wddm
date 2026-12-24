@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual DCN poll/dispatch and top-level DPC; register delivery is modeled. */
 #include <stdio.h>
 #include <string.h>

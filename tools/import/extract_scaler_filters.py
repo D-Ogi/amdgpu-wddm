@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract pinned AMD 64-phase coefficient tables and selectors verbatim."""
 import argparse
 import hashlib

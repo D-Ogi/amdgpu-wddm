@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250kmd_cli.exe without a WDK or SDK installation: headers and import libraries come from the
 # SDK NuGet packages unpacked under -Kits, the C runtime from the installed Visual Studio. Same flow as
 # tools\win\bc250rd\build.ps1, minus the driver and the signing.

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/include/amdgpu_ucode.h - the slice of amdgpu_ucode.h the PSP path needs: the headers
  * of the firmware files that go to the PSP on AMD GPUs (cyan_skillfish2_* and newer RLC v2.1-v2.3).
@@ -10,6 +9,8 @@
  * The files are little endian and so is every machine this driver runs on, so le32_to_cpu is the
  * identity here.
  */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_SHIM_AMDGPU_UCODE_H
 #define BC250_SHIM_AMDGPU_UCODE_H
 

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The video DDIs (BD-223): RetrieveSubObject and its five table layouts (the two 2.4 layouts: BD-371), the
 // processor's formats, colour spaces and caps, the view plans, the statuses of every entry that cannot succeed
 // against the reference pages, and the answers of a device whose engine is lost. No GPU: the owner has no engine, so every entry under test answers before the

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Concurrent copies of the face tests share TEMP deliberately. Each test must own its files:
 # the old fixed packed-record name let one process remove another process's dispatch evidence.

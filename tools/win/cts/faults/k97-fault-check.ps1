@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Runs one CTS case list through run-batch.ps1 and reads the kernel driver's log ring right afterwards, to see
 # whether the cases' GPU work raised VM faults. The ring holds only the last ~1024 lines (seconds of activity),
 # so the read follows the runner at once; the count of gfx job lines from the deqp-vk pid shows whether the ring

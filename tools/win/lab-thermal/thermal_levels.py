@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The temperature levels of the lab tools, read from thermal-levels.json beside this file.
 
     python tools/win/lab-thermal/thermal_levels.py            the levels, one per line

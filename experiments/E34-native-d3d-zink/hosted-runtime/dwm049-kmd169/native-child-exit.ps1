@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Wait-NativeChildExit {
  param([Diagnostics.Process]$Process,[int]$TimeoutMilliseconds)
  # Retain a real process handle before waiting; PS5 Start-Process ExitCode can be null.

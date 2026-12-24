@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The engine's contract with the setup window (docs/gui/interfaces-setup.md): events, the terminal result, cancel at
 # safe points, one mutating engine at a time, the boot identity and the record of the newest install action (the
 # state.json fields that void an older running-release witness, docs/gui/interfaces.md section 2). Dot-sourced after

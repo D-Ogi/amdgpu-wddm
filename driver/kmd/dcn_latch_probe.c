@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Fixed-mode lab experiment. No user address, allocation, timer or worker.
 #include "bc250kmd.h"
 #include "dcn_latch_probe.h"

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // shader-container: a DXBC container rebuilt from what the D3D12 DDI gives a user-mode driver, so that the
 // vkd3d-proton engine (whose shader front end takes a full container with named signatures) can consume it.
 //

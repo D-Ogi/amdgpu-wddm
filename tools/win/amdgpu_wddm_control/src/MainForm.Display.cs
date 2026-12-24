@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Display page's choices (WU-031): resolution, refresh rate and GPU scaling of each monitor, from the modes
 // Windows lists. Edits stay in the window until Apply; Apply changes the monitor at once and asks to keep the new
 // settings (KeepDisplayDialog, 15 s), as Windows does. DisplayModes.cs makes the change.

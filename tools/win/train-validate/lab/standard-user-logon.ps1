@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-080 on hardware: a logon of an account that is not an administrator confirms the driver start
 # (Windows PowerShell 5.1, SSH session, session 0).
 #

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux 7d0a66e4, dcn10 DP stream methods used by DCN201.
 #include "bc250_dp_stream.h"
 #include "bc250_optc.h"

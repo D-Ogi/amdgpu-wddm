@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The INF owns adapter registration. The installer reads the package identity
 # from the bound device, never by searching FileRepository or remembering a
 # directory from the previous release. No function here writes adapter paths.

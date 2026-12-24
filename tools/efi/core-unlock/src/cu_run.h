@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * One start of core-unlock: the observations, the decision (cu_decide.h) and the steps of the action, over a table
  * of operations. src/cu_module.c gives the UEFI operations, test/host_test.c gives recorded ones, so the order of the

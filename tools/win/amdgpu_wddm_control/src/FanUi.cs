@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The fan curve chart of the Case fan card (docs/archive/design/fan.md Part B). X is the guard temperature from 20 to
 // 95 C, Y the fan speed from 0 to 100 %. It draws the two limits the driver keeps whatever the curve says - the 20 %
 // floor and full speed from 87 C - the curve the card shows, the curve in force when it differs, and a ring where the

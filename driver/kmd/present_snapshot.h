@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 
 // BD-065: why WddmSnapshotPresentAllocations (wddm_allocation_identity.inc) refused the two allocations of a GPU

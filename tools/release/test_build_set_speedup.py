@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Focused unit tests for build-release-set speedup optimizations:
 - Per-row scoped build-context hashing and -KeepFrom reuse
 - Optional -Flavour filter with -Register / -Package guards

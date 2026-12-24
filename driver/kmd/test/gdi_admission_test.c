@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of gdi_admission.h (BD-060): the standard-allocation decision of DxgkDdiGetStandardAllocationDriverData,
 // its per-start request/answer counters, the LB7A admission of CreateAllocation/OpenAllocation, and the control flow
 // of CreateAllocation with injected failures (review 904). Built with no WDK header by run_gdi_admission.ps1, beside

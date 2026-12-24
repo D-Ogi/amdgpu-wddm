@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_GDI_KERNELS_GENERATED_H
 #define BC250_GDI_KERNELS_GENERATED_H
@@ -15,7 +16,7 @@
 #define BC250_GDI_CODE_TARGET "amdgcn-amd-amdhsa--gfx1013"
 #define BC250_GDI_CODE_COMPILER "clang version 22.1.8 (https://github.com/msys2/MINGW-packages d34feaaa1d0aff624c870910b6f2589aa40d20de)"
 #define BC250_GDI_CODE_FLAGS "-x cl -cl-std=CL1.2 -nogpulib -Xclang -finclude-default-header --target=amdgcn-amd-amdhsa -mcpu=gfx1013 -O2 -Wall -Werror -Wl,-m,elf64_amdgpu"
-#define BC250_GDI_CODE_SOURCE_SHA256 "d6ec936618c991660865860795249abda8198d102e6fd24d5e6d4afdf159d252"
+#define BC250_GDI_CODE_SOURCE_SHA256 "4c2b1f78bb09b05a0392397c71a11c04aa4b2f937f95dc34dc3fb12c82c80327"
 #define BC250_GDI_CODE_SHA256 "6305a1f6b9d9e34589d44c0b8072d8d54cefd69b0e198aad360fefc0cd027a4e"
 
 /* The whole blob, and the alignment every slice inside it needs. */

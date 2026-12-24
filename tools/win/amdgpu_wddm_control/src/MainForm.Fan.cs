@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The case fan card of the Performance page (docs/archive/design/fan.md Part B): who runs the fan, how fast it turns,
 // and the four choices - the board's own BIOS setting, the driver's curve (the default), Quiet and Performance - plus a
 // curve the person edits on a chart or point by point. The window edits points and asks; the driver checks every rule

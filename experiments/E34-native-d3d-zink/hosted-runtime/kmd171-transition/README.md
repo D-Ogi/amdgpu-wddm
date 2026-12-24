@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Exact170 to M14 contract171 transition
 
 Derived from the measured170 transition supervisor, retaining its original time budgets (including the170-second restoration acceptance limit), process-tree closure, SetupAPI logging restoration and package hash admission. No lab run is represented by this directory.

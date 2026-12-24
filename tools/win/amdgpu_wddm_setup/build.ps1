@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the amdgpu-wddm setup window: amdgpu_wddm_setup.exe (.NET Framework 4.8, part of Windows 10/11, nothing to
 # install on a tester's PC), with the string tables embedded. The compiler comes from the installed Visual Studio, as
 # for the control app. Deterministic: the same sources give the same bytes (csc /deterministic).

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DCN201 DP SST RGB8/RGB10 stream and generic SDP packet programming.
 // Caller serializes the link, quiesces flips for stream setup, and serializes
 // DP_SEC_CNTL/AFMT_CNTL updates with DP audio.

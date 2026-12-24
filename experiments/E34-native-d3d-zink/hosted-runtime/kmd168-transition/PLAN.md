@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD168 bounded transition - preparation only, not runnable yet
 
 Candidate source6fc639e / final005 SYS130A9D20, exact166 rollback SYSAA77E8B3.

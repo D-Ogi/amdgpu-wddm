@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* bc250hsa_mock.c - the device half of bc250hsa over the host heap.
  *
  * Section 5.4 of docs/design/m16-hip-route-b.md: layer 2 links this file in place of

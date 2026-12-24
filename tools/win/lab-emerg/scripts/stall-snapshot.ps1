@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # sshd stall snapshot: processes created in the last 4 minutes (with parents), sshd tree, thread wait states of
 # sshd and sshd-session processes, port 22 states, last OpenSSH events.
 $ErrorActionPreference = 'Continue'

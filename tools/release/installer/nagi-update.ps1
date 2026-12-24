@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Nagi self-update, stage 1 (docs/design/self-update.md): the update manifest, its signature, the apply plan, the
 # atomic switch of the apps folder, the data packs and the driver transaction with its rollback decision.
 # Windows PowerShell 5.1, the shell of the installer. Dot-sourced by apply.ps1 (the engine of setup --apply), by

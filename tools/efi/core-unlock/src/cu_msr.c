@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The registers of the report and the check that guards each read (cu_msr.h). Read only. */
 #include <stddef.h>
 #include <string.h>

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Sequence, picture and slice header syntax for H.264 Constrained Baseline (ITU-T Rec. H.264 7.3.2).
 //
 // Profile choices, all recorded here so the bitstream stays legible:

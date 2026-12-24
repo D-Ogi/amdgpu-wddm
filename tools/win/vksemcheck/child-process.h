@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Child diagnostics must reach the same destinations as the parent's streams,
  * including when the parent was started without a console. Do not change the
  * parent's handle flags: use temporary inheritable copies instead.

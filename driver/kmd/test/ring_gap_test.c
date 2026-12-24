@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* C48/C49 host control: the ring-gap accounting (ring_gap.h) and the completion-report pairing
  * (notify_pairing.h). Both are pure decisions, so the whole mechanism this candidate instruments and fixes is
  * exercised here on a made-up clock, with no device, no lock and no lab.

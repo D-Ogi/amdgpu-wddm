@@ -1,0 +1,1160 @@
+{
+ "base": "5544e4080ad9d13863be6c2809b627a183d99c6e",
+ "head": "9eec9bafb9793f4455c046b2c34ca83ba240ec5c",
+ "window": 10,
+ "min_substantial": 6,
+ "min_chars": 250,
+ "upstream_trees_read": {
+  "5544e4080ad9": 2015
+ },
+ "added": 63,
+ "changed": 38,
+ "counts": {
+  "ours": 63,
+  "mixed": 38
+ },
+ "files": {
+  ".github/pull_request_template.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "CMakeLists.txt": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "LICENSE.LGPL-2.1": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "NOTICE": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "README.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-23",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "REUSE.toml": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "bc/function.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "bc/function.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "bc/module.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-08",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "bc/module_dxbc_ir.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_converter.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_converter.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_parser.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_parser.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_spirv.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_spirv_c.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "dxil_spirv_c.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/converter_impl.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_ags.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_arithmetic.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-12-13",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_arithmetic.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_buffer.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_buffer.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_common.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_common.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_coopmat.hpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "opcodes/dxil/dxil_geometry.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-10-27",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_geometry.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-10-11",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_linalg.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "opcodes/dxil/dxil_linalg.hpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "opcodes/dxil/dxil_mesh.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_ray_tracing.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_ray_tracing.hpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_resources.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_sampling.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_waveops.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/dxil/dxil_workgraph.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/opcodes_dxil_builtins.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "opcodes/opcodes_llvm_builtins.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "reference/shaders/asm/lib-unbound-cbv.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-16",
+   "last_change": "2026-12-16",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "reference/shaders/asm/sm610-opcode-312.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "reference/shaders/asm/sm610-opcode-313.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "reference/shaders/asm/sm610-opcode-334.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "reference/shaders/resources/raw-buffer-index-folding-overlap.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "copied_from": {
+    "reference/shaders/dxil-builtin/address-folding-edge-cases.comp": 19
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "copied_from": {
+    "reference/shaders/dxil-builtin/address-folding-edge-cases.ssbo.comp": 27,
+    "reference/shaders/dxil-builtin/raw-buffer-vector-load-store-16-64.raw-access-chains.noglsl.native-fp16.sm69.ssbo.comp": 1,
+    "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.comp": 1,
+    "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.i8dot.noglsl.comp": 1
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/raw-buffer-index-folding.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "copied_from": {
+    "reference/shaders/dxil-builtin/wave-multi-prefix-count-bits.comp": 14,
+    "reference/shaders/dxil-builtin/wave-multi-prefix-op.comp": 14,
+    "reference/shaders/dxil-builtin/wave-multi-prefix-op.partitioned.noglsl.comp": 14,
+    "reference/shaders/dxil-builtin/buffer-load-feedback.frag": 1
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/raw-buffer-index-folding.ssbo.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "copied_from": {
+    "reference/shaders/resources/ssbo-minprecision.sm60.ssbo.native-fp16.frag": 17,
+    "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.comp": 7,
+    "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.i8dot.noglsl.comp": 7,
+    "reference/shaders/dxil-builtin/sm64-packed-arithmetic.ssbo.mixed-float-dot-product.noglsl.comp": 7
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/tbuffer.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "copied_from": {
+    "reference/shaders/resources/tbuffer.sm66.frag": 3
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/texture-buffer-heap.sm66.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "copied_from": {
+    "reference/shaders/resources/srv-array-raw-buffer.frag": 8,
+    "reference/shaders/resources/srv-array-structured-buffer.frag": 8,
+    "reference/shaders/resources/srv-array-raw-buffer-nonuniform.frag": 4,
+    "reference/shaders/resources/srv-array-structured-buffer-nonuniform.frag": 4
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "reference/shaders/resources/texture-buffer.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "copied_from": {
+    "reference/shaders/resources/tbuffer.sm66.frag": 3
+   },
+   "class": "ours",
+   "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file (reviewed by hand)"
+  },
+  "shaders/asm/lib-unbound-cbv.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "shaders/asm/sm610-opcode-312.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "shaders/asm/sm610-opcode-313.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "shaders/asm/sm610-opcode-334.refused.dxil": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "shaders/resources/raw-buffer-index-folding-overlap.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/raw-buffer-index-folding.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/raw-buffer-index-folding.ssbo.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/tbuffer.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/texture-buffer-heap.sm66.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "shaders/resources/texture-buffer.frag": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "spirv_module.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "test_shaders.py": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-10-31",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/coopmat_scope_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/dxbc_subroutine_depth_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/dxbc_subroutine_depth_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/external_function_link_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/external_function_link_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/frag_coord_center_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-08",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/os_reserved_space_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-10",
+   "last_change": "2026-12-10",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/ArrayLive.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/CopyLive.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/CopyReference.spvasm": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "tests/ser-values/DirectPayloadControl.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/HelperLive.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/HintOnly.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/LoopLive.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/README.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/TempAlias.ll": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/TwoPhi.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/UnboundPhi.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/UnboundRoot.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/assemble-dxil.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/run.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values/spirv_model.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_baseline_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_baseline_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_c_api_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_linalg_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_linalg_ops_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/sm610_linalg_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/view_instancing_patch_mesh_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/view_instancing_patch_mesh_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/wave_active_all_equal_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/wave_active_all_equal_test.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "third_party/glslang-spirv/SpvBuilder.cpp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "third_party/glslang-spirv/SpvBuilder.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-31",
+   "last_change": "2026-12-15",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "util/dxil_frag_coord_center.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-08",
+   "last_change": "2026-12-08",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  }
+ }
+}

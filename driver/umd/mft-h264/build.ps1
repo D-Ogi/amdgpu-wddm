@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the BC-250 H.264 encoder MFT and its host test without a WDK or SDK installation: headers and
 # import libraries come from the SDK NuGet packages under -Kits. The compiler is explicit (clang-cl by default);
 # Visual Studio supplies its CRT and linker. Same flow as tools\win\d3d11bench\build.ps1.

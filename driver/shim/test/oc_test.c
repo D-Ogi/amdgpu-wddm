@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The overclock tier policy (include/bc250_oc.h, bc250_oc.c): the envelopes, the stored tier against the board it
  * was chosen on, and the board fingerprint. Host-side only: driver/kmd/oc_tier.c runs exactly this decision. */
 #include <stdio.h>

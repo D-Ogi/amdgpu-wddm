@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Evidence rules
 
 Short version: a claim about the hardware is worth exactly as much as the file in `evidence/` it points to.

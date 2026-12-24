@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of TreeState.psm1 (BD-263) on a git repository of its own, and of its calls in build-release.ps1: the
 # release gates must read the commit that the package names, so a dirty tree is refused, a lab candidate's dirty

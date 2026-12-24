@@ -1,5 +1,6 @@
-#include "bc250_board_envelope.h"
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+#include "bc250_board_envelope.h"
 /*
  * BC-250 overclock tiers by cooling type (docs/design/dpm.md, "Overclock tiers"; docs/hardware.md). Pure: no locks,
  * no registry, no SMU. driver/kmd/oc_tier.c reads the stored tier and the board it was chosen on, and

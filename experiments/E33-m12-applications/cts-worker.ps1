@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Out,[string]$Tools='C:\BC250\m12\system-icd\tools')
 $ErrorActionPreference='Stop'
 $root=Split-Path $Tools

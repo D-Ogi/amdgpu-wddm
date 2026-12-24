@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline gate of the emergency channel. It parses every script of the kit with the Windows PowerShell 5.1 parser
 # (the engine the listener runs under on unit A) and compiles lab-emerg.py. Nothing is executed, and the lab is
 # never contacted. Run it with powershell.exe, not pwsh: the parser must be the one that will read the script.

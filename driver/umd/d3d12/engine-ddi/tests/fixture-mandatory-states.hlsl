@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 cbuffer Draw : register(b0) { float depth; uint shape; uint value; uint unused; }
 float4 vs(uint id : SV_VertexID) : SV_Position {
     float2 p;

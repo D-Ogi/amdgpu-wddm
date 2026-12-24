@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // nv12layout: the layout that the Vulkan driver gives a LINEAR two-plane 4:2:0 image (BD-223 V7). An NV12 runtime
 // surface (a YUV swap-chain buffer) is one linear allocation, and the KMD and the UMD must agree on where the CbCr
 // plane starts and on the pitch of each plane. This probe reads those numbers from the driver instead of computing them:

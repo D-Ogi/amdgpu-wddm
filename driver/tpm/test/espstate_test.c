@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The writer of the state files (core/espstate.c) in a directory of the host: the A/B order, the sequence after a
  * new open, a damaged newer copy, no write of an unchanged state, and the files in the format that the stage reads

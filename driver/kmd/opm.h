@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The kernel state of the OPM interface (opm.c, BD-410 stage 1) and of the DxgkDdiQueryInterface log
 // (query_interface.c). The rules are in opm_policy.h and query_interface_policy.h.
 #pragma once

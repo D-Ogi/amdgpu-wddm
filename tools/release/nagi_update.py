@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The release side of Nagi self-update, stage 1 (docs/design/self-update.md).
 
 Three commands, each on an unpacked package root (the files\\ folder that manifest.json describes):

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // dxgimodes - what display modes DXGI and dxgkrnl report for each output, per format. No window, no device.
 //
 // 3DMark Steel Nomad stopped with "Display mode list not found for given format" on the BC-250 adapter

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: the engine parts of the shell's queue slots (create_engine_queue, destroy_engine_queue,
 // execute_command_lists), the retirement fence of each engine queue, and the initialization of committed render
 // targets and depth-stencil resources.

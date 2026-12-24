@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Keep the commits of docs/testing/THIRD-PARTY.md equal to the release source pins.
 
 The document names, for each payload file, the commit that built it and the commits of the
@@ -148,6 +150,17 @@ def parse_tables(lines):
 
 def payload_path(token):
     return 'payload/' + token.replace('\\', '/')
+
+
+def document_token(path):
+    """How THIRD-PARTY.md names a file of the payload: its path under `payload/`, with backslashes.
+
+    This is the one rule for that name, and every check of the document reads it from here. The
+    document keeps the directory, because two files of the payload can have the same name, and it
+    writes the path as the installer writes it, so the bare name alone does not find a row.
+    """
+    name = path[len('payload/'):] if path.startswith('payload/') else path
+    return name.replace('/', '\\')
 
 
 def check(doc_path, sources, repo_root, workspace, write=False):

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # build-amd-abi.ps1 - amdhip64_7.dll, the AMD ABI face of the HIP runtime (runtime\amd_abi.cpp).
 #
 # The ROCm user libraries of TheRock (torch_hip, rocBLAS, hipBLASLt, MIOpen and the others) import

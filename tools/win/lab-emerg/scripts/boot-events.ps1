@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Last boot time and the System log's warnings and errors of the last N minutes (default 10), oldest first. Read-only.
 param([int]$Minutes = 10)
 "boot $((Get-CimInstance Win32_OperatingSystem).LastBootUpTime.ToUniversalTime().ToString('o'))"

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The GPU/CPU hand-off layout: what the compute shaders write and the CPU entropy coder reads.
 //
 // This is the whole interface between the two halves of the encoder. Mirrored, word for word, in

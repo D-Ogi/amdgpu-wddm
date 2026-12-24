@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD169 bounded transition preparation
 
 Not ready to launch. No lab staging or deployment has taken place.

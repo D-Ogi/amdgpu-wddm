@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E45: the Vulkan CTS sparse-resources list on unit A
 
 Question: does our Vulkan ICD pass the whole `dEQP-VK.sparse_resources.*` list (19078 cases) on unit A? M15.2

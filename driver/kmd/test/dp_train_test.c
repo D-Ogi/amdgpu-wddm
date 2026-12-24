@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Protocol model only. No GPU, firmware or lab access.
 #include "../../shim/bc250_dp_train.h"
 #include "../../shim/dpcd_constants.inc"

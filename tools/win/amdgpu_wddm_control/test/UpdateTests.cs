@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // G-UPD (review 916 A5): tag grammar and order, eligible releases only, completeness, never a downgrade, unknown
 // installed version, backoff and rate limits, the cache's attempt/success split and the recompare after an upgrade.
 using System;

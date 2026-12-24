@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # G-EVT and G-STAGE (GUI plan, section 9): the engine's events and terminal result as the setup window reads them, on a
 # computer WITHOUT a BC-250. Every run is a plan or a dry run of install.ps1 under Windows PowerShell 5.1, headless
 # (headless.ps1: no window, stdin closed, a time bound), with -Gui, -InvocationId, -EventsFile and -ResultFile; the

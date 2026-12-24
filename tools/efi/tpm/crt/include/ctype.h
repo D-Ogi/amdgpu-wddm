@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <ctype.h> of the stage C runtime (crt.h): the "C" locale only. */
 #ifndef CRT_CTYPE_H
 #define CRT_CTYPE_H

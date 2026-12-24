@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare production GFX10 scratch descriptor fields with the pinned Mesa fixture."""
 import ast
 import json

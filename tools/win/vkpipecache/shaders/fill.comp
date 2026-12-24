@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 layout(local_size_x = 64) in;
 layout(constant_id = 0) const uint SEED = 0;

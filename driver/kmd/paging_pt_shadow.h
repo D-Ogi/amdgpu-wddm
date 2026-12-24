@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Logical page-table state for construction of ordered paging commands.
 // Caller owns storage and serialization. This never writes GPU-visible tables.
 #pragma once

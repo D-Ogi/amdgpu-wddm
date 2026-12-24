@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The state of the recipe tree that the release gates read (BD-263).
 #
 # build-release.ps1 runs the quality suite (quick.cmd) and its other gates on its own repository as that tree is on

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Called after the caller chose its architecture, CRT and SDK. Return object
 # paths only; compiler output is written to the host stream.
 # -RelativeObjects compiles in -Out and names each object relative to it. With

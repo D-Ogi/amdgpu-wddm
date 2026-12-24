@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The DLL names that a PE image imports, from its import directory and its delay-import directory, and the
 functions of its import directory. The release gates (flavour_gate.py, runtime_import_gate.py) use this one reader.
 

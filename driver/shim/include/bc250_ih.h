@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The interrupt ring (OSSSYS / IH 5.0), milestone M6.

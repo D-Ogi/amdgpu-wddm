@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate a host test from the production SO admission clauses, never a copied implementation.
 
 Specification: DirectX-Specs PartialGraphicsPrograms.md (f2917d), lines 97-98:

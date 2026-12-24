@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of DxgkDdiOpenAllocation (F-q44-mem-3): the actual Bc250WddmOpenAllocation of wddm.c, with the actual
 // object list code it calls (WddmNewObjectPrepared, WddmNewObject, WddmObject, WddmFreeObject) and the actual
 // handle-identity bind, extracted by generate_open_allocation_test.py and built by run_open_allocation.ps1 with no WDK

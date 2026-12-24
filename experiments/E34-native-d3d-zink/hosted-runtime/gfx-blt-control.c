@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Native positive control for the exact production row-copy builder.
  * No KMD change, Vulkan ICD, window or registry switch is needed. */
 #define BC250_GPU_PROBE_NO_MAIN

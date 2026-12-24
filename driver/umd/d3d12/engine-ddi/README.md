@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # engine-ddi: D3D12 DDI slots on the vkd3d-proton engine
 
 Status: boundary r4 (2026-09-29): r3 (the adapter caps path, reserved resources and tile mappings) plus the

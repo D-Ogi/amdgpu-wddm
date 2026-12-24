@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only unless -SetDx12): prints the value names and values of Rise of the Tomb Raider's
 # own graphics settings key for the logged-on lab user (HKU\<SID of bc250>), the test game only. -SetDx12 1 turns the
 # game's DirectX 12 option on (value EnableDX12, as the lead's listing of 2026-10-01 shows it; DX12 as a fallback),

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // "Record game logs": a switch that turns the driver's diagnostic lines on for a few minutes, so that a person who
 // is asked for a log of a game can hand one over.
 //

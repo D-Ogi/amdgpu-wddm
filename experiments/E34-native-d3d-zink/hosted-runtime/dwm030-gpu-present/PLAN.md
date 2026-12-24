@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM030 - distinguish delayed readiness from DWM adapter rejection
 
 Exact1649B9B99D3, unchanged UMD5C74BF98/direct ICD3508416F, same kernel/capability gates. Registered baseline nowCF3948D6 per the measured promotion; preserve it on rollback. DWM029 observed only the initial enumeration phase at5.2s, a phase also present before successful device creation in027/023. This does not prove timing was the cause.

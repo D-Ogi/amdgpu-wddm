@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the two shader edge-case clients, vkshaderedge-x64.exe (Vulkan) and d3d11shaderedge-x64.exe (D3D11), with
 # clang-cl. Headers and import libraries come from the SDK NuGet packages under -Kits, the Vulkan headers from
 # -VulkanInclude, the MSVC headers and libraries from the installed Visual Studio. No cl.exe step, no fallback.

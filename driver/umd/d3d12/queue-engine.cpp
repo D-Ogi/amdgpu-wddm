@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "queue-engine.h"
 #include "present-copy-sync.h"
 #include <d3dkmthk.h>

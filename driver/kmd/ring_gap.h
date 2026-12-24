@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* ring_gap.h - the node's own idle-gap accounting, as pure decisions over a QPC timeline.
  *
  * Why it exists (C45b, C47, C48 on RotTR sessions 418-420): the 3D ring of this part stands idle for a median

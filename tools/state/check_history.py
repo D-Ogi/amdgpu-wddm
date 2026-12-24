@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The state catalogs of the released packages against driver/state/history (the 'driver-state-history' gate of
 quick.ps1 on the tree, and the 'state-history' gate of build_release_set.py on each state worker row).
 

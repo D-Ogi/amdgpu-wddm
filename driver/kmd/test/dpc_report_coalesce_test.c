@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual WddmHasPendingReportLocked, WddmGpuFencesFromDpc, WddmPublishReports and WddmDpc
  * extracted verbatim from driver/kmd/wddm.c. Verifies Wave 7A inline DPC coalescing and
  * NotifyDpcInReport == 0 rollback behavior. */

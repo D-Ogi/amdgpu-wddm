@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 //
 // M15.14 increment 3: the log of `pfnCheckDirectFlipSupport`, by change and by count.
 //

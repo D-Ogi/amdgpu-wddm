@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-188: extract ConnectorResumeDisplay from connector.c for a CPU-only test."""
 from pathlib import Path
 import argparse

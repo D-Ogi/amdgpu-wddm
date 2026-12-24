@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for caller-owned logical page-table state; no hardware accesses.
 #
 #   pwsh driver\kmd\test\run_paging_pt_shadow.ps1

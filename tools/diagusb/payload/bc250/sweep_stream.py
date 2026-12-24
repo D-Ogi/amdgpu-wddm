@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Read-only register sweep that reports over stdout (SSH) as it goes, so a hang names its cause.
 
     ssh root@probe python3 -u /media/usb/bc250/sweep_stream.py sweep.json [--skip FILE] [--order GC,MMHUB,...] > log

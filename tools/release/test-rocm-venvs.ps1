@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of installer\rocm-venvs.ps1: the uninstaller puts AMD's DLLs back into each TheRock venv that
 # attach-rocm-venv.ps1 listed, skips a venv that is gone with a log line, and keeps the entry of a venv it cannot change.
 #   powershell -NoProfile -File tools\release\test-rocm-venvs.ps1 -Out <folder>

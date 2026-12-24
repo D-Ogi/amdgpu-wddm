@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD160 baseline transition before interop
 
 Candidate a1f3bf9, SYS8E676C81,0.7.160.1; rollback159/SYS5C640976.

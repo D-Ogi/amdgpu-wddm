@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The world signal of a game trial (BD-107), as one rule in one place.
 #
 # Why this file exists. Measurement window B must open on the game's world, not on its menu. The harness used to

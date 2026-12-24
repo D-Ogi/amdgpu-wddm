@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_runtime.h - the minimal HIP header of the BC-250 HIP runtime (M16, route B, layer 2).
 //
 // Why it exists: our clang compiles HIP with -nogpuinc, so no ROCm header is on the include

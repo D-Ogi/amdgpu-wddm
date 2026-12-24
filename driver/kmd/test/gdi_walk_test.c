@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the command-buffer walk (driver\kmd\gdi_walk.c), against an inaccessible page.
  *

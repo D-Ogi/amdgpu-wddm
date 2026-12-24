@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Fault injection for the SDMA bring-up (driver/shim/bc250_sdma.c), host side.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Self-update, stage 1 (docs/design/self-update.md): "Install update" on the Driver page. The control application
 // reads the update manifest of the newer release that the update check found (nagi-update.json and its detached
 // signature nagi-update.json.p7s, assets of that GitHub release), checks the signature against the pinned publisher

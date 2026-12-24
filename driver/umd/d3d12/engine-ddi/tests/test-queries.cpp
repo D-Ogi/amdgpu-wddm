@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 4: device query slots the runtime may call around CreateDevice (which ones it calls is an INFERENCE,
 // INTEGRATION.md). Each answer is compared with the engine's own answer to the same question.
 #include "harness.h"

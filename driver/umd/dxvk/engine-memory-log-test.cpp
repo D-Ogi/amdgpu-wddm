@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the shell's half of the engine's UMD logging (engine-memory-log.h, engine ABI 1.8, BD-373): the
 // conversion of engine events to the provider's terms, and the ICD query behind Services.ResolveMemory.
 #include "engine-memory-log.h"

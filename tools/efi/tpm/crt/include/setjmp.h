@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <setjmp.h> of the stage C runtime: the crt_setjmp and crt_longjmp of crt.h. */
 #ifndef CRT_SETJMP_H
 #define CRT_SETJMP_H

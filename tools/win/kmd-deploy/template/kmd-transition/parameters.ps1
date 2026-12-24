@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The driver Parameters a postflight compares with the attempt's capture, and the ones it only reports.
 #
 # The KMD itself writes some values at every start or while it runs: the start guard, the stage record, the

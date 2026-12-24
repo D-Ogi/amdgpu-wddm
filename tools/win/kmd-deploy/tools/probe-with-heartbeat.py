@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """LAB, read-only diagnostic: start the 60 s present heartbeat exactly as postflight.py does, then run
 ops/task-probe-run.ps1 (postflight.ps1 line 52 sampled inside the bounded child), then stop the heartbeat.
 

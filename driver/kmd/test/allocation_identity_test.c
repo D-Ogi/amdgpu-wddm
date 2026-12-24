@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Executes the production identity helpers with controlled callback/index state.
 // This models ordering, not the Windows kernel ABI or scheduler.
 #include <stddef.h>

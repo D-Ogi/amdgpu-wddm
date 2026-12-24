@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\cross-adapter",[switch]$EveryLevel,[switch]$Truncate)
 # Host control of cross_adapter.h: the level of MemoryManagementCaps.CrossAdapterResource and the answer of
 # DxgkDdiDescribeAllocation. The header under test is copied next to the build, so that a negative control changes

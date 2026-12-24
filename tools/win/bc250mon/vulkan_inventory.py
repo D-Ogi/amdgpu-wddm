@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Convert an explicit vulkaninfo text capture into cached overlay inventory.
 
 This does not launch Vulkan. A timeout retains observed properties, but never

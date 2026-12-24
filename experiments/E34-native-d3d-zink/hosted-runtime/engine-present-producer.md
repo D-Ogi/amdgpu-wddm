@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Diagnostic GPU Present producer
 
 The default-off EnableGpuPresentBlit gate selects a typed LB7A producer in

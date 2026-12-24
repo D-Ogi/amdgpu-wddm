@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DCN201 HPD0 only. Caller serializes these short register operations with ISR.
 #pragma once
 #include "../kmd/display_io.h"

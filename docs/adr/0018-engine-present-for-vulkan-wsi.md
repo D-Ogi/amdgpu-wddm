@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0018: the Vulkan WSI presents through an engine, never through a CPU pixel copy
 
 Date: 2026-09-27. Status: accepted (decision of 2026-09-27: the CPU transport of ADR 0015 was an M10-only

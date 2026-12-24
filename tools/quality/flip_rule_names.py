@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Hold the published DirectFlip refusal table against the rule the driver ships (audit finding K4).
 
 `docs/design/direct-flip-handshake.md` carries the list of clause names "in order, and each clause has

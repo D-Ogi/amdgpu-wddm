@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only recovery observation. Do not initialize the GPU or rerun inference.
 $ErrorActionPreference='Stop'
 "time " + (Get-Date).ToString('s')

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Native contracts: Windows SDK 10.0.26100.0, fileapi.h BY_HANDLE_FILE_INFORMATION,
 # minwinbase.h FILE_INFO_BY_HANDLE_CLASS, winbase.h FILE_DISPOSITION_INFO.
 # All hashes and writes use the same open file. No file handle is released between validation and mutation.

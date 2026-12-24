@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Scaled flip of plane 0
 
 Revision of 2026-12-14: 47d8f3198 removed this page. It is back because `driver/kmd/dcn_plane.h` names it as

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Integration controls for cache invalidation and deployment artifact identity."""
 import argparse
 import contextlib

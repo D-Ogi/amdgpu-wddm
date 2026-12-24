@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M9 acceptance status
 
 Reviewed 2026-09-24 through M447. This is the current acceptance index for the DMA audit and startup plan; historical progress entries do not override these gates. Facts and immutable evidence remain in [facts.md](../../facts.md).

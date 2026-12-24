@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Collect per-case TestDuration of earlier unit A sparse CTS runs (vulkan-cts-1.4.6.2, 2026-09-25,
 kernel driver 149-151, Mesa05 candidates, fixed 1000 MHz) from the pulled copies of those runs.
 

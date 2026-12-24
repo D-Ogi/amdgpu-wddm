@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 /*
  * d3d12ace: the D3D12 compute and copy queues of the BC-250 driver on the compute node, step by step.
  *

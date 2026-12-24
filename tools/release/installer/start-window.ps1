@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The sign-in task of a tester PC: the scheduled task "amdgpu-wddm start window" (install.ps1 registers it from the
 # plan of common.ps1: at the logon of any user, for the Users group, limited run level) runs this once per logon.
 #

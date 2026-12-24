@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\confirmed-present-start.ps1"
 $header=Get-Content (Join-Path $PSScriptRoot '..\..\..\driver\kmd\bc250kmd_escape.h') -Raw

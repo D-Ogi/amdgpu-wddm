@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prints the new key lines of a trial log on the development PC, one line per event.
 # Written for a watcher that reads this script's standard output and reports each line as it arrives.
 # Usage: watch-trial-log.ps1 -Log <path> [-Minutes 7] [-IntervalSeconds 5] [-Width 220]

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: Linux AMD display code (MIT), v6.18 7d0a66e4bb9081d75c82ec4957c50034cb0ea449:
 // optc1_program_timing/get_otg_active_size, dcn201_clk_mgr_construct, and
 // dce_clock_source get_pixel_clk_frequency_100hz. Readback only, no modeset writes.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Use M687's known copies with synthetic phase labels; no new lab evidence."""
 import copy
 import importlib.util

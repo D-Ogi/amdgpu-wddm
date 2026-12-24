@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the escapes admitted while OS paging can run (BD-235). No lab access.
 # generate_escape_admission_test.py extracts display.c's own WddmDiagnosticAllowed; escape_admission_test.c runs every
 # command 0-1023 with ops 0-15 through it, in the release and in the lab flavour, and fails when a ring writer is

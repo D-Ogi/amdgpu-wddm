@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // engine-ddi: the values and layouts of raytracing tier 1.2 (opacity micromaps) and shader model 6.9 that the
 // headers of the build (WDK and SDK 10.0.26100) do not have. The shell reports tier 1.2 at its own negotiated DDI
 // version (INTEGRATION.md, "Raytracing tier 1.2"), so it names the new members here instead of in the headers.

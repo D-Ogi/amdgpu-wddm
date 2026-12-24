@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Clang commands for the kernel-mode driver, made from the cl.exe commands of its build.
 
 driver/kmd/build.ps1 writes compile_commands.json with the exact cl.exe command of every translation unit. The

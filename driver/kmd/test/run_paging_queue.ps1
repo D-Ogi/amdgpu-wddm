@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\paging-queue",[ValidateSet('','--late-slot-release','--drop-quota','--drop-requeue','--flat-paging-budget')][string]$Mutation='',[switch]$ExpectFailure)
 # The paging queue host test (experiments/E27-m9-inference/generate-paging-queue-test.py) against this tree:
 # the actual drain, requeue, watchdog, stop drain and admission, with the real private-record parser.

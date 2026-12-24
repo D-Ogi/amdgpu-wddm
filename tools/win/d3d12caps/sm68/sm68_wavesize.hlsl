@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d12sm68, shader model 6.8 test: the WaveSize range attribute (min 32, max 64), which SM 6.8 requires. The driver
 // picks a wave size inside the range; the test reads it back and checks every lane against it.
 // Word for thread i: lanes | (active lanes << 8) | (lane index << 16) | (i << 24). Expected: lanes 32 or 64 and the

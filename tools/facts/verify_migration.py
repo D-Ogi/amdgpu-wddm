@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Proof that the migration lost nothing: the old table-based facts.md against docs/facts/data/.
 
     python tools/facts/verify_migration.py [--rev 43f186b3]     (old file read from git)

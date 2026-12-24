@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // engine-ddi: the D3D12 adapter of the ENGINE LAYOUT form of shared resources (BD-373). The wire form, its shape rule
 // and THE match rule are in driver/contract/bc250_shared_resource.h, the BC2A check in
 // driver/contract/bc250_shared_resource_alloc.h. This adapter reads a received record with them, makes the record of

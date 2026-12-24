@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Synthetic MMIO for the production ModesetPrepareInherited body. No test
 // supplies its verdict: the production reader, allow-list and classifier run.
 static ULONG pipeRegisters[0x80000/4];

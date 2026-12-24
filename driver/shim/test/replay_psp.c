@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host test of the PSP path (driver/shim/bc250_psp.c over the imported psp_v11_0_8.c).

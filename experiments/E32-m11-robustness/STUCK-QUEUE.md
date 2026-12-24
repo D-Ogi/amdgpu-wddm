@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M11 deliberate stuck-queue procedure
 
 Status: host preparation only; NOT executed on unit A.

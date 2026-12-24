@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The driver package's own settings against the release defaults table (BD-091).
 
     python inf_gates.py [--inf <bc250kmd.inf>] [--defaults <registry-defaults.json>] [--out <dir>]

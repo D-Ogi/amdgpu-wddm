@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // COM entry points for the encoder transform.
 //
 // There is deliberately no DllRegisterServer: a display driver package registers its MFT from the

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: MIT */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/contract/bc250_shared_resource_alloc.h - the BC2A allocation blob of a shared resource in the ENGINE LAYOUT
  * form (bc250_shared_resource.h): its one writer and the opener's check of it. A header of its own because it needs

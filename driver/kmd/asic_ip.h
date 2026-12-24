@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The IP versions of the AMD GPUs that this driver knows, by PCI id. Pure data and a lookup, no hardware access, so
  * the host tests (queue_reset_test.c, power_loss_test.c) read the same table as the driver.

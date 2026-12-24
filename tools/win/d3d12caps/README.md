@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # D3D12 capability dump
 
 `amdgpu_wddm_d3d12caps.exe` writes one JSON document with everything a D3D12 application can learn about an

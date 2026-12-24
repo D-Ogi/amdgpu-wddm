@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\dcn-flip",[string]$Source='',[ValidateSet('','PendingOnly','AddressOnly','BoundAtStart','OverrunUncounted','PollAfterStall','PendingArmIgnored','SourceAddressLogs','BridgeProofIgnored','BridgeExtentIgnored','BridgeCurrentUnsafe','BridgeRetirePostStall','BridgeRetirePostDeadline','BridgeRetireAtDirql','BridgeRetireOneFrame','BridgeRetireOld30ms','BridgeAdoptIgnored','CursorPlaneLost','IpRowIgnored','ImmediateGuardDropped')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path

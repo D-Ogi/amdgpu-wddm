@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract actual pre-dispatch UMD validation; link the real BC2S parser.
 This tests malformed-input status only; hardware submission is deliberately absent.
 Usage: python generate-virtual-rejection-test.py WDDM_SOURCE OUTPUT_C

@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E13 on the probe (Alpine from the diagnostic stick, boot entry "shell only": amdgpu blacklisted, nothing has touched
 # the GPU). One phase per call, everything into /tmp/e13 (RAM) and echoed to stdout, so the PC has it as it happens.
 #

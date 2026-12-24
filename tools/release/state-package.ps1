@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compare the package's immutable state bytes with its compiled CLI contract.
 # The CLI catalog operation reads no installed driver, service or registry.
 function Test-DriverStatePackage {

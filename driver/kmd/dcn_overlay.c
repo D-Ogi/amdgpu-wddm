@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // PROVENANCE: Linux amdgpu DC, MIT, revision 7d0a66e4bb9081d75c82ec4957c50034cb0ea449.
 // Compose the existing imported preparation adapters, without hardware access.

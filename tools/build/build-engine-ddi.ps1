@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and checks driver/umd/d3d12/engine-ddi on the development PC. Nothing here touches unit A.
 #
 #   0. Engine ABI pin: bc250_vkd3d_engine.h is included by path from the vkd3d-proton fork checkout (-EngineSource,

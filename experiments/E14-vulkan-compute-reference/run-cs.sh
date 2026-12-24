@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E14/cs: capture the PM4 command stream RADV submits for ONE compute dispatch.
 # POSIX sh, busybox compatible, runs on the lab. Everything under /tmp/e14/cs, which is RAM.
 #

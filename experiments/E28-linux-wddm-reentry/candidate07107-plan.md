@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M343 - Isolate RLC busy transition during teardown
 
 M342 proves busy clear after GFX halt but set after whole teardown.107adds existing read-only RLC observations after GFX memory release, beforePSPunload, afterTMRdestroy, afterPSPringstop and afterGARTstop. These are diagnostic reads/logs; no MMIOwrites, recovery predicates, delays or reset sequence changes.

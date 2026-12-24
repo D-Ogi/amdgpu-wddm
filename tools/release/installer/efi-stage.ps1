@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # EFI stage management for the BC-250 installer (docs/design/efi-stage-management.md).
 # Windows PowerShell 5.1 syntax only; pure ASCII.
 #
@@ -275,6 +277,9 @@ function Get-EfiStagePayload {
     if (Test-Path -LiteralPath $kekPath -PathType Leaf) { $payload.KekEslPath = $kekPath }
     if (Test-Path -LiteralPath $dbPath -PathType Leaf) { $payload.DbEslPath = $dbPath }
     if (Test-Path -LiteralPath $dbxPath -PathType Leaf) { $payload.DbxEslPath = $dbxPath }
+    # The additional terms of the loader travel with it: they are a file of the kit, and the stage
+    # write refuses a kit whose terms are missing or are not the text.
+    $payload.TermsFilePath = [AmdgpuWddm.EfiStage]::TermsFileInKit($dir)
     $cipFiles = @(Get-ChildItem -LiteralPath $dir -Filter '{*}.cip' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     if ($cipFiles.Count -eq 1) {
         $payload.CksPolicyPath = $cipFiles[0].FullName

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Pure-C BC-250 ABL extended-CMOS UMA split helper (ports 0x72/0x73, indices 0x90..0xAB).
  *

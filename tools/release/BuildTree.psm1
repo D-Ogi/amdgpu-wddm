@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The build-tree machinery that rebuild-check.ps1 and build-release-set.ps1 share: a tree of a commit with its submodules
 # from the checkout's own module repositories (no network), the listed paths of a pinned input, and the argument

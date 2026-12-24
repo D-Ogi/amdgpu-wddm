@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * crt_setjmp and crt_longjmp (crt.h) for the x64 calling convention of UEFI and Windows: the first argument is in
  * rcx, the second in rdx. The callee-saved registers are rbx, rbp, rdi, rsi, r12-r15 and xmm6-xmm15. The slots of

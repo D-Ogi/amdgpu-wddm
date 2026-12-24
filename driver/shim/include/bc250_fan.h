@@ -1,5 +1,6 @@
-#include "bc250_board_envelope.h"
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+#include "bc250_board_envelope.h"
 /*
  * BC-250 case fan control (Part B of bc250-win docs/archive/design/fan.md). Pure policy: no OS call, no lock of its
  * own, no time source. The miniport (driver/kmd/fan.c) owns the gate, the timers, the escape and the exit paths, and

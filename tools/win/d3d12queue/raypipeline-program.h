@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Library of the ray pipeline variant (interactive-raypipeline.h): a DXIL library container (lib_6_3) with the
 // exports raygen, miss and closest, without a root signature, signed by dxil.dll. Copied unchanged below this
 // comment from the output of dxc from the Windows SDK 10.0.26100

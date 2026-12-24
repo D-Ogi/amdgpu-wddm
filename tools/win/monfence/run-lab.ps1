@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # run-lab.ps1 - one bounded monfence run on the lab, with the KMD's own instruments read before and after.
 #
 # Runs ON THE TARGET (Windows PowerShell 5.1, elevated SSH session, session 0), for example

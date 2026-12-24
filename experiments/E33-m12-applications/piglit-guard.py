@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run upstream piglit serially; retain its oracle and stop before the next case on failure."""
 import json, os, sys, time, subprocess, re, urllib.request
 from pathlib import Path

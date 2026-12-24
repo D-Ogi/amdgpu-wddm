@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One-off migration of the table-based docs/facts.md (main 43f186b3) into docs/facts/data/*.yaml.
 
 Kept for provenance and for verify_migration.py, which reuses its row parser. Run once:

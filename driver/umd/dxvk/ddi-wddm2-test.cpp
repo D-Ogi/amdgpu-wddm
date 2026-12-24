@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // WDDM 2.0 D3D11 interface of an FL12 adapter: negotiation, the device and DXGI 1.4 tables, the sparse
 // policy's hold on FL12, and the converting and tiled entries on an owner without an engine (no GPU).
 #include "ddi-wddm2.h"

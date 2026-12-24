@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # bc250d3d_router.dll - the D3D10/D3D11 UMD router
 
 The registered D3D10/D3D11 user-mode driver of unit A (`UserModeDriverName` entries 1 and 2) is this router, not a

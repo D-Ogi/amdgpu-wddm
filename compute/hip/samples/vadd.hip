@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // vadd.hip - a normal HIP program, built with clang against our own hip_runtime.h and our own
 // import library amdhip64.lib. It is the end-to-end test of layer 2: the fat binary of this
 // program registers itself with our DLL before main() runs, and the kernel starts through

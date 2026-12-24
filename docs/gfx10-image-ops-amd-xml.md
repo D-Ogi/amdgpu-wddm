@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GFX10 image instructions that only AMD's ISA XML describes
 
 AMD documentation, transcribed 2026-10-10. **Nothing on this page is a measurement on unit A.** When the gfx1013

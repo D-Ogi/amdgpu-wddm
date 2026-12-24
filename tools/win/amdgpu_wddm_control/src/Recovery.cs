@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The driver's start and recovery states and the five safe actions on them, as pure functions over one snapshot:
 // what each state means in plain English, the one action recommended for it, and for every action either a refusal
 // or the exact registry writes it makes. The window, the dry run (--action X --dry-run) and the elevated helper

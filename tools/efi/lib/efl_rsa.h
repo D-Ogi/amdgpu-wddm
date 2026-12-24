@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * RSA signature verification, RSASSA-PKCS1-v1_5 with SHA-256 (RFC 8017, section 8.2.2, with the EMSA-PKCS1-v1_5
  * encoding of section 9.2). Public key operation only: this code holds no private key and has no signing

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The core unlock as a module of the BC-250 stage (docs/archive/design/efi-core-unlock.md,
  * docs/design/efi-resident-stage.md). It enables the two CPU cores that the BC-250 is sold without, and then

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of dcn_scale.c: the scaler math of a smaller source mode on the native timing, the pipe precondition,
 // and the register sequence against a register file of pipe 0 (display modes, stage A). Built with no WDK header
 // by run_modeset.ps1.

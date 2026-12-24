@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Library,[Parameter(Mandatory=$true)][string]$WorkDir,[switch]$ExpectFailures)
 $ErrorActionPreference='Stop'
 . $Library

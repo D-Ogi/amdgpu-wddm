@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
 set TEMP=P:\BC-250\scratch\tmp

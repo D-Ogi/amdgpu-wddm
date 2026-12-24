@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Does the logon window task give the person a console window? (fact M899; on 2026-10-14 a console window came
 # up with the start window). Windows PowerShell 5.1, over ssh (elevated, session 0), bounded to three minutes:
 #

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The class of an experiment switch, and the one rule that decides which build honours a name.
 //
 // Each application shell reads a list of switch names. The D3D12 shell does it in ddi-trace.h, and the D3D11

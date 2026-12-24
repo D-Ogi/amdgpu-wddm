@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Direct3D 11 host side of the encoder's GPU half.
 //
 // Everything runs as compute on the device the client gave us through IMFDXGIDeviceManager, which on

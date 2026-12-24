@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of the WDDM level of a start (wddm_level.h, ADR 0019 stage B4, BD-307). The rule is a pure function
  * of the stored WddmVersionCap setting, the catalog default, DXGKRNL_INTERFACE.Version and the OS build, so every
  * case runs here with made-up inputs in place of dxgkrnl and the state store.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The label layout rule of fact M898, held for every window of the application by --smoke-labels in the build.
 //
 // Label.OnTextChanged calls Label.AdjustSize. With AutoSize off, and no Anchor that ties both sides of an axis, it

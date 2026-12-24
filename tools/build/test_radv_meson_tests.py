@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The rule of radv_meson_tests.py (BD-567): every selected RADV host test builds, runs and passes.
 
 The negative controls are the shape of BD-567 (31 selected tests, 6 programs that did not build, ninja exit 1, the

@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; The stand-in for AMD's hipBLASLt in test_blaslt_front (blaslt_fake_amd.cpp), under the name that
 ; the attach step gives AMD's DLL.
 LIBRARY libhipblaslt_amd.dll

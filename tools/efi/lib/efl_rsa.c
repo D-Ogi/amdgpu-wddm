@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * RSA signature verification (efl_rsa.h). The modular exponentiation is a square-and-multiply over Montgomery
  * multiplication with 32-bit limbs. The values here are public (a signature, a public key), so the code does not

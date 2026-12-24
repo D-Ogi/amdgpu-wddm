@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the command-buffer walk of DxgkDdiRenderGdi (driver\kmd\gdi_walk.c), against an
 # inaccessible page. It compiles the production walk as it is, with no copy of the code and no
 # second version of the WDK types: the GDI block of the WDK's own shared\d3dkmddi.h is sliced out

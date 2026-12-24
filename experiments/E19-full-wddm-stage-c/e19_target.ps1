@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E19 on the target (M7 stage C; E18's script plus -Engines and E15's gart/psp/ih/gfx/fence phases), one phase per call,
 # everything logged under <Package>\out. Runs elevated (SSH session). No GPU register is touched by any phase here
 # except `sweep`, which is the read-only witness.

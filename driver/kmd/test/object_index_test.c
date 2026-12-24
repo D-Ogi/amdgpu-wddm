@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of driver/kmd/object_index.h, the adapter's O(1) object membership index (wddm.c).
 // Insert, find, remove at the head, middle and tail of one chain, keys that are not indexed (some of them
 // unmapped: a lookup that read through its key would fault here), miss accounting, a bulk run at the

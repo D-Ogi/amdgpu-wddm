@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([switch]$Uninstall)
 # LAB (elevated, through target.py ps): installs or removes the BD-051 sshd watch (sshd-watch.ps1) on unit A.
 # Install: push sshd-watch.ps1 and scripts\sshd-stall-forensics.ps1 to C:\BC250\tmp first. This script copies them

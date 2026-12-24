@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile MPO member probes against real WDK headers at three DDI versions.
 
 Header availability is not OS feature negotiation, hardware support or HLK

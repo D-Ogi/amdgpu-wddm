@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # CPU-only tests; callbacks operate on an in-memory block, never hardware.
 param([Parameter(Mandatory)][string]$Root, [string]$Out = "$Root\scratch\uma-windows\host",
       [ValidateSet("none","write-range","mapping")][string]$Mutation = "none")

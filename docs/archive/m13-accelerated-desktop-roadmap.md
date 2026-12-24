@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M13: accelerated Windows desktop
 
 Planning checkpoint: 2026-09-24. Parent: [main roadmap](00-goal-and-roadmap.md), [ADR 0009](adr/0009-native-d3d-umd-is-a-goal.md). This document defines work and acceptance tests. Measurements and their evidence remain in [facts.md](facts.md), especially M138-M139 and M145-M149.

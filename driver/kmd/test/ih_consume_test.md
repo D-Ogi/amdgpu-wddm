@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # IH consumer empty-interrupt rearm control
 
 Run `powershell -File driver/kmd/test/run_ih_consume.ps1` from the repository.

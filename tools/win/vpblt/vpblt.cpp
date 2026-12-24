@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // vpblt: a picture check of the D3D11 video processor (BD-223). It blits colour-bar patterns through
 // ID3D11VideoContext::VideoProcessorBlt, reads the result back and compares the centre of each bar with a
 // reference that it computes itself from ITU-R BT.601 and BT.709 (Kr/Kb, studio and full range). It uses only the

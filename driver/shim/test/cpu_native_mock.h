@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the REAL driver/kmd/cpu.c on the host: run_cpu.ps1 replaces its #include "bc250kmd.h" with this
  * header. Only the Windows kernel primitives and the one mailbox owner below it are replaced, so the binding
  * under test is the one that ships and not a copy of it. The same pattern as smu_native_mock.h, hwmon_native_mock.h

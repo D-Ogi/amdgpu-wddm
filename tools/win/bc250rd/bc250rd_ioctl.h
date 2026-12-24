@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Interface between bc250rd.sys and its command line tool. Read-only towards the GPU by construction:
 // there is no IOCTL that writes to it.
 #pragma once

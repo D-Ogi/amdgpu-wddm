@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract production VRAM geometry/capability code for CPU-only contract tests."""
 from pathlib import Path
 import argparse

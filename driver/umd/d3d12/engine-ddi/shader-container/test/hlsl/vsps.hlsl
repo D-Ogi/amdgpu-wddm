@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // VS/PS pair for the container reconstruction test. The vertex inputs and the varyings sit on different
 // registers with different masks; fxc packs several varyings into shared registers. System values:
 // SV_VertexID, SV_InstanceID, SV_Position (not the first varying), SV_IsFrontFace, SV_Target0, 1 and 3.

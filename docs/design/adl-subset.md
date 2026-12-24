@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Open ADL subset for AMD AGS
 
 Revision of 2026-12-14: 47d8f3198 removed this page. It is back because `driver/umd/adl/adl-abi.h` refers to

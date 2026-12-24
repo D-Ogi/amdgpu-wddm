@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """C62 open-loop identification fit (ident/fan*.txt from c62-ident.ps1): the reproducer.
 
 The copy in evidence/windows/2026-10-07-c62-ident/ident/ident-fit.py is the program of the round, and it stays

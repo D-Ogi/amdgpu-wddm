@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250d3d_router.dll (driver/umd/router: the desktop route, the AppRouter application policy and the
 # M15.14 D3D11_1 front) and its host-test binaries: five UMD doubles (fake-*.dll) and test-router.exe.
 # test-umd-router.ps1 runs the host gate on the output.

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Application-specific driver state (DDI 0113; DirectX-Specs Application_Specific_Driver_State_v0_07.md): the
 // blob that a capture tool such as PIX reads from a device with GetApplicationSpecificDriverState and gives back to
 // the runtime at replay with SetApplicationSpecificDriverState. The runtime then hands it to the driver through

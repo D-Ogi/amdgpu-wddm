@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Explicit bridge owned by the new engine. A legacy engine never runs its install
 # phase after restoration: it would rewrite the state which this bridge preserves.
 # A rollback starts only from a completed schema 2 installation (driver_state phase acknowledged). Returns $null, or the

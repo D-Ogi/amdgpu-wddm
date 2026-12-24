@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* kmt_device.h - the Windows half of bc250hsa: the device structure that kmt_device.c,
  * kmt_memory.c and submit.c share.
  *

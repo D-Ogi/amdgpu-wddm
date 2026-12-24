@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The facts that the open ADL subset reports: one snapshot of the adapters that run our kernel-mode driver, their
 // display sources and their active displays. adl-discover.cpp fills it from the operating system; the exported
 // functions (adl-main.cpp) only translate it into ADL structures. The test build can replace the discovery with a

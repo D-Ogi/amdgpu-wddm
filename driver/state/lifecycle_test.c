@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Real state_kernel.c and state_transaction.c share one bounded registry model.
 // Only ACL helpers run in Windows; no installed registry, SCM, GPU or threads.
 #define WIN32_LEAN_AND_MEAN

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Program of the ray query variant (interactive-rayquery.h), compiled with dxc into rayquery-program.h; the command
 // is recorded at the top of that file. The body is that of engine-ddi's fixture-rayquery.hlsl, so client and harness
 // trace the same rays. One orthographic ray per texel of an 8x8 grid, from z = -1 toward +z; 1 for a hit, 2 for a

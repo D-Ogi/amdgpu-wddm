@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\umd_caps.c: the bytes QueryAdapterInfo will hand a UMD.
 #
 #   pwsh driver\kmd\test\run_umd_caps.ps1

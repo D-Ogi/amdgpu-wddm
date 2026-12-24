@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Refuse submission symbols which do not match the driver's RSDS identity."""
 import argparse
 from pathlib import Path

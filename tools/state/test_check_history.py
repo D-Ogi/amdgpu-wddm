@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The state-history gate (check_history.py) on small git repositories made from the catalogs of this tree.
 
 Positive: the tags of the earlier releases hold the tester.32 and tester.33 catalogs, and driver/state/history holds

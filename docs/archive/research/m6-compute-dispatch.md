@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gfx10 compute dispatch: libdrm reference transcription for BC-250 (Cyan Skillfish, GC 10.1.3)
 
 Milestone M6 research note. Target: run a compute dispatch from a kernel-owned MEC compute

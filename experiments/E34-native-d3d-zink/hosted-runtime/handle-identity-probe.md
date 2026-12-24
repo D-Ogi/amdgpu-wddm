@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded WDDM2 allocation identity probe
 
 Hypothesis: the WDDM2 AcquireHandleData callback resolves the allocation at open

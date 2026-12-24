@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tools/build
 
 Recipe scripts for the parts of the driver stack that are not built by `driver/kmd/build.ps1`: LLVM, the

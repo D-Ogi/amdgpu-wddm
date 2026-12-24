@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The installer receipt establishes backup provenance. Only the system worker
 // may create the protected files; StartDevice waits for that worker to exit.
 #include "bc250kmd.h"

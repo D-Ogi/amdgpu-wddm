@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The real ModesetCommit body runs below. A scaler transaction here is an
 // observed failure, not an emulation of successful hardware programming.
 typedef long LONG;

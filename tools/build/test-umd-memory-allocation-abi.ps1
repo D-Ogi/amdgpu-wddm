@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$MesaSource, [string]$OutputDir, [string]$VsInstall,
       [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
       [ValidateSet('clang-cl', 'msvc')][string]$Compiler = 'clang-cl', [string]$MsvcReason = '')

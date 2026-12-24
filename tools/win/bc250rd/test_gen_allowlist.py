@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run: python -m unittest discover -s tools/win/bc250rd
 
 The allow-list generator must never put the UVD/VCN window into the driver's table. VCN 2.0.3 is

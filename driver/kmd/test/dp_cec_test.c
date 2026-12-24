@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for pure HDMI-CEC tunneling over DP AUX protocol (driver/shim/bc250_dp_cec.c).
 #include <stdio.h>
 #include <string.h>

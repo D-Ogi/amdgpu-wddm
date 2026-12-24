@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate: every .ps1 in -Directory parses under the running PowerShell. build-release.ps1 and test-dryrun.ps1 run it
 # with Windows PowerShell 5.1 (System32\WindowsPowerShell\v1.0\powershell.exe), the version a tester has.
 param([Parameter(Mandatory)][string]$Directory)

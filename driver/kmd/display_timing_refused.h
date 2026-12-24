@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GitHub #38 (BD-122): a refused inherited timing names its registers in the ring and in the start record, so a
 // tester's Code 43 shows which rule of DisplayDecodeTiming refused (OTG0 not enabled, pixel clock not on DP_DTO0,
 // active size not the POST size, zero clock) and whether the firmware drove OTG1 instead. Read only: the reads

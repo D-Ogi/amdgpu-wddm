@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E38: registered ICD baseline promotion (9C40083C to 93B1D1FD)
 
 Question: can the registered Vulkan ICD on unit A move off the pre-M496 build (DXGI loaded by module

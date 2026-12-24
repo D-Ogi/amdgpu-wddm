@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DCN201 requestor and single-output dentist programming. No floating arithmetic.
 #pragma once
 #include "../kmd/display_io.h"

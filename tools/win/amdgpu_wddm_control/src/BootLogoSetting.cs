@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The picture on the start screen: the driver draws the mascot into the firmware's framebuffer while Windows
 // starts, so the start screen is not only a spinning ring on black. The switch is the setting BootLogo of the
 // driver state (driver/state/catalog.json), which DisplayDrawBootLogo reads (driver/kmd/display.c).

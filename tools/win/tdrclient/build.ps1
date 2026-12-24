@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250tdr.exe (README.md) with clang-cl from the workspace LLVM, against the SDK NuGet packages under
 # -Kits. No fallback: the compiler is named by path and must exist.
 #

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 /*
  * The few shim entry points that cannot be macros. Everything here is backend-independent: the
  * register traffic itself goes to bc250_shim_rreg / bc250_shim_wreg, which a backend provides

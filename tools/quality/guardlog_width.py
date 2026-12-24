@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Worst-case width of every GuardLog format against the driver log ring's line.
 
     python guardlog_width.py [--kmd <dir>] [--baseline <file>] [--limit 159] [--out <dir>]

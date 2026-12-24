@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # bd167probe - the register escape of the release and lab flavours (BD-167 fix 9)
 
 BD-167 removed the raw register escapes from the release KMD: `BC250_ESCAPE_READ_REG` and

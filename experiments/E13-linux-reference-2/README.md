@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E13: second Linux reference session on unit A (wishlist L3, L4, L5, L7, L8, L9, L10, L11, L13, L15; L6 last)
 
 State: **run on 2026-09-21, three boots.** H1 to H4 hold; one step hung the machine (facts M40, M41, M42).

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate lists.json for regs2.py from the witness read list (tools/win/bc250rd/reglist.txt, itself generated through
 tools/regcalc): named registers only, no offset is typed here. Names that are not on the read list are refused.
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Name the amdgpu_dc_wreg/rreg lines of a flip trace with regcalc (DMU header), and print the writes
 # around every write of a HUBPREQ surface address or an OTG master update lock.
 # BC250_ROOT is the workspace root, by default the parent directory of this repository.

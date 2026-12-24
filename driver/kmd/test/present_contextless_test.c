@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of present_contextless.h (BD-403): from which WDDM level the adapter reports
  * DXGK_DRIVERCAPS.MiscCaps.SupportContextlessPresent, and what DxgkDdiPresent does with a call that has no context.
  *

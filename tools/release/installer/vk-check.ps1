@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Vulkan check of the installer's verify phase, run in its own powershell.exe so that a failing ICD cannot end the
 # installer. Creates a Vulkan 1.0 instance through the system loader (vulkan-1.dll), lists the physical devices
 # and prints one line per device: "device 0x<vendor>:0x<device> <name>". Prints "SKIP ..." when Windows has no

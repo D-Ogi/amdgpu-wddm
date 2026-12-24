@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-188 D-2: a retained way down that fails while the bus really takes the power.
  * Pure decisions, no hardware access, so driver/kmd/test/power_loss_test.c checks them on the host.

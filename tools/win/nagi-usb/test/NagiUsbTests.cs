@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Offline host unit tests for tools/win/nagi-usb/NagiUsb.cs (positive and negative controls).
 // Compiled with csc /warnaserror+ against tools/release/installer/EfiStage.cs and tools/win/nagi-usb/NagiUsb.cs.
 using System;
@@ -18,6 +20,16 @@ static class NagiUsbTests
 {
     static int _passed;
     static int _failed;
+
+    // The text of LICENSE-EFI-TPM.md, which the planner compares with its hash. The runner names the
+    // file of the repository in NAGI_TERMS_FILE; without it a kit of a test cannot be built.
+    static byte[] TermsBytes()
+    {
+        string path = Environment.GetEnvironmentVariable("NAGI_TERMS_FILE");
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            throw new InvalidOperationException("NAGI_TERMS_FILE does not name LICENSE-EFI-TPM.md of the repository");
+        return File.ReadAllBytes(path);
+    }
 
     static void Check(bool cond, string name)
     {
@@ -53,8 +65,12 @@ static class NagiUsbTests
         string db = Path.Combine(dir, "db.esl");
         string dbx = Path.Combine(dir, "dbx.esl");
         string cip = Path.Combine(dir, cksName);
+        // Every kit carries the additional terms of the loader beside it. A kit of a
+        // test holds its own copy, because the planner refuses a kit without them.
+        string terms = Path.Combine(dir, EfiStageConstants.TermsFileName);
 
         File.WriteAllBytes(stage, Encoding.ASCII.GetBytes("FAKE_SIGNED_STAGE_BINARY"));
+        File.WriteAllBytes(terms, TermsBytes());
         File.WriteAllBytes(pk, dbEslBytes);
         File.WriteAllBytes(kek, dbEslBytes);
         File.WriteAllBytes(db, dbEslBytes);
@@ -62,6 +78,8 @@ static class NagiUsbTests
         for (int i = 0; i < dbxLen; i++) dbxData[i] = (byte)(0xA0 + (i & 0x0F));
         File.WriteAllBytes(dbx, dbxData);
         File.WriteAllBytes(cip, Encoding.ASCII.GetBytes("SIGNED_CKS_POLICY_BYTES"));
+        // Every kit carries the table of what is in it, which a stick of the kit alone takes to its root.
+        File.WriteAllText(Path.Combine(dir, "CONTENTS.md"), "# What is in this kit\r\n");
 
         return new EfiStagePayload
         {
@@ -72,7 +90,8 @@ static class NagiUsbTests
             DbEslPath = db,
             DbxEslPath = dbx,
             CksPolicyPath = cip,
-            CksPolicyFileName = cksName
+            CksPolicyFileName = cksName,
+            TermsFilePath = terms
         };
     }
 
@@ -459,8 +478,9 @@ static class NagiUsbTests
         Check(planWim.ManifestJson.Contains("bc250-stage.efi") &&
               planWim.ManifestJson.Contains("bc250-stage.cfg") &&
               planWim.ManifestJson.Contains("bc250-stage.json") &&
+              planWim.ManifestJson.Contains(EfiStageConstants.TermsFileName) &&
               planWim.ManifestJson.Contains(NagiUsbConstants.DefaultCksPolicyFileName),
-              "nagi-usb.json manifest contains stage, cfg, metadata, and CKS policy");
+              "nagi-usb.json manifest contains stage, cfg, metadata, the additional terms, and CKS policy");
 
         var planEsdBig = NagiUsbPlanner.BuildPlan(
             MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Esd, 4500000000UL, true, "Windows 11 Enterprise"), payload, false);
@@ -500,6 +520,48 @@ static class NagiUsbTests
         var planBadCks = NagiUsbPlanner.BuildPlan(
             MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Wim, 3000000000UL, true, "Windows 11 Pro"), badCksPayload, false);
         Check(!planBadCks.Ok && planBadCks.RefusalCode == "efi-cks-missing", "malformed CKS filename refused");
+
+        // A kit whose additional terms are nowhere: the stick would hand the loader on without the file that
+        // the terms of the loader ask for, so the build is refused before any write.
+        var noTermsPayload = MakeSyntheticPayload(Path.Combine(tmpDir, "kit-noterms"), dbEsl, 76, NagiUsbConstants.DefaultCksPolicyFileName);
+        File.Delete(noTermsPayload.TermsFilePath);
+        noTermsPayload.TermsFilePath = null;
+        var planNoTerms = NagiUsbPlanner.BuildPlan(
+            MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Wim, 3000000000UL, true, "Windows 11 Pro"), noTermsPayload, false);
+        Check(!planNoTerms.Ok && planNoTerms.RefusalCode == "efi-kit-missing" &&
+              planNoTerms.Refusal.Contains(EfiStageConstants.TermsFileName),
+            "EFI kit without " + EfiStageConstants.TermsFileName + " refused");
+
+        var goneTermsPayload = MakeSyntheticPayload(Path.Combine(tmpDir, "kit-goneterms"), dbEsl, 76, NagiUsbConstants.DefaultCksPolicyFileName);
+        File.Delete(goneTermsPayload.TermsFilePath);
+        var planGoneTerms = NagiUsbPlanner.BuildPlan(
+            MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Wim, 3000000000UL, true, "Windows 11 Pro"), goneTermsPayload, false);
+        Check(!planGoneTerms.Ok && planGoneTerms.RefusalCode == "efi-kit-missing",
+            "a path to additional terms that no file answers is refused");
+
+        // A file with the name of the terms and a title alone: a reader of the stick would get no terms,
+        // so the bytes are compared with the text that this release carries.
+        var stubTermsPayload = MakeSyntheticPayload(Path.Combine(tmpDir, "kit-stubterms"), dbEsl, 76, NagiUsbConstants.DefaultCksPolicyFileName);
+        File.WriteAllText(stubTermsPayload.TermsFilePath, "# Additional terms\r\n");
+        var planStubTerms = NagiUsbPlanner.BuildPlan(
+            MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Wim, 3000000000UL, true, "Windows 11 Pro"), stubTermsPayload, false);
+        Check(!planStubTerms.Ok && planStubTerms.RefusalCode == "efi-kit-missing" &&
+              planStubTerms.Refusal.Contains("not the text"),
+            "a title in place of the additional terms is refused");
+
+        // The same text with the line endings of a checkout on Linux passes.
+        var lfTermsPayload = MakeSyntheticPayload(Path.Combine(tmpDir, "kit-lfterms"), dbEsl, 76, NagiUsbConstants.DefaultCksPolicyFileName);
+        File.WriteAllBytes(lfTermsPayload.TermsFilePath,
+            Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(TermsBytes()).Replace("\r\n", "\n")));
+        var planLfTerms = NagiUsbPlanner.BuildPlan(
+            MakeUsb(2, 32UL), MakeIso(NagiUsbImageKind.Wim, 3000000000UL, true, "Windows 11 Pro"), lfTermsPayload, false);
+        Check(planLfTerms.Ok, "the additional terms with LF line endings are accepted");
+
+        // The positive control of the same rule: the plan says that the file goes next to the loader.
+        bool saysTerms = false;
+        for (int i = 0; i < planWim.Steps.Count; i++)
+            if (planWim.Steps[i].Contains(EfiStageConstants.TermsFileName)) saysTerms = true;
+        Check(saysTerms, "the plan writes " + EfiStageConstants.TermsFileName + " next to the loader");
     }
 
     static int Main(string[] args)

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * The interrupt ring. See include/bc250_ih.h for what this is, what runs in a DPC and what is

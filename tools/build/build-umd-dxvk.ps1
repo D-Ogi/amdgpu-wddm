@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # -Lab builds the lab flavour (BD-167): the shell also reads AMDGPU_WDDM_D3D11_EXPERIMENT from the environment.
 # Without it the shell is the release flavour, which has no lookup of that name (ddi-experiment.h).
 param([Parameter(Mandatory)][string]$DxvkSource, [string]$OutputDir, [string]$VsInstall, [ValidateSet('x64', 'x86')][string]$Arch = 'x64', [string]$EnginePath, [string]$IcdPath,

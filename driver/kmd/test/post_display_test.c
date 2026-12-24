@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual-source restore plus CPU writes. Does not trigger a bugcheck or prove
 // hardware idle/reset; models the already-running single DCN pipe only.
 #include <stdio.h>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Find the label layout of fact M898 in the repository's WinForms code: a Label with a Dock and AutoSize off.
 
 Label.OnTextChanged calls Label.AdjustSize. With AutoSize off it sets the size the program asked for, which for a

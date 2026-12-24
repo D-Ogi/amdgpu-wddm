@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Calibrated GPU work for the frame-loop client. Every thread folds one 32-bit accumulator `iterations` times
 // and stores the result, so neither the loop nor the store can be removed: the trip count arrives in root
 // constants, the fold is a dependent chain, and the stored value depends on every iteration.

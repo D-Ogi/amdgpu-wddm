@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit tests for EFI stage management in the Installer (docs/design/efi-stage-management.md).
 # Runs 100% offline under Windows PowerShell 5.1 with fake ESP directories, fake BCD store, fake UEFI firmware
 # variables, fake TPM servicer witness, and fake BitLocker state. Never writes to the real ESP, BCD, BIOS, or NVRAM.
@@ -67,10 +69,55 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $keysDir 'KEK.auth'), [Text.Encoding]::ASCII.GetBytes('AUTH-KEK-PROJECT+MS'))
     [IO.File]::WriteAllBytes((Join-Path $keysDir 'PK.auth'), [Text.Encoding]::ASCII.GetBytes('AUTH-PK'))
 
+    # The additional terms of the loader belong in the kit: the staging refuses a kit without them,
+    # so the fake kit carries the text. It comes from the package that holds this installer, or
+    # from the repository when the test runs on the repository.
+    $termsSource = @((Join-Path $Installer '..\LICENSE-EFI-TPM.md'), (Join-Path $PSScriptRoot '..\..\LICENSE-EFI-TPM.md')) |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if (-not $termsSource) { throw 'LICENSE-EFI-TPM.md was not found beside the installer or in the repository' }
+    $srcTerms = Join-Path $pkgDir 'LICENSE-EFI-TPM.md'
+    Copy-Item -LiteralPath $termsSource -Destination $srcTerms -Force
+
     $payload = Get-EfiStagePayload -EfiStageDir $pkgDir
     $payload.Version = '0.7.250-test.1'
     $payload.StageSha256 = [AmdgpuWddm.EfiStage]::Sha256File($srcStage)
     Check ($null -ne $payload -and $payload.DbEslPath -eq $srcDb -and $payload.DbxEslPath -eq $srcDbx) 'Get-EfiStagePayload loads stage and databases'
+    Check ($payload.TermsFilePath -eq $srcTerms) 'Get-EfiStagePayload finds the additional terms in the kit'
+
+    # The terms come from the kit and from no other place. A copy in the root of a package, above a kit
+    # that holds none, says nothing about the loader of that kit, so the loader does not go to a medium.
+    $cleanPkg = Join-Path $work 'clean-package\files\payload\efi'
+    [void][IO.Directory]::CreateDirectory($cleanPkg)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $cleanPkg 'bc250-stage.efi') -Force
+    Copy-Item -LiteralPath $termsSource -Destination (Join-Path $work 'clean-package\files\LICENSE-EFI-TPM.md') -Force
+    $cleanPayload = Get-EfiStagePayload -EfiStageDir $cleanPkg
+    Check ([string]::IsNullOrEmpty($cleanPayload.TermsFilePath)) 'the terms above a kit are not the terms of that kit'
+    Check ([AmdgpuWddm.EfiStage]::TermsFileInKit((Join-Path $work 'clean-package\files')) -eq
+        (Join-Path $work 'clean-package\files\LICENSE-EFI-TPM.md')) 'the terms of a directory are the file in it'
+
+    # A kit with no terms in it: the loader does not go onto a medium.
+    $bareKit = Join-Path $work 'bare-kit'
+    [void][IO.Directory]::CreateDirectory($bareKit)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $bareKit 'bc250-stage.efi') -Force
+    $barePayload = Get-EfiStagePayload -EfiStageDir $bareKit
+    Check ([string]::IsNullOrEmpty($barePayload.TermsFilePath)) 'a kit without the terms has no terms path'
+    Check (-not [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($barePayload.TermsFilePath)) 'a kit without the terms is refused'
+
+    # A file with the right name and a title alone is not the terms.
+    $stubKit = Join-Path $work 'stub-kit'
+    [void][IO.Directory]::CreateDirectory($stubKit)
+    Copy-Item -LiteralPath $srcStage -Destination (Join-Path $stubKit 'bc250-stage.efi') -Force
+    [IO.File]::WriteAllText((Join-Path $stubKit 'LICENSE-EFI-TPM.md'), "# Additional terms`r`n")
+    $stubPayload = Get-EfiStagePayload -EfiStageDir $stubKit
+    Check ($null -ne $stubPayload.TermsFilePath) 'a file with the name of the terms is found'
+    Check (-not [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($stubPayload.TermsFilePath)) 'a title alone is not the terms'
+
+    # The same text with the line endings of a checkout on Linux is the terms.
+    $lfKit = Join-Path $work 'lf-kit'
+    [void][IO.Directory]::CreateDirectory($lfKit)
+    $lfText = [Text.Encoding]::UTF8.GetString([IO.File]::ReadAllBytes($termsSource)).Replace("`r`n", "`n")
+    [IO.File]::WriteAllBytes((Join-Path $lfKit 'LICENSE-EFI-TPM.md'), [Text.Encoding]::UTF8.GetBytes($lfText))
+    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms((Join-Path $lfKit 'LICENSE-EFI-TPM.md'))) 'the same text with LF line endings is the terms'
 
     $keyPayloads = Get-EfiSecureBootKeyPayloads -KeysDir $keysDir
     Check ($keyPayloads.Count -eq 3) 'Get-EfiSecureBootKeyPayloads loads db, KEK, PK blobs'
@@ -821,6 +868,7 @@ try {
     $f3Payload = New-Object AmdgpuWddm.EfiStagePayload
     $f3Payload.StageFilePath = $f3Stage; $f3Payload.DbEslPath = $payload.DbEslPath; $f3Payload.DbxEslPath = $payload.DbxEslPath
     $f3Payload.Version = '0.7.250-f3.1'
+    $f3Payload.TermsFilePath = $srcTerms
     $fwOff = [AmdgpuWddm.EfiStage]::InspectFirmware((New-FakeFwProvider 'stock'), '', $null, $null, $null)
     $changeSig = New-Object AmdgpuWddm.DelegateSignatureVerifier ([Func[string, AmdgpuWddm.FirmwareSecureBootReading, AmdgpuWddm.StageSignatureCheck]]{
         param($path, $fw)
@@ -849,6 +897,35 @@ try {
         Check $good "ApplyLayer1Files, $($c.name): $(if ($c.ok) { 'staged' } else { 'refused, the old stage stays' }) ($(Get-Outcome $g 'Refusal'); ESP: $espNow)"
     }
 
+    # The inputs of the call are read before the first change of this system. A kit whose additional
+    # terms are a title alone is refused, and BitLocker stays as it was: a refusal leaves no trace.
+    $stubTermsDir = Join-Path $work 'pkg-stub-terms'
+    [void][IO.Directory]::CreateDirectory($stubTermsDir)
+    $stubTermsFile = Join-Path $stubTermsDir 'LICENSE-EFI-TPM.md'
+    [IO.File]::WriteAllText($stubTermsFile, "# Additional terms`r`n")
+    $stubPayloadL1 = New-Object AmdgpuWddm.EfiStagePayload
+    $stubPayloadL1.StageFilePath = $f3Stage; $stubPayloadL1.DbEslPath = $payload.DbEslPath
+    $stubPayloadL1.DbxEslPath = $payload.DbxEslPath; $stubPayloadL1.Version = '0.7.250-stub.1'
+    $stubPayloadL1.TermsFilePath = $stubTermsFile
+    if (Test-Path -LiteralPath $f3Esp) { Remove-Item -LiteralPath $f3Esp -Recurse -Force }
+    [void][IO.Directory]::CreateDirectory((Split-Path $f3EspStage))
+    [IO.File]::WriteAllBytes($f3EspStage, $oldStageBytes)
+    [IO.File]::WriteAllBytes($f3Stage, [Text.Encoding]::ASCII.GetBytes('MZ-NEW-STAGE-F3'))
+    $blTrack.suspends = 0
+    $gStub = Invoke-Guarded { [AmdgpuWddm.EfiStage]::ApplyLayer1Files($f3Esp, $stubPayloadL1, (New-EfiStageOptions), 'gpt-nvme', $false, $true, $blSuspender, '', $fwTrusted, (New-FakeSigVerifier $true $true), $false) }
+    $espAfterStub = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($f3EspStage))
+    Check ($null -eq $gStub.thrown -and -not $gStub.result.Ok -and -not $gStub.result.Mutated `
+        -and $gStub.result.Refusal -match 'does not hold the additional terms' `
+        -and $blTrack.suspends -eq 0 -and $espAfterStub -ceq 'MZ-OLD-STAGE-THAT-STARTS-NOW') `
+        "ApplyLayer1Files refuses a kit whose terms are a title alone before it suspends BitLocker (suspends=$($blTrack.suspends); $(Get-Outcome $gStub 'Refusal'))"
+
+    # The digest for the copy comes from the read that checked the text, so the bytes that go onto a
+    # medium are the bytes that the check read.
+    $saidTerms = ''
+    $isTerms = [AmdgpuWddm.EfiStage]::TermsFileIsTheTerms($srcTerms, [ref]$saidTerms)
+    Check ($isTerms -and $saidTerms -eq [AmdgpuWddm.EfiStage]::Sha256File($srcTerms)) `
+        'the check of the terms gives the digest of the bytes that it read'
+
     # 16. Full Stock BIOS + Nagi EFI + CKS kit (pk/kek/db/dbx.esl + {PolicyID}.cip + bc250-stage.cfg preserving ui.*).
     $fullPkgDir = Join-Path $work 'pkg-full'
     $gptUsbDir = Join-Path $work 'esp-gpt-usb'
@@ -862,6 +939,7 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'db.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DB-ESL'))
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir 'dbx.esl'), [Text.Encoding]::ASCII.GetBytes('EFI-DBX-ESL'))
     [IO.File]::WriteAllBytes((Join-Path $fullPkgDir $cipName), [Text.Encoding]::ASCII.GetBytes('PKCS7-SIGNED-CKS-POLICY'))
+    Copy-Item -LiteralPath $termsSource -Destination (Join-Path $fullPkgDir 'LICENSE-EFI-TPM.md') -Force
     $fullPayload = Get-EfiStagePayload -EfiStageDir $fullPkgDir
     $fullPayload.Version = '0.7.250-cks.1'
     Check ($fullPayload.PkEslPath -and $fullPayload.KekEslPath -and $fullPayload.CksPolicyFileName -ceq $cipName) 'Get-EfiStagePayload discovers pk.esl, kek.esl, and {PolicyID}.cip'
@@ -918,6 +996,9 @@ try {
     [IO.File]::WriteAllBytes((Join-Path $cleanMsDir 'bootmgfw.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-MS-BOOTMGFW'))
     [IO.File]::WriteAllBytes((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII.GetBytes('MZ-ORIG-WIN-BOOTX64'))
     [IO.File]::WriteAllBytes((Join-Path $cleanTpmDir 'state-a.bin'), [Text.Encoding]::ASCII.GetBytes('MBR-TPM-A'))
+    # The stick already holds the terms of the loader that boots now, with other words than the text
+    # of this release: the activation keeps them with that loader, and the undo brings both back.
+    [IO.File]::WriteAllText((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md'), "# Additional terms of an older release`r`n")
     $cleanMbrId = [AmdgpuWddm.EfiVolumeIdentity]::FromMbrByteOffset([uint32]0xCAFEBABEL, [uint64](2048 * 512), [uint32]512, [uint32]1)
     $cleanMbrCand = New-Object AmdgpuWddm.EspCandidate
     $cleanMbrCand.VolumeRoot = $cleanMbrDir
@@ -943,6 +1024,9 @@ try {
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'db.esl')) -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'dbx.esl')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanMsDir ('CiPolicies\Active\' + $cipName)))) 'clean MBR USB stages all sibling ESLs + bc250-stage.cfg beside bootx64.efi and CKS .cip'
+    Check ([AmdgpuWddm.EfiStage]::TermsFileIsTheTerms((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md')) `
+        -and ([IO.File]::ReadAllText((Join-Path $cleanMbrDir 'EFI\BC250\LICENSE-EFI-TPM.orig.md'), [Text.Encoding]::ASCII) -match 'an older release')) `
+        'clean MBR USB writes the additional terms beside bootx64.efi and keeps the terms that were there with the old loader'
     $freshCfgText = [IO.File]::ReadAllText((Join-Path $cleanBootDir 'bc250-stage.cfg'), [Text.Encoding]::ASCII)
     Check ($freshCfgText -match '(?m)^ui\.timeout_ms=4000$') 'fresh bc250-stage.cfg writes default ui.timeout_ms=4000'
     Check ($cksOpts.ToStageCfgText($null) -match '(?m)^ui\.timeout_ms=4000$') 'EfiStageOptions.ToStageCfgText defaults ui.timeout_ms to 4000'
@@ -952,6 +1036,9 @@ try {
     Check ($mbrRev.ok -and ([IO.File]::ReadAllText((Join-Path $cleanBootDir 'bootx64.efi'), [Text.Encoding]::ASCII) -ceq 'MZ-ORIG-WIN-BOOTX64') `
         -and -not (Test-Path -LiteralPath (Join-Path $cleanBootDir 'bc250-stage.cfg')) `
         -and (Test-Path -LiteralPath (Join-Path $cleanTpmDir 'state-a.bin'))) 'MBR USB revert restores bootx64.orig.efi, removes staged siblings, and preserves \EFI\BC250\tpm'
+    Check (([IO.File]::ReadAllText((Join-Path $cleanBootDir 'LICENSE-EFI-TPM.md'), [Text.Encoding]::ASCII) -match 'an older release') `
+        -and -not (Test-Path -LiteralPath (Join-Path $cleanMbrDir 'EFI\BC250\LICENSE-EFI-TPM.orig.md'))) `
+        'MBR USB revert brings back the additional terms of the loader that it restores'
 
     # 19. GRUB lab USB MBR stick is REFUSED before touching \EFI\Boot\bootx64.efi.
     $grubBootDir = Join-Path $grubMbrDir 'EFI\Boot'

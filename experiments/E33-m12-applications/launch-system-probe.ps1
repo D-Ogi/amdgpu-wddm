@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([ValidatePattern('^[a-z0-9-]+$')][string]$Run='normal-wait')
 $ErrorActionPreference='Stop'
 $root='C:\BC250\m12\system-icd'

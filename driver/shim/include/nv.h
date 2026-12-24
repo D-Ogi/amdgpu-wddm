@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Stand-in for drivers/gpu/drm/amd/amdgpu/nv.h. cyan_skillfish_reg_init.c includes it for the

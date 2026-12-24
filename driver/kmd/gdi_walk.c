@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The walk of one GDI command buffer. gdi_walk.h states the order and why it is the contract.
  *

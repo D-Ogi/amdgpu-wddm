@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual builder and stop entry/exit for a Windows host lifetime test.
 Kernel push locks are modeled by SRW locks; this is not kernel scheduler validation.
 """

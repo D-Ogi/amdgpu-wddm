@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // clprobe - is there an OpenCL platform on this computer, and does one of its GPU devices compute a known kernel
 // exactly (BD-083)? The OpenCL loader (OpenCL.dll) is loaded at run time, so the probe also runs on a computer
 // without one and says so. Each entry point gets the type of its declaration in the Khronos header, so a call with

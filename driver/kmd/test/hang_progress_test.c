@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* KMD172 host control: the pure decisions behind the drain quota and the hang detector (paging_drain.h,
  * progress.h). The actual drain against concurrent callers is exercised by the paging queue test
  * (experiments/E27-m9-inference/generate-paging-queue-test.py, run_paging_queue.ps1). */

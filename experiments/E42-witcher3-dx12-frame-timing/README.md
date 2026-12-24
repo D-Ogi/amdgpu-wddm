@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E42: The Witcher 3 DX12 build, first frame-timing capture
 
 Question: what frame times does the D3D12 path (vkd3d-proton on the WDDM RADV port) produce for the E41

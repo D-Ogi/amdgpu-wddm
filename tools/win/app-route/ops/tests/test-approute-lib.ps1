@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Development-PC test of approute-lib.ps1 (Windows PowerShell 5.1, scratch files only, no registry, no lab):
 # router file swap (install, idempotence, rollback, foreign and interrupted states, source admission), policy value
 # sets (cpu partial, allowlist, gpu-default, deny_always, readback equality), list parsing, manifest and package

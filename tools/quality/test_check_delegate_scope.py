@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the delegate-scope gate (tools/quality/check-delegate-scope.ps1).
 
     python -m unittest discover -s tools/quality      # the 'quality-controls' gate of quick.ps1

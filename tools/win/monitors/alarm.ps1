@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Audible signal on the development PC when a game trial starts on the lab (2026-09-29).
 # Plays one Windows alarm sound of a few seconds. No window and no resident process. Falls back to
 # console beeps when the sound file is missing.

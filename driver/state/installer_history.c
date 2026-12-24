@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include <string.h>
 #include "installer_history.h"
 #include "catalog_history.generated.h"

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d9probe: which path a Direct3D 9 application takes on this adapter, and whether it renders correctly.
 //
 // Two modes:

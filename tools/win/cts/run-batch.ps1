@@ -32,6 +32,8 @@ thermal, STOP flag, ICD/witness/device mismatch, setup error) - inspect the GPU 
 same call resumes afterwards (the timed-out or lost case keeps its recorded status and is not rerun).
 A process crash is recorded as Crash for the case it was in and the next call continues after it.
 #>
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param(
     [int]$Index = 0,
     [string]$CaseList = '',

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shaders in the DDI form, and round trip 3: a draw from shaders created through the native shader slots.
 //
 // fxc's vertex and pixel programs (fixture-gfx.h) are reduced to the DDI form and created with CreateVertexShader

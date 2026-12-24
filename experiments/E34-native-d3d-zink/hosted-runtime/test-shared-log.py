@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run a /MD test-shared-log.cpp build against its actual shared-log.h.
 
 Usage: python test-shared-log.py EXE NEW_OUTPUT_DIRECTORY

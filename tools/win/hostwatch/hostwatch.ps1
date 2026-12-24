@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host black box: one line every 10 s with kernel pool, memory and handle figures of the development PC, so that
 # a hang like the one of 2026-09-21 07:26 leaves a trace. Appends to a file under the workspace scratch directory,
 # one open+close per line, so that the record survives a hard reset of this PC. Never on drive C:.

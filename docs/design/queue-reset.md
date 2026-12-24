@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Stage 2 of the hang recovery: KIQ queue resets for node 2 and node 0
 
 Revision of 2026-12-14: 47d8f3198 removed this page. It is back because the code of stage 2 cites its section and

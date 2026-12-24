@@ -1,5 +1,6 @@
 #!/bin/sh
-# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Standalone Linux installer for Nagi EFI (bc250-stage.efi).
 #
 # Installs, configures, inspects, or removes the BC-250 pre-OS EFI stage on a mounted EFI System
@@ -33,6 +34,13 @@
 set -eu
 
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+
+# The additional terms of the EFI loader and of the TPM module. Whoever gets a copy of the loader
+# must get this text, so the kit carries the file beside the loader and this script copies it with
+# the loader. tools/quality/licence_tags.py keeps the hash below in step with the text; it is the
+# hash of the text with LF line endings, as the other programs of this project also read it.
+TERMS_FILE="LICENSE-EFI-TPM.md"
+TERMS_SHA256="f9d2f1556e84698bb55998ecaf16811f1ff3c6622fec6ebd3b5d90ad5538ac58"
 
 VERB=""
 ESP_DIR=""
@@ -440,6 +448,21 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
+# The terms in the source directory, read before the first write. A file with the right name and a
+# title alone would leave the reader of the disk without the terms, so the bytes are compared with
+# the hash when a program of the system can give it.
+terms_source() {
+	src="$SRC_DIR/$TERMS_FILE"
+	[ -f "$src" ] || die "$TERMS_FILE not found in $SRC_DIR: the loader goes on a disk only together with its additional terms"
+	if command -v sha256sum >/dev/null 2>&1; then
+		said=$(tr -d '\r' < "$src" | sha256sum | cut -d ' ' -f 1)
+		if [ "$said" != "$TERMS_SHA256" ]; then
+			die "$src does not hold the additional terms of the loader"
+		fi
+	fi
+	printf '%s' "$src"
+}
+
 ESP=$(detect_esp)
 EFI_ROOT=$(esp_efi_root "$ESP")
 DEST_DIR="$EFI_ROOT/BC250"
@@ -466,6 +489,11 @@ case "$VERB" in
 				note "database: $esl present"
 			fi
 		done
+		if [ -f "$DEST_DIR/$TERMS_FILE" ]; then
+			note "terms: $TERMS_FILE present ($DEST_DIR/$TERMS_FILE)"
+		else
+			note "terms: $TERMS_FILE absent"
+		fi
 		tpm_a="absent"; tpm_b="absent"
 		[ -f "$DEST_DIR/tpm/state-a.bin" ] && tpm_a="present"
 		[ -f "$DEST_DIR/tpm/state-b.bin" ] && tpm_b="present"
@@ -484,6 +512,7 @@ case "$VERB" in
 		apply_cli_overrides
 		STAGE_SRC="$SRC_DIR/bc250-stage.efi"
 		[ -f "$STAGE_SRC" ] || die "bc250-stage.efi not found in $SRC_DIR (pass --source <dir>)"
+		TERMS_SRC=$(terms_source)
 		if [ "$OPT_SB_MODE" = "enforce" ]; then
 			if [ ! -f "$SRC_DIR/db.esl" ] && [ ! -f "$DEST_DIR/db.esl" ]; then
 				die "--sb-mode enforce requires db.esl in $SRC_DIR or $DEST_DIR"
@@ -509,6 +538,7 @@ case "$VERB" in
 					note "[dry-run] copy $SRC_DIR/$esl -> $DEST_DIR/$esl"
 				fi
 			done
+			note "[dry-run] copy $TERMS_SRC -> $DEST_DIR/$TERMS_FILE"
 			note "[dry-run] write $DEST_DIR/bc250-stage.cfg:"
 			printf '%s\n' "$CFG_TEXT" | sed 's/^/  /'
 			note "[dry-run] existing $DEST_DIR/tpm/ state files preserved"
@@ -520,8 +550,9 @@ case "$VERB" in
 					cp "$SRC_DIR/$esl" "$DEST_DIR/$esl"
 				fi
 			done
+			cp "$TERMS_SRC" "$DEST_DIR/$TERMS_FILE"
 			write_cfg_atomic "$DEST_DIR/bc250-stage.cfg" "$CFG_TEXT"
-			note "installed bc250-stage.efi and bc250-stage.cfg into $DEST_DIR (TPM state preserved)"
+			note "installed bc250-stage.efi, $TERMS_FILE and bc250-stage.cfg into $DEST_DIR (TPM state preserved)"
 		fi
 		if [ "$OPT_REGISTER_BOOT" = "1" ]; then
 			register_uefi_boot "$ESP"

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host-only runner control. Does not open an adapter or use driver escapes.
 #include <cstring>
 #include <cstdio>

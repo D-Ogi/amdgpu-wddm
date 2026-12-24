@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # w3-exclusive-flip-excerpt.txt
 
 One second of The Witcher 3 (D3D12) in exclusive fullscreen at the native mode, as an xperf dumper text.

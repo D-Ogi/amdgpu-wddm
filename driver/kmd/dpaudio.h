@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DisplayPort audio as the miniport keeps it (dpaudio.c): steps 0, 1 and 2 of the DP audio work. The register side
 // with no Windows in it is dpaudio_seq.c. Included by bc250kmd.h after the WDK headers.
 #pragma once

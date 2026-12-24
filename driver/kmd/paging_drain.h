@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Node 1's FIFO drain (wddm.c WddmGpuFencePaging): the per-invocation retirement quota.
 #pragma once
 // A single caller retires at most one hardware packet per invocation: after a retirement the next pass submits

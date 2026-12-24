@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-373 step 5: the ENGINE LAYOUT record (S26R, driver/contract/bc250_shared_resource.h) of a buffer that this shell
 // creates, so that a D3D12 opener on another device or in another process can open it.
 //

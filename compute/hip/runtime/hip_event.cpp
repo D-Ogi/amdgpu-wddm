@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_event.cpp - events over the stream fence values.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: an event records a fence value, and its

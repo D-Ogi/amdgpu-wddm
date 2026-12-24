@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Rebuild a reviewed llama source snapshot with the HIP consumer patches and Flash Attention.
 # Requires the MSVC/Windows SDK build environment and a ROCm-shaped root already assembled
 # with make-rocm-root.py. This script never runs a produced binary.

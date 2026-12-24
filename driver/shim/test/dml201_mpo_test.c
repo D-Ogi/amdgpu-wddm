@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host-only DML experiment. Include the adapter to use its pinned numerical
  * sources and bbox without exposing an unchecked multi-pipe production API.
  * Synthetic pipe input follows dcn20_populate_dml_pipes_from_context. No MMIO.

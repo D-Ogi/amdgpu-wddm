@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Inventory pinned upstream CTS lists without generating or filtering cases."""
 import argparse
 import hashlib

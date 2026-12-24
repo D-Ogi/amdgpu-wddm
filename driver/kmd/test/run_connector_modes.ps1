@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$env:BC250_ROOT,[Parameter(Mandatory=$true)][string]$Out)
 $ErrorActionPreference='Stop'
 if (!$Root) { throw 'Specify -Root' }

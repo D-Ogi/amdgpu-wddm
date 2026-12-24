@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Idle buffer DISCARD and subsequent NO_OVERWRITE writes
 
 Hypothesis: returning failure from invalidate_buffer for an already idle BO

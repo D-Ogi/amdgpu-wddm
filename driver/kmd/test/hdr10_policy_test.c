@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for Wave D1c pure-C HDR10 / 10-bit wire admission policy (hdr10_policy.h, wire_format.h,
 // dcn_caps.h Hdr10 tri-state gate, and mpo3_track.h AllowHdr10).
 #include <stdio.h>

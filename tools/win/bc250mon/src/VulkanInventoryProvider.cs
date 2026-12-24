@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Cached Vulkan queries are separate from DWM's live UMD. Never initialize an ICD here.
 using System;
 using System.Globalization;

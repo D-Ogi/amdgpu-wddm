@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract complete unchanged AMD mailbox functions and named register offsets."""
 from pathlib import Path
 import re, sys

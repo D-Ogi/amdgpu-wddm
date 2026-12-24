@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* One numeric namespace for the adapter's B250 private escapes, including the
  * HIP journal header shared with user mode. Duplicate case labels are a build
  * error in both flavours. The inline function has no runtime work. */

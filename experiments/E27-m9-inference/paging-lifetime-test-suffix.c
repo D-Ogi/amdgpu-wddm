@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 static DWORD WINAPI BuildThread(void*arg){
  ULONG words,next;BC250_WDDM_PAGING_UNSUPPORTED unsupported;u32 buffer[64];

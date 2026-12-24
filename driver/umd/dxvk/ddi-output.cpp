@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-output.h"
 namespace bc250::umd {
 HRESULT prepare_output_bindings(const D3D10DDI_HRENDERTARGETVIEW *rtvs,UINT numRtvs,UINT clearSlots,

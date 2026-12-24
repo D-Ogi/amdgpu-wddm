@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M16 HIP dispatch-cost records
 
 This page indexes the historical performance arms and their corrected interpretation.

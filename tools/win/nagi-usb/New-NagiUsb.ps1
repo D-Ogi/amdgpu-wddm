@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Nagi USB Windows 11 Installer Builder CLI (docs/design/nagi-usb-installer.md).
 # Pure ASCII Windows PowerShell 5.1 compatible.
 #
@@ -120,7 +122,28 @@ function Load-EfiPayload([string]$KitDir, [string]$ExplicitVersion) {
         $p.CksPolicyPath = $cips[0].FullName
         $p.CksPolicyFileName = $cips[0].Name
     }
+    # LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module. The kit carries
+    # that file beside the loader, with a record in the manifest of the kit, and it is the one source of
+    # it: a stick gets the text that travelled with the loader that goes onto it.
+    $p.TermsFilePath = [AmdgpuWddm.EfiStage]::TermsFileInKit($KitDir)
     return $p
+}
+
+# Where the table of the stick comes from: the driver package of the run when there is one, and the
+# EFI kit when the stick carries the kit alone. An empty answer means that no complete stick can be
+# made from these sources (nagi_usb_creator.layout.resolve_contents_source holds the same rule).
+function Resolve-StickContents([string]$PackageDir, [string]$KitDir) {
+    if (-not [string]::IsNullOrWhiteSpace($PackageDir)) {
+        $found = @((Join-Path $PackageDir 'files\CONTENTS.md'), (Join-Path $PackageDir 'CONTENTS.md')) |
+            Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+        if ($found) { return (Resolve-Path -LiteralPath $found).Path }
+        return ''
+    }
+    if (-not [string]::IsNullOrWhiteSpace($KitDir)) {
+        $kitContents = Join-Path $KitDir 'CONTENTS.md'
+        if (Test-Path -LiteralPath $kitContents -PathType Leaf) { return (Resolve-Path -LiteralPath $kitContents).Path }
+    }
+    return ''
 }
 
 function Parse-DismWimEditions([string]$ImageFile) {
@@ -582,6 +605,19 @@ if (-not $plan.Ok) {
     exit 3
 }
 
+# The table that the root of the stick carries: a reader of the stick sees what is on it and under
+# which terms. With a driver package the table of that package answers for the whole stick; a stick
+# of the kit alone carries the table of the kit. The answer comes before the stick is erased, so no
+# medium is written for a source set that cannot make a complete stick.
+$contentsSource = Resolve-StickContents $PackageDir $EfiKitDir
+if ([string]::IsNullOrWhiteSpace($contentsSource)) {
+    $where = if (-not [string]::IsNullOrWhiteSpace($PackageDir)) { "the driver package $PackageDir" } else { "the EFI kit $EfiKitDir" }
+    Write-Host "REFUSED: $where holds no CONTENTS.md."
+    Write-JsonOut ([pscustomobject]@{ Ok = $false; RefusalCode = 'contents-missing'
+        Refusal = "$where holds no CONTENTS.md: a stick says what is on it and under which terms" })
+    exit 3
+}
+
 Write-Host "=== Nagi USB Windows 11 Installer Plan ==="
 Write-Host "Target: $($targetDisk.FormatLabel())"
 Write-Host "FAT32 partition: $([Math]::Round($plan.Fat32PartitionBytes / 1GB, 2)) GiB (MBR type 0x0C, UseMaximumSize=$($plan.UseMaximumSize))"
@@ -589,6 +625,7 @@ Write-Host "Image copy mode: $($plan.ImageCopyMode) (chunk $($plan.SplitChunkMb)
 Write-Host "CKS policy: $($plan.CksPolicyFileName)"
 Write-Host "Supported editions: $($plan.SupportedEditions.Count) | Refused editions: $($plan.RefusedEditions.Count)"
 foreach ($s in $plan.Steps) { Write-Host "  - $s" }
+Write-Host "Table of the stick: $contentsSource"
 
 if ($DryRun) {
     Write-Host "dry-run: nothing was written to Disk $DiskNumber."
@@ -601,6 +638,7 @@ if ($DryRun) {
         FormatPartitionBytes = $plan.FormatPartitionBytes
         ImageCopyMode = [string]$plan.ImageCopyMode
         CksPolicyFileName = $plan.CksPolicyFileName
+        ContentsSource = $contentsSource
         SupportedEditionCount = $plan.SupportedEditions.Count
         RefusedEditionCount = $plan.RefusedEditions.Count
         Steps = @($plan.Steps)
@@ -734,6 +772,8 @@ try {
     Copy-Item -LiteralPath $payload.DbEslPath -Destination (Join-Path $usbEfiBootDir 'db.esl') -Force
     Copy-Item -LiteralPath $payload.DbxEslPath -Destination (Join-Path $usbEfiBootDir 'dbx.esl') -Force
     [IO.File]::WriteAllText((Join-Path $usbEfiBootDir 'bc250-stage.cfg'), $plan.UsbStageCfgText, [Text.Encoding]::ASCII)
+    # The additional terms travel with the loader: whoever gets the stick gets the file next to the loader.
+    Copy-Item -LiteralPath $payload.TermsFilePath -Destination (Join-Path $usbEfiBootDir ([AmdgpuWddm.EfiStageConstants]::TermsFileName)) -Force
 
     # Stage \nagi-usb\efi\* (NVMe payload + CKS policy), nagi-winpe.exe, winpe-launch.cmd, nagi-usb.json, autounattend.xml.
     $usbPayloadDir = Join-Path $usbRoot 'nagi-usb'
@@ -747,11 +787,16 @@ try {
     Copy-Item -LiteralPath $payload.CksPolicyPath -Destination (Join-Path $usbPayloadEfi $plan.CksPolicyFileName) -Force
     [IO.File]::WriteAllText((Join-Path $usbPayloadEfi 'bc250-stage.cfg'), $plan.NvmeStageCfgText, [Text.Encoding]::ASCII)
     [IO.File]::WriteAllText((Join-Path $usbPayloadEfi 'bc250-stage.json'), $plan.NvmeStageMetadataJson, (New-Object Text.UTF8Encoding($false)))
+    Copy-Item -LiteralPath $payload.TermsFilePath -Destination (Join-Path $usbPayloadEfi ([AmdgpuWddm.EfiStageConstants]::TermsFileName)) -Force
 
     Copy-Item -LiteralPath $WinPeExe -Destination (Join-Path $usbPayloadDir 'nagi-winpe.exe') -Force
     Copy-Item -LiteralPath $winPeLauncher -Destination (Join-Path $usbPayloadDir 'winpe-launch.cmd') -Force
     [IO.File]::WriteAllText((Join-Path $usbPayloadDir 'nagi-usb.json'), $plan.ManifestJson, (New-Object Text.UTF8Encoding($false)))
     [IO.File]::WriteAllText((Join-Path $usbRoot 'autounattend.xml'), $plan.AutounattendXml, (New-Object Text.UTF8Encoding($false)))
+
+    # The table goes into the root of the stick: a reader of it sees every file, its version and the
+    # licence of the work of this project in it. The source was read before the stick was erased.
+    Copy-Item -LiteralPath $contentsSource -Destination (Join-Path $usbRoot 'CONTENTS.md') -Force
 
     if (-not [string]::IsNullOrWhiteSpace($PackageDir) -and (Test-Path -LiteralPath $PackageDir -PathType Container)) {
         Set-BuildStep 90 'stage-driver'

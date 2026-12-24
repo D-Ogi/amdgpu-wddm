@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; bc250kmd: full WDDM miniport for the ASRock BC-250 and AMD Oberon (PS5) GPUs.
 ; Test-signed lab driver. Matches only the supported BC-250 and PS5 Oberon PCI IDs; everything else keeps its own driver.
 

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\flip_state.h: the decisions of the BD-170 flip state machine (docs/design/vidpn-flip.md
 # section 7.2). The test includes the production header, so there is nothing to extract.
 #

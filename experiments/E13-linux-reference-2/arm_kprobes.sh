@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Probe side. Arms a register trace for a load of amdgpu that follows an unload in the same boot. The module's own trace
 # events are not there to be enabled while it is unloaded (boot 8: ":mod:amdgpu" armed nothing), so kprobes on the two
 # register accessors are registered by module:symbol; the kernel arms them when the module arrives. Traces, touches

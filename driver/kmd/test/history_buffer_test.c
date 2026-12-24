@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit test for driver/kmd/history_buffer.h (BD-506 / HLK SimpleETWCheck).
 #include <stdio.h>
 #include <string.h>

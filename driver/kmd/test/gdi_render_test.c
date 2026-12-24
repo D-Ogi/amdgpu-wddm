@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the kernel GDI hardware acceleration contract layer: gdi_pixel.h (the per-pixel
  * arithmetic of all six operations), gdi_render.c (admission, the destination-to-source transform
  * and the per-sub-rectangle plan) and gdi_emit.c (the DMA_DATA copy and fill command stream).

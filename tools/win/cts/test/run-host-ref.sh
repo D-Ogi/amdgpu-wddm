@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Reference run of a case list on the development PC's own GPU with the same runner the lab uses, route
 # "registered" (the system Vulkan loader and the installed ICD). It gives every case a known status and a
 # known duration from a mature implementation, which is what the batch plan and the comparison in

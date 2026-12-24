@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate: the raw diagnostic verbs reach their handlers in a lab build and no handler in a release build (BD-167,
 # review r1 R4). Builds verbs_test.c in the flavour asked for (-Lab defines AMDGPU_WDDM_LAB_FLAVOUR, as the two CLI
 # build scripts do for the tool) and runs it. The test replaces SetupAPI and the D3DKMT calls with fakes: no adapter is

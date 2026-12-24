@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 /* Perceptron layer 2 plus argmax: one invocation per sample computes all nout logits and the
  * index of the largest. The comparison is strictly greater, so ties go to the lowest class

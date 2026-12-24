@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for driver/kmd/umd_blob.c. The reader does not include the contract header (that header
 // pulls the Linux UAPI, which the kernel build must not pick up by accident from libdrm). This file
 // includes both and checks that every constant and offset the reader hardcodes is the contract's.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds layer 2 of the M16 HIP runtime: amdhip64.dll, its import library amdhip64.lib, the
 # mock build of the same DLL, the host tests, and the real clang-built HIP programs that link
 # against them (vadd, hipthreads and the microbenchmark hipbench).

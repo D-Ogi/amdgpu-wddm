@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Operator helper: Inspect an attempt every 25 s until its task is no longer Running or 200 s pass.
 param([Parameter(Mandatory)][string]$Attempt, [string]$Dispatch = 'dispatch.py')
 $here = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The tuning cards of the Graphics page: the voltage curve, the processor, and the number of processor cores, behind
 // one "Advanced tuning" card that is closed until a person opens it. The window edits numbers and asks; the driver
 // owns the trial window, the revert and every bound (docs/design/tuner.md).

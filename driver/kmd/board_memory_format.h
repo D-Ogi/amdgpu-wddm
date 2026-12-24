@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Fixed little-endian records shared with the SYSTEM migration worker.
 // A checksum detects corruption, never authority. The opened file ACL is checked.
 #pragma once

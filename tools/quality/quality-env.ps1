@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The inputs of a whole quick.ps1 run that do not come from its parameters: the two user-mode driver trees and the
 # Visual Studio developer environment. quick.ps1 dot-sources this file and asks it before it plans a gate.
 #

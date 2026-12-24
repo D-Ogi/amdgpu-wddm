@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Builds and test-signs tpmserv.sys, the kernel half of the TPM servicer (KMDF 1.33 lower filter).
 #
 #   pwsh driver\tpm\filter\build.ps1 -Kits P:\BC-250\toolchain\nuget -Out P:\BC-250\scratch\build\tpmserv

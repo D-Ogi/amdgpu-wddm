@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Compute corpus of the D3D11 shader edge-case client. build.ps1 compiles every entry with FXC and with FXC2, and
 // d3d11shaderedge.cpp runs both bytecodes on the same device. The expected values come from a C copy of each
 // function in d3d11shaderedge.cpp (Expect*), not from either compiler, so a failure of one bytecode and a pass

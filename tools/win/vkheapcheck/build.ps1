@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Builds vkheapcheck for x64 (and x86 on request) with clang-cl of -ClangToolchain, without a WDK or SDK
 # installation: headers and import libraries come from the SDK NuGet packages under -Kits, the Vulkan headers from

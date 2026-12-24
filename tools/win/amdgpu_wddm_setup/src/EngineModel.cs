@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // What the setup window knows about one engine run (docs/gui/interfaces-setup.md sections 2 and 3), built from the
 // engine's events and its terminal result only. Pure: no file, process or window access, so the unit tests feed it
 // recorded lines. The window shows plain words chosen by ids; the technical fields (detail, step, log) go only into

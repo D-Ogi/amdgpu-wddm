@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Backup of the unit A SPI flash with flashrom and a CH341A on the J4004 header (README.md).
 # Precondition (operator): unit A in S5 (plug on, clean shutdown), CH341A jumper on 1-2, programmer on USB
 # first, then the 5 wires CS/MISO/GND/CLK/MOSI to J4004 pins 2/3/5/6/7, J4004 pin 1 (VCC) open.

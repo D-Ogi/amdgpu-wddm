@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // redirblt_policy.h - the decisions of redirblt-probe as pure functions, so that a host-only test can pin
 // them without a window, a DWM or a lab (review 236). No Windows calls, no state: every function maps its
 // inputs to one decision and a reason string the transcript prints.

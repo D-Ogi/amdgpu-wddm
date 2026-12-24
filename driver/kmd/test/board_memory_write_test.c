@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* CPU-only: actual wrapper + escape + service + policy, OS locks/I/O mocked. */
 #include <windows.h>
 #include <winternl.h>

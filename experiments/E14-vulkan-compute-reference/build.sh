@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build the E14 reference on the lab machine. Everything lands in /tmp/e14/build, which is RAM on
 # the diagnostic stick: nothing is written to a disk.
 #

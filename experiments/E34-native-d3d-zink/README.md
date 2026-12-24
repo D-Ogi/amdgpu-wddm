@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E34: native D3D UMD through Zink
 
 PROVENANCE: Mesa (MIT), base 05e6c9622e1; retained local D3D frontend from the deployed CPU UMD source. This is not DXVK.

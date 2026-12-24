@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The decision of one path of DxgkDdiSetTimingsFromVidPn (docs/archive/design/set-timings-from-vidpn.md, "The DDI
  * adapter" and "The mapping of the path fields"): the request to the commit interface, and the TargetState, the glitch
  * values and the output flags that the outcome of that request gives. Plain C without WDK types and with no kernel

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # vkmembw: GPU memory bandwidth through Vulkan compute
 
 One client over core Vulkan 1.1 (`vulkan-1.dll` loaded at run time) and three compute shaders. It measures

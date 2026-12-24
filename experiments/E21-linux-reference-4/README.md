@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E21: Linux reference session 4 - the display flip and the SMU under load
 
 State: **run on 2026-09-22 on unit A** under the Alpine diagnostic stick, kernel 6.18.52-0-lts, amdgpu as

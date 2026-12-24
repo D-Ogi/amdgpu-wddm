@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // E27 residency control. Reuses the bounded KMT probe helpers; does not submit GPU work.
 // A passing CPU readback alone is not evidence of GPU paging: collect KMD paging counters too.
 #define main kmtprobe_original_main

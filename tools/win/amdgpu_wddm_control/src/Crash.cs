@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The last words of a window that ends by itself (BD-174). On 2026-10-14 the control app disappeared between two
 // clicks on the Graphics page: no Application Error, no WER report, no .NET Runtime event, and nothing in
 // control-actions.log. Reading the exit paths explains why such a death can be silent:

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One-shot kernel dump triage that runs on the lab, not on the development PC. `kd -z` opens the dump
 # inside the lab's own Windows, so the development PC's nonpaged pool stays out of it. The README section
 # "Why this one runs on the lab" gives the measured hazard. The dump file is only read, never written.

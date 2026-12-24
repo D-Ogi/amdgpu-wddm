@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The lab half of the swap check of a KMD image (tools/state/kmd_swap_catalog.py is the host half; README.md here).
 # A kit runs this before its first change on the lab (selector, push, UMD or KMD swap). swap-sys.ps1 runs the same
 # check right before the copy. It refuses when the installed state catalog is not the catalog that the candidate

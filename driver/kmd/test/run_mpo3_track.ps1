@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\mpo3_track.h: the PresentId of plane 0 for the MPO3 flip DDI and the plane rule of its
 # Check (BD-307, ADR 0019 stage B4). The test includes the production header, so there is nothing to extract.
 #

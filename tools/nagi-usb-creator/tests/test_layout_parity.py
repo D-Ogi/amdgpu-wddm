@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Cross-check parity tests against Windows NagiUsb.cs, New-NagiUsb.ps1, EfiStage.cs, and winpe-launch.cmd."""
 
@@ -10,6 +11,7 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import shutil
 import unittest
 import uuid
 import xml.etree.ElementTree as ET
@@ -39,6 +41,8 @@ from nagi_usb_creator.layout import (
     plan_build,
     resolve_release_assets,
     stage_usb_tree,
+    terms_file_is_the_terms,
+    validate_efi_payload,
     verify_staged_manifest,
 )
 from nagi_usb_creator.usb_devices import GIB, UsbDiskInfo
@@ -59,7 +63,52 @@ def _make_synthetic_efi_kit(kit_dir: Path, dbx_len: int = 76, cks_name: str = DE
     if cks_name:
         (kit_dir / cks_name).write_bytes(b"SIGNED_CKS_POLICY_BYTES")
     (kit_dir / "kit-manifest.json").write_text('{"version":"39v5"}\n', encoding="utf-8")
+    # The additional terms of the loader belong in the kit: the plan refuses a kit without them.
+    shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", kit_dir / "LICENSE-EFI-TPM.md")
+    # Every kit holds the table of what is in it, which a stick of the kit alone carries.
+    (kit_dir / "CONTENTS.md").write_text("# What is in this kit\n", encoding="utf-8")
     return kit_dir
+
+
+class TestTheTermsOfTheLoader(unittest.TestCase):
+    """A stick carries the loader only with the text of its additional terms."""
+
+    def test_a_kit_without_the_terms_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            kit = _make_synthetic_efi_kit(Path(temp) / "kit")
+            (kit / "LICENSE-EFI-TPM.md").unlink()
+            payload = load_efi_payload(str(kit))
+            ok, code, said = validate_efi_payload(payload)
+            self.assertFalse(ok)
+            self.assertIn("LICENSE-EFI-TPM.md", said or "")
+
+    def test_a_title_alone_is_not_the_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            kit = _make_synthetic_efi_kit(Path(temp) / "kit")
+            (kit / "LICENSE-EFI-TPM.md").write_text("# Additional terms\n", encoding="utf-8")
+            ok, code, said = validate_efi_payload(load_efi_payload(str(kit)))
+            self.assertFalse(ok)
+            self.assertIn("are not the text", said or "")
+
+    def test_the_terms_above_the_kit_are_not_the_terms_of_the_kit(self) -> None:
+        """A copy in the root of a package says nothing about the loader of the kit under it."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "package" / "files"
+            kit = _make_synthetic_efi_kit(root / "payload" / "efi")
+            (kit / "LICENSE-EFI-TPM.md").unlink()
+            shutil.copyfile(REPO_ROOT / "LICENSE-EFI-TPM.md", root / "LICENSE-EFI-TPM.md")
+            payload = load_efi_payload(str(kit))
+            self.assertIsNone(payload.terms_file_path)
+            ok, _, said = validate_efi_payload(payload)
+            self.assertFalse(ok)
+            self.assertIn("LICENSE-EFI-TPM.md", said or "")
+
+    def test_the_same_text_with_lf_line_endings_is_the_terms(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "LICENSE-EFI-TPM.md"
+            raw = (REPO_ROOT / "LICENSE-EFI-TPM.md").read_bytes()
+            path.write_bytes(raw.replace(b"\r\n", b"\n"))
+            self.assertTrue(terms_file_is_the_terms(str(path)))
 
 
 class TestWindowsContractParity(unittest.TestCase):
@@ -183,6 +232,8 @@ class TestWindowsContractParity(unittest.TestCase):
             (drv_dir / "files").mkdir(parents=True)
             (drv_dir / "setup.exe").write_bytes(b"MZ_SETUP")
             (drv_dir / "files" / "manifest.json").write_text('{"version":"39v5"}\n', encoding="utf-8")
+            # Every package holds the table of its files, and the stick carries it as well.
+            (drv_dir / "files" / "CONTENTS.md").write_text("# What is in this package\n", encoding="utf-8")
 
             usb_disk = UsbDiskInfo(
                 device_path="/dev/sdb",
@@ -255,12 +306,30 @@ class TestWindowsContractParity(unittest.TestCase):
             self.assertIn("unlock=1\n", (usb_out / "nagi-usb" / "efi" / "bc250-stage.cfg").read_text(encoding="ascii"))
             self.assertIn("tpm=1\n", (usb_out / "nagi-usb" / "efi" / "bc250-stage.cfg").read_text(encoding="ascii"))
 
-            # Verify manifest JSON matches nagi-winpe-core.c 8-file verifier!
+            # The additional terms of the loader lie beside it in both places, and the table of the
+            # package lies in the root of the stick.
+            for where in (usb_out / "EFI" / "Boot", usb_out / "nagi-usb" / "efi"):
+                self.assertTrue(terms_file_is_the_terms(str(where / "LICENSE-EFI-TPM.md")),
+                                f"the terms of the loader are not in {where}")
+            self.assertEqual((usb_out / "CONTENTS.md").read_text(encoding="utf-8"),
+                             "# What is in this package\n")
+
+            # Verify manifest JSON matches the verifier of nagi-winpe-core.c: the seven core files, the
+            # additional terms of the loader and the signed policy.
             ok_v, msg_v = verify_staged_manifest(str(usb_out))
             self.assertTrue(ok_v, msg_v)
             manifest = json.loads((usb_out / "nagi-usb" / "nagi-usb.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["schema"], 1)
-            self.assertEqual(len(manifest["files"]), 8)
+            self.assertEqual(len(manifest["files"]), 9)
+            self.assertIn("LICENSE-EFI-TPM.md", [f["name"] for f in manifest["files"]])
+
+            # A stick whose terms somebody took away does not pass the check of the manifest.
+            kept = (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").read_bytes()
+            (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").unlink()
+            gone_ok, gone_msg = verify_staged_manifest(str(usb_out))
+            self.assertFalse(gone_ok)
+            self.assertIn("LICENSE-EFI-TPM.md", gone_msg)
+            (usb_out / "nagi-usb" / "efi" / "LICENSE-EFI-TPM.md").write_bytes(kept)
 
             # Negative controls: bad dbx (< 76 bytes) and malformed CKS filename refused.
             bad_dbx = load_efi_payload(str(_make_synthetic_efi_kit(root / "kit-baddbx", dbx_len=75)))
@@ -375,6 +444,77 @@ class TestWindowsContractParity(unittest.TestCase):
                 for p in (ro_boot, ro_wim, usb_out / "EFI" / "Boot" / "bootx64.efi"):
                     if p.exists():
                         os.chmod(p, 0o644)
+
+
+class TestTheTableOfTheStick(unittest.TestCase):
+    """A stick says what is on it and under which terms, and it says so before it is written."""
+
+    def _sources(self, root: Path):
+        kit_dir = _make_synthetic_efi_kit(root / "efi-kit")
+        payload = load_efi_payload(str(kit_dir))
+        assert payload is not None
+        iso_dir = root / "iso"
+        (iso_dir / "EFI" / "Boot").mkdir(parents=True)
+        (iso_dir / "sources").mkdir(parents=True)
+        (iso_dir / "EFI" / "Boot" / "bootx64.efi").write_bytes(b"ISO_BOOTX64")
+        (iso_dir / "sources" / "install.wim").write_bytes(b"SMALL_INSTALL_WIM")
+        winpe_exe = root / "nagi-winpe.exe"
+        winpe_exe.write_bytes(b"MZ_WINPE")
+        usb_disk = UsbDiskInfo(
+            device_path="/dev/sdb", name="sdb", model="SanDisk",
+            size_bytes=16 * GIB, bus_type="USB", removable=True,
+        )
+        iso_info = IsoInfo(
+            iso_path=str(iso_dir),
+            has_boot_wim=True,
+            boot_efi_path=str(iso_dir / "EFI" / "Boot" / "bootx64.efi"),
+            install_image_path=str(iso_dir / "sources" / "install.wim"),
+            install_image_kind="Wim",
+            install_image_bytes=len(b"SMALL_INSTALL_WIM"),
+            editions=[EditionInfo(index=1, name="Windows 11 Pro", edition_id="Professional",
+                                  version="10.0.26100", build_number=26100)],
+            bootloader_trust_checked=True,
+            bootloader_trusted_by_db=True,
+        )
+        plan = plan_build(usb_disk, iso_info, payload)
+        self.assertTrue(plan.ok, plan.refusal)
+        usb_out = root / "usb-out"
+        usb_out.mkdir()
+        return kit_dir, iso_dir, payload, plan, winpe_exe, usb_out
+
+    def test_a_stick_of_the_kit_alone_carries_the_table_of_the_kit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                           payload=payload, winpe_exe_path=str(winpe_exe))
+            self.assertEqual((usb_out / "CONTENTS.md").read_text(encoding="utf-8"),
+                             (kit_dir / "CONTENTS.md").read_text(encoding="utf-8"))
+
+    def test_a_kit_without_a_table_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            (kit_dir / "CONTENTS.md").unlink()
+            with self.assertRaises(RuntimeError) as caught:
+                stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                               payload=payload, winpe_exe_path=str(winpe_exe))
+            self.assertIn("CONTENTS.md", str(caught.exception))
+            self.assertEqual(sorted(path.name for path in usb_out.iterdir()), [])
+
+    def test_a_package_without_a_table_is_refused_before_any_write(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit_dir, iso_dir, payload, plan, winpe_exe, usb_out = self._sources(root)
+            package = root / "package"
+            (package / "files").mkdir(parents=True)
+            (package / "setup.exe").write_bytes(b"MZ_SETUP")
+            with self.assertRaises(RuntimeError) as caught:
+                stage_usb_tree(usb_root=str(usb_out), iso_root_dir=str(iso_dir), plan=plan,
+                               payload=payload, winpe_exe_path=str(winpe_exe),
+                               driver_package_dir=str(package))
+            self.assertIn("CONTENTS.md", str(caught.exception))
+            self.assertEqual(sorted(path.name for path in usb_out.iterdir()), [])
 
 
 if __name__ == "__main__":

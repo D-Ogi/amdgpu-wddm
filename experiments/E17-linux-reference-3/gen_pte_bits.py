@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate pte_bits.json: the AMD page table entry bit layout, parsed out of the kernel headers.
 
 Run on the PC:  python experiments/E17-linux-reference-3/gen_pte_bits.py

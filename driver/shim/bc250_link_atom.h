@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Narrow, typed ATOM display commands for a serialized DCN201 DIG0/PHY-A owner.
 #pragma once
 #include "bc250_atom.h"

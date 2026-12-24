@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // What is installed: the BC-250's display driver key (INF version, the user-mode drivers it names), the KMD service
 // image, the Vulkan driver manifests and the D3D12 application profiles. Registry reads only, no administrator.
 using System;

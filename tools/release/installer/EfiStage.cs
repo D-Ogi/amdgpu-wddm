@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared EFI stage management library for the Installer and the Control App (docs/design/efi-stage-management.md).
 //
 // Manages the signed bc250-stage.efi binary, its Secure Boot databases, its load options, the pre-OS TPM state
@@ -631,6 +633,9 @@ namespace AmdgpuWddm
         public string CksPolicyPath { get; set; }
         public string CksPolicyFileName { get; set; }
         public string CksPolicySha256 { get; set; }
+        // The additional terms of the loader (LICENSE-EFI-TPM.md). Whoever gets a copy of the loader must
+        // also get this file, so a tool that writes the loader to a medium writes the file next to it.
+        public string TermsFilePath { get; set; }
     }
 
     // Injectable interfaces for 100% offline host testing.
@@ -678,6 +683,16 @@ namespace AmdgpuWddm
         public const string StageEfiPath = @"\EFI\BC250\bc250-stage.efi";
         public const string WindowsBootMgrEfiPath = @"\EFI\Microsoft\Boot\bootmgfw.efi";
         public const string UsbDefaultBootEfiPath = @"\EFI\Boot\bootx64.efi";
+        // The additional terms of the EFI loader and of the TPM module, in the root of the repository and of
+        // the package (LICENSE-EFI-TPM.md).
+        public const string TermsFileName = "LICENSE-EFI-TPM.md";
+        // The copy of the terms of the loader that \\EFI\\Boot held before an activation, kept beside the
+        // backup of that loader (bootx64.orig.efi) so that the undo brings the pair back together.
+        public const string TermsFileBackupName = "LICENSE-EFI-TPM.orig.md";
+        // The hash of that text, with LF line endings. A program of this project compares the bytes of the
+        // file with it before it puts the loader on a medium, so that a stub with the right name cannot go
+        // in place of the terms. tools/quality/licence_tags.py keeps this line in step with the text.
+        public const string TermsFileSha256 = "f9d2f1556e84698bb55998ecaf16811f1ff3c6622fec6ebd3b5d90ad5538ac58";
         public const string PkEslFileName = "pk.esl";
         public const string KekEslFileName = "kek.esl";
         public const string DbEslFileName = "db.esl";
@@ -725,6 +740,75 @@ namespace AmdgpuWddm
         public static bool IsValidCksPolicyFileName(string fileName)
         {
             return !string.IsNullOrEmpty(fileName) && CksPolicyNameRegex.IsMatch(fileName);
+        }
+
+        // The additional terms of the loader and of the TPM module. Whoever gets a copy of the loader must also
+        // get that file, so every tool that reads a kit of the loader reads the terms with it. The file sits in
+        // the root of the repository and of the driver package, and the kit of a package is under
+        // files\payload\efi of it. Every kit holds its own copy of the terms.
+        // Whether a file holds the terms themselves. A file with the right name says nothing: a title
+        // alone, a part of the text or a file of another version would leave the reader of a medium
+        // without the terms that the loader needs. The bytes are compared with the hash of the text,
+        // with the line endings of a checkout taken out of the question.
+        public static bool TermsFileIsTheTerms(string path)
+        {
+            string ignored;
+            return TermsFileIsTheTerms(path, out ignored);
+        }
+
+        // The same read answers two questions: whether the file holds the terms, and what the bytes of
+        // that file are. The copy that follows takes its expected digest from this read, so a change of
+        // the file between the check and the copy cannot reach a medium.
+        public static bool TermsFileIsTheTerms(string path, out string sha256)
+        {
+            sha256 = null;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            byte[] raw;
+            try { raw = File.ReadAllBytes(path); }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+            var body = new List<byte>(raw.Length);
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (raw[i] == 0x0D && i + 1 < raw.Length && raw[i + 1] == 0x0A) continue;
+                body.Add(raw[i]);
+            }
+            using (var sha = SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(body.ToArray());
+                var said = new StringBuilder(digest.Length * 2);
+                for (int i = 0; i < digest.Length; i++) said.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                if (!string.Equals(said.ToString(), EfiStageConstants.TermsFileSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+            }
+            using (var sha = SHA256.Create())
+            {
+                byte[] digest = sha.ComputeHash(raw);
+                var said = new StringBuilder(digest.Length * 2);
+                for (int i = 0; i < digest.Length; i++) said.Append(digest[i].ToString("x2", CultureInfo.InvariantCulture));
+                sha256 = said.ToString();
+            }
+            return true;
+        }
+
+        // The terms are a file of the kit, which package-efi-kit.ps1 puts there and the manifest of the
+        // kit holds with its hash. A program of this project takes them from the kit and from no other
+        // place: a copy that somebody left in a directory above the kit says nothing about the loader
+        // that this kit holds, and a reader of a medium gets the file that travelled with the loader.
+        public static string TermsFileInKit(string kitDir)
+        {
+            if (string.IsNullOrEmpty(kitDir)) return null;
+            try
+            {
+                string candidate = Path.GetFullPath(Path.Combine(kitDir, EfiStageConstants.TermsFileName));
+                if (File.Exists(candidate)) return candidate;
+            }
+            catch (ArgumentException) { }
+            catch (NotSupportedException) { }
+            catch (PathTooLongException) { }
+            return null;
         }
 
         public static string Sha256File(string path)
@@ -1306,6 +1390,20 @@ namespace AmdgpuWddm
                 res.Refusal = "stage binary bc250-stage.efi is missing from the package payload";
                 return res;
             }
+            // Whoever gets a copy of the loader gets its additional terms, so the terms go on the medium
+            // with it. A kit without them, or with a file that is not the text, is not staged. The question
+            // stands here, with the other inputs of this call, before the first change of this system: a
+            // suspension of BitLocker or a written file must not happen for a call that ends in a refusal.
+            string termsSha;
+            if (!TermsFileIsTheTerms(payload.TermsFilePath, out termsSha))
+            {
+                res.Refusal = string.IsNullOrEmpty(payload.TermsFilePath)
+                    ? EfiStageConstants.TermsFileName + " is not in the EFI kit; the loader is " +
+                      "staged only together with its additional terms"
+                    : EfiStageConstants.TermsFileName + " does not hold the additional terms of the loader (" +
+                      payload.TermsFilePath + ")";
+                return res;
+            }
             bool hasPk = !string.IsNullOrEmpty(payload.PkEslPath) && File.Exists(payload.PkEslPath);
             bool hasKek = !string.IsNullOrEmpty(payload.KekEslPath) && File.Exists(payload.KekEslPath);
             bool hasDb = !string.IsNullOrEmpty(payload.DbEslPath) && File.Exists(payload.DbEslPath);
@@ -1403,6 +1501,7 @@ namespace AmdgpuWddm
             string destDbx = Path.Combine(stageDir, EfiStageConstants.DbxEslFileName);
             string destCfg = Path.Combine(stageDir, EfiStageConstants.StageCfgFileName);
             string destMeta = Path.Combine(stageDir, EfiStageConstants.MetadataFileName);
+            string destTerms = Path.Combine(stageDir, EfiStageConstants.TermsFileName);
 
             res.Steps.Add("stage " + destStage + " (SHA256 " + sourceStageSha.Substring(0, 12) + ")");
             if (hasPk) res.Steps.Add("stage " + destPk);
@@ -1411,6 +1510,7 @@ namespace AmdgpuWddm
             if (hasDbx) res.Steps.Add("stage " + destDbx);
             res.Steps.Add("write " + destCfg);
             res.Steps.Add("write " + destMeta + " (preserve \\EFI\\BC250\\tpm)");
+            res.Steps.Add("write " + destTerms + " (the additional terms of the loader)");
 
             if (dryRun)
             {
@@ -1421,7 +1521,7 @@ namespace AmdgpuWddm
             // Capture backups of previous files for atomic rollback if any copy fails.
             var backups = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
             var createdFiles = new List<string>();
-            string[] managedPaths = { destStage, destPk, destKek, destDb, destDbx, destCfg, destMeta };
+            string[] managedPaths = { destStage, destPk, destKek, destDb, destDbx, destCfg, destMeta, destTerms };
             foreach (var p in managedPaths)
             {
                 if (File.Exists(p)) backups[p] = File.ReadAllBytes(p);
@@ -1482,6 +1582,9 @@ namespace AmdgpuWddm
                 File.WriteAllText(metaTmp, metaJson, new UTF8Encoding(false));
                 if (File.Exists(destMeta)) File.Replace(metaTmp, destMeta, null);
                 else { createdFiles.Add(destMeta); File.Move(metaTmp, destMeta); }
+
+                if (!File.Exists(destTerms)) createdFiles.Add(destTerms);
+                CopyFileVerifiedAtomic(payload.TermsFilePath, destTerms, termsSha);
 
                 TrimStageLogIfNeeded(stageDir);
                 res.Ok = true;
@@ -2409,6 +2512,18 @@ namespace AmdgpuWddm
                 res.Refusal = "bc250-stage.efi on the ESP failed SHA-256 verification; repair Layer 1 files first";
                 return res;
             }
+            // The loader goes to \EFI\Boot as bootx64.efi, so its additional terms go with it: a reader of
+            // the medium finds them beside the file that boots. A stage directory of an older release can
+            // hold none, and the activation refuses then, as the staging itself does. The question stands
+            // with the other inputs, before BitLocker is suspended or a file is written.
+            string stageTerms = Path.Combine(files.StageDir, EfiStageConstants.TermsFileName);
+            string stageTermsSha;
+            if (!TermsFileIsTheTerms(stageTerms, out stageTermsSha))
+            {
+                res.Refusal = EfiStageConstants.TermsFileName + " is not beside the loader on the ESP (" +
+                    stageTerms + "); stage the loader again to put the additional terms there";
+                return res;
+            }
             if (options == null) options = files.RecordedOptions ?? new EfiStageOptions();
             string optErr = options.Validate(files.DbEslPresent, files.DbxEslPresent);
             if (optErr != null)
@@ -2451,8 +2566,14 @@ namespace AmdgpuWddm
             string stageSrc = Path.Combine(files.StageDir, EfiStageConstants.StageFileName);
             bool needBackup = File.Exists(bootX64) && !File.Exists(backupPath) &&
                 !string.Equals(Sha256File(bootX64), files.StageSha256, StringComparison.OrdinalIgnoreCase);
+            // The loader that boots now and the terms beside it belong together. When the loader goes to a
+            // backup, the terms of that loader go to one as well, and the undo brings the pair back.
+            string bootTerms = Path.Combine(bootDir, EfiStageConstants.TermsFileName);
+            string termsBackupPath = Path.Combine(files.StageDir, EfiStageConstants.TermsFileBackupName);
+            bool needTermsBackup = needBackup && File.Exists(bootTerms) && !File.Exists(termsBackupPath);
 
             if (needBackup) res.Steps.Add("backup " + bootX64 + " -> " + backupPath);
+            if (needTermsBackup) res.Steps.Add("backup " + bootTerms + " -> " + termsBackupPath);
             res.Steps.Add("stage " + bootX64 + " from " + stageSrc + " (zero NVRAM writes)");
             string[] siblings =
             {
@@ -2460,7 +2581,8 @@ namespace AmdgpuWddm
                 EfiStageConstants.KekEslFileName,
                 EfiStageConstants.DbEslFileName,
                 EfiStageConstants.DbxEslFileName,
-                EfiStageConstants.StageCfgFileName
+                EfiStageConstants.StageCfgFileName,
+                EfiStageConstants.TermsFileName
             };
             for (int i = 0; i < siblings.Length; i++)
             {
@@ -2482,13 +2604,19 @@ namespace AmdgpuWddm
                     string origSha = Sha256File(bootX64);
                     CopyFileVerifiedAtomic(bootX64, backupPath, origSha);
                 }
+                if (needTermsBackup)
+                {
+                    CopyFileVerifiedAtomic(bootTerms, termsBackupPath, Sha256File(bootTerms));
+                }
                 CopyFileVerifiedAtomic(stageSrc, bootX64, files.StageSha256);
                 for (int i = 0; i < siblings.Length; i++)
                 {
                     string src = Path.Combine(files.StageDir, siblings[i]);
                     if (!File.Exists(src)) continue;
                     string dst = Path.Combine(bootDir, siblings[i]);
-                    CopyFileVerifiedAtomic(src, dst, Sha256File(src));
+                    // The terms carry the digest of the read that checked them, not of a later read.
+                    string want = siblings[i] == EfiStageConstants.TermsFileName ? stageTermsSha : Sha256File(src);
+                    CopyFileVerifiedAtomic(src, dst, want);
                 }
                 res.Ok = true;
                 res.Mutated = true;
@@ -2540,6 +2668,29 @@ namespace AmdgpuWddm
                 if (!dryRun)
                 {
                     File.Delete(bootX64);
+                    res.Mutated = true;
+                }
+            }
+            // The additional terms of our loader go away with it, and the terms of the loader that was
+            // there before come back from the backup that the activation made.
+            string bootTerms = Path.Combine(bootDir, EfiStageConstants.TermsFileName);
+            string termsBackupPath = Path.Combine(stageDir, EfiStageConstants.TermsFileBackupName);
+            if (File.Exists(termsBackupPath))
+            {
+                res.Steps.Add("restore " + termsBackupPath + " -> " + bootTerms);
+                if (!dryRun)
+                {
+                    CopyFileVerifiedAtomic(termsBackupPath, bootTerms, Sha256File(termsBackupPath));
+                    File.Delete(termsBackupPath);
+                    res.Mutated = true;
+                }
+            }
+            else if (File.Exists(bootTerms))
+            {
+                res.Steps.Add("remove " + bootTerms);
+                if (!dryRun)
+                {
+                    File.Delete(bootTerms);
                     res.Mutated = true;
                 }
             }

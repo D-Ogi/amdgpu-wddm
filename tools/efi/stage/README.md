@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM -->
 # The EFI stage
 
 `bc250-stage.efi` is a standalone, OS-agnostic UEFI application for the BC-250. It prepares the board (8C/16T CPU
@@ -64,6 +66,19 @@ Put these files in the directory of `bc250-stage.efi`. Only the stage itself is 
 | `bc250-stage.log` | core | the console lines of each start. The stage writes it. `log=0` stops that |
 | `bc250-flash.dump` | flash job `read` | the 16 MiB firmware image of the board. The stage writes it. The job `test` writes the image as it is after the test |
 | `bc250-flash.result` | flash job | the digests, the volumes, the steps of the write test and the status of the job. The stage writes it |
+| `LICENSE-EFI-TPM.md` | the reader of the disk | the additional terms of the loader and of the TPM module. Each program of this project writes this file with the loader, because whoever gets a copy of the loader gets these terms |
+
+## The kit
+
+`tools/efi/stage/package-efi-kit.ps1` makes a kit: one directory with the signed loader, its settings, the four
+database files, the signed Custom Kernel Signers policy, the installer for Linux, the additional terms
+(`LICENSE-EFI-TPM.md`), a table of the kit (`CONTENTS.md`) and `kit-manifest.json`, which holds the name, the size and
+the SHA-256 of every other file. The script writes the table and the manifest when it packs the kit.
+
+The kit is the one source of those files. The Installer, the Control App, each USB creator and the installer for Linux
+read the terms from the kit that holds the loader they write, and they compare the bytes with the hash of the text
+before the first write to a disk or to a stick. A copy of the terms in a directory above the kit is not the terms of
+that kit.
 
 ## Make the databases
 

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD162 diagnostic transition
 
 Candidate final002, isolated68fc8f2, SYS58189FA6, version0.7.162.1/ABI0x000700A2.

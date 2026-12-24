@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for driver\kmd\mpo3_track.h: the PresentId of plane 0 across MPO3 flips, kept requests, legacy flips and
  * VSync reports, and the plane rule of Check and the flip. The header is included as it ships; run_mpo3_track.ps1
  * also compiles this test against copies of it with one rule broken, and requires a FAIL line from each. */

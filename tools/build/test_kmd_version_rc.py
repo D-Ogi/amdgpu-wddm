@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The version resource of the kernel-mode driver compiles and carries the numbers it is given (BD-166).
 
 `driver/kmd/bc250kmd.rc` takes every number and string from `version-stamp.h`, which the KMD build writes from

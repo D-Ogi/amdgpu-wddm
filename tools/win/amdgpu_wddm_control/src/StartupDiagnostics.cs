@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Automatic failed-start report. State uses the registry-only native adapter;
 // this worker sends no escape. Its parent kills it at the deadline if an OS
 // provider blocks. Reports stay local and pass through the common redactor.

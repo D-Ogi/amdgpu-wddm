@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # build-rocm-payload.ps1 - the release build of payload\tools\hip\rocm: our HIP runtime and hipBLASLt front for the
 # TheRock ROCm Python packages, with the step that attaches them to a venv (blaslt\README.md, "The attach step").

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_blaslt_front.cpp - the hipBLASLt front (compute\hip\blaslt) against a processor reference.
 //
 // argv[1] is a directory with the front (libhipblaslt.dll), the stand-in for AMD's library under its

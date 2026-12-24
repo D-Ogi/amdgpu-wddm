@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Measurement helpers for amdgpu_wddm_frameloop: QPC conversion, a GPU-tick to QPC mapping built from
 // ID3D12CommandQueue::GetClockCalibration, and the distribution summary (p50/p90/p99/max/mean) used for every
 // reported series. Nothing here touches D3D12, so it can be exercised by the client's --selftest without a

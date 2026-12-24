@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BC-250 M12 deterministic OpenCL content control. */
 #define CL_TARGET_OPENCL_VERSION 120
 #include <CL/cl.h>

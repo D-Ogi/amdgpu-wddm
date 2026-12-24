@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "paging_capture.h"
 #include "paging_stream.h"
 #include "paging_permutation.h"

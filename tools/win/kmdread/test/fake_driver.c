@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // A fake driver for the host tests of kmd-reader.ps1 (BD-051). No adapter is opened and no escape reaches a driver.
 //
 // bc250kmd_cli.c is compiled into this file unchanged, with SetupAPI and the three D3DKMT calls of a clock read and a

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the 64 KiB page table code of vidmm.c: the functions are the production text
 // (generate_vidmm_64k_test.py puts them at ACTUAL_SOURCE) and the translation is the production shim
 // (driver/shim/bc250_pte.c, linked). What is under test is the arithmetic between them: 32 entries of 16 slots,

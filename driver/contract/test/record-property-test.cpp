@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // record-property-test.cpp - the rules of the shared linear surface records as properties.
 //
 // driver/contract/test/record-pair-test.cpp sweeps a fixed matrix: every producer against every consumer over a

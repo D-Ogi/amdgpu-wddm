@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GART and VM context 0 (milestone M4, ADR 0002 and 0007). The register work is AMD's own code, unmodified
 // (driver/amdgpu-import: gfxhub_v2_0.c, mmhub_v2_0.c), driven by driver/shim/bc250_gmc.c in the order of
 // gmc_v10_0_gart_enable(); a host test proves that this code produces amdgpu's recorded writes for unit A

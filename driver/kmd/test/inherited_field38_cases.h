@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The 21 recorded words are the tester.29 #38 start tuple. AUTOCAL and
 // DSCL_CONTROL were not recorded on that board. The manual extension 0x100
 // was measured on unit A at 1920x1080, not on the tester's hardware. Automatic

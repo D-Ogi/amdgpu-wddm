@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\dcn_cursor_shape.h: the conversion of the WDDM pointer shapes into the DCN cursor surface,
 # the hot spot rule, the placement with its negative clamp, its edges and its destination offset, and the rotation
 # against display_rotation.h. The test includes the production headers, so there is

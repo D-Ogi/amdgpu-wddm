@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The installer's automatic diagnostics of a driver start that did not pass (diagnostics.ps1):
 #
 #   powershell -NoProfile -File tools\release\test-diagnostics.ps1 [-Installer <package>\installer] [-WorkRoot <dir>]

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Partition the complete pinned vk-default list; never filter or reorder cases."""
 import argparse
 import hashlib

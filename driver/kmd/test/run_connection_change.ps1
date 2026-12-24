@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\connection-change",[switch]$CounterReset,[switch]$KeepLastStates)
 # Host control of connection_change.h: the queue of DxgkDdiQueryConnectionChange (docs/archive/design/set-timings-from-vidpn.md).
 # The header under test is copied next to the build, so that a negative control changes the copy and never the tree

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Select one engine ABI pin before building or running against an engine DLL.
 
 BD-167 ships two engine DLLs from one source line: the release flavour reads no diagnostic variable and

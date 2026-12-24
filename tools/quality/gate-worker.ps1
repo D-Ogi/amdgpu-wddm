@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One isolated gate process. The parent owns its deadline and descendant job.
 param([Parameter(Mandatory)][string]$Plan,[Parameter(Mandatory)][string]$Name)
 $ErrorActionPreference='Stop'

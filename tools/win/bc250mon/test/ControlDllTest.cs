@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // ControlDll.Load in one process per case (a module stays loaded, so a case cannot be undone). test-control-load.ps1
 // builds the layouts and runs each case. Arguments: <case> <install root or "-">; the private copy is beside the exe.
 using System;

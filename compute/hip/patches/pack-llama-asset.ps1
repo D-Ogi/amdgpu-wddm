@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pack the llama.cpp asset of an amdgpu-wddm release from a build of build-llama-patched.ps1 -AssetTools.
 #
 # The result is one zip, llama.cpp-hip-gfx1013-<base>-<release>.zip, that holds one folder of the same name: the

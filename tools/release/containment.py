@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The containment gate of a release set: every fix commit that the manifest names is in the history of the rows
 that ship it.
 

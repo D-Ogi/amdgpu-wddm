@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests for the binary deployment boundary; no GPU or measured-cap claims."""
 import hashlib
 import importlib.util

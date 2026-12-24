@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tools/spiflash
 
 Reads the BIOS SPI flash of the BC-250 through the J4004 header with a CH341A programmer: a full image with

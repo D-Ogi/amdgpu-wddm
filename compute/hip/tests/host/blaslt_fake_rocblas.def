@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; The processor rocblas.dll of test_blaslt_front (blaslt_fake_rocblas.cpp).
 LIBRARY rocblas.dll
 EXPORTS

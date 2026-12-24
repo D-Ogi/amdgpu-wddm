@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Assert-M14Scenes($Result,$Reference=$null,$Mode="offscreen") {
  $names=@('draws','fill','shaders')
  if($Result.result -ne 'measured' -or $Result.exit -ne 0 -or $Result.mode -ne $Mode -or $Result.width -ne 64 -or $Result.height -ne 64){throw 'Unexpected scene result/settings'}

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline test of installer\mesa-temp-cleanup.ps1 (BD-211): which files the installer takes for leftovers of Mesa's
 # u_memstream and removes, and which it leaves. Works only in a folder under -Out; reads no real temp folder.
 #

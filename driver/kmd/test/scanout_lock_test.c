@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the flip target mapping rule under concurrency (BD-289): driver/kmd/scanout_map.h, the same
 // ScanoutMapSelect that dcn.c's DcnScanoutMapping runs.
 //

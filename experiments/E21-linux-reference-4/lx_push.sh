@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Push the session's scripts into /tmp/lx on the probe (tar through ssh; scp exists now too).
 cd /p/BC-250 || exit 1
 eval "$(sed -n '4p' scratch/tmp/risky_run.sh | sed -E "${BC250_PROBE:+s/root@[0-9.]+/root@${BC250_PROBE}/}; s/-o BatchMode=yes/-o BatchMode=yes -o StrictHostKeyChecking=accept-new/")"

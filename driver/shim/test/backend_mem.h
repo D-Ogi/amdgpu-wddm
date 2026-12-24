@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Memory, doorbell and CP backend for the host replay: see backend_mem.c. */
 #ifndef BC250_BACKEND_MEM_H

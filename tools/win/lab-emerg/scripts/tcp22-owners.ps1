@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Port 22 connections with owning process, remote port and creation time; the temp guard's command line and children.
 Get-NetTCPConnection -LocalPort 22 -ErrorAction SilentlyContinue | ForEach-Object {
   $o = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue

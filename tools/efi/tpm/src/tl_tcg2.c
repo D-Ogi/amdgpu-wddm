@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The logic of EFI_TCG2_PROTOCOL. The contract and the sources are in tl_tcg2.h. */
 #include <string.h>
 #include "efl_pe.h"

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client003: UpdateSubresource positive control
 
 Prepared, not run. Same watchdog, baseline checks and restoration as client002;

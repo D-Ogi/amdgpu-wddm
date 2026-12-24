@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Production state operations against a fake native boundary. No UI or GPU calls.
 #include <windows.h>
 #include <cstdio>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the real startup coordinator; exercise CP checkpoints without hardware."""
 from pathlib import Path
 import sys

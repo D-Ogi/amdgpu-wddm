@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The board memory state of the installed driver, read only. Generic: it names no train and no package.
 #
 # This is the reading half of the board-memory acceptance operation. The operation itself is an operator arm:

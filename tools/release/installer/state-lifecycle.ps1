@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # State schema 2 installer transaction. PowerShell owns orchestration only; the
 # bounded SYSTEM worker owns capture, freeze, protected files and acknowledgment.
 function Invoke-DriverStateWorker {

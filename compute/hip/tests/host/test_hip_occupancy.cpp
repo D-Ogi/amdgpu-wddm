@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_hip_occupancy.cpp - the occupancy model of hip_occupancy.cpp, with no device.
 //
 // Every expected number is worked out by hand from the LLVM functions that hip_occupancy.cpp

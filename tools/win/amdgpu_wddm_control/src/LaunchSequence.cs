@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The order of the window's start. Launch.cs does the steps; this class decides when, so a host test can hold the order
 // without a window.
 //

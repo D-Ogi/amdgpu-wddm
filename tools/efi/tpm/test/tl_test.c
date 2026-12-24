@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host tests of the pure code of the pre-OS TPM: the event log, the TPM 2.0 commands, the measurement order and
  * the TCG2 protocol logic. A model TPM stands for the engine: it keeps 24 SHA-256 PCRs and extends them as a TPM

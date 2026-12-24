@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // CU mode state of one adapter (cumode.c, docs/design/cu-mode.md). The policy and the register
 // sequence are driver/shim/bc250_cu_mode.c; this is what the miniport keeps around them.
 #pragma once

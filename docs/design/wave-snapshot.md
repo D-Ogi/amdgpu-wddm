@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GPU wave snapshots
 
 The tool reads live wave registers and saves them before a recovery kill.

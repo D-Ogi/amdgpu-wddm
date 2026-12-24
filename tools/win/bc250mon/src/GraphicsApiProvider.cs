@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Which graphics API a running 3D application started and which driver path serves it. The evidence is the set
 // of image files mapped into the application's own process (the runtime and the UMD it loaded), not the registry.
 // Cheap by design (a 300 ms game stall came from a KMD escape poll, see README): no KMD escape, no remote thread,

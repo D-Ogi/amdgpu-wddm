@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * <time.h> and <sys/time.h> of the stage C runtime. Every clock is the monotonic clock of crt_init, in
  * milliseconds, counted from an origin that the platform chooses. The stage has no wall time that it can trust, and

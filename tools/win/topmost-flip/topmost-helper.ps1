@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The console-session half of topmost-flip.ps1 (BD-187). Do not run it by hand: topmost-flip.ps1 copies it into its
 # work folder and starts it through a scheduled task of the console user with the highest run level, because Task
 # Manager runs elevated and a window of a lower integrity level cannot change it (UIPI).

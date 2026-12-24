@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * SHA-256 (FIPS 180-4, section 6.2), written from the standard. Two users: the ACPI repair identifies the stock
  * table it repairs by a digest, and the Secure Boot module computes the Authenticode digest of an image and the

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Post-link AMD64 KMD memory-layout gate, not runtime HVCI certification.
 
 Contract: Microsoft implement-hvci-compatible-code and PE format documentation.

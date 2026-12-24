@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Software transaction tests, not hardware validation. The included functions
  * are extracted unchanged from connector_link.c. Numerical planning and MMIO
  * implementations have separate real-source gates; this model tests ownership,

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Synthetic firmware and optional caller-supplied private ROM; no firmware bytes are printed. */
 #define _CRT_SECURE_NO_WARNINGS
 #include "../../shim/bc250_atom_image.h"

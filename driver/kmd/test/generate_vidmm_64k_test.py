@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the 64 KiB page table code of vidmm.c for a CPU-only test of its index arithmetic."""
 from pathlib import Path
 import argparse

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Out,[Parameter(Mandatory=$true)][string]$Kits,[switch]$Test,
       # BD-166: the version resource this build writes into the program it ships, as the step after the link.
       # -Version is the package version, which the release passes to every component build it runs; -Flavour is

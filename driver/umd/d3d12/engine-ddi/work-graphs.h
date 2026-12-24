@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Work graphs tier 1.0 on the system route (work-graphs.cpp): the WORK_GRAPH subobject of CreateStateObject, the
 // program identifiers and memory requirements of CORE_0108, SetProgram and DispatchGraph of COMMAND_LIST_3D_0108.
 #pragma once

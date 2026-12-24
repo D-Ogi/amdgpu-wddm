@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Help (WU-058, WU-059, WU-063, WU-067): four symptom guides, Getting started, Repair, Restart Windows, the support
 // report and About. With "Show support options" the support view follows: the technical states, components and
 // actions in English, for the people who fix problems (Tag "support": the plain-words gate G-NOINT skips it).

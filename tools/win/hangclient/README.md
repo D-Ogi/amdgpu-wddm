@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # hangclient - the deliberate GPU hang of M15.12
 
 `bc250hang.exe` is the client the M15.12 hang-recovery trial needs: a native D3D12 program that makes the GPU

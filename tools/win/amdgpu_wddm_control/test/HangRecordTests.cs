@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the hang record as a bug report prints it (src/HangRecord.cs, BD-168): LastTime carries its UTC
 // instant beside the number, every other value is printed as it stands, and a LastTime that is not a system time
 // is printed as it stands as well. The contract with the driver that writes the record (driver/kmd/guard.c) is

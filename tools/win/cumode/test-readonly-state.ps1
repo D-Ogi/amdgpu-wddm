@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 # Load only pure conversion functions from the real lab scripts. Their entry
 # points, registry readers, scheduled tasks and GPU commands never execute.

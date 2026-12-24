@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared, cheap readers for the lab state that decides a measurement.
 //
 // Why this file exists: between 2026-10-02 and 2026-10-05 the lab ran 24 compute units instead of 40, because

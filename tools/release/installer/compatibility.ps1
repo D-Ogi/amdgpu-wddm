@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The compatibility record of a release package (GUI plan C7, B10): compatibility.json at the package root, written by
 # build-release.ps1 and listed in manifest.json like every other file. It states what a later engine needs to know
 # before it may install this package over a newer one (a rollback, G-RB from Ph 3): the engine contract and the

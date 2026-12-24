@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB, interactive session (approute.py run exe powershell.exe -File ...): top-level windows of one process image
 # (class, title, visible, iconic, rectangle, foreground) and the foreground window's owner; writes -Log.
 param([string]$Image = 'ROTTR', [string]$Log = 'C:\BC250\tmp\windows-of.log')

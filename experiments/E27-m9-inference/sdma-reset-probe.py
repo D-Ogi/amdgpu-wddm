@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 """One Linux SDMA memory-poll job. Requires source-matched tracing for delayed mode.
 PROVENANCE: poll sequence from libdrm deadlock_tests.c (MIT), E13 DRM UAPI helper.
 Packet fields are generated from original AMD headers, never register literals.

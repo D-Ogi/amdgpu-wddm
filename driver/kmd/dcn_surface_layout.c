@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // PROVENANCE: the selected DCN201 HUBP1 functions remain AMD MIT in
 // ../shim/generated/dc_surface_layout.inc, Linux 7d0a66e4bb90.

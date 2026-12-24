@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Checked, read-only views over caller-owned immutable firmware bytes. No hardware access. */
 #ifndef BC250_ATOM_IMAGE_H
 #define BC250_ATOM_IMAGE_H

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 <p align="center"><img src="docs/media/nagi-banner.png" width="860" alt="Nagi (amdgpu-wddm): an open AMD GPU driver for Windows 11"></p>
 
 <h1 align="center">
@@ -118,9 +120,29 @@ These independent community projects use or measure Nagi (`amdgpu-wddm`). They a
 
 ## License
 
-Copyright (c) 2026 D-Ogi. Source-available under the **PolyForm Noncommercial License 1.0.0** (`LICENSE.md`): free for noncommercial use, modification and sharing, provided the `Required Notice` lines in `NOTICE` stay attached. No commercial use, including bundling with hardware or OS images for sale. Reasons: `docs/adr/0004-polyform-noncommercial.md`.
+Copyright (c) 2026 D-Ogi. Source-available under the **PolyForm Noncommercial License 1.0.0** (`LICENSE.md`): free for noncommercial use, modification and sharing, provided the `Required Notice` lines in `NOTICE` stay attached. No commercial use, including bundling with hardware or OS images for sale. Reasons: `docs/adr/0004-polyform-noncommercial.md` and `docs/adr/0023-licence-tags-and-fork-terms.md`.
 
-Third-party code keeps its own license (`THIRD-PARTY.md`). AMD firmware blobs are not part of this repo.
+The same terms cover the changes of this project in the Mesa and DXVK forks. The Direct3D 12 engine `amdgpu_wddm_vkd3d.dll` comes from the `vkd3d-proton` fork and stays under the GNU LGPL, version 2.1 or later. `NOTICE` states the additional permission that goes with it. You may replace that engine with a changed version of your own. The work of this project in `tools/efi` and `driver/tpm` carries the additional terms of `LICENSE-EFI-TPM.md` together with the license above.
+
+**Videos, streams, reviews and benchmarks are allowed, and you may earn money with that work.** A paid license is needed for other commercial use. That is the sale of devices or of system images with this software. It is also paid support, and use by a company for its own business. A school, a university, a charity or a government institution keeps its free use. The `Noncommercial Organizations` section of the license gives that use, and the permission takes nothing of it away. Write to the GitHub profile of the author, <https://github.com/D-Ogi>, about a paid license. `NOTICE` holds the exact words.
+
+The license covers the code. It gives no right to the name `Nagi`, the name `amdgpu-wddm`, the logo or the pictures of the mascot (`docs/media/nagi-*` and `tools/win/amdgpu_wddm_control/art`). An unchanged copy may carry them. A changed version says who changed it, for example "Nagi, changed by `<name>`". It does not use the logo or the mascot as its own mark.
+
+Third-party code keeps its own license (`THIRD-PARTY.md`). AMD firmware blobs are not part of this repo. Every file of this project names its licensor and its license at its start. For the files whose format holds no comment there, `REUSE.toml` names both.
+
+## Mention Nagi
+
+If your project uses Nagi, or builds on its code, please say so. A mention is a request, not a condition of the license. One sentence in your README is enough:
+
+```markdown
+Built with [Nagi (amdgpu-wddm)](https://github.com/D-Ogi/amdgpu-wddm), an open Windows 11 driver for AMD GPUs.
+```
+
+The badge below is a small SVG file of this repository (`docs/media/nagi-badge.svg`). Copy the file into your own project and keep it there, because it makes no request to another site:
+
+```markdown
+[![Built with Nagi](docs/media/nagi-badge.svg)](https://github.com/D-Ogi/amdgpu-wddm)
+```
 
 **Beware of fakes.** This project publishes its source and its releases on GitHub only, never Windows images, installers from file hosts or BIOS files. See `SECURITY.md`.
 

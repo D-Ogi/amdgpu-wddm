@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $out='C:\BC250\m12\candidate07166'
 foreach($file in (Get-ChildItem $out -Filter '*.ps1')){

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host test of the CRB state machine. The page is a byte array; the test plays the requester (tpm.sys) through the
  * PTP sequence: request locality 0, cmdReady, write the command, START, wait for START = 0, read the response,

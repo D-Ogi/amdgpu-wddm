@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The D3D12 putback of a promotion. A release whose D3D12 triplet differs from the accepted one installs its own
 # files in <InstallRoot>\d3d12, but the promotion attempt's Capture verifies the ACCEPTED triplet there before it

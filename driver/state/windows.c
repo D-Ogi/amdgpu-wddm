@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // WDK/SDK 10.0.26100: winsvc.h GetSharedServiceRegistryStateKey.
 // Parameters is installation-owned. No reconstructed service registry path.
 #define WIN32_LEAN_AND_MEAN

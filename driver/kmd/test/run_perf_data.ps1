@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of driver\kmd\perf_data.h (BD-404, the adapter and node performance data of QueryAdapterInfo), and a
 # compile check of the same header with the kernel flags.
 #

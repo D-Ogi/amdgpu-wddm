@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the DPM policy host test (dpm_test.c): the operating-point table against its
 # anchors, the SMU message allowlist, the settings and boot guard, the governor's load steps,
 # hysteresis and thermal clamps, and the session marker. Also compile-checks bc250_dpm.c and

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compiler-explicit user-mode DLL builds. Host MSVC ABI/static-analysis controls remain separate.
 # -MsvcPath names the cl.exe of a recipe that does not load the Visual Studio environment.
 function Resolve-Bc250UmdCompiler([string]$Root,[string]$Compiler,[string]$MsvcReason,[string]$Out,[string]$Arch,[string]$MsvcPath='') {

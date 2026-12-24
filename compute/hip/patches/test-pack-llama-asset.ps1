@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pack a fixture build with pack-llama-asset.ps1 and read the zip back. The fixture has its own upstream repository,
 # patch directory, source copy and build directory, with small PE images in place of the binaries. No compiler, GPU
 # or network is used, and no produced binary runs.

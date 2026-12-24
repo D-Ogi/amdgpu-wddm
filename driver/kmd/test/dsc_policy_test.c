@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for DSC 1.2a policy (driver/kmd/dsc_policy.h) in both release and lab flavours.
 // Proves DCN 2.01 (DscCount == 0) always fails closed while DscCount > 0 rows plan DP SST,
 // PCON Decompressor, and PCON DSC Pass-Through cleanly with uncompressed-first arbitration.

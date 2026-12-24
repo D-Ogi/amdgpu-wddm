@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare normalized CTS JSONL against an exact, flat case list.
 
 Input rows use the existing worker format: {"case": "dEQP-VK...", "status": "Pass"}.

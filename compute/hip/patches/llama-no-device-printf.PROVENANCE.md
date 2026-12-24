@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: llama.cpp, MIT.
 
 Optional consumer patch for the retained step3 source snapshot. Define BC250_HIP_NO_DEVICE_PRINTF=1 to omit only the diagnostic text in the existing HIP no_device_code unsupported-specialization path. The following __trap remains unchanged. General device printf remains unsupported and refused at link time.

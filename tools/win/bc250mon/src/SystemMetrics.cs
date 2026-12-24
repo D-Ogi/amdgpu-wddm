@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Numeric Win32 readings do not depend on Windows' performance-counter language.
 // Contracts: GetSystemTimes (kernel includes idle), GlobalMemoryStatusEx (available physical bytes).
 // https://learn.microsoft.com/windows/win32/api/processthreadsapi/nf-processthreadsapi-getsystemtimes

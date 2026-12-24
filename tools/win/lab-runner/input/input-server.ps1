@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB, interactive session 1 (started by start-input.ps1 as a one-shot scheduled task of the lab user): a bounded
 # input server for game sessions that are not native-caps trials (Steam games through the M14.1/M15 routes). It polls
 # C:\BC250\tmp\control\<Session>\cmd-NNN.txt every 100 ms, runs the actions with SendInput and writes done-NNN.txt.

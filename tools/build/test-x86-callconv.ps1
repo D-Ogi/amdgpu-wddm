@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compiler regression gate: no driver load, device creation, or GPU work.
 param([Parameter(Mandatory)][string]$OutputDir, [string]$VsInstall,
       # The LLVM Windows toolchain of the clang-cl recipes (default <BC250_ROOT>\toolchain\llvm-23.1.4-win64).

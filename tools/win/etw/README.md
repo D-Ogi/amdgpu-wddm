@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # tools/win/etw - present mode and flip evidence from a DxgKrnl capture
 
 `etw-present-mode.py` says how each present reached the screen. The desktop compositor composed it, or the

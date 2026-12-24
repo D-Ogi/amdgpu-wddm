@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """F-q44-mem-3: the actual DxgkDdiOpenAllocation of wddm.c (Bc250WddmOpenAllocation) for open_allocation_test.c,
 with the actual object list code it calls (WddmNewObjectPrepared, WddmNewObject, WddmObject, WddmFreeObject), the
 actual handle-identity bind (wddm_allocation_identity.inc) and the object magic numbers.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Explicit recovery only. Never automatically invoked on an SSH observation timeout.
 $ErrorActionPreference='Stop'
 $out='C:\BC250\m12\candidate07157'

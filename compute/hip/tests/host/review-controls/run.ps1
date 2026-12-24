@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The two controls of the review of bde0ff88 (make.py next to this script), built the way that
 # review built them, against the frozen sources of one commit of this repository: MSVC /W4 /WX /O2
 # /MT /Brepro and the SDK headers and libraries of the NuGet packages under -Kits. review_copy_lost

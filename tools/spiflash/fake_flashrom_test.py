@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Synthetic flashrom process for host tests. No USB or real flashrom dependency."""
 import hashlib
 import json

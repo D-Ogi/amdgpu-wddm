@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TPM 2.0 core of the servicer: libtpms (TPM 2.0 reference code with OpenSSL), its persistent state in one
  * directory, and the platform duties that firmware does on a real machine (_TPM_Init and TPM2_Startup(CLEAR) once

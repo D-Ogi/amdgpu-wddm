@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host test of the DXGK_PTE -> AMD page table entry translation (driver/shim/bc250_pte.c).

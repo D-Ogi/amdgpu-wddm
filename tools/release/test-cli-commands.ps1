@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate: the release's bc250kmd_cli.exe answers every form in cli-commands.json. Runs the CLI without arguments (it
 # prints its usage and exits 2 before it opens any adapter) and requires each form after "bc250kmd_cli " or "| " in
 # the usage text. With -Sources, the CLI and both copies of bc250control.dll must come from one build folder, so the

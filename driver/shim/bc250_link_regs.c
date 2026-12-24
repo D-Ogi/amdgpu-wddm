@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD Linux 7d0a66e4 register names/layouts, MIT.
 #include "bc250_link_regs.h"
 #include "bc250_hdmi_link.h"

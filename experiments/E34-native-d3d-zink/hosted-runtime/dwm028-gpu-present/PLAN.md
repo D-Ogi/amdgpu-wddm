@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM028: exact private-span correction on real GPU Present
 
 Exact163/B602D9A0 source2c3849a, rollback exact162 final002/58189FA6. Hosted

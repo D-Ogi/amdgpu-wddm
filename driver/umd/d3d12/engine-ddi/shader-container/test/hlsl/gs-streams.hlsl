@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // gs_5_0 with two streams. fxc numbers the output registers of each stream from o0, so both streams use o0 and
 // o1 with different elements; stream output captures both streams into two buffers. No rasterized stream.
 

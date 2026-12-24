@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run `kd.exe` as a long-lived debugging server for the BC-250, so that short non-interactive commands can be
 sent to it with `kd_cmd.py` instead of holding an interactive debugger open.
 

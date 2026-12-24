@@ -24,6 +24,8 @@
  *
  *     offset = (GC_BASE__INST0_SEG1 + mm<name>) - 0xC000 = mm<name> - 0x2000.
  */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250HSA_PM4_REGS_H
 #define BC250HSA_PM4_REGS_H
 

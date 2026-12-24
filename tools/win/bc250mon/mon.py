@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Talk to bc250mon on the BC-250 from the development PC. The API listens on the target's loopback only, so
 every call goes through SSH; the JSON body travels base64-encoded to stay clear of shell quoting.
 

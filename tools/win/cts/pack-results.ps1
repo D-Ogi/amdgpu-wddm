@@ -4,6 +4,8 @@ target.py pull can bring it back as one file. Windows PowerShell 5.1.
     target.py ps pack-results.ps1 -RunId icd85077e29
     target.py pull C:\BC250\cts\results-icd85077e29.tar P:\bc-250\scratch\cts\lab-results\results-icd85077e29.tar
 #>
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory = $true)][string]$RunId, [string]$Root = 'C:\BC250\cts')
 $ErrorActionPreference = 'Stop'
 $results = Join-Path $Root 'results'

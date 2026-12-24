@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E08 on the target, one phase per call, everything logged under C:\BC250\e08\out. Runs elevated (SSH session).
 # (The helper is Run-Cli because "cli" is a built-in PowerShell alias of Clear-Item and aliases win over functions.)
 # No GPU register is written by this experiment: the CLI's memory commands read and write VRAM words only.

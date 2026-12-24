@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* guard_keep_prune.h - which of the kept log ring files in the shared Logs directory may stay (guard.c GuardLogKeep).
  *

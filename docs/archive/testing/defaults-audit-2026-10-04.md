@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Defaults audit: tester.11 (installer 73f6d175)
 
 Date: 2026-10-04. Question: what does the installed product (tester.11 defaults) NOT do on the GPU, or not enable

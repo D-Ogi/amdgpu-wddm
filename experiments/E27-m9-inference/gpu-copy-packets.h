@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: Linux amdgpu nvd.h (MIT), verbatim DMA_DATA definitions.
 #define	PACKET3_DMA_DATA				0x50
 /* 1. header

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * Host tests of the UEFI bindings of the BC-250 stage: the core (stage/src/main.c), the ACPI module binding and
  * the Secure Boot module binding. They run the real efi_main against a model of the firmware in this file: a

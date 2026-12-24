@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d12ddicap: prints the D3D12 runtime's DDI description of every ray tracing state object an application creates,
 // on this PC, with no driver of ours. The program loads the WARP user-mode driver (d3d10warp.dll) before the runtime
 // does, points WARP's OpenAdapter12 export at a wrapper, and the wrapper replaces pfnCreateStateObject and

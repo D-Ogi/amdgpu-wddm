@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Called by the supervisor; not an independent deployment entry point.
 . "$PSScriptRoot\durable.ps1"
 . "$PSScriptRoot\transition-policy.ps1"

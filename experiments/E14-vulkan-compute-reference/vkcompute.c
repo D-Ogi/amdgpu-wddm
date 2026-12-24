@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vkcompute.c - a portable Vulkan compute reference for the BC-250 driver project (experiment E14).
  *

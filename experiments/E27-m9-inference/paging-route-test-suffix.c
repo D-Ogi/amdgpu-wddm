@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Exercise the new format on every accepted builder range, not just constructors.
 static int RouteQueuedVisit(const void* data,unsigned capacity,PAGING_ADDRESS start,
  unsigned bytes,int va,PAGING_PRIVATE_VISITOR visitor,void* context)

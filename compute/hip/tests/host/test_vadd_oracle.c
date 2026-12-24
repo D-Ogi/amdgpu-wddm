@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_vadd_oracle.c - the acceptance criterion of samples/vadd.hip must be able to fail.
  *
  * The step-2 criterion of M16 said the sample proves that the second kernel runs after the

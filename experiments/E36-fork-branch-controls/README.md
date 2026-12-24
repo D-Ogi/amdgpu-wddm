@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E36: controls for the consolidated Mesa fork branches
 
 Hypothesis: the two consolidated branches of the Mesa fork (one base, 05e6c962;

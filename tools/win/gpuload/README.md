@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gpuload: a sustained, self-checking GPU compute load
 
 One C file over core Vulkan 1.1 (`vulkan-1.dll` loaded at run time) and one compute shader. It keeps the GPU busy

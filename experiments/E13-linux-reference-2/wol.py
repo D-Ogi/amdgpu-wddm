@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Turn wake-on-LAN (magic packet) on for one interface before leaving Linux, as `ethtool -s eth0 wol g` would (the
 stick has no ethtool). Why: with wake-on-LAN off, r8169 powers the PHY down at shutdown, and after a warm restart
 Windows came up with the wired NIC "Not Present" (E13, journal 2026-09-21; KDNET sits on that NIC). With it on, r8169

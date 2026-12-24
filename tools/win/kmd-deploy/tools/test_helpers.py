@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build twice in different directories and verify source/output refusal controls."""
 import argparse
 import copy

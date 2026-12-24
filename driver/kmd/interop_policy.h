@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The GPU DWM interop switches' start policy. Plain C, no kernel
 // header: interop.c feeds it what the registry said and carries out what it answers; the host test

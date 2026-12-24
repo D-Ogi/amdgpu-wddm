@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # This gate uses the test router, whose state client reads only the private hive.
 # The production DLL links the real common client and is validated separately.

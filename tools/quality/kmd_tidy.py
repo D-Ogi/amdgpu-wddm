@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """clang-tidy over the kernel-mode driver, as a ratchet gate.
 
     kmd_tidy.py --database <out>/kmd/compile_commands.json --out <dir>            the gate

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // bc250rd.sys - read-only register reader for experiment E02.
 //
 // A software-only WDM driver: it does not bind to the GPU, so the Microsoft Basic Display driver keeps the

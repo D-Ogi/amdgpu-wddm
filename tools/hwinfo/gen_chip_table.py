@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate driver/kmd/chip_table_gen.h from amdgpu's pciidlist.
 
 Source: ref/linux-src/drivers/gpu/drm/amd/amdgpu/amdgpu_drv.c (pciidlist[])

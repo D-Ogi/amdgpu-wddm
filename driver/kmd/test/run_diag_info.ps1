@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The black box of DxgkDdiCollectDiagnosticInfo (driver\kmd\diag_info.c) on the host, and the same source with the
 # kernel flags. docs/design/collect-diagnostic-info.md is the design; diag_info_test.c says what the test holds.
 #

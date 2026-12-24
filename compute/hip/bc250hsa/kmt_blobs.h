@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* kmt_blobs.h - the three private-data blobs bc250kmd reads, and the offsets of the
  * capability blob this library reads back.
  *

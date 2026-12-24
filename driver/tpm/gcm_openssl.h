@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * AES-256-GCM of the state file (statefile.h, tpm_statefile_gcm) over the EVP interface of OpenSSL. One source for
  * both users: the TPM engine of the stage links it with its OpenSSL (tools/efi/tpm/engine), the Windows core with

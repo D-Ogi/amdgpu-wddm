@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD157 allocation identity diagnostic transition
 
 Preparation only. Source 885922a91f37d15316edfe01110c386b56a0e10b, SYS

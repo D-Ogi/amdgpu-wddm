@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The eight-core message before the operating system starts: queue 3 message BC250_CPU_MSG_STORE_FF with the
  * argument BC250_CPU_SMN_CORE_ENABLE_MASK, through the shim's own SMU transport (driver/shim/bc250_smu.c) and the

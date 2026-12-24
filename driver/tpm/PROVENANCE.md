@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM -->
 # Provenance of driver/tpm
 
 The code in this directory is project code under the licence in its SPDX lines, with these exceptions and inputs:

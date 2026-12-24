@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The pipeline subobject stream of pfnCreatePipelineState (D34, pipelines.cpp), linked against the native
 // engine-ddi.lib (no harness macro), the way the shell's DLL links it. No engine and no GPU: the engine device is a
 // fake ID3D12Device10 that keeps the bytes of every D3D12_PIPELINE_STATE_STREAM_DESC it is handed and counts the

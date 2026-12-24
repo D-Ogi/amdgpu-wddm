@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: the pushed package zip on the lab, its size and SHA-256 against the development PC's hash.
 # Generic: both the path and the wanted hash are arguments, so one copy serves every train.
 param([Parameter(Mandatory = $true)][string]$Zip,

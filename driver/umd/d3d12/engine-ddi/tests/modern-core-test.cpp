@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host-only typed CORE upgrade contract. No engine, graphics device or lab needed.
 #include <windows.h>
 #include "../ddi-modern-core.h"

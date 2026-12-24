@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds amdgpu_wddm_d3d12pso.exe: the programs with the SDK's dxc into gen\*.h, then one cl invocation, then the
 # CPU-only gates (--help 0, --invalid 2, --selftest 0). The previous exe stays under retained\ by its hash.
 # The pattern is the one of ..\conformance-clients\build.ps1, including the dxc identity record in gen\dxc.txt.

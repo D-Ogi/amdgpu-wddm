@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds d3d11fl12.exe without a WDK or SDK installation, like tools\win\d3d11bench\build.ps1: headers and import
 # libraries from the SDK NuGet packages under -Kits, the compiler from the installed Visual Studio. Ends with --help and
 # the artifact's SHA-256, the receipt a lab runner pins against.

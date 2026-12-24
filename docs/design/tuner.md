@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The Tuner: a GPU voltage curve, a CPU undervolt and the core mask
 
 KMD 0.7.213.1 (written as 0.7.210 on `tuner/vf-cpu` with the review fixes of 0.7.211, and neither number was

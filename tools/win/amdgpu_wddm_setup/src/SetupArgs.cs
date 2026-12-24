@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The setup window's command line (docs/gui/interfaces-setup.md section 8), parsed without side effects.
 //
 //   amdgpu_wddm_setup.exe                     welcome: install or update from this package or a prepared folder

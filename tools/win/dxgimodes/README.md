@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # dxgimodes - display mode lists per format
 
 `dxgimodes.exe` prints the display modes that dxgkrnl and DXGI report for each output. It opens no window and

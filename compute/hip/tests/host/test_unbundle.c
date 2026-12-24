@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_unbundle.c - the clang offload bundle reader.
  *
  * Section 5.4 of docs/design/m16-hip-route-b.md: this test must catch a reader that

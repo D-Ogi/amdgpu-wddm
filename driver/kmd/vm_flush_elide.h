@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Per-ring VMID TLB-flush elision state machine (driver/kmd/gfx.c).
 //
 // A hardware ring (GFX or Compute) may omit its 29-dword per-submit VM_CONTEXTx_PAGE_TABLE_BASE_ADDR +

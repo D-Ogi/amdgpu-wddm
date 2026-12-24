@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\verify-cpu.ps1"
 function Deadline([double]$Seconds){[Diagnostics.Stopwatch]::GetTimestamp()+[long]($Seconds*[Diagnostics.Stopwatch]::Frequency)}

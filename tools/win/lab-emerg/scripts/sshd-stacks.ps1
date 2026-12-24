@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Non-invasive (-pvr: no suspend) user-mode stacks of sshd.exe and its sshd-session children, export names only.
 $cdb = 'C:\BC250\tools\cdb\cdb.exe'
 $out = 'C:\BC250\tmp\sshd-stacks'

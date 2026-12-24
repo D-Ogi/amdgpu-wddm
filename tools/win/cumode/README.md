@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # cumode - 24 or 40 compute units
 
 Switches the BC-250 GPU between the 24 compute units it ships with and all 40. The driver (KMD 0.7.174 or

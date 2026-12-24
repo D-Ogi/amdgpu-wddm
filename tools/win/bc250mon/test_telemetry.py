@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Layouts the telemetry line depends on, checked by the normal monitor build (python -m unittest discover).
 
 BC250_ESCAPE_DPM exists three times: in the KMD's escape header, in the control DLL (a guarded copy while this

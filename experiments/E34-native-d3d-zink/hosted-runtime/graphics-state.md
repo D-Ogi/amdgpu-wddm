@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native graphics state control
 
 Hypothesis: the hosted d3d10umd/Zink/RADV path implements native D3D depth,

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline checks of run-batch.ps1 with fake-deqp.exe standing in for deqp-vk.exe. No GPU, no lab, no network.
 # It builds the fake into a scratch package root, drives each FAKE_MODE and checks the exit codes and cases.tsv,
 # including the resume call after each failure mode, and the direct route's refusal of a release-flavour ICD for a

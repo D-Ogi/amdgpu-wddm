@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Frame level orchestration: GOP structure, rate control, and the join between the GPU half
 // (gpu_pipeline) and the CPU half (h264_cavlc, h264_syntax).
 

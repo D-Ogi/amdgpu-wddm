@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Default sampler and stage-binding controls
 
 Hypothesis: a per-device default sampler implements D3D NULL sampler semantics

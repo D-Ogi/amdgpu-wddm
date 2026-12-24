@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run libdrm's gfx10 memset compute dispatch on this GPU through raw amdgpu ioctls, as the Linux reference for
 milestone M6 ("a compute queue runs a dispatch that writes a known pattern to memory").
 

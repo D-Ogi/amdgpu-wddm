@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-167 flavour gate: no raw diagnostic escape and no forbidden override name in the released binaries.
 
     python flavour_gate.py --flavour release --package <dir> [--out <dir>]

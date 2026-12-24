@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Firmware in the Driver Store
 
 The KMD reads its eight firmware binaries from its own signed image directory.

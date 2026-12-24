@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // blit_map_cache.h - the CPU mappings of the CPU present blit's source and destination (BD-289, second form).
 //
 // Until tester.36 the blit mapped its source and its destination with MmMapIoSpaceEx on every present and

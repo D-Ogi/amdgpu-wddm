@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The FADT reset register and the MADT processor count (efl_acpi.h). Offsets are those of the ACPI Specification
  * 6.5 tables, each named once below. Every table is checked against its own length and checksum before a field of
  * it is read. */

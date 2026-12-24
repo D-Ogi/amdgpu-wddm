@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): the graphics modules loaded in one process (ours, the D3D runtimes, DXGI, Vulkan, C
 # runtime), with path and SHA256 prefix, so a session can tell which API and which driver files the game runs on.
 param([string]$Image = 'ROTTR')

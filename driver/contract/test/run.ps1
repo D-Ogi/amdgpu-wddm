@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the caps-blob parity test: driver/contract/bc250_umd_private.h fed with unit A's
 # measured values, through Mesa's real src/amd/common/ac_gpu_info.c. Also compile-checks the
 # contract header with the WDK kernel flags the miniport uses.

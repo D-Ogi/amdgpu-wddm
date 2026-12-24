@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // One stage of vkace: data[i] = rounds of mix over (input ^ seed), where the input is i (mode 0) or
 // data[i] (mode 1). vkace.c Stage() is the same function on the CPU, the oracle of every check.

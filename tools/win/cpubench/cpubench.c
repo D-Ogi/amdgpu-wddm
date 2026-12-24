@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* cpubench.c - what the lab CPU reports through CPUID, and what the GDI route's RGBA8 -> BGRA8 row copy costs
  * with four implementations (the per-byte loop of wsi_common_win32.cpp, a scalar 32-bit word swap, SSSE3 pshufb,
  * AVX2 vpshufb), plus memcpy, and the throughput of 128-bit against 256-bit FMA and shuffles in registers.

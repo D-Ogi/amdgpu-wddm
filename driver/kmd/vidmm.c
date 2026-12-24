@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GPU_PHYSICAL updates now pass through VidMmEncodePageTable and the SDMA builder
 // after the first engine RUN. The CPU routine below remains for CPU_VIRTUAL and
 // the serialized pre-RUN bootstrap. Internal status propagates mapping failures.

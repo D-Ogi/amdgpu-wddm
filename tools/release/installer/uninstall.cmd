@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem amdgpu-wddm uninstaller. Example: uninstall.cmd -DryRun
 rem Arguments pass through. Exit code 10 = this window handed over to an elevated one (UAC), which shows the result.

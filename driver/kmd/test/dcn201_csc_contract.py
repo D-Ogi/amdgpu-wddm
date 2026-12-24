@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Audit selected AMD CSC initializers with Clang, without hardware access.
 
 This is a source-contract test, not a hardware capability test. Expand the

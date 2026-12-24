@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of driver/kmd/perf_data.h (BD-404): the input words that dxgkrnl passes with the four performance data
 // queries, the unit conversions of every field, the main-fan choice and the GPU version strings.
 //

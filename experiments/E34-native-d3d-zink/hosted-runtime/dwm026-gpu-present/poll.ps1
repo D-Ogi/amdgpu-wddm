@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $d='C:\BC250\m13\dwm-hosted026'
 Get-ScheduledTask -TaskName BC250-G0-DwmRun026,BC250-G0-DwmWatch026,BC250-G0-Composition026 -ErrorAction SilentlyContinue | ForEach-Object {

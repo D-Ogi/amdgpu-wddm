@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests for the exit codes of `target.py run` and `ps` (BD-267).
 
 The lab's sshd runs each remote command line as `powershell.exe -c "<command line>"` (Windows PowerShell 5.1).

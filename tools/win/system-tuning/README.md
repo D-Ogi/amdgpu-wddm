@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Windows system tuning
 
 This tool records original settings before each change. Restore uses that record, not assumed Windows defaults.

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Forwarding header. The imported AMD sources include "mmhub/mmhub_2_0_0_default.h"; our copy of

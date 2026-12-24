@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem amdgpu-wddm: checks the installed driver (driver bound, version, start health, D3D12 FL 12_1, Vulkan).
 rem Arguments pass through. Exit code 10 = this window handed over to an elevated one (UAC), which shows the result.

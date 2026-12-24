@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the case fan card's pure parts (src/FanPlan.cs, KmdReply.ParseFan): the escape layout against the
 // header text, the presets and the curve rules against the driver's own source, and every plan and refusal of the
 // card's two actions. The driver decides; these tests keep the window's copy of its rules the same sentence.

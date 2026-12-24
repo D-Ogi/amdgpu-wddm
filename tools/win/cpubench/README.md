@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # cpubench: CPUID and vector throughput of the CPU
 
 One C file with the kernels in `kernels.inc`. It prints the CPUID feature bits, the psABI level (x86-64-v2, v3 or v4)

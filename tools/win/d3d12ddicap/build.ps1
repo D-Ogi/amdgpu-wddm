@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds d3d12ddicap.exe on the development PC and, unless -NoRun, runs it there on WARP. Nothing here touches unit A.
 # The three ray tracing libraries of the ue426 cases come from ue426.hlsl, and the two of the vkd3d-deferred case from
 # deferred.hlsl, through the SDK's dxc (signed by its dxil.dll), into the output directory as headers; the program

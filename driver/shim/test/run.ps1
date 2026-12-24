@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the M4 shim replay test, and compile-checks the same shim with the WDK kernel
 # flags the miniport uses. Host-side only: nothing here touches the lab machine.
 #

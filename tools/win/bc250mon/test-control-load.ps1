@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # ControlDll.Load (src\ControlDll.cs) on fake install folders under -Out: the installed bc250control.dll is preferred
 # over the private copy beside bc250mon.exe. Each case runs in its own process, because a loaded module stays loaded.
 #   nopreload  positive control: without the preload the name binds to the private copy beside the exe

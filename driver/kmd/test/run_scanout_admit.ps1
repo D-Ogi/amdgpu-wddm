@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\scanout_admit.h: which allocation SetVidPnSourceAddress may scan out
 # (M15.14). The test includes the production header, so there is nothing to extract and no fixture to
 # drift; dcn_translate.c is linked for DcnSurfaceBytes and DcnPrimaryPitch.

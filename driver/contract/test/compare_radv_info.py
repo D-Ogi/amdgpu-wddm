@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare the caps this contract derives against what RADV derives on the real device.
 

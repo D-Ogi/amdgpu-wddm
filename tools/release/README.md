@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Tester release package
 
 The [DriverStore package contract](../../docs/design/driverstore-package.md) describes the installed graphics files, migration, submission CAB and signature checks.

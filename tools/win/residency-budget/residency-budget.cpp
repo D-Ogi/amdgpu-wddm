@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-052 lab probe: does an application's Evict, and CREATE_NOT_RESIDENT, change the process's local video
 // memory usage? One case per run, one flushed JSON line per step, exit 0 when the case's pass rule holds.
 //   residency-budget.exe --case a|b|c [--log <file>] [--adapter-vendor <hex>]

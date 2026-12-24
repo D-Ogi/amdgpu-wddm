@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Native KMD binding for the AMD mailbox transport; PnP requires explicit legacy-writer handover.
 // No raw message interface: writes are the fixed, measured clock transaction.
 #include "bc250kmd.h"

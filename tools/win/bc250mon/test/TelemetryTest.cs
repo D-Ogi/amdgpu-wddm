@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the telemetry line: the real TelemetryWindow, TelemetryProvider, State and TelemetryLine against a
 // scripted ITelemetrySource. No control DLL, adapter, escape, window or UI thread is involved. The last block
 // times the managed work per sample and per paint (the overlay's own CPU, minus the kernel calls).

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the production scan-out admission rule: driver/kmd/scanout_admit.h is included, not
 // copied, so the function this drives is the one the miniport links. M15.14, gate "scanout-admit".
 //

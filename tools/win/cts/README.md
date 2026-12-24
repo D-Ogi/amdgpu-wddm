@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Vulkan CTS harness (deqp-vk)
 
 The conformance harness for the Vulkan features that our D3D12 and D3D11 work stands on. It gives three

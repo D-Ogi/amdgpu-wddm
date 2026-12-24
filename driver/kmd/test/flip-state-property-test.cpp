@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // flip-state-property-test.cpp - the flip state machine of driver/kmd/flip_state.h as a command sequence.
 //
 // driver/kmd/test/flip_state_test.c drives every edge of that header one call at a time, and

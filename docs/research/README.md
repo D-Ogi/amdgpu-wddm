@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Research notes
 
 Desk research for a coming milestone, kept as delivered. The notes come from source code and documentation

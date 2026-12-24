@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // One passive owner for DCN201's physical pipe and connector. Discovery publishes
 // immutable capabilities; only a pinned VidPN commit changes timing. No ATOM or
 // DML work runs while a spin lock or FAST_MUTEX raises IRQL.

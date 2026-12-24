@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only identity read of the installed release: the kernel driver version the running driver reports,
 # the kernel image in the driver store, the Vulkan ICD the loader takes, the DWM modules, the start-confirm
 # task and the release defaults a train is asked about. Generic: it names no train, and -Names replaces the

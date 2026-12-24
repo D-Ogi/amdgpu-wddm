@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // mesh-demo: a windowed D3D12 mesh shader demo, something to watch rather than a witness. A field of rotating torus
 // knots is drawn by an amplification program, a mesh program and a pixel program (shaders\mesh-demo.hlsl): no
 // vertex buffer, no index buffer, no input layout. The amplification program culls each object against the frustum

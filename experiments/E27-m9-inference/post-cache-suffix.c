@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 int main(void){BC250_DEVICE d={0};unsigned i;const ULONGLONG base=0xC0000000ull;
  d.Post.ColorFormat=1;d.Post.Width=16;d.Post.Pitch=64;d.Post.Height=65;d.Post.PhysicAddress.QuadPart=(long long)(base+128);

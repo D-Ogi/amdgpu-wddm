@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the paging journal's fence and sequence stamps through paging_journal.c's own code (BD-235 Q3a). No lab
 # access. BC250_ROOT is the workspace root: the environment variable, else the parent directory of this repository.
 # generate_paging_journal_test.py extracts paging_journal.c without its #include lines; paging_journal_test.c gives it

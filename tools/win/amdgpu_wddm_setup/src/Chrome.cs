@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window frame: a title bar of our own instead of the white caption of Windows (the accepted mockup), the rounded
 // corners and the dark frame that Windows 11 draws for a borderless window, and the short crossfade between screens.
 //

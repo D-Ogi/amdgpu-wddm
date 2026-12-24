@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The stage numbers exist twice: in the driver (enum BC250_STAGE, driver/kmd/bc250kmd.h) and in the monitor
 (KmdStages.All, tools/win/bc250mon/src/KmdProvider.cs), because the monitor reads them out of the registry and
 has to name them. This test parses both and fails if they ever drift apart.

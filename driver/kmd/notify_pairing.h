@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* notify_pairing.h - who pairs a DxgkCbNotifyInterrupt report with the DPC-level notification dxgkrnl waits for.
  *
  * The contract (ref/ddi-display/d3dkmddi.md:2392, DXGKCB_NOTIFY_DPC remarks): "The display miniport driver's DPC

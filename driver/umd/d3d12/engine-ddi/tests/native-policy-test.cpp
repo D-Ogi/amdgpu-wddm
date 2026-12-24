@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Linked against the native engine-ddi.lib (no harness macro), the way the shell's DLL links it. Checks what the
 // native build must refuse, and that both tables come out with every slot filled. No engine is loaded: the refusals
 // happen before engine-ddi touches the engine device, which is a dummy pointer here.

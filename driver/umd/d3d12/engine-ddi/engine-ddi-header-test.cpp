@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Compile gate for engine-ddi.h: self-contained, /W4 /WX clean next to the shell headers, record tags unique,
 // boundary revision and the layouts of the structs the shell fills.
 #include "engine-ddi.h"

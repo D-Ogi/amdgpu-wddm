@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-065, BD-440: which presents go through a shadow of the destination's row, and the shadow's allocation
 // request, checked against the same allocate_runtime_surface admission a swap-chain buffer passes (stub runtime
 // callbacks, no GPU).

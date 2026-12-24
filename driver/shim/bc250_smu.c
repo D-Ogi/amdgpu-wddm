@@ -2,6 +2,8 @@
  * Port: callbacks replace MMIO/udelay; monotonic bounded polling; hardware
  * bypass/debug halt are disabled. Owner assertion and IO failure propagation
  * are mandatory. Registers hold BAR byte offsets rather than Linux dwords. */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #include <stddef.h>
 #include <string.h>
 #include "bc250_smu.h"

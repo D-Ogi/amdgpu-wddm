@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """What `kd_server.py` and `kd_cmd.py` both need: where the debugger is, where its symbols and logs go, how
 the KDNET key is read, and how a process is checked or asked to break.
 

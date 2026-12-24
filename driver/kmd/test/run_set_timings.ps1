@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\set-timings",[switch]$WriteSeamless,[switch]$CopyOnNoWrite)
 # Host control of set_timings.h: the decision of one path of DxgkDdiSetTimingsFromVidPn (docs/archive/design/set-timings-from-vidpn.md).
 # The header under test is copied next to the build, so that a negative control changes the copy and never the tree

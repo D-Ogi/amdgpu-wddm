@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The driver's own switches on the Graphics page (DriverFeatures.cs): one check box each, shown only where the
 // running driver says that the switch has an effect. A click runs the planned action at once, as the picture on the
 // start screen does (MainForm.Display.cs). The driver reads the setting when it starts, so each row says that a new

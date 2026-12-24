@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Host unit tests for Wave D2a pure-C VRR packet builders (bc250_vrr_packet.c).
 #include <stdio.h>

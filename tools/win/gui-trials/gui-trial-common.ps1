@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # T2 infrastructure only. Dot-sourcing defines functions; it does not run a trial.
 Set-StrictMode -Version 2.0
 $ErrorActionPreference = 'Stop'

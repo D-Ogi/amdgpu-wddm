@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_perf.cpp - the two measurement entry points of layer 2.
 //
 // bc250hipGetCounters and bc250hipResetCounters report what the submission layer did, which

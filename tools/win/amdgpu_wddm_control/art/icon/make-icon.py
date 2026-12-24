@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Builds the Nagi Control App icon from Nagi's smiling bust.
 A round badge: the bust on the page colour of the GUI (#101217), clipped to a circle, with a ring in the accent red
 (#E2263E). Large sizes show head and shoulders; 16-32 px use a tighter crop on the face, so it stays readable.

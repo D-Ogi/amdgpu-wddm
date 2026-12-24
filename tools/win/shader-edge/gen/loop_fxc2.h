@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 const BYTE g_loop_fxc2[] =
 {
      68,  88,  66,  67, 231,  88,

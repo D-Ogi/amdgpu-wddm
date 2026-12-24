@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """etw-present-mode.py - present model and flip evidence per process, from a DxgKrnl present-mode capture.
 
     python etw-present-mode.py TRACE.etl [PROCESS ...] [options]

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client007 - independent Present checkpoint count
 
 Completed: M704, all required controls passed. UMDd7948d8e adds the optional read-only host audit query6

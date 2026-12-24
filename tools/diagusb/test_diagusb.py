@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Run: python -m unittest discover -s tools/diagusb   (after build_usb.py or gen_probes.py)"""
 
 import io

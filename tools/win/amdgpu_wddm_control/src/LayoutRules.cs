@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The layout rules that need no window, so that the unit tests cover them: a page must fit the page column it was
 // built at, a rebuilt page must put the keyboard focus back where the person had it, and it must stay where the
 // person was reading it (--smoke-render G-RENDER and --smoke-scroll).

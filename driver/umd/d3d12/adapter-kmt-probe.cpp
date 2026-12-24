@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only live contract probe. This is a KMT-backed test callback, not the D3D12 runtime.
 #include <windows.h>
 #include <d3dkmthk.h>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Call only after the previous bounded phase's job is confirmed empty.
 function Install-M14FileRoute {
  param([string]$Active,[string]$Backup,[string]$Original,[string]$Source,[string]$Baseline,[string]$Candidate)

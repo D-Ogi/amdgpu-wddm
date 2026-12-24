@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* M15.12 host control: the pure decisions behind DxgkDdiResetEngine's stage-1 soft recovery (hang_recovery.h).
  * The wave kill (SQ_CMD) and the bounded fence poll touch hardware and are exercised on the lab behind the
  * HangRecoveryMode switch (docs/archive/design/hang-recovery.md); this test fixes the gate, the 0x119 fence-range guard

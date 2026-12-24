@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Select one exact payload before copying, signing or checking provenance."""
 import argparse
 import copy

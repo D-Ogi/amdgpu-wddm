@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 static void reset(void){
  memset(&device,0,sizeof(device));memset(&modelIh,0,sizeof(modelIh));memset(&modelAdev,0,sizeof(modelAdev));

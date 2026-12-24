@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "P:/bc-250/scratch/mesa-wddm2/src/gallium/auxiliary/tgsi/tgsi_exec.c"
 #include "P:/bc-250/scratch/mesa-wddm2/src/gallium/frontends/d3d10umd/ShaderParse.h"
 #include <stdio.h>

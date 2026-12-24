@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract selected HUBP1 DCC/tiling/address code, with private capture bindings."""
 import argparse
 import hashlib

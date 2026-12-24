@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check same-process GPU content across the gate; OS S4 evidence is separate."""
 import argparse
 import json

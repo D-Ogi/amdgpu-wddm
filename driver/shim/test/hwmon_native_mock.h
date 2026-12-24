@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the REAL driver/kmd/hwmon.c on the host: run_hwmon.ps1 replaces its #include "bc250kmd.h" with this
  * header, which redirects READ_PORT_UCHAR and WRITE_PORT_UCHAR to the EC model (hwmon_ec_mock.h) and stubs the
  * handful of kernel primitives the file uses. The binding code is then tested, not a copy of it: the gate, the

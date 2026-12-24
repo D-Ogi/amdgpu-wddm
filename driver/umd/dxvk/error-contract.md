@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native DDI error boundary
 
 The engine COM API and the runtime DDI have different permitted error channels.

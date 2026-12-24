@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 
 /* BD-114 7.1: the budget the driver latches once at WddmStart (submit_watchdog.h, Bc250SubmitBudgetMs) and
  * node 1 then shares with node 0. Every fixture below sets it, because the harness never runs WddmStart. The

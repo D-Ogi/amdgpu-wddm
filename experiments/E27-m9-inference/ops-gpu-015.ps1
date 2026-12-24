@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 $out='C:\BC250\m9\ops-gpu-015'
 if (Test-Path $out) { throw 'Output directory already exists' }

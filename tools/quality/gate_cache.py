@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """PASS-only gate and executable cache; explicit inputs, isolated processes, bounded DAG.
 
 Each key hashes content, not timestamps. Declarations can over-approximate a

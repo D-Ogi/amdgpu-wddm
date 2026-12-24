@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Multilinear tensor performance analysis for GPU driver profiling.
 
 Pure Python standard library tool with three capabilities:

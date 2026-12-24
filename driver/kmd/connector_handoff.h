@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-090: what the post-display release found on the link, and what it did about it (connector_link.c's
 // ConnectorLinkHandoff, pnp.c's Bc250StopDeviceAndReleasePostDisplayOwnership). Included after WDK headers.
 #pragma once

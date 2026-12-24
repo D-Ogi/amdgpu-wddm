@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // bc250d3d_router.dll - D3D10/D3D11 UMD router for UserModeDriverName entries 1 and 2 (D3D10/D3D11 runtimes).
 //

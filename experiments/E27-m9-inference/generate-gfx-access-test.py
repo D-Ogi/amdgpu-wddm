@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract actual CPU access gate and fence callbacks; model kernel primitives on Windows."""
 from pathlib import Path
 import sys

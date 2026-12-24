@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_amd_face.cpp - the runtime side of amd_face.h (the AMD ABI face, amdhip64_7.dll only).
 //
 // Each function here is one entry point of amd_abi.cpp minus its AMD types. It takes the

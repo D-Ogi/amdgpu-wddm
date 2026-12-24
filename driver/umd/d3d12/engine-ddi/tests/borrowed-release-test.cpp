@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The log line of each release of borrowed memory (an allocation that the runtime opened, Backing::adopted, BD-075),
 // linked against the native engine-ddi.lib (no harness macro), as the shell's DLL links it. No engine, no GPU: the
 // test builds a DeviceContext, one engine queue and the backing of an opened heap by hand, as release-gate-test does,

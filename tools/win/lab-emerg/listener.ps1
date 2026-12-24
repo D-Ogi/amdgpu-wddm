@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Emergency channel to unit A, independent of sshd (2026-10-01, after two sshd accept stalls, BD-051).
 # Runs as SYSTEM from the scheduled task "BC250 emergency channel" (at startup, restarted on failure).
 # http.sys listener on TCP 8722, firewall: local subnet only. Protocol v2: POST /lab/ with headers X-Ts (unix s),

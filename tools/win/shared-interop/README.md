@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # shared-interop - D3D11 creates shared resources, D3D12 opens them
 
 `shared-interop.exe` tests the open of D3D11 shared resources by D3D12 on one adapter, in one process (BD-373). It

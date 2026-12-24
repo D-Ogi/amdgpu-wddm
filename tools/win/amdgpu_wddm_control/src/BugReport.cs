@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // "Create bug report": collect everything in memory, redact it, show the tester the file list, then write one zip to
 // the Desktop. Sources: the KMD's log ring and software snapshots (no Level Two escape), the installed files with
 // versions and SHA-256, the driver's registry settings, dxdiag /t, System events of the last 24 hours from the display

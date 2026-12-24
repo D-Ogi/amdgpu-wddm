@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Compliant Windows 11 ISO acquisition helper for the Nagi USB installer (docs/design/nagi-usb-installer.md).
 //
 // Strictly user-initiated and compliant:

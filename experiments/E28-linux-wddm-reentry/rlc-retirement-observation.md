@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M340 - RLC retirement observation preparation
 
 Hypothesis: a persisted post-stop RLC_CNTL/GRBM_STATUS2 observation can distinguish a disabled RLC with the AMD RLC_BUSY indicator still set from one with that indicator clear, before PSP retirement. Neither result alone proves all outstanding memory accesses retired or a safe reload.

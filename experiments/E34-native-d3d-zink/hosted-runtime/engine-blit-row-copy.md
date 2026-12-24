@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded GFX row-copy construction
 
 Bc250EmitGfxBlt connects the M604 geometry plan to the M605 DMA_DATA emitter.

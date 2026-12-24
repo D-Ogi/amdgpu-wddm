@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "bc250_sink.h"
 #include "bc250_dp_train.h"
 #include "bc250_dp_cec.h"

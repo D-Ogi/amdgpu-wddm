@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # clprobe: an OpenCL platform and one exact kernel
 
 `clprobe.exe` answers two questions for defect BD-083. Is there an OpenCL platform on this computer? Does one of its

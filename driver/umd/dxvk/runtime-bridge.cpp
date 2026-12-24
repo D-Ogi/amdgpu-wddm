@@ -24,6 +24,8 @@
  * of the Software.
  *
  **************************************************************************/
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0
 
 // Derived from the G0 Mesa Device.cpp runtime bridge at 71f2e28c1b14.
 // Gallium Device replaced with runtime-only state; entry uses RuntimeDomain.

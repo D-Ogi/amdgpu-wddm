@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* submit.c - the command ring, the submission and the bounded wait.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, sections 3.2 and 3.8.

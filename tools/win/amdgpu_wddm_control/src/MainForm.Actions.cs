@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Changes from the window: one planned action each (Recovery.Plan from a fresh reading), shown in plain words
 // (PlainPlan), then the elevated helper, which plans again from its own reading and writes. The window shows the
 // result in plain words; the helper's log goes to the support view and the report. A restart is offered after a

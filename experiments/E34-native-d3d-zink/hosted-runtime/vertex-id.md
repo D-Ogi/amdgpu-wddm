@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Vertex-ID offset control
 
 Hypothesis: the D3D VERTEXID_NOBASE intrinsic, lowered as vertex_id-first_vertex,

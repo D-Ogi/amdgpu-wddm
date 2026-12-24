@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E43: candidate ICD with shareable fences and the WSI present log
 
 Question: does creating exportable monitored fences with NtSecuritySharing remove vkd3d-proton's shared-fence

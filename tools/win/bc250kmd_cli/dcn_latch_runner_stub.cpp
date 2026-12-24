@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Runner exit-code control only. No adapter, display or driver access.
 #include <cstdio>
 #include <cstring>

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The decision table of core-unlock (cu_decide.h). The processor count is read through the driver's own rule
  * (bc250_cpu_mask_in_force), so "12" and "16" are not numbers of this file. */
 #include <string.h>

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Caller: unpublished StartDevice or the display owner at PASSIVE_LEVEL.
  * Stop/D3 must drain all users before release. This API performs no MMIO or PCI writes. */
 #pragma once

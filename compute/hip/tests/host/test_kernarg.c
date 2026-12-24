@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* test_kernarg.c - the kernel argument packer against the metadata of the committed
  * code object.
  *

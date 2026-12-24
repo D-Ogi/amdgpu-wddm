@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of cross_adapter.h: from which WDDM level the adapter reports
  * DXGK_DRIVERCAPS.MemoryManagementCaps.CrossAdapterResource, and which answer DxgkDdiDescribeAllocation gives.
  *

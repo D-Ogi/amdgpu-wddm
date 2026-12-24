@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_hip_kernarg_arena.cpp - the kernel argument arena of hip_kernarg_arena.cpp, with no device.
 //
 // The three rules of that file are checked one by one: slices of consecutive launches lie side

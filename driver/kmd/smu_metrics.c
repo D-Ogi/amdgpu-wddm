@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The SMU metrics table (0.7.215, docs/design/dpm.md "Power reading"): the package power, the two rails, and the
 // table's own clock and temperatures, read once a second by the DPM governor thread and published for RUN_DPM ABI 3.
 //

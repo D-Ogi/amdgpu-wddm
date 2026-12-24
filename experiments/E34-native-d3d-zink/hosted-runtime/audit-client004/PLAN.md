@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client004: completed descriptor and staging store spans
 
 Prepared, not run. Clone of client003 with exact KMD166 and UMD3484e1f4.

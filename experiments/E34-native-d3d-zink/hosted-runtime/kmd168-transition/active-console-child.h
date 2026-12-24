@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Launch only for the already logged-on active console user, from LocalSystem.
 // No credentials, token duplication into the child, desktop ACL edits or inherited handles.
 #include <wtsapi32.h>

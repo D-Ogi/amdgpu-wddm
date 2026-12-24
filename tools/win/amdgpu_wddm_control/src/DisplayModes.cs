@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Display mode and GPU scaling changes of the Display page, by Windows' own rule: a new setting applies at once and
 // is saved only when the person keeps it within 15 s (KeepDisplayDialog); otherwise the configuration from before the
 // change comes back. The only file of this app that changes a display setting (G-SRC). The change is per user and

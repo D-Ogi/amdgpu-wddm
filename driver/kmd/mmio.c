@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Register access (ADR 0007): BAR5 of the GPU, mapped only when the registry gate is open, every access
 // checked against a generated table. Nothing in the display path calls in here: the miniport still runs its
 // display without MMIO, and a closed gate gives back exactly the M3 driver.

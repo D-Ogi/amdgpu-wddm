@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # RDNA1 packed-fp16 GEMM: B tile loads in groups of four
 
 PROVENANCE: our own change to llama.cpp code, MIT (the licence of llama.cpp), not a port. Author D-Ogi.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds gpuload.exe and its host test without a WDK or SDK installation: headers and import libraries come from the
 # SDK NuGet packages under -Kits, the compiler from the installed Visual Studio (as tools\win\vkmembw\build.ps1).
 # Then runs everything that can run on the development PC without a GPU: the host test (gpuload_logic.h), the

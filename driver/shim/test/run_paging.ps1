@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the paging-node packet check (ADR 0008 stage D): does
 # bc250_sdma_paging.c write exactly what bc250_sdma_emit_copy_linear()/emit_fill() would for a
 # TRANSFER_VIRTUAL/FILL_VIRTUAL operation, and does the room check answer

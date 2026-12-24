@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host-only argument boundary controls. No compiler or GPU work is started.
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'umd-compiler.ps1')

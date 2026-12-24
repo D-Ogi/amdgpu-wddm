@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the actual flip path of wddm.c into the vidpn_flip_test.c fixture (BD-170 r7, docs/design/vidpn-flip.md
 section 7.2): the report routine and WddmReport, the completion snapshot, the VSync switch's history, the hardware
 vsync's report, the summary's record copy, the DMA-flip refusal, the whole flip state machine block (the flip DDI, its

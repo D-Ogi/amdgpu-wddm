@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window the person sees right after sign-in when the graphics driver is not running. The rule that decides whether it opens at all, and which of its
 // two cases it shows, is StartNotice.cs; this file is only the window and the one click it offers.
 //

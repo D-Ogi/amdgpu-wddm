@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the held control channel (input/channel.py and input/channel-host.ps1, BD-108).
 
 The far end is the real channel-host.ps1 under the local Windows PowerShell 5.1, the shell the lab runs, started the

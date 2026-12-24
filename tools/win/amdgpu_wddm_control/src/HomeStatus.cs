@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The status card on Home (WU-007, WU-052, WU-061, A3) and the active causes of the guide's verdict (section 6).
 // Every result, warning, refusal and next step is here in plain words; the guide panel only repeats or explains it.
 // The technical states stay on the support view (Recovery.Describe) and in the support report.

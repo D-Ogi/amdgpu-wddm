@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the start-confirm task's decision rules (installer\start-confirm-core.ps1, Get-StartConfirmStep).
 # Each case drives one task run as a list of polls (seconds since the task started, the start-health reading) and
 # checks the step that ends it. BD-269 adds the cases of a recovered reset: the epoch moves inside the same

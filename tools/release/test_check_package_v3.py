@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of check_package_v3.py (BD-166): a staged package built here, no device and no machine state.
 
 Each control has its negative twin: the stamped pair of both architectures passes, and a missing x86 record,

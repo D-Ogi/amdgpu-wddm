@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls for the Clang static-analysis path of the package gate."""
 import importlib.util
 import os

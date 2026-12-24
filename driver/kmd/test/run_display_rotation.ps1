@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test for driver\kmd\display_rotation.h: the path rotations the driver shows, the rotation support it states
 # and the rotated bugcheck copy (BD-247). The test includes the production header,
 # so there is nothing to extract.

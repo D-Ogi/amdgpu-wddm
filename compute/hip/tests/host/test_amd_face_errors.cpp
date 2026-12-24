@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_amd_face_errors.cpp - the error codes of the AMD face and their names.
 //
 // hipBLASLt loads its kernels with hipModuleLoad of Kernels.so-000-<arch>.hsaco and tries the

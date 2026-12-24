@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The version resource of the kernel-mode driver (BD-166).
 //
 // A game that asks Windows which AMD driver it runs on reads a file version: Counter-Strike 2 refuses its own

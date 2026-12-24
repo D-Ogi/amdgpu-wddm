@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0011: present is a flip, the CPU blit is a diagnostic
 
 Date: 2026-09-22. Status: **accepted** (split out of ADR 0010 point 3 on request). State on

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Lab trial for M15.14: run the fullscreen flip client and read the kernel driver's scan-out counters around it.
 #
 # Runs on the lab, elevated, from one SSH session. The client's receipt says what D3D12 and DXGI returned; this

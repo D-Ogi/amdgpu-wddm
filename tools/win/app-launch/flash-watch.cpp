@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // flash-watch.exe - what DWM composes over the start window, frame by frame (2026-10-14: the small blue
 // window after logon flashes for one or two frames every 6-8 s). It starts the window itself, with the arguments of
 // the logon task "amdgpu-wddm start window" (common.ps1 Get-LogonTaskPlan), finds that process's window, and reads

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The record pair test: the producer code of every shared-surface record against the consumer code that reads it,
 // with the preconditions that follow the decode on that path, over a sweep of sizes, formats and bind flags. A
 // refusal of a valid producer result is a defect. driver/contract/record-pairs.json lists every producer and every

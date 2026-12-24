@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * CPU policy host test (driver/shim/bc250_cpu.c; docs/design/tuner.md, docs/hardware.md, ADR 0020): the two

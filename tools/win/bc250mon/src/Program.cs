@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // bc250mon - monitor and overlay for the BC-250 lab machine. Composition root: wires state, driver, actions,
 // providers, API and UI together. Must run elevated in the interactive session (bc250rd is admin-only).
 using System;

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BC-250 cooling profiles. Included once by the fan policy.
 static const struct bc250_fan_curve g_fan_profiles[BC250_FAN_PROFILE_COUNT] = {
 	{ 0u, { { 0u, 0u } } },							/* CUSTOM: from the request */

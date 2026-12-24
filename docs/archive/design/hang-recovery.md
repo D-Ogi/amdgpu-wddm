@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Hang recovery, stage 1: soft recovery in ResetEngine (KMD 0.7.216.27)
 
 The original GPU hang reports ended in bugcheck 0x116. The trials behind those reports (147, 151,

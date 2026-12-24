@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The TPM handoff record. The layout and the contract are in handoff.h. No C library: it builds for the stage,
  * the kernel filter and the user-mode core alike. */
 #include "handoff.h"

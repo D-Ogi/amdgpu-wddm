@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-341: the firmware scan-out size that a start without a firmware display keeps clear at the bottom of VRAM, on the
 # host. The production bodies of modeset.c ModesetFirmwareScanoutBytes and vram.c VramFramebufferExtent are compiled
 # unchanged against cold_scanout_test.c.

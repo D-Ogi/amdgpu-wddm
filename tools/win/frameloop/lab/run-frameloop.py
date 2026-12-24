@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One bounded set of amdgpu_wddm_frameloop runs on unit A, from here.
 
     python lab\\run-frameloop.py quick|mt|gap [--trial NAME] [--dry-run]

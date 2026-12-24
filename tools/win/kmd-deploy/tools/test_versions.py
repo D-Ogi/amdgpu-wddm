@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host test of the package identity rules (no lab, nothing written outside a temporary directory).
 
     python tools/test_versions.py

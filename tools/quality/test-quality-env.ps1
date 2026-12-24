@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of quality-env.ps1 and of its use in quick.ps1: a run without BC250_UMD_SOURCE or BC250_UMD_BUILD stops
 # before its first gate with one line that names the missing variable, and a run without the developer environment

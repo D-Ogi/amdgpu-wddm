@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of installer\app-profiles.ps1, the machine profile directory (docs/design/app-profiles.md).
 #   powershell -NoProfile -File tools\release\test-app-profiles.ps1 [-WorkRoot <empty folder>]
 # Without elevation: the access rule against the descriptors that the drivers' own host tests use, and the refusal of

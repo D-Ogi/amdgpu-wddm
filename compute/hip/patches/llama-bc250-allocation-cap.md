@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # BC250 HIP consumer allocation cap
 
 PROVENANCE: llama.cpp, MIT, upstream base b86d2f07542b29ab099aed34fd6b6d1b2fd4b81c with the existing HIP consumer patches.

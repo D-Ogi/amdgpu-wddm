@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Verification of h264-encoder-literature-entropy-pipelining.md
 
 Date: 2026-10-06. Checker: skeptical re-read of every source in

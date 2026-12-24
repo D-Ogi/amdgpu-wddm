@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Wave 9B: PrivateCommittedSlabPool host unit tests, linked against native engine-ddi.lib (no GPU required).
 // Covers:
 //   1. set_slab_pool_policy validation, bounds, and idempotent off.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the ray tracing benchmark card (src/Benchmark.cs): Valve's key-value text, the PAK directory, what
 // makes a copy of the game usable, the command line of one pass, the result line of the game's log in several
 // cultures of the host, the thermal stop and the history file. No game, no driver, no process.

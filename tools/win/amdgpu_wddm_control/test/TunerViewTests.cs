@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the tuning cards' views (src/TunerView.cs) against a fake driver.
 //
 // FakeTunerDriver keeps the trial rules of docs/design/tuner.md the way the driver does (driver/shim/bc250_dpm.c for

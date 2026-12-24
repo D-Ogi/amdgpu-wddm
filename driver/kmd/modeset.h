@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Display modes, stage A, as the miniport keeps them (modeset.c): the monitor's EDID read once at start, the
 // monitor descriptor dxgkrnl asks for, the list of source modes display.c offers, and the source size and scaling
 // that pipe 0 shows now. The OTG timing never changes: every mode is scanned out at the timing the firmware lit,

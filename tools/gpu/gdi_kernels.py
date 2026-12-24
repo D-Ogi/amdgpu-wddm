@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build driver/kmd/gdi_kernels.cl for gfx1013 and generate driver/kmd/gdi_kernels.generated.h.
 
 The seven GDI compute kernels (docs/design/gdi-hw-accel.md, increment 2) ship inside the miniport as
@@ -429,6 +431,7 @@ def render(kernels, code, compiler):
     """The generated header, as text. Deterministic: nothing but the inputs enters it."""
     dwords = struct.unpack(f"<{len(code) // 4}I", code)
     lines = [
+        "/* Copyright (c) 2026 D-Ogi */",
         "/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */",
         "#ifndef BC250_GDI_KERNELS_GENERATED_H",
         "#define BC250_GDI_KERNELS_GENERATED_H",

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of the containment gate (containment.py): the decision on fakes, then the git check on a real repository
 with a fix commit that a row has and one that it does not have (the mutant: a row pinned before its fix)."""
 import os

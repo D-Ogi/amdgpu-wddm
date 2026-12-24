@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One-shot stuck-queue launch and independent 30-second observation.
 
 Requires a collected, audited 24-hour soak and a separately prepared positive

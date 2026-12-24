@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: the pipeline-state compile pool (pso-async.h, set_pso_policy; BD-158).
 //
 // "Co masz zrobic jutro, zrob dzisiaj - a najlepiej na wszystkich rdzeniach." What you can do tomorrow, do today,

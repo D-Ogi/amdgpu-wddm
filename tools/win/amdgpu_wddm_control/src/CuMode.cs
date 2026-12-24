@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The graphics-core (CU) setting of the Performance page (GUI plan v7 section 7, WU-042, WU-052): three things kept
 // apart at all times - the user's stored choice (CuMode), the prediction for the next start (from the choice and the
 // KMD's own marks), and the running start (the CU READ snapshot of the current start). Pure functions; the elevated

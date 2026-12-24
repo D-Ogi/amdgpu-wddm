@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Driver page card and modal dialog for the Windows 11 Installer USB builder (docs/design/nagi-usb-installer.md).
 // Launches elevated --nagi-usb build with cross-UAC disk identity pinning and explicit two-step erase confirmation.
 using System;

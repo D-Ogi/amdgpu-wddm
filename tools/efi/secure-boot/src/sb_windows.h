@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The Secure Boot state that the operating system reads, presented by the stage (docs/design/efi-resident-stage.md,
  * "The Secure Boot module", sb.windows). Through a filter in front of the firmware's GetVariable, this part gives

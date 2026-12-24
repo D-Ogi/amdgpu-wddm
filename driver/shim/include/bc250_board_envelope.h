@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BC-250 board operating envelope. Not an AMD-wide chip capability.
 #ifndef BC250_BOARD_ENVELOPE_H
 #define BC250_BOARD_ENVELOPE_H

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Prints one complete "wddm summary" block of the kernel driver, to read the driver's cumulative counters
 # (faults, timeouts, resets).
 #

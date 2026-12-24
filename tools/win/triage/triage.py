@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Debugger-free first look at a 64-bit kernel minidump (C:\\Windows\\Minidump\\*.dmp, "triage dump").
 
 The lab has no kernel debugger, so after a bugcheck this answers the first three questions from the dump

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A reader for a signature database: one or more EFI_SIGNATURE_LIST structures, one after the other, as the UEFI
  * Specification defines them for the db and dbx variables (the structure and the two type GUIDs were compared

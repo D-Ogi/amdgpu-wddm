@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // engine-ddi: deferred command-list replay (set_replay_policy, engine-ddi.h). Off (the default), every recording
 // slot calls the engine list itself, as before the policy existed. On, a slot still validates, translates and
 // reports on the calling thread, and then, instead of the engine call, writes an entry into the ring of the calling

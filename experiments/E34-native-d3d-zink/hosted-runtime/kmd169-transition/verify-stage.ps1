@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Assert-KmdStage {
  param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][ValidatePattern('^[A-Fa-f0-9]{64}$')][string]$Expected)
  $root=[IO.Path]::GetFullPath($Directory).TrimEnd('\')+'\'

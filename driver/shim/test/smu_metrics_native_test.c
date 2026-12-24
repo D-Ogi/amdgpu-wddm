@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The SMU metrics binding (driver/kmd/smu_metrics.c, KMD 0.7.215), compiled from the shipping file against
  * smu_metrics_native_mock.h: the registry gate, the page, the cadence, the refusal latch, the published snapshot,
  * the escape's copy and the log.

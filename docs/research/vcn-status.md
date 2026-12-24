@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # VCN 2.0.3 on BC-250: research status and next steps
 
 Research summary, 2026-12-10. This page records what is measured on unit A, what is closed or hardware-gated, what third-party interposer reports show, and where new work should start.

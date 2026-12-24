@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host-only Driver Store firmware regression. Windows PowerShell 5.1, elevated
 # for the private SYSTEM/Administrators staging ACL. No install or trust import.
 param([Parameter(Mandatory)][string]$WorkRoot, [Parameter(Mandatory)][string]$Kits,

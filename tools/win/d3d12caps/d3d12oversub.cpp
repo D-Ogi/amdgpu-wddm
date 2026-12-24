@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The over-commit probe of the memory manager design (memory manager stage 1, test (a)): what the driver and VidMm do
 // when one process holds more DEFAULT memory than the LOCAL budget, and UPLOAD memory beside it.
 //

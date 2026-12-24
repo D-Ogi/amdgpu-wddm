@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-373 step 3: the ENGINE LAYOUT form of a shared resource against the kernel driver's own readers. The S26R record
 // and the BC2A blob below come from the one writer (bc250_shared_resource.h, bc250_shared_resource_alloc.h); every
 // statement about the kernel driver is a call of its own code: driver/kmd/umd_blob.c (linked), surface_resource_private.h,

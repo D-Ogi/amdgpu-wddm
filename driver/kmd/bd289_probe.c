@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-289 diagnostic probes of the CPU present blit's source mapping. Lab flavour only; the contract is in
 // bd289_probe.h. The release flavour compiles this file to nothing.
 #include "bc250kmd.h"

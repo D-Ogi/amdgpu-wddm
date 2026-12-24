@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The Authenticode signature of a PE image: a PKCS #7 SignedData (RFC 2315, sections 7 and 9) whose content is an
  * SpcIndirectDataContent ("Windows Authenticode Portable Executable Signature Format", version 1.0, 2008). Only

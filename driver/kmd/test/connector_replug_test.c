@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host-only admission/lifecycle tests of the actual lab replug request. */
 #include <stdio.h>
 #include <string.h>

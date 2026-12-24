@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared Nagi USB Windows 11 installer builder library (docs/design/nagi-usb-installer.md).
 //
 // Compiled with Add-Type by Windows PowerShell 5.1 (C# 5) and directly by the Control App build (/warnaserror+).
@@ -1076,6 +1078,25 @@ namespace AmdgpuWddm
                 refusal = "dbx.esl is missing from the EFI kit";
                 return false;
             }
+            // The additional terms of the loader go onto the stick with it: whoever gets a copy of the loader
+            // must also get that file (LICENSE-EFI-TPM.md, "Additional terms for the Nagi EFI loader and the
+            // Nagi TPM module"). A stick that holds the loader without the terms is not built.
+            // The code is the one of an incomplete kit, because the window has a sentence for it in each
+            // language. The text below names the file for the log and for the command line.
+            if (string.IsNullOrEmpty(payload.TermsFilePath) || !File.Exists(payload.TermsFilePath))
+            {
+                refusalCode = "efi-kit-missing";
+                refusal = EfiStageConstants.TermsFileName + " is not in the EFI kit. The loader goes onto a " +
+                    "stick only together with its additional terms, which the kit carries beside it.";
+                return false;
+            }
+            if (!EfiStage.TermsFileIsTheTerms(payload.TermsFilePath))
+            {
+                refusalCode = "efi-kit-missing";
+                refusal = EfiStageConstants.TermsFileName + " does not hold the additional terms of the loader: " +
+                    "the bytes of " + payload.TermsFilePath + " are not the text that this release carries.";
+                return false;
+            }
             var dbxInfo = new FileInfo(payload.DbxEslPath);
             if (dbxInfo.Length < NagiUsbConstants.MinDbxEslBytes)
             {
@@ -1141,6 +1162,9 @@ namespace AmdgpuWddm
             byte[] metaBytes = new UTF8Encoding(false).GetBytes(nvmeStageMetaJson ?? "");
             entries.Add(new[] { EfiStageConstants.MetadataFileName, EfiStage.Sha256Bytes(metaBytes), metaBytes.Length.ToString(CultureInfo.InvariantCulture) });
             entries.Add(new[] { cksName, EfiStage.Sha256File(payload.CksPolicyPath), new FileInfo(payload.CksPolicyPath).Length.ToString(CultureInfo.InvariantCulture) });
+            // The additional terms of the loader travel with it, so the manifest names them too: the
+            // deployer copies every file of the manifest to the ESP and compares it with its record.
+            entries.Add(new[] { EfiStageConstants.TermsFileName, EfiStage.Sha256File(payload.TermsFilePath), new FileInfo(payload.TermsFilePath).Length.ToString(CultureInfo.InvariantCulture) });
 
             var sb = new StringBuilder();
             sb.Append("{\n");
@@ -1301,6 +1325,10 @@ namespace AmdgpuWddm
             plan.Steps.Add("Install signed bc250-stage.efi as \\EFI\\Boot\\bootx64.efi with pk/kek/db/dbx.esl and USB bc250-stage.cfg (unlock=0, tpm=0)");
             plan.Steps.Add("Stage \\nagi-usb\\efi\\* (NVMe bc250-stage.cfg unlock=1 tpm=1, CKS " + cksName + "), \\nagi-usb\\nagi-usb.json, and \\nagi-usb\\nagi-winpe.exe");
             plan.Steps.Add("Stage \\nagi-usb\\amdgpu-wddm-setup\\ driver package and \\autounattend.xml");
+            plan.Steps.Add("Write " + EfiStageConstants.TermsFileName + " next to the loader in \\EFI\\Boot and \\nagi-usb\\efi");
+            // The table of what is on the stick. With a driver package it is the table of that package,
+            // and for a stick of the EFI kit alone it is the table of the kit.
+            plan.Steps.Add("Write CONTENTS.md, the table of what is on the stick, in its root");
 
             plan.Ok = true;
             return plan;

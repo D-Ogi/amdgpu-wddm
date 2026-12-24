@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <stdio.h> of the stage C runtime (crt.h). There is no file system: fopen always fails, and text for stdout or
  * stderr goes to the log sink of crt_set_log. */
 #ifndef CRT_STDIO_H

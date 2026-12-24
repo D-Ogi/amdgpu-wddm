@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Audit a collected E32 soak. Read-only: never changes lab state or inputs."""
 import argparse
 import hashlib

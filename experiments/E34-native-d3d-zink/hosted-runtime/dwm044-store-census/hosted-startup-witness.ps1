@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Readiness is a separate bounded phase; no animation time is credited here.
 function Wait-HostedDwmWitness {
  param([Parameter(Mandatory)][ValidateCount(3,3)][string[]]$ExpectedHashes,[scriptblock]$ReadSample,[scriptblock]$Record,

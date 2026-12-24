@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host-only test of redirblt_policy.h: no window, no DWM, no D3DKMT. build.ps1 runs it before the probe is
 // built; a failing case fails the build.
 #define WIN32_LEAN_AND_MEAN

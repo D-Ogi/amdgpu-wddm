@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Exercise the cross-header escape namespace, including the b30 collision."""
 from pathlib import Path
 import unittest

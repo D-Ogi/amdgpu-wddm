@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The guide panel (plan v7 section 6, WU-076, WU-077): one verdict picks the panel text and, when "Show Nagi" is
 // checked, Nagi's expression. Deterministic: of all active causes the one with the lowest rank wins, and inside a rank
 // the first cause in the plan's order; the GuideCause enum lists them in exactly that order, so the smallest value

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-407: the display plan of a 64-bit plane (dm_444_64) next to the 32-bit plan of the same timing.
  * CPU only. A plan here is a computed result of the AMD code: it is no hardware admission, and it says
  * nothing about a lab unit. */

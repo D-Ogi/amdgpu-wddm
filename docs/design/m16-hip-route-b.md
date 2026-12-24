@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M16 route B: HIP on gfx1013, one design for two builders
 
 Date 2026-10-08. Milestone M16, gate G5. Design decisions D014 (start M16) and D015 (PAL is excluded

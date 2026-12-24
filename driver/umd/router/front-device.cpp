@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 //
 // M15.14 increment 1: the front's `D3D11_1DDI_DEVICEFUNCS` table, all 155 entries the WDK declares here
 // (157 with the two D3D10PSGP members, which are reserved for system use and not declared in this build).

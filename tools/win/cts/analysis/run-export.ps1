@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One TSV of a run's final result per case (the last attempt wins), for evidence: batch, case, status, attempt,
 # duration_us, details. Prints totals by status over distinct cases. Hashtables, not Group-Object (19k rows).
 param([Parameter(Mandatory)][string]$RunId, [Parameter(Mandatory)][string]$Out, [string]$Root = 'C:\BC250\cts')

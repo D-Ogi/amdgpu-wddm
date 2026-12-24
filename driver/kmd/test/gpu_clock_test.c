@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of driver/kmd/gpu_clock.h (BD-056): amdgpu's hi/lo/hi read of the SMUIO golden TSC across a carry of the
 // low word, the narrowest-window pair, the refusals, and the QPC fallback's scaling.
 //

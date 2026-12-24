@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The arm loop of a train validation: the bounds, the gates and the raw records.
 
 Every command goes through `Shell`, and every wait through `Clock`, so the whole sequence runs in the host

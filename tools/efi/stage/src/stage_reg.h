@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The register BAR (BAR5) of the GPU function through the firmware: the binding of stage_bar.h. A module that reads
  * or writes a register identifies the BAR first. The identification reads only: the configuration header that the

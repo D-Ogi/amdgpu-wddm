@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The 'clprobe' gate of quick.ps1: builds clprobe.exe and runs the checks that need no OpenCL driver. A loader path
 # that does not exist must end in result=no-opencl with exit code 3, and each bad option in usage with exit code 4.
 # The GPU runs (pass, and the skip-kernel negative control) are in README.md: they need an OpenCL driver.

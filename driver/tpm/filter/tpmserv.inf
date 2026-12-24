@@ -1,4 +1,5 @@
-; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 ; The kernel half of the BC-250 TPM servicer: an extension INF that adds the lower filter tpmserv below the inbox
 ; tpm.sys on ACPI\MSFT0101. An extension INF never becomes the function driver, so tpm.sys stays in charge of the
 ; device and the signed inbox tpm.inf keeps its rank. The filter identifies the platform itself (tpmserv.c) and

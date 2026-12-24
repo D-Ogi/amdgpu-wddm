@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M13, M14 and M15: what remains, reconciled (the M15 amendment)
 
 Date: 2026-09-30 (UTC). Status: proposed content for the amendment that the

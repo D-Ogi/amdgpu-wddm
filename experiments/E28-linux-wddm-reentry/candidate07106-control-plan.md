@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M342 - First-start RLC control after AC recovery
 
 Compare the same106 before/afterPSP observations with M341 warm failure, using the recovered boot04:16:46. Verify exact installed SYS, healthy closed-gate adapter, STOP,1000MHz/820mV and temperature<85C. One full start with the existing106 script, no OS reboot. Preserve stream/process handle. Success requires scheduler-read/write/done, healthy adapter and full-start completion; raw RLC values alone are not success. If failed, recover using existing authorized procedure without blind rerun. This controls boot history, not all timing or prior firmware state. No automatic reset implementation is introduced.

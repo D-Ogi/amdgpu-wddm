@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Local-only static/pure validation. Never dot-sources or runs a trial entry point.
 #
 #   pwsh -NoProfile -File tools\win\gui-trials\validate-T2.ps1

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the release side of Nagi self-update (tools/release/nagi_update.py, docs/design/self-update.md).
 
     python -m unittest discover -s tools/release -p test_nagi_update.py   # the 'nagi-update-writer' gate of quick.ps1

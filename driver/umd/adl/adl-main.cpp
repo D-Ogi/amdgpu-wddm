@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The exported functions of the open ADL subset (atiadlxx.dll on x64, atiadlxy.dll on x86).
 //
 // The library answers from one snapshot per context (adl-model.h), taken at Create and at Refresh. It reports

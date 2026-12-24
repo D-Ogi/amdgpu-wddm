@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The GPU clock counter and its pairing with the CPU's, for DxgkDdiCalibrateGpuClock (wddm.c, BD-056).
 //
 // The counter is the SMUIO golden TSC, 100 MHz, the clock the CP writes RELEASE_MEM/EOP timestamps in. amdgpu reads

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // CU mode: 24 compute units (stock) or 40, chosen by a service parameter, applied inside the GFX
 // constants stage and reported to the UMD through the caps (docs/design/cu-mode.md).
 //

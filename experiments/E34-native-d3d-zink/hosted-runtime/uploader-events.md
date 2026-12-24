@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Uploader event verification
 
 The opt-in source instrumentation from M680 is in Mesa9f8a1ff9 and built into

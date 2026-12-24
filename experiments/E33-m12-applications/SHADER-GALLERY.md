@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Visible shader correctness gallery
 
 Visible results are wanted while driver tests run. The gallery computes

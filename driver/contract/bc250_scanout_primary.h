@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // M15.14 increment 3: the one rule that decides whether an application shell asks the kernel driver for a
 // scan-out primary in place of the composed primary. Both application shells call it: the D3D12 shell

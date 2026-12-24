@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only independent postflight after an accepted promotion and Cleanup. Launched by ops/postflight-run.ps1
 # inside a bounded child. Compares the live lab with this attempt's own capture and pins; changes nothing.
 param([Parameter(Mandatory)][string]$Directory)

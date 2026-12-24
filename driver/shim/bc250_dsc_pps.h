@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure-integer VESA DSC 1.2a rate-control solver, 128-byte PPS packer, and DP 1.4 PPS SDP builder.
 // Zero floating point, zero dynamic allocation, zero WDK headers; safe at PASSIVE_LEVEL and DISPATCH_LEVEL.
 // Follows Linux v7.3 drivers/gpu/drm/display/drm_dsc_helper.c and drivers/gpu/drm/amd/display/dc/dml/dsc/rc_calc_fpu.c.

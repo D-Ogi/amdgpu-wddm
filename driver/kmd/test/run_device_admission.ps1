@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The device admission by the PCI identity, on the host: driver/kmd/device_admission.h and device_admission.c.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_device_admission.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]

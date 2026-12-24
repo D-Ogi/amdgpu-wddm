@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Deliberately omits pipeline/shader configuration to force collection deferral.
 // The local root and association payloads must survive two imported generations.
 RWByteAddressBuffer output : register(u0);

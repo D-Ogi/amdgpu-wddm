@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Offline oracle: original DXC containers versus reconstruction from whole containers and raw DXIL parts.
 #include "../shader-container.h"
 #include "../dxil-metadata.h"

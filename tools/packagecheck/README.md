@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # packagecheck
 
 Reads a finished `bc250kmd` driver package and says whether it is the package we think it is. Run it on

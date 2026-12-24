@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Root table fixture of engine-ddi-harness (test-draw-path.cpp, root tables), compiled into fixture-tables.h. One
 // thread stores seed ^ tag into the first word of each of three raw UAVs, which the test's root signatures take from
 // three descriptor tables in different parameter orders.

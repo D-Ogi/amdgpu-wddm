@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The EFI core unlock
 
 The code: [`tools/efi/core-unlock/`](../../tools/efi/core-unlock/). The build and the installation steps:

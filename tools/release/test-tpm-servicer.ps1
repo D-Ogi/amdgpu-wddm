@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit tests for Windows TPM 2.0 runtime servicer installer helpers (installer\tpm-servicer.ps1).
 # Runs 100% offline under Windows PowerShell 5.1 with mocked pnputil, sc.exe, driver store, devnode,
 # process, and TPM witness runners. Never touches real services, Driver Store, PnP devices, or TPM state.

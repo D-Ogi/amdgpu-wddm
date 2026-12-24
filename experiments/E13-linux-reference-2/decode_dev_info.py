@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Decode the AMDGPU_INFO_DEV_INFO reply of info.txt by the structure in the UAPI header, so that nobody counts words
 by hand. The member list of struct drm_amdgpu_info_device is parsed from amdgpu_drm.h, nothing is typed here.
 

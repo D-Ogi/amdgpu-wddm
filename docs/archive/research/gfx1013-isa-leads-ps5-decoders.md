@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gfx1013 ISA leads from PS5 shader decoders
 
 Desk research, 2026-10-10. **Nothing on this page is a measurement on unit A.** Each row is a lead for the

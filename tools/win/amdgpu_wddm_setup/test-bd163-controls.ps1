@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The negative controls of BD-163 (the empty %ProgramData%\amdgpu-wddm\setup that a single-file setup left behind).
 # The unit tests (test/UnitTests.cs) check the cleanup in folders of their own, never in %ProgramData%. This script
 # shows that those checks see the defect: it compiles the unit tests three times and runs each build.

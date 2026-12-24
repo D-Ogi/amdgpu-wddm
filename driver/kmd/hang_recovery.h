@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* M15.12 hang recovery (docs/archive/design/hang-recovery.md): the pure decisions behind DxgkDdiResetEngine's stage-1
  * soft recovery, in a header so wddm.c, guard.c, gfx.c and the host test (test/hang_recovery_test.c,
  * run_hang_recovery.ps1) share one definition. No kernel types, no I/O: the gate, the fence-range guard, the

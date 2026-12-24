@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
  [ValidateSet('none','nolock')][string]$Mutation='none')
 # BD-289: the flip target mapping rule (scanout_map.h) under concurrency, and the placement of the scan-out mutex

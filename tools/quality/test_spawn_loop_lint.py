@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of the spawn-loop ratchet (BD-051), tools/quality/spawn_loop_lint.py.
 
 The positive control is kmdlog-stream.ps1 as it was at 930f075e: it started bc250kmd_cli twice a round, every

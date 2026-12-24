@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # compute/ollama - Ollama for this driver
 
 Ollama is the second large-language-model component of a tester release. The first one is our

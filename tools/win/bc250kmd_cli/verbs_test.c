@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the dispatch of the raw diagnostic verbs (BD-167, review r1 R4). Every verb from `read` to `fbdump`
 // runs with each argument shape that its handler accepts. In a lab build (AMDGPU_WDDM_LAB_FLAVOUR) each command line
 // reaches its handler: the tool opens the one adapter and sends the escape command of that handler. In a release

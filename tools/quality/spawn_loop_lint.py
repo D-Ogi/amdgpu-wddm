@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The spawn-loop ratchet (BD-051): no new polling loop that starts a process each round.
 
 A polling loop that starts bc250kmd_cli (or any tool) once a second is one half of the BD-051 sshd accept stall: while

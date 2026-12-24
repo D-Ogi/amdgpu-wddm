@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Deterministic mock-DPCD host unit tests for the DP 1.4 -> HDMI 2.1 PCON AUX protocol
 // state machine (driver/shim/bc250_dp_pcon.c).
 #include <stdio.h>

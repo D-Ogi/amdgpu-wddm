@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0020: operator tuning lives inside the single SMU owner
 
 Date: 2026-10-06. Status: accepted (requirement: build the Tuner parity the reference Control Center has -

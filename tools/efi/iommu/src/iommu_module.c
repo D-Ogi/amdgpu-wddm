@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * IOMMU module for the BC-250 stage. The stock BIOS leaves the AMD IOMMU (PCI 1022:13E1
  * at SMN 0x13F00000) with no MMIO base and no IVRS ACPI table. This module sets the base,

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // scanout_map.h - the CPU mapping of the flip target that the CPU present blit copies into (BD-289).
 //
 // One state (the mapping, the physical address it maps, its length) and one rule, shared by dcn.c's

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the production text that the 2 MiB VRAM layout and the 64 KiB host pages share, for one host test of both.
 
 From vidmm.c: the state, the start, the two encoders' common path, the publication, the table marks, the walk and the

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of the open ADL subset: every export of the test build (atiadl-test.def) against an injected snapshot,
 // and the discovery against the host's real adapters. No GPU work.
 //

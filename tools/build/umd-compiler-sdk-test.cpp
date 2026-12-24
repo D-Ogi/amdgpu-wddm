@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Cross-compiler SDK layout and x86 stdcall control. No runtime, GPU or installation.
 #include <windows.h>
 #include <d3d9types.h>

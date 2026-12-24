@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # kd - kernel debugger as a background server
 
 `kd.exe` held open in the background, with a second script that throws commands at it and prints the answer.

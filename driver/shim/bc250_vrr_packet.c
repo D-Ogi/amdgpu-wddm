@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C builders for AMD FreeSync SPD InfoFrames, DP Adaptive-Sync SDP,
 // and HDMI 2.1 VTEM Extended Metadata Packets.

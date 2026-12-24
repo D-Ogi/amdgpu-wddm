@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; Experiment E05: Microsoft's KMDOD sample driver, unmodified, bound to the BC-250's GPU only.
 ; The sample's own INF matches every display adapter (PCI\CC_0300); this one matches one device ID.
 

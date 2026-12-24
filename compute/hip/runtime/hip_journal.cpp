@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Immutable host-side record packing. The caller holds the runtime state lock.
 #include "runtime_internal.h"
 #include "../../../driver/shim/include/bc250_hip_journal.h"

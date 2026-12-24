@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Builds the pictures of the Smart App Control and SmartScreen guide from English screenshots of Windows.
 
 Two outputs from one set of screenshots:

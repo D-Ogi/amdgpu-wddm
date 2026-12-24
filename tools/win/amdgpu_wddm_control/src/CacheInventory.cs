@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The shader cache inventory (F-CACHE, WU-057 phase 1, C11): each cache on its own row, in plain words. Phase 1 only
 // shows; clearing comes in phase 2. The app never says "no cache" for a cache it has not checked. Every cache below is
 // per user, under the LocalAppData folder of the account that runs this app (games of another account are not counted).

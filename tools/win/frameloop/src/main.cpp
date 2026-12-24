@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // amdgpu_wddm_frameloop: a native D3D12 client that runs a game-shaped frame loop with a calibrated amount of
 // GPU work per frame and reports, for every frame, where the time went on the CPU and on the GPU.
 //

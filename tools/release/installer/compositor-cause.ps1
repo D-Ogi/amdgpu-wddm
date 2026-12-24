@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-389: why the desktop did not start on a driver that started. The cause reader of the installer's verify step
 # (install.ps1 Invoke-VerifyDiagnostics, then diagnostics.ps1 Get-StartFailureDecision) and of the start-confirm task
 # (start-confirm.ps1, then start-confirm-core.ps1 Get-StartConfirmCauseLine).

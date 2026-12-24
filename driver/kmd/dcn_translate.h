@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The VidPn flip's address conversion (ADR 0011 point 3 step 3, facts M85), factored out of dcn.c so it can be
 // compiled and tested on the host with no WDK header at all: plain 64-bit integers in, plain integers out.
 // dcn.c's DcnFlipSourceAddress is the run-time caller; driver/kmd/test/dcn_translate_test.c is the host one

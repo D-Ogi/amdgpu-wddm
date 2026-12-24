@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Working full-WDDM desktop baseline
 
 Current checkpoint: M406-M412,2026-09-24. Visible display had priority

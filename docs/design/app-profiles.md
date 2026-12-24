@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Game profiles in files
 
 Status: implemented on bc250-win branch `feat/app-profiles`, on the Mesa branches `feat/app-profiles-driconf*`

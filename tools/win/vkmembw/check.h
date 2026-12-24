@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef VKMEMBW_CHECK_H
 #define VKMEMBW_CHECK_H
 #include <stddef.h>

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0015: M10 GPU Vulkan with CPU window presentation
 
 Date: 2026-09-25. Status: **superseded by [ADR 0018](0018-engine-present-for-vulkan-wsi.md) on 2026-09-27**

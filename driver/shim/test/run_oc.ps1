@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the overclock tier host test (oc_test.c): the per-tier envelopes, the stored tier against the board
 # it was chosen on, and the board fingerprint. Also compile-checks bc250_oc.c with the kernel flags. Host-side only:
 # nothing here touches the lab machine. Everything is written under -Out, never into the repository.

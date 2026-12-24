@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline unit tests for Linux lsblk JSON and macOS diskutil plist USB discovery and safety policy."""
 

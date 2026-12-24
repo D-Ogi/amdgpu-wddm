@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls for the WinForms label gate (winforms_labels.py, fact M898).
 
 The negative controls are the shapes that must fail: the start window of tester.31 rc4 as it was written (a docked

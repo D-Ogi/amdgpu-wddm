@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit test of the engine parts that the setup window relies on (GUI plan A1, C7, F-VER), Windows PowerShell 5.1
 # like the installer:
 #   powershell -NoProfile -File tools\release\test-engine-units.ps1 [-Installer <package>\installer] [-WorkRoot <dir>]

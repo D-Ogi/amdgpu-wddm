@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Out)
 $ErrorActionPreference='Stop';$ProgressPreference='SilentlyContinue'
 if(Test-Path "$Out\final-readback-v3.json"){throw 'Final readback already exists'}

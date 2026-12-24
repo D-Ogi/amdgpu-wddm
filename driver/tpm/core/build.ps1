@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Builds tpmcored.exe, the user-mode TPM core service, and the host bridge test.
 #
 #   pwsh driver\tpm\core\build.ps1 -Libtpms <libtpms checkout> -OpenSsl <OpenSSL install with lib64\libcrypto.a> -Out <dir>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Package exact DWM050 candidates locally; no connection or task launch."""
 import argparse
 import hashlib

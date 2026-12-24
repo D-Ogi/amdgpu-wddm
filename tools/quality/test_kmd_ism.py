@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls of the kmd-ism detector (kmd_ism.py): a clean explicit state machine gives no candidate, the same
 machine with loose flags gives one candidate of each kind, and the ratchet and the positive controls hold."""
 import contextlib

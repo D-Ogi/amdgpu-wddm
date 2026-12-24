@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM037: stable baseline and frozen full-client GPU composition
 
 Hypothesis: after M678 establishes an exact stationary CPU positive control,

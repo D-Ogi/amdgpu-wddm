@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d11shaderedge: one HLSL corpus compiled by two compilers, both bytecodes run through D3D11 with a result
 // readback. FXC is Microsoft's compiler (fxc.exe of the Windows SDK); FXC2 is Michael Moroz's fxc-compatible
 // compiler on Wine's vkd3d-shader (https://github.com/MichaelMoroz/FXC2), which writes DXBC SM5 of a different

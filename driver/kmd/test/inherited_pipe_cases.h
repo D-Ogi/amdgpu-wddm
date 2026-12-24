@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Retained 1920x1080 firmware tuple: 21 fields were read on the same start.
 // AUTOCAL and DSCL_CONTROL were not captured then; PipeFixture supplies synthetic
 // zeros for them. The separate UnitA49Fixture has the later complete 23-word read.

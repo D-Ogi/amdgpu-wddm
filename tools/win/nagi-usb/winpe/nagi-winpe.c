@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Standalone Win32 C WinPE deployer for the Nagi USB Windows 11 installer (docs/design/nagi-usb-installer.md).
  * Zero .NET or PowerShell dependency. Stages Nagi EFI, Secure Boot databases, CKS .cip policy, permanent

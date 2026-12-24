@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The Windows disk cache tests of a built Mesa util library (BD-216): src/util/tests/cache_win32/build-tests.py of the
 # source tree, in the Visual Studio environment of the build's architecture. The build must be of the lab flavour: the
 # tests put their caches in directories that MESA_SHADER_CACHE_DIR names, and only the lab flavour reads it.

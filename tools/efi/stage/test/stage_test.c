@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* Host tests of the core: the load options (stage_options.c) and the register BAR (stage_bar.c). */
 #include "efl_test.h"
 #include "stage_options.h"

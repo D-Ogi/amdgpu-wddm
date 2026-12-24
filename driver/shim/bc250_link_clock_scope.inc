@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Finite vendor PHY power-up transaction (unit A VBIOS table 77). AMD Linux
  * 7d0a66e4, MIT: command_table2.c set_pixel_clock_v7 and transmitter_control_v1_6
  * run these tables unfiltered. SetPixelClock reaches table 77 for an HDMI or DVI

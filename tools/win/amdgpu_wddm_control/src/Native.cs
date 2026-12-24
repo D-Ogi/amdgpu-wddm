@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The KMD through bc250control.dll (tools/win/bc250kmd_cli/bc250kmd_cli.c built with BC250_CONTROL_DLL). Every read
 // here is a software-state escape with NoAdapterSynchronization alone: no HardwareAccess (Level Two) escape, which
 // would idle the GPU and stall a running game (BD-054). The one write is ConfirmStart, the start-health CONFIRM the

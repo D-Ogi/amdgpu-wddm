@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The generated translation unit contains the real GfxCaptureWaves and its
  * helpers. This model exercises lifetime admission and cleanup, not Windows
  * scheduling or hardware behavior during a hang. Escape flags are exactly 8. */

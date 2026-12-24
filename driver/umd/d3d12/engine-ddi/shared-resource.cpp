@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: the D3D12 adapter of the ENGINE LAYOUT form of shared resources (shared-resource.h says what it does
 // and what it refuses).
 #include "shared-resource.h"

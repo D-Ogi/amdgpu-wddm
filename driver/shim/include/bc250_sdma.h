@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * SDMA 5.0 ring bring-up for Cyan Skillfish (milestone M5 part B, stage 9, ADR 0002).

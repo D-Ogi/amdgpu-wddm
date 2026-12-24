@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // mesh-demo: a field of rotating torus knots drawn by mesh programs only. There is no vertex buffer, no index buffer
 // and no input layout: the mesh program makes every vertex and every triangle of a knot from its parameters.
 //

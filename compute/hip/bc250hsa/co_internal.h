@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* co_internal.h - the small MessagePack reader the metadata note needs, and the ELF
  * constants the loader checks.
  *

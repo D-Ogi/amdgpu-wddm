@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate vmlists.json for E13's regs2.py: the GPU virtual memory registers of both hubs.
 
 Named registers only. Every offset comes from the witness read list (tools/win/bc250rd/reglist.txt,

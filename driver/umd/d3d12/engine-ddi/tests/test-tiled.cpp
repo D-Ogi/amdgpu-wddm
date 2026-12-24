@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 6: tiled resources on RuntimeBacked heaps, the path FL 12_0 needs (tiled resources tier 2). The stub
 // shell of round trip 5 allocates every heap's memory; the tile heaps are DEFAULT heaps of the committed shape with a
 // heap-wide buffer (the INFERENCE of engine-ddi.h for the runtime's heaps), which lets the harness read a heap's tiles

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Self-test of the BD-389 runtime import gate (runtime_import_gate.py) and its PE reader (pe_image.py).
 
     python -m unittest discover -s tools/quality -p test_runtime_import_gate.py

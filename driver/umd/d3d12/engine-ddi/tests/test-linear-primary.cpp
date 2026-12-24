@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 7: the linear primary (boundary r4, engine ABI 1.3 V13), RuntimeBacked on the stub shell. A committed
 // texture on a heap with D3D12DDI_HEAP_FLAG_PRIMARY gets a linear image at offset 0 of memory the shell was asked
 // for with the image's row pitch, size and memory types; it is cleared through a render target view, copied to a

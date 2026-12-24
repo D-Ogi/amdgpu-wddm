@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The WDK declarations of the GDI command buffer, for gdi_walk.c and nothing else.
  *

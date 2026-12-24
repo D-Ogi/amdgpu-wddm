@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The command response buffer (CRB) interface of the TCG PC Client Platform TPM Profile (PTP), seen from the TPM
  * side. The register map and the bits come from edk2 MdePkg/Include/IndustryStandard/TpmPtp.h (PTP_CRB_REGISTERS,

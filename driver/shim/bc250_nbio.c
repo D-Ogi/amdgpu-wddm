@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * NBIO 2.3 doorbell plumbing. See include/bc250_nbio.h for what this is and why only two functions

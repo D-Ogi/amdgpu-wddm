@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The in-process KMD reader (BD-051): the clock reading, the start-health line and the driver log ring of the installed
 # driver, read through the release bc250control.dll inside the calling PowerShell process. No process is started for
 # a reading.

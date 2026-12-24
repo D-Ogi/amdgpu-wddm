@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The Authenticode signature reader (sb_pkcs7.h). The structure names in the comments are those of RFC 2315. */
 #include <stddef.h>
 #include <string.h>

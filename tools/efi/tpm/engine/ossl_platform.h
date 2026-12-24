@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The definitions that the UEFI target of OpenSSL expects from its build environment. edk2 gives them through its
  * base types and the build flags of CryptoPkg; this stage has no edk2. build.ps1 includes this file in front of each
  * OpenSSL and libtpms object (-include), so that both sides of the OpenSSL headers see the same types.

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One place that knows how to reach the BC-250 lab target from the development PC.
 
 Unit A answers on two addresses: the Ethernet port and a USB Wi-Fi dongle. Both are the same machine, so one

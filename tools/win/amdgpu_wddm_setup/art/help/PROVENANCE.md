@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: the pictures of the Smart App Control help card of the setup window (src/HelpCards.cs).
 They are screenshots of Windows Security in English Windows 11 24H2 (build 26100), taken for this project,
 and show the steps of docs/testing/INSTALL.md, section "Smart App Control and SmartScreen".

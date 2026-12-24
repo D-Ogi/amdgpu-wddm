@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M337 - Current reservation implementation at 1GiB scale
 
 Hypothesis: deployed105 preserves every source word over three explicit Windows eviction/restore cycles at1GiB, while admitted capture storage serves the workload without heap fallback.

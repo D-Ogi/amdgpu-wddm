@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Minimal DMU register set for the pre-driver read (session plan section 5), resolved through regcalc.
 # BC250_ROOT is the workspace root, by default the parent directory of this repository.
 import json, sys, io, os

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 8: acceleration structures through the DDI (D108 prebuild info, L60 build, L61 postbuild info, L62
 // copy) and an inline ray query in a compute program created through CreateComputeShader (fixture-rayquery.h,
 // cs_6_5). RuntimeBacked on the stub shell, on a COMPUTE engine queue. The engine places an acceleration structure

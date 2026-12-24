@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Compile limits_vs as vs_6_0, limits_ps as ps_6_0, limits_cs as cs_6_0.
 RWByteAddressBuffer output : register(u0);
 float4 limits_vs(uint id : SV_VertexID) : SV_Position {

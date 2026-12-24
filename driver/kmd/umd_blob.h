@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The three private-data blobs a user-mode driver hands the KMD (driver/contract/bc250_umd_submit.h).
 //
 // This file is the reader. It does not include the contract header and it does not include a WDK header:

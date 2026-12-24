@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Read-only register reads on unit A under Linux. Each line is written in two steps: "<name> <offset> " before
 the read, the value after it, so a hang leaves the address that caused it as the last, unfinished line.
 

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Cube subresource diagnostic. No window, no installation, no driver changes.
 // Exact positive integer colors are representable in both tested formats.
 #define NOMINMAX

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # vksemcheck
 
 A two-process check of `VK_KHR_external_semaphore_win32` on a timeline semaphore. A C client over core

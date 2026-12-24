@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check raw BD-223 records. Report a conditional pattern, never hardware proof."""
 import argparse
 import hashlib

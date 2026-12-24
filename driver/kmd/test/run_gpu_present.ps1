@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of WddmBuildGpuPresent (driver\kmd\wddm.c) with the real allocation snapshot,
 # blit planner and GFX copy emitter.
 #

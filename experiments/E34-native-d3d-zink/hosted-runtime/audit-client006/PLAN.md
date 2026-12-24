@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client006 - runtime surface identity witnesses
 
 Prepared, not run. UMD00b2e15e; same166 and hostedC0CE. CPU DWM retained.

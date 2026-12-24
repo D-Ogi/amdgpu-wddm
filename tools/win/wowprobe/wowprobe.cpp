@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // wowprobe: what a process of this build's bitness gets from the Direct3D runtimes on each display adapter. Built for
 // x86 it is the witness of the WoW64 route (UserModeDriverNameWow); built for x64 it is the control on the same
 // machine. Per DXGI adapter it prints:

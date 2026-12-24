@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Test the rounding of 10-bit UNORM colour exports (BD-049) in a built RADV tree. Run via
 build-radv-unorm10-export-test.ps1.
 

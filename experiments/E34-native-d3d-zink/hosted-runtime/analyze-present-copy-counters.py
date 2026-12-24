@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Bounded KMD software-blit counter observations and runtime-map census.
 
 This is not a whole-stack no-copy verdict. Requires completed checkpoint evidence

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Cached firmware actually loaded for the current device session. No I/O in queries.
 #pragma once
 #include "../contract/bc250_umd_firmware.h"

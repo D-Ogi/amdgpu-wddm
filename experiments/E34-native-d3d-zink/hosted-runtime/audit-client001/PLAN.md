@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client001: bounded hosted flip and deliberate CPU-copy control
 
 Prepared, not deployed or run. Prerequisite: close the coordinated read-only OS

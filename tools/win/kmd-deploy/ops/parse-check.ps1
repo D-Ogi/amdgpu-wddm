@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Development PC: every .ps1 under the given roots parses under Windows PowerShell 5.1 (the lab's shell).
 # -File passes one string, so several roots are separated by ';'.
 param([Parameter(Mandatory)][string]$Root)

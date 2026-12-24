@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Inline ray query of engine-ddi-harness (test-raytracing.cpp), compiled into fixture-rayquery.h. One orthographic
 // ray per texel of an 8x8 grid, from z = -1 toward +z; 1 for a hit, 2 for a miss, word (y * 8 + x) of the output.
 RaytracingAccelerationStructure scene : register(t0);

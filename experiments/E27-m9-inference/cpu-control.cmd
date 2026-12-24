@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 set VK_DRIVER_FILES=C:\BC250\m9\no-icd-for-cpu-control.json
 set VK_ICD_FILENAMES=%VK_DRIVER_FILES%

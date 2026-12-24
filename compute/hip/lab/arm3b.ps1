@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # arm3b.ps1 - one arm of the M16 step-3B plan or of a dispatch-cost re-run set, under the
 # supervisor of armlib.ps1. It runs one staged user-mode program with an environment of its own,
 # keeps its output, its redirect and its report, and bounds itself. It installs nothing and

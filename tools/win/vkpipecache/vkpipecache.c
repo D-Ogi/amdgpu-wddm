@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #define _CRT_SECURE_NO_WARNINGS
 /*
  * vkpipecache: measure Vulkan pipeline compilation and the Mesa disk shader cache.

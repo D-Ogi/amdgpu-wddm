@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds clprobe.exe (BD-083): headers and import libraries from the SDK NuGet packages under -Kits, the Khronos
 # OpenCL headers from -ClHeaders (default <workspace>\ref\OpenCL-Headers, read as system headers), clang-cl and
 # lld-link of LLVM 23.1.4 (tools\build\umd-compiler.ps1). The program loads OpenCL.dll at run time, so it links no

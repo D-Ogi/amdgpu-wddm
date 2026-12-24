@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 8, BD-075: the shared surface's create (boundary r5, engine ABI 1.3 V13), RuntimeBacked on the stub
 // shell. Nothing in the D3D12 DDI says that a resource is shared, so the create cannot be steered by the
 // description: it asks for the ordinary allocation shape with kMemoryShareable set when the description is inside

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Offline end-to-end tests for CLI, Linux/macOS disk backends, and reproducible .pyz zipapp."""
 
@@ -9,6 +10,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import shutil
 import unittest
 from unittest.mock import patch
 import uuid
@@ -39,6 +41,8 @@ def _make_kit(kit_dir: Path) -> Path:
     (kit_dir / "db.esl").write_bytes(db_esl)
     (kit_dir / "dbx.esl").write_bytes(b"D" * 76)
     (kit_dir / DEFAULT_CKS_POLICY_FILENAME).write_bytes(b"CKS_BYTES")
+    # The loader goes onto a stick only with its additional terms, so the kit carries the text.
+    shutil.copyfile(CREATOR_ROOT.parents[1] / "LICENSE-EFI-TPM.md", kit_dir / "LICENSE-EFI-TPM.md")
     return kit_dir
 
 

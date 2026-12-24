@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The subset of the UEFI interfaces that the BC-250 stage uses, written from the UEFI Specification 2.10 (system
  * table, boot and runtime services, Loaded Image, Device Path, Simple File System, File, Simple Text, PCI I/O,

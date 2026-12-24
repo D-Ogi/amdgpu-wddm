@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared Windows host orchestration for the Nagi USB Windows 11 Installer Builder
 // (docs/design/nagi-usb-installer.md).
 //
@@ -362,6 +364,7 @@ namespace AmdgpuWddm
                 }
             }
             catch (Exception) { }
+            p.TermsFilePath = EfiStage.TermsFileInKit(dir);
             return p;
         }
 

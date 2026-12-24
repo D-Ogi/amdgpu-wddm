@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-223 stage S2: the plane state of dcn.c (DcnPlaneCheck, DcnPlaneApproved, DcnPlaneShapeAdmit, DcnPlaneShapeLocked,
    DcnPlaneShapeModeset), compiled from the driver's own source (generate_dcn_plane_state_test.py) against models of
    the register steps. dcn201_pipe_test.c and optc_test.c test those steps; this test holds the order of the steps,

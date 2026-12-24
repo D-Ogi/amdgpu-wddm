@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host check of game-runtime.ps1 before readiness (2026-10-10, after 549): the control channel takes only the intro
 # keys (tap or hold of Space 39, Esc 01, Enter 1C) and the actions that send no input, and refuses anything else at
 # once; the profile's readiness.intro_skip presses its key every few seconds while no menu is detected and stops at

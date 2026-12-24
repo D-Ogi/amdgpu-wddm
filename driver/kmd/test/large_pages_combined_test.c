@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of the two large page features on one start: 2 MiB VRAM pages on a carve-out with no 1 GiB boundary
 // (LargePages with LargePagesSmallCarveout) and 64 KiB host pages (SystemPages64K and SystemSizes64K under Parameters).
 // Each has its own host test (vram_geometry_test.c, vidmm_64k_test.c, native_bound_test.c, replay_pte.c). This one

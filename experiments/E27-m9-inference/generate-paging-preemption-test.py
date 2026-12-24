@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Actual queue/report functions, with scheduler-controlled same-fence replay."""
 from pathlib import Path
 import subprocess

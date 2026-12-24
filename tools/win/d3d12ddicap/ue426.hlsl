@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Ray tracing libraries in the shape of Unreal Engine 4.26 (one library per shader collection, as the engine's
 // D3D12RHI makes them): one library for the ray generation shader, one for the miss shader, one for the hit group's
 // closest hit and any hit shaders. Compiled three times with -D RGS, -D MS or -D HIT (build.ps1).

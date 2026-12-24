@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # host-validate.ps1 - runs the headless capshare cells on a development PC with a working graphics driver and compares
 # every verdict with the expected one. It proves the client and its oracles before a lab run. No cell here creates a
 # window: dda and wgc are run only as the interlock check (they must refuse to start without --interactive-ok).

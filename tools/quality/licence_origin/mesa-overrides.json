@@ -1,0 +1,7 @@
+{
+ "bin/check_bitfield_overlay_unions.py": {
+  "class": "mixed",
+  "licence": "MIT",
+  "reason": "the file carries the copyright line of the Mesa 3D Graphics Library contributors, and Mesa states the MIT licence for its own files"
+ }
+}

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E33: M12 application stack
 
 Status: implementation started2026-09-25. No M12 acceptance.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // blaslt_fake_rocblas.cpp - a processor rocblas.dll for test_blaslt_front.
 //
 // rocblas_gemm_ex computes D = alpha op(A) op(B) + beta C on host memory, column major, as

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Two switches of the driver itself, on the Graphics page: the compute queue (WDDM node 2, a second hardware queue
 // for Vulkan compute work, docs/design/compute-node.md) and the hardware acceleration of classic Windows drawing (GDI,
 // docs/design/gdi-hw-accel.md). Both are settings of the driver state with an installation default of 1

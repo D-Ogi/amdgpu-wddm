@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The setup window: a title bar of its own (Chrome.cs), the steps on the left, the guide panel on the right and one
 // screen in the middle (Welcome, Checking, Plan, Working, Restart, Result, Prepare). Every decision comes from the
 // engine (docs/gui/interfaces-setup.md): the window runs a plan, shows its checks, notes, settings-impact plan,

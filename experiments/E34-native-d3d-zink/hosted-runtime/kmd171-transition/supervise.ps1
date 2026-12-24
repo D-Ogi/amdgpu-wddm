@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The watchdog owns an outer job containing the worker and all nested phase jobs.
 . "$PSScriptRoot\run-arm.ps1"
 function Invoke-KmdSupervisedTransition {

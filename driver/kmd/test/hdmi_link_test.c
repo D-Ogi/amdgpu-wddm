@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Checked HDMI conversion: fake MMIO, private ROM optional, no device access. */
 #define _CRT_SECURE_NO_WARNINGS
 #include "../../shim/bc250_hdmi_link.h"

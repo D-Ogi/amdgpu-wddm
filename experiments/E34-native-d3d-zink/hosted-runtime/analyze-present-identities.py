@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Join successful Zink runtime imports to complete D3D Present fence witnesses.
 
 Validates this stream only. Map/store coverage, pixels, GPU execution and KMD

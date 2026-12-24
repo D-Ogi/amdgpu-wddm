@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DxgkDdiQueryAdapterInfo for the performance data types (BD-404): DXGKQAITYPE_NODEPERFDATA, ADAPTERPERFDATA,
 // ADAPTERPERFDATA_CAPS and GPUVERSION. The contract, the input words and the rule for a field without a source are in
 // perf_data.h; this file collects the sources and writes the WDK structures.

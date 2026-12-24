@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Prior art: Windows driver attempts for the BC-250
 
 Surveyed 2026-09-21. Local read-only clones live in `<BC250_ROOT>\ref\` (`BC250_ROOT` is the workspace root, by default the parent directory of this repository). None of these sources is a source of facts for this project (see `01-evidence-rules.md`). They are sources of ideas, of verified code we may borrow where the license allows, and of mistakes not to repeat.

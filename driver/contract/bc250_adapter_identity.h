@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // Optional trailer following the unchanged v3 UMDRIVERPRIVATE caps blob.
 // Query a zero-initialized extended buffer and require all header fields before

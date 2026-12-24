@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-407: one pipe or two for one plane on DCN 2.0.1. Host only, no MMIO.
  *
  * The test includes the adapter as one unit (as dml201_mpo_test.c does). So it calls AMD's DML with the pipe

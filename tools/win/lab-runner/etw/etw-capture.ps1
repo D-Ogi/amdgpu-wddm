@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Lab-side bounded ETW CPU profile of a game trial (review 848: use the collected profilers).
 # Runs as a one-shot SYSTEM task started by etw-start.ps1 right after the trial's runtime starts. Two windows:
 #   A: $StartA s after the game appears, $Seconds long (DWM misbehaves from the game start). The game is

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure-C, WDK-free external HDMI transmitter bridge core for PlayStation 5 (Oberon).
  * Operates strictly through injected BC250_PS5_BRIDGE_IO callbacks with zero file-scope

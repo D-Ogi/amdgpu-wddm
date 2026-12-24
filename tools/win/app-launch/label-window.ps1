@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # A window shaped like the start window of tester.31 rc4 (start-window.ps1 before 84f35234: a borderless navy form at
 # 8,34 with one control, Dock Fill, cyan Consolas 9, two lines, a countdown that changes once a second, a 250 ms
 # timer), with the text drawn the way Nagi Control App draws its labels: visual styles on and TextRenderer

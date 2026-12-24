@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host TDD tests for driver/kmd/ps5_platform.c:
  * 1. DIG instance detection (DIG0 / DIG1 / fallback / ambiguous)

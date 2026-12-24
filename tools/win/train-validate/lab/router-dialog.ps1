@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-126 on hardware: the Windows firewall notification window takes the CPU UMD route and paints, and an
 # Allow entry gives the same window back to the application GPU UMD (Windows PowerShell 5.1, SSH session).
 #

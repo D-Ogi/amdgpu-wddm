@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Builds the TPM engine of the stage (tpm_engine.lib) and its host test, then runs the host test.
 #
 #   pwsh tools\efi\tpm\engine\build.ps1

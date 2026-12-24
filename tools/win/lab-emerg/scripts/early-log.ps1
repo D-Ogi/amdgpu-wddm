@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Early KMD log capture during a candidate start: waits (in-process PnP reads, no process spawns) until the display
 # device runs the named driver version with no problem code, then saves the driver's log ring through the CLI at
 # about +0.2, +0.6, +1.2, +2.5 and +5 s, before the tail wraps. Read-only towards the driver.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include "uma_transport.h"
 /* PASSIVE_LEVEL, serialized by the provider. Reads only. Clears outputs on failure.

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A condensed, live view of bc250kmd's own state (2026-09-22: the overlay tells what
 // the driver is doing and in what state and mode it is). KmdProvider.cs already reads the registry trail, which
 // survives even a driver that stopped answering; this one asks the driver itself, through bc250kmd_cli info

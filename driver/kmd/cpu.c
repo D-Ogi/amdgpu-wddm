@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The CPU surface: a clock limit, an undervolt in firmware curve-scale steps, the firmware's own temperature cap
 // and the core-enable mask (docs/design/tuner.md, ADR 0020, docs/hardware.md). The policy is driver/shim/bc250_cpu.c
 // and is host-tested; this file is the miniport around it:

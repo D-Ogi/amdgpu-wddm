@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Unit tests for Control App Nagi USB integration (NagiUsbControl.cs, Win32 quoting, cross-UAC TOCTOU,
 // localized refusal formatting across all 6 languages, and usb.* G-NOINT compliance).
 using System;
@@ -10,7 +12,7 @@ using AmdgpuWddmControl;
 
 static partial class UnitTests
 {
-    static void NagiUsbControlTests()
+    static void NagiUsbControlTests(string repo)
     {
         // 1. MUST-FIX-5: Win32 CommandLineToArgvW quoting (trailing backslashes and embedded quotes).
         Equal("\"\"", NagiUsbControl.QuoteWin32Arg(""), "nagi-usb: QuoteWin32Arg empty");
@@ -84,6 +86,10 @@ static partial class UnitTests
             File.WriteAllBytes(db, esl);
             File.WriteAllBytes(dbx, new byte[76]);
             File.WriteAllBytes(cip, Encoding.ASCII.GetBytes("CIP"));
+            // The additional terms of the loader, which the stick must carry next to it. The text itself
+            // comes from the repository: a title alone is not the terms, and the preflight reads the bytes.
+            string terms = Path.Combine(tmpDir, EfiStageConstants.TermsFileName);
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName), terms, true);
 
             var payload = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
             var disk = NagiUsbControl.FixtureDisks()[0];
@@ -102,6 +108,24 @@ static partial class UnitTests
             var hugeDisk = new NagiUsbDiskInfo { DiskNumber = 4, BusType = "USB", SizeBytes = 256UL * NagiUsbConstants.GiB };
             var hugeSum = NagiUsbControl.SummarizePreflight(hugeDisk, iso, payload, false);
             Check(!hugeSum.Ok && hugeSum.RefusalCode == "disk-too-large", "nagi-usb: preflight refuses 256 GiB USB (128 GiB cap)");
+
+            // A kit without the additional terms of the loader: the stick would pass the loader on without the
+            // file that those terms ask for, so the preflight refuses it.
+            File.Delete(terms);
+            var noTerms = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
+            Check(string.IsNullOrEmpty(noTerms.TermsFilePath),
+                  "nagi-usb: a kit without " + EfiStageConstants.TermsFileName + " loads with no terms path");
+            var noTermsSum = NagiUsbControl.SummarizePreflight(disk, iso, noTerms, false);
+            Check(!noTermsSum.Ok && noTermsSum.RefusalCode == "efi-kit-missing",
+                  "nagi-usb: preflight refuses a kit without the additional terms of the loader");
+            // A file with the name of the terms and a title alone: the preflight reads the bytes, so it
+            // refuses that as well.
+            File.WriteAllText(terms, "# Additional terms for the Nagi EFI loader and the Nagi TPM module\n");
+            var stubTerms = EfiStageControl.LoadPayloadFromDirectory(tmpDir, "39v5");
+            var stubTermsSum = NagiUsbControl.SummarizePreflight(disk, iso, stubTerms, false);
+            Check(!stubTermsSum.Ok && stubTermsSum.RefusalCode == "efi-kit-missing",
+                  "nagi-usb: preflight refuses a title in place of the additional terms");
+            File.Copy(Path.Combine(repo, EfiStageConstants.TermsFileName), terms, true);
 
             // Verify localized refusal text never leaks raw English technical strings (BD-386 / db.esl) in Polish.
             string savedLang = Strings.Language;

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Controls of the kmd-tidy gate (kmd_tidy.py): the parse of clang-tidy output, the line-free key, the ratchet,
 and one real clang-tidy run on a planted dead store."""
 import contextlib

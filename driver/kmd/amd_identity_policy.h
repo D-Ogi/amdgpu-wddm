@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The FSR 4 identity answer: the policy (docs/design/fsr4-identity.md). Plain C, no kernel header: amd_identity.c
 // feeds it the image names it gets and the value the D3D12 shell sends, and writes what it answers into the 608-byte

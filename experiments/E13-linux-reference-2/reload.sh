@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E13, the step the default boot entry made necessary: amdgpu was already loaded (mode "full"), so the clean init trace
 # is taken from a reload: unload amdgpu with the trace armed (its hw_fini on this part), then session.sh load (its init
 # over hardware it has already run on: the situation of E11's H9b, as Linux meets it). Run detached; everything lands

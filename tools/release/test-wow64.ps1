@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the 32-bit registration (BD-064) on a computer WITHOUT a BC-250. Windows PowerShell 5.1, like the
 # installer:
 #   powershell -NoProfile -File tools\release\test-wow64.ps1 -Package <unpacked package folder> -WorkRoot <dir>

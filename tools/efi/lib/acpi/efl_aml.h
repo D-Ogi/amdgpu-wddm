@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A name scan of one DSDT or SSDT, for the read-only report (docs/archive/design/efi-core-unlock.md, "The report") and
  * for the ACPI repair (docs/design/efi-resident-stage.md). It is

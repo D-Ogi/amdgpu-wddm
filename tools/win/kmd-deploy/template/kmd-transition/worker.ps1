@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][string]$Tool)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\legacy-state.ps1"

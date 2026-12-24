@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Wishlist for the next Linux session on unit A
 
 **Status: active, reviewed 2026-11-01 through M955 (the L1031 campaign).**

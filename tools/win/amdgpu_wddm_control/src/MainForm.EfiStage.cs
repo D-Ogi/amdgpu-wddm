@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Driver page card for EFI stage management and UEFI boot order configuration
 // (docs/design/efi-stage-management.md). Displays installed stage version, start route, Secure Boot state,
 // pre-start TPM witness and ordered UEFI firmware entries in plain words, and triggers elevated --efi-stage

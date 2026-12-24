@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Insert the actual lab probe; only replace its WDK include with the fixture."""
 from pathlib import Path
 import argparse

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The firmware preflight line of an installer dry run, read the way the installer means it (BD-325).
 # install.ps1 Add-Check 'GPU firmware' writes [ok] when at least one download host answers, and adds
 # "; not reachable: <host> <error>" for a host that does not. One host is enough for the install, so a dry-run test

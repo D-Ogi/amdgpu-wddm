@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Automatic diagnostics of a driver start that did not pass (the installer collects the logs
 # itself when the install does not pass). Until now a tester had to be asked for every reading by hand, one mail at a
 # time; the field report 20261011T222253Z is the case this file was written for: the device stood at problem code 43

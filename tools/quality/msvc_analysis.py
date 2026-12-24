@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Bounded static analysis with the compiler from the actual build commands.
 
 MSVC results use dependency caching. Clang results always execute the analyzer.

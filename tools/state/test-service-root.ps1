@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Compile the real service-root boundaries against fake APIs; no SCM/registry calls.
 param([Parameter(Mandatory=$true)][string]$Out,[Parameter(Mandatory=$true)][string]$Kits,
       [ValidateSet('x64','x86')][string]$Arch='x64',

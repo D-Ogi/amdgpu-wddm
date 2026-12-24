@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Known-good reference for a structured buffer of vector<half, N> elements read and written through a physical
 // pointer (buffer device address), N = 3, 5 and 7: element strides of 6, 10 and 14 bytes, which are not a multiple
 // of 4. This is the access class of defect BD-248, where our DXIL to SPIR-V translation gave thread t the element

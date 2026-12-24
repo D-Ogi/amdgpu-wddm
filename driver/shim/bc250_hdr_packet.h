@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C builders for DP 1.4 VSC SDP (BT.2020 RGB 8/10 bpc) and CTA-861.3 Static
 // Metadata Type 1 Dynamic Range and Mastering (DRM) InfoFrames (HDMI and DP SDP).

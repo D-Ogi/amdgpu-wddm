@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // kmtprobe - ADR 0008 stage B driven from user mode, through raw D3DKMT calls.
 //
 // It creates one allocation on our full WDDM miniport, gives it a GPU virtual address we choose, makes it

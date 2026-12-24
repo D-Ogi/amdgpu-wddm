@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One set of amdgpu_wddm_frameloop runs in unit A's console session, driven from one SSH call.
 #
 # SSH on this machine lands in session 0, where a process can create no window and gets no desktop, so a client

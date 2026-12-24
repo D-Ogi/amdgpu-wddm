@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // One stage of d3d12ace: data[i] = rounds of mix over (input ^ seed), where the input is i (mode 0) or
 // data[i] (mode 1). Stage() in d3d12ace.cpp is the same function on the CPU, the oracle of every check, and
 // tools/win/vkace/shaders/stage.comp is the same function for Vulkan.

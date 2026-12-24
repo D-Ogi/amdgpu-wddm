@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Workspace,[Parameter(Mandatory)][string]$Out,[string]$RepoRoot="",[ValidateSet('Full','KmdPackage')][string]$Profile='Full',[string]$Kits='',
       [switch]$NoCache,[int]$Jobs=[Environment]::ProcessorCount,[switch]$PlanOnly)
 $ErrorActionPreference='Stop'
@@ -115,6 +117,23 @@ try {
  # Its deadline is 600 s in gate-inputs.json: 7.5 s alone and 15.5 s in one quick Full of 2026-12-15, but 143 s
  # in another of that night under the load of other lanes, 79 per cent of the default 180 s. 600 s is 4.2x that run.
  Check 'archived-doc-paths' { & python "$repo\tools\quality\archived_doc_paths.py" --root $repo --out "$Out\archived-doc-paths" }
+ # The licence comment on the first line of every file. tools\quality\licence_tags.py reads the class of each file
+ # from tools\quality\licence_origin\main.json and the identifiers from tools\quality\licence_tags.toml: a file of
+ # ours carries the identifier of this project, a file of another author keeps the notice that it has, and a file
+ # whose format holds no comment stands in REUSE.toml. The unit tests of the tool run in quality-controls.
+ Check 'licence-tags' { & python "$repo\tools\quality\licence_tags.py" check --repo main --tree $repo --main-root $repo }
+ # Ten planted faults, each in its own small repository: a file of ours without an identifier, a wrong identifier,
+ # a file of ours without the copyright line, a file without a record in the classification, a changed file of
+ # another author without the change line, a change line with a date older than the last change of the content, an
+ # entry of REUSE.toml that matches no file, a <name>.license file with no file beside it, and a source file of the
+ # Direct3D 12 engine under the project licence, which cannot go into an LGPL binary, and a file of ours in tools\efi
+ # or driver\tpm with the identifier of the repository alone, without the additional terms. The row fails when the check
+ # passes one of them, or when it names another fault than the one that stands in that repository.
+ # The engine list of a real build comes from the PDB of the release set: tools\quality\engine_licence.py reads the
+ # PDB next to each built amdgpu_wddm_vkd3d.dll, through tools\quality\pdb_sources.py, and build-release.ps1 runs
+ # that step on every release. A gate run without a release build has no such list, so the control above is what
+ # keeps that rule honest here. The planted faults of the step are in test_engine_licence.py (quality-controls).
+ Check 'licence-tags-controls' { & python "$repo\tools\quality\licence_tags.py" controls --main-root $repo --out "$Out\licence-tags-controls" }
  # Status maps and release tool controls run in Full (required by build-release.ps1), not KmdPackage.
  Check 'status-map' { & python "$repo\tools\quality\kmd_status_profile.py" --repo $repo --profile $Profile --kits $Kits --out "$Out\status-map"; if($LASTEXITCODE -eq 0){ & python -m unittest discover -s "$repo\tools\docs" -p 'test_*.py' } }
  Check 'chip-table' { & python "$repo\tools\hwinfo\gen_chip_table.py" --linux-src (Join-Path $Workspace 'ref\linux-src') --check "$repo\driver\kmd\chip_table_gen.h" }
@@ -239,6 +258,11 @@ Check 'kmd-contract' { & python "$repo\tools\quality\prototype_gate.py" --compil
  # 1.8x a second build on the machine costs would put that at 600 s exactly. Both are Python unit tests among the
  # 24 workers of the full profile, so they are hit by the same load at the same time.
  Check 'release-provenance' { $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\release-provenance").FullName; & python -m unittest discover -s "$repo\tools\release" -p 'test_provenance.py' }
+ # The table "what is in this package" and its check: each row names a file that the package holds, each licence text is
+ # in licenses\ of the package, and each commit stands in the repository table of the same document. The test builds a
+ # small package and breaks one link at a time. With BC250_TEST_PACKAGE_ZIP it also unpacks a finished package and reads
+ # its table back, which is the same check that build-release.ps1 runs on every package.
+ Check 'package-contents' { & python -B -m unittest discover -s "$repo\tools\release" -p 'test_package_contents.py' }
  # The release set build (tools/release/build-release-set.ps1) on stub recipes in temporary repositories: -MaxParallel and the
  # disk budget hold, -Plan builds nothing, an unpushed commit, an AI trailer and an implicit compiler are refused, and a
  # failed build fails the release set and keeps its log. Its end-to-end runs start pwsh processes, hence 600 s.

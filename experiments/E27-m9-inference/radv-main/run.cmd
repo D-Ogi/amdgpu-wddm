@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 setlocal
 set VK_DRIVER_FILES=C:\BC250\m9\radv-main-icd2\radeon_icd.json

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 > Source migration in progress: new bc250rd builds no longer implement SMU
 > mailbox writes. The deployed legacy artifact is unchanged. Do not deploy this
 > build until matching native KMD startup/control clients are checked. The

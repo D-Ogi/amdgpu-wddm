@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The release and the lab engine DLL (BD-167) must never pass each other's build or run."""
 import copy
 import json

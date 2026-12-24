@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The overclock unlock by cooling type (docs/design/dpm.md, "Overclock tiers"; docs/hardware.md). The person answers
 // one question (the cooler on the board) and three warnings; the app then stores a tier, never a clock or a voltage:
 // the driver takes every number from its own compiled envelope of that tier (driver/shim/include/bc250_oc.h) and

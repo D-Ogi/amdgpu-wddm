@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Verify actual selected C warning flags and exercise the compiler's ABI gate.
 Run in the same MSVC environment as the build. No GPU or lab access.
 """

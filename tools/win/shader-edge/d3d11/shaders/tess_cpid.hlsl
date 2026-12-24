@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Hull shader control point phase that indexes per-control-point data with SV_OutputControlPointID. Edge case from
 // Michael Moroz's FXC2 (https://github.com/MichaelMoroz/FXC2), patch 64: FXC2 once read such data from an
 // indexable temp indexed by vOutputControlPointID itself (x0[vOutputControlPointID]), WARP drew it, and an NVIDIA

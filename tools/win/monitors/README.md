@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # monitors - development-PC watchers and the game-start alarm
 
 These scripts run on the development PC and not on the BC-250. They tell the operator what a lab trial does.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # gdi-cpuwrite: what the processor pays for a CPU-visible surface
 
 The GDI hardware acceleration page of the WDDM documentation asks the driver to report that support

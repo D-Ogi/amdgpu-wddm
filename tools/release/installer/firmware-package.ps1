@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-152: one immutable Driver Store firmware set. Dot-sourcing does no I/O.
 # Private staging and catalog membership execute on Windows PowerShell 5.1.
 

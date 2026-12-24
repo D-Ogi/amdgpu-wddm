@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem Release build of deqp-vk from VK-GL-CTS vulkan-cts-1.4.6.2 (commit f6a29701). The option set is the one the
 rem pinned binary of 2026-10-01 was built with; only the paths come from the command line.

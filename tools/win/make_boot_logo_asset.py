@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Generates driver/kmd/boot_logo_asset.inc from one of the project's mascot PNGs.
 #
 # The driver must not decode a PNG at device start, and the build must stay reproducible (/Brepro, no tool runs

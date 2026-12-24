@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure DP 1.4a DSC 1.2a DPCD parser, HF-SCDS decoder capability builder, and AUX enable/FEC helpers.
 // Follows Linux v7.3 drivers/gpu/drm/amd/display/dc/dsc/dc_dsc.c and drm_dp.h (MIT).
 #include "bc250_dp_dsc.h"

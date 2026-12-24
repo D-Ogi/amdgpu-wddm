@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # vkfillcheck
 
 A content gate for the three Vulkan buffer transfer commands: `vkCmdFillBuffer`, `vkCmdUpdateBuffer` and

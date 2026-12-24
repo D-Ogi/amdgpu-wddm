@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The Win32 semaphore check of the installed Vulkan drivers: tools\win\vksemcheck, one unnamed and one named
 # export/import pair of a timeline semaphore across two processes. Installs nothing and changes no setting.

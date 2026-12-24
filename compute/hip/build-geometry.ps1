@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Build the launch-geometry regression and run its host-only oracle controls.
 # The GPU executable is never run by this script. An alternate include root is
 # for a scratch-only old-header negative control; the repository header is intact.

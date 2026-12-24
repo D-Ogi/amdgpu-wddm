@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // See umd_blob.h. Little-endian reads, explicit, so a short or odd buffer cannot be a torn word and
 // this file needs no header beyond its own.
 #include "umd_blob.h"

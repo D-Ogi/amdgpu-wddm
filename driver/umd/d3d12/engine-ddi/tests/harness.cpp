@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi-harness main: loads the engine DLL like the shell does, creates an INLINE engine device on this PC's
 // GPU, composes the DDI tables, runs the round trips and tears everything down. Development PC only.
 //

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Assemble a ROCm-shaped root out of this repository's HIP tree (M16, route B, step 3).
 
 A HIP program expects one directory that holds four things at the places ROCm puts them:

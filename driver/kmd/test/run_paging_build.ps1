@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the BuildPagingBuffer DDI statuses through wddm.c's own code (BD-235). No lab access.
 # BC250_ROOT is the workspace root: the environment variable, else the parent directory of this repository.
 # generate_paging_build_test.py extracts WddmBuildPagingBufferImpl and Bc250WddmBuildPagingBuffer; paging_build_test.c

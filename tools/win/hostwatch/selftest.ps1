@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline gate of the host watch and the kill switch. It touches no kd.exe and kills nothing but its own children.
 #   pwsh -NoProfile -File tools\win\hostwatch\selftest.ps1 [-Out <dir>]
 # Four live checks, preceded by deterministic file-sharing and partial-record controls:

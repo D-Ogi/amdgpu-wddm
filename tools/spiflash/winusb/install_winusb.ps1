@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Binds the inbox WinUSB driver to the CH341A (USB\VID_1A86&PID_5512) for flashrom and ch341a.py. Run elevated.
 # Same method as Zadig/libwdi: a catalog for the INF, signed by a one-time self-signed certificate that is
 # trusted on this machine only. The private key is deleted right after signing, so it cannot sign anything else.

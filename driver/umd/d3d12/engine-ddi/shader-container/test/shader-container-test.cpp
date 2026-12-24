@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Offline control for shader-container, on the development PC through the Vulkan loader (no lab, no window).
 //   1. Original containers: fxc (shader model 5) and dxc (shader model 6, DXIL, stems "dxil.*") output of
 //      test/hlsl, compiled by build-run.ps1 with the Windows SDK compilers.

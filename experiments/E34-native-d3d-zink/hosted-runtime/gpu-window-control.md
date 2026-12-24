@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Native GPU window composition control
 
 Prepared, not run. Intended to extend G0 evidence from GDI input windows to a

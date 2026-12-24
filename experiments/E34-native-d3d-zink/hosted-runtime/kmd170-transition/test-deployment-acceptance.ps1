@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\transition-policy.ps1"
 $c=@{success=$true;tree_closed=$true;reason='verified';health_scope='candidate-confirmed'}

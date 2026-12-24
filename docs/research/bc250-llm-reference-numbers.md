@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # BC-250 LLM reference numbers from public Linux sources
 
 Research note for the M16 HIP work. It records the public LLM throughput numbers for this

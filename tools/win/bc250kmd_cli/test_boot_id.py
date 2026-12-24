@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """BD-130: where bc250kmd_cli takes THIS boot's BootId from when it places the driver's stop record.
 
 The driver writes SharedUserData->BootId into the record (driver/kmd/guard.c), which is

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: dumps the KMD log ring (bc250kmd_cli log) to C:\BC250\tmp\kmdlog-<utc>.txt and prints its path,
 # line count and the current QPC/UTC pair, so ring timestamps can be placed against receipts.
 $ErrorActionPreference = 'Stop'

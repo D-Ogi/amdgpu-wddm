@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Encode a measured exact-pair caps.json as the UMD's M14C deployment record.
 
 This does not measure capabilities or authorize deployment. The input must be

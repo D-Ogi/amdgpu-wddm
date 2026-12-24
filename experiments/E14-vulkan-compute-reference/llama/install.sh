@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E14, on the probe (Alpine 3.24 from the diagnostic stick, running from RAM, amdgpu loaded): a Vulkan user-mode stack
 # and llama.cpp with its Vulkan backend, installed into RAM from Alpine's online repositories. The stick is not written:
 # the repositories are named on the command line, /etc/apk/repositories stays as it is, nothing is committed with lbu.

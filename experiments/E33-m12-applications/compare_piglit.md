@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Piglit result comparison
 
 `compare_piglit.py CASES WINDOWS LINUX OUTPUT.json` compares upstream results

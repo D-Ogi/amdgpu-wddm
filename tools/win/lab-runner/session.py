@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Game runner session helper for native-caps001/run-game.sh. Offline: nothing here reaches the lab.
 
     python tools/win/lab-runner/session.py facts PROFILE [--api API] [--kit DIR]

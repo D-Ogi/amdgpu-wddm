@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include <windows.h>
 // Temporary E34 loader router. Keep the selected module loaded for callback lifetime.
 static HRESULT Forward(const char *entry, void *args) {

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E07: first register write under Windows, through our own miniport
 
 State: **run 001 done, H1-H5 hold** (2026-09-21). Evidence: `evidence/windows/2026-09-21-E07-run-001/`.

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Cross-process shared texture control
 
 Hypothesis: the hosted runtime path opens the same allocation on two independent

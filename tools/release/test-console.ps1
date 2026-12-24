@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Console installer regressions, under Windows PowerShell 5.1. No registry, network, UAC or real installation.
 # Each child has redirected streams and a time bound. The launcher runs a synthetic engine inside WorkRoot.
 param([Parameter(Mandatory)][string]$Installer, [Parameter(Mandatory)][string]$WorkRoot)

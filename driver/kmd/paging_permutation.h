@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 /* A permutation of distinct physical page identities, normalized by the caller.
  * Destination[i] is the destination identity for original source page i.

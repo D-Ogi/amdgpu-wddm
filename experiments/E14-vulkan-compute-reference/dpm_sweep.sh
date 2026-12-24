@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E14, the clock half: the same work at 1000 MHz and at amdgpu's default (1500 MHz on unit A), because Windows keeps this
 # unit at 1000 MHz and times are only comparable at the same clock.
 #

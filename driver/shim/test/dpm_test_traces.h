@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Recorded Tctl readings of lab unit A, for the soft zone's regression cases in dpm_test.c (0.7.213, BD-087).

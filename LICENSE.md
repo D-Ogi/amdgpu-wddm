@@ -71,3 +71,24 @@ The **licensor** is the individual or entity offering these terms, and the **sof
 **Your licenses** are all the licenses granted to you for the software under these terms.
 
 **Use** means anything you do with the software requiring one of your licenses.
+
+---
+
+## Additional terms for the EFI loader and the TPM module
+
+The work of D-Ogi in `tools/efi` and `driver/tpm` carries the additional terms of `LICENSE-EFI-TPM.md` together
+with the license above. This note is not part of the PolyForm Noncommercial License 1.0.0. The plain text of that
+license is `docs/licenses/PolyForm-Noncommercial-1.0.0.txt`.
+
+## Name, logo and mascot
+
+The license above covers the code of this project. It gives no right to the name "Nagi", the name "amdgpu-wddm", the
+logo or the pictures of the mascot. Their terms are `docs/licenses/LicenseRef-Nagi-Marks.txt`, and `NOTICE` repeats
+them.
+
+## Where these files are
+
+This file travels with every copy of the software, and a copy does not always lie beside the files above. In the
+repository they are at the paths named here. In a package of a release `LICENSE-EFI-TPM.md`, `NOTICE` and
+`THIRD-PARTY.md` are in the root of the package, and the licence texts of every component are in `licenses/`.
+This is why the names above are not links: a link of a copy in another folder would lead nowhere.

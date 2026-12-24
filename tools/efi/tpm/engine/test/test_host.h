@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The interface between the host binding (host_binding.c) and the engine test (engine_test.c). */
 #ifndef BC250_TPM_ENGINE_TEST_HOST_H
 #define BC250_TPM_ENGINE_TEST_HOST_H

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\native-child-exit.ps1"
 foreach($expected in @(0,7)){

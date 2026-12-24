@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E18 run 003 witness, second form: a D3DKMT client without a context never gets SetRootPageTable, so its root is not
 # in the log. VidMm allocates page table pages downwards from the top of the segment; this scans the pages below
 # -Top for a level 1 table whose entry for -Va is valid, follows it to the level 0 table and reads the data page.

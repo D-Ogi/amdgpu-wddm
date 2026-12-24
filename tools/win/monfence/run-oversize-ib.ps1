@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # run-oversize-ib.ps1 - the lab probe of F-q44-mem-4: a test client's oversized IB is refused for its own device only,
 # while another process keeps the gfx ring busy, node 0 stays open and the desktop stays up.
 #

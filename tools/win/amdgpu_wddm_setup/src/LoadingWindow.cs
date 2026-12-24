@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The start of setup with a window from the first moment. StartSequence.cs decides the order; this file does the steps:
 //   SetupStart      the application context of every run with a window: the loading window first, then the
 //                   administrator prompt, or the unpacking, and the setup window

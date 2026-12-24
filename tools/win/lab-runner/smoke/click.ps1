@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB, interactive session (run through approute.py run exe powershell.exe -File ...): one left click at physical
 # screen pixel X,Y (the process is made DPI aware first, so the coordinates are those of a full-resolution screenshot)
 # and/or key taps by scan code. SendInput with an absolute move, a one-pixel wiggle (Chromium-based dialogs such as

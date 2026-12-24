@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for driver/kmd/paging_mc.c. The conversion has to be the inverse of the already-shipped
 // DcnTranslateCardAddress (dcn_translate.c): that function is tested on its own, so a round trip
 // through both is a check of this one against code that does not live in this file. The carve-out

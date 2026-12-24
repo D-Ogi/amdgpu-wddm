@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // HIP launch-geometry regression. The output address uses explicit launch bounds;
 // broken gridDim/blockDim values are data to check, never unbounded write indices.
 // HIP <<<grid,block>>> launches uniform full blocks. A partial logical tail is

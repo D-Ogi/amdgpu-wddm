@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_launch.cpp - the call configuration, hipLaunchKernel and the kernel argument pool.
 //
 // Design docs/design/m16-hip-route-b.md section 4.5: hipLaunchKernel asks the kernel for its

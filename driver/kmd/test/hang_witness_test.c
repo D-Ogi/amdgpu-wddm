@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* KMD193 quality gate hang-witness (tools/quality/hang_witness.py): the two decode helpers the hang
  * instrumentation stands on, compiled from the driver's own headers and checked against the measured numbers of

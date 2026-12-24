@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The help content's plain-words parts (WU-063, WU-058): the symptom guides from the string tables and the repair
 // entry of the kept repair set (docs/gui/interfaces.md section 4). Reads only; the setup it starts elevates itself.
 using System;

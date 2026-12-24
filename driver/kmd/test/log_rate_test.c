@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of the hot-path log rate limit (log_rate.h, BD-097). The rule is a pure decision over a
  * millisecond clock, so the whole mechanism runs here on a made-up clock, with no driver, no lock and no lab.
  *

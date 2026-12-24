@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for driver/kmd/cpu_view_policy.h (BD-352): the one CpuVisibleOnDemand rule of the UMD (BD-210 G1) and the
 // type-0 LB7A allocations, with every record class and every segment set this driver can give. The records are built
 // the way their producers build them: the E26R v2/v3/v4 layouts of surface_resource_private.h, the CDD shadow and

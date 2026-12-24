@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Executes the production legacy registry writer against a memory-only Win32
 // adapter. No HKLM/HKCU, service or filesystem operation can reach the host.
 #define WIN32_LEAN_AND_MEAN

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* diag_info.c - the black box of DxgkDdiCollectDiagnosticInfo, built from a plain snapshot (diag_info.h).
  *
  * docs/design/collect-diagnostic-info.md is the design. Plain C: no WDK type, no kernel call, no CRT call, no lock

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of connection_change.h: the queue of DxgkDdiQueryConnectionChange
  * (docs/archive/design/set-timings-from-vidpn.md, "The connection change queue"). The queue is plain C, so each rule
  * runs here with made-up targets.

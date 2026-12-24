@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # BIOS analysis follow-up
 
 Reviewed 2026-09-24 against the current source, through facts M430-M435.

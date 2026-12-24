@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // Copy bandwidth: binding 1 = binding 0, 16 bytes per element, grid-stride loop.
 layout(local_size_x = 256) in;

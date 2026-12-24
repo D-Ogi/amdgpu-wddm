@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <string.h> of the stage C runtime (crt.h). Freestanding: the build gives -nostdlibinc, so this header is the only
  * one. */
 #ifndef CRT_STRING_H

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The order of setup's start. LoadingWindow.cs does the steps; this class decides them, so a host test can hold the
 // order without a window.
 //

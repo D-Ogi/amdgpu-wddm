@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # d3d12ace: D3D12 compute and copy queues on the compute node
 
 bc250kmd runs COMPUTE work on WDDM node 2, a MEC compute queue (`docs/design/compute-node.md`). On the D3D12 route

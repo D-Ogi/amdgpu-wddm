@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Nagi logo, the "horizon" mark: a ring, a calm sea line and an amber sun (the project's Nagi logo,
 // brand sheet of 2026-10-13). It is drawn here from its geometry on a 100 x 100 box, so it is sharp at every scale and
 // the exe carries no picture of it. The application icon stays the guide character's face (art\icon\nagi.ico).

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the installer's file replacement and re-run logic (installer\common.ps1), under Windows PowerShell 5.1
 # as the installer runs. Files stay inside -WorkRoot. Registry tests use temporary HKCU keys removed in finally.
 # No administrator rights, no MoveFileEx (ScheduleOldCopies off), no state file and no system registry changes.
@@ -101,13 +103,22 @@ foreach ($f in 'desktop\same.dll', 'desktop\held.dll', 'desktop\missing.dll', 'd
     New-TestFile (Join-Path $reinstall $f) $(if ($f -match 'held|different') { 'old build' } else { 'new build' })
 }
 Remove-Item -LiteralPath (Join-Path $reinstall 'desktop\missing.dll')
-foreach ($f in 'installer\install.ps1', 'licenses\LICENSE', 'manifest.json', 'uninstall.cmd', 'verify.cmd', 'THIRD-PARTY.md') {
+# The documents of the package root: the install copies each of them into licenses\ of the installed copy, so each
+# of them is a destination of this install and a file with an installed path.
+foreach ($f in 'installer\install.ps1', 'licenses\LICENSE', 'manifest.json', 'uninstall.cmd', 'verify.cmd',
+    'THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md') {
     New-TestFile (Join-Path $pkg $f) 'package file'
 }
 $fwSource = Join-Path $WorkRoot 'fw-source\test.bin'
 New-TestFile $fwSource 'test firmware'
 $fwTarget = Join-Path $WorkRoot 'fw-target'
 $destinations = @(Get-InstallCopyDestinations -Package $pkg -InstallRoot $reinstall -PayloadDirs @('desktop','d3d11') -FirmwareFiles @($fwSource) -FirmwareRoot $fwTarget)
+foreach ($f in 'THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md') {
+    $want = Join-Path $reinstall ('licenses\' + $f)
+    Check ($destinations -contains $want) "the install keeps $f of the installed copy from the pending removals"
+    $said = Get-InstalledPathOfPackageFile -PackagePath $f -InstallRoot $reinstall
+    Check ($said -eq $want) "$f of the package is installed as licenses\$f (said: $said)"
+}
 $foreign = Join-Path $WorkRoot 'foreign\same.dll'
 $retired = Join-Path $reinstall 'desktop\retired.dll'
 $oldcopy = Join-Path $reinstall 'desktop\same.dll.old-20261013T120000000Z'
@@ -143,7 +154,10 @@ try {
     Copy-TreeSafe (Join-Path $pkg 'installer') (Join-Path $reinstall 'installer') | Out-Null
     Copy-TreeSafe (Join-Path $pkg 'licenses') (Join-Path $reinstall 'licenses') | Out-Null
     foreach ($f in 'manifest.json','uninstall.cmd','verify.cmd') { Copy-FileSafe (Join-Path $pkg $f) (Join-Path $reinstall $f) | Out-Null }
-    Copy-FileSafe (Join-Path $pkg 'THIRD-PARTY.md') (Join-Path $reinstall 'licenses\THIRD-PARTY.md') | Out-Null
+    # The install copies each document of the package root into licenses\ of the installed copy.
+    foreach ($f in 'THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md') {
+        Copy-FileSafe (Join-Path $pkg $f) (Join-Path $reinstall ('licenses\' + $f)) | Out-Null
+    }
     Copy-FileSafe $fwSource (Join-Path $fwTarget 'test.bin') | Out-Null
     $held.Dispose(); $held = $null
     # Emulate Session Manager's ordered operations, only in WorkRoot. A directory is deleted only when empty.

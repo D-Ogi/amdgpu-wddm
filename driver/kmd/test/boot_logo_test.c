@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the boot-screen mascot (driver/kmd/boot_logo.c). An independent pixel oracle redraws every case
  * from the asset by itself, so the decoder, the placement and the blend are each checked against something that

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host-only tests. Every adapter, token and registry call is a fake. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

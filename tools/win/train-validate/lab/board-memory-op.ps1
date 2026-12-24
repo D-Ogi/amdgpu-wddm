@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The board memory operation of the control application, run through the application's own elevated verb.
 # Generic: it names no train and no package.

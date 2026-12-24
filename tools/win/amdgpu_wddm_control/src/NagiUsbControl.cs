@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure Control App contract for the Windows 11 Installer USB builder (docs/design/nagi-usb-installer.md).
 // No WinForms or Win32 calls here; CLI argument parsing, cross-UAC identity forwarding, Win32 quoting,
 // preflight summaries, and localized plain-word views are deterministic and unit-tested.

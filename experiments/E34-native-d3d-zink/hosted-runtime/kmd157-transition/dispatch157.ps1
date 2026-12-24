@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([ValidateSet('Prepare','Start','Inspect','Cleanup')][string]$Mode='Inspect')
 $ErrorActionPreference='Stop'
 $out='C:\BC250\m12\candidate07157'

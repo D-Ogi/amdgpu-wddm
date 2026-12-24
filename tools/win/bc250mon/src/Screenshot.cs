@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Screen and window capture: the only way a remote session can see what the lab screen shows. Only this process
 // can do it - the SSH session lives in session 0 and has no desktop. Every capture is logged by the caller
 // with the source "screenshot", so a person at the lab reads on the overlay that a picture was taken.

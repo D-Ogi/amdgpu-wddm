@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Source-only BD-296 gate. Execute the actual policy-removal command with memory-only removal functions, and
 # its actual packaged dry-run assertion. Never run the uninstaller, open a registry key or require a package.
 param([string]$Installer = (Join-Path $PSScriptRoot 'installer'))

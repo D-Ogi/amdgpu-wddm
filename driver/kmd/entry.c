@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DriverEntry: the gate of ADR 0008 point 1. One binary, two DDI tables.
 //
 //   EnableFullWddm, a REG_DWORD setting of the driver state catalog (driver/state/catalog.json)

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Raw SPI through a CH341A programmer (USB 1a86:5512, WinUSB or libusb driver), read-class opcodes only.
 
 The transport refuses every opcode that is not on READ_OPCODES before any byte goes to USB. WREN (06h) is

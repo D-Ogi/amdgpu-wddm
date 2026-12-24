@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The VidPN manager boundary: sets, pin state, borrowed objects and injected
 // transport failures. No predicate or mode enumeration is reimplemented here.
 typedef unsigned long D3DDDI_VIDEO_PRESENT_SOURCE_ID;

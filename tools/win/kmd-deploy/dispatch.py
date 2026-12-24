@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """LAB: drive the supervisor of one frozen attempt on unit A.
 
     python dispatch.py kmdRRR-deployNNN Prepare|Start|Inspect|Cleanup|RestoreDetector

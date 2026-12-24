@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 PROVENANCE: Ollama, MIT.
 
 Upstream: https://github.com/ollama/ollama, commit eab97e9f92b9a25c2d52d2cc6c1b1c99bd9fae21

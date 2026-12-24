@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Startup records and guard confirmation through the shared state client.
 // This reader performs no GPU call and remains usable when the adapter has Code 43.
 // Full WDDM confirmation still requires the typed presentation witness below.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Compare the actual kernel shim with the host stdbool.h contract.
 #include <stdio.h>
 #include "bc250_dc_types.h"

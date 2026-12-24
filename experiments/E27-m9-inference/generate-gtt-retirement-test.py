@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 from pathlib import Path
 import sys
 r=Path(sys.argv[1]);out=Path(sys.argv[2]);source=(r/'driver/kmd/gpumem.c').read_text()

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Actual emitters, independent byte interpreter and memmove oracle.
  * The VA map changes AFTER construction. This is a host control, not proof

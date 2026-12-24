@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Check that every import of every binary in a staging tree resolves.
 #
 # A zip that misses one DLL fails on the tester's machine with a dialog and no log line, so this

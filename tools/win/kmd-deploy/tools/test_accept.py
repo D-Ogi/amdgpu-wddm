@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host test of accept.py on a dry-run attempt with synthetic receipts, in a scratch copy (never the real files).
 
     python tools/test_accept.py <dry-run attempt dir>     (a `stage.py freeze --dry-run --out` output)

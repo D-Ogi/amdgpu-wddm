@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Bounded GDI allocation-contract diagnostic
 
 Purpose: identify the D3DKMDT_GDISURFACETYPE values requested by dxgkrnl before

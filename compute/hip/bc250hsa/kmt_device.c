@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* kmt_device.c - the adapter, the device, the paging queue, the node-0 context, the
  * monitored fence, the command ring and the device properties.
  *

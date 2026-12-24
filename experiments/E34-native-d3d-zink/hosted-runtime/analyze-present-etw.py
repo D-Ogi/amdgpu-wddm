@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compare checkpoint-bounded UMD Presents with a unique ETW context sequence.
 
 Runtime context handles are opaque: association is inferred from exact ordered

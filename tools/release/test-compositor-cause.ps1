@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the BD-389 cause reader (installer\compositor-cause.ps1) and of its two consumers: the decision of
 # diagnostics.ps1 (Get-StartFailureDecision) and the cause line of the start-confirm task (start-confirm-core.ps1
 # Get-StartConfirmCauseLine).

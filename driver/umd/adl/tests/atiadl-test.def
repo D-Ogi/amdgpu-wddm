@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; Test build only: the shipped exports and the test hooks of adl-main.cpp (BC250_ADL_TEST_HOOKS).
 EXPORTS
     ADL2_Main_Control_Create

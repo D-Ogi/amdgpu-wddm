@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * SDMA 5.0 ring bring-up for Cyan Skillfish. See include/bc250_sdma.h for what this is, what is

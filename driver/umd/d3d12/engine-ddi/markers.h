@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // engine-ddi: WDDM2 batched markers and per-queue history buffer ring (BD-506).
 #pragma once
 #include "internal.h"

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Builds the BC-250 stage (bc250-stage.efi) and the host tests, then runs the host tests.
 #
 #   pwsh tools\efi\stage\build.ps1

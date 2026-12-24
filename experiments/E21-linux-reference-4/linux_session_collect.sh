@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The read-only half of the next Linux session on unit A, as one script for the diagnostic stick.
 #
 #   sh linux_session_collect.sh [all | <step> ...]

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """C62 sweep analysis: per cell, the series (t, GPU C, Tctl, GPU MHz, SMU W, fan rpm), a summary (mean clock over the
 trial and over its last 30 s, time to the first clock step below 1500 MHz, peak temperatures, mean SMU and wall W),
 and a first-order thermal fit per cell: dT/dt = (k*P - (T - T0)) / tau over the samples before the first clock step

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // A private directory for one invocation of an AMD face host test. Reserving the directory
 // atomically isolates both the missing-file fixture and files read after a child exits.
 #pragma once

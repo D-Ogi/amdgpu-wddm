@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Offline host verification suite for the coupled pure-integer Q10 state-space DPM/CPU governor (bc250_dpm_ss.c).

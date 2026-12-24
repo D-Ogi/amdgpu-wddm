@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only probe of the adapter's instance policy: what the system answers for the policy value of the
 // BC-250's software key. No device, no ICD, no engine. Run under an external bounded process Job.
 #include "instance-policy.h"

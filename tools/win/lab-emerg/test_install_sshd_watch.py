@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the watch count in install-sshd-watch.ps1 (BD-051).
 
 In Windows PowerShell 5.1 a function's @() result unrolls on return: with exactly one match the caller gets a bare CIM

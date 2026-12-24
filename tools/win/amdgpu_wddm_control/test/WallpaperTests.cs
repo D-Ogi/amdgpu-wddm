@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Nagi wallpaper (src/Wallpaper.cs): the .nwp decoder against a good file, a wrong magic, a
 // wrong hash and a truncated file, the release file of art/wallpaper with its two pinned hashes, the rule that sets
 // the picture once per install after a verified install, the saved background and its restore message, the

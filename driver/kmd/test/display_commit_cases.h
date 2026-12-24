@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The commit entry of the DDI, Bc250CommitVidPn: what it tells the start-health record and the audio endpoint, and
 // in which order. The cases enter at the DDI function. The stubs are below it: the route functions, the
 // start-health section and the audio endpoint. A change of the code between the entry and those seams must keep

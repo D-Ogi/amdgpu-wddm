@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests for the files that `target.py ps` pushes beside a script (BD-051, the in-process KMD reader).
 
 No network: the push is replaced and only the file list it would send is checked. Run:

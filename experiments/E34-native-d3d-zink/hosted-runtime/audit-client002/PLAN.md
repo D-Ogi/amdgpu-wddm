@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Audit client002: bounded hosted flip and deliberate CPU-copy control
 
 Prepared, not deployed or run. Prerequisite: close coordinated slot154 with the other investigator; no simultaneous driver/debugger changes.

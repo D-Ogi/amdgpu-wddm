@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compatibility entry point for the shared quality compiler gate."""
 from pathlib import Path
 import runpy

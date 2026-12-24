@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\verify-cpu.ps1"
 $saved=@{umd_registration=@('cpu.dll');icd_registration=@('baseline.json');umd_sha256='CPU-HASH'}

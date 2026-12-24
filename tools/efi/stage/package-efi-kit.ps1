@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM
 # Packages a complete signed Nagi EFI + Custom Kernel Signers (CKS) kit for deployment
 # on Stock BIOS (P3.00 / P5.00), P6 BIOS, GPT NVMe, GPT USB, and clean Windows MBR USB.
 #
@@ -34,7 +36,11 @@ if (-not $StageEfi) {
     $wsRoot = if ($env:BC250_ROOT) { $env:BC250_ROOT } else { Split-Path -Parent $repoRoot }
     $StageEfi = Join-Path $wsRoot 'scratch\build\efi-stage\bc250-stage.efi'
 }
-foreach ($req in @($StageEfi, $PkCer, $KekCer, $ImgCer)) {
+# The additional terms of the EFI loader and of the TPM module. Whoever gets a copy of the loader
+# must get this text, so it is a file of the kit and an input of this script: the kit is the one
+# source of it for every program that writes the loader to a medium.
+$termsSource = Join-Path $repoRoot 'LICENSE-EFI-TPM.md'
+foreach ($req in @($StageEfi, $PkCer, $KekCer, $ImgCer, $termsSource)) {
     if (-not (Test-Path -LiteralPath $req -PathType Leaf)) { throw "required input not found: $req" }
 }
 
@@ -150,6 +156,48 @@ if (Test-Path -LiteralPath $linuxInstaller -PathType Leaf) {
     Copy-Item -LiteralPath $linuxInstaller -Destination (Join-Path $outFull 'install-nagi-efi.sh') -Force
     Write-Host '  included standalone Linux installer install-nagi-efi.sh'
 }
+
+# 4c. The additional terms of the loader and of the TPM module, and the table of the kit. A medium
+# that carries the loader carries both, and each one takes a record of the manifest below.
+Copy-Item -LiteralPath $termsSource -Destination (Join-Path $outFull 'LICENSE-EFI-TPM.md') -Force
+Write-Host '  included the additional terms LICENSE-EFI-TPM.md'
+
+$contents = New-Object System.Collections.ArrayList
+[void]$contents.Add('# What is in this kit')
+[void]$contents.Add('')
+[void]$contents.Add('Nagi (amdgpu-wddm) EFI kit: the signed loader of this project, the Secure Boot key files')
+[void]$contents.Add('of its owner, and the texts of its terms. `kit-manifest.json` holds the SHA-256 of every')
+[void]$contents.Add('file below, and each program of this project compares a file with that hash before it')
+[void]$contents.Add('writes the file to a disk or to a stick.')
+[void]$contents.Add('')
+[void]$contents.Add('| File | What it is |')
+[void]$contents.Add('|---|---|')
+$kitRows = [ordered]@{
+    'bc250-stage.efi'     = 'the EFI loader of this project, signed'
+    'bc250-stage.cfg'     = 'the settings that the loader reads on the ESP'
+    'pk.esl'              = 'the platform key of the owner of this unit'
+    'kek.esl'             = 'the key exchange key, which signs an update of db'
+    'db.esl'              = 'the signature database: the Microsoft UEFI authorities and the key of this project'
+    'dbx.esl'             = 'the list of forbidden signatures, which forbids nothing'
+    'install-nagi-efi.sh' = 'the installer of this kit for a Linux system'
+    'LICENSE-EFI-TPM.md'  = 'the additional terms of the loader and of the TPM module'
+    'CONTENTS.md'         = 'this table'
+    'kit-manifest.json'   = 'the name, the size and the SHA-256 of every file of the kit'
+}
+foreach ($name in $kitRows.Keys) {
+    if (Test-Path -LiteralPath (Join-Path $outFull $name) -PathType Leaf) {
+        [void]$contents.Add(('| `{0}` | {1} |' -f $name, $kitRows[$name]))
+    }
+}
+if ($cipDestName) {
+    [void]$contents.Add(('| `{0}` | the signed Custom Kernel Signers policy of this project |' -f $cipDestName))
+}
+[void]$contents.Add('')
+[void]$contents.Add('The terms of the loader and of the TPM module stand in `LICENSE-EFI-TPM.md` of this kit.')
+[void]$contents.Add('The licence of the rest of the project, and the notices, stand in the package of the driver.')
+[IO.File]::WriteAllText((Join-Path $outFull 'CONTENTS.md'), (($contents -join "`n") + "`n"),
+    (New-Object Text.UTF8Encoding $false))
+Write-Host '  wrote the table of the kit CONTENTS.md'
 
 # 5. Write kit-manifest.json with SHA-256 of every file.
 $files = New-Object System.Collections.ArrayList

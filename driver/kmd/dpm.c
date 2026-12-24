@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DPM: a load-driven GFX clock between the lab floor (1000 MHz / 820 mV) and at most 2000 MHz
 // (docs/design/dpm.md). The reason: The Witcher 3 with RT ran 91.5 % GPU-busy at the fixed
 // 1000 MHz, so the clock was the limit.

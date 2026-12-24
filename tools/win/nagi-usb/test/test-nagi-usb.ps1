@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline host test suite for tools/win/nagi-usb (NagiUsb.cs C# unit tests + New-NagiUsb.ps1 PS 5.1 CLI tests).
 #
 #   pwsh tools\win\nagi-usb\test\test-nagi-usb.ps1 -Out P:\BC-250\scratch\t39\nagi-usb-installer\nagi-usb-test-out [-RealKitDir P:\BC-250\scratch\t39\build-efi-cks\efi-kit]
@@ -17,6 +19,11 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 $tmpDir = Join-Path $Out 'tmp'
 New-Item -ItemType Directory -Force $tmpDir | Out-Null
+
+# The kits of the tests carry the additional terms of the loader, and the planner compares the
+# bytes with a hash, so the tests read the text of the repository.
+$env:NAGI_TERMS_FILE = (Join-Path $repo 'LICENSE-EFI-TPM.md')
+if (-not (Test-Path -LiteralPath $env:NAGI_TERMS_FILE -PathType Leaf)) { throw "LICENSE-EFI-TPM.md was not found in $repo" }
 
 # 1. Compile and run NagiUsbTests.cs with csc /warnaserror+ against EfiStage.cs + NagiUsb.cs.
 $tool = Resolve-Bc250Toolchain $VsInstall 'x64'
@@ -156,6 +163,29 @@ Write-Host "PS5.1 CLI -DryRun (NVMe Disk 0): PASS (refused with exit 3)"
 & '$cliScript' -IsoPath 'X:\Win11_Home.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$homeJson -TestHooks `$hooks | Out-Null
 if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on Home-only ISO expected exit 3, got `$LASTEXITCODE" }
 Write-Host "PS5.1 CLI -DryRun (Home-only ISO): PASS (refused with exit 3)"
+
+# Test F: a kit that holds no table of its own -> exit 3 (contents-missing), before any write
+`$hooks['InspectIso'] = { param(`$p, `$db) Make-Iso @('Windows 11 Home', 'Windows 11 Pro') `$true (5GB) }
+`$noTableKit = Join-Path '$tmpDir' 'kit-no-table'
+if (Test-Path -LiteralPath `$noTableKit) { Remove-Item -LiteralPath `$noTableKit -Recurse -Force }
+Copy-Item -LiteralPath '$kitFixtureDir' -Destination `$noTableKit -Recurse -Force
+Remove-Item -LiteralPath (Join-Path `$noTableKit 'CONTENTS.md') -Force
+`$noTableJson = Join-Path '$Out' 'cli-no-table.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir `$noTableKit -DryRun -JsonOut `$noTableJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 3) { throw "CLI -DryRun on a kit without CONTENTS.md expected exit 3, got `$LASTEXITCODE" }
+`$noTableObj = Get-Content -LiteralPath `$noTableJson -Raw | ConvertFrom-Json
+if (`$noTableObj.RefusalCode -ne 'contents-missing') { throw "CLI kit without a table: refusal code `$(`$noTableObj.RefusalCode)" }
+Write-Host "PS5.1 CLI -DryRun (kit without CONTENTS.md): PASS (refused with exit 3, contents-missing)"
+
+# Test G: a stick of the kit alone takes the table of the kit, and the plan names where it comes from
+`$kitTableJson = Join-Path '$Out' 'cli-kit-table.json'
+& '$cliScript' -IsoPath 'X:\Win11_24H2.iso' -DiskNumber 2 -EfiKitDir '$kitFixtureDir' -DryRun -JsonOut `$kitTableJson -TestHooks `$hooks | Out-Null
+if (`$LASTEXITCODE -ne 0) { throw "CLI -DryRun with the table of the kit failed (`$LASTEXITCODE)" }
+`$kitTableObj = Get-Content -LiteralPath `$kitTableJson -Raw | ConvertFrom-Json
+if (`$kitTableObj.ContentsSource -ne (Join-Path '$kitFixtureDir' 'CONTENTS.md')) {
+    throw "the plan of a stick of the kit alone does not name the table of the kit: `$(`$kitTableObj.ContentsSource)"
+}
+Write-Host "PS5.1 CLI -DryRun (kit alone): PASS (the plan names the table of the kit)"
 "@
 
 [IO.File]::WriteAllText($psDriver, $driverBody, [Text.Encoding]::ASCII)

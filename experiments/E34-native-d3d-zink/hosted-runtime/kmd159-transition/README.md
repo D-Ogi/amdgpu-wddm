@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # KMD159 acquired allocation binding transition
 
 Candidate source e898ff1ffa310376628f1101f98020acaaa8e008, SYS5C640976.

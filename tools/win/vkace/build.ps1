@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds vkace.exe (x64) with clang-cl, the project's user-mode compiler, without a WDK or SDK installation:
 # headers and import libraries come from the SDK NuGet packages under -Kits, the C runtime from the installed
 # Visual Studio, the Vulkan headers from -VulkanInclude and the SPIR-V of shaders\stage.comp from glslang.

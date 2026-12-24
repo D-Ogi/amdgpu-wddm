@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // runtime_internal.h - the private state of amdhip64.dll (M16 route B, layer 2).
 //
 // Layer 2 calls bc250hsa.h and nothing else of the submission path (design

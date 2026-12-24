@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile/run the table budget host test (driver/kmd/test/table_budget_test.c, BD-028)."""
 import argparse, pathlib, subprocess
 p=argparse.ArgumentParser();p.add_argument('--out',required=True);a=p.parse_args()

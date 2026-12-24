@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Non-BC-250 Welcome flow and Create Nagi Windows 11 USB wizard inside Nagi Setup
 // (docs/design/nagi-usb-installer.md). Shares all host discovery, ISO inspection, build execution,
 // and compliant 3-option ISO acquisition logic with AmdgpuWddm.NagiUsbHost and NagiUsbIsoAcquire.

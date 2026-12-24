@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0014: clocks through the SMU, measured on Linux first
 
 Date: 2026-09-22. Status: **accepted** (split out of ADR 0010 point 6 on request). State on

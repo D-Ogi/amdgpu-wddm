@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // VRAM access for the bring-up (ADR 0007, experiment E08). On this APU "VRAM" is a carve-out of system DRAM
 // that the firmware hides from the OS; amdgpu reaches it by system physical address (GCMC_VM_FB_OFFSET << 24)
 // and so do we. BAR0 shows the first part of the same memory and is the independent second way in.

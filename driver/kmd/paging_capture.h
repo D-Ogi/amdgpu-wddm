@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include "paging_graph_batch.h"
 // CPU metadata only. Caller stores captured identities in the same allocation

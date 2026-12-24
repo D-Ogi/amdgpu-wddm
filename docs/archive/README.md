@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Archive of finished records
 
 This directory holds the records of finished work: research audits, literature surveys and their re-checks,

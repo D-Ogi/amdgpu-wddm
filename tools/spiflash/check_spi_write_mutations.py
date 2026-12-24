@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Prove selected safety tests fail when their production guard is removed. No hardware."""
 import json
 import os

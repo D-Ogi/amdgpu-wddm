@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # RADV RT node-address correction
 
 mesa-wddm2-rt-node-address.patch applies to the owned Mesa05e6c962-based working tree. In build_node_to_addr, GFX9+ now sign-extends the reconstructed48-bit address instead of forcing upper16 bits to one. This matches the existing bvh_helpers.h node_to_addr helper. Pre-GFX9 behavior is unchanged. The change permits canonical low-half WDDM addresses while preserving canonical high-half reconstruction.

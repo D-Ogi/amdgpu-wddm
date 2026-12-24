@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_DISPLAY_MODES_H
 #define BC250_DISPLAY_MODES_H
 #include "surface_format.h"

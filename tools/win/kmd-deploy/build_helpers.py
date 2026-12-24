@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Build the deployment helpers from this kit's sources, never from an older attempt.
 
 All output is under the requested fresh directory. The receipt binds the source

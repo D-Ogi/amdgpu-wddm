@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reproduce the original ATOM display command wire declarations (AMD, MIT)."""
 import argparse
 from pathlib import Path

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A model of tpm_engine.h for the host tests of the TPM module binding (stage/test/firmware_test.c). It is not a TPM.
  * It answers the commands that tpm_module.c sends itself, in the byte layout of TPM 2.0 Part 3, with real SHA-256

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Per-IP capabilities: the facts of one graphics part that other modules ask about (BD-332). Pure decisions, no
  * hardware access, so driver/kmd/test/amd_identity_test.c checks them on the host. The shape follows

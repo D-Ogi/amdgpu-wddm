@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Nagi Setup
 
 The setup window of a tester release: install, update and repair the Nagi graphics driver (aka amdgpu-wddm) on the

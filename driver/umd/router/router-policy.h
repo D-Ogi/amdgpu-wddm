@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Route decisions of bc250d3d_router.dll, free of I/O so that the host tests can drive them directly.
 //
 // Two independent decisions, taken in this order for every OpenAdapter call:

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * tpmserv.sys: the kernel half of the BC-250 TPM servicer. An extension-INF lower filter below the inbox tpm.sys on
  * ACPI\MSFT0101. The boot stage reserves one page of DRAM, describes it in the device _CRS and in the ACPI TPM2

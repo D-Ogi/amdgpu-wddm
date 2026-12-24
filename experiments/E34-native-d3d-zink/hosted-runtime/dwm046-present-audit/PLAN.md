@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM046 - runtime Present identity and independent count
 
 Prepared, not run. Exact KMD166, UMDd7948d8e/92697AE5 validated by M704,

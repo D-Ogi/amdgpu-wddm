@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Turn the QR codes scanned off the BC-250 screen back into a readable report.
 
     python tools/diagusb/decode_qr.py scan.txt

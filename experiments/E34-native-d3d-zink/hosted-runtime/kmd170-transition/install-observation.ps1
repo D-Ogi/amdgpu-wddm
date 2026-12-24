@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Best-effort fields are explicitly tagged; unreadable is never zero/success.
 # Runs inside the phase's bounded job, including CIM/property queries.
 function Read-KmdInstallField {

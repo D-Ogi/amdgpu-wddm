@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # rocblas-config.cmake - the CMake package that answers find_package(rocblas) (M16, route B).
 #
 # Why it exists: llama.cpp's ggml-hip backend requires the package

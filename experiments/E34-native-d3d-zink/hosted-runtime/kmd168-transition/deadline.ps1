@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # One monotonic budget for install, observation and restoration. PS5.1 compatible.
 function Get-KmdTransitionDecision {
  param([double]$Elapsed,[bool]$StopRequested,[bool]$WorkerTerminal,[bool]$Restored,[bool]$MutationStarted)

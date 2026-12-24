@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Protocol boundary tests with controlled AUX/DDC outcomes. Real EDID and DP-cap decoding.
 #include <stdio.h>
 #include <string.h>

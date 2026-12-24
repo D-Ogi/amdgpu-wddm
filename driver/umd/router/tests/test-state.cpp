@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The production router reader with the complete state boundary replaced.
 #include "../../../state/client.h"
 #include <cstdio>

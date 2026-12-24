@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure Control App contract for EFI stage management (docs/design/efi-stage-management.md).
 // No WinForms or Win32 calls here; all state mapping, CLI argument parsing, action dispatch and plain-word views are
 // deterministic and unit-tested.
@@ -406,6 +408,7 @@ namespace AmdgpuWddmControl
                 p.CksPolicyPath = validCips[0];
                 p.CksPolicyFileName = Path.GetFileName(validCips[0]);
             }
+            p.TermsFilePath = EfiStage.TermsFileInKit(sourceDir);
             return p;
         }
 

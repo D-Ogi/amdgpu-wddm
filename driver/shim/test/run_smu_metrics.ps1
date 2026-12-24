@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the two SMU metrics host tests (KMD 0.7.215, docs/design/dpm.md "Power reading"), and
 # compile-checks the policy with the kernel flags.
 #

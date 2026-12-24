@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The SMU metrics table policy (driver/shim/bc250_smu_metrics.c, KMD 0.7.215), driven on the host.
  *
  * What this test is for: the driver asks the SMU to write one table into one page, then believes a few numbers in

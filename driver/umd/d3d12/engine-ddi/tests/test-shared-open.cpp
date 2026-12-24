@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Round trip 9, BD-075: the shared surface's open (boundary r5), RuntimeBacked on the stub shell. The runtime opens
 // an allocation another process (or the D3D11 shell) created and hands the two private-data records with it:
 // D3D12DDIARG_OPENHEAP_0003 carries no resource description, so those records are the whole description. The test

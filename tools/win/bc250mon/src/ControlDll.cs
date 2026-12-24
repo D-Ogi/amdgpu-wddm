@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Which bc250control.dll the monitor uses. Every DllImport of bc250control.dll binds by module name, and Windows
 // gives a P/Invoke the module of that name that the process loaded first, from any directory. So Program.Main loads
 // the installed DLL by its full path before the first P/Invoke, and all imports bind to it.

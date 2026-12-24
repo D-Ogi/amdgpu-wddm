@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][ValidatePattern('^C:\\BC250\\m13\\dwm-hosted[0-9]{3}$')][string]$Directory,
  [Parameter(Mandatory)][ValidatePattern('^BC250-G0-Composition[0-9]{3}$')][string]$TaskName)
 $ErrorActionPreference='Stop'

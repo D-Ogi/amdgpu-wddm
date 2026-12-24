@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile actual planner and consumer guard with a fake allocation boundary."""
 from pathlib import Path
 import subprocess

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux v6.18 7d0a66e4; generated stream/AVI functions.
 #include "bc250_hdmi_link.h"
 #include <stdarg.h>

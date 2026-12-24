@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* External display bridge vtable interface (Phase 2.1 skeleton).
  * Per-device mutable bridge state lives in the heap-allocated DisplayBridgeContext

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure host regression checks. All Windows inventory and native calls are mocked.
 param([string]$Installer = (Join-Path $PSScriptRoot 'installer'), [string]$Out = '')
 $ErrorActionPreference = 'Stop'

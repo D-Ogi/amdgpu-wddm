@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Writes runner profiles for the small Unity games installed on the lab on 2026-10-04 (smaller offline
 D3D11/D3D12 games from the lab's library). Unity selects the graphics API with the player command line
 -force-d3d12 / -force-d3d11 (Unity manual, Command line arguments). Executables from game-exes.ps1."""

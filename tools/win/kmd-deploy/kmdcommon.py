@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Shared paths and checks of the generic KMD transition tool (development PC side)."""
 import hashlib
 import json

@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E13, the steps that may take the probe down (wishlist L6, L17 and the suspend path), driven from the PC so that what
 # amdgpu did survives a hang: the trace is read through trace_pipe and the kernel log through /dev/kmsg, both streamed
 # over SSH into files on the PC while the step runs. In E13's first session the unload's trace sat in the probe's RAM

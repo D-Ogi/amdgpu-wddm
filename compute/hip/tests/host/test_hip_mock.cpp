@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The SDK compatibility prelude includes RPC's legacy type macro; this test
 // uses small as a local byte count and does not use RPC declarations.
 #undef small

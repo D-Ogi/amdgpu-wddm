@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only: dxdiag /t into C:\BC250\tmp, print only the display-device and DirectX-feature lines (no machine/user ids).
 $ErrorActionPreference = 'Continue'
 $out = 'C:\BC250\tmp\defaults-audit-dxdiag.txt'

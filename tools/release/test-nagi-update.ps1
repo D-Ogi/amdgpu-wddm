@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the apply side of Nagi self-update (docs/design/self-update.md, installer\nagi-update.ps1), in Windows
 # PowerShell 5.1 as the installer runs it:
 #   1. the apply plan over every case of nagi-update-plan-cases.json (the control application answers the same file);

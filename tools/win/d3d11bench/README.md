@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # d3d11bench
 
 The workload behind the M14 performance bound: on the same workload, settings, clocks and builds, the system

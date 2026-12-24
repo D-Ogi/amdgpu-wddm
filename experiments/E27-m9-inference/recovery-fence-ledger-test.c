@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual DDI wrappers + queue/fence callbacks; mocks only select admission outcomes.
 #define BC250_WDDM_LOG_CALLS 4
 #define BC250_WDDM_VMID 1

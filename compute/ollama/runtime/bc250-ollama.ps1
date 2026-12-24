@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Start, stop and ask after the Ollama server of this driver.
 #
 # This script ships inside the Ollama component, next to ollama.exe, and it is the only entry

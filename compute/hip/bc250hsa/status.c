@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* status.c - the status names, the one log sink and the process counters.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, section 3.1 ("Status strings, counters,

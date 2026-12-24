@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M339 - Two concurrent paging clients on105
 
 Hypothesis: two independent GPU contexts can preserve data across overlapping explicit eviction/readback workloads with the current capture ownership and paging serialization.

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Ray pipeline variant of the interactive client (build.ps1 -RayPipeline). Included by interactive.h inside namespace
 // interactive, after Session. The "copy" verb then performs this scene, so commands and receipts keep their form.
 //

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # kmdread - KMD readings without a process per reading
 
 `kmd-reader.ps1` reads the clock, the start-health line and the driver log ring of the installed driver in the

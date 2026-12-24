@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for BD-341: the firmware scan-out size that a start without a firmware display keeps clear at the bottom
  * of VRAM. The production bodies of modeset.c ModesetFirmwareScanoutBytes (amdgpu's gmc_v10_0_get_vbios_fb_size) and
  * vram.c VramFramebufferExtent (the 8 MiB rule of amdgpu_gmc_get_vbios_allocations) are compiled unchanged.

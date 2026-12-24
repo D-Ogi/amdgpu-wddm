@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tiny content-identity fixtures only; no installed toolchain walk or compiler call."""
 import os
 from pathlib import Path

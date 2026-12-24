@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM039 checkpoint trial - prepared locally, not run
 
 Hypothesis: M687's measured copy detector can bracket DWM rendering and isolate

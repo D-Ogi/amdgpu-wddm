@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Sampler-view bounds candidate
 
 Fable017 identified that the frontend bound 128 views regardless of the screen

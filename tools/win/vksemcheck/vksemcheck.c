@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * vksemcheck: one unnamed and one named Win32 export/import pair of a Vulkan timeline semaphore, across two
  * processes, on the installed Vulkan driver.

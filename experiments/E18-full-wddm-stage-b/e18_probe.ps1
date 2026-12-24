@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E18 run 003 on the target: kmtprobe maps an allocation at the GPU VA it chose and holds it; meanwhile the witness
 # takes the newest root from the driver's log, walks to that VA and reads the page the leaf names. Read-only witness.
 param([string]$Va = '10000000', [string]$Cli = 'C:\BC250\e16-umd\bc250kmd_cli.exe', [string]$Probe = 'C:\BC250\tmp\kmtprobe.exe',

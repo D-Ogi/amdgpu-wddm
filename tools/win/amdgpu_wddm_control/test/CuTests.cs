@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // G-CU: the CU fixtures of GUI plan v7 section 7 (F1-F16 with F5b, F14b, F14c a-c, F14d, F16b), each with its exact
 // flags, the text shown and the next step; the setter's step order and partial failures through a fake registry; the
 // reply layout from the header.

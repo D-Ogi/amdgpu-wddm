@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([int]$Seconds = 150)
 $dir = 'C:\BC250\tools\heartbeat'
 $null = New-Item -ItemType Directory -Force -Path $dir

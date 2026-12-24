@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM031 - shared startup log and bounded readiness
 
 Repeat the exact164/UMD5C74BF98/direct ICD3508416F bounded GPU Present trial after

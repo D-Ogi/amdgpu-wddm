@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The guide character's art, checked and listed for a build. One copy of this check serves the control application
 # and the setup window, so the two programs embed the same bytes under the same resource names.
 #

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-289 diagnostic, lab flavour only: is the CPU present blit's source mapping (wddm.c WddmPresentBlitOwned,
 // MmMapIoSpaceEx of the source range) still mapped at each later step of the same present, and do two CPU present
 // blits run at the same time?

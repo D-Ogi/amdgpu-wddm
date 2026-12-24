@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The paths of the unit tests below the output directory. build.ps1 sets TEMP to <Out>\obj\tmp and writes the system
 // tuning fixtures to <Out>\obj\system-tuning-fixtures, so these paths are as deep as the output directory of the build.
 // The tests use them in the extended-length form (\\?\C:\... or \\?\UNC\server\share\...), in which MAX_PATH does not

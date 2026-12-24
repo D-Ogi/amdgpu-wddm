@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * See include/bc250_sdma_paging.h. The room check and the throwaway-ring plumbing here are new;

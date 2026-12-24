@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Read-only firmware acquisition. The device owner serializes capture, use and release. */
 #ifndef BC250_ATOM_FIRMWARE_H
 #define BC250_ATOM_FIRMWARE_H

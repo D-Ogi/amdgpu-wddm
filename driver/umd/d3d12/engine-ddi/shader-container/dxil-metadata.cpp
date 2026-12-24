@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // dxil-metadata: signature elements from DXIL bitcode metadata. See dxil-metadata.h for scope and provenance.
 
 #include "dxil-metadata.h"

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Recent launches (A4, WU-007, WU-012, WU-075): the list that the D3D12 and D3D11 shells write, read and cleared here.
 // The contract is driver/umd/recent-launch/recent-launch.h (format version 1, stream C;
 // docs/gui/interfaces.md section 3). Per user, local only. The app never writes the list and never invents a

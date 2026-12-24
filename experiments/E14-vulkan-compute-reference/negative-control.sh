@@ -1,4 +1,6 @@
 #!/bin/sh
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Negative control for E14. A harness that can only print match=yes proves nothing, so before the
 # result table means anything, show that the comparison catches a wrong answer: build one shader
 # that writes value+1 instead of value and check that the run reports match=NO and exits 1.

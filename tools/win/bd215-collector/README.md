@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # BD-215 first-exception collector
 
 This tool records the first access violation of one x86 process. It is a lab diagnostic for

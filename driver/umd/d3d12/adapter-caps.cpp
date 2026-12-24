@@ -1,5 +1,6 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-ladder.h"
-// SPDX-License-Identifier: MIT
 #include "adapter-caps.h"
 #include "../../contract/amdgpu_driver_package.h"
 #include "device-state.h"

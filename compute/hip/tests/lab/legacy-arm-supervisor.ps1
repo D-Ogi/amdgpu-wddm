@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # legacy-arm-supervisor.ps1 - the control flow of the arm wrappers of 2026-10-09, kept here as the
 # negative control of test-arm-bounds.ps1 and used nowhere else.
 #

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure DP 1.4 -> HDMI 2.1 PCON AUX protocol state machine.
 // DPCD addresses and bit masks come from Linux v7.3 drm_dp.h via dpcd_constants.inc.
 #include "bc250_dp_pcon.h"

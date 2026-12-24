@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # cks-policy
 
 `New-CksPolicy.ps1` makes a custom kernel signers policy. This Code Integrity base policy lets Windows load the

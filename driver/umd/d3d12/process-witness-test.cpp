@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of process-witness.h: the text of the module line and the fault line, and the handler's contract
 // (BD-332, review findings F1-F6). The lines must be exact: a report is read by a person and by a grep, and neither
 // may mistake a module name or an offset. The handler is called with a synthetic EXCEPTION_POINTERS, so the return

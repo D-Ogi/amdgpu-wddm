@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (SSH), read-only: where applications' D3D10/D3D11 goes right now.
 #  - the registered UMD names and the active router file (baseline, candidate or foreign);
 #  - the AppRouter key and DesktopRouter's DwmForceCpu;

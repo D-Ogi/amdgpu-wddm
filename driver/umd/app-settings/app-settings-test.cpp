@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of app-settings.h: number parsing, the accepted range of every setting, the precedence environment >
 // application key > global key, ignored values (out of range, wrong type, not a number) with their log lines, the
 // effective-settings line, the engine options the shells derive, the frame rate limit clock and its wait, the

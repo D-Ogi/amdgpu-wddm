@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # A 32-bit D3D11 smoke on the installed wow64 stack, so the x86 ICD is exercised through D3D11 (shell +
 # DXVK + ICD) as well as through Vulkan. Generic: it names no train and no package. Short run, read-only
 # apart from the output directory. The modules the process loaded are read while it runs.

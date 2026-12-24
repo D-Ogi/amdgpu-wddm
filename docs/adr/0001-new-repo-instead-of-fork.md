@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0001: New repository instead of a fork of the existing driver
 
 Date: 2026-09-21. Status: accepted.

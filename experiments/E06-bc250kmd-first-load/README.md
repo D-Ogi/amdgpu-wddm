@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E06: first load of our own miniport (bc250kmd, milestone M3)
 
 State: **run 001 done, H1-H4 hold, H5 answered: yes** (2026-09-21). Evidence: `evidence/windows/2026-09-21-E06-run-001/`.

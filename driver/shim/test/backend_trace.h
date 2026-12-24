@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host replay backend for the shim: see backend_trace.c. */
 #ifndef BC250_BACKEND_TRACE_H

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """runcompare - read two lab runs of bc250kmd and name the first difference.
 
 Stage A of M7 is run over and over with one thing changed: a package, a gate, a DDI

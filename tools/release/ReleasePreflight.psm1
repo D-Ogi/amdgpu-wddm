@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # The checks of a release that a package round used to meet minutes into a flavour step (BD-603), and that a
 # registration used to leave for the package to find (BD-565). One function for each, and one implementation of

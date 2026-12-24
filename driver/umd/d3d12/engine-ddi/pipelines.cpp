@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: shader intake (D15-D25, D118-D120), pipeline states (D33-D35) and the compute state of a command
 // list (L4, L29, L31, L33, L35, L37, L39, L41, L43).
 //

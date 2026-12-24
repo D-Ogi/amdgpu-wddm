@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // One registration on \Callback\PowerState (power_notify.c). Windows sends PO_CB_SYSTEM_STATE_LOCK through it before
 // the system set-power IRP of a sleep, a shutdown or a restart (Argument2 0), and again when the system is back in S0
 // (Argument2 1). At a shutdown and a restart this is the last point where the registry and the file system are known

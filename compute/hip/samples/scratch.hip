@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Fixed-private numeric probe. Run only on the lab with an independent watchdog.
 #include "hip/hip_runtime.h"
 #if !defined(__HIP_DEVICE_COMPILE__)

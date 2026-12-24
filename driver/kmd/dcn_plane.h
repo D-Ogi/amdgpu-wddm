@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-223: one multiplane-overlay plane on pipe 0, with its own source and destination rectangles. The plane is
 // read whole from its allocation, scaled 1:1, up, or down to a quarter (stage S2) by DSCL0 into its destination
 // rectangle, and MPCC0 fills the

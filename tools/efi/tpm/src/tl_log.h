@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TCG event log of the pre-OS TPM (docs/design/tpm-preos.md): the crypto-agile format of the TCG EFI Protocol
  * Specification (family 2.0, level 00 revision 00.13, section 5.3 "Event Log Header" and TCG_PCR_EVENT2), with one

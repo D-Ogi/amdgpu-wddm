@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The shader disk cache of the system Vulkan driver, read or moved aside. Read-only in the `read` step, which
 # is what the train validation uses: a release whose Vulkan driver is a new build writes a cache of its own,

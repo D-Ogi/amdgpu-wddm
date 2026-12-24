@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds offer-states.exe (BD-308 repro) with clang-cl of LLVM 23.1.4, x86-64-v3, against the Windows SDK of the Visual
 # Studio environment. -Arch x86 builds offer-states-x86.exe, a 32-bit program that loads the WOW64 D3D11 shell: the
 # same cases for a 32-bit process. Prints the SHA256 of the result, then checks the CLI: --help exits 0 and an unknown

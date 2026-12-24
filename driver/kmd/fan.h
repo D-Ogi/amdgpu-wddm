@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The case fan control as the miniport keeps it (fan.c, Part B of docs/archive/design/fan.md): the gate, the
 // controller, the watchdog, the bugcheck record and the published snapshot. The policy is driver/shim/bc250_fan.c,
 // which has no Windows in it; this is the part that does.

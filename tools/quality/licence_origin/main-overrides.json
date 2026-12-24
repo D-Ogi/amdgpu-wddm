@@ -1,0 +1,284 @@
+{
+  ".gitattributes": {
+    "class": "ours",
+    "reason": "the rules name the pinned third-party trees and their provenance notes; no content of another project is in this file"
+  },
+  "compute/hip/patches/test-llama-build-options.ps1": {
+    "class": "ours",
+    "reason": "the match is a regular expression inside the script, not a statement about the script"
+  },
+  "driver/contract/bc250_umd_private.h": {
+    "class": "ours",
+    "reason": "the comment says that the structures are not retyped here: they stay in the imported header driver/contract/third_party/amdgpu_drm.h"
+  },
+  "driver/kmd/chip_table_gen.h": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the generator reads from the Linux sources"
+  },
+  "driver/kmd/dcn_scale.c": {
+    "class": "ours",
+    "reason": "the register data of this file comes from a generator of this project and not from another project"
+  },
+  "driver/kmd/scl_filter_4tap_64p_upscale.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the filter taps of AMD DCN, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/bc250_hwmon.c": {
+    "class": "ours",
+    "reason": "register numbers and behaviour are facts from the Linux hwmon driver and the comment says that no code is copied from it"
+  },
+  "driver/shim/bc250_scaler_buffer.c": {
+    "class": "ours",
+    "reason": "the imported functions stand in generated/dc_scaler_buffer.inc, which keeps the terms of its author; this file is the platform adapter"
+  },
+  "driver/shim/bc250_scaler_geometry.c": {
+    "class": "ours",
+    "reason": "the imported algorithm stands in generated/dc_scaler_geometry.inc, which keeps the terms of its author; this file is the platform adapter"
+  },
+  "driver/shim/dml201/bbox.inc": {
+    "class": "foreign",
+    "reason": "the numbers of AMD DCN201 without a change, and the extractor that wrote them is not in this file"
+  },
+  "driver/shim/dp_phy_pattern.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/dp_stream_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/dpcd_constants.inc": {
+    "class": "mixed",
+    "licence": "HPND",
+    "reason": "an extract of the DisplayPort constants of the Linux DRM headers, whose notice and grant the file keeps; the selection is the work of a generator of this project"
+  },
+  "driver/shim/generated/gfx10_golden_cyan_skillfish.inc": {
+    "class": "foreign",
+    "reason": "the golden register settings of AMD without a change, and the file states the MIT terms itself"
+  },
+  "driver/shim/generated/sdma5_golden_cyan_skillfish.inc": {
+    "class": "foreign",
+    "reason": "the golden register settings of AMD without a change"
+  },
+  "driver/shim/generated/smu_registers.h": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are AMD register offsets, which regcalc reads from the AMD headers of the IP"
+  },
+  "driver/shim/hdmi_link_policy.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/include/bc250_dispatch.h": {
+    "class": "ours",
+    "reason": "the shader words are not retyped here: third_party/libdrm/shader_code_gfx10.h holds them with the notice of their author"
+  },
+  "driver/shim/include/bc250_hwmon.h": {
+    "class": "ours",
+    "reason": "the register numbers are facts from the Linux hwmon driver, and no code of it is in this file, as bc250_hwmon.c says"
+  },
+  "driver/shim/link_clock_ports.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/link_control_masks.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/optc_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_did.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_hubp_remap.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_layouts.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/shim/pipe_registers.inc": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the rows are the names and the layouts of AMD registers, which the extractor reads from the Linux sources"
+  },
+  "driver/tpm/core/build.ps1": {
+    "class": "ours",
+    "reason": "libtpms and OpenSSL are build inputs that this repository does not hold; the script only names their revisions"
+  },
+  "driver/tpm/core/posix/signals.c": {
+    "class": "foreign",
+    "reason": "the bodies of src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c of libtpms without the TCP server, BSD-3-Clause"
+  },
+  "driver/umd/d3d12/engine-ddi/format-list.py": {
+    "class": "ours",
+    "reason": "the sentence about a document of Microsoft in this file is the sentence that it writes into format-list.h, and not a statement about itself: the generator reads the table of formats from the workbook of that document when it runs and holds no part of it"
+  },
+  "driver/umd/d3d12/engine-ddi/shader-container/dxil-metadata.h": {
+    "class": "ours",
+    "reason": "the comment names the LLVM 3.7 bitcode format as the source of facts about the format, and no code of it is in this file"
+  },
+  "driver/umd/d3d12/engine-ddi/shader-container/shader-container.h": {
+    "class": "ours",
+    "reason": "the comment names our own engine code in the DXVK fork as the source, so the content is of this project"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-cs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-collection.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-deferred-rdat.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-added.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-generic-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-gfx.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-cs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-limits-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats-legacy.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-formats.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-ps.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-states.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-mandatory-vs.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-raylib-b.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-raylib.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-rayquery.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/d3d12/engine-ddi/tests/fixture-tables.h": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "fixed output of a shader compiler, used as test data; the project does not change such a file, so it keeps the MIT terms of the revision that made it"
+  },
+  "driver/umd/dxvk/runtime-bridge.cpp": {
+    "class": "mixed",
+    "licence": "MIT",
+    "reason": "the file starts from the Mesa device bridge of VMware, whose notice and grant it keeps, and this project wrote the runtime state and the entry points that stand there now"
+  },
+  "experiments/E33-m12-applications/normalize_cts_qpa.py": {
+    "class": "ours",
+    "reason": "the upstream parser is loaded at run time from a checkout and no part of it is in this file"
+  },
+  "tools/efi/tpm/engine/build.ps1": {
+    "class": "ours",
+    "reason": "libtpms and OpenSSL are build inputs that this repository does not hold; the script only names their revisions"
+  },
+  "tools/quality/third_party/LICENSE-asd-ste100-skill.txt": {
+    "class": "foreign",
+    "reason": "the licence text of another project, which the import keeps word for word"
+  },
+  "tools/quality/third_party/ste_lint.py": {
+    "class": "foreign",
+    "reason": "the vendored ASD-STE100 linter of Dustin Yuchen Teng, MIT, with its licence text next to it"
+  },
+  "tools/win/cts/deqp-build/build-cts.cmd": {
+    "class": "ours",
+    "reason": "the comment says where the build inputs come from on disk; no content of another project is in this script"
+  },
+  "tools/win/cts/deqp-build/fetch-deps.sh": {
+    "class": "ours",
+    "reason": "the comment says where the build inputs come from on disk; no content of another project is in this script"
+  },
+  "tools/win/wsi-dxgi/presenttest.cpp": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it"
+  },
+  "tools/win/wsi-dxgi/shadowtest.cpp": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it"
+  },
+  "tools/win/wsi-dxgi/sharecell12.cpp": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it"
+  },
+  "tools/win/wsi-dxgi/sharecellvk.cpp": {
+    "class": "ours",
+    "licence": "MIT",
+    "reason": "a test program whose bytes a hash pins, so the project does not change them; it keeps the MIT terms of the revision that made it"
+  }
+}

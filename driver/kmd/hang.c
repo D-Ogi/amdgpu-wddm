@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Hang evidence: progress records that a kernel dump can be searched for, and a
 // test-only detector that turns a machine whose threads stopped running into a bugcheck with a dump.
 //

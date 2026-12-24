@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # BD-180: Time Spy loses the device, and then the GPU times out
 
 This is an investigation record of 2026-10-14 to 2026-10-21 (defect BD-180, GitHub issue #38). Its measured

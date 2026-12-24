@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // WDDM 2.2 D3D11 interface of an FL12 adapter (BD-099): negotiation, the build that carries the whole present
 // callback, the device and DXGI 1.6.1 tables, the sync tokens, the shader-cache entries that the caps exclude,
 // and the two WDDM 2.2 capability answers. No GPU: the owner has no engine, so every entry under test is one

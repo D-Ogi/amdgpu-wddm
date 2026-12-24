@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Provenance of the M15.11 encoder MFT sources
 
 All code in this directory is written for this project. Nothing is copied from another codebase.

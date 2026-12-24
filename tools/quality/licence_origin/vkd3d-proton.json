@@ -1,0 +1,2574 @@
+{
+ "base": "f5210c14b390d2d8000f5d234a3e4d97b3e6d415",
+ "head": "6d7381805178286c174ef050cc9cdf3b164d2cfe",
+ "window": 10,
+ "min_substantial": 6,
+ "min_chars": 250,
+ "upstream_trees_read": {
+  "f5210c14b390": 1950
+ },
+ "added": 160,
+ "changed": 63,
+ "counts": {
+  "ours": 144,
+  "mixed": 79
+ },
+ "files": {
+  ".github/pull_request_template.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  ".gitmodules": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-09-30",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  ".gitmodules.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "CONTRIBUTING-amdgpu-wddm.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "NOTICE": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "README.md": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-12-23",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "REUSE.toml": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-23",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/config_flag_decl.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/private/config_flags.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/private/vkd3d_barrier_sync.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_bc250_surface.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_bc250_vrs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_blend_no_alpha.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-11",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_common.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-10-02",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/private/vkd3d_compile_admission.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-10-29",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_cooperative_matrix.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_coopmat_options.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_cpu_visible_texture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-07",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_file_utils.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/private/vkd3d_linear_algebra_layout.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_pgp_view.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-10-27",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_rasterizer_discard.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-07",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_sample_mask.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-18",
+   "last_change": "2026-12-18",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_shader_diagnostics.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-15",
+   "last_change": "2026-10-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "include/private/vkd3d_threads.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-19",
+   "last_change": "2026-12-19",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/vkd3d.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/vkd3d_d3d12.idl": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-15",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/vkd3d_shader.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-11",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "include/vkd3d_windows.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/ddi/aliasing_barrier_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/amdgpu_wddm_vkd3d.def": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/atomic_copy_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/batch17_g5_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/batch18_planar_surface_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/bc250_vkd3d_engine.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/blend_no_alpha_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-11",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/cache_policy_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/compile_admission_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-10-29",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/cpu_visible_texture_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/ddi_cache_policy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/ddi_engine.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/ddi_physical_device.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-11-09",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/deferred_clear_sync_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-16",
+   "last_change": "2026-12-21",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-22",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_cs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_cs.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_gbv_heap_cs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-10",
+   "last_change": "2026-12-10",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_gbv_heap_cs.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-10",
+   "last_change": "2026-12-10",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_load_cs.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-13",
+   "last_change": "2026-11-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_load_cs.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-13",
+   "last_change": "2026-11-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/engine_test_shader.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-15",
+   "last_change": "2026-12-10",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/history_markers_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-21",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/inline_query_lifecycle_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/inline_retire_fastpath_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-19",
+   "last_change": "2026-12-21",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/meson.build": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-19",
+   "merge_change": true,
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/patch_so_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-18",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/patch_so_test_shaders.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/physical_device_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-11-09",
+   "last_change": "2026-11-09",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/pipeline_stats1_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/placed_copy_tiles_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-17",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/rasterizer_discard_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-07",
+   "last_change": "2026-12-07",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/relaxed_cast_sampler_heap_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-18",
+   "last_change": "2026-12-18",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/release_flavour_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/root_cost_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/root_descriptor_size_query.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/root_descriptor_size_query_shaders.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/root_descriptor_size_query_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/root_signature_test_device.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/rt_dgc_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/rt_so_exports_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/rt_so_link_fixture.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/rt_so_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/sample_mask_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-18",
+   "last_change": "2026-12-18",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/sm610_baseline_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/sm610_linalg_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/ddi/strip_cut_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-16",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-09-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-common/debug.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-common/file_utils.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-common/platform.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-07",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-common/string.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-shader/dxbc.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-10-29",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-shader/dxil.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-18",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-shader/vkd3d_shader_main.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-14",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d-shader/vkd3d_shader_private.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-29",
+   "last_change": "2026-10-29",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/acceleration_structure.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-14",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/breadcrumbs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/bundle.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-17",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/cache.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-20",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/command.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/d3dkmt.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-04",
+   "last_change": "2026-10-04",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/descriptor_debug.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/device.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/device_workarounds.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-17",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/heap.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-07",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/linear_algebra.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-15",
+   "last_change": "2026-12-17",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/memory.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-19",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-01",
+   "last_change": "2026-12-15",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/meta.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/patch_so.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/profile_file.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/profile_file.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/profile_file_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/profile_file_test.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/queue_timeline.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-10-14",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/raytracing_pipeline.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-30",
+   "last_change": "2026-12-14",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/resource.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/shaders/cs_atomic_copy_buffer_u32.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_atomic_copy_buffer_u64.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-13",
+   "last_change": "2026-12-13",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_copy_buffer_to_emulated_d24.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/shaders/cs_copy_emulated_d24_1d_to_buffer.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_execute_indirect_multi_trace_rays.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-01",
+   "last_change": "2026-10-01",
+   "copied_from": {
+    "libs/vkd3d/shaders/cs_execute_indirect_multi_dispatch.comp": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_distribute_workgroups.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_drain.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_multi_gpu_input_copy.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_multi_gpu_input_math.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_multi_gpu_input_prepare.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_pool.comp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/shaders/cs_workgraph_setup_gpu_input.comp": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/state.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-23",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/state_object_common.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-12",
+   "last_change": "2026-12-12",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/utils.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-18",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/va_map.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-02",
+   "last_change": "2026-10-02",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/vkd3d_pgp_so.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-12-23",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/vkd3d_pipeline_link.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-10-27",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/vkd3d_pipeline_query_suspend.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-14",
+   "last_change": "2026-12-14",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/vkd3d_predicated_transfers.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-11",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/vkd3d_private.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/vkd3d_proton_app_workarounds.json": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-09",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/vkd3d_proton_app_workarounds.json.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "libs/vkd3d/vkd3d_shaders.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-01",
+   "last_change": "2026-12-13",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/vkd3d_tir.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-27",
+   "last_change": "2026-10-27",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "libs/vkd3d/vulkan_procs.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-12-16",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "libs/vkd3d/workgraphs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-15",
+   "last_change": "2026-12-14",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-14",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "meson_options.txt": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "subprojects/dxil-spirv": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-09-28",
+   "last_change": "2026-12-21",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12_command.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-12-11",
+   "last_change": "2026-12-11",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12_raytracing.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-26",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12_sm_advanced.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12_tests.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-12-09",
+   "merge_change": true,
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/d3d12_workgraphs.c": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/half-bounds-address-model.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-bounds-exact.cs_6_9.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-bounds-regression.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-bounds-root-remap.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-bounds-tail.cs_6_9.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-bounds-translate.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/half-dimensions-model.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/meson.build": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/ser-diagnostics.cpp": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/ser-values.md": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/generate_ser_values.py": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/headers/omm.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/shaders/rt/headers/omm.h.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "tests/shaders/rt/headers/omm_rq.h": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/shaders/rt/headers/omm_rq.h.license": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "class": "ours",
+   "reason": "added by us, no comment form for this file type"
+  },
+  "tests/shaders/rt/headers/omm_rq_legacy.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/headers/ser_values.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/omm.lib_6_8.hlsl": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/shaders/rt/omm_rq.cs_6_9.hlsl": {
+   "state": "changed",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "mixed",
+   "reason": "the file keeps lines of the upstream version"
+  },
+  "tests/shaders/rt/omm_rq_legacy.cs_6_5.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/ser_values_bound_root.lib_6_9.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/rt/ser_values_support.lib_6_9.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-26",
+   "last_change": "2026-10-26",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/tessellation/headers/nop_hs_null_dxil.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-15",
+   "last_change": "2026-10-15",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/depth_limit_32.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/depth_limit_33.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/drain_dispatch.cs_6_0.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/empty_count64.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/empty_entry.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/depth_limit_32.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/byte_offset_descriptors.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/depth_limit_33.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/byte_offset_descriptors.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/drain_dispatch.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/empty_count64.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/byte_offset_descriptors.h": 1,
+    "tests/shaders/pso/headers/gs_mismatch_4.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/empty_entry.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/level_count.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/level_sinks.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/typed_buffer_many_objects.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_derivatives.h": 1,
+    "tests/shaders/pso/headers/ms_mismatch.h": 1,
+    "tests/shaders/shaders/headers/cs_sdiv.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/lrat_order.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/multi_input_count.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/mesh_shader/headers/ms_cull_primitive.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_execute_indirect_state_payload.h": 1,
+    "tests/shaders/sm_advanced/headers/cs_64bit_atomics_typed.h": 1,
+    "tests/shaders/sm_advanced/headers/cs_wmma_fp32_fp8_conversions.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/node_order.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/output_bounds.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/typed_buffer_many_objects.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_derivatives.h": 1,
+    "tests/shaders/pso/headers/ms_mismatch.h": 1,
+    "tests/shaders/shaders/headers/cs_sdiv.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/output_counts.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/output_index_bounds.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/typed_buffer_many_objects.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_derivatives.h": 1,
+    "tests/shaders/pso/headers/ms_mismatch.h": 1,
+    "tests/shaders/shaders/headers/cs_sdiv.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/output_zero_counts.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/mesh_shader/headers/ms_interface_matching.h": 1,
+    "tests/shaders/robustness/headers/oob_behavior_vectorized_byte_address_32bit_read_smem.h": 1,
+    "tests/shaders/sm_advanced/headers/cs_wmma_lds_layout.h": 1,
+    "tests/shaders/sm_advanced/headers/ps_helper_lane_wave_ops_disabled.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_charge.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/d3d12_rov.c": 1,
+    "tests/shaders/mesh_shader/headers/ms_execute_indirect_state.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_system_values.h": 1,
+    "tests/shaders/pso/headers/ps_atoc.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_empty.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_retain.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/mesh_shader/headers/ms_cull_primitive.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_execute_indirect_state_payload.h": 1,
+    "tests/shaders/sm_advanced/headers/cs_64bit_atomics_typed.h": 1,
+    "tests/shaders/sm_advanced/headers/cs_wmma_fp32_fp8_conversions.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_shared.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_shared_reader.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_straddle.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "copied_from": {
+    "tests/d3d12_rov.c": 1,
+    "tests/shaders/descriptors/headers/typed_buffer_many_objects.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_derivatives.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_execute_indirect_state.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/pool_wide_pair.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/descriptors/headers/typed_buffer_many_objects.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_derivatives.h": 1,
+    "tests/shaders/pso/headers/ms_mismatch.h": 1,
+    "tests/shaders/shaders/headers/cs_sdiv.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/rw_entry_input.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/scalar_self_recursion.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/pso/headers/gs_mismatch_1.h": 1,
+    "tests/shaders/pso/headers/gs_mismatch_ref.h": 1,
+    "tests/shaders/shaders/headers/ps_derivative_hoisting.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/shared_divider.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "copied_from": {
+    "tests/d3d12_rov.c": 1,
+    "tests/shaders/command/headers/conservative_rasterization_ps_underestimate.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_culling.h": 1,
+    "tests/shaders/mesh_shader/headers/ms_execute_indirect_state.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/sparse_self_recursion.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "copied_from": {
+    "tests/shaders/pso/headers/gs_mismatch_so_2.h": 1,
+    "tests/shaders/pso/headers/gs_topology_line_adj.h": 1,
+    "tests/shaders/pso/headers/gs_topology_triangle.h": 1
+   },
+   "class": "mixed",
+   "reason": "a block of lines comes from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/track_rw_entry.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/headers/two_entry.h": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/level_count.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/level_sinks.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/lrat_order.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/multi_input_count.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/node_order.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/output_bounds.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/output_counts.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/output_index_bounds.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/output_zero_counts.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_charge.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_empty.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_retain.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_shared.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_shared_reader.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_straddle.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/pool_wide_pair.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/rw_entry_input.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/scalar_self_recursion.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/shared_divider.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-25",
+   "last_change": "2026-10-25",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/sparse_self_recursion.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/track_rw_entry.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/shaders/workgraph/two_entry.lib_6_8.hlsl": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-24",
+   "last_change": "2026-10-24",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/vkd3d_engine_version_test.c": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  },
+  "tests/vkd3d_engine_version_test.rc": {
+   "state": "added",
+   "authors": [
+    "D-Ogi"
+   ],
+   "foreign_authors": [],
+   "first_change": "2026-10-28",
+   "last_change": "2026-10-28",
+   "class": "ours",
+   "reason": "added by us, no block from the upstream tree"
+  }
+ }
+}

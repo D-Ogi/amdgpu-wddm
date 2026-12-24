@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // capture.cpp - the capture cells. The peer is the producer: a borderless topmost no-activate popup of the cell size
 // that shows pattern A (opaque, alpha ignored) through a D3D12 flip-model swap chain (default) or GDI, placed away from
 // the cursor and from windows above it, re-presented every 100 ms. The parent is the consumer: a D3D11 device on the

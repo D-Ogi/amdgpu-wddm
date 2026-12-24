@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate: a built bc250kmd_cli.exe is the flavour its build asked for (BD-167). The raw diagnostic verbs exist only in a
 # lab build (bc250kmd_cli.c, AMDGPU_WDDM_LAB_FLAVOUR): a release CLI names none of them in its usage text, and a lab
 # CLI names every one. Both name every form that a release install calls (tools/release/cli-commands.json). The CLI

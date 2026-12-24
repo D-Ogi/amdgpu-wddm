@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Startup-only acceptance: no full WDDM, engine RUN or OS reboot.
 $ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'

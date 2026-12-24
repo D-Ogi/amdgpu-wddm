@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """H3 of E17: every entry pt_walk.py read out of VRAM equals the value amdgpu's tracepoint described.
 
     python experiments/E17-linux-reference-3/offline/check_walk_vs_trace.py \

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host checks for the lab runner's moving parts, on this machine, with no lab involved.
 #
 #   powershell -ExecutionPolicy Bypass -File lab\host-checks.ps1 [-Exe <client>]

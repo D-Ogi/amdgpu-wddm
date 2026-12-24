@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure functions for the GRUB environment block (grubenv, exactly 1024 bytes) of the signed lab stick.
 # Windows PowerShell 5.1 and PowerShell 7. No IO, registry, process or hardware access on import.
 # The signed grub.cfg reads only the names below and only compares their values with fixed words

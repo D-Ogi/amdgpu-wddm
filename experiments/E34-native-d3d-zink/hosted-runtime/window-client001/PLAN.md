@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Window client001 - visible native GPU window under CPU DWM
 
 Prepared, not run. Exact166/d7948d8e/C0CE, CPU DWM retained. The router selects

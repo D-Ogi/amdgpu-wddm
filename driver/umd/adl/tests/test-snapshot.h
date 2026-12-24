@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The snapshot that the host tests inject into the test build of the ADL subset (Bc250AdlTest_SetSnapshot).
 // Used by adl-unit-test.cpp and by ags-client.cpp --inject.
 #pragma once

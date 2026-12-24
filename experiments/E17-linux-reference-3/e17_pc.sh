@@ -1,4 +1,6 @@
 #!/bin/bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # E17 driven from the development PC: push the scripts, run one phase at a time with its output
 # teed here as it happens, and pull the probe's /tmp/e17 after every phase. Nothing of the lab's
 # addresses or keys is written down in this repository: BC250_SSH is the whole ssh command and is

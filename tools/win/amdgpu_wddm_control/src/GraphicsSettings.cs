@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Graphics and Vulkan settings for all games and for one game (the registry contract). Pure:
 // no registry access here. RecoveryProbe reads the keys into the snapshot (GfxKeys), Recovery.Plan plans the writes
 // through PlanWrites, and the elevated helper writes them.

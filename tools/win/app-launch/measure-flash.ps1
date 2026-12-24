@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # What DWM composes over the start window after logon, frame by frame, with and without the poll of the start
 # confirmation (2026-10-14: the blue bar flashes for one or two frames every 6-8 s). Windows PowerShell 5.1,
 # over ssh (elevated, session 0), bounded to three minutes:

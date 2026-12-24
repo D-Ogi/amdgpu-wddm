@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of kmd_swap_catalog.py on synthetic repository trees and images (no real KMD image is needed)."""
 import contextlib
 import io

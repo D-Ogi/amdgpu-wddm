@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "umd-etw.h"
 #include <evntrace.h> // EVENT_CONTROL_CODE_*, as umdprovider.h 19-20 includes it
 #include <umdetw.h>

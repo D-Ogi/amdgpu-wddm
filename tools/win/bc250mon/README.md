@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # bc250mon - monitor and overlay on the BC-250's own screen
 
 A window anyone at the lab machine can see while experiments are driven remotely: what is being done

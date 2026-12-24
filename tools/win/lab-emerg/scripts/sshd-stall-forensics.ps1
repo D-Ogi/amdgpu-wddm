@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-051 forensics for a live sshd accept stall (run as SYSTEM over the emergency channel, before restart-sshd).
 # 1. the listener's main-thread stack (send_rexec_state shape), 2. its early_child and w32 children tables read
 # non-invasively from memory (RVAs of the public sshd.pdb of Win32-OpenSSH 9.8.3.0, sshd.exe B3962BFE only),

@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Settings search (WU-009, WU-071): a setting by its name or a common term, in the window's language and in English,
 // and a jump to it. The text is normalized before comparing: NFKC (full-width and half-width forms agree), the
 // invariant lower case, hiragana as katakana, and no spaces or hyphens ("V-Sync" = "vsync"). Terms for features the

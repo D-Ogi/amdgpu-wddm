@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <endian.h> of the stage C runtime (crt.h). The stage target is x86-64, little endian. */
 #ifndef CRT_ENDIAN_H
 #define CRT_ENDIAN_H

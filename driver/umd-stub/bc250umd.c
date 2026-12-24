@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // M7 stage A: a user-mode display driver that opens nothing.
 //
 // A full WDDM miniport is only half a graphics stack. dxgkrnl starts the adapter, but the moment anything wants to

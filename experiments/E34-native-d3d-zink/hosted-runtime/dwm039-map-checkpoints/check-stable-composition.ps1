@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][string]$Image,[Parameter(Mandatory)][string]$Heartbeat,[switch]$Frozen)
 $ErrorActionPreference='Stop'
 $state=Get-Content -LiteralPath $Heartbeat -Raw | ConvertFrom-Json

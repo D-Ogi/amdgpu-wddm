@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # app-route - which UMD an application's Direct3D 10/11 loads on the lab
 
 The desktop and the applications do not have to share one user-mode driver. The registered router file decides

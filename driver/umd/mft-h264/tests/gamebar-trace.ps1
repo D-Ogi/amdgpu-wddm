@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # gamebar-trace.ps1 - the Game Bar half of the M15.11 acceptance oracle
 # (experiments/E50-m15-11-encoder-mft-lab, stages 1 and 5).
 #

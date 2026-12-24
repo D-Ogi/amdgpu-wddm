@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Linux X11 swapchain teardown diagnostic
 
 PROVENANCE: Mesa upstream05e6c9622e135ac2aeaf56ec70222642627e2162, MIT.

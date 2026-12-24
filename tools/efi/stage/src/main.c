@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * bc250-stage: the UEFI application that prepares a BC-250 before Windows starts
  * (docs/design/efi-resident-stage.md). This file is the core. It owns the console, the load options, the volume

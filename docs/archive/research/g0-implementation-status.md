@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # GPU desktop G0 implementation status
 
 **Implemented and measured on unit A**, DWM050/M723, audited by M724. The native D3D runtime drives hosted Zink/RADV allocations and GPU work; actual DWM4944 composition has 4316 completed DMA pairs on the BC-250 display adapter (plus 182 on another, unidentified adapter) and4274 exact wait/Present/signal joins. Both independent primary readback and composed-image controls pass40712 pixels. The combined native GPU window completes2824 frames and exits0.

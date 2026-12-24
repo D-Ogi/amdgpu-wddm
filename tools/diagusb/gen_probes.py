@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate payload/bc250/probes.json: the registers the diagnostic USB samples.
 
 Every offset is computed by regcalc from the AMD kernel headers. The only literal

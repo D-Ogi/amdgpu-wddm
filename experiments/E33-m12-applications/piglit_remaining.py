@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Prepare an exact remainder after a reviewed terminal piglit stop.
 
 Earlier outcomes remain required inputs to final comparison; this is not a waiver.

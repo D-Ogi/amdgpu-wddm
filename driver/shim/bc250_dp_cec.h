@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure HDMI-CEC tunneling over DP AUX protocol logic (VESA DP 1.4a DPCD 0x3000-0x302F and
 // DP_DEVICE_SERVICE_IRQ_VECTOR_ESI1 0x2004 bit 2). Zero WDK headers and zero MMIO access;
 // all DP AUX I/O and delays go through caller callbacks so host tests verify every sequence.

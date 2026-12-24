@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the single-file installer: ONE exe that carries the whole release inside it.
 #
 #   pwsh -File tools\release\make-setup-exe.ps1 -PackageTop <unpacked release folder> -Out <file.exe> [-Check]

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 from pathlib import Path
 import argparse,hashlib,json,os
 # BC250_ROOT is the workspace root, by default the parent directory of this repository.

@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The size probe of build.ps1: a UEFI application that calls each function of tpm_engine.h, linked as the stage is
  * linked. The difference to the same application without the calls (SIZE_PROBE_EMPTY) is the size that the engine

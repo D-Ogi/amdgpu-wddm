@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <inttypes.h> of the stage C runtime (crt.h): the printf macros for the LLP64 model of the stage target. */
 #ifndef CRT_INTTYPES_H
 #define CRT_INTTYPES_H

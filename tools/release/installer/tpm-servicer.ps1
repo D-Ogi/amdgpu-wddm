@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Windows TPM 2.0 runtime servicer packaging helpers for the BC-250 installer.
 # Windows PowerShell 5.1 syntax only; pure ASCII.
 #

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test for the start-time OS aperture size (memory manager stage 1a, 0.7.216.8): the setting's clamp,
 // PagingApertureInit and PagingApertureRange at every admitted size inside the 512 MiB GART that bc250_gmc.c
 // builds, and the logical aperture state (paging_aperture_state.c) at a size other than 256 MiB.

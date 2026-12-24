@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Local HTTP/JSON API, bound to 127.0.0.1 only: it is reached through SSH, never over the network.
 //
 //   GET    /state                 everything the overlay shows

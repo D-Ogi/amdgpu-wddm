@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C WDDM HDR10 and 10-bit wire admission policy (Wave D1c).
 // Plain integers and no WDK header, so host unit tests compile the production

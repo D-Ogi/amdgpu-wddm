@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // CPU state of one adapter (cpu.c, docs/design/tuner.md, ADR 0020). The policy is driver/shim/bc250_cpu.c, which
 // knows the allowlists, the ranges, the order a change is sent in and the three failure signs; this is what the
 // miniport keeps around it: the opt-in setting, the guard's marks, the worker thread that owns every trial's

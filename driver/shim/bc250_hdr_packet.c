@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C builders for DP 1.4 VSC SDP and CTA-861.3 DRM InfoFrame packets.
 // Byte layouts verified against DisplayPort 1.4a Table 2-117, CTA-861.3 Table 42,

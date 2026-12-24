@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_SDMA_PAGING_H
 #define BC250_SDMA_PAGING_H

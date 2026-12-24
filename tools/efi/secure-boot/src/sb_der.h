@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A reader for DER (ITU-T X.690, the definite-length form of sections 8.1.2 and 8.1.3), for the two formats that
  * the Secure Boot module reads: X.509 certificates and PKCS #7 SignedData. It reads one tag-length-value at a time

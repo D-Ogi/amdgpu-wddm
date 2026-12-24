@@ -1,3 +1,5 @@
+; Copyright (c) 2026 D-Ogi
+; SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ; WinUSB binding for the CH341A in SPI/I2C mode (USB\VID_1A86&PID_5512), so that flashrom (libusb) can open it.
 ; Only the inbox WinUSB driver is used; this package adds no driver binary.
 

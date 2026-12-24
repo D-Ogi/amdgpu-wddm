@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of the desktop route's kill switch and its two copies (BD-296, tools/release/installer/RouteSwitch.cs):
 // the contract with the KMD, the router and the state catalog; the rule that no plan names one copy alone, over every
 // action and every snapshot shape, with negative controls of the rule itself; the plans that repair a difference;

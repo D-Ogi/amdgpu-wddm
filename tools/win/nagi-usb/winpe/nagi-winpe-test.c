@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Offline unit tests for nagi-winpe-core.c covering all BLOCKER, MUST-FIX, and SHOULD-FIX invariants. */
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -247,15 +248,17 @@ static void test_dism_parser_and_manifest(const char *tmp_dir)
     nagi_parse_dism_index_details(idx2_new, &eds[1]);
     check(eds[1].cks_supported == 1 && eds[1].build_number == 26100u, "Pro 26100 accepted after /Index:2");
 
-    /* SHOULD-FIX-2: Complete 8-file manifest verification + size mismatch + missing required file negative controls. */
+    /* Complete manifest verification of the nine files, with a wrong size, a file that the manifest
+       does not name and a tampered file as negative controls. The nine are the seven core files, the
+       additional terms of the loader and the signed policy. */
     {
-        static const char *const kNames[8] = {
+        static const char *const kNames[9] = {
             "bc250-stage.efi", "pk.esl", "kek.esl", "db.esl", "dbx.esl",
-            "bc250-stage.cfg", "bc250-stage.json", NAGI_DEFAULT_CKS_POLICY
+            "bc250-stage.cfg", "bc250-stage.json", "LICENSE-EFI-TPM.md", NAGI_DEFAULT_CKS_POLICY
         };
         char efi_dir[512];
-        char hexes[8][65];
-        uint64_t lens[8];
+        char hexes[9][65];
+        uint64_t lens[9];
         char json[4096];
         char err[256];
         struct nagi_manifest m;
@@ -263,7 +266,7 @@ static void test_dism_parser_and_manifest(const char *tmp_dir)
 
         snprintf(efi_dir, sizeof(efi_dir), "%s\\efi-test", tmp_dir);
         _mkdir(efi_dir);
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 9; i++) {
             char body[64];
             snprintf(body, sizeof(body), "PAYLOAD_CONTENT_FOR_INDEX_%u", (unsigned)i);
             write_file_and_hash(efi_dir, kNames[i], body, hexes[i], &lens[i]);
@@ -272,17 +275,17 @@ static void test_dism_parser_and_manifest(const char *tmp_dir)
         off += (size_t)snprintf(json + off, sizeof(json) - off,
             "{\n  \"schema\": 1,\n  \"version\": \"39v5\",\n  \"cks_policy\": \"%s\",\n  \"files\": [\n",
             NAGI_DEFAULT_CKS_POLICY);
-        for (i = 0; i < 8; i++) {
+        for (i = 0; i < 9; i++) {
             off += (size_t)snprintf(json + off, sizeof(json) - off,
                 "    {\"name\": \"%s\", \"sha256\": \"%s\", \"bytes\": %llu}%s\n",
-                kNames[i], hexes[i], (unsigned long long)lens[i], (i + 1 < 8) ? "," : "");
+                kNames[i], hexes[i], (unsigned long long)lens[i], (i + 1 < 9) ? "," : "");
         }
         snprintf(json + off, sizeof(json) - off, "  ]\n}\n");
 
-        check(nagi_parse_manifest_json(json, &m, err, sizeof(err)) == 1 && m.file_count == 8u,
-              "complete 8-file manifest JSON parsed cleanly");
+        check(nagi_parse_manifest_json(json, &m, err, sizeof(err)) == 1 && m.file_count == 9u,
+              "complete nine-file manifest JSON parsed cleanly");
         check(nagi_verify_manifest_directory(efi_dir, &m, err, sizeof(err)) == 1,
-              "complete 8-file manifest verification passes on intact files");
+              "complete nine-file manifest verification passes on intact files");
 
         /* Negative control: wrong expected byte size refused. */
         m.files[0].bytes += 1u;
@@ -292,11 +295,18 @@ static void test_dism_parser_and_manifest(const char *tmp_dir)
         m.files[0].bytes -= 1u;
 
         /* Negative control: missing required file entry in manifest refused. */
-        m.file_count = 7u; /* drops CKS policy entry */
+        m.file_count = 8u; /* drops CKS policy entry */
         check(nagi_verify_manifest_directory(efi_dir, &m, err, sizeof(err)) == 0 &&
               strstr(err, "missing CKS policy entry") != NULL,
               "manifest verification refuses manifest missing CKS policy");
-        m.file_count = 8u;
+
+        /* The additional terms of the loader are a required entry: a payload that does not name them
+           does not reach an ESP, because the reader of the medium would get no terms. */
+        m.file_count = 7u; /* drops the terms of the loader and the CKS policy */
+        check(nagi_verify_manifest_directory(efi_dir, &m, err, sizeof(err)) == 0 &&
+              strstr(err, "LICENSE-EFI-TPM.md") != NULL,
+              "manifest verification refuses a manifest without the additional terms of the loader");
+        m.file_count = 9u;
 
         /* Negative control: tampered file content refused. */
         {

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the tester release package: one folder and its zip that a tester unpacks and runs (the setup window
 # setup.exe, or files\install.cmd on the command line).
 #
@@ -80,7 +82,11 @@ function Assert-EfiKitDir([string]$Dir) {
     $badKit = @(Get-ChildItem -LiteralPath $Dir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
     if ($badKit.Count) { throw "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
     $missingKit = @()
-    foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
+    # LICENSE-EFI-TPM.md holds the additional terms of the loader and of the TPM module, CONTENTS.md says
+    # what the kit holds, and kit-manifest.json holds the hash of each file. Whoever gets a copy of the
+    # loader gets those texts, so a kit without them is not a kit (package-efi-kit.ps1 writes all three).
+    foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl',
+                          'LICENSE-EFI-TPM.md', 'CONTENTS.md', 'kit-manifest.json')) {
         if (-not (Test-Path -LiteralPath (Join-Path $Dir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
     }
     $cipRx = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$'
@@ -97,6 +103,25 @@ function Assert-EfiKitDir([string]$Dir) {
     $dbxSize = (Get-Item -LiteralPath (Join-Path $Dir 'dbx.esl')).Length
     if ($dbxSize -lt 76) {
         throw "-EfiKitDir dbx.esl is smaller than 76 bytes ($dbxSize bytes; BD-386 non-empty invariant violated)"
+    }
+    # The terms in the kit are the text of this repository. The comparison takes the line endings out of
+    # the question, as EfiStage.TermsFileIsTheTerms does, so a checkout on either system passes.
+    $termsRepo = Join-Path $repo 'LICENSE-EFI-TPM.md'
+    if (-not (Test-Path -LiteralPath $termsRepo -PathType Leaf)) { throw "LICENSE-EFI-TPM.md not found: $termsRepo" }
+    $saidTerms = @{}
+    foreach ($pair in @(@('kit', (Join-Path $Dir 'LICENSE-EFI-TPM.md')), @('repository', $termsRepo))) {
+        $bytes = [IO.File]::ReadAllBytes($pair[1])
+        $lf = New-Object System.Collections.Generic.List[byte]
+        for ($bi = 0; $bi -lt $bytes.Length; $bi++) {
+            if ($bytes[$bi] -eq 13 -and $bi + 1 -lt $bytes.Length -and $bytes[$bi + 1] -eq 10) { continue }
+            $lf.Add($bytes[$bi])
+        }
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $saidTerms[$pair[0]] = [BitConverter]::ToString($sha.ComputeHash($lf.ToArray())).Replace('-', '') }
+        finally { $sha.Dispose() }
+    }
+    if ($saidTerms['kit'] -ne $saidTerms['repository']) {
+        throw "-EfiKitDir LICENSE-EFI-TPM.md does not hold the terms of this repository ($Dir)"
     }
     $stageSrc = Join-Path $Dir 'bc250-stage.efi'
     $stageSig = Get-AuthenticodeSignature -LiteralPath $stageSrc
@@ -208,6 +233,35 @@ $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'thi
     '--repo', (Split-Path (Split-Path $PSScriptRoot))) -TimeoutSeconds 300
 $r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|third-party-doc)' } | ForEach-Object { "  $($_.Trim())" }
 if ($r.code -ne 0) { throw 'docs\testing\THIRD-PARTY.md does not name the commits of release-sources.json (see above; tools\release\third_party_doc.py --write)' }
+
+# Licence gate of the Direct3D 12 engine (P008 revision 3, check 3; tools\quality\engine_licence.py). The PDB next to
+# each built amdgpu_wddm_vkd3d.dll holds the source file of every object file, so it says what the linker took, and
+# each of those files is read at the commit that its repository pins. A file of ours under the project licence alone,
+# or a file of another author with a change line of ours that names that licence, cannot be in a binary under the GNU
+# LGPL 2.1: point 2 of that licence asks that the whole of the work is under its terms. A missing PDB and an unknown
+# pin are refusals of their own, because then nothing can say what the binary holds.
+Write-Host 'engine licence'
+$pdbUtil = @(Get-ChildItem -LiteralPath (Join-Path $Root 'toolchain') -Directory -Filter 'llvm-*' -ErrorAction SilentlyContinue |
+    Sort-Object Name | ForEach-Object { Join-Path $_.FullName 'bin\llvm-pdbutil.exe' } |
+    Where-Object { Test-Path -LiteralPath $_ }) | Select-Object -Last 1
+$engineArgs = @((Join-Path $repo 'tools\quality\engine_licence.py'),
+    '--sources', $sourcesPath, '--workspace', $Root, '--repo', $repo,
+    '--out', (Join-Path $Out 'engine-inputs.json'))
+if ($pdbUtil) { $engineArgs += @('--pdbutil', $pdbUtil) }
+$r = Invoke-Headless -File $pythonExe -Arguments $engineArgs -TimeoutSeconds 900
+$r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|engine-licence|\s+\S+:)' } | ForEach-Object { "  $($_.Trim())" }
+if ($r.code -ne 0) { throw 'the Direct3D 12 engine holds a source file whose terms the GNU LGPL 2.1 forbids, or its inputs cannot be read (see above)' }
+
+# Licence gate of the forks (P008 revision 3, check 5; tools\quality\fork_licences.py). The scope of a fork is the
+# difference against its upstream base, and the classification of each file of that difference is written at one
+# commit. This step holds that commit against the commit that this package is built from: a checkout that stands
+# elsewhere, a change that is not committed, or a classification of another commit all mean that the licence
+# statements of the fork answer for other bytes than the ones in the package.
+Write-Host 'fork licences'
+$r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $repo 'tools\quality\fork_licences.py'),
+    '--sources', $sourcesPath, '--workspace', $Root, '--repo', $repo) -TimeoutSeconds 900
+$r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|fork-licences|licence_tags)' } | ForEach-Object { "  $($_.Trim())" }
+if ($r.code -ne 0) { throw 'a fork of this package is not classified at the commit that the package is built from (see above; tools\quality\licence_origin.py writes the classification)' }
 
 # Work ledger gate: a release must not ship a component whose finished fix is still unlanded,
 # and must not be cut over a ledger that hides new work or claims a landing nobody can verify
@@ -480,7 +534,19 @@ $stampInf = Join-Path $pkg 'payload\kmd\bc250kmd.inf'
 foreach ($f in Get-ChildItem -LiteralPath $SetupApp -File -Filter 'amdgpu_wddm_setup.exe.config') { Copy-Item -LiteralPath $f.FullName -Destination "$setupPkg.config" }
 $setupHash = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
 '  setup window: {0} -> {1} ({2})' -f $setupSrc, $setupPkg, $setupHash.Substring(0, 8)
-foreach ($f in 'LICENSE.md', 'NOTICE') { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $pkg }
+# What the top folder of the unpacked release holds: the setup window and, when the build of the
+# application writes one, the settings file beside it. The table of the package names both.
+function Get-SetupManifest {
+    $record = [ordered]@{ file = 'setup.exe'; sha256 = (Get-FileHash -LiteralPath $setupPkg -Algorithm SHA256).Hash
+        size = (Get-Item -LiteralPath $setupPkg).Length }
+    if (Test-Path -LiteralPath "$setupPkg.config") {
+        $record.config = [ordered]@{ file = 'setup.exe.config'
+            sha256 = (Get-FileHash -LiteralPath "$setupPkg.config" -Algorithm SHA256).Hash
+            size = (Get-Item -LiteralPath "$setupPkg.config").Length }
+    }
+    return $record
+}
+foreach ($f in 'LICENSE.md', 'LICENSE-EFI-TPM.md', 'NOTICE') { Copy-Item -LiteralPath (Join-Path $repo $f) -Destination $pkg }
 # The release's own third-party list (each bundled file and its licence file) and the licence texts, each from the
 # source that release-sources.json records (repository, path, commit) and refused unless its SHA256 matches.
 Copy-Item -LiteralPath (Join-Path $repo 'docs\testing\THIRD-PARTY.md') -Destination (Join-Path $pkg 'THIRD-PARTY.md')
@@ -488,6 +554,16 @@ $lic = Join-Path $pkg 'licenses'
 [void][IO.Directory]::CreateDirectory($lic)
 Copy-Item -LiteralPath (Join-Path $repo 'LICENSE.md') -Destination (Join-Path $lic 'amdgpu-wddm-LICENSE.md')
 Copy-Item -LiteralPath (Join-Path $repo 'NOTICE') -Destination (Join-Path $lic 'amdgpu-wddm-NOTICE.txt')
+# The two documents of this repository in licenses\ are licence texts of the package like the texts
+# of the other projects, so manifest.json records where each of them comes from and the table of the
+# package names it. Without the record a reader of licenses\ found two texts that nothing explained.
+$ownLicences = @(
+    @{ file = 'amdgpu-wddm-LICENSE.md'; source = 'LICENSE.md' },
+    @{ file = 'amdgpu-wddm-NOTICE.txt'; source = 'NOTICE' }
+) | ForEach-Object {
+    [ordered]@{ file = $_.file; repository = [string]$sources.recipe_repository; path = $_.source
+        sha256 = (Get-FileHash -LiteralPath (Join-Path $lic $_.file) -Algorithm SHA256).Hash }
+}
 foreach ($l in $sources.licenses) {
     $src = Join-Path $repo ($l.source -replace '/', '\')
     $h = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
@@ -498,11 +574,10 @@ foreach ($l in $sources.licenses) {
 $named = @([regex]::Matches((Get-Content -LiteralPath (Join-Path $pkg 'THIRD-PARTY.md') -Raw), '`([\w.-]+\.(?:txt|md|rst)|LICENSE\.amdgpu)`') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
 foreach ($n in $named) { if (-not (Test-Path -LiteralPath (Join-Path $lic $n))) { throw "THIRD-PARTY.md names licenses\$n, which is missing" } }
 foreach ($f in Get-ChildItem -LiteralPath $lic -File) { if ($named -notcontains $f.Name) { throw "licenses\$($f.Name) is not named in THIRD-PARTY.md" } }
-# Every payload file has its row in THIRD-PARTY.md.
-foreach ($f in $sources.files) {
-    $leaf = ($f.path -replace '^payload/', '') -replace '/', '\'
-    if ((Get-Content -LiteralPath (Join-Path $pkg 'THIRD-PARTY.md') -Raw) -notmatch [regex]::Escape("``$leaf``")) { throw "THIRD-PARTY.md has no row for $($f.path)" }
-}
+# "Every payload file has its row in THIRD-PARTY.md" is asked by the third-party step above, which
+# holds the one rule for the name of such a file (third_party_doc.document_token) and reports a file
+# that no row names. A second copy of that rule here read the name another way and said nothing
+# about the wildcard rows, so it is gone: one question, one rule, one place.
 # No shipped document may name a package version other than this one: TESTERS.md named 0.7.199.100-tester.11 in every
 # package up to tester.12, and it read as the tester-facing note. This runs after the last document is copied, so it
 # covers every one of them. The release notes are the one exception: they are chosen by version above, and they name
@@ -958,16 +1033,32 @@ if ($EfiKitDir) {
         $stageFailures = @(Get-EfiStageFailures -KitDir $EfiKitDir -PinnedStage $existingStage -Python $pythonExe)
         if ($stageFailures.Count) { throw ($stageFailures -join "`n") }
     }
+    # The manifest of the kit names every file of the kit, and the package carries them all: the loader,
+    # its settings, the key files, the policy, the additional terms, the table of the kit and the manifest
+    # itself. One list, written when the kit was packed, so a new file of a kit needs no change here.
+    $kitManifestName = 'kit-manifest.json'
+    $kitManifest = Get-Content -LiteralPath (Join-Path $EfiKitDir $kitManifestName) -Raw | ConvertFrom-Json
+    $kitRecords = @($kitManifest.files)
+    if (-not $kitRecords.Count) { throw "-EfiKitDir $kitManifestName names no file ($EfiKitDir)" }
     $efiCopied = @()
-    foreach ($efiName in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl', 'bc250-stage.cfg')) {
+    foreach ($rec in $kitRecords) {
+        $efiName = [string]$rec.name
         $sp = Join-Path $EfiKitDir $efiName
-        if (Test-Path -LiteralPath $sp -PathType Leaf) {
-            Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $efiName) -Force
-            $efiCopied += $efiName
+        if (-not (Test-Path -LiteralPath $sp -PathType Leaf)) {
+            throw "-EfiKitDir $kitManifestName names $efiName, which is not in the kit ($EfiKitDir)"
         }
+        $said = (Get-FileHash -LiteralPath $sp -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($said -ne ([string]$rec.sha256).ToUpperInvariant()) {
+            throw "-EfiKitDir $efiName does not match its record in $kitManifestName ($EfiKitDir)"
+        }
+        Copy-Item -LiteralPath $sp -Destination (Join-Path $efiDest $efiName) -Force
+        $efiCopied += $efiName
     }
-    Copy-Item -LiteralPath $kitCip.FullName -Destination (Join-Path $efiDest $kitCip.Name) -Force
-    $efiCopied += $kitCip.Name
+    Copy-Item -LiteralPath (Join-Path $EfiKitDir $kitManifestName) -Destination (Join-Path $efiDest $kitManifestName) -Force
+    $efiCopied += $kitManifestName
+    if ($efiCopied -notcontains $kitCip.Name) {
+        throw "-EfiKitDir $kitManifestName does not name the policy $($kitCip.Name) ($EfiKitDir)"
+    }
     $sourcePaths = @{}
     foreach ($sf in $sources.files) { $sourcePaths[[string]$sf.path] = $true }
     foreach ($efiName in $efiCopied) {
@@ -1007,7 +1098,7 @@ foreach ($f in $sources.files + $extra) {
     if ($driverMembersBySource.ContainsKey($packagePath)) { $packagePath = [string]$driverMembersBySource[$packagePath].path }
     $p = Join-Path $pkg ($packagePath -replace '/', '\')
     $ver = (Get-Item -LiteralPath $p).VersionInfo.FileVersion
-    $components += [ordered]@{ role = $f.component; package_path = $packagePath; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
+    $components += [ordered]@{ role = $f.component; package_path = $packagePath; source_path = [string]$f.path; install_path = (Get-InstallLocation $packagePath); version = $(if ($ver) { $ver.Trim() } else { $null }); sha256 = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
 }
 # Downloaded at install time: no package path, the same install path and SHA256 check in the control application.
 foreach ($f in $fwFiles) {
@@ -1074,6 +1165,33 @@ $compat = New-CompatibilityRecord -PackageRoot $pkg -Version $Version -Firmware 
 if ($compat.no_live_rebind.method -ne 'di-install-as-set' -or $compat.no_live_rebind.reboot_directive) { throw 'compatibility record: deferred driver-set contract missing' }
 [IO.File]::WriteAllText((Join-Path $pkg $script:CompatibilityFile), ($compat | ConvertTo-Json -Depth 6))
 '  compatibility record: engine {0}, {1}, {2} firmware files, settings table schema {3}' -f $compat.engine.contract, $compat.no_live_rebind.method, @($compat.firmware.files).Count, $compat.settings.table_schema
+# The table "what is in this package": one row for each file, with its role, its version, the licence of the work of
+# this project in it, and the commit it was built from. It comes from release-sources.json and from the records that
+# this build already holds. It is written before the file walk below, so manifest.json records it like every other
+# file of the package, and tools\release\package_contents.py check reads it back after the manifest is written.
+$script:builtUtc = [DateTime]::UtcNow.ToString('o')
+# The commit of the recipe: the row of a file that this build copies instead of building names this
+# repository at this commit. A build without it cannot say where such a file comes from.
+$recipeCommit = (& git -C $repo rev-parse HEAD 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $recipeCommit) { throw 'the commit of the repository is not known (git rev-parse HEAD failed)' }
+$recipeCommit = $recipeCommit.Trim()
+# The table names every file of the package, so it reads the file list before it is written. The
+# hashes come later, with the manifest: this list needs the names alone.
+$tableFiles = @(Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName | ForEach-Object { [ordered]@{ path = ($_.FullName.Substring($pkg.Length + 1) -replace '\\', '/') } })
+$contentsManifest = Join-Path $Out ("contents-manifest-$Flavour.json")
+[IO.File]::WriteAllText($contentsManifest, (([ordered]@{
+    name = $name; version = $Version; flavour = $Flavour; built_utc = $script:builtUtc
+    recipe = [ordered]@{ repo = [string]$sources.recipe_repository; commit = $recipeCommit }
+    components = $components
+    setup = Get-SetupManifest
+    licenses = @(@($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref } }) + @($ownLicences | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $recipeCommit } }))
+    sources = $sources.sources
+    files = $tableFiles
+}) | ConvertTo-Json -Depth 8))
+$r = & $pythonExe "$repo\tools\release\package_contents.py" write --package $pkg --manifest $contentsManifest --sources $sourcesPath --data "$repo\tools\quality\licence_tags.toml" --flavour $Flavour 2>&1
+$r | ForEach-Object { "  $_" }
+if ($LASTEXITCODE -ne 0) { throw 'tools\release\package_contents.py write failed (see above)' }
+
 $files = @()
 foreach ($f in Get-ChildItem -LiteralPath $pkg -Recurse -File | Sort-Object FullName) {
     $rel = $f.FullName.Substring($pkg.Length + 1) -replace '\\', '/'
@@ -1201,7 +1319,7 @@ $manifest = [ordered]@{
     version_identity = $versionIdentity
     kmd_build = $sources.kmd_version
     kmd_abi = $sources.kmd_abi             # BC250_KMD_VERSION, what bc250kmd_cli info reports (start-confirm, verify)
-    built_utc = [DateTime]::UtcNow.ToString('o')
+    built_utc = $script:builtUtc
     # Which of the three the work-ledger gate did: enforced (clean), debt-accepted, or absent.
     # The package states it itself, so a build that waved the gate cannot look like a gated one.
     work_ledger_gate = $script:ledgerGate
@@ -1218,7 +1336,7 @@ $manifest = [ordered]@{
     # it in the top folder. "file" is a name, not a path: the unpacked release keeps it beside
     # files\, a kept repair set and a prepared folder keep their copy in the package root (common.ps1,
     # Get-PackageSetupExe). Test-PackageManifest hashes it wherever it is, so verify covers it like every other file.
-    setup = [ordered]@{ file = 'setup.exe'; sha256 = $setupHash; size = (Get-Item -LiteralPath $setupPkg).Length }
+    setup = Get-SetupManifest
     control_app_exe = $sources.control_app_exe
     system_tuning = $tuningManifest
     mft_h264 = $mftRelease        # the H.264 encoder MFT switch; absent in a release that has no encoder at all
@@ -1228,7 +1346,7 @@ $manifest = [ordered]@{
     symbols = $symbols            # where this build's symbol files are, and which file belongs to which byte
     firmware = $firmware
     defaults = $regDefaults.defaults
-    licenses = @($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref; sha256 = $_.sha256 } })
+    licenses = @(@($sources.licenses | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $_.ref; sha256 = $_.sha256 } }) + @($ownLicences | ForEach-Object { [ordered]@{ file = "licenses/$($_.file)"; repository = $_.repository; path = $_.path; ref = $recipeCommit; sha256 = $_.sha256 } }))
     update_components = $updateComponents   # the update identity of each kind (docs/design/self-update.md)
     components = $components
     # BD-342: where the image identities of the payload are written (beside the zip, like the submission CAB):
@@ -1237,6 +1355,11 @@ $manifest = [ordered]@{
     files = $files
 }
 [IO.File]::WriteAllText((Join-Path $pkg 'manifest.json'), ($manifest | ConvertTo-Json -Depth 8))
+# Every link of CONTENTS.md against the finished manifest: each row names a file that the package holds, each licence
+# text is in licenses\, and each commit stands in the repository table of the same document. No network.
+$r = & $pythonExe "$repo\tools\release\package_contents.py" check --package $pkg 2>&1
+$r | ForEach-Object { "  $_" }
+if ($LASTEXITCODE -ne 0) { throw 'CONTENTS.md of the package has a link that the package does not hold (see above)' }
 # The archive read back against the package that ships, the way the version stamps are read back: every PE of
 # the package has its symbol file in the archive, and that file carries the identity the PE names.
 $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'symbols.py'), 'check',

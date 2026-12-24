@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Assemble the file tree of the BC-250 diagnostic USB stick (Alpine Linux, diskless mode).
 
 The result is a directory. Copy its contents to an empty FAT32 partition and the stick boots on

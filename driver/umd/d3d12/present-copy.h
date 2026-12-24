@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #include <windows.h>
 #include <d3d12.h>                              // D3D12_RESOURCE_DESC1: the source's description as we hold it

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 static void reset(BC250_GFX*g,struct amdgpu_device*a){
  memset(g,0,sizeof(*g));memset(a,0,sizeof(*a));g->PagingGate=1;
  allocs=frees=gfxCalls=sdmaCalls=gfxFrees=sdmaFrees=0;

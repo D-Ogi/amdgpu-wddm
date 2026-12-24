@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory)][ValidatePattern('^[0-9A-Fa-f]{64}$')][string]$ExpectedExeSha,
  [Parameter(Mandatory)][ValidatePattern('^C:\\BC250\\m13\\gfx-blt-control[0-9]{3}$')][string]$OutDir,
  [ValidateSet('single-plan','dirty-list')][string]$Mode='single-plan')

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the actual miniport binding (driver/kmd/hwmon.c) on the host, replacing only the Windows kernel
  * primitives, and drives it against the EC model of hwmon_ec_mock.h. What is under test here is the part the
  * pure-shim test (hwmon_test.c) cannot reach: the registry gate, the start that never fails, the identity

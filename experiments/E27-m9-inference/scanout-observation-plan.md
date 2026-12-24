@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Hardware raster and scanout observation acceptance
 
 Hypothesis: the M443 implementation reports changing hardware scanlines and

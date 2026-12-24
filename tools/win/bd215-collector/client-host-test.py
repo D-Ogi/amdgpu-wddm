@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Exercise the exact proposed C header on x86/x64 with a loaded fixture DLL and with none."""
 import hashlib
 import json

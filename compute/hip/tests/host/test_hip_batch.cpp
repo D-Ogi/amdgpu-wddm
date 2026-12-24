@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // test_hip_batch.cpp - batching, from the side layer 2 sees it (M16 route B, section 8.1).
 //
 // Two things can go wrong with batching, and this test is about the second one.

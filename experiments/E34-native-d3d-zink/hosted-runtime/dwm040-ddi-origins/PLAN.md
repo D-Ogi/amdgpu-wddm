@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM040: DDI attribution for desktop image writes
 
 Prepared, not run. Preserve DWM039 timing/recovery: shared pre-mutation QPC,

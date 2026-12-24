@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The WDK kernel CRT has no stdint.h. Keep the ATOM wire types equal in host and KMD builds. */
 #ifndef BC250_ATOM_TYPES_H
 #define BC250_ATOM_TYPES_H

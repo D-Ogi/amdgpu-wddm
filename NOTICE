@@ -1,8 +1,45 @@
 amdgpu-wddm (working name bc250-win) - Windows GPU support for AMD GPUs, first the ASRock BC-250
 
-Required Notice: Copyright (c) 2026 D-Ogi. Licensed under the PolyForm Noncommercial License 1.0.0 (https://polyformproject.org/licenses/noncommercial/1.0.0).
-Required Notice: Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project.
+Required Notice: This product contains Nagi (amdgpu-wddm) by D-Ogi, https://github.com/D-Ogi/amdgpu-wddm. Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0
+Required Notice: Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md in https://github.com/D-Ogi/amdgpu-wddm). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project.
 
 Under the license these two lines must travel with every copy of any part of this software, modified or not.
+
+The work of D-Ogi in tools/efi and driver/tpm carries the additional terms of LICENSE-EFI-TPM.md together with the project license.
+
+Additional permission for the Direct3D 12 engine
+
+The files amdgpu_wddm_vkd3d.dll and amdgpu_wddm_vkd3d32.dll are vkd3d-proton with changes, under the GNU Lesser General
+Public License, version 2.1 or later. The project license does not limit the rights that the GNU LGPL gives you for
+them. You may change them and put your version in their place.
+
+If you have a lawful copy of the driver package, you may also change the programs of this project that use the engine,
+for your own use, and reverse engineer them to debug such changes.
+
+This permission has the scope of section 6 of the GNU LGPL 2.1. It gives no other right to the rest of the project, and
+no permission for commercial use.
+
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
+
+Additional permission of the licensor
+
+You may show this software in a video, a stream, a review or a benchmark, and you may earn money with that work. This
+permission covers the pictures of the running software and its name in such a work.
+
+A paid license is needed for the sale of devices or of system images with this software, for paid support of it, and
+for the use of it by a company for its own business. The section "Noncommercial Organizations" of the license keeps
+what it gives: a school, a university, a charity or a government institution uses this software free of charge for its
+own purpose, and this paragraph takes nothing of that away.
+
+Write to the GitHub profile of the author, https://github.com/D-Ogi, about a paid license.
+
+Name, logo and mascot
+
+The license covers the code of this project. It does not give a right to the name "Nagi", the name "amdgpu-wddm", the
+logo or the pictures of the mascot. Those files stand in the main repository of the project,
+https://github.com/D-Ogi/amdgpu-wddm, under docs/media/nagi-* and tools/win/amdgpu_wddm_control/art. An unchanged copy
+of the project may carry them. A changed version says who changed it, for example "Nagi, changed by <name>", and does
+not use the logo or the mascot as the mark of that version. SECURITY.md of that repository, "Use of the project name",
+has the rule for the name.
 
 Third-party code listed in THIRD-PARTY.md, including imports outside third_party/, is not covered by the project license above. It keeps its own licenses and copyright notices. This includes the AMD MIT sources in driver/amdgpu-import/ and the extracted AMD functions and tables in driver/shim/generated/. Our separate adapters use the project license.

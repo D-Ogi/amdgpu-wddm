@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host controls for actual inherited timing decoder and FillSignalInfo.
 // Totals 2080x1235 are M86; the clock/blank fixtures are synthetic reference inputs,
 // not an assertion that DPREFCLK/DTO have already been measured on the lab.

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* mpo3_track.h - BD-307: plane 0 of the WDDM 2.1 multiplane-overlay DDIs, without kernel calls.
  *
  * From WDDMVersion 2.1 the graphics kernel can send a flip of plane 0 through DxgkDdiSetVidPnSourceAddressWithMultiPlane-

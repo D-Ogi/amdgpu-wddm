@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E26: full-WDDM desktop
 
 ## Current desktop build (M412, 2026-09-24)

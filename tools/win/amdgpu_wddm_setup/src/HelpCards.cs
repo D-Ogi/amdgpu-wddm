@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The help card of a check that the user fixes in Windows: today Smart App Control. Since 2026-11-04 the engine turns
 // it off by itself when the preflight reads on or evaluation (install.ps1, Invoke-SmartAppControlOff; the plan screen
 // says so, plan.change.smartappcontrol). The card is for the two cases left: a change that did not hold, which refuses

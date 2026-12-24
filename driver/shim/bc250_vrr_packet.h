@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C builders for VRR / Adaptive-Sync wire packets:
 // - AMD FreeSync SPD InfoFrame v1/v2/v3 (HDMI and DP SDP v1.2 / v1.3)

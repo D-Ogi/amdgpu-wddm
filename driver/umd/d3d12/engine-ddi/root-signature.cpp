@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: root signatures (D54-D56). The DDI hands over the parsed description; the engine takes a serialized
 // blob, so engine-ddi serializes it itself (the system d3d12.dll is the runtime that loaded this driver, and the
 // engine exports no serializer).

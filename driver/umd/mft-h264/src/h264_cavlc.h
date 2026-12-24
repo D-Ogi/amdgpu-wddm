@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // CAVLC residual coding and the macroblock layer (ITU-T Rec. H.264 clauses 7.3.5 and 9.2).
 //
 // This is the serial half of the encoder and the reason the split is where it is: every symbol here

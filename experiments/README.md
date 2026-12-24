@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Experiments
 
 One directory per experiment, numbered in the order they were planned. The README is written before the run (hypothesis, procedure, expected results) and completed after it (result, evidence paths, changes to `docs/facts.md`). Template and rules: `docs/01-evidence-rules.md`.

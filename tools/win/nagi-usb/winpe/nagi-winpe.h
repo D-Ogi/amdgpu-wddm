@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Standalone WinPE deployer core contract for the Nagi USB Windows 11 installer (docs/design/nagi-usb-installer.md). */
 #ifndef NAGI_WINPE_H

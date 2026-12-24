@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Generate sweep.json: every named register of the IP blocks we care about, for a read-only sweep.
 
 Used by sweep.py on the probe to snapshot the GPU twice: as the BIOS hands it over, and after

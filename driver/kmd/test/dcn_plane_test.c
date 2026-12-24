@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of dcn_plane.c: the admission of multiplane-overlay plane 0 (BD-223), and its DML step with the real
 // DML201 plan (bc250_dml201.c) of the lab's timing. Built with no WDK header by run_modeset.ps1.
 //

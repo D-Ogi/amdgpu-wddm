@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host test of display_modes.h (0.7.201): the pixel formats of the VidPN source modes display.c offers, the set
 // CommitVidPn and IsSupportedVidPn accept, the plan classes of a start, and the stride of each mode. Built with
 // no WDK header by run_display_modes.ps1. The D3DDDIFORMAT numbers below are checked against d3dukmdt.h by

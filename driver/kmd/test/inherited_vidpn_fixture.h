@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Only fields the extracted DDI predicate reads. Production is also compiled
 // against the SDK/WDK declarations; these stubs do not model callback ABI.
 #include "display_modes.h"

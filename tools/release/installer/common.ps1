@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Shared functions of the tester installer (install.ps1, uninstall.ps1). Windows PowerShell 5.1 syntax only: the
 # tester runs the copy of powershell.exe that ships with Windows 11, so no ternary, no '??', no '&&'.
 #
@@ -3783,6 +3785,11 @@ function Get-InstallPayloadDirs {
     if ($HasTpm) { $dirs += 'tpm' }
     return ,$dirs
 }
+# The documents of the package root that the install puts into licenses\ of the installed copy: the licence, the
+# notices, the additional terms of the loader and of the TPM module, the third-party list and the table of the
+# package. One list for the copy, for the pending removals that the install cancels and for the installed path of
+# each of them: three lists went apart, and the four that this one added were left out of the last two.
+$script:RootDocuments = @('THIRD-PARTY.md', 'LICENSE.md', 'NOTICE', 'LICENSE-EFI-TPM.md', 'CONTENTS.md')
 # Only real file sources in this run's selected trees are destinations. A disabled optional component, a stale
 # file in the install root and a file in another product's folder are never admitted by a directory prefix.
 function Get-InstallCopyDestinations {
@@ -3797,7 +3804,7 @@ function Get-InstallCopyDestinations {
         }
     }
     foreach ($f in 'manifest.json', 'uninstall.cmd', 'verify.cmd') { Join-Path $InstallRoot $f }
-    Join-Path $InstallRoot 'licenses\THIRD-PARTY.md'
+    foreach ($f in $script:RootDocuments) { Join-Path $InstallRoot ('licenses\' + $f) }
     foreach ($f in $FirmwareFiles) { Join-Path $FirmwareRoot (Split-Path $f -Leaf) }
 }
 
@@ -3918,7 +3925,8 @@ function Remove-PathOrSchedule([string]$Path) {
 # Pure: where one file of a package lands on the computer, or $null when the installer copies it nowhere under the
 # install root. The driver package goes into the driver store, the certificate into two certificate stores, the GPU
 # firmware into its own folder, Microsoft's runtime installer (payload\redist) is run from the package, and
-# install.cmd, the documents and the setup window's own folder are read from the package and never copied.
+# install.cmd and the setup window's own folder are read from the package and never copied. The documents of the
+# package root that the install copies into licenses\ are in $script:RootDocuments, and they land there.
 function Get-InstalledPathOfPackageFile {
     param([Parameter(Mandatory)][string]$PackagePath, [Parameter(Mandatory)][string]$InstallRoot,
         [string]$SystemDir = (Join-Path $env:windir 'System32'), [string]$SysWowDir = (Join-Path $env:windir 'SysWOW64'))
@@ -3934,7 +3942,7 @@ function Get-InstalledPathOfPackageFile {
     if ($p -match '^payload\\(kmd|cert|firmware|redist)\\') { return $null }
     if ($p -match '^payload\\(.+\\.+)$') { return (Join-Path $InstallRoot $Matches[1]) }
     if ($p -match '^(installer|licenses)\\(.+)$') { return (Join-Path $InstallRoot $p) }
-    if ($p -ieq 'THIRD-PARTY.md') { return (Join-Path $InstallRoot 'licenses\THIRD-PARTY.md') }
+    if ($script:RootDocuments -icontains $p) { return (Join-Path $InstallRoot ('licenses\' + $p)) }
     if ($p -ieq 'uninstall.cmd' -or $p -ieq 'verify.cmd' -or $p -ieq 'manifest.json') { return (Join-Path $InstallRoot $p) }
     return $null
 }

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // gpuload_host_test - development-PC checks of gpuload_logic.h, no Vulkan, no GPU.
 //
 //   1. GlExpected and GlSeed against vectors computed by an independent implementation (Python integers masked to

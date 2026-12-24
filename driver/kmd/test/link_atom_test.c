@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host-only parameter contract tests. No firmware image or hardware access.
  * Oracle: AMD Linux 7d0a66e4 command_table2.c, atomfirmware.h, grph_object_id.h (MIT).
  */

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of the lab thermal levels: the definition, its readers, and the gate against a second copy.
 
     python -m unittest discover -s tools/win/lab-thermal

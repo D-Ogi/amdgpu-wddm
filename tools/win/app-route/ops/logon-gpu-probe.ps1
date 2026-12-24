@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Lab probe of the logon images' GPU route. Windows PowerShell 5.1, run elevated
 # over SSH (session 0). No interactive input. Every action is bounded and writes one text report to -Out.
 #

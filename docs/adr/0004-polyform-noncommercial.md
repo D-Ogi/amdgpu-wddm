@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0004: PolyForm Noncommercial 1.0.0, licensor D-Ogi
 
 Date: 2026-09-21. Status: accepted. Supersedes ADR 0003.

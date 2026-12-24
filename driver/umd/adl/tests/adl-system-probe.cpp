@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Bare-name loading is deliberate: do not mask application-directory or PATH shadowing with load flags.
 // This client is copied WITHOUT any ADL DLL into the system-package acceptance kit.
 #include <windows.h>

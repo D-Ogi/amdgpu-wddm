@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-245: host test for HardwareInfoWrite. Stubs the kernel registry;
 // validates that the correct REG_BINARY strings and sizes are written to the
 // driver key for known and unknown device IDs.

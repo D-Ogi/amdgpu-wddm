@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <assert.h> of the stage C runtime (crt.h). A failed assertion writes one log line and leaves through the guard of
  * the engine call, as abort() does. */
 #undef assert

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds vksemcheck for x64 and for x86 without a WDK or SDK installation: headers and import libraries
 # come from the SDK NuGet packages unpacked under -Kits, the Vulkan headers from -VulkanInclude, the
 # compiler from the installed Visual Studio. The flow of tools\win\vkfillcheck\build.ps1.

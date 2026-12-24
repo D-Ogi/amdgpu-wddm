@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """decode_cs.py - decode the PM4 command stream RADV submits for one compute dispatch.
 
 Runs on the development PC, not on the lab. Input is the plain-text dump that

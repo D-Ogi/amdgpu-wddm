@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #version 450
 // vkwbs case 4b, submit B: a dispatch that needs scratch memory. A 1024-entry private array with an index that
 // comes from the buffer cannot stay in registers, so the compiler puts it in scratch and the queue must grow its

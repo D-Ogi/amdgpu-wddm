@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the fake driver of the kmd-reader host tests (fake_driver.c): fake_cli.exe and a fake bc250control.dll, both
 # from the unchanged bc250kmd_cli.c, the compiler and the flags of the release CLI (tools\build\umd-compiler.ps1). No
 # adapter is opened and no escape reaches a driver. Prints the output directory. Throws on a failure.

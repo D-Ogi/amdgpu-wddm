@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The servicer chain on the host: the test writes TPM 2.0 commands into a CRB page as tpm.sys does (PTP order:
  * locality, cmdReady, command, START, wait for START = 0, response, goIdle), crb.c serves the page, and tpmcore.c

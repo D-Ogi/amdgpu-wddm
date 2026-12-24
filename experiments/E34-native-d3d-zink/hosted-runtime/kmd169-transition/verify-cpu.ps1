@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Project only acceptance inputs; never serialize registry provider metadata.
 function Select-KmdCpuParameters {
  param($Source)

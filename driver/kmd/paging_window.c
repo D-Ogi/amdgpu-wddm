@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "paging_window.h"
 int PagingWindowInit(unsigned long long start, unsigned long long size,
                      unsigned long long table, unsigned long long tableBytes,

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Compile the actual flip programming, observation and witness paths against an MMIO model."""
 from pathlib import Path
 import argparse

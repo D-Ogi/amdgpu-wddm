@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // What the tuning cards show and which of their buttons work, as pure functions of the driver's two readings and the
 // person's edits. No WinForms and no P/Invoke here: MainForm.Tuner.cs draws what these views say, and
 // test/TunerViewTests.cs drives the same views through a fake driver that keeps the trial rules of

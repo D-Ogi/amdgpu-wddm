@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The two ACPI facts core-unlock reads at run time, with the table layouts of the ACPI Specification 6.5: the
  * reset register of the FADT (section 5.2.9), and the enabled processors of the MADT (section 5.2.12), which is the

@@ -1,4 +1,3 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/shim/include/amdgpu.h - the slice of the Linux/amdgpu API that our imported AMD IP-block
  * code needs (ADR 0002). It is deliberately the smallest thing the imports in
@@ -19,6 +18,8 @@
  * The header compiles both as plain user-mode C (host replay test) and with the WDK kernel flags
  * the miniport uses; BC250_SHIM_KERNEL selects the kernel variant.
  */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #ifndef BC250_SHIM_AMDGPU_H
 #define BC250_SHIM_AMDGPU_H
 

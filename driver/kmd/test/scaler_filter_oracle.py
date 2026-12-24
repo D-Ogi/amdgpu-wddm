@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Check coefficient selection against AMD source and linear image interpolation."""
 import argparse
 from fractions import Fraction

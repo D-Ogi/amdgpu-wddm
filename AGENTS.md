@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Agent instructions
 
 Read and follow [CLAUDE.md](CLAUDE.md) before working in this repository. It is the single source of

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host companion for the six GUI lab kits. Default: local validation only.
 
 Execution is for the lead lab operator: --config candidate.json --execute.

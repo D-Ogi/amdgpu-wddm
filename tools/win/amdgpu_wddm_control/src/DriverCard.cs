@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Driver card (WU-043, GUI plan v7 F-VER and G-VER, plan 497 decisions 3 and 5-8): the running release, an
 // installed release that waits for the restart, and the verification outcome, each from its own source and never
 // inferred from another. The reader rules are docs/gui/interfaces.md sections 0-2.

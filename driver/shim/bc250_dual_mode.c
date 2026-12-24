@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: AMD DC (MIT), Linux v6.18, link_detection.c query_dp_dual_mode_adaptor.
 // The import decodes a captured register bank; the caller owns bounded I2C.
 #include <string.h>

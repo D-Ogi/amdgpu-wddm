@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // BD-029: separate a private allocation's CPU view from its device
 // page addresses (M448).
 // ADL consumption gives the OS path a typed device-address layer.

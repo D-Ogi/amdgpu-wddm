@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): for one process image (default ROTTR), prints PID, start time, CPU seconds,
 # working set, main window title and which of our graphics modules it has loaded (with SHA256 of each), plus the
 # KMD's one-line DPM status. -Kill stops the process instead (end of a smoke session).

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: graphics state objects (D3-D14: element layouts, blend, depth-stencil and rasterizer states) and the
 // graphics state and draws of a command list (L2, L3, L24-L28, L32, L34, L36, L38, L40, L42, L44-L48).
 //

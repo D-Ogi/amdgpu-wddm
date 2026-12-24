@@ -1,3 +1,5 @@
+@rem Copyright (c) 2026 D-Ogi
+@rem SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 @echo off
 rem cts-direct.dll: it exports vkGetInstanceProcAddr and forwards to the sibling amdgpu_wddm_radv.dll's
 rem vk_icdGetInstanceProcAddr, so the CTS reaches the ICD with no Vulkan loader between them. The source is

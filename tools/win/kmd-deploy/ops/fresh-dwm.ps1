@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Operator pre-step before a desktop-umd173 attempt (RUNBOOK Part 2). desktop-umd173-002 lost its candidate budget
 # because the 3 h old DWM took 17.6 s to exit at RestartDwm (a 70 s old one took 0.4 s) and the KMD ready clock
 # restarts with the new DWM. This pays that exit outside the task: restart DWM, time the exit and the respawn,

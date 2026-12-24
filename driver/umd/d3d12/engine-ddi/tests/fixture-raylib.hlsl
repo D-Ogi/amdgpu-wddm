@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Ray tracing pipeline library of engine-ddi-harness (test-raytracing.cpp), compiled into fixture-raylib.h. The same
 // orthographic rays as fixture-rayquery.hlsl, one per texel of an 8x8 grid; a hit writes the hit group's local root
 // constant, a miss the global root constant (2), word (y * 8 + x) of the output. One hit group "hitgroup" (triangles,

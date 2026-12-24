@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* <time.h> of the stage C runtime (crt.h). Every clock is the monotonic clock of the platform (crt_init): the stage
  * has no trusted wall time, and the TPM needs only time that does not go back. time() is that clock in seconds. */
 #ifndef CRT_TIME_H

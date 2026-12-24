@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure HDMI-CEC tunneling over DP AUX protocol implementation (VESA DP 1.4a DPCD 0x3000-0x302F).
 // Clean-room implementation using extracted MIT DPCD constants from dpcd_constants.inc.
 #include "bc250_dp_cec.h"

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Batched dynamic graphics isolation
 
 BD-043 photographs show diagonal triangular corruption and stretched/repeated

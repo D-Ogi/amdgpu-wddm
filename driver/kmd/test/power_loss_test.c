@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-188 D-2: the pure rules of power_loss.h. run_power_loss.ps1 builds it with the
  * KMD's compiler; the same script reads wddm.c for the properties that the host cannot compile. */
 #include <stdio.h>

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Current Mesa RADV on the BC250 WDDM backend
 
 Current compute baseline: M414-M415, 2026-09-24. Mesa26.3.0-devel main

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-235: the escapes that display.c's own WddmDiagnosticAllowed admits while FullWddm is set, that is while OS paging
  * can run. No escape that writes the SDMA0 ring or another engine ring may be among them: RUN_GFX other than its STATE

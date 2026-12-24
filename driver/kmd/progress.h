@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Progress records for hang evidence (hang.c). One static instance in the driver
 // image, written with interlocked operations only, read from a kernel dump by its signature. No WDK type here:
 // the layout and the two pure decisions below are compiled on the host by test/hang_progress_test.c as well.

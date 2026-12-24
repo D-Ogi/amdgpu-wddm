@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * A small writer of TPM 2.0 commands and reader of responses for the engine test. The formats are those of the TPM
  * 2.0 Library, Part 1 (the command and response structures) and Part 3 (the commands); all integers are big

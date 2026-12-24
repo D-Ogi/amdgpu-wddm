@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // The answers of the video processor of this shell: the formats it reads and writes, the colour spaces it converts,
 // and its caps. Pure functions, no engine: ddi-video.cpp answers the runtime from them, ddi-format.cpp sets the

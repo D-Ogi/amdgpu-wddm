@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Every read of a lab-only setting in the control application's sources is inside a flavour guard.
 
 The release flavour of the control application reads none of the four diagnostic environment variables

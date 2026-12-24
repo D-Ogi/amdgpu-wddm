@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Read-only diagnostic child: postflight.ps1 line 52 verbatim, sampled for a few seconds, plus every Running task
 # with its path, so a task that exists only while a bounded child runs shows up.
 param([int]$Seconds = 8)

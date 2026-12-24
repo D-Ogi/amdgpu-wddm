@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // The UMD logging provider of WDDM 1.2 (Microsoft-Windows-D3DUmdLogging, A688EE40-D8D9-4736-B6F9-6B74935BA3B1): which
 // kernel allocation holds each Direct3D resource of this process. The contract is the WDK 10.0.26100 header

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Evidence of an sshd accept stall (BD-051) before restarting sshd: sshd processes and their age/handles/threads,
 # TCP state on port 22, recent OpenSSH events, held PowerShell sessions, CPU load.
 $ErrorActionPreference = 'Continue'

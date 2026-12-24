@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The replay-log file (replay-log.h): its name, its directory without a profile, one line per write with the UTC
 // time, the QPC and the thread, appends from two writers, a long line cut to one line, and a path that cannot be
 // opened. Files go to the current directory (the build directory) and are deleted after.

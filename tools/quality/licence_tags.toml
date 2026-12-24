@@ -1,0 +1,850 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# The one data file of the licence tags: every licence text, notice text and header form.
+#
+# tools/quality/licence_tags.py reads this file and holds no text of its own. A change of a word
+# here and one `apply` run brings every repository to the new wording, because the tool finds the
+# lines that it wrote before and replaces them.
+#
+# The texts come from P008 revision 3 and P009 revision 2, which decision D020 accepted. A text that
+# those documents give word for word stands here word for word.
+#
+# Sections:
+#   [style.*]     the comment form of a file type
+#   [suffix]      which file type uses which comment form
+#   [name]        the same, for file names without a suffix
+#   [text.*]      a licence text: a file of the main repository, or a text of ours, or a grant
+#   [sentence]    the sentences that several files share
+#   [notice.*]    the NOTICE file of one repository
+#   [repo.*]      what one repository gets: identifier, lines, licence files, scope
+
+version = 2
+
+# The line that a file of ours gets when it holds a part of another project that states no notice
+# of its own: a port into a fork of this project, which the message of its commit describes.
+# `{source}` takes the work that the commit names and `{commit}` takes that commit.
+source_line = "Parts of this file come from {source}, which commit {commit} of this fork brought in."
+
+# ---------------------------------------------------------------------------
+# The Direct3D 12 engine
+# ---------------------------------------------------------------------------
+[engine]
+# The repositories whose change line names the project licence. A source file that carries such a
+# line cannot go into amdgpu_wddm_vkd3d.dll: point 2 of the GNU LGPL 2.1 asks that the whole of the
+# work is under the terms of the LGPL. The list names repositories and holds no text, so the words
+# of the line stay in one place.
+noncommercial_repos = ["mesa", "dxvk", "dxbc-spirv"]
+# The repositories that amdgpu_wddm_vkd3d.dll is built from, directly or through a submodule. The
+# licence gate of a release build reads a work tree of each one (tools/quality/engine_licence.py).
+repos = ["vkd3d-proton", "dxil-spirv", "dxbc-spirv"]
+# The repository that the engine of Direct3D 12 belongs to. The gate starts at the commit that
+# the build record names for it and walks the submodule pins from there, so a work tree of
+# another revision cannot answer for the bytes of the binary.
+root_repo = "vkd3d-proton"
+# The engine of Direct3D 11 and the repositories it is built from. Its files may carry the
+# project licence, because the terms of DXVK allow it, so the gate writes the inventory of its
+# inputs and does not refuse them. One list for each architecture, as for Direct3D 12.
+dxvk_repos = ["dxvk", "dxbc-spirv"]
+dxvk_root_repo = "dxvk"
+
+# The identifier of each licence that this project applies to its own content.
+[identifier]
+polyform = "PolyForm-Noncommercial-1.0.0"
+lgpl = "LGPL-2.1-or-later"
+# The EFI loader and the TPM module carry the additional terms of LICENSE-EFI-TPM.md with the
+# project licence. LicenseRef-Nagi-EFI-TPM is the SPDX form of a licence that no list holds.
+efi_tpm = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM"
+# The name, the logo and the pictures of the mascot. The project licence covers the code and gives
+# no right to them, so their identifier is not the identifier of the code. NOTICE holds the rule and
+# docs/licenses/LicenseRef-Nagi-Marks.txt holds the same words, which the tool writes from NOTICE.
+marks = "LicenseRef-Nagi-Marks"
+
+# The identifiers of other people, which this table must not hold: everything in [identifier] is an
+# identifier of ours, and the tool reads that table to tell a line of ours from the line of an
+# author. MIT in [identifier] made the tool read the MIT line of an author as a line of ours and
+# write the licence of this project over it.
+[other_identifier]
+# The terms that a fork of this project stated before the change of terms. A release that
+# builds a fork at an earlier commit says these terms for the work of this project in it,
+# because the fork stated nothing else then.
+mit = "MIT"
+zlib = "Zlib"
+
+# ---------------------------------------------------------------------------
+# Comment forms
+# ---------------------------------------------------------------------------
+# `starts` names the line beginnings that belong to the leading comment region of such a file. The
+# tool reads that region to find where its own lines go, and never changes a line of it.
+
+# A C file can hold both comment forms. The region must reach over a `//` line as well, or an old
+# identifier under the lines of today stays in the file and the file states two licences.
+[style.block_c]
+prefix = "/* "
+suffix = " */"
+starts = ["/*", "*", "//"]
+
+[style.line_cpp]
+prefix = "// "
+suffix = ""
+starts = ["//", "/*", "*"]
+
+[style.hash]
+prefix = "# "
+suffix = ""
+starts = ["#"]
+
+[style.semicolon]
+prefix = "; "
+suffix = ""
+starts = [";"]
+
+[style.rem]
+# A plain `rem` before `@echo off` is echoed to the console. `@rem` is not.
+prefix = "@rem "
+suffix = ""
+starts = ["@rem", "rem ", "::"]
+
+[style.html]
+prefix = "<!-- "
+suffix = " -->"
+starts = ["<!--"]
+
+# reStructuredText: a line that starts with two dots and a space is a comment.
+[style.rst]
+prefix = ".. "
+suffix = ""
+starts = [".."]
+
+[suffix]
+".c" = "block_c"
+".h" = "block_c"
+".inc" = "block_c"
+".cl" = "block_c"
+".cpp" = "line_cpp"
+".hpp" = "line_cpp"
+".cc" = "line_cpp"
+".cxx" = "line_cpp"
+".hh" = "line_cpp"
+".mm" = "line_cpp"
+".cs" = "line_cpp"
+".rc" = "line_cpp"
+".hlsl" = "line_cpp"
+".hlsli" = "line_cpp"
+".comp" = "line_cpp"
+".frag" = "line_cpp"
+".vert" = "line_cpp"
+".geom" = "line_cpp"
+".tesc" = "line_cpp"
+".tese" = "line_cpp"
+".rgen" = "line_cpp"
+".rchit" = "line_cpp"
+".rmiss" = "line_cpp"
+".mesh" = "line_cpp"
+".task" = "line_cpp"
+".glsl" = "line_cpp"
+".hip" = "line_cpp"
+".cu" = "line_cpp"
+".py" = "hash"
+".toml" = "hash"
+".ps1" = "hash"
+".psm1" = "hash"
+".sh" = "hash"
+".conf" = "hash"
+".wrap" = "hash"
+".yml" = "hash"
+".yaml" = "hash"
+".rst" = "rst"
+".cmake" = "hash"
+".build" = "hash"
+".inf" = "semicolon"
+".def" = "semicolon"
+".cmd" = "rem"
+".bat" = "rem"
+".idl" = "line_cpp"
+".md" = "html"
+
+# File names without a suffix that still take a comment.
+[name]
+"meson.build" = "hash"
+"meson.options" = "hash"
+".gitmodules" = "hash"
+"meson_options.txt" = "hash"
+"CMakeLists.txt" = "hash"
+"Makefile" = "hash"
+
+# ---------------------------------------------------------------------------
+# Licence texts
+# ---------------------------------------------------------------------------
+
+[text.polyform]
+# PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0.
+# The project holds one plain copy of this text, docs/licenses/PolyForm-Noncommercial-1.0.0.txt of
+# the main repository. The tool reads that file and writes it to a fork without a change, and
+# `check` compares every copy with it. A second copy in this data file would be a second place to
+# edit a licence text, so there is none. LICENSE.md of the main repository holds the same text and
+# one note about the additional terms of the EFI loader and the TPM module under it; `licence_prefix`
+# of that repository is the check that LICENSE.md still begins with the licence itself.
+source = "docs/licenses/PolyForm-Noncommercial-1.0.0.txt"
+
+[text.marks]
+# The terms of the name, the logo and the pictures of the mascot. NOTICE holds the same words,
+# because both come from one sentence of this data file.
+sentence = "name_and_marks"
+
+[text.lgpl]
+# GNU Lesser General Public License, version 2.1. The project holds one copy, the byte copy of the
+# vkd3d-proton LICENSE file that docs/testing/THIRD-PARTY.md records.
+source = "docs/testing/licenses/vkd3d-proton-LGPL-2.1.txt"
+
+[text.efi_tpm]
+# The additional terms of the EFI loader and of the TPM module, word for word from P009 revision 2,
+# part B. This is a text of ours, so the data file holds it and the tool writes it.
+body = '''
+# Additional terms for the Nagi EFI loader and the Nagi TPM module
+
+These terms apply to the work of D-Ogi in tools/efi and driver/tpm and to the programs that are built from it, under
+any file name. Today these programs are bc250-stage.efi, tpmserv.sys and tpmcored.exe. The terms apply together with
+the PolyForm Noncommercial License 1.0.0. The parts of other authors, such as libtpms and OpenSSL, keep their own
+licenses.
+
+Anyone who gets a copy of these parts from you must also get a copy of this file.
+
+## Credit on the screen
+
+If you give someone a device, a system image or a package with one of these parts, it must show this line at each
+start, with its default settings and easy to read:
+
+    Nagi EFI / TPM by D-Ogi, github.com/D-Ogi/amdgpu-wddm
+
+Write "Nagi EFI" or "Nagi TPM" if only one of the two parts is in it.
+
+The start screen of the loader shows the line. If you pass the loader on with that screen unchanged and turned on, you
+do what this section asks. The start screen of your own product can show the line instead. If the device cannot show a
+start screen, put the line in its user documentation. A start screen that you turned off is not such a case.
+
+You must not remove the line, cover it, or turn it off for the people who get the product from you. They can turn it
+off on their own devices.
+
+## No abuse
+
+You must not use these parts to deceive other people or their services, to get around their protection without
+permission, or to hide that you do so. Examples are cheats for games, ways around anti-cheat systems, malware, bootkits
+and false hardware identities.
+
+The normal start of Windows, of other operating systems and of games with these parts does not break these terms, also
+on boards whose firmware has no Secure Boot or no TPM. Security tests with the permission of the owner of the tested
+system do not break them either. These terms do not say whether a game or a service accepts such a device.
+
+## Violations and other agreements
+
+The section "Violations" of the PolyForm Noncommercial License 1.0.0 applies to these terms too. A written agreement
+with D-Ogi can replace these terms.
+'''
+
+[text.mit]
+# The MIT permission grant, without the copyright line. The tool removes these lines from a file of
+# ours that carries them and puts the project identifier in their place. A copyright line always
+# stays, because it names a person and not a licence.
+grant = '''
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+'''
+
+# ---------------------------------------------------------------------------
+# Sentences that several files share
+# ---------------------------------------------------------------------------
+
+[sentence]
+required_notice_1 = "Required Notice: This product contains Nagi (amdgpu-wddm) by D-Ogi, https://github.com/D-Ogi/amdgpu-wddm. Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0"
+# The facts of the second notice. The main repository states them as a condition of its license,
+# which P008 keeps. A fork states them as information: the license of a fork adds no condition, and
+# the GNU LGPL 2.1 of the two forks of the engine permits none. SECURITY.md stands in the main
+# repository, so every repository names it there.
+notice2_body = "Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md in https://github.com/D-Ogi/amdgpu-wddm). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project."
+required_notice_2 = "Required Notice: {notice2_body}"
+notice2_information = "For information, and not as a condition of this fork: {notice2_body}"
+engine_notice = "This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later."
+
+# D020 C1 in a fork under the GNU LGPL. The contact is information and not a condition: the GNU LGPL
+# 2.1 permits no further restriction, and this project adds none to the files of such a fork.
+lgpl_contact = '''
+Contact
+
+The changes of D-Ogi in this fork are under the GNU Lesser General Public License, version 2.1 or later, and carry no
+other condition. Other parts of the driver project are under the PolyForm Noncommercial License 1.0.0, which does not
+reach the files of this fork. The GitHub profile of the author, https://github.com/D-Ogi, answers a question about a
+paid license for those other parts. The project has no mail address.
+'''
+
+# P008 r3, part B, the scope text at the start of the NOTICE of a fork under the project licence.
+fork_scope = '''
+The files and changes that name Nagi (amdgpu-wddm) or D-Ogi as the author are under the PolyForm Noncommercial License
+1.0.0. All other parts of this repository keep their own licenses and notices. The line below applies to our parts only.
+'''
+
+# P008 r3, part B, the additional permission in the NOTICE of the main repository.
+additional_permission = '''
+Additional permission for the Direct3D 12 engine
+
+The files amdgpu_wddm_vkd3d.dll and amdgpu_wddm_vkd3d32.dll are vkd3d-proton with changes, under the GNU Lesser General
+Public License, version 2.1 or later. The project license does not limit the rights that the GNU LGPL gives you for
+them. You may change them and put your version in their place.
+
+If you have a lawful copy of the driver package, you may also change the programs of this project that use the engine,
+for your own use, and reverse engineer them to debug such changes.
+
+This permission has the scope of section 6 of the GNU LGPL 2.1. It gives no other right to the rest of the project, and
+no permission for commercial use.
+'''
+
+# P008 r3, part B, the sentence for contributors. It stands in CONTRIBUTING.md of the main
+# repository and of each fork.
+contributor_grant = '''
+You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense
+your contribution, under any license terms. This includes paid commercial licenses and the licenses of upstream projects.
+You keep the copyright in your contribution. Write in the pull request that you accept these terms.
+'''
+
+# D020: what the licensor allows beside the licence, and what needs a paid licence.
+media_permission = '''
+Additional permission of the licensor
+
+You may show this software in a video, a stream, a review or a benchmark, and you may earn money with that work. This
+permission covers the pictures of the running software and its name in such a work.
+
+A paid license is needed for the sale of devices or of system images with this software, for paid support of it, and
+for the use of it by a company for its own business. The section "Noncommercial Organizations" of the license keeps
+what it gives: a school, a university, a charity or a government institution uses this software free of charge for its
+own purpose, and this paragraph takes nothing of that away.
+
+Write to the GitHub profile of the author, https://github.com/D-Ogi, about a paid license.
+'''
+
+# D020: the name, the logo and the mascot are not part of the licence.
+# The logo, the pictures of the mascot and SECURITY.md stand in the main repository, so this text
+# names that repository: a fork holds none of those files.
+name_and_marks = '''
+Name, logo and mascot
+
+The license covers the code of this project. It does not give a right to the name "Nagi", the name "amdgpu-wddm", the
+logo or the pictures of the mascot. Those files stand in the main repository of the project,
+https://github.com/D-Ogi/amdgpu-wddm, under docs/media/nagi-* and tools/win/amdgpu_wddm_control/art. An unchanged copy
+of the project may carry them. A changed version says who changed it, for example "Nagi, changed by <name>", and does
+not use the logo or the mascot as the mark of that version. SECURITY.md of that repository, "Use of the project name",
+has the rule for the name.
+'''
+
+# D020: one sentence that points at the additional terms of the EFI loader and of the TPM module.
+efi_tpm_pointer = "The work of D-Ogi in tools/efi and driver/tpm carries the additional terms of LICENSE-EFI-TPM.md together with the project license."
+
+# ---------------------------------------------------------------------------
+# Documents that the tool writes or extends
+# ---------------------------------------------------------------------------
+# `whole` the tool writes the file, as it writes NOTICE
+# `part`  the text must stand in the file; the tool adds it to the end when it is not there, and
+#         changes nothing else. An upstream file of another project takes this form only.
+
+[document.contributing]
+body = '''<!-- {own_copyright} -->
+<!-- SPDX-License-Identifier: {identifier} -->
+# Contributing to the Nagi (amdgpu-wddm) parts of this repository
+
+This file is about the parts of this repository that name Nagi (amdgpu-wddm) or D-Ogi as the author.
+Every other part of this repository keeps the contribution rules of the upstream project. The file
+NOTICE names the licensor and the terms of our parts.
+
+## License of your contribution
+
+{contributor_grant}
+
+"Relicense" includes paid commercial licenses. The author sells such licenses for commercial use of
+Nagi (amdgpu-wddm), and your contribution can be part of what a paying customer receives. It also
+includes the licenses of the upstream projects, so that a change can go to them.
+
+## What a pull request must say
+
+The pull request template of this repository holds one box about these terms. Mark the box to record
+that you accept them. Our parts do not take a pull request without that mark.
+
+## Where to ask
+
+Write to the GitHub profile of the author, https://github.com/D-Ogi, about a paid license or about
+terms that your employer needs.
+'''
+
+[document.contributor_terms]
+# The paragraph of CONTRIBUTING.md about the terms of a contribution, for a file that says more
+# than this paragraph. The grant itself comes from the one sentence that every repository uses.
+body = '''
+The project uses the PolyForm Noncommercial License 1.0.0 (`LICENSE.md`) with D-Ogi as licensor.
+By submitting a contribution, you confirm that you wrote it or have the right to submit it.
+{contributor_grant}
+The same grant applies to a contribution to a fork of this project, such as the Mesa, DXVK or vkd3d-proton fork.
+'''
+
+[document.engine_credit]
+# The credit of the Direct3D 12 engine, word for word from P008. Every text that a reader of a
+# release sees holds it: NOTICE, the third-party lists and the table of the package.
+body = '''
+{engine_notice}
+'''
+
+[document.pull_request]
+# The box stands in the pull request template of each repository. A template of another project
+# keeps its own header and its change line, so this part carries no licence line of its own.
+body = '''
+## License of this contribution
+
+- [ ] I accept the contribution terms of this project: D-Ogi may use, change, distribute and
+      relicense my contribution under any license terms, paid commercial licenses and the licenses
+      of upstream projects included. I keep the copyright in my contribution.
+'''
+
+# ---------------------------------------------------------------------------
+# Repositories
+# ---------------------------------------------------------------------------
+# `ours`           the identifier of a file that holds only our content
+# `own_copyright`  the copyright line of such a file; an empty value writes no such line
+# `mixed_line`     the one line under the notice of a file that holds content of another author;
+#                  `{first}` and `{last}` take the dates of our first and last change of that file
+# `markers`        the texts that identify a line the tool wrote, so a second run replaces it. The
+#                  first one is the marker of the current line; the others are forms of earlier runs
+# `scope`          "tracked" reads every tracked file, "fork" reads the files we added or changed
+# `exclude`        paths outside the scope, as glob patterns
+# `submodules`     a submodule pointer has no content and gets no line; the NOTICE of the repository
+#                  names each pointer with the commit that it has
+
+[repo.main]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "amdgpu-wddm"
+title = "amdgpu-wddm"
+ours = "polyform"
+# A file travels alone, away from LICENSE.md and from NOTICE, and then the identifier alone does not
+# say who gives the licence. P008 revision 3 asks for the line in a file of ours of every repository.
+own_copyright = "Copyright (c) 2026 D-Ogi"
+mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "tracked"
+exclude = [
+  "evidence/**",
+  "third_party/**",
+  "driver/amdgpu-import/**",
+  "docs/testing/licenses/**",
+]
+
+[repo.main.licence_files]
+"LICENSE-EFI-TPM.md" = "efi_tpm"
+"docs/licenses/LicenseRef-Nagi-Marks.txt" = "marks"
+
+# A file that must begin with a licence text and may hold a note of ours under it.
+[repo.main.licence_prefix]
+"LICENSE.md" = "polyform"
+
+# The EFI loader and the TPM module carry the additional terms, so a file of ours there takes
+# another identifier. P009 revision 2 asks for it, and the gate fails on a file with the old one.
+[[repo.main.area]]
+paths = ["tools/efi/**", "driver/tpm/**"]
+ours = "efi_tpm"
+
+# The logo and the pictures of the mascot. D020 point C.4 keeps them outside the licence of the
+# code, so the general rule of the data files, which gives the project licence, is not their rule.
+[[repo.main.area]]
+paths = ["docs/media/nagi-*", "tools/win/amdgpu_wddm_control/art/**"]
+ours = "marks"
+
+[[repo.main.document]]
+path = ".github/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+# The grant that a contribution carries. CONTRIBUTING.md of this repository says more than this
+# paragraph, so the entry asks for the paragraph and leaves the rest of that file alone.
+# The programs that put the loader on a medium read the terms of it first and compare the bytes
+# with a hash. Each of them holds that hash in one line, and the gate keeps the line in step with
+# LICENSE-EFI-TPM.md: a change of the terms that forgets one writer fails here. The hash is of the
+# text with LF line endings, because a checkout on Linux holds LF where one on Windows holds CRLF.
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/release/installer/EfiStage.cs"
+line = '        public const string TermsFileSha256 = "{hash}";'
+
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/nagi-usb-creator/nagi_usb_creator/layout.py"
+line = 'TERMS_SHA256 = "{hash}"'
+
+[[repo.main.hash_pin]]
+of = "LICENSE-EFI-TPM.md"
+path = "tools/efi/stage/install-nagi-efi.sh"
+line = 'TERMS_SHA256="{hash}"'
+
+[[repo.main.document]]
+path = "THIRD-PARTY.md"
+text = "engine_credit"
+mode = "part"
+
+[[repo.main.document]]
+path = "docs/testing/THIRD-PARTY.md"
+text = "engine_credit"
+mode = "part"
+
+[[repo.main.document]]
+path = "CONTRIBUTING.md"
+text = "contributor_terms"
+mode = "part"
+
+[repo.mesa]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "mesa-amdgpu-wddm"
+title = "mesa-amdgpu-wddm"
+ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
+own_copyright = "Copyright (c) 2026 D-Ogi"
+mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "fork"
+exclude = []
+
+[repo.mesa.licence_files]
+"licenses/PolyForm-Noncommercial-1.0.0" = "polyform"
+
+[[repo.mesa.document]]
+path = "CONTRIBUTING-amdgpu-wddm.md"
+text = "contributing"
+mode = "whole"
+
+[[repo.mesa.document]]
+path = ".github/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+[repo.dxvk]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxvk"
+title = "dxvk"
+ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "zlib"
+own_copyright = "Copyright (c) 2026 D-Ogi"
+mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "fork"
+exclude = []
+# Git writes the submodule list, so the line of our changes stands in the `.license` file beside it.
+keep_bytes = [".gitmodules"]
+
+[repo.dxvk.licence_files]
+"LICENSE.PolyForm-Noncommercial-1.0.0" = "polyform"
+
+[[repo.dxvk.document]]
+path = "CONTRIBUTING-amdgpu-wddm.md"
+text = "contributing"
+mode = "whole"
+
+[[repo.dxvk.document]]
+# The template that this repository has; GitHub reads it from this directory.
+path = ".github/PULL_REQUEST_TEMPLATE/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+[repo.vkd3d-proton]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "vkd3d-proton"
+title = "vkd3d-proton"
+ours = "lgpl"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "lgpl"
+own_copyright = "Copyright (c) 2026 D-Ogi"
+# Point 2b of the LGPL asks a changed file to say that it was changed and when. The dates are the
+# dates of our first and of our last change of that file, from the Git history.
+mixed_line = "Changes for Nagi (amdgpu-wddm), {first} to {last}: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "fork"
+exclude = []
+# The files whose bytes another program writes: Git writes the submodule list, and a shader
+# compiler writes the two byte arrays. A line of ours in such a file is gone at the next run of
+# that program, so the line stands in the `<name>.license` file beside it, which is the second
+# form that P008 gives. Every other changed file of this fork carries the line itself.
+keep_bytes = [
+  ".gitmodules",
+  "tests/shaders/rt/headers/omm.h",
+  "tests/shaders/rt/headers/omm_rq.h",
+]
+
+[repo.vkd3d-proton.licence_files]
+
+[[repo.vkd3d-proton.document]]
+path = "CONTRIBUTING-amdgpu-wddm.md"
+text = "contributing"
+mode = "whole"
+
+[[repo.vkd3d-proton.document]]
+path = ".github/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+[repo.dxil-spirv]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxil-spirv"
+title = "dxil-spirv"
+ours = "lgpl"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
+own_copyright = "Copyright (c) 2026 D-Ogi"
+mixed_line = "Changes for Nagi (amdgpu-wddm), {first} to {last}: Copyright (c) 2026 D-Ogi. GNU LGPL 2.1 or later, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "fork"
+exclude = []
+
+[repo.dxil-spirv.licence_files]
+"LICENSE.LGPL-2.1" = "lgpl"
+
+[[repo.dxil-spirv.document]]
+path = "CONTRIBUTING-amdgpu-wddm.md"
+text = "contributing"
+mode = "whole"
+
+[[repo.dxil-spirv.document]]
+path = ".github/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+[repo.dxbc-spirv]
+# The name of this repository in tools/release/release-sources.json, so that the package table can
+# name the licence of each built file without a second list of licence names.
+release_name = "dxbc-spirv"
+title = "dxbc-spirv"
+ours = "polyform"
+# The terms of the work of this project in this fork before the change of terms: the
+# package table says these for a build from an earlier commit of the fork.
+terms_before = "mit"
+own_copyright = "Copyright (c) 2026 D-Ogi"
+mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
+markers = [
+  "Changes for Nagi (amdgpu-wddm)",
+  "Changed in 2026 for Nagi (amdgpu-wddm)",
+]
+scope = "fork"
+exclude = []
+
+[repo.dxbc-spirv.licence_files]
+"LICENSE.PolyForm-Noncommercial-1.0.0" = "polyform"
+
+[[repo.dxbc-spirv.document]]
+path = "CONTRIBUTING-amdgpu-wddm.md"
+text = "contributing"
+mode = "whole"
+
+[[repo.dxbc-spirv.document]]
+path = ".github/pull_request_template.md"
+text = "pull_request"
+mode = "part"
+
+# ---------------------------------------------------------------------------
+# NOTICE files
+# ---------------------------------------------------------------------------
+# The tool writes `body` to NOTICE of the repository. The names in braces take the sentences above,
+# so one edit there reaches every file. `{submodules}` takes the list of submodule pointers of the
+# tree, which the tool reads from Git.
+
+[notice.main]
+path = "NOTICE"
+body = '''
+amdgpu-wddm (working name bc250-win) - Windows GPU support for AMD GPUs, first the ASRock BC-250
+
+{notice1}
+{notice2}
+
+Under the license these two lines must travel with every copy of any part of this software, modified or not.
+
+{efi_tpm_pointer}
+
+{additional_permission}
+
+{engine_notice}
+
+{media_permission}
+
+{name_and_marks}
+
+Third-party code listed in THIRD-PARTY.md, including imports outside third_party/, is not covered by the project license above. It keeps its own licenses and copyright notices. This includes the AMD MIT sources in driver/amdgpu-import/ and the extracted AMD functions and tables in driver/shim/generated/. Our separate adapters use the project license.
+'''
+
+[notice.mesa]
+path = "NOTICE"
+body = '''
+mesa-amdgpu-wddm - the Mesa fork that holds the user-mode driver of Nagi (amdgpu-wddm)
+
+{fork_scope}
+
+{notice1}
+{notice2_information}
+
+Mesa keeps its own licenses. licenses/ holds the text of each one, and each file names its own terms.
+
+A file that D-Ogi added to this fork carries the copyright line of D-Ogi and one
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0. A file of Mesa with changes of D-Ogi keeps the notice and the
+license of its author, with one line under them that names the changes. A file that holds no content of D-Ogi is
+unchanged. A file whose format holds no comment, such as strict JSON, has that line in the file <name>.license beside
+it.
+
+Revision ba70f69dac90fb746323ef04ab5467458d201b3d and every earlier revision keep the MIT terms of Mesa for the
+changes of D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision
+that adds this file.
+
+Patches that another person sent to this fork and that Mesa already has keep their MIT terms.
+
+{media_permission}
+
+{name_and_marks}
+'''
+
+[notice.dxvk]
+path = "NOTICE"
+body = '''
+dxvk, the fork that holds the Direct3D 11 engine of Nagi (amdgpu-wddm)
+
+{fork_scope}
+
+{notice1}
+{notice2_information}
+
+DXVK keeps the zlib license of its authors. LICENSE holds that text, and each file names its own terms.
+
+A file that D-Ogi added to this fork carries the copyright line of D-Ogi and one
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0. A file of DXVK with changes of D-Ogi keeps the notice and the
+license of its author, with one line under them that names the changes. The zlib license asks for this: a changed
+version says that it is changed. A file that holds no content of D-Ogi is unchanged.
+
+{submodules}
+
+Revision f24e49d1fa5a0e3b6c9068d3506302305eafd0e8 and every earlier revision keep the zlib terms for the changes of
+D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
+this file.
+
+{media_permission}
+
+{name_and_marks}
+'''
+
+[notice.vkd3d-proton]
+path = "NOTICE"
+body = '''
+vkd3d-proton, the fork that holds the Direct3D 12 engine of Nagi (amdgpu-wddm)
+
+{engine_notice}
+
+vkd3d-proton is under the GNU Lesser General Public License, version 2.1 or later. The changes of D-Ogi are under the
+same license, because the license of the original permits nothing else. LICENSE holds that text.
+
+A file of vkd3d-proton with changes of D-Ogi keeps the notice and the license of its author, with one line under them
+that names the changes and the dates of the first and of the last change, as point 2b of the GNU LGPL 2.1 asks. A file
+that D-Ogi added carries the copyright line of D-Ogi and one SPDX-License-Identifier: LGPL-2.1-or-later. A file whose
+format holds no comment, such as strict JSON, has that line in the file <name>.license beside it.
+
+{submodules}
+
+The LGPL gives you rights that no other license of this project takes away. You may replace
+amdgpu_wddm_vkd3d.dll with a changed version of this engine. The main repository of Nagi states the same permission
+for the files that load the engine.
+
+{lgpl_contact}
+
+{notice2_information}
+'''
+
+[notice.dxil-spirv]
+path = "NOTICE"
+body = '''
+dxil-spirv, a library of the Direct3D 12 engine of Nagi (amdgpu-wddm)
+
+{engine_notice}
+
+dxil-spirv keeps the MIT license of its authors. LICENSE.MIT holds that text, and each file names its own terms.
+
+This library goes into amdgpu_wddm_vkd3d.dll as a static subproject, and that engine is under the GNU Lesser General
+Public License, version 2.1 or later. The changes of D-Ogi and the files that D-Ogi added are therefore under the same
+license, LGPL-2.1-or-later, and LICENSE.LGPL-2.1 holds that text.
+
+A file of dxil-spirv with changes of D-Ogi keeps the notice and the license of its author, with one line under them
+that names the changes and the dates of the first and of the last change. A file that D-Ogi added carries the
+copyright line of D-Ogi and one SPDX-License-Identifier: LGPL-2.1-or-later. A file that holds no content of D-Ogi is
+unchanged.
+
+{submodules}
+
+Revision 8894a8c60440fcbd02c7ee313ba2cd3f230dc03b and every earlier revision keep the MIT terms for the changes of
+D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
+this file.
+
+{lgpl_contact}
+
+{notice2_information}
+'''
+
+[notice.dxbc-spirv]
+path = "NOTICE"
+body = '''
+dxbc-spirv, a library of the Direct3D 11 engine of Nagi (amdgpu-wddm)
+
+{fork_scope}
+
+{notice1}
+{notice2_information}
+
+dxbc-spirv keeps the MIT license of its authors. LICENSE holds that text, and each file names its own terms.
+
+Our version of this library goes into the Direct3D 11 engine amdgpu_wddm_dxvk.dll. The Direct3D 12 engine builds from
+the upstream version of it, which the NOTICE of dxil-spirv names. A file that D-Ogi added carries the copyright line
+of D-Ogi and one SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0, and LICENSE.PolyForm-Noncommercial-1.0.0 holds
+that text. A file of dxbc-spirv with changes of D-Ogi keeps the notice and the license of its author, with one line
+under them that names the changes.
+
+{submodules}
+
+Revision 9e65e4e87e4b0fab2fdd5a32fca394ff735a75b2 and every earlier revision keep the MIT terms for the changes of
+D-Ogi. That covers every release up to and including tester.39v10. The new terms apply from the revision that adds
+this file.
+
+{media_permission}
+
+{name_and_marks}
+'''

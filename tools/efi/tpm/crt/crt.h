@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The C runtime of the stage TPM: the freestanding C library that libtpms and OpenSSL need (design: docs/design/
  * tpm-preos.md, "The parts"). It has no threads and no file system. The headers in include/ declare the standard

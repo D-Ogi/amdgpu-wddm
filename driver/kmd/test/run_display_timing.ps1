@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\bd018",[switch]$AssumePhaseHz,[switch]$OldDescribe60,[switch]$OldDescribeIdentity,[switch]$OldDescribeSurfaceOnly,[switch]$OldPixelRateFixed,[switch]$OldPowerReturn,[switch]$Lab,
     [ValidateSet('','HealthIgnoresPowerOff','HealthIgnoresConnector','AudioOnFailure','PathAdmitsAnyTarget','OwnerAlwaysStatic')][string]$CommitMutation='')
 $ErrorActionPreference='Stop'

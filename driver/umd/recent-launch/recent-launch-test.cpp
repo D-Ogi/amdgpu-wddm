@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of recent-launch.h, gate G-RG of the GUI plan: format, switch, duplicate basenames, Unicode and long
 // paths, the Windows directory boundary, the same process through both shells (also between notes of another
 // process), pruning, an oversized list of a later version, no memory with the temporary file open, simultaneous

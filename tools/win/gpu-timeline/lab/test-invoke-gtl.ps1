@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host check of gtl-run.ps1's Invoke-Gtl under Windows PowerShell 5.1 (the lab's shell), without the device:
 # the function is taken from gtl-run.ps1's own syntax tree, then runs gpu-timeline.exe's selftest (exit 0), a
 # refused bound (exit 2) and a probe without bc250rd (exit 1), and a kill of an overlong child.

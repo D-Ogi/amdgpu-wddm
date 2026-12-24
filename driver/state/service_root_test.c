@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual Origin/SharedRoot bodies with only the Windows API boundary replaced.
 // No registry, SCM, device, GPU or service operation reaches Windows.
 #define WIN32_LEAN_AND_MEAN

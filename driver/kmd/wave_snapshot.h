@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* GFX10 wave observation ABI. No kernel types or pointers cross this interface.
  * A live read does not halt waves: fields are sequential samples, not an atomic
  * context image. Raw values and identity/status rechecks remain available. */

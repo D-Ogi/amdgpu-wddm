@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate captured shader coherency runs and stale-input control; no lab access."""
 import argparse
 import json

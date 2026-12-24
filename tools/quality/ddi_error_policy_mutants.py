@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Negative controls for ddi_error_policy.py: every mutation below must fail that gate.
 
 A gate nobody tests is a comment with a shebang. BD-071 was a status the runtime does not allow from

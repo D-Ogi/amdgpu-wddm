@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // UMD logging probe (BD-379): records the events of the WDDM 1.2 UMD logging provider (Microsoft-Windows-
 // D3DUmdLogging) that the installed D3D11 driver writes for renamed buffers, in their order, and checks them against
 // the model of the HLK test UMDLoggingRenamedSurface. No window. The program does what one case of that test does:

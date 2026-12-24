@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Nagi USB Windows 11 installer builder
 
 The Nagi USB builder creates one bootable Windows 11 installation USB stick for the ASRock BC-250.
@@ -101,6 +103,7 @@ The USB stick carries these boot files:
 - Copy the ISO file `\efi\boot\bootx64.efi` to `\EFI\Microsoft\Boot\bootmgfw.efi` on the USB stick.
 - Copy signed `bc250-stage.efi` to `\EFI\Boot\bootx64.efi`.
 - Copy `pk.esl`, `kek.esl`, `db.esl`, and `dbx.esl` into `\EFI\Boot\`.
+- Copy `LICENSE-EFI-TPM.md`, the additional terms of the loader, into `\EFI\Boot\` beside it.
 - Write `\EFI\Boot\bc250-stage.cfg` with `unlock=0`, `tpm=0`, `sb=1`, `sb.mode=enforce`, `sb.windows=1`, `acpi=1`, `iommu=1`, `log=1`, `ui.splash=1`, and `ui.timeout_ms=1500`.
 
 The USB configuration sets `unlock=0` so the stage does not trigger a warm reset that discards a firmware F11 one-time USB boot choice.
@@ -108,7 +111,7 @@ It sets `tpm=0` because stock WinPE has no `tpmserv` driver.
 
 The builder also stages payload files under `\nagi-usb\`:
 
-- `\nagi-usb\efi\` holds `bc250-stage.efi`, `pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`, the signed `{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip` policy, the NVMe `bc250-stage.cfg` (`unlock=1`, `tpm=1`, `sb=1`, `sb.mode=enforce`, `sb.windows=1`, `acpi=1`, `iommu=1`, `log=1`, `ui.splash=1`, `ui.timeout_ms=4000`), and `bc250-stage.json`.
+- `\nagi-usb\efi\` holds `bc250-stage.efi`, `pk.esl`, `kek.esl`, `db.esl`, `dbx.esl`, `LICENSE-EFI-TPM.md`, the signed `{8DB63A71-EC1E-4EC2-B1CB-C1AA3FC32629}.cip` policy, the NVMe `bc250-stage.cfg` (`unlock=1`, `tpm=1`, `sb=1`, `sb.mode=enforce`, `sb.windows=1`, `acpi=1`, `iommu=1`, `log=1`, `ui.splash=1`, `ui.timeout_ms=4000`), and `bc250-stage.json`.
 - `\nagi-usb\amdgpu-wddm-setup\` holds the Nagi driver release package (`setup.exe` and payload).
 - `\nagi-usb\nagi-winpe.exe` and `\nagi-usb\winpe-launch.cmd` provide the WinPE deployment tool.
 - `\nagi-usb\nagi-usb.json` records the SHA-256 hash and byte size of every staged EFI and CKS file.

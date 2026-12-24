@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Explicit trust mode, never a fallback after /pa fails. No root-store mutation.
 param([string]$VerifyPath, [string]$PinnedCertificate)
 function Test-DriverFileSignature {

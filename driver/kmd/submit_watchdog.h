@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-114: the private submit watchdog of node 0, as pure decisions (scratch\bd114\ANALYSIS.md, sections 7.1,
  * 7.2, 7.3 and 7.7; docs/archive/design/hang-recovery.md, "The private submit watchdog"). No kernel types and no I/O,
  * so wddm.c and the host test (test/submit_watchdog_test.c, run_submit_watchdog.ps1) compile one definition.

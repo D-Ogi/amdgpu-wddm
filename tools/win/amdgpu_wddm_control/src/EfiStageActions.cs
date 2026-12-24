@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Elevated CLI runner and live Windows providers for EFI stage management in the Control App
 // (docs/design/efi-stage-management.md). Calls the shared AmdgpuWddm.EfiStage library so the Installer and the
 // Control App execute identical ESP, TPM witness, Secure Boot and firmware boot-entry logic.

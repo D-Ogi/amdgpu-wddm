@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The C62 analysis must reproduce its own published numbers from the staged evidence tree.
 
 Audit finding F2 (2026-10-10): `evidence/windows/2026-10-07-c62-ident/ident/ident-fit.py` looks for its input

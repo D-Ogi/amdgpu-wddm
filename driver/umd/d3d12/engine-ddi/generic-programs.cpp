@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Generic programs are named engine PSOs. The identifiers are registry keys, never caller-provided pointers.
 #include "shader-container/shader-container.h"
 #include "shader-container/dxil-metadata.h"

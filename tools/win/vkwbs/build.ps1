@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds vk_wbs_hang.c for x86 and x64 with clang-cl and lld-link. Headers and import libraries come from the SDK
 # NuGet packages unpacked under -Kits, the Vulkan headers from -VulkanInclude, the C runtime libraries from the
 # installed Visual Studio Build Tools. /O2 /MT /Brepro and no PDB, so two builds of one source give the same bytes.

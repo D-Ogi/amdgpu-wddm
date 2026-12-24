@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Out,[string]$WorkerTask)
 $ErrorActionPreference='Stop'
 $cli='C:\BC250\m9\candidate07147\client\bc250kmd_cli.exe'

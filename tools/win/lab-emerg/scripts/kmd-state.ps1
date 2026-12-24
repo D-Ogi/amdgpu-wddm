@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # KMD binding state after an interrupted promotion: device driver version/problem, published bc250kmd INFs with
 # versions and hashes, Parameters (start bookkeeping), class-key graphics registration, dump files and the BugCheck
 # event. Read-only.

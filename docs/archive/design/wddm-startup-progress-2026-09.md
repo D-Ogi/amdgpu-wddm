@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # WDDM startup: milestone progress record, 2026-09
 
 This record holds the milestone sections M233 to M462 of [WDDM startup and paging readiness](../../design/wddm-startup.md). They moved here unchanged, except for relative links. The source text lost spaces between some words and numbers before it came into the repository, and the record keeps it as it is.

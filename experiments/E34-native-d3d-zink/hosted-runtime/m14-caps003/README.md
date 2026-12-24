@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ABI1.4 exact pair capability admission
 
 Hypothesis: frozen engineDC65 (df9ae2c8), test5D7D and ICDC0CE retain valid

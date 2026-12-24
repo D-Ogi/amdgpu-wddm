@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Extract the BuildPagingBuffer DDI of wddm.c for paging_build_test.c (BD-235).
 
     python generate_paging_build_test.py <out .inc> [<source root>] [<mutation>]

@@ -92,6 +92,14 @@
         ]
       }
     ],
+    "licences": [
+      {
+        "root": "repo",
+        "globs": [
+          "**/*"
+        ]
+      }
+    ],
     "documents": [
       {
         "root": "repo",
@@ -162,6 +170,11 @@
     }
   ],
   "checks": {
+    "licence-tags": {
+      "inputs": [
+        "licences"
+      ]
+    },
     "driver-state-x64": {
       "inputs": [
         "host"

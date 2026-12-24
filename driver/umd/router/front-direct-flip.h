@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 //
 // M15.14: the answer of `pfnCheckDirectFlipSupport`, as a pure function of the adapter's published
 // scan-out capabilities and the two surfaces alone, so that a host gate drives the production rule

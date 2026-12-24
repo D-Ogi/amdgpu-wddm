@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Whether a texture the driver cannot size costs the application its device. For R8G8B8A8_UNORM (the control), YUY2
 // and R8G8_B8G8_UNORM, a 64 x 64 texture goes through GetResourceAllocationInfo, CreateCommittedResource, CreateHeap
 // and CreatePlacedResource, each step followed by GetDeviceRemovedReason; then the format's support answer is read.

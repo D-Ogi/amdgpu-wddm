@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* co_loader.c - the clang offload bundle reader and the ELF code object loader.
  *
  * Layer 1 of docs/design/m16-hip-route-b.md, section 3.4. Our own loader, not

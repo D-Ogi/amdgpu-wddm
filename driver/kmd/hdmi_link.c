@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* DCN201 inherited-link takeover at the serialized PnP start/D0 boundary.
  * WDDM's primary transaction excludes flips; no FAST_MUTEX or spin lock is
  * held while ATOM runs. Stop/D3 restores before BAR5 or power is released. */

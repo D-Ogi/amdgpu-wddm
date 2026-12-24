@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // hip_threads_client.h - the multithreaded HIP client of layer 2 (M16 route B).
 //
 // Why it exists: the project rule is that multithreading is tested with our

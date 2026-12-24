@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds and runs the gfx job-frame and ring VM flush packet check: is the frame of 0.7.216.24 unchanged with
 # EnableRingVmFlush off, and are the 29 dwords in front of it with the gate on what
 # gmc_v10_0_emit_flush_gpu_tlb() and gfx_v10_0_ring_emit_vm_flush() emit? Host-side only: nothing

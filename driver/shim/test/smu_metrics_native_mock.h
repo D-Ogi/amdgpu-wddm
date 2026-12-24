@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the REAL driver/kmd/smu_metrics.c on the host: run_smu_metrics.ps1 replaces its #include "bc250kmd.h"
  * with this header, which stubs the handful of kernel primitives the file uses and puts a model of the SMU owner
  * (SmuReadMetrics) and of the VRAM page behind them. The binding is then tested, not a copy of it: the registry

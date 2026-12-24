@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The logic of EFI_TCG2_PROTOCOL (TCG EFI Protocol Specification, family 2.0, level 00 revision 00.13, section 6),
  * without the UEFI binding: tpm_module.c maps the protocol calls onto these functions. The parameter checks and the

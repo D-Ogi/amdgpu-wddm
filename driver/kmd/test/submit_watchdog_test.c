@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* BD-114 host control: the private submit watchdog's decisions and the aborted-fence report
  * (submit_watchdog.h, hang_recovery.h; scratch\bd114\ANALYSIS.md sections 7.1, 7.2, 7.3, 7.4 and 7.7;
  * docs/archive/design/hang-recovery.md, "The private submit watchdog"). Run by run_submit_watchdog.ps1, which also

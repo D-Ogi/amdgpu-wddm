@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): evidence of a game start since -SinceMinutes: the router's route logs for the image
 # (did it open our adapter, which route), Application Error / Windows Error Reporting events naming it, and the
 # newest Steam content log lines about its app id (state only).

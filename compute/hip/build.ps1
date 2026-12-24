@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds the bc250hsa static library, its five host tests and the step-1 tool hipprobe, without a
 # WDK or SDK installation: the headers and the import libraries come from the SDK NuGet packages
 # under -Kits and the compiler from the installed Visual Studio, as tools\win\monfence\build.ps1 and

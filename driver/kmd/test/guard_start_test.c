@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Executes the actual settingGate, budget and initial PnP admission functions with a
 // registry model that distinguishes cached writes from durable flushes.
 #include <stdio.h>

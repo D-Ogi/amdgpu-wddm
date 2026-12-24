@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compile the actual probe implementation with a mocked HAL boundary. No hardware calls. */
 #include <windows.h>
 #include <winternl.h>

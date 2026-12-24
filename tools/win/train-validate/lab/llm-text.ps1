@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 5
 # The text check of a language model on the installed driver: one question in the model's own chat template
 # (llama-completion --jinja -cnv -st), greedy, and the answer must name the known fact. A raw prompt to an

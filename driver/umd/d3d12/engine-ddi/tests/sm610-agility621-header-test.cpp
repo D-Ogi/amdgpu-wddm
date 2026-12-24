@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The checks of sm610-agility621.h against retail Agility SDK 1.621.0 d3d12.h, and the ceiling of ddi-ladder.h
 // (build-engine-ddi.ps1, step 1). Both guards must stay active, so that an include-path drift fails the build.
 // d3d12umddi.h gives one thing here, the DDI build version 0119 of the guard: that header defines none of the

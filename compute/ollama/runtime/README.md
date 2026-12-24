@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Ollama for your BC-250 board
 
 This is Ollama, built for this board and for this display driver. It runs language models on the

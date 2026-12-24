@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-308 and BD-309 repro: the cases of HLK "WDDM - OfferReclaim11 - Offer States" and "WDDM2 - OfferReclaim11 -
 // Working Set" that failed on tester.37, as a console program with no window.
 //

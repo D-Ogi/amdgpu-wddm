@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # CP DMA definitions
 
 PROVENANCE: Mesa (https://gitlab.freedesktop.org/mesa/mesa), MIT.

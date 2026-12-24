@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The production kernel commit code with a fault-injected registry. Real Windows
 // ACL routines validate private children; no installed registry is accessed.
 #include <windows.h>

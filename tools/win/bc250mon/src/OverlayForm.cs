@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window on the BC-250's own screen. Passive mode: always on top, translucent, click-through, never takes
 // focus. Interactive mode (Ctrl+Alt+F9): the same window accepts the mouse and shows one button per action.
 // Global hotkeys work in both modes and while hidden:

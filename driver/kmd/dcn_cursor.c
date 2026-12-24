@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The hardware pointer of pipe 0: DxgkDdiSetPointerShape and
 // DxgkDdiSetPointerPosition on the DCN 2.0.1 cursor of HUBP0 and DPP0. The shape conversion and the placement are
 // plain C in dcn_cursor_shape.h (host test: test/dcn_cursor_test.c). This file owns the VRAM surface, the registers

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Reserved address ranges through the hosted bridge: reserve, views inside a reservation, free by
 // exact extent, and the queued update with everything it names held for the length of its callback.
 #include "hosted-dispatch.h"

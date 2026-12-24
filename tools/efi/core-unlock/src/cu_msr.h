@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The model-specific registers that the read-only report reads, and the CPUID check that guards each read
  * (docs/archive/design/efi-core-unlock.md, "The report"). This module only reads. It has no write primitive, and the

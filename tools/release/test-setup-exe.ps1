@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Tests the single-file installer end to end, with nothing installed and nothing outside -Out written.
 #
 #   pwsh -File tools\release\test-setup-exe.ps1 -Setup <amdgpu_wddm_setup.exe> -Out <work dir>

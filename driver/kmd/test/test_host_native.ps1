@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Gate host-native: the rules of host_native.ps1 (Invoke-HostTest), checked with child fixtures (BD-235). Each fixture
 # is a short pwsh child that prints test-like lines and exits with a chosen code. No native test, no crash, no lab.
 # A valid run is accepted: no failures with exit 0, or CHECK failures with exit 1. Every other end must be refused,

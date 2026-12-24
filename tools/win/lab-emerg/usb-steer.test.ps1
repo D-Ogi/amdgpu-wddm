@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the stick steering of listener.ps1, through its own Run-Action 'usb-boot'.
 # No stick and no lab: the functions are taken from listener.ps1 through the parser (the listener itself is not
 # started), Usb-Stick is replaced by one that names a directory tree under -Work with the stick's file layout.

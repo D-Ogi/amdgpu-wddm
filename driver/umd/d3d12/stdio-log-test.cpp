@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host tests of stdio-log.h: the choice of sink (AMDGPU_WDDM_LOG against the control app's timed switch), the
 // bounds of a switched-on recording, and the file the switch opens.
 //

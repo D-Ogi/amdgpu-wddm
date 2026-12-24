@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM048 - KMD169 VSync validation with native GPU window
 
 Prepared, not run. Derived from DWM047, preserving its UMD d7948d8e/92697AE5 and hosted ICD C0CE. Change the exact KMD to169 (5985a416, SYS AF715A56), the routed paths/task identities to048, and all scheduled-task caps to180 seconds. Source/binary identities are checked before launch.

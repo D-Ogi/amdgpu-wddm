@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Linked only into bc250d3d_router-test.dll. The harness redirects HKLM to a
 // private application hive before loading this DLL. No SCM or GPU calls.
 #include "../../../state/client.h"

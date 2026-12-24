@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: tiled resources. The mip packing query (D2), CopyTiles (L12), and the engine parts of the shell's queue
 // slots UpdateTileMappings and CopyTileMappings (Q3, Q4). Reserved resources themselves are created in resources.cpp
 // (pfnCreateHeapAndResource with neither a heap nor a base resource).

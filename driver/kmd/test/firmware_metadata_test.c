@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual PSP metadata/cache and UMDRIVERPRIVATE branch with kernel lifetime mocks.
 #include <stdio.h>
 #include <stdlib.h>

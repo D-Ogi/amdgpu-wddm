@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # E05: a display-only WDDM driver owns the GPU and keeps the firmware's display
 
 State: **run 001 done, H1-H4 hold** (2026-09-21). Evidence: `evidence/windows/2026-09-21-E05-run-001/`.

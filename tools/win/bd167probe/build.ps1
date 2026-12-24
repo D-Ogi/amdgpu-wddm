@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bd167probe.exe (BD-167 fix 9): headers and import libraries from the SDK NuGet packages under -Kits, clang-cl
 # and lld-link of LLVM 23.1.4 (tools\build\umd-compiler.ps1), the same recipe as tools\win\clprobe.
 #

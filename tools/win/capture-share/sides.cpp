@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // sides.cpp - one API device per process (D3D11 or D3D12) with the operations the shared-resource, keyed-mutex and
 // fence cells need: create or open a shared texture, write a known image (optionally behind a delay workload of large
 // texture copies, so that a missing GPU wait shows as stale content), read it back, keyed mutex, shared fences, GPU

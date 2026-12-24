@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "paging_intervals.h"
 unsigned PagingIntervalCapacity(PAGING_U64 address,PAGING_U64 bytes)
 {

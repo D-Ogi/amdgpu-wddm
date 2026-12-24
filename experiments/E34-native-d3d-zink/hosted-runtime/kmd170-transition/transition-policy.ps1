@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 function Get-KmdTransitionPolicy {
  param([string]$Directory)
  $p=Get-Content "$Directory\transition-policy.json" -Raw -ErrorAction Stop|ConvertFrom-Json

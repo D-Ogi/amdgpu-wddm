@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // BD-138: a clock correction must not select an earlier boot's failed verify or retain a stale witness.
 using System;
 using System.Collections.Generic;

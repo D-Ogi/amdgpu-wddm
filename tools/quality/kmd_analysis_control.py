@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Negative control of the kmd-analysis gate (BD-555): a new /analyze finding in wddm.c fails the gate.
 
 The control takes the build command of wddm.c from the KMD compile database, and analyses a copy of wddm.c with one

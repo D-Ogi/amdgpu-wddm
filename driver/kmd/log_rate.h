@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* log_rate.h - how often one line of a hot path may reach the driver's log ring (BD-097).
  *
  * Why it exists. The log ring keeps BC250_LOG_RING_LINES lines, of which only the tail rotates, so the ring holds

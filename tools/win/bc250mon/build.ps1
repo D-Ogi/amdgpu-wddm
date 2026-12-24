@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250mon.exe for .NET Framework 4.8 (part of Windows, nothing to install on the target) with the
 # C# compiler that ships with Visual Studio.   pwsh tools\win\bc250mon\build.ps1 -Out $env:BC250_ROOT\scratch\build\bc250mon
 

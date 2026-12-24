@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """One-shot: turn the copied kmd174-transition template into the version-free kmd-transition template.
 Kept as the derivation record; it refuses to run twice."""
 from pathlib import Path

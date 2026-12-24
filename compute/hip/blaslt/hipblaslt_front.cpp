@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hipblaslt_front.cpp - libhipblaslt.dll, our front of AMD's hipBLASLt (renamed libhipblaslt_amd.dll).
 //
 // Why: TheRock ships libhipblaslt.dll for gfx1010 with no kernel library ("Cannot read

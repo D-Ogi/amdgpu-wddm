@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* POSIX clock_gettime64 stand-in for libtpms Clock.c without linking libwinpthread (which imports _assert). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>

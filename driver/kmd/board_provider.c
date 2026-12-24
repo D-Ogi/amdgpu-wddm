@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Board identity gates platform accesses; chip discovery remains independent.
 #include "bc250kmd.h"
 #include "bc250_board_envelope.h"

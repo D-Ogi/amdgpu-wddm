@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // bd167probe - the bounded lab positive control of BD-167 fix 9 (scratch audit part 4): does the register write
 // escape of bc250kmd reach the GPU only in the lab flavour?
 //

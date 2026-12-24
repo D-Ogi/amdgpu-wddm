@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Validate opt-in uploader events; counts ranges and helper copies, not all CPU stores."""
 import argparse
 import json

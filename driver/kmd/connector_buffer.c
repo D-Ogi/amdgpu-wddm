@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Reserve a linear handoff surface before QUERYSEGMENT. The surface remains in
 // the carved-out VRAM after unmapping: Basic Display can adopt it on driver stop.
 #include "bc250kmd.h"

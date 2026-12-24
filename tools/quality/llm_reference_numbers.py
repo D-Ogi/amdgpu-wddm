@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Consistency gate for docs/research/bc250-llm-reference-numbers.md.
 
     python tools/quality/llm_reference_numbers.py                 # the gate, on the repository document

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Allocation-only diagnostic. Never submits shaders or accesses allocation data. */
 #include <windows.h>
 #include <stdint.h>

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # M14 same-GPU per-app control
 
 Hypothesis: application-local DXVK produces the same three image checksums as

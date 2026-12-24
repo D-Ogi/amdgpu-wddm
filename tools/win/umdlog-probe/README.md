@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # umdlog-probe
 
 A console probe for the UMD logging of renamed buffers (BD-379). The probe has no window. It records the events of

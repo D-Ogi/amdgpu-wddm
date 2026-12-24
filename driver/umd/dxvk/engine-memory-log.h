@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 // BD-373: the UMD logging of the engine's own resources (engine ABI 1.8, IBc250DxvkDevice6). The engine keeps the
 // current memory of each resource that the shell tracks and writes events only while a session has the provider

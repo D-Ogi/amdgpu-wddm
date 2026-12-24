@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The recovery view (WU-068, C14): "amdgpu_wddm_control.exe --recovery", from its own Start-menu shortcut. It works
 // when the rest of the window cannot: it never loads bc250control.dll (Kmd.Blocked) and asks the driver nothing.
 // It shows the installed release from the registry, the plain guides (with the Safe Mode guide), Repair, Restart

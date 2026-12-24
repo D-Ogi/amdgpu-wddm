@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The diagnostic lines of engine-ddi (log_refusal, so that a game run's debugger log has them), on a device of their
 // own. A once-only line is written for the first case of its kind and not again, and says what that case was; it is
 // written once a process, so it is counted over the whole run (refusal_lines). A refused root signature gets a line

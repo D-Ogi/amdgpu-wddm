@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The Authenticode view of a PE image: the digest of the image and its attribute certificate table. The file
  * layout is that of the Microsoft "PE Format" specification, and the digest is the one of "Windows Authenticode

@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // d3d12sm68, shader model 6.8 test: SampleCmpGrad, the expanded comparison sampling of SM 6.8 behind
 // D3D12_FEATURE_D3D12_OPTIONS21.SampleCmpGradientAndBiasSupported (the driver's DDI type 1091). The client runs it
 // only when that bit is set. A 4x4 R32_FLOAT texture holds texel i = i / 16 + 1 / 32; point filtering, zero

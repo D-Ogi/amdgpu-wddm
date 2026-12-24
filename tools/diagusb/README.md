@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # The BC-250 diagnostic USB stick
 
 First contact with a BC-250. The stick boots Alpine Linux from RAM, reads a fixed list of GPU

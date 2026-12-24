@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The widgets of the setup window, drawn here with GDI+ so that they follow the design tokens of Theme.cs on every
 // PC: a flat button with its states, the option controls, the card, the rows with an icon, the status line, the
 // progress strip, the step rail row and the release notes panel.

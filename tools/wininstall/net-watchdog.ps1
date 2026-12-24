@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Keeps the lab machine reachable over Wi-Fi. The USB dongle's driver has been seen to drop the link and then
 # fail every automatic reconnect ("the driver disconnected while associating") until somebody connected by
 # hand. This loop does what the hand did, and if that is not enough, restarts the adapter.

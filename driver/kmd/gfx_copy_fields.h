@@ -1,7 +1,8 @@
 /* Copyright 2026 Advanced Micro Devices, Inc.
- * SPDX-License-Identifier: MIT
  * Selected unchanged Mesa generated definitions; see gfx-copy-provenance.md.
  */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #define   S_501_DST_SEL(x)                                                      (((unsigned)(x) & 0x3) << 20)
 #define   S_501_SRC_SEL(x)                                                      (((unsigned)(x) & 0x3) << 29)

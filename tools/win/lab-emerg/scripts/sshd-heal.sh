@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-051 self-heal: if an authenticated ssh command does not answer, collect the stall forensics over the
 # emergency channel (listener stack, children tables, exit codes, pipe holders, 4688/4689), then restart sshd and
 # check again. Usage: sshd-heal.sh EVIDENCE_DIR   (exit 0 = ssh answers, 1 = healed, 2 = still down)

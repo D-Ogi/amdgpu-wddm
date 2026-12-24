@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // gemm_core.h - the matrix multiply of bc250hipblas, written once for three readers.
 //
 // Milestone M16, route B, step 3. The three readers are:

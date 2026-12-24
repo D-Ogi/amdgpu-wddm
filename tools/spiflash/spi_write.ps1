@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Guarded unit A write/restore. The pinned JSON plan binds the exact change and recovery image.
 # Physical setup is an operator precondition. This script never restores or retries automatically.
 [CmdletBinding()]

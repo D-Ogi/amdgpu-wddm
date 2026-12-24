@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DisplayPort audio, steps 0, 1 and 2: the Azalia endpoint of the DP stream the firmware (GOP) left running is made
 // present to the HD Audio side, so that Windows' inbox HDA class driver can see a DP sink, and that stream carries
 // the audio: the 24 MHz wall clock (DCCG audio DTO1), the AFMT audio path and the DP secondary-data audio packets.

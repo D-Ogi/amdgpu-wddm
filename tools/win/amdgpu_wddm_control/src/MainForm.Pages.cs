@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Home, Display, Performance, Driver and Settings. Plain words only (R1): versions of releases, dates and settings,
 // never driver internals; the support view on Help has the technical states.
 using System;

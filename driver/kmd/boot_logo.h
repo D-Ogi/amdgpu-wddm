@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The mascot drawn once into the firmware's framebuffer at device start, so the boot screen is not only a
  * spinner on black. Geometry, decoding and blending only: plain C over a caller-supplied pointer, no WDK header,

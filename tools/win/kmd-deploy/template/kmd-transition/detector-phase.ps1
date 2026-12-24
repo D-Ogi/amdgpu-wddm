@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Bounded child of dispatch Cleanup/RestoreDetector: both hang detector values back as captured, absence included.
 # Registry only; the values are read at the next device start, so a running candidate is not affected.
 param([Parameter(Mandatory)][string]$Directory,[Parameter(Mandatory)][ValidatePattern('^detector-final-[0-9]+$')][string]$Receipt)

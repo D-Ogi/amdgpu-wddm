@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Put a KMD image in place of the installed one, in the driver store folder the service loads from, so that the rest
 # of the install (UMD registration, registry settings) stays as it is. The restart is the caller's (restart.ps1).
 # -Restore puts the kept original back. One kit for every KMD lab arm: the image, its hash and the place of the kept

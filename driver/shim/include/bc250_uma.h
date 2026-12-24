@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
 #define BC250_UMA_BLOCK_BYTES 28u
 /* Offsets are relative to the fixed board block; never a user-supplied port. */

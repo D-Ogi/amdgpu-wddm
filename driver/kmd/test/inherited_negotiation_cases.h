@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 static void NegotiationResetShape(BC250_DEVICE* d,ULONG width,ULONG height,ULONG pitch,
     ULONG targetWidth,ULONG targetHeight,BOOLEAN custom)
 {

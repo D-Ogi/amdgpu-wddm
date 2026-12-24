@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: MIT AND PolyForm-Noncommercial-1.0.0 */
 // PROVENANCE: Linux AMD DC (MIT) training loops; drm_dp.h (MIT/X11) constants.
 #include "bc250_dp_train.h"
 #include <string.h>

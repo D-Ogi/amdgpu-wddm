@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): a test game's crashpad minidumps (Crystal Dynamics titles and others that keep
 # crashpad\reports under the lab user's roaming profile). Lists the reports of the last -SinceMinutes and runs cdb on
 # the newest one: exception record, faulting stack with module+offset (no symbols for the game), loaded graphics

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of DxgkDdiOpenAllocation (F-q44-mem-3, BD-205): the actual Bc250WddmOpenAllocation and object list code
 # of wddm.c, extracted by generate_open_allocation_test.py, with the pool allocation failed and a refused blob placed
 # at the first, a middle and the last allocation of a call (open_allocation_test.c). Built and run with no WDK header.

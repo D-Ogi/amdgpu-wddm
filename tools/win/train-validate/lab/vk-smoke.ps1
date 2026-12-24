@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Vulkan smoke on the INSTALLED system ICD and on the installed wow64 ICD, plus the x86 arm. Generic: it
 # names no train and no package, and -Out names its own output directory. Read-only except for the two output directories under C:\BC250\tmp.
 #   vulkaninfo  the release's own tools\vulkaninfo.exe --summary, first through the registered loader entry

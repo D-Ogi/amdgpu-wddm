@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Which per-queue resets an AMD GPU has, by IP version (docs/design/queue-reset.md section 12). Pure decisions, no
  * hardware access, so driver/kmd/test/queue_reset_test.c checks them on the host.

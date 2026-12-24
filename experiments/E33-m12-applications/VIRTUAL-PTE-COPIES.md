@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Privileged virtual PTE copies
 
 The companion paging context may wait while Windows relocates a tile pool.

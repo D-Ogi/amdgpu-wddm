@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests for the argument quoting of `target.py ps` (Target.run_script).
 
 No network: the ssh call is replaced and only the command line it would send is checked. Run:

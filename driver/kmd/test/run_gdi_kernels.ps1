@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test and build gate of the GDI compute path (HLK gap G1, increment 2 of
 # docs\design\gdi-hw-accel.md): driver\kmd\gdi_kernels.cl, the generated code object header and
 # driver\kmd\gdi_dispatch.c.

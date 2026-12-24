@@ -1,4 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
+/* TCG Reference Implementation for TPM 2.0, through libtpms.
+   Copyright 2010-2022 Microsoft Corporation
+   Copyright 2022-2025 Trusted Computing Group and its contributors
+   The text of the license is docs/testing/licenses/libtpms-BSD-3-Clause.txt. This file holds the bodies of the
+   original, so it keeps the license and the notice of the original and takes no license of this project. */
 /* The power and command signals of the libtpms TPM 2 platform layer. Upstream they are in
    src/tpm2/TPMCmd/Simulator/src/TPMCmdp.c next to a TCP server; on Windows that file needs the simulator socket
    headers. These are the same bodies without the socket: power on and reset reach _plat__Signal_PowerOn and

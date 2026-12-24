@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Decode raw g_HipDispatchJournal bytes, never virtual memory or a live device.
 
 Version 1 layout: driver/kmd/hip_journal.h and shim/include/bc250_hip_journal.h.

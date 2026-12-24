@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Compiles the actual miniport binding of the CPU surface (driver/kmd/cpu.c) on the host, replacing only the
  * Windows kernel primitives and the mailbox owner, and drives its read stage against the firmware model of
  * cpu_native_mock.h.

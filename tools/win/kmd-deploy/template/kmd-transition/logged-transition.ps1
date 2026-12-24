@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # RunLogging must launch bounded independent children, not execute registry writes here.
 function Invoke-KmdLoggedTransition {
  param([scriptblock]$RunLogging,[scriptblock]$Transition)

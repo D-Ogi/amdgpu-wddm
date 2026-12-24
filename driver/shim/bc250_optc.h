@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // DCN201 OTG0 timing operations. The passive display owner supplies serialization,
 // a blank/quiescent plane, admitted display bandwidth, and cancellation-aware I/O.
 #pragma once

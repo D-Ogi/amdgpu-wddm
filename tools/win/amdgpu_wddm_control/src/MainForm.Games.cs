@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Games (WU-012..WU-015, WU-028, WU-054) and Graphics (B5 clock now vs after restart, the CU section of section 7,
 // WU-055 restore defaults). Edits stay in the window until Apply; leaving with edits asks Save / Discard / Keep.
 // Every write is one planned action through the elevated helper (game-profile, set-clocks, cu-mode, reset-defaults,

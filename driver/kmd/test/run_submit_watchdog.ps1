@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\submit-watchdog",[switch]$FlatFiveHundred,[switch]$AllowTooShortDiagnostic,[switch]$IgnoreProgress,[switch]$StampAtRingWrite,[switch]$ReportWithPendingCompletion,[switch]$NoFenceRange,[switch]$LogTheConstant,[switch]$RearmOutsideLock,[switch]$AllowTooLongDiagnostic,[switch]$CountUnchangedAsActivity,[switch]$CountPrimeAsActivity,[switch]$CountGapAsActivity,[switch]$IgnoreAlternatingActivity,[switch]$AssumeOsClockAtHead,[switch]$HeadAgeAtRetirement)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path

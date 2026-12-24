@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Exact165 diagnostic transition
 
 Candidate source b83a594 derives from deployed KMD164 source933f383 with only

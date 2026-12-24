@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """LAB, read-only: independent postflight of an accepted and cleaned-up attempt.
 
     python postflight.py kmdRRR-deployNNN

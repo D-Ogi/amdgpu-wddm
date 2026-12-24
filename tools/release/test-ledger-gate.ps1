@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #Requires -Version 7.0
 # Host test of LedgerGate.psm1 (BD-334): the work ledger gate of a release set build is PASS on a clean ledger, FAIL
 # on open work of the release without -LedgerDebtReason, DEBT with it (every ERROR line kept, then the reason), and

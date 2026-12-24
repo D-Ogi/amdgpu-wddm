@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of the upgrade rule for registry defaults (common.ps1, Get-RegistryDefaultPlan): a new default replaces
 # only what the previous installer wrote, a tester's value stays, the command line and installer-owned values are
 # written. Windows PowerShell 5.1, like the installer:

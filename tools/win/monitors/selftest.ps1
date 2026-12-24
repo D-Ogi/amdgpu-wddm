@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Offline self-test of the scripts in this directory. It needs no lab and no network.
 # It makes no sound: alarm.ps1 runs only in a case that fails parameter binding before the player
 # or the beep fallback runs.

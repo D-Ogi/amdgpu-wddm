@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # DWM047 - native GPU window under hosted GPU DWM
 
 Prepared, not run. Exact166/d7948d8e/C0CE, same DWM046 capture/store audit.

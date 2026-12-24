@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Atomics with explicit scope and memory semantics, emitted as exact SPIR-V instructions with DXC's inline SPIR-V
 // attributes. Edge case from Erfan Ahmadi's "Inline SPIR-V" (https://erfan-ahmadi.github.io/blog/inline-spirv/):
 // OpAtomicStore with Release semantics, here at Device scope and with its OpAtomicLoad Acquire partner.

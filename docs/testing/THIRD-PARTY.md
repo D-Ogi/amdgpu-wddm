@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Third-party components in this release package
 
 Each file of the package below and the licence texts that apply to it. The texts are in `licenses\`, taken from the
@@ -66,6 +68,21 @@ and NOTICE in the package root).
 | `redist\VulkanRT-X64-1.4.363.0-Installer.exe` | Vulkan Runtime 1.4.363.0, LunarG, Inc.: the Khronos Vulkan loader (`vulkan-1.dll`, KhronosGroup/Vulkan-Loader, x64 and x86) and vulkaninfo, downloaded unchanged from https://sdk.lunarg.com/sdk/download/1.4.363.0/windows/VulkanRT-X64-1.4.363.0-Installer.exe and signed by LunarG. The installer runs it when `System32\vulkan-1.dll` or `SysWOW64\vulkan-1.dll` is missing or older than 1.4.363.0, and it installs LunarG's own files in System32 and SysWOW64 | Apache-2.0 and MIT, the text that LunarG ships with the runtime: `VulkanRT-License.txt` |
 
 The Mesa, DXVK and vkd3d-proton licence texts are the same files at every commit of that repository in this release.
+
+Each commit in this table is the commit that the build used. The terms of a file of a fork are the terms that the file
+states at that commit, which this table names. The new terms of a fork apply from the commit that adds its `NOTICE`
+file, and a release that builds from such a commit names it here. The Direct3D 12 engine builds the upstream
+dxbc-spirv that dxil-spirv pins, and not the dxbc-spirv fork of this project, which the Direct3D 11 engine builds.
+
+The file CONTENTS.md of this package names every file of the package, with its version, the licence of the work
+of this project in it, and the commit it was built from.
+
+The Direct3D 12 engine `amdgpu_wddm_vkd3d.dll` stays under the GNU LGPL, version 2.1 or later. The `NOTICE` file of
+this project states an additional permission for it. The permission lets you link the engine with the other parts of
+this project and use the result under the terms of this project. You may replace the engine with a changed version of
+your own. The engine keeps its own terms in each case.
+
+This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later.
 
 The RADV files of the system, hosted and wow64 lines contain the gfx1013 lowering of signed packed 4x8 dot products
 (INT8). This code is ported from dmorazasanchez/bc250-fsr4 (https://github.com/dmorazasanchez/bc250-fsr4), commit

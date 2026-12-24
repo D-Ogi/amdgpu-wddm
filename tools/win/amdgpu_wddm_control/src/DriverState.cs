@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Service state through the common native resolver. This class performs no GPU
 // request, including when PnP reports Code 43. Raw capture and effective reads
 // are separate so an absent override survives backup and reset.

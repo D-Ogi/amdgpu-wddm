@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The D3D11 configuration records of a staged release package (BD-166, v3).
 
 The D3D11 shell refuses an engine or an ICD that is not the one its configuration record pins, before it

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Host tests of versionstamp.py (BD-166) on images built here: no payload file, no device, no machine state."""
 import contextlib
 import hashlib

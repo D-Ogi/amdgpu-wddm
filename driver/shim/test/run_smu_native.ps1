@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root='P:\bc-250',[string]$Out='P:\bc-250\scratch\m9\smu-native',[string]$Source='', [ValidateSet('', 'board-admission', 'clock-write-privilege', 'clock-read-snapshot')][string]$Mutation='', [string]$Fixture='')
 $ErrorActionPreference='Stop'
 if (-not $Fixture) { $Fixture="$PSScriptRoot\smu_native_test.c" }

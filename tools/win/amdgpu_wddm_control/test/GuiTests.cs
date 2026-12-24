@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // GUI phase 1 host tests: app preferences (R4), the guide verdict (G-ART), recent launches (A4), search (WU-009,
 // WU-071), window recovery (WU-036), cache inventory, sensor rows, game groups (G-PROF), restart hints (WU-060), the
 // Home status card, the plain dialogs (G-PLAN: every write has a sentence), the poll policy (G-PERF), the plain-words

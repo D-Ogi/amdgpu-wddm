@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # This frozen transition protocol restores schema-1 registry captures. A shared
 # state package must use its package installer instead. Failed discovery refuses.
 function Get-KmdLegacyPackageSchema {

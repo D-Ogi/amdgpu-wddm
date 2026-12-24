@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Project adapter: PolyForm Noncommercial 1.0.0, see LICENSE.md and NOTICE.
 // Pure-C wire format and output color space normalization/admission (Wave D1c).
 // Zero external includes so display.c, set_timings.c, and host tests compile cleanly.

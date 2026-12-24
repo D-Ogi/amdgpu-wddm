@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Builds bc250umd.dll, the M7 stage A user-mode display driver stub, without a WDK or SDK installation: headers
 # come from the NuGet packages unpacked under -Kits, the compiler from the installed Visual Studio. Same flow as
 # tools\win\bc250kmd_cli\build.ps1, plus the WDK's um headers, which is where d3dumddi.h and d3d10umddi.h live.

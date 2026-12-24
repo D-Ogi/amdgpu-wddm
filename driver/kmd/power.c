@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Retained adapter power coordination; OS SetPowerState supplies Level Three.
 #include "bc250kmd.h"
 #include "hdmi_link.h"

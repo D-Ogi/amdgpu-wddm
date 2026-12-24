@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The frame's visible work: one fullscreen triangle whose colour is read from the buffer the frame's compute
 // dispatches wrote. A presented frame therefore cannot be produced without that frame's GPU work having
 // completed, which is what makes the frame-loop timings a measurement of a dependent pipeline and not of two

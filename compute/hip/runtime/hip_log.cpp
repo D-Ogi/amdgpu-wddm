@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // hip_log.cpp - the diagnostic log of amdhip64.dll, and the one place a refusal is named.
 //
 // Why this file exists. On 2026-10-09 every llama.cpp program of the ggml-hip backend stopped at

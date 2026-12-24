@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Software-only provider query; actual shipping function and policy tables.
 #include <windows.h>
 #include <stdio.h>

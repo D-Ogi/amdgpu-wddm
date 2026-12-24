@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Describe measured image-write maps without inferring their CPU writers."""
 import argparse
 from collections import Counter

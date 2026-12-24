@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Out,[int]$DurationSeconds=86400,[int]$MaxCycles=0)
 $ErrorActionPreference='Stop'
 $env:VK_DRIVER_FILES='C:\BC250\m10\wsi-final\radeon_icd.json'

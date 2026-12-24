@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # kmtprobe - ADR 0008 stage B from user mode
 
 One user-mode tool that drives the full WDDM miniport through raw `D3DKMT*` calls (exported from

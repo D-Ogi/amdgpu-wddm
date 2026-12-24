@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # BD-152: stage a driver set without rebinding a live display device (BD-060).
 # DiInstallDriverW / DIIRFLAG_INSTALL_AS_SET, SDK 26100 newdev.h and the Microsoft API reference:
 # all INFs in the directory are staged now, activated and installed at the next shutdown.

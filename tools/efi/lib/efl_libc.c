@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /* The C library functions of include/libc/string.h, for the UEFI builds only. The compiler may also call memset
  * and memcpy by itself, so these must exist even where no source names them. Byte loops: the largest buffer here
  * is one boot image of a few megabytes, copied or compared a few times in one start. */

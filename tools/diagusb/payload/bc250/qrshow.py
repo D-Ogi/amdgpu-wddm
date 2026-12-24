@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Show the diagnostic chunks as QR codes on the local screen, one code at a time.
 
 Draws straight into /dev/fb0 (works on the EFI framebuffer and on amdgpu's fbdev alike), with a

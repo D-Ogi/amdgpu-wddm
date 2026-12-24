@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The state catalog of a KMD image, for a lab kit that swaps the KMD image only (the host half of the swap check).
 
 A KMD starts only on the state catalog that it compiles. DriverStateInit (driver/kmd/state_kernel.c) compares the

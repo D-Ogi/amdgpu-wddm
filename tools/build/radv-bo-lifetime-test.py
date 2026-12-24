@@ -1,4 +1,5 @@
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Test the BO lifetime contract of a built WDDM2 winsys (BD-201, BD-212). Run via
 build-radv-bo-lifetime-test.ps1.
 

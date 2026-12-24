@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Host unit tests for DP 1.4a DSC 1.2a DPCD parser, HF-SCDS decoder capability builder,
 // and AUX DPCD enable / FEC-ready helpers (driver/shim/bc250_dp_dsc.c).
 #include <stdio.h>

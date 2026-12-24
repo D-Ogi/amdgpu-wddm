@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The window (WU-008): a header with search and the language switch, the nine pages in a navigation bar on the
 // left, the page in the middle and a side panel on the right (the explanation of a setting, WU-064, and the guide
 // panel, section 6). Pages are built from the models below, so a language switch, a resize or a refresh rebuilds

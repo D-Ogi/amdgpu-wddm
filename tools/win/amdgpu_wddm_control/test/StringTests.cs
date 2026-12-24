@@ -1,3 +1,5 @@
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // G-STR: the string tables (ids, statuses, placeholders, source-hash freshness per A6) and the loader's fallbacks.
 using System;
 using System.Linq;

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Pure state decision, shared with host fault controls.
 function Get-DwmWatchDecision {
  param([bool]$HasBoundary,[double]$ElapsedSeconds,[bool]$HasDone,[bool]$Restored)

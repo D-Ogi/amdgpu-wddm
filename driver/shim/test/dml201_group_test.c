@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Public adapter plus real scaler preparation. CPU-only: no hardware admission. */
 #include "../bc250_dml201.h"
 #include <stdio.h>

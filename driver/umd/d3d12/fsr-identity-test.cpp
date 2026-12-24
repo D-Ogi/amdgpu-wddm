@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Host test of fsr-identity.h: the escape the D3D12 shell sends for FsrUpgrade, against fake KMT entry points.
 #include "fsr-identity.h"
 #include <cstdio>

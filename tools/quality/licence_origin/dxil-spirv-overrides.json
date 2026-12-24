@@ -1,0 +1,30 @@
+{
+ "reference/shaders/resources/raw-buffer-index-folding-overlap.comp": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/raw-buffer-index-folding-overlap.ssbo.comp": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/raw-buffer-index-folding.comp": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/raw-buffer-index-folding.ssbo.comp": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/tbuffer.frag": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/texture-buffer-heap.sm66.frag": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ },
+ "reference/shaders/resources/texture-buffer.frag": {
+  "class": "ours",
+  "reason": "the file is the reference output of a test shader of this fork, which a commit of this project added: the lines that the scan found in the upstream tree are the lines that the tool writes for every shader, and they say nothing about the origin of this file"
+ }
+}

@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Actual Check3 metadata snapshot with object-index removal/reuse at unlock.
 #include <stddef.h>
 #include <stdio.h>

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Implicit state machine (ISM) candidates in the kernel-mode driver, from the clang AST.
 
     kmd_ism.py --database <out>/kmd/compile_commands.json --out <dir>       the gate

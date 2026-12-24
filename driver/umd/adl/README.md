@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # atiadlxx.dll and atiadlxy.dll - the open ADL subset
 
 An AMD Display Library (ADL) for adapters that run our driver. It answers the ADL calls of AMD AGS 6.3 with the

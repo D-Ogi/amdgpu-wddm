@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # LAB (elevated SSH, read-only): per-thread CPU rates of one process over -Seconds: user and kernel milliseconds
 # per second for the -Top busiest threads, with the thread's state and wait reason at the end of the window.
 param([string]$Image = 'ROTTR', [int]$Seconds = 5, [int]$Top = 10)

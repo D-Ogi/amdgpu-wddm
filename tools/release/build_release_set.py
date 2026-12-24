@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """The plan, the gates and the release-sources.json rows of a release set build.
 
 tools/release/build-release-set.ps1 is the tool a person runs. It calls this script for everything that is data and runs

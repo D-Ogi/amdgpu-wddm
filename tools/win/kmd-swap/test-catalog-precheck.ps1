@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of catalog-precheck.ps1: each case builds a service key under HKCU, runs the check in Windows PowerShell
 # 5.1 (the lab shell) and compares the exit code and one line of the output. The key is removed at the end.
 #   powershell -NoProfile -File tools\win\kmd-swap\test-catalog-precheck.ps1

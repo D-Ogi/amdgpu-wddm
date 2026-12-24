@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The programs of amdgpu_wddm_d3d12pso. One triangle covers a 64x64 R32_UINT target and the pixel program writes a
 // word the client also computes on the CPU, so a draw is checked against our own arithmetic and not against another
 // renderer's picture.

@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Pin the trial harness to this package, and accept a pin that is already this package.
 
 `release-baseline.py <package> --apply` refuses when it has applied this release before, because it keeps one

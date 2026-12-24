@@ -1,4 +1,5 @@
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 D-Ogi
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Dumps what a D3D12 application can learn about an adapter and device before it renders, as one JSON document
 // with sorted keys, so that two routes on the same hardware diff line by line. No window, no swap chain, no
 // command list. Every failed call is recorded as data; only a failure to write the document ends with nonzero.

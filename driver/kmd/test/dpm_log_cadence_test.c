@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host control of the periodic telemetry block's cadence (dpm_log_cadence.h, BD-097). The rule is a pure
  * decision over a clock, so the whole mechanism runs here on a made-up clock, with no driver and no lab.
  *

@@ -1,3 +1,5 @@
+<!-- Copyright (c) 2026 D-Ogi -->
+<!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Kernel GDI hardware acceleration (HLK gap G1)
 
 GDI hardware acceleration is the WDDM feature that moves the kernel GDI drawing operations of the

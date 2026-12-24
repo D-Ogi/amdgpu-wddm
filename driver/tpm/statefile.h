@@ -1,4 +1,5 @@
-/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 AND LicenseRef-Nagi-EFI-TPM */
 /*
  * The TPM state file: the permanent state of libtpms, encrypted, on the EFI system partition
  * (docs/design/tpm-preos.md, "The state on the EFI system partition"). Two users with one format: the Windows core

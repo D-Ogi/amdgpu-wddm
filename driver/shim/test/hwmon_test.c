@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The hardware-monitor read policy, driven on the host against a model of the chip (hwmon_ec_mock.h).
  *
  * What this test is for: the reader writes three bytes to read one, on a port range that has no arbiter, on a
