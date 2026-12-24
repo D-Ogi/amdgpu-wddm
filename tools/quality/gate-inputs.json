@@ -1562,6 +1562,56 @@
         "host"
       ]
     },
+    "start-record-no-early-quiet-init": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "device-admission-capture": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "device-admission-inventory-only-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "device-admission-capture-procedure-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "device-admission-capture-subsystem-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "device-admission-capture-revision-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-admission-capture": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-admission-capture-board-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-admission-post-inventory-control": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-admission-capture-post-inventory-control": {
+      "inputs": [
+        "host"
+      ]
+    },
     "diag-info-no-filter": {
       "inputs": [
         "host"

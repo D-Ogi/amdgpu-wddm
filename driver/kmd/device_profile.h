@@ -174,6 +174,25 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,
         0u, 0x8000ul
     },
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    /* Lenovo Legion Go (Phoenix, 1002:15BF, SUBSYS 17AA:3812, REV 04): lab-only inventory capture.
+     * Reads the IP discovery table via the fixed pre-discovery registers, writes the binary report and
+     * access recording, and ends StartDevice deliberately with STATUS_REQUEST_ABORTED before any GPU
+     * programming. Absent from release builds so release rejects 1002:15BF before any hardware access. */
+    {
+        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,
+        0u, 0u, BC250_DCN_NONE,
+        0u, 0u, 0u, 0u, 0u,
+        BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE,
+        0u, 0x8000ul,
+        BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION,
+        0x381217AAu, 0x04u,
+        BC250_INVENTORY_TABLE,
+        44u, 1u,
+        1u
+    },
+#endif
 };
 
 static __inline const BC250_DEVICE_PROFILE* Bc250DeviceProfileLookup(

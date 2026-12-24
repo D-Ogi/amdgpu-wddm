@@ -377,9 +377,12 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
 #include "memory_limits.h"
 #include "wddm29_iommu_bridge.h"
 #include "regs.generated.h"
-typedef struct { unsigned DisplayRoute; unsigned GcVersion; unsigned DmaAddressBits; } FAKE_PROFILE;
-static const FAKE_PROFILE fakeDisplayProfile = { 1u, BC250_IP_VERSION(10, 1, 3), 48u };
-static const FAKE_PROFILE fakeRenderOnlyProfile = { 0u, BC250_IP_VERSION(11, 0, 1), 44u };
+typedef struct { const char* ChipName; unsigned DisplayRoute; unsigned GcVersion; unsigned DmaAddressBits; unsigned Procedure; } FAKE_PROFILE;
+static const FAKE_PROFILE fakeDisplayProfile = { "Cyan Skillfish", 1u, BC250_IP_VERSION(10, 1, 3), 48u, 1u };
+static const FAKE_PROFILE fakeRenderOnlyProfile = { "Phoenix", 0u, BC250_IP_VERSION(11, 0, 1), 44u, 1u };
+static const FAKE_PROFILE fakeInventoryOnlyProfile = { "Phoenix", 0u, 0u, 44u, 0u };
+#define BC250_PROCEDURE_NONE 0u
+static unsigned Bc250StartProcedureOf(const FAKE_PROFILE* row) { return row != NULL ? row->Procedure : BC250_PROCEDURE_NONE; }
 static unsigned Bc250DeviceProfileDmaAddressBits(const FAKE_PROFILE* row) { return (row && row->DmaAddressBits >= 16u && row->DmaAddressBits <= 48u) ? row->DmaAddressBits : 48u; }
 typedef struct _BC250_DEVICE {
     void* PhysicalDeviceObject;
@@ -390,6 +393,9 @@ typedef struct _BC250_DEVICE {
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
     PVOID DisplayBridgeContext;
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, Started, FullWddm;
+    BOOLEAN IhQuiet, GfxStopQuiet, PspStopQuiet, GartStopQuiet, GfxStopPrepared, GartStopPrepared, GfxTlbBootstrap;
+    int GartLock, GfxPagingLock;
+    void *Ih, *Gfx, *Psp, *Gart;
     ULONG StartInfo, DeviceInfo;
     struct {
         PCWSTR volatile Step;
@@ -694,6 +700,39 @@ static void DpmStart(BC250_DEVICE* d) { (void)d; }
 static void CpuStart(BC250_DEVICE* d) { (void)d; }
 static void ExAcquireFastMutex(int* m) { if (*m != 0) abort(); *m = 1; }
 static void ExReleaseFastMutex(int* m) { if (*m != 1) abort(); *m = 0; }
+static void KeEnterCriticalRegion(void) {}
+static void KeLeaveCriticalRegion(void) {}
+static void ExAcquirePushLockExclusive(int* l) { if (*l != 0) abort(); *l = 1; }
+static void ExReleasePushLockExclusive(int* l) { if (*l != 1) abort(); *l = 0; }
+static void GfxAccessClose(BC250_DEVICE* d) { (void)d; }
+static void GpuMemStop(BC250_DEVICE* d, BOOLEAN quiet) { (void)d; (void)quiet; }
+static void GpuMemBeginSequence(BC250_DEVICE* d, void* a, ULONG b) { (void)d; (void)a; (void)b; }
+static void GfxTraceRlcState(BC250_DEVICE* d, const char* tag) { (void)d; (void)tag; }
+static NTSTATUS PspSessionAcquire(BC250_DEVICE* d, ULONG t) { (void)d; (void)t; return STATUS_SUCCESS; }
+static void PspSessionRelease(BC250_DEVICE* d) { (void)d; }
+struct amdgpu_device { void* backend; };
+typedef struct { ULONG WriteCount; NTSTATUS Fault; } FAKE_SEQ;
+typedef struct { BOOLEAN SetUp, Enabled; FAKE_SEQ Sequence; } BC250_IH;
+typedef struct { ULONG StagesDone; BOOLEAN SetUp; FAKE_SEQ Sequence; } BC250_GFX;
+typedef struct { BOOLEAN RingUp, TmrUp; FAKE_SEQ Sequence; void* Pages; void* Retained; } BC250_PSP;
+typedef struct { BOOLEAN Enabled; struct amdgpu_device Adev; FAKE_SEQ Sequence; void* DummyPage; } BC250_GART;
+#define BC250_PSP_PAGES_LENGTH 4096u
+#define BC250_PSP_TAG 1u
+#define BC250_GFX_TAG 2u
+#define BC250_GART_TAG 3u
+static NTSTATUS GartDevice(BC250_DEVICE* d, struct amdgpu_device** adev, BOOLEAN* en) { (void)d; *adev = NULL; *en = FALSE; return STATUS_UNSUCCESSFUL; }
+static void SequenceBegin(FAKE_SEQ* s, BC250_DEVICE* d, BOOLEAN w, void* a, ULONG b) { (void)s; (void)d; (void)w; (void)a; (void)b; }
+static BOOLEAN Fini(BC250_DEVICE* d, BC250_IH* ih, struct amdgpu_device* a) { (void)d; (void)ih; (void)a; return FALSE; }
+static NTSTATUS IhCloseInterruptAdmission(BC250_DEVICE* d, BC250_IH* ih) { (void)d; (void)ih; return STATUS_SUCCESS; }
+static BOOLEAN HaltForMappingRetirement(BC250_DEVICE* d, BC250_GFX* g, struct amdgpu_device* a, long* u) { (void)d; (void)g; (void)a; *u = 0; return FALSE; }
+static void ReleaseStoppedStorage(BC250_DEVICE* d, BC250_GFX* g, struct amdgpu_device* a, BOOLEAN f, ULONG p) { (void)d; (void)g; (void)a; (void)f; (void)p; }
+static void Unload(BC250_PSP* p, long* r) { (void)p; *r = 0; }
+static void MmUnmapIoSpace(void* p, SIZE_T n) { (void)p; (void)n; }
+static void PspReleaseFirmware(void* p) { (void)p; }
+static void bc250_gmc_gart_disable(struct amdgpu_device* a) { (void)a; }
+static NTSTATUS WriteSnapshotBack(BC250_GART* g) { (void)g; return STATUS_SUCCESS; }
+static void MmFreeContiguousMemory(void* p) { (void)p; }
+#include "stop_quiet_actual.inc"
 static unsigned stops;
 #include "stop_visibility_actual.inc"
 // The real teardown logs through its own subsystems: the ring grows while it runs, which is why the record marks
@@ -708,6 +747,13 @@ static NTSTATUS Bc250StopDevice(PVOID context)
     d->PostDisplayStopStatus = restoreStatus;
     restoreWithMmio = d->Mmio != NULL;
     if (d->PostDisplayStopAttempted && NT_SUCCESS(restoreStatus)) hardwareVisible = TRUE;
+    IhStop(d);
+    GfxPrepareStop(d);
+    PspStop(d);
+    GartPrepareStop(d);
+    GfxStop(d);
+    GartStop(d);
+    d->StopDone = TRUE;
     stops++; ringTotal += ringGrowOnStop; Trace("stop"); StartEvent(EVENT_STOP);
     return STATUS_SUCCESS;
 }
@@ -1767,6 +1813,37 @@ int main(void)
 
                 for (k = 0; k < BC250_START_RECORD_SLOTS + 2; k++) GuardReleaseStartRecord(&slotPdos[k]);
                 ownerExtraCount = 0;
+            }
+
+            /* Early M3 inventory-only unwind and post-InventoryAdmit procedure guard:
+               - A planned STATUS_REQUEST_ABORTED exit from InventoryAdmit before GartStart must unwind cleanly
+                 through real IhStop/GfxPrepareStop/PspStop/GartPrepareStop/GfxStop/GartStop with
+                 GpuStopUnconfirmed == FALSE and zero downstream MMIO/GPU/display/connector calls.
+               - If InventoryAdmit unexpectedly returned STATUS_SUCCESS on a BC250_PROCEDURE_NONE profile,
+                 Bc250StartDevice must still refuse with STATUS_NOT_SUPPORTED and unwind cleanly. */
+            {
+                NTSTATUS st;
+                Reset();
+                dev.Profile = &fakeInventoryOnlyProfile;
+                inventoryStatus = (NTSTATUS)0xC0000240u;
+                st = Bc250StartDevice(&dev, &startInfo, &iface, &outputSources, &outputChildren);
+                CHECK(st == (NTSTATUS)0xC0000240u && stops == 1 && dev.StopDone == TRUE);
+                CHECK(dev.GpuStopUnconfirmed == FALSE && dev.IhQuiet == TRUE && dev.GfxStopQuiet == TRUE &&
+                      dev.PspStopQuiet == TRUE && dev.GartStopQuiet == TRUE &&
+                      dev.GfxStopPrepared == TRUE && dev.GartStopPrepared == TRUE);
+                CHECK(!EventSeen(EVENT_MMIO) && !EventSeen(EVENT_GPU) && !EventSeen(EVENT_CONNECTOR) &&
+                      postAcquireCalls == 0 && outputSources == 0 && outputChildren == 0);
+
+                Reset();
+                dev.Profile = &fakeInventoryOnlyProfile;
+                inventoryStatus = STATUS_SUCCESS;
+                st = Bc250StartDevice(&dev, &startInfo, &iface, &outputSources, &outputChildren);
+                CHECK(st == STATUS_NOT_SUPPORTED && stops == 1 && dev.StopDone == TRUE);
+                CHECK(dev.GpuStopUnconfirmed == FALSE && dev.IhQuiet == TRUE && dev.GfxStopQuiet == TRUE &&
+                      dev.PspStopQuiet == TRUE && dev.GartStopQuiet == TRUE &&
+                      dev.GfxStopPrepared == TRUE && dev.GartStopPrepared == TRUE);
+                CHECK(!EventSeen(EVENT_MMIO) && !EventSeen(EVENT_GPU) && !EventSeen(EVENT_CONNECTOR) &&
+                      postAcquireCalls == 0 && outputSources == 0 && outputChildren == 0);
             }
         }
     }

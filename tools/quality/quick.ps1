@@ -589,12 +589,17 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  }
  Check 'inventory-report' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_inventory_report.ps1" -Root $Workspace -Out "$Out\inventory-report" }
  Check 'device-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission" }
+ Check 'device-admission-capture' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-capture" -Capture }
  Check 'device-admission-row-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-row-control" -Mutation row }
  Check 'device-admission-subsystem-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-subsystem-control" -Mutation subsystem }
  Check 'device-admission-revision-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-revision-control" -Mutation revision }
  Check 'device-admission-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-procedure-control" -Mutation procedure }
  Check 'device-admission-topology-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-topology-control" -Mutation topology }
  Check 'device-admission-ending-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-ending-control" -Mutation ending }
+ Check 'device-admission-inventory-only-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-inventory-only-control" -Mutation inventory-only }
+ Check 'device-admission-capture-procedure-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-capture-procedure-control" -Capture -Mutation procedure }
+ Check 'device-admission-capture-subsystem-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-capture-subsystem-control" -Capture -Mutation subsystem }
+ Check 'device-admission-capture-revision-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_device_admission.ps1" -Root $Workspace -Out "$Out\device-admission-capture-revision-control" -Capture -Mutation revision }
  Check 'start-admission-capture' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-capture" -Capture }
  Check 'start-admission' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission" }
  Check 'start-admission-range-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-range-control" -Mutation range }
@@ -603,6 +608,9 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'start-admission-size-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-size-control" -Mutation size }
  Check 'start-admission-short-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-short-control" -Mutation short }
  Check 'start-admission-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-board-control" -Mutation board }
+ Check 'start-admission-capture-board-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-capture-board-control" -Capture -Mutation board }
+ Check 'start-admission-post-inventory-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-post-inventory-control" -Mutation post-inventory }
+ Check 'start-admission-capture-post-inventory-control' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_start_admission.ps1" -Root $Workspace -Out "$Out\start-admission-capture-post-inventory-control" -Capture -Mutation post-inventory }
  Check 'hw-limits' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits" }
  Check 'phoenix-header-contract' { & python -I -B "$repo\tools\quality\m2_phoenix_contract.py" --clang-cl "$Workspace\toolchain\llvm-23.1.4-win64\bin\clang-cl.exe" }
  Check 'hw-limits-controls' {
@@ -1153,6 +1161,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-keep-start-at-add';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-KeepStartAtAdd');Fails=$true}
   @{n='start-record-no-record-lock';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoRecordLock');Fails=$true}
   @{n='start-record-mirror-ignore-pdo';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-MirrorIgnorePdo');Fails=$true}
+  @{n='start-record-no-early-quiet-init';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoEarlyQuietInit');Fails=$true}
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
   @{n='guard-start-ignore-confirm-epoch';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreConfirmEpoch');Fails=$true}
   @{n='guard-start-ignore-stage-lock';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreStageLock');Fails=$true}

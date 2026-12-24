@@ -48,7 +48,7 @@ typedef struct _BC250_DEVICE {
  const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
  void* DisplayBridgeContext;
  int Rotation,Smu,Hwmon,GartLock,IommuLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
- BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingCapable,DmaRemappingActive;
+ BOOLEAN StopDone,GpuStopUnconfirmed,IhQuiet,GfxStopQuiet,PspStopQuiet,GartStopQuiet,GfxStopPrepared,GartStopPrepared,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingCapable,DmaRemappingActive;
  BC250_WDDM29_IOMMU_STATE Iommu;
  volatile LONG IommuExclusiveBlocking;
  volatile LONG64 VidMmPteGen;
@@ -208,6 +208,9 @@ int main(void) {
  failAllocation=0; CHECK(Bc250AddDevice(&pdoA,&a)==0); before=touches;
  CHECK(AddRecordIs(&pdoA,NULL,STATUS_SUCCESS,3));
  CHECK(((BC250_DEVICE*)a)->Profile==&admittedRow);      // before StartDevice: Windows asks some questions that early
+ CHECK(((BC250_DEVICE*)a)->IhQuiet && ((BC250_DEVICE*)a)->GfxStopQuiet &&
+       ((BC250_DEVICE*)a)->PspStopQuiet && ((BC250_DEVICE*)a)->GartStopQuiet &&
+       !((BC250_DEVICE*)a)->GfxStopPrepared && !((BC250_DEVICE*)a)->GartStopPrepared);
  { LONG beforeValidate=validateCalls;
    CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY); CHECK(!b && touches==before && validateCalls==beforeValidate); }
  CHECK(AddRecordIs(&pdoB,L"AdapterOwnerClaim",STATUS_DEVICE_BUSY,4));

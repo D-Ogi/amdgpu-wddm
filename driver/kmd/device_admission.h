@@ -84,7 +84,13 @@ static __inline BC250_ADMISSION Bc250DeviceAdmitFrom(const BC250_DEVICE_PROFILE*
     if (!Bc250DeviceProfileLookup(rows, count, id->Vendor, id->Device)) return BC250_ADMISSION_NO_ROW;
     found = Bc250DeviceProfileMatch(rows, count, id);
     if (!found) return BC250_ADMISSION_OTHER_BOARD;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    if (Bc250StartProcedureOf(found) == BC250_PROCEDURE_NONE &&
+        !(found->InventoryOnly == 1u && found->Inventory == BC250_INVENTORY_TABLE))
+        return BC250_ADMISSION_NO_PROCEDURE;
+#else
     if (Bc250StartProcedureOf(found) == BC250_PROCEDURE_NONE) return BC250_ADMISSION_NO_PROCEDURE;
+#endif
     *row = found;
     return BC250_ADMISSION_ADMITTED;
 }

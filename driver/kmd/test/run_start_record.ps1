@@ -44,6 +44,8 @@
 #   -NoRecordLock             StartRecordWrite drops g_StartRecordLock acquisition/release: the lock checks must fail.
 #   -MirrorIgnorePdo          GuardStartRecordView ignores PhysicalDeviceObject and returns the first non-NULL slot:
 #                             the multi-adapter mirror isolation checks must fail.
+#   -NoEarlyQuietInit         Bc250StartDevice omits pre-start IhQuiet initialization: an early M3/inventory unwind
+#                             before GartStart must fail GpuStopUnconfirmed checks via real stop functions.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
@@ -52,7 +54,7 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
       [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck,
       [switch]$NoResourceCheck,[switch]$NoInventoryCheck,[switch]$NoRenderOnlyDisplaySkip,
-      [switch]$NoRecordLock,[switch]$MirrorIgnorePdo)
+      [switch]$NoRecordLock,[switch]$MirrorIgnorePdo,[switch]$NoEarlyQuietInit)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -181,7 +183,35 @@ if ($NoRenderOnlyDisplaySkip) {
     if (!$pnp.Contains($guard)) { throw 'pnp.c has no render-only display skip guard to drop' }
     $pnp=$pnp.Replace($guard,'if (device->Started && !device->Started)')
 }
+if ($NoEarlyQuietInit) {
+    $quietInit='device->IhQuiet=TRUE;'
+    if (($pnp.Split(@($quietInit),[StringSplitOptions]::None).Count - 1) -ne 1) { throw 'pnp.c has no unique early IhQuiet init to drop' }
+    $pnp=$pnp.Replace($quietInit,'/* negative control: no early quiet init */')
+}
 [IO.File]::WriteAllText((Join-Path $Out 'pnp_actual.inc'),$pnp)
+# Extract the six real stop-quiet retirement functions (ih.c, gfx.c, psp.c, gart.c) so early StartDevice
+# unwinds before GartStart prove they never spuriously latch GpuStopUnconfirmed.
+function Get-VoidFunc([string]$File,[string]$Name) {
+    $txt=(Get-Content (Join-Path $Repo "driver\kmd\$File") -Raw)
+    $m=[regex]::Matches($txt,"(?m)^void $Name\([^;{}]*\)\s*\{")
+    if ($m.Count -ne 1) { throw "$File has $($m.Count) definitions of $Name" }
+    $end=$m[0].Index+$m[0].Length;$depth=1
+    while ($depth -gt 0 -and $end -lt $txt.Length) {
+        if ($txt[$end] -eq '{') { $depth++ } elseif ($txt[$end] -eq '}') { $depth-- }
+        $end++
+    }
+    if ($depth -ne 0) { throw "$File $Name unbalanced braces" }
+    return $txt.Substring($m[0].Index,$end-$m[0].Index)
+}
+$stopQuiet = @(
+    (Get-VoidFunc 'ih.c' 'IhStop'),
+    (Get-VoidFunc 'gfx.c' 'GfxPrepareStop'),
+    (Get-VoidFunc 'psp.c' 'PspStop'),
+    (Get-VoidFunc 'gart.c' 'GartPrepareStop'),
+    (Get-VoidFunc 'gfx.c' 'GfxStop'),
+    (Get-VoidFunc 'gart.c' 'GartStop')
+) -join "`n`n"
+[IO.File]::WriteAllText((Join-Path $Out 'stop_quiet_actual.inc'),$stopQuiet)
 # Execute the real stop admission and startup-hold release before the modeled
 # hardware teardown. This catches a missing release without copying that policy
 # into the mock. The remainder of StopDevice has separate teardown tests.

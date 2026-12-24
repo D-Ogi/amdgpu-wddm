@@ -312,6 +312,45 @@ def parse_device_profiles(header_path: Path) -> tuple[dict[tuple[str, str], bool
     body = m.group(1)
     body = re.sub(r"/\*.*?\*/", "", body, flags=re.DOTALL)
     body = re.sub(r"//[^\n]*", "", body)
+    # Strip #ifdef AMDGPU_WDDM_LAB_FLAVOUR ... #elif/#else/#endif arms with a preprocessor
+    # stack so release manifest checks never mistake a lab-only row for a release profile row.
+    filtered_lines: list[str] = []
+    # Each stack entry is [is_lab_guard, emit_this_arm].
+    pp_stack: list[list[bool]] = []
+    lab_if_re = re.compile(
+        r"^#\s*(?:ifdef\s+AMDGPU_WDDM_LAB_FLAVOUR\b|if\s+defined(?:\s*\(\s*AMDGPU_WDDM_LAB_FLAVOUR\s*\)|\s+AMDGPU_WDDM_LAB_FLAVOUR\b))"
+    )
+    lab_ifndef_re = re.compile(
+        r"^#\s*(?:ifndef\s+AMDGPU_WDDM_LAB_FLAVOUR\b|if\s+!\s*defined(?:\s*\(\s*AMDGPU_WDDM_LAB_FLAVOUR\s*\)|\s+AMDGPU_WDDM_LAB_FLAVOUR\b))"
+    )
+    for line in body.splitlines():
+        stripped = line.strip()
+        if lab_if_re.match(stripped):
+            pp_stack.append([True, False])
+            continue
+        if lab_ifndef_re.match(stripped):
+            pp_stack.append([True, True])
+            continue
+        if re.match(r"^#\s*if(?:def|ndef)?\b", stripped):
+            pp_stack.append([False, True])
+            continue
+        if re.match(r"^#\s*elif\b", stripped):
+            if pp_stack and pp_stack[-1][0]:
+                # Release view: #elif after #ifdef LAB is active unless it is itself a LAB guard.
+                is_lab_elif = bool(re.search(r"\bdefined(?:\s*\(\s*AMDGPU_WDDM_LAB_FLAVOUR\s*\)|\s+AMDGPU_WDDM_LAB_FLAVOUR\b)", stripped))
+                pp_stack[-1][1] = not is_lab_elif
+            continue
+        if re.match(r"^#\s*else\b", stripped):
+            if pp_stack and pp_stack[-1][0]:
+                pp_stack[-1][1] = not pp_stack[-1][1]
+            continue
+        if re.match(r"^#\s*endif\b", stripped):
+            if pp_stack:
+                pp_stack.pop()
+            continue
+        if all(arm[1] for arm in pp_stack):
+            filtered_lines.append(line)
+    body = "\n".join(filtered_lines)
     profiles: dict[tuple[str, str], bool] = {}
     for row_match in re.finditer(r"\{([^{}]+)\}", body):
         fields = _split_c_fields(row_match.group(1))

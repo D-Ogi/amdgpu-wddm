@@ -10,9 +10,10 @@
 #   list      a resource list that is not a WDM list is read as one
 #   size      a field that is longer than its place is read
 #   short     a read of the identity that gives fewer bytes counts as a good one
-#   board     only the chip of the function is compared with the row, not its board
+#   board          only the chip of the function is compared with the row, not its board
+#   post-inventory post-InventoryAdmit start-procedure guard in pnp.c is bypassed
 param([switch]$Capture, [Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','range','length','list','size','short','board')][string]$Mutation='none')
+      [ValidateSet('none','range','length','list','size','short','board','post-inventory')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -35,6 +36,23 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 }
 $resources=(Body 'mmio.c' 'HasRegisterRange','MmioCheckResources','MmioFindRegisterBar') -join "`n"
 $identity=(Body 'pnp.c' 'PnpReadConfig','PnpReadIdentity') -join "`n"
+$startFn=(Body 'pnp.c' 'Bc250StartDevice') -join "`n"
+$invCall=$startFn.IndexOf('status = InventoryAdmit(device);')
+if($invCall -lt 0){throw 'InventoryAdmit(device) not found in Bc250StartDevice'}
+$invCheck=$startFn.IndexOf('if (!NT_SUCCESS(status)) goto failed;',$invCall)
+if($invCheck -lt 0){throw 'InventoryAdmit status check not found in Bc250StartDevice'}
+$piStart=$startFn.IndexOf('    if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_NONE) {')
+if($piStart -lt 0){throw 'post-inventory procedure guard not found in pnp.c'}
+$between=$startFn.Substring($invCheck+'if (!NT_SUCCESS(status)) goto failed;'.Length,$piStart-($invCheck+'if (!NT_SUCCESS(status)) goto failed;'.Length))
+if($between.Trim().Length -ne 0){throw 'post-inventory procedure guard does not immediately follow InventoryAdmit check'}
+$dispSel=$startFn.IndexOf('Bc250DisplayBackendSelect(')
+$mmioStart=$startFn.IndexOf('MmioStart(')
+if($dispSel -lt 0 -or $piStart -gt $dispSel){throw 'post-inventory procedure guard must precede Bc250DisplayBackendSelect'}
+if($mmioStart -lt 0 -or $piStart -gt $mmioStart){throw 'post-inventory procedure guard must precede MmioStart'}
+$piEnd=$startFn.IndexOf("    }`r`n",$piStart)
+if($piEnd -lt 0){$piEnd=$startFn.IndexOf("    }`n",$piStart)}
+if($piEnd -lt 0){throw 'post-inventory procedure guard end not found in pnp.c'}
+$postInventory=$startFn.Substring($piStart,($piEnd-$piStart)+5)
 switch($Mutation) {
     'range' {$resources=Edit $resources 'GuardReadSetting(L"EnableMmio", 0) != 1 ||' 'GuardReadSetting(L"EnableMmio", 0) < 2 ||'}
     'length' {$resources=Edit $resources 'Bc250Bar5LengthValid(d->u.Memory.Length)' '(d->u.Memory.Length != 0)'}
@@ -42,9 +60,10 @@ switch($Mutation) {
     'size'  {$identity=Edit $identity 'if (Bytes > sizeof(value)) return STATUS_INVALID_PARAMETER;' ''}
     'short' {$identity=Edit $identity 'if (NT_SUCCESS(status) && read != Bytes) status = STATUS_DEVICE_DATA_ERROR;' ''}
     'board' {$identity=Edit $identity '!Bc250DeviceProfileTakes(Device->Profile, &id)' 'id.Device != Device->Profile->PciDevice'}
+    'post-inventory' {$postInventory=Edit $postInventory 'if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_NONE)' 'if (device->Profile == NULL)'}
 }
 $template=Get-Content -Raw "$PSScriptRoot/start_admission_test.c"
-$template=Edit (Edit $template '/* ACTUAL_RESOURCES */' $resources) '/* ACTUAL_IDENTITY */' $identity
+$template=Edit (Edit (Edit $template '/* ACTUAL_RESOURCES */' $resources) '/* ACTUAL_IDENTITY */' $identity) '/* ACTUAL_POST_INVENTORY */' $postInventory
 [IO.File]::WriteAllText("$Out/actual.c",$template)
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1

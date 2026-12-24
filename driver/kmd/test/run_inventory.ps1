@@ -83,13 +83,13 @@ switch($Mutation) {
     'second'   {$source=Edit $source 'block == NULL || count != 1' 'block == NULL'}
     'bases'    {$source=Edit $source ' || base != known->Bases->segment[n])' ')'}
     'zero'     {$source=Edit $source ' || base != known->Bases->segment[n])' ' || (known->Bases->segment[n] != 0 && base != known->Bases->segment[n]))'}
-    'damaged'  {$source=Edit $source "    default:`n        status = Refuse(STATUS_DATA_ERROR, `"the IP table is damaged: %s`", table->Fault);`n" "    default:`n"}
+    'damaged'  {$source=Edit $source "    default:`n        status = Refuse(Device, STATUS_DATA_ERROR, `"the IP table is damaged: %s`", table->Fault);`n" "    default:`n"}
     'gate'     {$source=Edit $source 'if (GuardReadSetting(L"EnableMmio", 0) != 1)' 'if (0)'}
     'fixed'    {$source=Edit $source 'Device->Profile->Inventory == BC250_INVENTORY_FIXED' 'Device->Profile == NULL'}
     'attempt'  {$source=Edit $source 'input.Recorded = 1;' 'input.Attempt = input.Time100ns; input.Recorded = 1;'}
-    'write'    {$source=Edit $source 'if (status != STATUS_SUCCESS) return Refuse(STATUS_CANNOT_MAKE,' 'if (status != STATUS_SUCCESS && status != STATUS_UNEXPECTED_IO_ERROR) return Refuse(STATUS_CANNOT_MAKE,'}
-    'recording' {$source=Edit $source 'if (capture && !attempt) return Refuse(STATUS_CANNOT_MAKE, "inventory needs an access recording");' ''}
-    'skip'     {$source=Edit $source 'if (capture) return Refuse(STATUS_CANNOT_MAKE,' 'if (!capture) return Refuse(STATUS_CANNOT_MAKE,'}
+    'write'    {$source=Edit $source 'if (status != STATUS_SUCCESS) return Refuse(Device, STATUS_CANNOT_MAKE,' 'if (status != STATUS_SUCCESS && status != STATUS_UNEXPECTED_IO_ERROR) return Refuse(Device, STATUS_CANNOT_MAKE,'}
+    'recording' {$source=Edit $source 'if (capture && !attempt) return Refuse(Device, STATUS_CANNOT_MAKE, "inventory needs an access recording");' ''}
+    'skip'     {$source=Edit $source 'if (capture) return Refuse(Device, STATUS_CANNOT_MAKE,' 'if (!capture) return Refuse(Device, STATUS_CANNOT_MAKE,'}
     'memory'   {$source=Edit $source 'ExFreePoolWithTag(table, BC250_TAG);' ''}
     'stop'     {$mmio=Edit $mmio 'if (Device->Mmio != NULL) (void)MmioUnmap(Device, Device->Mmio);' 'if (Device->Mmio != NULL && !NT_SUCCESS(MmioUnmap(Device, Device->Mmio))) return;'}
 }

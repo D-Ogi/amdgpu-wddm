@@ -678,6 +678,21 @@ static void TestCapture(void)
     CHECK(Admit() == STATUS_DATA_ERROR && !writes);
     CaptureSetup(); memset(memory, 0, sizeof(memory));
     CHECK(Admit() == STATUS_NOT_FOUND && !writes);
+    {
+        /* Exercise InventoryAdmit directly against the live lab-only Phoenix inventory row. */
+        const BC250_DEVICE_PROFILE* phx = DeviceRow(0x1002u, 0x15BFu);
+        CaptureSetup();
+        CHECK(phx != NULL);
+        if (phx != NULL) {
+            device.Profile = phx;
+            device.PciIdentity.Vendor = 0x1002u;
+            device.PciIdentity.Device = 0x15BFu;
+            device.PciIdentity.Subsystem = 0x381217AAu;
+            device.PciIdentity.Revision = 0x04u;
+            CHECK(Admit() == STATUS_REQUEST_ABORTED && writes == 1 && marked && EventsAre(0));
+            CHECK(Field(64, 4) == 0xc0000240u && Field(68, 8) == 0x381217AA15BF1002ull && Field(76, 1) == 0x04u);
+        }
+    }
 }
 #endif
 

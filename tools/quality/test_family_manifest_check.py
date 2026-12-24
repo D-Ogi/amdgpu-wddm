@@ -182,6 +182,44 @@ class FamilyManifestCheckTest(unittest.TestCase):
         errs = fmc.check_repo(self.tmp)
         self.assertTrue(any("device_profile.h" in e and "1002:15BF" in e for e in errs), errs)
 
+    def test_lab_only_profile_with_nonzero_gc_not_counted_for_release(self) -> None:
+        manifest = self.tmp / "driver/families.json"
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        data["families"][0]["pci_ids"].append(
+            {
+                "vendor": "1002",
+                "device": "15BF",
+                "model": "DeviceNamePhoenix",
+                "name": "AMD Radeon 780M",
+                "board_features": False,
+            }
+        )
+        manifest.write_text(json.dumps(data, indent=2), encoding="utf-8")
+        inf = self.tmp / "driver/kmd/bc250kmd.inf"
+        inf.write_text(
+            inf.read_text(encoding="utf-8").replace(
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB",
+                "%DeviceNameOberon% = Bc250_Install, PCI\\VEN_1002&DEV_13FB\n"
+                "%DeviceNamePhoenix% = Bc250_Install, PCI\\VEN_1002&DEV_15BF",
+            ),
+            encoding="utf-8",
+        )
+        prof = self.tmp / "driver/kmd/device_profile.h"
+        orig = prof.read_text(encoding="utf-8")
+        old_phx = (
+            '        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,\n'
+            '        0u, 0u, BC250_DCN_NONE,'
+        )
+        new_phx = (
+            '        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,\n'
+            '        BC250_IP_VERSION(11, 0, 1), 0u, BC250_DCN_NONE,'
+        )
+        self.assertEqual(orig.count(old_phx), 1)
+        updated = orig.replace(old_phx, new_phx, 1)
+        prof.write_text(updated, encoding="utf-8")
+        errs = fmc.check_repo(self.tmp)
+        self.assertTrue(any("missing profile row" in e and "1002:15BF" in e for e in errs), errs)
+
     def test_board_features_without_board_provider_fails(self) -> None:
         manifest = self.tmp / "driver/families.json"
         data = json.loads(manifest.read_text(encoding="utf-8"))

@@ -49,6 +49,7 @@ typedef int BC250_STAGE;
 #define StageStartFailed 91     /* BD-122: an unconfirmed previous stop fails the start and leaves this stage */
 typedef struct {
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, SourceVisible;
+    BOOLEAN IhQuiet, GfxStopQuiet, PspStopQuiet, GartStopQuiet, GfxStopPrepared, GartStopPrepared;
     ULONG StartBudgetEpoch;
     void* PhysicalDeviceObject;
     unsigned long long DisplayReservationEnd, RuntimeFramebufferLength;

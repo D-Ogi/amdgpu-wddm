@@ -54,6 +54,10 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     device->IommuExclusiveBlocking = 0;
     device->VidMmPteGen = 1;
     device->StopDone = TRUE; // No hardware start has been attempted yet.
+    device->IhQuiet = TRUE;
+    device->GfxStopQuiet = TRUE;
+    device->PspStopQuiet = TRUE;
+    device->GartStopQuiet = TRUE;
     device->Rotation = D3DKMDT_VPPR_IDENTITY;
     StartHealthInitialize(device);
     CuModeInitialize(device);
@@ -247,6 +251,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     device->LabSdmaRingStart = GuardLabCommitPagingRingStart();
 #endif
     device->StopDone=FALSE; // Only an admitted start may require hardware unwind.
+    device->IhQuiet=TRUE;
+    device->GfxStopQuiet=TRUE;
+    device->PspStopQuiet=TRUE;
+    device->GartStopQuiet=TRUE;
+    device->GfxStopPrepared=FALSE;
+    device->GartStopPrepared=FALSE;
     device->SourceVisible=FALSE;
     InterlockedExchange(&device->StartVisibilityPending,1);
     InterlockedExchange(&device->CommitBlankPending,0);
@@ -282,6 +292,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     GuardStartStep(device, L"DeviceInventory");
     status = InventoryAdmit(device);
     if (!NT_SUCCESS(status)) goto failed;
+    if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_NONE) {
+        GuardLog("start: %s has no start procedure after inventory, refused",
+                 (device->Profile != NULL && device->Profile->ChipName != NULL) ? device->Profile->ChipName : "unknown");
+        status = STATUS_NOT_SUPPORTED;
+        goto failed;
+    }
     {
         const BC250_DCN_CAPS* rawDcnCaps = Bc250DcnCapsForPciId(device->PciId);
         device->DisplayBackend = Bc250DisplayBackendSelect(

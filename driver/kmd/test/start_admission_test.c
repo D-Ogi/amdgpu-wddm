@@ -22,6 +22,7 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #undef STATUS_INVALID_PARAMETER         /* winnt.h has it as a DWORD */
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000DL)
 #define STATUS_DEVICE_DATA_ERROR ((NTSTATUS)0xC000009CL)
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
 #define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182L)
 #define DXGK_WHICHSPACE_CONFIG 0u
 #define PCI_BAR0_OFFSET 0x10
@@ -107,6 +108,17 @@ static ULONG Bc250PowerWitnessOfDevice(ULONG pci) { return pci == 0x13FE1002ul ?
 
 /* ACTUAL_RESOURCES */
 /* ACTUAL_IDENTITY */
+#pragma warning(push)
+#pragma warning(disable: 4459)
+static NTSTATUS ProductionPostInventoryProcedureCheck(const BC250_DEVICE* device)
+{
+    NTSTATUS status = STATUS_SUCCESS;
+/* ACTUAL_POST_INVENTORY */
+    return status;
+failed:
+    return status;
+}
+#pragma warning(pop)
 
 /* ---- cases -------------------------------------------------------------------------------------------------------- */
 static void Put32(unsigned at, ULONG value) { memcpy(space + at, &value, sizeof(value)); }
@@ -246,6 +258,18 @@ static void TestIdentity(void)
     IdentityRefused(STATUS_DEVICE_CONFIGURATION_ERROR, 3u, __LINE__); CHECK(strstr(logged, "381317AA"));
     Reset(); device.Profile = &board; Put32(0x00, 0x15BF1002ul); space[0x08] = 5; Put32(0x2C, 0x381217AAul);
     IdentityRefused(STATUS_DEVICE_CONFIGURATION_ERROR, 3u, __LINE__); CHECK(strstr(logged, "revision 05"));
+
+    /* Defense-in-depth post-InventoryAdmit check in pnp.c: a row without a start procedure never proceeds. */
+    Reset();
+    CHECK(ProductionPostInventoryProcedureCheck(&device) == STATUS_SUCCESS);
+    Reset(); device.Profile = NULL;
+    CHECK(ProductionPostInventoryProcedureCheck(&device) == STATUS_NOT_SUPPORTED && strstr(logged, "unknown"));
+    Reset(); device.Profile = &board;
+    CHECK(ProductionPostInventoryProcedureCheck(&device) == STATUS_NOT_SUPPORTED && strstr(logged, "no start procedure"));
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    Reset(); device.Profile = DeviceRow(0x1002u, 0x15BFu);
+    CHECK(device.Profile != NULL && ProductionPostInventoryProcedureCheck(&device) == STATUS_NOT_SUPPORTED);
+#endif
 }
 
 int main(void)

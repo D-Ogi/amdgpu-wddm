@@ -179,9 +179,10 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StartDevice",
-       "source": "driver/kmd/pnp.c:187",
+       "source": "driver/kmd/pnp.c:191",
        "done": true,
        "reason": "does work",
+       "partial": true,
        "applicability": {
         "class": "applicable",
         "reason": "In the minimum DDI set that the docs require even of a compute-only (MCDM) driver. A full graphics driver needs it too.",
@@ -193,7 +194,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StopDevice",
-       "source": "driver/kmd/pnp.c:586",
+       "source": "driver/kmd/pnp.c:602",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -207,7 +208,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250RemoveDevice",
-       "source": "driver/kmd/pnp.c:87",
+       "source": "driver/kmd/pnp.c:91",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -221,7 +222,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DispatchIoRequest",
-       "source": "driver/kmd/pnp.c:814",
+       "source": "driver/kmd/pnp.c:830",
        "done": false,
        "reason": "every return is a failure constant",
        "applicability": {
@@ -235,7 +236,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250SetPowerState",
-       "source": "driver/kmd/pnp.c:1038",
+       "source": "driver/kmd/pnp.c:1054",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -264,7 +265,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250ResetDevice",
-       "source": "driver/kmd/pnp.c:794",
+       "source": "driver/kmd/pnp.c:810",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -278,7 +279,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Unload",
-       "source": "driver/kmd/pnp.c:1125",
+       "source": "driver/kmd/pnp.c:1141",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -364,7 +365,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250StopDeviceAndReleasePostDisplayOwnership",
-       "source": "driver/kmd/pnp.c:713",
+       "source": "driver/kmd/pnp.c:729",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -440,7 +441,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250InterruptRoutine",
-       "source": "driver/kmd/pnp.c:852",
+       "source": "driver/kmd/pnp.c:868",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -454,7 +455,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DpcRoutine",
-       "source": "driver/kmd/pnp.c:868",
+       "source": "driver/kmd/pnp.c:884",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2766,12 +2767,12 @@
    "summary": {
     "done": 74,
     "total": 147,
-    "partial": 26,
+    "partial": 27,
     "percent": 50.34,
     "applicable": {
      "done": 64,
      "total": 77,
-     "partial": 20,
+     "partial": 21,
      "percent": 83.12
     },
     "classes": {
@@ -2782,12 +2783,12 @@
     "all_versions": {
      "done": 74,
      "total": 181,
-     "partial": 26,
+     "partial": 27,
      "percent": 40.88,
      "applicable": {
       "done": 64,
       "total": 77,
-      "partial": 20,
+      "partial": 21,
       "percent": 83.12
      },
      "classes": {

@@ -184,6 +184,37 @@ static void TestTable(void)
         id.Device = named[i];
         CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_NO_PROCEDURE && !row);
     }
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    {
+        /* Lab flavour admits the Lenovo Legion Go Phoenix row strictly for inventory capture,
+         * and rejects any other subsystem/revision or malformed InventoryOnly configuration. */
+        BC250_PCI_IDENTITY id = { 0x1002u, 0x15BFu, 0x381217AAu, 0x04u };
+        BC250_DEVICE_PROFILE bad;
+        CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_ADMITTED && row != NULL);
+        if (row) {
+            const BC250_DEVICE_PROFILE* const phxRow = row;
+            CHECK(phxRow->PciDevice == 0x15BFu && phxRow->InventoryOnly == 1u &&
+                  phxRow->Inventory == BC250_INVENTORY_TABLE &&
+                  Bc250StartProcedureOf(phxRow) == BC250_PROCEDURE_NONE &&
+                  phxRow->DmaAddressBits == 44u && phxRow->DmaRemappingCapable == 1u &&
+                  phxRow->DisplayRoute == BC250_DISPLAY_NONE &&
+                  phxRow->CuUnlockPolicy == BC250_CU_UNLOCK_NONE &&
+                  phxRow->GcVersion == 0u && phxRow->SdmaVersion == 0u &&
+                  phxRow->DcnVersion == BC250_DCN_NONE &&
+                  phxRow->PlatformKind == BC250_PLATFORM_GENERIC_AMD);
+            bad = *phxRow; bad.InventoryOnly = 0u;
+            CHECK(Bc250DeviceAdmitFrom(&bad, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && !row);
+            bad = *phxRow; bad.InventoryOnly = 2u;
+            CHECK(Bc250DeviceAdmitFrom(&bad, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && !row);
+            bad = *phxRow; bad.Inventory = BC250_INVENTORY_FIXED;
+            CHECK(Bc250DeviceAdmitFrom(&bad, 1u, &id, &row) == BC250_ADMISSION_NO_PROCEDURE && !row);
+        }
+        id.Subsystem = 0x381317AAu;
+        CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_OTHER_BOARD && !row);
+        id.Subsystem = 0x381217AAu; id.Revision = 0x05u;
+        CHECK(Bc250DeviceAdmit(&id, &row) == BC250_ADMISSION_OTHER_BOARD && !row);
+    }
+#endif
 }
 
 /* The driver takes the first row that matches. So of two rows that can take the same function the first one is the
@@ -253,11 +284,23 @@ static void TestKernel(void)
     CHECK(row == DeviceRow(0x1002u, 0x13FEu) && !refusal && queries == 1 && allocations == 1 && frees == 1);
     CHECK(logs == 1 && strstr(lastLog, "1002:13FE") && strstr(lastLog, "admitted"));
 
-    /* The Legion Go with this driver bound to it: refused by its missing row. The second string of the list names a
-     * BC-250 here, and it changes nothing: only the most specific string counts. */
+    /* The Legion Go with this driver bound to it: refused in release (no row), admitted only in lab
+     * builds for inventory capture on the exact Lenovo subsystem and revision. The second string of the
+     * list names a BC-250 here, and it changes nothing: only the most specific string counts. */
     Reset(L"PCI\\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_04");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    CHECK(DeviceAdmit((PDEVICE_OBJECT)1, &row, &refusal) == STATUS_SUCCESS);
+    CHECK(row == DeviceRow(0x1002u, 0x15BFu) && !refusal && row && row->InventoryOnly == 1u &&
+          queries == 1 && allocations == 1 && frees == 1);
+    CHECK(logs == 1 && strstr(lastLog, "1002:15BF") && strstr(lastLog, "admitted"));
+    Reset(L"PCI\\VEN_1002&DEV_15BF&SUBSYS_381317AA&REV_04");
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"DeviceRowBoard");
+    Reset(L"PCI\\VEN_1002&DEV_15BF&SUBSYS_381217AA&REV_05");
+    Refused(NULL, STATUS_NOT_SUPPORTED, L"DeviceRowBoard");
+#else
     Refused(NULL, STATUS_NOT_SUPPORTED, L"DeviceRow");
     CHECK(strstr(lastLog, "1002:15BF") && strstr(lastLog, "DeviceRow") && !strstr(lastLog, "admitted"));
+#endif
     Reset(L"PCI\\VEN_1002&DEV_13DA&SUBSYS_00000000&REV_00");
     Refused(NULL, STATUS_NOT_SUPPORTED, L"StartProcedure");
     Reset(L"PCI\\VEN_1002&DEV_13FE&REV_00");
