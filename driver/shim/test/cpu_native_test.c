@@ -113,6 +113,7 @@ static void Reset(void)
     device.FullWddm = TRUE;
     device.Smu.Online = TRUE;
     device.Smu.CpuOnline = TRUE;
+    device.Smu.BoardAllowed = TRUE;
 }
 
 /* One full read stage, as the worker runs it at the start of a start: under Lock, with the slow first-traffic gap. */
@@ -549,6 +550,7 @@ static void Load(void)
     device.FullWddm = TRUE;
     device.Smu.Online = TRUE;
     device.Smu.CpuOnline = TRUE;
+    device.Smu.BoardAllowed = TRUE;
     native_lines = 0;
     CpuStart(&device);
     CHECK(device.Cpu.Created);

@@ -71,6 +71,7 @@ $ErrorActionPreference = 'Stop'
 if ($Flavour -eq 'lab' -and $SubmissionCab) { throw 'a lab package cannot be submitted for attestation' }
 if (-not $MockAttestation -and -not $NoProvenance) { throw 'release builds require mock-attestation signatures until Partner Center supplies the package' }
 . (Join-Path $PSScriptRoot 'headless.ps1')
+$repo = Split-Path (Split-Path $PSScriptRoot)
 # The setup window is the default entry of an ordinary user, so a package without it is not a release.
 if (-not $SetupApp) { throw '-SetupApp is required: build the setup window with tools\win\amdgpu_wddm_setup\build.ps1 -Out <dir> and pass that folder' }
 if (-not (Test-Path -LiteralPath (Join-Path $SetupApp 'amdgpu_wddm_setup.exe'))) { throw "-SetupApp ${SetupApp}: no amdgpu_wddm_setup.exe" }
@@ -152,7 +153,6 @@ if (-not $ReuseOut -and (Test-Path -LiteralPath $Out)) {
                'build reaches this package, or pass -ReuseOut to build into it as it is.')
     }
 }
-$repo = Split-Path (Split-Path $PSScriptRoot)
 $name = "amdgpu-wddm-tester-$Version"
 if ($Flavour -eq 'lab') { $name += '-lab' }
 $pkgRoot = Join-Path $Out $name      # what the zip unpacks to: setup.exe and files\
@@ -234,7 +234,7 @@ $r = Invoke-Headless -File $pythonExe -Arguments @((Join-Path $PSScriptRoot 'thi
 $r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|third-party-doc)' } | ForEach-Object { "  $($_.Trim())" }
 if ($r.code -ne 0) { throw 'docs\testing\THIRD-PARTY.md does not name the commits of release-sources.json (see above; tools\release\third_party_doc.py --write)' }
 
-# Licence gate of the Direct3D 12 engine (P008 revision 3, check 3; tools\quality\engine_licence.py). The PDB next to
+# Licence gate of the Direct3D 12 engine (ADR 0023; tools\quality\engine_licence.py). The PDB next to
 # each built amdgpu_wddm_vkd3d.dll holds the source file of every object file, so it says what the linker took, and
 # each of those files is read at the commit that its repository pins. A file of ours under the project licence alone,
 # or a file of another author with a change line of ours that names that licence, cannot be in a binary under the GNU
@@ -252,7 +252,7 @@ $r = Invoke-Headless -File $pythonExe -Arguments $engineArgs -TimeoutSeconds 900
 $r.text -split "`r?`n" | Where-Object { $_ -match '^(FAIL|engine-licence|\s+\S+:)' } | ForEach-Object { "  $($_.Trim())" }
 if ($r.code -ne 0) { throw 'the Direct3D 12 engine holds a source file whose terms the GNU LGPL 2.1 forbids, or its inputs cannot be read (see above)' }
 
-# Licence gate of the forks (P008 revision 3, check 5; tools\quality\fork_licences.py). The scope of a fork is the
+# Licence gate of the forks (ADR 0023; tools\quality\fork_licences.py). The scope of a fork is the
 # difference against its upstream base, and the classification of each file of that difference is written at one
 # commit. This step holds that commit against the commit that this package is built from: a checkout that stands
 # elsewhere, a change that is not committed, or a classification of another commit all mean that the licence

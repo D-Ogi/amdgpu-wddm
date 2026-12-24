@@ -237,7 +237,7 @@ static NTSTATUS LayOut(_In_ const BC250_PSP_FILES* Files, _Inout_ BC250_ESCAPE_P
     ULONGLONG used = 0;
 
     if (InternalCount != NULL) *InternalCount = 0;
-    if (Internal != NULL && (ULONG)(BC250_FW_COUNT + 1) > InternalMax) return STATUS_BUFFER_OVERFLOW;
+    if (Internal != NULL && ((ULONG)BC250_FW_COUNT + 1ul) > InternalMax) return STATUS_BUFFER_OVERFLOW;
     for (i = 0; i < BC250_FW_COUNT; i++)
     {
         enum bc250_fw_file file = bc250_fw_file_of((enum bc250_fw_id)i);

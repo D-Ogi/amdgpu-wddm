@@ -156,7 +156,7 @@ def head_of(tree: Path) -> str:
 
 class TheGate(unittest.TestCase):
     def test_a_file_with_a_change_line_of_ours_is_refused_by_name(self):
-        """The fault of P008 r3 check 3: our terms inside a binary under the GNU LGPL."""
+        """The engine boundary check (ADR 0023): our terms inside a binary under the GNU LGPL."""
         with tempfile.TemporaryDirectory() as temp:
             work = Workspace(temp, dxbc_line=DATA["repo"]["dxbc-spirv"]["mixed_line"])
             code, said = work.run(a_dump())
@@ -407,7 +407,7 @@ class AFinishedReleaseSet(unittest.TestCase):
 
     def test_the_engine_of_the_set_holds_no_file_under_the_project_licence_alone(self):
         artifacts = Path(os.environ["BC250_ENGINE_SET"]).resolve()
-        workspace = Path(os.environ.get("BC250_ROOT", "P:/BC-250")).resolve()
+        workspace = Path(os.environ.get("BC250_ROOT") or REPO.parent).resolve()
         trees = os.environ.get("BC250_ENGINE_TREES", "")
         commits = dict(part.split("=", 1) for part in
                        os.environ["BC250_ENGINE_COMMITS"].split(";") if "=" in part)

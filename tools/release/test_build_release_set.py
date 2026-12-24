@@ -1957,6 +1957,10 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         # build-release.ps1 refuses a dbx.esl without an entry (fewer than 76 bytes). The kit gets the dbx.esl that
         # package-efi-kit.ps1 stages: one list with one image digest of 32 zero bytes, which forbids nothing.
         (d / "dbx.esl").write_bytes(self.mkesl.forbids_nothing())
+        # package-efi-kit.ps1 stages LICENSE-EFI-TPM.md, CONTENTS.md, and kit-manifest.json beside the binaries.
+        shutil.copyfile(HERE.parents[1] / "LICENSE-EFI-TPM.md", d / "LICENSE-EFI-TPM.md")
+        (d / "CONTENTS.md").write_text("# Fixture EFI kit contents\n", encoding="utf-8")
+        (d / "kit-manifest.json").write_text("{}\n", encoding="utf-8")
         return d
 
     def test_build_release_set_declares_and_forwards_efi_kit_dir(self):
@@ -2030,6 +2034,9 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
             ("kek.esl", "kek.esl"),
             ("db.esl", "db.esl"),
             ("dbx.esl", "dbx.esl"),
+            ("LICENSE-EFI-TPM.md", "LICENSE-EFI-TPM.md"),
+            ("CONTENTS.md", "CONTENTS.md"),
+            ("kit-manifest.json", "kit-manifest.json"),
             ("{11111111-2222-3333-4444-555555555555}.cip", "{PolicyID}.cip"),
         ):
             kit_half = self.make_complete_kit("kit-missing-" + req.replace("{", "").replace("}", ""))
@@ -2065,6 +2072,13 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         self.assertIn("dbx.esl is smaller than 76 bytes", out)
         self.assertIn("28 bytes", out)
 
+        # Tampered LICENSE-EFI-TPM.md fails fast in build-release.ps1 (terms hash mismatch).
+        kit_bad_terms = self.make_complete_kit("kit-bad-terms")
+        (kit_bad_terms / "LICENSE-EFI-TPM.md").write_text("tampered terms\n", encoding="utf-8")
+        code, out = run_build_release(kit_bad_terms)
+        self.assertNotEqual(code, 0)
+        self.assertIn("LICENSE-EFI-TPM.md does not hold the terms of this repository", out)
+
         # Unsigned (NotSigned) bc250-stage.efi fails fast in both scripts.
         kit_unsigned = self.make_complete_kit("kit-unsigned", stage_src=self.unsigned_efi)
         for runner in (run_build_release, run_build_release_set_pkg):
@@ -2086,6 +2100,7 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         kit_ok = self.make_complete_kit("kit-ok", stage_src=self.signed_efi)
         check_cmd = (
             "$ErrorActionPreference = 'Stop'; "
+            "$repo = $env:REPO_ROOT; "
             "$src = [IO.File]::ReadAllText($env:BR_PATH); "
             "$ast = [Management.Automation.Language.Parser]::ParseInput($src, [ref]$null, [ref]$null); "
             "$fn = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Assert-EfiKitDir' }, $true) | Select-Object -First 1; "
@@ -2095,7 +2110,7 @@ class EfiKitDirForwardingAndValidation(unittest.TestCase):
         )
         r = subprocess.run(
             ["pwsh", "-NoProfile", "-NonInteractive", "-Command", check_cmd],
-            env=dict(os.environ, BR_PATH=str(build_release), KIT_DIR=str(kit_ok)),
+            env=dict(os.environ, BR_PATH=str(build_release), KIT_DIR=str(kit_ok), REPO_ROOT=str(HERE.parents[1])),
             capture_output=True, text=True, timeout=60,
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)

@@ -259,7 +259,7 @@ static void CloseAdapterFull(DRIVER_STATE_ADAPTER *a)
     if(a->Volatile)ZwClose(a->Volatile);a->Volatile=NULL;
     CloseActiveAdapter(a);
     if(a->Candidate)ExFreePoolWithTag(a->Candidate,STATE_TAG);a->Candidate=NULL;a->CandidateBytes=0;
-    a->HasActive=FALSE;a->FactoryPrepared=FALSE;a->UsingAdapterSubtree=FALSE;
+    a->HasActive=FALSE;a->FactoryPrepared=FALSE;
     InterlockedExchange(&a->BoardAllowed,0);
     InterlockedExchange(&a->InvalidGroups,0);
     RtlZeroMemory(&a->FactoryReceipt,sizeof(a->FactoryReceipt));
@@ -651,7 +651,6 @@ NTSTATUS DriverStateAdapterActivate(DRIVER_STATE_ADAPTER *adapter,const unsigned
         CloseAdapterFull(adapter);
         RtlCopyMemory(adapter->RootPath,rootPath,sizeof(rootPath));
         RtlCopyMemory(adapter->DeviceHash,deviceHash,32);
-        adapter->UsingAdapterSubtree=TRUE;
         status=LoadActiveAt(adapter,adapter->RootPath,FALSE);
         if(NT_SUCCESS(status)) {
             status=Native(AmdgpuTransferBind(&adapter->AcceptedTransfer,deviceHash,

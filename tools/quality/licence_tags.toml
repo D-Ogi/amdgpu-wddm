@@ -6,7 +6,7 @@
 # here and one `apply` run brings every repository to the new wording, because the tool finds the
 # lines that it wrote before and replaces them.
 #
-# The texts come from P008 revision 3 and P009 revision 2, which decision D020 accepted. A text that
+# The texts follow ADR 0023. A text that
 # those documents give word for word stands here word for word.
 #
 # Sections:
@@ -197,7 +197,7 @@ sentence = "name_and_marks"
 source = "docs/testing/licenses/vkd3d-proton-LGPL-2.1.txt"
 
 [text.efi_tpm]
-# The additional terms of the EFI loader and of the TPM module, word for word from P009 revision 2,
+# The additional terms of the EFI loader and of the TPM module (ADR 0023),
 # part B. This is a text of ours, so the data file holds it and the tool writes it.
 body = '''
 # Additional terms for the Nagi EFI loader and the Nagi TPM module
@@ -270,7 +270,7 @@ THE SOFTWARE.
 [sentence]
 required_notice_1 = "Required Notice: This product contains Nagi (amdgpu-wddm) by D-Ogi, https://github.com/D-Ogi/amdgpu-wddm. Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, https://polyformproject.org/licenses/noncommercial/1.0.0"
 # The facts of the second notice. The main repository states them as a condition of its license,
-# which P008 keeps. A fork states them as information: the license of a fork adds no condition, and
+# which ADR 0023 keeps. A fork states them as information: the license of a fork adds no condition, and
 # the GNU LGPL 2.1 of the two forks of the engine permits none. SECURITY.md stands in the main
 # repository, so every repository names it there.
 notice2_body = "Unofficial community project, not affiliated with or endorsed by AMD, ASRock or Microsoft. Genuine releases are published only by D-Ogi, as source code with signed checksums (see SECURITY.md in https://github.com/D-Ogi/amdgpu-wddm). Tester pre-releases are binary zips published by D-Ogi on the GitHub releases page of D-Ogi/amdgpu-wddm, with their SHA256 in the release notes and in manifest.json. A binary obtained anywhere else does not come from this project."
@@ -278,7 +278,7 @@ required_notice_2 = "Required Notice: {notice2_body}"
 notice2_information = "For information, and not as a condition of this fork: {notice2_body}"
 engine_notice = "This product uses vkd3d-proton with changes for Nagi (amdgpu-wddm), https://github.com/D-Ogi/vkd3d-proton, under the GNU Lesser General Public License, version 2.1 or later."
 
-# D020 C1 in a fork under the GNU LGPL. The contact is information and not a condition: the GNU LGPL
+# Paid-licence contact in a fork under the GNU LGPL (ADR 0023). The contact is information and not a condition: the GNU LGPL
 # 2.1 permits no further restriction, and this project adds none to the files of such a fork.
 lgpl_contact = '''
 Contact
@@ -289,13 +289,13 @@ reach the files of this fork. The GitHub profile of the author, https://github.c
 paid license for those other parts. The project has no mail address.
 '''
 
-# P008 r3, part B, the scope text at the start of the NOTICE of a fork under the project licence.
+# ADR 0023: the scope text at the start of the NOTICE of a fork under the project licence.
 fork_scope = '''
 The files and changes that name Nagi (amdgpu-wddm) or D-Ogi as the author are under the PolyForm Noncommercial License
 1.0.0. All other parts of this repository keep their own licenses and notices. The line below applies to our parts only.
 '''
 
-# P008 r3, part B, the additional permission in the NOTICE of the main repository.
+# ADR 0023: the additional permission in the NOTICE of the main repository.
 additional_permission = '''
 Additional permission for the Direct3D 12 engine
 
@@ -310,7 +310,7 @@ This permission has the scope of section 6 of the GNU LGPL 2.1. It gives no othe
 no permission for commercial use.
 '''
 
-# P008 r3, part B, the sentence for contributors. It stands in CONTRIBUTING.md of the main
+# ADR 0023: the sentence for contributors. It stands in CONTRIBUTING.md of the main
 # repository and of each fork.
 contributor_grant = '''
 You grant D-Ogi a perpetual, worldwide, non-exclusive, royalty-free license to use, modify, distribute, and relicense
@@ -318,7 +318,7 @@ your contribution, under any license terms. This includes paid commercial licens
 You keep the copyright in your contribution. Write in the pull request that you accept these terms.
 '''
 
-# D020: what the licensor allows beside the licence, and what needs a paid licence.
+# ADR 0023: what the licensor allows beside the licence, and what needs a paid licence.
 media_permission = '''
 Additional permission of the licensor
 
@@ -333,7 +333,7 @@ own purpose, and this paragraph takes nothing of that away.
 Write to the GitHub profile of the author, https://github.com/D-Ogi, about a paid license.
 '''
 
-# D020: the name, the logo and the mascot are not part of the licence.
+# ADR 0023: the name, the logo and the mascot are not part of the licence.
 # The logo, the pictures of the mascot and SECURITY.md stand in the main repository, so this text
 # names that repository: a fork holds none of those files.
 name_and_marks = '''
@@ -347,7 +347,7 @@ not use the logo or the mascot as the mark of that version. SECURITY.md of that 
 has the rule for the name.
 '''
 
-# D020: one sentence that points at the additional terms of the EFI loader and of the TPM module.
+# ADR 0023: one sentence that points at the additional terms of the EFI loader and of the TPM module.
 efi_tpm_pointer = "The work of D-Ogi in tools/efi and driver/tpm carries the additional terms of LICENSE-EFI-TPM.md together with the project license."
 
 # ---------------------------------------------------------------------------
@@ -396,7 +396,7 @@ The same grant applies to a contribution to a fork of this project, such as the 
 '''
 
 [document.engine_credit]
-# The credit of the Direct3D 12 engine, word for word from P008. Every text that a reader of a
+# The credit of the Direct3D 12 engine (ADR 0023). Every text that a reader of a
 # release sees holds it: NOTICE, the third-party lists and the table of the package.
 body = '''
 {engine_notice}
@@ -434,7 +434,7 @@ release_name = "amdgpu-wddm"
 title = "amdgpu-wddm"
 ours = "polyform"
 # A file travels alone, away from LICENSE.md and from NOTICE, and then the identifier alone does not
-# say who gives the licence. P008 revision 3 asks for the line in a file of ours of every repository.
+# say who gives the licence. ADR 0023 asks for the line in a file of ours of every repository.
 own_copyright = "Copyright (c) 2026 D-Ogi"
 mixed_line = "Changes for Nagi (amdgpu-wddm): Copyright (c) 2026 D-Ogi. PolyForm Noncommercial License 1.0.0, see NOTICE."
 markers = [
@@ -458,12 +458,12 @@ exclude = [
 "LICENSE.md" = "polyform"
 
 # The EFI loader and the TPM module carry the additional terms, so a file of ours there takes
-# another identifier. P009 revision 2 asks for it, and the gate fails on a file with the old one.
+# another identifier. ADR 0023 asks for it, and the gate fails on a file with the old one.
 [[repo.main.area]]
 paths = ["tools/efi/**", "driver/tpm/**"]
 ours = "efi_tpm"
 
-# The logo and the pictures of the mascot. D020 point C.4 keeps them outside the licence of the
+# The logo and the pictures of the mascot. ADR 0023 keeps them outside the licence of the
 # code, so the general rule of the data files, which gives the project licence, is not their rule.
 [[repo.main.area]]
 paths = ["docs/media/nagi-*", "tools/win/amdgpu_wddm_control/art/**"]
@@ -597,7 +597,7 @@ exclude = []
 # The files whose bytes another program writes: Git writes the submodule list, and a shader
 # compiler writes the two byte arrays. A line of ours in such a file is gone at the next run of
 # that program, so the line stands in the `<name>.license` file beside it, which is the second
-# form that P008 gives. Every other changed file of this fork carries the line itself.
+# form that ADR 0023 gives. Every other changed file of this fork carries the line itself.
 keep_bytes = [
   ".gitmodules",
   "tests/shaders/rt/headers/omm.h",

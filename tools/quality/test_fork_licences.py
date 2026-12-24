@@ -121,7 +121,7 @@ class TheGateOfTheForks(unittest.TestCase):
             self.assertIn("dxvk", calls[0])
 
     def test_a_file_added_after_the_classification_is_refused(self):
-        """The fault of P008 r3: the scope of the fork is the scope of another commit."""
+        """The fork scope check (ADR 0023): the scope of the fork is the scope of another commit."""
         with tempfile.TemporaryDirectory() as temp:
             fork = Fork(temp)
             fork.built = commit(fork.tree, "src/later.cpp", "// a file of ours, added later\n")

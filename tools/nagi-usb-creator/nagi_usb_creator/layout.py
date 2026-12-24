@@ -379,7 +379,7 @@ def resolve_contents_source(
 ) -> Tuple[Optional[str], Optional[str]]:
     """The table that goes to the root of the stick, and a reason when there is none.
 
-    A reader of a stick sees what is on it and under which terms (D020 C.5). With a driver package
+    A reader of a stick sees what is on it and under which terms (ADR 0023). With a driver package
     the table of that package answers for the whole stick; a stick of the kit alone carries the
     table of the kit. The answer comes before the first write, so a stick is never erased for a
     source set that cannot make a complete stick.

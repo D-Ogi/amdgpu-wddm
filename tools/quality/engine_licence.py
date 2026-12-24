@@ -4,7 +4,7 @@
 
 Point 2 of the GNU LGPL 2.1 asks that the whole of a work under that licence is under its terms, so
 no source file of ours under the project licence alone may be in `amdgpu_wddm_vkd3d.dll`. Check 3 of
-P008 revision 3 asks for that check on the real inputs of the finished binary, for each architecture.
+ADR 0023 asks for that check on the real inputs of the finished binary, for each architecture.
 
 The step reads the sources record of the build, which names each built file and the directory it came
 from. The PDB of the engine stands next to its DLL and holds the source file of each object file, so

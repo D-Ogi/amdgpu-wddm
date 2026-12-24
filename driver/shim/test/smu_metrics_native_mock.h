@@ -124,6 +124,7 @@ static ULONG GuardReadSetting(_In_z_ PCWSTR name, ULONG fallback)
 
 typedef struct _BC250_SMU_OWNER_NATIVE {
     BOOLEAN Online;
+    BOOLEAN BoardAllowed;
 } BC250_SMU_OWNER_NATIVE;
 
 /* Only the fields smu_metrics.c reaches for. */

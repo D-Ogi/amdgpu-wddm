@@ -30,6 +30,7 @@ static void unit_a(void)
     device.VramLength = UNIT_A_LEN;
     device.VramMcBase = UNIT_A_MC;
     device.Smu.Online = TRUE;
+    device.Smu.BoardAllowed = TRUE;
     native_expect_mc = UNIT_A_MC + UNIT_A_LEN - BC250_VRAM_SMU_TABLE_BELOW;
     native_expect_physical = UNIT_A_PHYS + (LONGLONG)(UNIT_A_LEN - BC250_VRAM_SMU_TABLE_BELOW);
     native_maps = native_unmaps = native_map_fail = 0;
@@ -113,6 +114,10 @@ static void no_page(void)
     SmuMetricsStart(&device);
     ticks(3000);
     CHECK(native_maps == 0 && native_reads == 0);
+    unit_a(); device.Smu.BoardAllowed = FALSE;
+    SmuMetricsStart(&device);
+    ticks(3000);
+    CHECK(native_maps == 0 && native_reads == 0);
     unit_a(); native_map_fail = 1;
     SmuMetricsStart(&device);
     ticks(3000);
@@ -173,6 +178,7 @@ static void reading(void)
     CHECK(native_reads == 15);
     CHECK(!SmuMetricsFill(&device, &x) && x.MetricsFailures == 0);
     device.Smu.Online = TRUE;
+    device.Smu.BoardAllowed = TRUE;
     ticks(1000);
     CHECK(native_reads == 16 && SmuMetricsFill(&device, &x));
     SmuMetricsStop(&device);

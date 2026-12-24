@@ -4,7 +4,7 @@
 
 The tests give the tool bytes and read the bytes that come back. They cover each comment form, the
 bytes that must not change (a byte order mark, a line ending, a shebang), the second run that
-changes nothing, the run after a changed text, the forms that P008 r3 asks for, and each refusal of
+changes nothing, the run after a changed text, the forms that ADR 0023 asks for, and each refusal of
 `check`.
 """
 
@@ -142,7 +142,7 @@ class BytesThatMustNotChange(unittest.TestCase):
 
 
 class OwnFiles(unittest.TestCase):
-    """A file that we added: the copyright line of the licensor and one identifier (P008 r3)."""
+    """A file that we added: the copyright line of the licensor and one identifier (ADR 0023)."""
 
     def test_a_fork_file_of_ours_takes_the_copyright_line_and_one_identifier(self):
         out = apply_bytes(b"int a;\n", "ours", "block_c", MESA).decode()
@@ -157,7 +157,7 @@ class OwnFiles(unittest.TestCase):
         self.assertIn("2024 D-Ogi", out)
 
     def test_the_main_repository_writes_the_copyright_line_as_well(self):
-        """P008 r3 asks for the line in a file of ours of every repository.
+        """ADR 0023 asks for the line in a file of ours of every repository.
 
         A file travels alone, away from LICENSE.md and from NOTICE, and then the identifier alone
         does not say who gives the licence.
@@ -251,7 +251,7 @@ class ACommentBlockOfSeveralLines(unittest.TestCase):
 
 
 class TheDocumentsOfOneRepository(unittest.TestCase):
-    """A document of ours states the terms of the repository that it stands in (P008, D020)."""
+    """A document of ours states the terms of the repository that it stands in (ADR 0023)."""
 
     def text(self, config, key="contributing", path="CONTRIBUTING-amdgpu-wddm.md"):
         return lt.document_text(DATA, key, config, path)
@@ -320,7 +320,7 @@ class TheNoticeOfOneRepository(unittest.TestCase):
 
 
 class OurFileWithAForeignBlock(unittest.TestCase):
-    """Our own file that carries a block of another author: one expression (P008 r3, line 148)."""
+    """Our own file that carries a block of another author: one expression (ADR 0023)."""
 
     def test_the_identifier_of_the_other_author_joins_ours(self):
         raw = b"/* Copyright 2016 AMD\n * SPDX-License-Identifier: MIT\n */\nint a;\n"
@@ -1061,8 +1061,8 @@ class TheGeneratorsAndTheFilesTheyWrite(unittest.TestCase):
 class TheEffectiveLicenceOfAPath(unittest.TestCase):
     """Which licence the rules give one path of the main repository.
 
-    The logo and the pictures of the mascot stand outside the licence of the code, as decision D020
-    point C.4 says, and a datum of the project stands under it.
+    The logo and the pictures of the mascot stand outside the licence of the code, as ADR 0023
+    states, and a datum of the project stands under it.
     """
 
     def identifier(self, path):

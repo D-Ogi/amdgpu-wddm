@@ -8,7 +8,7 @@
 
 typedef struct _DRIVER_STATE_ADAPTER {
     HANDLE Root, Generation, Data, Volatile;
-    BOOLEAN HasActive, ForeignActive, FactoryPrepared, UsingAdapterSubtree;
+    BOOLEAN HasActive, ForeignActive, FactoryPrepared;
     volatile LONG Ready, InvalidGroups, BoardAllowed;
     AMDGPU_TRANSFER_HEADER AcceptedTransfer, FactoryReceipt;
     PVOID Candidate;

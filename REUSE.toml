@@ -217,7 +217,7 @@ precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"
 SPDX-License-Identifier = "LicenseRef-Nagi-Marks"
 
-# Test data: the fixed output of a shader compiler, which the tests read byte for byte. P008 asks
+# Test data: the fixed output of a shader compiler, which the tests read byte for byte. ADR 0023 asks
 # that the project does not change a measurement or a test datum and that one list states the
 # licence of such a file. Each of these files already carries the MIT line of the revision that made
 # it, and that is the licence of it.

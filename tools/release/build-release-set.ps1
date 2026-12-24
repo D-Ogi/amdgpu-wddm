@@ -537,7 +537,8 @@ if ($PSCmdlet.ParameterSetName -eq 'Package') {
         $badKit = @(Get-ChildItem -LiteralPath $EfiKitDir -Recurse -File | Where-Object { $_.Extension -in '.pfx', '.pass', '.pem', '.key', '.p12', '.pvk' })
         if ($badKit.Count) { Stop-Package "-EfiKitDir contains private-key material: $($badKit.FullName -join ', ')" }
         $missingKit = @()
-        foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl')) {
+        foreach ($reqKit in @('bc250-stage.efi', 'pk.esl', 'kek.esl', 'db.esl', 'dbx.esl',
+                              'LICENSE-EFI-TPM.md', 'CONTENTS.md', 'kit-manifest.json')) {
             if (-not (Test-Path -LiteralPath (Join-Path $EfiKitDir $reqKit) -PathType Leaf)) { $missingKit += $reqKit }
         }
         $cipRx = '^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}\.cip$'

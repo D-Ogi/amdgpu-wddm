@@ -523,6 +523,7 @@ typedef struct _BC250_START_HEALTH_NATIVE {
 typedef struct _BC250_SMU_OWNER_NATIVE {
     BOOLEAN Online;
     BOOLEAN CpuOnline;
+    BOOLEAN BoardAllowed;
 } BC250_SMU_OWNER_NATIVE;
 
 typedef struct _BC250_DPM_OWNER_NATIVE {

@@ -6,7 +6,7 @@
 `tools/quality/licence_origin/<fork>.json`, which names the commit that the classification was
 written at. Nothing made that commit the commit of the package. A branch that moves on after the
 classification keeps the gate green: a file that somebody added later has no record, and the check
-never looks at it, because the check reads the scope of the stored commit. P008 revision 3 asks for
+never looks at it, because the check reads the scope of the stored commit. ADR 0023 asks for
 the scope and the dates of the fork at the commit that supplies the package.
 
 The step reads the build record of the release. For each repository that a built component comes

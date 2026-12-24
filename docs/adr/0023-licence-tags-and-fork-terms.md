@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0023: licence tags in each file, and the terms of the forks
 
-Status: Proposed, 2026-12-23.
+Status: Accepted, 2026-12-23.
 
 This decision gives each file of the project and of its five forks a licence that the file states itself.
 It also writes the terms that go with the licence.

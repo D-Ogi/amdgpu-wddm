@@ -314,7 +314,7 @@ def says_our_licence(value: str, data: dict) -> bool:
     such a value is always ours. The LGPL identifier alone is also the identifier of vkd3d-proton
     and of dxil-spirv, so it belongs to the author, unless it stands in an expression that names a
     licence of ours. An earlier form of this tool wrote such expressions, for example
-    `LGPL-2.1-or-later OR PolyForm-Noncommercial-1.0.0`, and P008 r3 asks for one licence instead.
+    `LGPL-2.1-or-later OR PolyForm-Noncommercial-1.0.0`, and ADR 0023 asks for one licence instead.
     """
     parts = [part.strip() for part in value.replace("(", " ").replace(")", " ").split()]
     only_ours = {text for text in our_identifiers(data)
@@ -463,7 +463,7 @@ def names_other_party(lines: list[str], start: int, end: int, text: str, own_nam
                       data: dict, record: dict) -> bool:
     """Whether a file that holds a block of another project credits that project in its own bytes.
 
-    P008 asks that such a file names this project and the author of the other part. The credit is
+    ADR 0023 asks that such a file names this project and the author of the other part. The credit is
     the notice of that author, the grant of that author, or a comment that says where the block
     comes from. One of the three is in the file; which one depends on what the other project gives.
 
@@ -511,7 +511,7 @@ def form_of(kind: str, record: dict) -> str:
     """Which form a file of class `mixed` takes.
 
     `change-line`  a file of the original that we changed: its header stays byte for byte and one
-                   line under it names our changes, as P008 r3 asks
+                   line under it names our changes, as ADR 0023 asks
     `expression`   a file of ours that carries a block of another author: the notice and the grant
                    of that author stay, and one expression names both licences
     """
@@ -1132,7 +1132,7 @@ def document_text(data: dict, key: str, config: dict, path: str) -> str:
 def sidecar_text(kind: str, config: dict, data: dict, path: str, record: dict) -> str:
     """The text of a `<name>.license` file, for a file whose format holds no comment.
 
-    REUSE reads such a file in place of a header. P008 r3 asks for the same line that a file with a
+    REUSE reads such a file in place of a header. ADR 0023 asks for the same line that a file with a
     comment carries.
     """
     identifier = identifier_of(config, data, path)
@@ -1454,7 +1454,7 @@ def fork_audit(tree: str, base: str, head: str, origin: dict, data: dict,
                paths: list[str], decided: dict[str, str]) -> tuple[list[str], dict[str, int]]:
     """Check a fork against its upstream base: headers byte for byte, and the counts.
 
-    P008 r3 asks that a file of the original keeps the header of its author. The classification says
+    ADR 0023 asks that a file of the original keeps the header of its author. The classification says
     which files those are; this reads the bytes of the base and compares.
     """
     problems: list[str] = []
@@ -1754,7 +1754,7 @@ def control(name: str, out: Path, data: dict, main_root: Path) -> int:
                        f'SPDX-License-Identifier = "{identifier}"\n')
     elif name == "area-tag":
         # A file of ours in an area with other terms, with the identifier of the repository alone.
-        # P009 asks for the additional terms of the EFI loader and of the TPM module there.
+        # ADR 0023 asks for the additional terms of the EFI loader and of the TPM module there.
         area = config["area"][0]
         folder = area["paths"][0].split("*")[0].rstrip("/")
         rel = f"{folder}/b.c"
