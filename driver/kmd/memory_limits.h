@@ -86,6 +86,23 @@ BC250_MEM_LIMITS_INLINE unsigned long long Bc250DmaAddressMask(unsigned dmaAddre
     return (1ull << bits) - 1ull;
 }
 
+/* Mask of valid 4 KiB page-aligned DMA address bits for GART/aperture PTEs and shadow state:
+ * 0x0000FFFFFFFFF000ull for 48-bit BC-250 (matching AMDGPU_PTE_ADDR_MASK),
+ * 0x00000FFFFFFFF000ull for 44-bit Phoenix (rejecting >= 16 TiB PFNs). */
+BC250_MEM_LIMITS_INLINE unsigned long long Bc250ApertureValidAddrMask(unsigned dmaAddressBits)
+{
+    return Bc250DmaAddressMask(dmaAddressBits) & ~4095ull;
+}
+
+/* Validate a 4 KiB page-aligned DMA address (including UnmapApertureSegment.DummyPage,
+ * where 0 is permitted by WDK and non-zero addresses must be aligned and fit DmaAddressBits). */
+BC250_MEM_LIMITS_INLINE int Bc250DmaPageAddressValid(
+    unsigned long long pageAddr,
+    unsigned dmaAddressBits)
+{
+    return (pageAddr & ~Bc250ApertureValidAddrMask(dmaAddressBits)) == 0ull ? 1 : 0;
+}
+
 /* Resolved WDDM 2.4/2.9 IOMMU capability bits, shared by WddmDriverCaps and QueryAdapterInfo
  * so pre-StartDevice DXGK_IOMMU_CAPS and post-StartDevice DXGK_VIDMMCAPS never disagree and
  * never advertise IOMMU isolation or MAP_APERTURE_SEGMENT2 before the backing DDIs exist or

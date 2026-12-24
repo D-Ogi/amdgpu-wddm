@@ -23,6 +23,7 @@
 #include "display_backend.h"
 #include "gpu_clock.h"
 #include "memory_limits.h"
+#include "paging_aperture_state.h"
 #include "umd_submit_guard.h"
 #include "umd_caps_dispatch.h"
 typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
@@ -38,6 +39,9 @@ C_ASSERT(sizeof(struct rlc_firmware_header_v2_3) == 204);
 
 typedef LONG NTSTATUS;
 typedef LARGE_INTEGER PHYSICAL_ADDRESS;
+#define PAGE_SIZE 4096u
+static PHYSICAL_ADDRESS MmGetPhysicalAddress(void* p) { PHYSICAL_ADDRESS a; a.QuadPart = (LONGLONG)(uintptr_t)p; return a; }
+#include "bc250_dma.h"
 #define NT_SUCCESS(s) ((s) >= 0)
 #define STATUS_SUCCESS 0L
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001L)
@@ -53,7 +57,6 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022L)
 #define DXGK_WHICHSPACE_CONFIG 0u
 #define PCI_BAR0_OFFSET 0x10
-#define PAGE_SIZE 4096u
 #define CmResourceTypeMemory 3
 #define CmResourceTypePort 1
 #define RtlCompareMemory(a, b, n) (memcmp((a), (b), (n)) == 0 ? (size_t)(n) : (size_t)0)
@@ -90,6 +93,8 @@ typedef struct _BC250_DEVICE {
     BC250_CLOCK_TSC_DESC ClockTsc;
     volatile LONG CalibrateFallbackLogged;
     void* Wddm;
+    void* VidMm;
+    PAGING_APERTURE WddmAperture;
 } BC250_DEVICE;
 
 static unsigned checks, failures;
@@ -676,9 +681,10 @@ static void TestVramAndIommuLimits(void)
     CHECK(ProductionPhysicalTransferGuard(1, 0u, 0u) == 0);
     CHECK(ProductionPhysicalTransferGuard(1, 1u, 1u) == 1);
 
-    /* Unimplemented MAP_APERTURE_SEGMENT2 must fail closed with STATUS_NOT_SUPPORTED (never silent SUCCESS). */
-    CHECK(ProductionMapAperture2Guard(17) == STATUS_NOT_SUPPORTED);
-    CHECK(ProductionMapAperture2Guard(5) == STATUS_SUCCESS);
+    /* Unimplemented MAP_APERTURE_SEGMENT2 must fail closed with STATUS_NOT_SUPPORTED (even when wddm == NULL). */
+    CHECK(ProductionMapAperture2Guard(1, 17) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionMapAperture2Guard(0, 17) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionMapAperture2Guard(1, 5) == STATUS_SUCCESS);
 
     {
         unsigned sec = 99u, map2 = 99u, iommuBit = 99u, gpummuBit = 99u;
@@ -1161,6 +1167,201 @@ static void TestCyanSkillfishMmioGuards(void)
     }
 }
 
+/* ---- 10. WDDM 2.9 aperture 44-bit DMA mask, MAP_APERTURE_SEGMENT2 & GfxPagingBuildAperture tests -------------- */
+/* ACTUAL_APERTURE_IOMMU */
+
+static void TestWddm29ApertureAndGfxGuards(void)
+{
+    BC250_DEVICE_PROFILE p48, p44, pCyan44;
+    BC250_DEVICE dev48, dev44, devNullProf, devCyan44;
+    MOCK_VIDMM vm48, vm44, vmNullProf;
+    static unsigned long long storage48[65536], storage44[65536], storageNullProf[65536];
+    PAGING_APERTURE ap;
+    MOCK_BUILDPAGING build;
+    MOCK_MDL mdl;
+    unsigned long long pfns[4];
+    unsigned long long resolved = 0ull;
+
+    /* 1. Pure-C aperture address mask and page address validator. */
+    CHECK(Bc250ApertureValidAddrMask(48u) == 0x0000FFFFFFFFF000ull);
+    CHECK(Bc250ApertureValidAddrMask(0u) == 0x0000FFFFFFFFF000ull);
+    CHECK(Bc250ApertureValidAddrMask(44u) == 0x00000FFFFFFFF000ull);
+    CHECK(Bc250ApertureValidAddrMask(16u) == 0x000000000000F000ull);
+    CHECK(Bc250ApertureValidAddrMask(15u) == 0x000000000000F000ull);
+    CHECK(Bc250ApertureValidAddrMask(49u) == 0x0000FFFFFFFFF000ull);
+
+    CHECK(Bc250DmaPageAddressValid(0ull, 44u) == 1);
+    CHECK(Bc250DmaPageAddressValid(0x00000FFFFFFFF000ull, 44u) == 1);
+    CHECK(Bc250DmaPageAddressValid(0x0000100000000000ull, 44u) == 0);
+    CHECK(Bc250DmaPageAddressValid(0x0000000000001001ull, 44u) == 0);
+    CHECK(Bc250DmaPageAddressValid(0x0000100000000000ull, 48u) == 1);
+    CHECK(Bc250DmaPageAddressValid(0x0000FFFFFFFFF000ull, 48u) == 1);
+    CHECK(Bc250DmaPageAddressValid(0x0001000000000000ull, 48u) == 0);
+
+    /* 2. Real spliced VidMmCommitPagingAperture + PagingApertureStateMap with 44-bit vs 48-bit & NULL profiles. */
+    memset(&p48, 0, sizeof(p48)); p48.GcVersion = BC250_IP_VERSION(10, 1, 3); p48.DmaAddressBits = 48u;
+    memset(&p44, 0, sizeof(p44)); p44.GcVersion = BC250_IP_VERSION(11, 0, 1); p44.DmaAddressBits = 44u; p44.DmaRemappingCapable = 1u;
+    memset(&pCyan44, 0, sizeof(pCyan44)); pCyan44.GcVersion = BC250_IP_VERSION(10, 1, 3); pCyan44.DmaAddressBits = 44u;
+
+    memset(&dev48, 0, sizeof(dev48)); dev48.Profile = &p48; dev48.VidMm = &vm48;
+    memset(&dev44, 0, sizeof(dev44)); dev44.Profile = &p44; dev44.VidMm = &vm44;
+    memset(&devNullProf, 0, sizeof(devNullProf)); devNullProf.Profile = NULL; devNullProf.VidMm = &vmNullProf;
+    memset(&devCyan44, 0, sizeof(devCyan44)); devCyan44.Profile = &pCyan44;
+    memset(&vm48, 0, sizeof(vm48)); vm48.Ready = TRUE; vm48.Write = TRUE;
+    memset(&vm44, 0, sizeof(vm44)); vm44.Ready = TRUE; vm44.Write = TRUE;
+    memset(&vmNullProf, 0, sizeof(vmNullProf)); vmNullProf.Ready = TRUE; vmNullProf.Write = TRUE;
+
+    CHECK(PagingApertureInit(0x100000000ull, 512ull << 20, 0x200000000ull, 1ull << 20, 256ull << 20, &ap) == 1);
+    CHECK(PagingApertureStateInit(&vm48.Aperture, &ap, storage48, 65536u) == 1);
+    CHECK(PagingApertureStateInit(&vm44.Aperture, &ap, storage44, 65536u) == 1);
+    CHECK(PagingApertureStateInit(&vmNullProf.Aperture, &ap, storageNullProf, 65536u) == 1);
+    dev48.WddmAperture = ap;
+    devCyan44.WddmAperture = ap;
+
+    /* NULL device fails closed before dereference. */
+    memset(&build, 0, sizeof(build));
+    build.Operation = MOCK_OP_UNMAP_APERTURE_SEGMENT;
+    build.UnmapApertureSegment.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.UnmapApertureSegment.NumberOfPages = 1u;
+    CHECK(VidMmCommitPagingAperture(NULL, &build, 0u, 1u) == STATUS_DEVICE_NOT_READY);
+    CHECK(ProductionWddmUnmapDummyCheck(NULL, &build) == STATUS_INVALID_PARAMETER);
+
+    /* MAP_APERTURE_SEGMENT2 contiguous ADL at 44-bit boundary: accepted on Phoenix, >= 2^44 rejected. */
+    memset(&build, 0, sizeof(build));
+    build.Operation = MOCK_OP_MAP_APERTURE_SEGMENT2;
+    build.MapApertureSegment2.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.MapApertureSegment2.OffsetInPages = 0u;
+    build.MapApertureSegment2.NumberOfPages = 2u;
+    build.MapApertureSegment2.Adl.PageCount = 2u;
+    build.MapApertureSegment2.Adl.Flags.Contiguous = 1u;
+    build.MapApertureSegment2.Adl.BasePageNumber = 0xFFFFFFFEull; /* last two pages under 2^44 */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_SUCCESS);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc + 4096ull, 4096u, &resolved) == 1 &&
+          resolved == 0x00000FFFFFFFF000ull);
+
+    /* Wrong SegmentId (0 or 1) rejected on MAP_APERTURE_SEGMENT2. */
+    build.MapApertureSegment2.SegmentId = 0u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment2.SegmentId = 1u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment2.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+
+    /* Upfront multipass ADL span check: undersized ADL (total=3, PageCount=2) rejected on pass 0 without partial commit. */
+    build.MapApertureSegment2.OffsetInPages = 10u;
+    build.MapApertureSegment2.NumberOfPages = 3u;
+    build.MapApertureSegment2.Adl.PageCount = 2u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 1u) == STATUS_INVALID_PARAMETER);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc + 10ull * 4096ull, 4096u, &resolved) == 0);
+
+    /* Cross 2^44 on page 1 -> fails on 44-bit Phoenix without altering slot 0; succeeds on 48-bit BC-250 & NULL profile. */
+    build.MapApertureSegment2.OffsetInPages = 0u;
+    build.MapApertureSegment2.NumberOfPages = 2u;
+    build.MapApertureSegment2.Adl.BasePageNumber = 0xFFFFFFFFull; /* page 1 = 0x100000000 (>= 2^44) */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc, 4096u, &resolved) == 1 &&
+          resolved == 0x00000FFFFFFFE000ull);
+    CHECK(VidMmCommitPagingAperture(&dev48, &build, 0u, 2u) == STATUS_SUCCESS);
+    CHECK(PagingApertureStateResolve(&vm48.Aperture, ap.mc + 4096ull, 4096u, &resolved) == 1 &&
+          resolved == 0x0000100000000000ull);
+    CHECK(VidMmCommitPagingAperture(&devNullProf, &build, 0u, 2u) == STATUS_SUCCESS);
+
+    /* Non-contiguous ADL: reserved Flags or >= 2^44 PFN rejected on Phoenix; valid 44-bit IOVAs accepted. */
+    pfns[0] = 0x07F01234ull;
+    pfns[1] = 0x00000042ull;
+    pfns[2] = 0x100000000ull; /* >= 2^44 */
+    pfns[3] = 0x1000000000ull; /* >= 2^48 */
+    memset(&build, 0, sizeof(build));
+    build.Operation = MOCK_OP_MAP_APERTURE_SEGMENT2;
+    build.MapApertureSegment2.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.MapApertureSegment2.OffsetInPages = 4u;
+    build.MapApertureSegment2.NumberOfPages = 2u;
+    build.MapApertureSegment2.Adl.PageCount = 4u;
+    build.MapApertureSegment2.Adl.Pages = pfns;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_SUCCESS);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc + 4ull * 4096ull, 4096u, &resolved) == 1 &&
+          resolved == (pfns[0] << 12));
+    build.MapApertureSegment2.AdlOffset = 1u; /* reads pfns[1], pfns[2] (>= 2^44) */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment2.AdlOffset = 2u; /* reads pfns[2], pfns[3] (>= 2^48) */
+    CHECK(VidMmCommitPagingAperture(&dev48, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment2.AdlOffset = 0u;
+    build.MapApertureSegment2.Flags.Reserved = 1u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment2.Flags.Reserved = 0u;
+    build.MapApertureSegment2.Adl.Flags.Reserved = 1u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+
+    /* Legacy MDL MAP_APERTURE_SEGMENT: SegmentId, Flags.Reserved, 44-bit vs 48-bit PFN validation. */
+    mdl.ByteCount = 4u * PAGE_SIZE;
+    mdl.ByteOffset = 0u;
+    mdl.Pfns = pfns;
+    memset(&build, 0, sizeof(build));
+    build.Operation = MOCK_OP_MAP_APERTURE_SEGMENT;
+    build.MapApertureSegment.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.MapApertureSegment.OffsetInPages = 8u;
+    build.MapApertureSegment.NumberOfPages = 2u;
+    build.MapApertureSegment.pMdl = &mdl;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_SUCCESS);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc + 8ull * 4096ull, 4096u, &resolved) == 1 &&
+          resolved == (pfns[0] << 12));
+    build.MapApertureSegment.SegmentId = 1u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.MapApertureSegment.Flags.Reserved = 1u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.MapApertureSegment.Flags.Reserved = 0u;
+    build.MapApertureSegment.MdlOffset = 1u; /* pfns[1], pfns[2] (>= 2^44) */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    CHECK(VidMmCommitPagingAperture(&dev48, &build, 0u, 2u) == STATUS_SUCCESS);
+    build.MapApertureSegment.MdlOffset = 2u; /* pfns[2], pfns[3] (>= 2^48) */
+    CHECK(VidMmCommitPagingAperture(&dev48, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+
+    /* UNMAP_APERTURE_SEGMENT: SegmentId + DummyPage (0, aligned 44-bit, >= 2^44, unaligned) in VidMm & WddmBuildAperture. */
+    memset(&build, 0, sizeof(build));
+    build.Operation = MOCK_OP_UNMAP_APERTURE_SEGMENT;
+    build.UnmapApertureSegment.SegmentId = 0u;
+    build.UnmapApertureSegment.OffsetInPages = 4u;
+    build.UnmapApertureSegment.NumberOfPages = 2u;
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    build.UnmapApertureSegment.SegmentId = BC250_WDDM_SEGMENT_APERTURE;
+    build.UnmapApertureSegment.DummyPage.QuadPart = 0ll;
+    CHECK(ProductionWddmUnmapDummyCheck(&dev44, &build) == STATUS_SUCCESS);
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_SUCCESS);
+    build.UnmapApertureSegment.DummyPage.QuadPart = 0x0000100000000000ll; /* >= 2^44 */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionWddmUnmapDummyCheck(&dev44, &build) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionWddmUnmapDummyCheck(&dev48, &build) == STATUS_SUCCESS);
+    CHECK(ProductionWddmUnmapDummyCheck(&devNullProf, &build) == STATUS_SUCCESS);
+    build.UnmapApertureSegment.DummyPage.QuadPart = 0x0000000000001001ll; /* unaligned */
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionWddmUnmapDummyCheck(&dev44, &build) == STATUS_INVALID_PARAMETER);
+    build.UnmapApertureSegment.DummyPage.QuadPart = 0x00000FFFFFFFF000ll; /* 44-bit aligned */
+    CHECK(ProductionWddmUnmapDummyCheck(&dev44, &build) == STATUS_SUCCESS);
+    CHECK(VidMmCommitPagingAperture(&dev44, &build, 0u, 2u) == STATUS_SUCCESS);
+    CHECK(PagingApertureStateResolve(&vm44.Aperture, ap.mc + 4ull * 4096ull, 4096u, &resolved) == 0);
+
+    /* 3. Real spliced WddmPublishPagingRecordCore: MAP_APERTURE_SEGMENT2 mutually excluded with Graph & commits VidMm. */
+    CHECK(ProductionPublishApertureGraphGuard(MOCK_OP_MAP_APERTURE_SEGMENT2, 1) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionPublishApertureGraphGuard(MOCK_OP_MAP_APERTURE_SEGMENT2, 0) == STATUS_SUCCESS);
+    CHECK(ProductionPublishApertureCommitOp(MOCK_OP_MAP_APERTURE_SEGMENT2) == 1);
+    CHECK(ProductionPublishApertureCommitOp(MOCK_OP_MAP_APERTURE_SEGMENT) == 1);
+    CHECK(ProductionPublishApertureCommitOp(MOCK_OP_UNMAP_APERTURE_SEGMENT) == 1);
+    CHECK(ProductionPublishApertureCommitOp(0) == 0);
+
+    /* 4. Real spliced GfxPagingBuildAperture: non-GC10.1.3 refusal before WddmAperture check + per-profile addrMask. */
+    CHECK(ProductionGfxAperturePreamble(&dev44, TRUE, 0ull, NULL) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionGfxAperturePreamble(&devNullProf, TRUE, 0ull, NULL) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionGfxAperturePreamble(&dev48, TRUE, 0ull, NULL) == STATUS_SUCCESS);
+    CHECK(ProductionGfxAperturePreamble(&dev48, TRUE, 0x0000100000000000ull, NULL) == STATUS_SUCCESS);
+    CHECK(ProductionGfxAperturePreamble(&dev48, TRUE, 0x0001000000000000ull, NULL) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionGfxAperturePreamble(&devCyan44, TRUE, 0x00000FFFFFFFF000ull, NULL) == STATUS_SUCCESS);
+    CHECK(ProductionGfxAperturePreamble(&devCyan44, TRUE, 0x0000100000000000ull, NULL) == STATUS_INVALID_PARAMETER);
+    CHECK(ProductionGfxApertureMdlAddrCheck(&devCyan44, 0x00000FFFFFFFF000ull) == 1);
+    CHECK(ProductionGfxApertureMdlAddrCheck(&devCyan44, 0x0000100000000000ull) == 0);
+    CHECK(ProductionGfxApertureMdlAddrCheck(&dev48, 0x0000100000000000ull) == 1);
+    CHECK(ProductionGfxApertureMdlAddrCheck(&dev48, 0x0001000000000000ull) == 0);
+}
+
 int main(void)
 {
     TestBar5();
@@ -1173,6 +1374,7 @@ int main(void)
     TestUmdCapsDispatch();
     TestClockTscAndVramTopReserved();
     TestCyanSkillfishMmioGuards();
+    TestWddm29ApertureAndGfxGuards();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

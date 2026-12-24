@@ -1659,6 +1659,9 @@ NTSTATUS GfxPagingBuildVirtualCopyPage(BC250_DEVICE* Device, ULONGLONG Root,
     PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
 BOOLEAN VidMmResolveAperture(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONG Bytes, ULONGLONG* Physical);
 BOOLEAN VidMmApertureRangeValid(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, ULONGLONG Bytes);
+#ifndef BC250_WDDM_SEGMENT_APERTURE
+#define BC250_WDDM_SEGMENT_APERTURE 2u
+#endif
 NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next);
 NTSTATUS VidMmCommitPagingTransfer(_Inout_ BC250_DEVICE* Device, const BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS VidMmCommitPagingGraph(_Inout_ BC250_DEVICE* Device, const PAGING_GRAPH_BATCH* Graph);

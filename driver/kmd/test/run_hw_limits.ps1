@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard')]
     [string]$Mutation = 'none'
 )
 
@@ -151,7 +151,7 @@ $driverCapsIommuBlock = SliceBetween $driverCapsFn '    caps->MemoryManagementCa
 $queryInfoFn = @(Body "$repo/driver/kmd/wddm.c" 'Bc250WddmQueryAdapterInfo')[0]
 $queryInfoIommuCases = SliceBetween $queryInfoFn '    case DXGKQAITYPE_PHYSICAL_MEMORY_CAPS:' '    case DXGKQAITYPE_QUERYSEGMENT4:'
 $pagingImplFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmBuildPagingBufferImpl')[0]
-$mapAperture2Guard = SliceBetween $pagingImplFn '    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {' '    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_FILL) {'
+$mapAperture2Guard = SliceBetween $pagingImplFn '    if (pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {' '    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_FILL) {'
 
 $vidmmSysLimitFn = @"
 static void ProductionVidMmConfigurePte(int dmaRemappingActive, const BC250_DEVICE_PROFILE* profile,
@@ -189,9 +189,9 @@ $physXferGuard
     return 1;
 }
 
-static NTSTATUS ProductionMapAperture2Guard(int operation)
+static NTSTATUS ProductionMapAperture2Guard(int hasWddm, int operation)
 {
-    struct { LONG PagingInnerFailures; } wddmBox = { 0 }, *wddm = &wddmBox;
+    struct { LONG PagingInnerFailures; } wddmBox = { 0 }, *wddm = hasWddm ? &wddmBox : NULL;
     struct { int Operation; } pbBox = { operation }, *pBuildPagingBuffer = &pbBox;
     #define DXGK_OPERATION_MAP_APERTURE_SEGMENT2 17
 $mapAperture2Guard
@@ -276,6 +276,194 @@ $queryInfoIommuCases
 }
 "@
 
+# Splice real VidMmCommitPagingAperture (vidmm.c), WddmBuildAperture unmap DummyPage check (wddm.c),
+# WddmPublishPagingRecordCore aperture Graph guard + commit check (wddm.c), and GfxPagingBuildAperture
+# Cyan Skillfish + addrMask guards (gfx.c).
+$vidmmCommitAp = @(Body "$repo/driver/kmd/vidmm.c" 'VidMmCommitPagingAperture')[0]
+$wddmBuildAp = @(Body "$repo/driver/kmd/wddm.c" 'WddmBuildAperture')[0]
+$wddmUnmapBlock = SliceBetween $wddmBuildAp '    if (!Device) return STATUS_INVALID_PARAMETER;' '    } else {'
+$wddmPublishCore = @(Body "$repo/driver/kmd/wddm.c" 'WddmPublishPagingRecordCore')[0]
+$wddmGraphGuardBlock = SliceBetween $wddmPublishCore '    if(Graph && (Update' '    record=(ULONG*)Build->pDmaBufferPrivateData;'
+$wddmCommitApBlock = SliceBetween $wddmPublishCore '    if (Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT ||' '    if(Graph) {'
+$gfxBuildAp = @(Body "$repo/driver/kmd/gfx.c" 'GfxPagingBuildAperture')[0]
+$gfxApPreamble = SliceBetween $gfxBuildAp '    if (!Device || !Operation || !Buffer' '    if (StartPage==Operation->PageCount) return STATUS_SUCCESS;'
+$gfxApMdlCheck = SliceBetween $gfxBuildAp '                 (physical&~addrMask)!=0)' '        entries[i]=bc250_gart_pte(physical,flags);'
+
+$apertureIommuProd = @"
+#define PAGE_SHIFT 12u
+#ifndef MAXULONGLONG
+#define MAXULONGLONG (~0ull)
+#endif
+#define DXGKDDI_INTERFACE_VERSION_WDDM2_9 0xE003u
+#define DXGKDDI_INTERFACE_VERSION 0xE003u
+#define MOCK_OP_MAP_APERTURE_SEGMENT 5
+#define MOCK_OP_UNMAP_APERTURE_SEGMENT 6
+#define MOCK_OP_MAP_APERTURE_SEGMENT2 17
+#define DXGK_OPERATION_MAP_APERTURE_SEGMENT MOCK_OP_MAP_APERTURE_SEGMENT
+#define DXGK_OPERATION_UNMAP_APERTURE_SEGMENT MOCK_OP_UNMAP_APERTURE_SEGMENT
+#define DXGK_OPERATION_MAP_APERTURE_SEGMENT2 MOCK_OP_MAP_APERTURE_SEGMENT2
+#define BC250_WDDM_SEGMENT_APERTURE 2u
+
+typedef struct _MOCK_MDL {
+    ULONG ByteCount;
+    ULONG ByteOffset;
+    unsigned long long* Pfns;
+} MOCK_MDL, *PMDL;
+static ULONG MmGetMdlByteCount(PMDL m) { return m->ByteCount; }
+static ULONG MmGetMdlByteOffset(PMDL m) { return m->ByteOffset; }
+static unsigned long long* MmGetMdlPfnArray(PMDL m) { return m->Pfns; }
+
+typedef struct _MOCK_ADL_FLAGS {
+    union {
+        struct { UINT32 Contiguous : 1; UINT32 Reserved : 31; };
+        UINT32 Value;
+    };
+} MOCK_ADL_FLAGS;
+typedef struct _MOCK_ADL {
+    UINT32 PageCount;
+    MOCK_ADL_FLAGS Flags;
+    union {
+        unsigned long long BasePageNumber;
+        const unsigned long long* Pages;
+    };
+} MOCK_ADL;
+typedef struct _MOCK_MAP_AP_FLAGS {
+    UINT32 CacheCoherent : 1;
+    UINT32 Reserved : 31;
+} MOCK_MAP_AP_FLAGS;
+typedef struct _MOCK_BUILDPAGING {
+    int Operation;
+    struct {
+        UINT SegmentId;
+        SIZE_T OffsetInPages;
+        SIZE_T NumberOfPages;
+        PMDL pMdl;
+        MOCK_MAP_AP_FLAGS Flags;
+        ULONG MdlOffset;
+    } MapApertureSegment;
+    struct {
+        UINT SegmentId;
+        SIZE_T OffsetInPages;
+        SIZE_T NumberOfPages;
+        MOCK_ADL Adl;
+        MOCK_MAP_AP_FLAGS Flags;
+        ULONG AdlOffset;
+    } MapApertureSegment2;
+    struct {
+        UINT SegmentId;
+        SIZE_T OffsetInPages;
+        SIZE_T NumberOfPages;
+        PHYSICAL_ADDRESS DummyPage;
+    } UnmapApertureSegment;
+} MOCK_BUILDPAGING;
+typedef MOCK_BUILDPAGING DXGKARG_BUILDPAGINGBUFFER;
+
+typedef struct _MOCK_VIDMM {
+    int CpuUpdateLock;
+    BOOLEAN Ready;
+    BOOLEAN Write;
+    PAGING_APERTURE_STATE Aperture;
+} MOCK_VIDMM;
+typedef MOCK_VIDMM BC250_VIDMM;
+
+static void KeEnterCriticalRegion(void) {}
+static void KeLeaveCriticalRegion(void) {}
+static void ExAcquirePushLockExclusive(int* l) { *l = 1; }
+static void ExReleasePushLockExclusive(int* l) { *l = 0; }
+
+$vidmmCommitAp
+
+static NTSTATUS ProductionWddmUnmapDummyCheck(const BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build)
+{
+    struct { ULONGLONG FirstPage, PageCount, DummyPhysical; } operation;
+    const BOOLEAN Unmap = TRUE;
+    memset(&operation, 0, sizeof(operation));
+$wddmUnmapBlock
+    }
+    (void)operation;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ProductionPublishApertureGraphGuard(int op, int hasGraph)
+{
+    MOCK_BUILDPAGING b;
+    const MOCK_BUILDPAGING* Build = &b;
+    int Graph = hasGraph, Update = 0, CopyCount = 0, FillBytes = 0, Transfer = 0;
+    memset(&b, 0, sizeof(b));
+    b.Operation = op;
+$wddmGraphGuardBlock
+    return STATUS_SUCCESS;
+}
+
+static int mockPublishCommitCalled;
+static NTSTATUS MockCommitApertureCapture(BC250_DEVICE* d, const DXGKARG_BUILDPAGINGBUFFER* b, ULONG s, ULONG n)
+{
+    (void)d; (void)b; (void)s; (void)n;
+    mockPublishCommitCalled = 1;
+    return STATUS_SUCCESS;
+}
+
+static int ProductionPublishApertureCommitOp(int op)
+{
+    MOCK_BUILDPAGING b;
+    const MOCK_BUILDPAGING* Build = &b;
+    BC250_DEVICE* Device = NULL;
+    ULONG recordBuf[1] = { 1u };
+    ULONG* record = recordBuf;
+    ULONG Start = 0u, Next = 1u;
+    NTSTATUS status = STATUS_SUCCESS;
+    mockPublishCommitCalled = 0;
+    memset(&b, 0, sizeof(b));
+    b.Operation = op;
+    #define VidMmCommitPagingAperture MockCommitApertureCapture
+$wddmCommitApBlock
+    #undef VidMmCommitPagingAperture
+    (void)status; (void)record;
+    return mockPublishCommitCalled;
+}
+
+typedef unsigned long long PAGING_U64;
+typedef unsigned long long PFN_NUMBER;
+#define BC250_GFX_PAGING_BUFFER_BYTES 65536u
+typedef struct _MOCK_GFX_AP_OP {
+    PMDL Mdl;
+    ULONGLONG FirstPage, PageCount, DummyPhysical;
+    ULONG MdlOffset;
+    BOOLEAN Unmap;
+} MOCK_GFX_AP_OP;
+
+static NTSTATUS ProductionGfxAperturePreamble(const BC250_DEVICE* Device, BOOLEAN unmap,
+                                              ULONGLONG dummyPhysical, PMDL mdl)
+{
+    MOCK_GFX_AP_OP opBox;
+    const MOCK_GFX_AP_OP* Operation = &opBox;
+    UCHAR buf[16];
+    PVOID Buffer = buf;
+    ULONG Offset = 0u, StartPage = 0u;
+    ULONGLONG mc = 0ull, table = 0ull, pages = 0ull, addrMask = 0ull;
+    NTSTATUS status = STATUS_INVALID_PARAMETER;
+    memset(&opBox, 0, sizeof(opBox));
+    opBox.Unmap = unmap;
+    opBox.FirstPage = 0ull;
+    opBox.PageCount = 1ull;
+    opBox.DummyPhysical = dummyPhysical;
+    opBox.Mdl = mdl;
+$gfxApPreamble
+    (void)mc; (void)table; (void)pages; (void)addrMask;
+    return STATUS_SUCCESS;
+}
+
+static int ProductionGfxApertureMdlAddrCheck(const BC250_DEVICE* Device, ULONGLONG physical)
+{
+    const ULONGLONG addrMask = Bc250ApertureValidAddrMask(Bc250DeviceProfileDmaAddressBits(Device->Profile));
+    if (
+$gfxApMdlCheck
+    return 1;
+Done:
+    return 0;
+}
+"@
+
 switch ($Mutation) {
     'bar2' { $doorbellBar = Edit $doorbellBar 'Bc250DoorbellLengthValid(d->u.Memory.Length)' '(d->u.Memory.Length == BC250_DOORBELL_LENGTH)' }
     'rlc-v24' {
@@ -304,7 +492,7 @@ switch ($Mutation) {
         $vidmmSysLimitFn = Edit $vidmmSysLimitFn 'if (!device->DmaRemappingCapable) { status = STATUS_NOT_SUPPORTED; break; }' 'if (device == NULL) { status = STATUS_NOT_SUPPORTED; break; }'
     }
     'map-aperture2-refuse' {
-        $vidmmSysLimitFn = Edit $vidmmSysLimitFn "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_NOT_SUPPORTED;" "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_SUCCESS;"
+        $vidmmSysLimitFn = Edit $vidmmSysLimitFn "        if (wddm != NULL) InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_NOT_SUPPORTED;" "        if (wddm != NULL) InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_SUCCESS;"
     }
     'vram-top-reserved' {
         $memLimitsHdr = Edit $memLimitsHdr 'return deviceTopReserved != 0ull ? deviceTopReserved : defaultTopReserved;' '(void)deviceTopReserved; return defaultTopReserved;'
@@ -333,6 +521,16 @@ switch ($Mutation) {
     'dcn201-direct-mmio-guard' {
         $cyanMmioProd = Edit $cyanMmioProd "    if (device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;`n    if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;`n    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;" "    if (device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;`n    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;"
     }
+    'aperture-addr-mask-44' {
+        $memLimitsHdr = Edit $memLimitsHdr 'return Bc250DmaAddressMask(dmaAddressBits) & ~4095ull;' '(void)dmaAddressBits; return ~4095ull;'
+    }
+    'vidmm-aperture-mask' {
+        $apertureIommuProd = Edit $apertureIommuProd 'PagingApertureStateMap(&vm->Aperture,(unsigned)(first+Start),count,pages,addrMask))' 'PagingApertureStateMap(&vm->Aperture,(unsigned)(first+Start),count,pages,~4095ull))'
+    }
+    'gfx-aperture-guard' {
+        $apertureIommuProd = Edit $apertureIommuProd 'if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;' '(void)Device;'
+        $apertureIommuProd = Edit $apertureIommuProd 'addrMask=Bc250ApertureValidAddrMask(Bc250DeviceProfileDmaAddressBits(Device->Profile));' 'addrMask=0x0000FFFFFFFFF000ull;'
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -343,6 +541,7 @@ $template = Edit $template '/* ACTUAL_WDDM_GUARDS */' $wddmGuards
 $template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
 $template = Edit $template '/* ACTUAL_CLOCK_TSC */' $clockTscProd
 $template = Edit $template '/* ACTUAL_CYAN_MMIO */' $cyanMmioProd
+$template = Edit $template '/* ACTUAL_APERTURE_IOMMU */' $apertureIommuProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)
@@ -364,7 +563,7 @@ if ($Mutation -ne 'none') { $flags += '/wd4189', '/wd4702', '/wd4101', '/wd4505'
     "/I$Out" "/I$repo\driver\kmd" "/I$repo\driver\contract" "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" "/I$repo\driver\shim\include" "/I$repo\driver\amdgpu-import" "/I$repo\third_party\linux-amdgpu" `
     "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" `
     "/Fo$Out\" "/Fe$Out\hw_limits_test.exe" `
-    "$Out\actual.c" "$Out\bc250_psp.c" "$Out\bc250_pte.c" "$repo\driver\shim\bc250_gart.c" "$repo\driver\kmd\umd_caps.c" `
+    "$Out\actual.c" "$Out\bc250_psp.c" "$Out\bc250_pte.c" "$repo\driver\shim\bc250_gart.c" "$repo\driver\kmd\umd_caps.c" "$repo\driver\kmd\paging_aperture_state.c" "$repo\driver\kmd\paging_window.c" `
     /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw 'hw_limits_test compile failed' }
 

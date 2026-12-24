@@ -107,6 +107,33 @@ static void test_null_and_edge(void)
     adl.Flags = 0;
     adl.Pages = NULL;
     CHECK(!Bc250DmaAdlPage(&adl, 0, 0, &addr), "null pages pointer");
+
+    // Reserved flag bits [31:1] must be rejected fail-closed
+    adl.PageCount = 4;
+    adl.BasePageNumber = 0x1000;
+    adl.Flags = 2u;
+    CHECK(!Bc250DmaAdlPage(&adl, 0, 0, &addr), "reserved flag bit 1");
+    adl.Flags = 3u;
+    CHECK(!Bc250DmaAdlPage(&adl, 0, 0, &addr), "contiguous plus reserved flag");
+    adl.Flags = 0x80000000u;
+    CHECK(!Bc250DmaAdlPage(&adl, 0, 0, &addr), "reserved flag bit 31");
+
+    // PFN shift overflow (>= 2^52) must be rejected; 44-bit boundary PFN succeeds
+    adl.PageCount = 1;
+    adl.Flags = 1u;
+    adl.BasePageNumber = (1ull << 52);
+    CHECK(!Bc250DmaAdlPage(&adl, 0, 0, &addr), "pfn shift overflow");
+    adl.BasePageNumber = 0xFFFFFFFFull;
+    CHECK(Bc250DmaAdlPage(&adl, 0, 0, &addr), "44-bit max pfn");
+    CHECK(addr == 0x00000FFFFFFFF000ull, "44-bit max pfn addr 0x%llX", addr);
+
+    // 32-bit AdlOffset + PageIndex wrap and 64-bit contiguous BasePageNumber + absIndex wrap must fail
+    adl.PageCount = 4;
+    adl.Flags = 1u;
+    adl.BasePageNumber = 0x1000ull;
+    CHECK(!Bc250DmaAdlPage(&adl, 0xFFFFFFFFu, 1u, &addr), "32-bit offset+index wrap");
+    adl.BasePageNumber = ~0ull;
+    CHECK(!Bc250DmaAdlPage(&adl, 0, 1u, &addr), "64-bit base+index wrap");
 }
 
 static void test_alignment(void)

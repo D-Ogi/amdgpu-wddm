@@ -358,14 +358,23 @@ NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_B
     ULONG count,i;
     PMDL mdl=NULL;
     BOOLEAN unmap;
+    unsigned dmaBits;
+    ULONGLONG addrMask;
     NTSTATUS status=STATUS_INVALID_PARAMETER;
     if (!vm) return STATUS_DEVICE_NOT_READY;
     if (!Build || Next<=Start || Next-Start>PAGING_APERTURE_BATCH_PAGES) return status;
+    dmaBits=Bc250DeviceProfileDmaAddressBits(Device->Profile);
+    addrMask=Bc250ApertureValidAddrMask(dmaBits);
     count=Next-Start;unmap=Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT;
     if (unmap) {
+        if (Build->UnmapApertureSegment.SegmentId!=BC250_WDDM_SEGMENT_APERTURE) return status;
         first=Build->UnmapApertureSegment.OffsetInPages;
         total=Build->UnmapApertureSegment.NumberOfPages;
+        if (!Bc250DmaPageAddressValid((ULONGLONG)Build->UnmapApertureSegment.DummyPage.QuadPart, dmaBits))
+            return status;
     } else if (Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT) {
+        if (Build->MapApertureSegment.SegmentId!=BC250_WDDM_SEGMENT_APERTURE ||
+            Build->MapApertureSegment.Flags.Reserved != 0) return status;
         first=Build->MapApertureSegment.OffsetInPages;
         total=Build->MapApertureSegment.NumberOfPages;
         mdl=Build->MapApertureSegment.pMdl;
@@ -382,8 +391,13 @@ NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_B
         }
 #if (DXGKDDI_INTERFACE_VERSION >= DXGKDDI_INTERFACE_VERSION_WDDM2_9)
     } else if (Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {
+        if (Build->MapApertureSegment2.SegmentId!=BC250_WDDM_SEGMENT_APERTURE ||
+            Build->MapApertureSegment2.Flags.Reserved != 0) return status;
         first=Build->MapApertureSegment2.OffsetInPages;
         total=Build->MapApertureSegment2.NumberOfPages;
+        if (Build->MapApertureSegment2.AdlOffset > Build->MapApertureSegment2.Adl.PageCount ||
+            total > (ULONGLONG)(Build->MapApertureSegment2.Adl.PageCount - Build->MapApertureSegment2.AdlOffset))
+            return status;
         for (i=0;i<count;i++) {
             if (!Bc250DmaAdlPage(&Build->MapApertureSegment2.Adl,
                     Build->MapApertureSegment2.AdlOffset, Start+i, &pages[i]))
@@ -398,7 +412,7 @@ NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_B
     if (!vm->Ready || !vm->Write) status=STATUS_DEVICE_NOT_READY;
     else if (first>=vm->Aperture.count || Next>vm->Aperture.count-first) status=STATUS_INVALID_PARAMETER;
     else if (unmap ? PagingApertureStateUnmap(&vm->Aperture,(unsigned)(first+Start),count) :
-             PagingApertureStateMap(&vm->Aperture,(unsigned)(first+Start),count,pages,~4095ull))
+             PagingApertureStateMap(&vm->Aperture,(unsigned)(first+Start),count,pages,addrMask))
         status=STATUS_SUCCESS;
     ExReleasePushLockExclusive(&vm->CpuUpdateLock);KeLeaveCriticalRegion();
     return status;

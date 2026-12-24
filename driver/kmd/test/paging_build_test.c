@@ -49,7 +49,7 @@ typedef struct {
     PVOID pDmaBuffer; UINT DmaSize; PVOID pDmaBufferPrivateData; UINT DmaBufferPrivateDataSize;
     DXGK_BUILDPAGINGBUFFER_OPERATION Operation; UINT MultipassOffset;
     ULONGLONG DmaBufferGpuVirtualAddress; UINT DmaBufferWriteOffset; HANDLE hSystemContext;
-    struct { UINT SegmentId; } MapApertureSegment, UnmapApertureSegment;
+    struct { UINT SegmentId; } MapApertureSegment, MapApertureSegment2, UnmapApertureSegment;
     struct { HANDLE hAllocation; } Fill;
     struct { ULONGLONG DestinationVirtualAddress, FillSizeInBytes; HANDLE hAllocation; } FillVirtual;
     struct { DXGK_MEMORY_TRANSFER_DIRECTION TransferDirection; ULONGLONG SourceVirtualAddress; HANDLE hAllocation; }
@@ -91,7 +91,7 @@ static BC250_WDDM wddm_state;
 static BC250_WDDM_OBJECT context_state = { 0x40000, 0 };
 static BC250_DEVICE device_state;
 static unsigned bad, checks, logs;
-static char last_log[256];
+static char last_log[256], op_log[256];
 #define CHECK(x) do { ++checks; if (!(x)) { ++bad; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 /* What the next builder call answers. */
@@ -127,6 +127,8 @@ static void GuardLog(const char* Format, ...)
 {
     va_list a;
     va_start(a, Format); vsnprintf(last_log, sizeof(last_log), Format, a); va_end(a);
+    if (strstr(Format, "BuildPagingBuffer operation") != NULL)
+        memcpy(op_log, last_log, sizeof(op_log));
     if (strstr(Format, "***") != NULL) ++logs;      /* the failure lines, not the first-calls lines */
 }
 static BC250_WDDM* WddmOf(HANDLE h) { return h ? &wddm_state : NULL; }
@@ -445,6 +447,16 @@ int main(void)
     Fresh(DXGK_OPERATION_COPY_PAGE_TABLE_ENTRIES, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
     mock.status = STATUS_DEVICE_NOT_READY;
     CHECK(Ddi() == STATUS_DEVICE_NOT_READY && wddm_state.PagingContractRefusals == 1);
+
+    /* MAP_APERTURE_SEGMENT2: logs its SegmentId, increments PagingInnerFailures, and fails closed
+     * with STATUS_NOT_SUPPORTED without calling WddmBuildAperture or publishing a record. */
+    Fresh(DXGK_OPERATION_MAP_APERTURE_SEGMENT2, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
+    op_log[0] = '\0';
+    build.MapApertureSegment2.SegmentId = 2;
+    mock.status = STATUS_SUCCESS;
+    CHECK(Ddi() == STATUS_NOT_SUPPORTED && builder_calls == 0 && publishes == 0);
+    CHECK(wddm_state.PagingInnerFailures == 1 && wddm_state.PagingContractRefusals == 1);
+    CHECK(strstr(op_log, "operation 17 segment 2") != NULL);
 
     /* Direct capacity selection forwards DmaBufferGpuVirtualAddress and clamps dmaFree (including 0 when 24 < privateFree < 96). */
     Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);

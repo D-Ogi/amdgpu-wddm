@@ -61,12 +61,15 @@ static __inline int Bc250DmaAdlPage(const void* Adl, unsigned AdlOffset,
     typedef unsigned __int64 PFN;
     const unsigned char* raw = (const unsigned char*)Adl;
     unsigned pageCount;
+    unsigned flags;
     unsigned contiguous;
     unsigned absIndex;
     PFN pfn;
     if (!Adl || !Address) return 0;
     pageCount = *(const unsigned*)raw;
-    contiguous = *(const unsigned*)(raw + 4) & 1u;
+    flags = *(const unsigned*)(raw + 4);
+    if ((flags & ~1u) != 0u) return 0;
+    contiguous = flags & 1u;
     absIndex = AdlOffset + PageIndex;
     if (absIndex < AdlOffset || absIndex >= pageCount) return 0;
     if (contiguous) {

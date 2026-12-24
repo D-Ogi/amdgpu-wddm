@@ -38,6 +38,7 @@
 // Registers only through g_MmioGfxAllow: what amdgpu itself read or wrote on unit A in these steps (E03 trace).
 #include "bc250kmd.h"
 #include "bc250_dma.h"         // BD-029 step 3: typed DMA addresses for SDMA PTE consumers
+#include "memory_limits.h"     // ADR 0022: per-profile DMA address mask for aperture GART PTEs
 #include "lab_gate.h"          // BD-167: GfxEscape/GfxFenceEscape are the lab-only user GFX/FENCE submit entries
 #include "bc250_fence_order.h"
 #include "hang_recovery.h"
@@ -4978,23 +4979,27 @@ Done:
 
 // Build one permanent aperture batch. OS MDLs describe page identities here,
 // including partial boundary pages; byte-copy interval rules do not apply.
+C_ASSERT(AMDGPU_PTE_ADDR_MASK == 0x0000FFFFFFFFF000ull);
+
 NTSTATUS GfxPagingBuildAperture(BC250_DEVICE* Device, const BC250_PAGING_APERTURE_OP* Operation,
     ULONG StartPage, PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, ULONG* NextPage)
 {
     BC250_GFX* gfx;
     struct amdgpu_device* adev;
     PAGING_APERTURE live;
-    ULONGLONG mc,table,pages=0,physical,flags,marker;
+    ULONGLONG mc,table,pages=0,physical,flags,marker,addrMask;
     u64 entries[256];
     unsigned budget,count,i,written=0;
     NTSTATUS status=STATUS_INVALID_PARAMETER;
     int result;
     *Written=0;*NextPage=StartPage;
-    if (!Device || !Operation || !Buffer || (Offset&3u) || Offset>BC250_GFX_PAGING_BUFFER_BYTES ||
-        !PagingApertureRange(&Device->WddmAperture,Operation->FirstPage,Operation->PageCount,&mc,&table) ||
+    if (!Device || !Operation || !Buffer || (Offset&3u) || Offset>BC250_GFX_PAGING_BUFFER_BYTES) return status;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
+    if (!PagingApertureRange(&Device->WddmAperture,Operation->FirstPage,Operation->PageCount,&mc,&table) ||
         StartPage>Operation->PageCount) return status;
+    addrMask=Bc250ApertureValidAddrMask(Bc250DeviceProfileDmaAddressBits(Device->Profile));
     if (Operation->Unmap) {
-        if ((Operation->DummyPhysical&~AMDGPU_PTE_ADDR_MASK)!=0) return status;
+        if ((Operation->DummyPhysical&~addrMask)!=0) return status;
     } else {
         ULONGLONG begin,end;
         if (!Operation->Mdl || sizeof(PFN_NUMBER)!=sizeof(PAGING_U64)) return status;
@@ -5032,7 +5037,7 @@ NTSTATUS GfxPagingBuildAperture(BC250_DEVICE* Device, const BC250_PAGING_APERTUR
         else if (!PagingPageListAddress((const PAGING_U64*)MmGetMdlPfnArray(Operation->Mdl),
                 (unsigned)pages,0,0,Operation->MdlOffset,
                 ((ULONGLONG)StartPage+i)*PAGE_SIZE,PAGE_SIZE,&physical) ||
-                 (physical&~AMDGPU_PTE_ADDR_MASK)!=0) goto Done;
+                 (physical&~addrMask)!=0) goto Done;
         entries[i]=bc250_gart_pte(physical,flags);
     }
     marker=bc250_sdma_fence_addr(adev,BC250_PAGING_MARKER_SLOT);

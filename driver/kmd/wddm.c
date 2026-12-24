@@ -84,6 +84,15 @@ C_ASSERT(BC250_WDDM_LEVEL == DXGKDDI_WDDMv2 || BC250_WDDM_LEVEL == DXGKDDI_WDDMv
 #endif
 C_ASSERT(DXGKDDI_WDDMv2_1 == 0x2100);
 C_ASSERT(DXGKDDI_WDDMv2_9 == 0x2900);
+// Prove Bc250DmaAdlPage (bc250_dma.h) raw-offset decoding matches the compiled WDK DXGK_ADL layout.
+C_ASSERT(FIELD_OFFSET(DXGK_ADL, PageCount) == 0);
+C_ASSERT(sizeof(((DXGK_ADL*)0)->PageCount) == 4);
+C_ASSERT(FIELD_OFFSET(DXGK_ADL, Flags) == 4);
+C_ASSERT(sizeof(DXGK_ADL_FLAGS) == 4);
+C_ASSERT(FIELD_OFFSET(DXGK_ADL, BasePageNumber) == 8);
+C_ASSERT(FIELD_OFFSET(DXGK_ADL, Pages) == 8);
+C_ASSERT(sizeof(DXGK_PAGE_NUMBER) == 8);
+C_ASSERT(sizeof(DXGK_ADL) == 16);
 // BD-307: the MPO3 plane rule (mpo3_track.h) holds the values of these three names.
 C_ASSERT(D3DDDI_ROTATION_IDENTITY == BC250_MPO3_ROTATION_IDENTITY);
 C_ASSERT(D3DDDI_COLOR_SPACE_RGB_FULL_G22_NONE_P709 == BC250_MPO3_COLOR_SRGB);
@@ -136,7 +145,9 @@ C_ASSERT(DXGKDDI_INTERFACE_VERSION == DXGKDDI_INTERFACE_VERSION_WDDM2_9 && BC250
 // because a GPU-VA context's DMA buffers must be VidMm allocations in an aperture segment: with "system memory"
 // (segment set 0) dxgmms2 maps a NULL allocation into the context's address space and the machine goes down
 // (E16 run 008, VIDMM_DMA_POOL::AddDmaBufferToPool). Stage B gives it the real GART behind it.
+#ifndef BC250_WDDM_SEGMENT_APERTURE
 #define BC250_WDDM_SEGMENT_APERTURE 2u
+#endif
 // Its size is no longer a constant (0.7.216.8): WddmStart latches ApertureSegmentMegabytes into
 // Device->WddmApertureRequest, and Device->WddmAperture.bytes is what the GART capture granted.
 #define BC250_WDDM_SEGMENT_SET(id) (1u << ((id) - 1))
@@ -8080,6 +8091,7 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ BC250_DEVICE* Device,
     // it with another commit whose later failure could leave a partial effect.
     if(Graph && (Update || CopyCount || FillBytes || Transfer ||
        Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT ||
+       Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT2 ||
        Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT))return STATUS_INVALID_PARAMETER;
     record=(ULONG*)Build->pDmaBufferPrivateData;
     recordKind=Build->DmaBufferGpuVirtualAddress ? PAGING_PRIVATE_QUEUED_DIRECT_WHOLE : PAGING_PRIVATE_QUEUED_DIRECT;
@@ -8109,6 +8121,7 @@ static NTSTATUS WddmPublishPagingRecordCore(_Inout_ BC250_DEVICE* Device,
         if (!NT_SUCCESS(status)) { record[0]=0;return status; }
     }
     if (Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT ||
+        Build->Operation==DXGK_OPERATION_MAP_APERTURE_SEGMENT2 ||
         Build->Operation==DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) {
         status=VidMmCommitPagingAperture(Device,Build,Start,Next);
         if (!NT_SUCCESS(status)) {record[0]=0;return status;}
@@ -8717,11 +8730,15 @@ static NTSTATUS WddmBuildAperture(BC250_DEVICE* Device, DXGKARG_BUILDPAGINGBUFFE
     ULONG* record=(ULONG*)Build->pDmaBufferPrivateData;
     NTSTATUS status,publish;
     RtlZeroMemory(&operation,sizeof(operation));operation.Unmap=Unmap;
+    if (!Device) return STATUS_INVALID_PARAMETER;
     if (Unmap) {
         if (Build->UnmapApertureSegment.SegmentId!=BC250_WDDM_SEGMENT_APERTURE) return STATUS_INVALID_PARAMETER;
         operation.FirstPage=Build->UnmapApertureSegment.OffsetInPages;
         operation.PageCount=Build->UnmapApertureSegment.NumberOfPages;
         operation.DummyPhysical=(ULONGLONG)Build->UnmapApertureSegment.DummyPage.QuadPart;
+        if (!Bc250DmaPageAddressValid(operation.DummyPhysical,
+                Bc250DeviceProfileDmaAddressBits(Device->Profile)))
+            return STATUS_INVALID_PARAMETER;
     } else {
         if (Build->MapApertureSegment.SegmentId!=BC250_WDDM_SEGMENT_APERTURE ||
             Build->MapApertureSegment.Flags.Reserved) return STATUS_INVALID_PARAMETER;
@@ -8885,6 +8902,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
 
         (void)WddmFirstCalls(wddm, WddmDdiBuildPagingBuffer);
         if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->MapApertureSegment.SegmentId;
+        else if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) segment = pBuildPagingBuffer->MapApertureSegment2.SegmentId;
         else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->UnmapApertureSegment.SegmentId;
         if (wddm != NULL && operation < RTL_NUMBER_OF(wddm->PagingOpSeen) &&
             InterlockedIncrement(&wddm->PagingOpSeen[operation]) <= 4 &&
@@ -8926,10 +8944,10 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             InterlockedIncrement(&wddm->PagingInsufficientBuffer);
         return status;
     }
-    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {
+    if (pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {
         // ADL aperture mapping is not wired yet (MapAperture2Supported stays 0); fail closed rather
         // than falling through to silent STATUS_SUCCESS with zero GART writes.
-        InterlockedIncrement(&wddm->PagingInnerFailures);
+        if (wddm != NULL) InterlockedIncrement(&wddm->PagingInnerFailures);
         return STATUS_NOT_SUPPORTED;
     }
     if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_FILL) {
