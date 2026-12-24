@@ -101,6 +101,11 @@ static inline unsigned int Bc250PhxBridgeNextSeq(unsigned int CurrentSeq)
     return next == 0u ? 1u : next;
 }
 
+static inline unsigned int Bc250PhxBridgePrevSeq(unsigned int Seq)
+{
+    return (Seq <= 1u) ? 0xFFFFFFFFu : (Seq - 1u);
+}
+
 /* Modular 32-bit wrap-safe ordering: nonzero if Observed has reached or passed Target.
  * Both inputs must be nonzero and within the active bounded in-flight window (<< 2^31). */
 static inline int Bc250PhxBridgeSeqReached(unsigned int Observed, unsigned int Target)
@@ -359,6 +364,29 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeAbort(
     if (Bridge->ReservedCount > 0u) --Bridge->ReservedCount;
     if (!Ticket->IsSelfTest) Bc250PhxBridgeRemoveReservedOsSeq(Bridge, Ticket->Seq);
     Ticket->Active = 0;
+
+    /* If aborting the most recently reserved sequence before any hardware writeback observed it
+     * (e.g. pre-commit ring-full refusal where the backend ring sync_seq did not advance), roll
+     * NextSeq/LastIssuedSeq back by one step so subsequent submits stay in lockstep with hardware. */
+    if (Bridge->IssuedInEpoch &&
+        Ticket->Seq == Bridge->LastIssuedSeq &&
+        (!Bridge->EarlyObservedValid ||
+         !Bc250PhxBridgeSeqReached(Bridge->EarlyObservedSeq, Ticket->Seq)))
+    {
+        unsigned int prevSeq = Bc250PhxBridgePrevSeq(Ticket->Seq);
+        Bridge->NextSeq = prevSeq;
+        if (Bridge->Pending.Count == 0u &&
+            Bridge->ReservedCount == 0u &&
+            !Bridge->EarlyObservedValid &&
+            Bridge->WindowFloorSeq == Ticket->Seq)
+        {
+            Bridge->IssuedInEpoch = 0;
+            Bridge->WindowFloorSeq = 0u;
+            Bridge->LastIssuedSeq = 0u;
+        } else {
+            Bridge->LastIssuedSeq = prevSeq;
+        }
+    }
 
     /* If a deferred SW fence was anchored on this aborted OS reservation, re-anchor to the highest
      * remaining active OS reservation or Pending tail (or 0 if none) so it will neither deadlock
@@ -699,6 +727,23 @@ static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeResetEpoch(
 
     *OutCompletedCount = compCount;
     *OutResubmitCount = resubCount;
+    return BC250_PHX_BRIDGE_OK;
+}
+
+/* Re-synchronize NextSeq on a quiesced, empty epoch (immediately after Init or ResetEpoch) to the
+ * hardware ring's current submitted sequence (e.g. from nagi_phx_queue_read_fence()). */
+static inline BC250_PHX_BRIDGE_STATUS Bc250PhxBridgeSyncIdleSeq(
+    BC250_PHX_QUEUE_BRIDGE* Bridge,
+    unsigned int HardwareSubmittedSeq)
+{
+    if (!Bridge) return BC250_PHX_BRIDGE_INVALID;
+    if (Bridge->ResetInProgress || Bridge->IssuedInEpoch ||
+        Bridge->Pending.Count != 0u || Bridge->ReservedCount != 0u ||
+        Bridge->EarlyObservedValid)
+    {
+        return BC250_PHX_BRIDGE_STALE;
+    }
+    Bridge->NextSeq = HardwareSubmittedSeq;
     return BC250_PHX_BRIDGE_OK;
 }
 

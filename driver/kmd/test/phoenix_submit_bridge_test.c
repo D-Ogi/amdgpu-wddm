@@ -386,6 +386,43 @@ int main(void)
             CHECK(Bc250PhxBridgeWasCompletedInLastReset(&q, 2000u + i) == 1);
     }
 
+    /* 9. Pre-commit Abort zero-drift sequence rollback and quiesced-epoch SyncIdleSeq. */
+    {
+        BC250_PHX_QUEUE_BRIDGE q;
+        BC250_PHX_SUBMIT_TICKET t1, t2;
+        BC250_PHX_COMPLETION_EVENT ev[4];
+        BC250_PHX_RESUBMIT_ITEM resub[4];
+        unsigned int n = 0u, nComp = 0u, nResub = 0u;
+
+        /* First submit of epoch aborted (seed=0 -> seq 1 -> rolled back -> next Reserve mints 1). */
+        CHECK(Bc250PhxBridgeInit(&q, 0xA101ull, BC250_PHX_NODE_GFX, 0u) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t1) == BC250_PHX_BRIDGE_OK && t1.Seq == 1u);
+        CHECK(Bc250PhxBridgeSyncIdleSeq(&q, 77u) == BC250_PHX_BRIDGE_STALE);
+        CHECK(Bc250PhxBridgeAbort(&q, &t1, ev, 4u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+        CHECK(q.IssuedInEpoch == 0 && q.LastIssuedSeq == 0u && q.WindowFloorSeq == 0u);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t1) == BC250_PHX_BRIDGE_OK && t1.Seq == 1u);
+        CHECK(Bc250PhxBridgePublish(&q, &t1, 50u, ev, 4u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+
+        /* Wrap-around abort (0xFFFFFFFF -> 1 -> rolled back to 0xFFFFFFFF -> next Reserve mints 1). */
+        CHECK(Bc250PhxBridgeInit(&q, 0xA102ull, BC250_PHX_NODE_COMPUTE, 0xFFFFFFFEu) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t1) == BC250_PHX_BRIDGE_OK && t1.Seq == 0xFFFFFFFFu);
+        CHECK(Bc250PhxBridgePublish(&q, &t1, 60u, ev, 4u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t2) == BC250_PHX_BRIDGE_OK && t2.Seq == 1u);
+        CHECK(Bc250PhxBridgeAbort(&q, &t2, ev, 4u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+        CHECK(q.NextSeq == 0xFFFFFFFFu && q.LastIssuedSeq == 0xFFFFFFFFu);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t2) == BC250_PHX_BRIDGE_OK && t2.Seq == 1u);
+        CHECK(Bc250PhxBridgePublish(&q, &t2, 61u, ev, 4u, &n) == BC250_PHX_BRIDGE_OK && n == 0u);
+        CHECK(Bc250PhxBridgeObserveIrq(&q, 0xA102ull, BC250_PHX_NODE_COMPUTE, 1ull, 1u, ev, 4u, &n) ==
+              BC250_PHX_BRIDGE_OK && n == 2u && ev[0].SubmissionFenceId == 60u && ev[1].SubmissionFenceId == 61u);
+
+        /* Post-reset quiesced SyncIdleSeq succeeds and seeds next Reserve; NULL rejected. */
+        CHECK(Bc250PhxBridgeSyncIdleSeq(NULL, 10u) == BC250_PHX_BRIDGE_INVALID);
+        CHECK(Bc250PhxBridgeSyncIdleSeq(&q, 10u) == BC250_PHX_BRIDGE_STALE);
+        CHECK(Bc250PhxBridgeResetEpoch(&q, 0u, ev, 4u, &nComp, resub, 4u, &nResub) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeSyncIdleSeq(&q, 0x00001000u) == BC250_PHX_BRIDGE_OK);
+        CHECK(Bc250PhxBridgeReserve(&q, 0, &t1) == BC250_PHX_BRIDGE_OK && t1.Seq == 0x00001001u);
+    }
+
     printf("phoenix_submit_bridge: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

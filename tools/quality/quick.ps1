@@ -1249,6 +1249,13 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-inventory-bridge-truncate-bases';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-TruncateExcessBases');Fails=$true}
   @{n='phoenix-inventory-bridge-accept-unverified-msi';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-AcceptUnverifiedMsi');Fails=$true}
   @{n='phoenix-inventory-bridge-skip-tmr';s='driver\kmd\test\run_phoenix_inventory_bridge.ps1';a=@('-Root',$Workspace,'-SkipTmrReserve');Fails=$true}
+  @{n='phoenix-submit-ib-bridge';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-submit-ib-bridge-identity-node-map';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-IdentityNodeQueueMap');Fails=$true}
+  @{n='phoenix-submit-ib-bridge-allow-mes-vmid';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-AllowMesVmid');Fails=$true}
+  @{n='phoenix-submit-ib-bridge-skip-pd-encoding';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipPdEncoding');Fails=$true}
+  @{n='phoenix-submit-ib-bridge-skip-bytes-to-dw';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipBytesToDwords');Fails=$true}
+  @{n='phoenix-submit-ib-bridge-skip-sdma-align32';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipSdmaAlign32');Fails=$true}
+  @{n='phoenix-submit-ib-bridge-skip-seq-match';s='driver\kmd\test\run_phoenix_submit_ib_bridge.ps1';a=@('-Root',$Workspace,'-SkipSeqMatch');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}
