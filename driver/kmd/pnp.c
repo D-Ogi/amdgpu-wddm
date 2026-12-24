@@ -96,6 +96,7 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
     FanStop(device, BC250_FAN_REASON_STOP);    // idempotent; the fan goes back to the board before the memory does
     StartHealthRemove(device);
     InteropRemove(device);  // the power callback must not find the device once its memory goes
+    PagingJournalDetachAdapter(device); // clear adapter tags before pool address can be reused
     DisplayUnmapFramebuffer(device);
     IhRemove(device);
     ConnectorDestroy(device);
@@ -619,6 +620,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     device->CommitSeen = FALSE;
     device->PresentSeen = FALSE;
     WddmStop(device);       // first: it logs what dxgkrnl called, and nothing below it is allowed to have run
+    PagingJournalDetachAdapter(device); // prevent a later start from stamping pre-stop records
     InteropStop(device);    // an orderly stop ends the GPU DWM session: its marker goes (registry only)
     // Display-only starts have no WDDM object and therefore no WddmStop restore.
     if (!device->PostDisplayStopAttempted) {

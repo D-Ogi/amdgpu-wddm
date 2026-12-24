@@ -541,6 +541,8 @@ Check 'paging-build-unmarked-failure' { & pwsh -NoProfile -File "$repo\driver\km
 # BD-235 Q3a: the journal's stamps pass a failed build's record, also when the OS reuses its buffer range.
 Check 'paging-journal' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_paging_journal.ps1" -Root $Workspace -Out "$Out\paging-journal" }
 Check 'paging-journal-stamp-failed' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_paging_journal.ps1" -Root $Workspace -Out "$Out\paging-journal-stamp-failed" -Mutation stamp-failed }
+Check 'paging-journal-stamp-fence-any-adapter' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_paging_journal.ps1" -Root $Workspace -Out "$Out\paging-journal-stamp-fence-any-adapter" -Mutation stamp-fence-any-adapter }
+Check 'paging-journal-stamp-seq-any-adapter' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_paging_journal.ps1" -Root $Workspace -Out "$Out\paging-journal-stamp-seq-any-adapter" -Mutation stamp-seq-any-adapter }
 # BD-235: no raw ring writer runs beside OS paging. The SDMA0 writers, their paths and the orders they need (with five
 # controls of its own), and the escapes admitted under FullWddm in both flavours, with a negative control.
 Check 'sdma0-writers' { & python -B "$repo\driver\kmd\test\check_sdma0_writers.py" --source "$repo\driver\kmd" }

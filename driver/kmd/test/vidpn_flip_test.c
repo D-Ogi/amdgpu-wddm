@@ -654,8 +654,8 @@ static NTSTATUS Flip(BC250_DEVICE *d,const DXGKARG_SETVIDPNSOURCEADDRESS *reques
     in_lock=1;status=Bc250WddmSetVidPnSourceAddress(d,request);in_lock=0;
     return status;
 }
-static void PagingJournalDestroy(ULONGLONG va,HANDLE h,ULONGLONG bytes,unsigned flags,ULONG pid,ULONG version,ULONGLONG gem)
-{(void)va;(void)h;(void)bytes;(void)flags;(void)pid;(void)version;(void)gem;++journaled;}
+static void PagingJournalDestroy(const void* adapter,ULONGLONG va,HANDLE h,ULONGLONG bytes,unsigned flags,ULONG pid,ULONG version,ULONGLONG gem)
+{(void)adapter;(void)va;(void)h;(void)bytes;(void)flags;(void)pid;(void)version;(void)gem;++journaled;}
 static void WddmFreeObject(BC250_WDDM_OBJECT *o){if(o)++freed;}
 #define PHYS(card) ((ULONGLONG)(card)+0x400000000ull)  /* the stub's translation of a card address */
 static unsigned checks_at_vblank;

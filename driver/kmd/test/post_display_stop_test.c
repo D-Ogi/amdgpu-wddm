@@ -234,9 +234,10 @@ static BOOLEAN HdmiLinkStop(BC250_DEVICE*d)
 static NTSTATUS HdmiLinkRelease(BC250_DEVICE*d)
 {(void)d;CHECK(model.hdmiStops==1 && model.restores==1 && model.unmaps==0);return model.hdmiResult;}
 static void SmuOwnerStop(BOARD_BLOCK*s){CHECK(s->BoardAllowed && model.dpm==1 && cpuStopped);model.smu++;}
-static unsigned interopStops;
+static unsigned interopStops, journalDetaches;
 /* KMD181: the interop session marker goes after WddmStop (DDI devices are gone), registry only. */
 static void InteropStop(BC250_DEVICE*d){(void)d;CHECK(model.smu==1);interopStops++;}
+static void PagingJournalDetachAdapter(const void*d){(void)d;CHECK(model.smu==1);journalDetaches++;}
 #define STOP_STUB(n) static void n(BC250_DEVICE*d){(void)d;CHECK(model.smu && model.restores==1);}
 STOP_STUB(IhStop)
 STOP_STUB(GfxPrepareStop)

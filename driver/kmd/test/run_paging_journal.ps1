@@ -3,9 +3,11 @@
 # Host test of the paging journal's fence and sequence stamps through paging_journal.c's own code (BD-235 Q3a). No lab
 # access. BC250_ROOT is the workspace root: the environment variable, else the parent directory of this repository.
 # generate_paging_journal_test.py extracts paging_journal.c without its #include lines; paging_journal_test.c gives it
-# the driver's record headers and mock kernel calls. One negative control (tools\quality\quick.ps1) edits the
-# extracted COPY, and the test must then fail by a FAIL line:
-#   -Mutation stamp-failed  the fence and sequence stamps take the record of a failed build.
+# the driver's record headers and mock kernel calls. Negative controls (tools\quality\quick.ps1) edit the extracted
+# COPY, and the test must then fail by a FAIL line:
+#   -Mutation stamp-failed             the fence and sequence stamps take the record of a failed build.
+#   -Mutation stamp-fence-any-adapter  PagingJournalStampFence ignores the per-slot adapter tag.
+#   -Mutation stamp-seq-any-adapter    PagingJournalStampSeq ignores the per-slot adapter tag.
 # The test is user-mode code: clang-cl 23.1.4 from the workspace toolchain, named by path, with no fallback.
 # The test runs without a window and without error dialogs, for at most -TimeoutSeconds; on the deadline it is
 # stopped and the run fails (host_native.ps1). Its output is kept in paging_journal_test.log, and a run counts only
@@ -17,7 +19,7 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [string]$Llvm = "$Root\toolchain\llvm-23.1.4-win64",
     [string]$SourceRoot = '',
-    [ValidateSet('none', 'stamp-failed')][string]$Mutation = 'none',
+    [ValidateSet('none', 'stamp-failed', 'stamp-fence-any-adapter', 'stamp-seq-any-adapter')][string]$Mutation = 'none',
     [ValidateRange(1, 600)][int]$TimeoutSeconds = 60
 )
 $ErrorActionPreference = 'Stop'
@@ -57,7 +59,11 @@ if ($Mutation -eq 'none') {
     exit 0
 }
 # Each control is pinned to the failures its rule change causes: another count means the control tests something else.
-$expected = @{ 'stamp-failed' = 7 }[$Mutation]
+$expected = @{
+    'stamp-failed'            = 7
+    'stamp-fence-any-adapter' = 6
+    'stamp-seq-any-adapter'   = 7
+}[$Mutation]
 if ($r.Code -ne 1 -or $r.Failures -ne $expected) { throw "negative control $Mutation : $($r.Failures) failures, $expected expected" }
 Write-Host "negative control $Mutation : the test failed as required ($expected failures)"
 exit 0

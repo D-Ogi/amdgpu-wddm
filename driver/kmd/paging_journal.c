@@ -11,12 +11,17 @@
 #include "paging_identity.h"
 
 BC250_PAGING_JOURNAL g_PagingJournal;
+// Internal per-slot adapter tag parallel to g_PagingJournal.Entry so multi-adapter systems with colliding GPU
+// paging-buffer VAs or SubmissionFenceId values never cross-stamp each other, while keeping g_PagingJournal's
+// on-wire / dump layout byte-identical (paging_journal.h).
+static ULONG_PTR g_PagingJournalAdapter[BC250_PAGING_JOURNAL_ENTRIES];
 static KSPIN_LOCK g_PagingJournalLock;
 static BOOLEAN g_PagingJournalReady;
 
 void PagingJournalInit(void)
 {
     RtlZeroMemory(&g_PagingJournal, sizeof(g_PagingJournal));
+    RtlZeroMemory(g_PagingJournalAdapter, sizeof(g_PagingJournalAdapter));
     KeInitializeSpinLock(&g_PagingJournalLock);
     g_PagingJournal.Magic = BC250_PAGING_JOURNAL_MAGIC;
     g_PagingJournal.Version = BC250_PAGING_JOURNAL_VERSION;
@@ -27,16 +32,19 @@ void PagingJournalInit(void)
 
 // The time is taken inside the lock, so that times rise with record indices (as GuardLog's do). A caller above
 // DISPATCH_LEVEL (none today) loses its record rather than the machine.
-static void PagingJournalCommit(_In_ const BC250_PAGING_JOURNAL_RECORD* Record)
+static void PagingJournalCommit(_In_opt_ const void* Adapter, _In_ const BC250_PAGING_JOURNAL_RECORD* Record)
 {
+    ULONGLONG index;
     BC250_PAGING_JOURNAL_RECORD* slot;
     KIRQL irql;
 
     if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL) return;
     KeAcquireSpinLock(&g_PagingJournalLock, &irql);
-    slot = &g_PagingJournal.Entry[g_PagingJournal.Next % BC250_PAGING_JOURNAL_ENTRIES];
+    index = g_PagingJournal.Next % BC250_PAGING_JOURNAL_ENTRIES;
+    slot = &g_PagingJournal.Entry[index];
     *slot = *Record;
     slot->Time = KeQueryInterruptTime();
+    g_PagingJournalAdapter[index] = (ULONG_PTR)Adapter;
     g_PagingJournal.Next++;
     KeReleaseSpinLock(&g_PagingJournalLock, irql);
 }
@@ -56,8 +64,8 @@ static BOOLEAN PagingJournalBuiltIntoBuffer(ULONG Kind)
 // Va is what the slice's first entry maps: FirstPteVirtualAddress is the request's first entry (d3dkmddi.h,
 // WDDM 2.0), and a level-L entry of this driver's 512-entry tables (BC250_WDDM_PTES_PER_LEVEL) spans
 // 4 KiB << (9 * L). Valid counts the Windows Valid bits of the slice; the others zero their entries.
-void PagingJournalUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG SliceStart, ULONG SliceCount,
-                         ULONGLONG Dma, BOOLEAN Cpu)
+void PagingJournalUpdate(_In_opt_ const void* Adapter, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+                         ULONG SliceStart, ULONG SliceCount, ULONGLONG Dma, BOOLEAN Cpu)
 {
     BC250_PAGING_JOURNAL_RECORD r;
     ULONG i, valid = 0, span, segments = 0, large = 0;
@@ -92,7 +100,7 @@ void PagingJournalUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Upda
     // record 245 needed (seq 604862 unmapped the faulting page). hProcess is VidMm's own handle for the
     // process whose address space this slice belongs to; the flag says the word is not an allocation handle.
     Bc250PjUpdateProcess(&r, (ULONGLONG)(ULONG_PTR)Update->hProcess);
-    PagingJournalCommit(&r);
+    PagingJournalCommit(Adapter, &r);
 }
 
 // Every other kind: a virtual fill or transfer (Va is the destination or source address, Bytes what the build
@@ -100,8 +108,8 @@ void PagingJournalUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Upda
 // (Va the UMD's requested address, Bytes the allocation's size). Failure is 0, or the status of a build that
 // failed after it wrote Bytes: the record keeps that prefix, takes BC250_PJ_FLAG_FAILED and the status in Index,
 // and no submission stamps it (BD-235: the fill that stopped after 2528 pages).
-void PagingJournalNote(ULONG Kind, ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes, ULONGLONG Dma, ULONG Flags,
-                       ULONG Failure)
+void PagingJournalNote(_In_opt_ const void* Adapter, ULONG Kind, ULONGLONG Va, _In_opt_ HANDLE Allocation,
+                       ULONGLONG Bytes, ULONGLONG Dma, ULONG Flags, ULONG Failure)
 {
     BC250_PAGING_JOURNAL_RECORD r;
 
@@ -116,14 +124,14 @@ void PagingJournalNote(ULONG Kind, ULONGLONG Va, _In_opt_ HANDLE Allocation, ULO
         r.Flags |= BC250_PJ_FLAG_FAILED;
         r.Index = Failure;
     }
-    PagingJournalCommit(&r);
+    PagingJournalCommit(Adapter, &r);
 }
 
 // DestroyAllocation, with the identity 245 needed and did not have: who called the destroy (a System worker
 // means VidMm deferred it; the application's own submit thread means the UMD released the memory itself), and
 // what CreateAllocation had kept about the allocation. Flags, Va and Bytes are PagingJournalNote's.
-void PagingJournalDestroy(ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes, ULONG Flags, ULONG Creator,
-                          ULONG BlobVersion, ULONGLONG GemFlags)
+void PagingJournalDestroy(_In_opt_ const void* Adapter, ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes,
+                          ULONG Flags, ULONG Creator, ULONG BlobVersion, ULONGLONG GemFlags)
 {
     BC250_PAGING_JOURNAL_RECORD r;
 
@@ -135,38 +143,41 @@ void PagingJournalDestroy(ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG By
     r.Offset = Bytes;
     Bc250PjDestroyIdentity(&r, HandleToULong(PsGetCurrentProcessId()), HandleToULong(PsGetCurrentThreadId()),
                            Creator, BlobVersion, GemFlags);
-    PagingJournalCommit(&r);
+    PagingJournalCommit(Adapter, &r);
 }
 
 // One record per GFX IB that reached the ring (gfx.c SubmitIbLocked, PASSIVE_LEVEL under GartLock). At a game's
 // submission rate this is the journal's busiest writer by far.
-void PagingJournalGfxSubmit(ULONG Seq, ULONG Fence, ULONGLONG Ib1, ULONGLONG Root, ULONGLONG Context, ULONG Node,
-                            ULONG Process, ULONG ContextFlags, ULONG Vmid)
+void PagingJournalGfxSubmit(_In_opt_ const void* Adapter, ULONG Seq, ULONG Fence, ULONGLONG Ib1, ULONGLONG Root,
+                            ULONGLONG Context, ULONG Node, ULONG Process, ULONG ContextFlags, ULONG Vmid)
 {
     BC250_PAGING_JOURNAL_RECORD r;
 
     RtlZeroMemory(&r, sizeof(r));
     Bc250PjGfxSubmit(&r, Seq, Fence, Ib1, Root, Context, Node, Process, ContextFlags, Vmid);
-    PagingJournalCommit(&r);
+    PagingJournalCommit(Adapter, &r);
 }
 
 // The OS submits the paging buffer the records were built into: DmaStart/DmaBytes is that submission's GPU
 // range (SubmitCommand's DmaBufferVirtualAddress and DmaBufferSize), Fence its SubmissionFenceId. Records built
-// into the range and not yet claimed take it. The walk runs backwards and stops at the first claimed record of
-// the same range, which is the previous submission of a reused buffer. A record of a failed build
-// (BC250_PJ_FLAG_FAILED) is never claimed: the OS submitted none of its words, and before BD-235 Q3a the next
-// submission of the same range took it, so a dump showed a prefix that never ran as submitted with that fence.
-// The walk passes it and goes on, because records built before it can still be unclaimed.
-void PagingJournalStampFence(ULONGLONG DmaStart, ULONG DmaBytes, ULONG Fence)
+// into the range for this Adapter and not yet claimed take it. The walk runs backwards and stops at the first
+// claimed record of the same Adapter and range, which is the previous submission of a reused buffer. A record
+// of a failed build (BC250_PJ_FLAG_FAILED) is never claimed: the OS submitted none of its words, and before
+// BD-235 Q3a the next submission of the same range took it, so a dump showed a prefix that never ran as submitted
+// with that fence. The walk passes it and goes on, because records built before it can still be unclaimed.
+void PagingJournalStampFence(_In_opt_ const void* Adapter, ULONGLONG DmaStart, ULONG DmaBytes, ULONG Fence)
 {
     ULONGLONG n, live;
     KIRQL irql;
 
-    if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL || DmaBytes == 0 || Fence == 0) return;
+    if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL || Adapter == NULL || DmaBytes == 0 || Fence == 0)
+        return;
     KeAcquireSpinLock(&g_PagingJournalLock, &irql);
     live = g_PagingJournal.Next < BC250_PAGING_JOURNAL_ENTRIES ? g_PagingJournal.Next : BC250_PAGING_JOURNAL_ENTRIES;
     for (n = 0; n < live; n++) {
-        BC250_PAGING_JOURNAL_RECORD* r = &g_PagingJournal.Entry[(g_PagingJournal.Next - 1 - n) % BC250_PAGING_JOURNAL_ENTRIES];
+        ULONGLONG index = (g_PagingJournal.Next - 1 - n) % BC250_PAGING_JOURNAL_ENTRIES;
+        BC250_PAGING_JOURNAL_RECORD* r = &g_PagingJournal.Entry[index];
+        if (g_PagingJournalAdapter[index] != (ULONG_PTR)Adapter) continue;
         if (!PagingJournalBuiltIntoBuffer(r->Kind)) continue;
         if (r->Flags & BC250_PJ_FLAG_FAILED) continue;
         if (r->Dma == 0 || r->Dma < DmaStart || r->Dma - DmaStart >= DmaBytes) continue;
@@ -176,19 +187,22 @@ void PagingJournalStampFence(ULONGLONG DmaStart, ULONG DmaBytes, ULONG Fence)
     KeReleaseSpinLock(&g_PagingJournalLock, irql);
 }
 
-// The paging submit gave the buffer that carries Fence its SDMA sequence (GfxSubmitPaging, under wddm->Lock at
-// DISPATCH_LEVEL). Same walk, which also passes a failed build's record; a resubmission of a preempted packet keeps
-// the first sequence recorded.
-void PagingJournalStampSeq(ULONG Fence, ULONG Seq)
+// The paging submit gave the buffer that carries Fence on this Adapter its SDMA sequence (GfxSubmitPaging,
+// under wddm->Lock at DISPATCH_LEVEL). Same walk, which also passes a failed build's record; a resubmission of
+// a preempted packet keeps the first sequence recorded.
+void PagingJournalStampSeq(_In_opt_ const void* Adapter, ULONG Fence, ULONG Seq)
 {
     ULONGLONG n, live;
     KIRQL irql;
 
-    if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL || Fence == 0 || Seq == 0) return;
+    if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL || Adapter == NULL || Fence == 0 || Seq == 0)
+        return;
     KeAcquireSpinLock(&g_PagingJournalLock, &irql);
     live = g_PagingJournal.Next < BC250_PAGING_JOURNAL_ENTRIES ? g_PagingJournal.Next : BC250_PAGING_JOURNAL_ENTRIES;
     for (n = 0; n < live; n++) {
-        BC250_PAGING_JOURNAL_RECORD* r = &g_PagingJournal.Entry[(g_PagingJournal.Next - 1 - n) % BC250_PAGING_JOURNAL_ENTRIES];
+        ULONGLONG index = (g_PagingJournal.Next - 1 - n) % BC250_PAGING_JOURNAL_ENTRIES;
+        BC250_PAGING_JOURNAL_RECORD* r = &g_PagingJournal.Entry[index];
+        if (g_PagingJournalAdapter[index] != (ULONG_PTR)Adapter) continue;
         if (!PagingJournalBuiltIntoBuffer(r->Kind)) continue;
         if (r->Flags & BC250_PJ_FLAG_FAILED) continue;
         if (r->Fence != Fence) continue;
@@ -226,4 +240,19 @@ ULONG PagingJournalRead(ULONGLONG From, _Out_writes_to_(Max, return) BC250_PAGIN
     *Total = total;
     KeReleaseSpinLock(&g_PagingJournalLock, irql);
     return count;
+}
+
+// Clear an adapter's per-slot tag on stop/remove so a restarted or re-added BC250_DEVICE at the same pool address
+// cannot stamp stale pre-stop records. The ring records themselves remain intact for dumps and live reads.
+void PagingJournalDetachAdapter(_In_opt_ const void* Adapter)
+{
+    ULONG i;
+    KIRQL irql;
+
+    if (!g_PagingJournalReady || KeGetCurrentIrql() > DISPATCH_LEVEL || Adapter == NULL) return;
+    KeAcquireSpinLock(&g_PagingJournalLock, &irql);
+    for (i = 0; i < BC250_PAGING_JOURNAL_ENTRIES; i++) {
+        if (g_PagingJournalAdapter[i] == (ULONG_PTR)Adapter) g_PagingJournalAdapter[i] = 0;
+    }
+    KeReleaseSpinLock(&g_PagingJournalLock, irql);
 }

@@ -3114,7 +3114,7 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
                     WddmRingGapEdgeLocked(wddm, BC250_WDDM_NODE_COPY, TRUE);  // C48: node 1's ring went busy
                     wddm->PagingHwSeq=seq;
                     wddm->PagingHwFence=job->Fence;
-                    PagingJournalStampSeq(job->Fence,seq);
+                    PagingJournalStampSeq(Device,job->Fence,seq);
                     // BD-114: node 1 gets the same budget as node 0. A paging copy is not the hang class of
                     // the two dumps, but its refusal path is the same one-way door to a 0x116, and the
                     // argument of 7.1 - a private watchdog must not undercut the OS's own - does not care
@@ -7805,7 +7805,7 @@ static NTSTATUS Bc250WddmDestroyAllocation(_In_ const HANDLE hAdapter,
     for (i = 0; i < pDestroyAllocation->NumAllocations; i++) {
         BC250_WDDM_OBJECT* object = WddmObject(pDestroyAllocation->pAllocationList[i], BC250_WDDM_MAGIC_ALLOCATION);
         if (object != NULL)
-            PagingJournalDestroy(object->UmdRequestedVa, pDestroyAllocation->pAllocationList[i],
+            PagingJournalDestroy(device, object->UmdRequestedVa, pDestroyAllocation->pAllocationList[i],
                                  object->UmdAlloc ? object->UmdBytes : object->Allocation.Size,
                                  object->UmdAlloc ? BC250_PJ_FLAG_UMD_ALLOCATION : 0u,
                                  object->CreatorProcessId, object->UmdBlobVersion, object->UmdGemFlags);
@@ -8974,7 +8974,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             InterlockedIncrement(&wddm->PagingFillsBuilt);
             InterlockedAdd64(&wddm->PagingBytesMoved,(LONG64)moved);
             InterlockedAdd64(&wddm->PagingFillBytes,(LONG64)moved);
-            PagingJournalNote(BC250_PJ_FILL,0,pBuildPagingBuffer->Fill.hAllocation,moved,
+            PagingJournalNote(hAdapter,BC250_PJ_FILL,0,pBuildPagingBuffer->Fill.hAllocation,moved,
                 WddmPagingBuildPosition(pBuildPagingBuffer),0,WddmPagingBuildFailure(status));
         }
         if (status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
@@ -8997,7 +8997,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             InterlockedIncrement(&wddm->PagingFillsBuilt);
             InterlockedAdd64(&wddm->PagingBytesMoved,(LONG64)moved);
             InterlockedAdd64(&wddm->PagingFillBytes,(LONG64)moved);
-            PagingJournalNote(BC250_PJ_VIRTUAL_FILL,pBuildPagingBuffer->FillVirtual.DestinationVirtualAddress,
+            PagingJournalNote(hAdapter,BC250_PJ_VIRTUAL_FILL,pBuildPagingBuffer->FillVirtual.DestinationVirtualAddress,
                 pBuildPagingBuffer->FillVirtual.hAllocation,moved,WddmPagingBuildPosition(pBuildPagingBuffer),0,
                 WddmPagingBuildFailure(status));
         }
@@ -9022,7 +9022,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             WddmCountTransfer(wddm,direction==DXGK_MEMORY_TRANSFER_LOCAL_TO_SYSTEM ? BC250WddmXferVirtualToSystem :
                 direction==DXGK_MEMORY_TRANSFER_SYSTEM_TO_LOCAL ? BC250WddmXferVirtualFromSystem :
                 BC250WddmXferVirtualOther,moved);
-            PagingJournalNote(BC250_PJ_VIRTUAL_TRANSFER,pBuildPagingBuffer->TransferVirtual.SourceVirtualAddress,
+            PagingJournalNote(hAdapter,BC250_PJ_VIRTUAL_TRANSFER,pBuildPagingBuffer->TransferVirtual.SourceVirtualAddress,
                 pBuildPagingBuffer->TransferVirtual.hAllocation,moved,WddmPagingBuildPosition(pBuildPagingBuffer),
                 pBuildPagingBuffer->TransferVirtual.TransferDirection==DXGK_MEMORY_TRANSFER_LOCAL_TO_SYSTEM ?
                     BC250_PJ_FLAG_TO_SYSTEM : 0u,WddmPagingBuildFailure(status));
@@ -9038,7 +9038,7 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             WddmCountTransfer(wddm,pBuildPagingBuffer->Transfer.Destination.SegmentId==0 ? BC250WddmXferPhysicalToSystem :
                 pBuildPagingBuffer->Transfer.Source.SegmentId==0 ? BC250WddmXferPhysicalFromSystem :
                 BC250WddmXferPhysicalOther,moved);
-            PagingJournalNote(BC250_PJ_TRANSFER,0,pBuildPagingBuffer->Transfer.hAllocation,moved,
+            PagingJournalNote(hAdapter,BC250_PJ_TRANSFER,0,pBuildPagingBuffer->Transfer.hAllocation,moved,
                 WddmPagingBuildPosition(pBuildPagingBuffer),0,WddmPagingBuildFailure(status));
         }
         if (status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
@@ -9063,8 +9063,8 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
                          (ULONG)pBuildPagingBuffer->UpdatePageTable.NumPageTableEntries,n);
             return status;
         }
-        PagingJournalUpdate(&pBuildPagingBuffer->UpdatePageTable,0,pBuildPagingBuffer->UpdatePageTable.NumPageTableEntries,
-                            0,TRUE);
+        PagingJournalUpdate(hAdapter,&pBuildPagingBuffer->UpdatePageTable,0,
+                            pBuildPagingBuffer->UpdatePageTable.NumPageTableEntries,0,TRUE);
         return STATUS_SUCCESS;
     }
 
@@ -9139,9 +9139,9 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
             if (!update) InterlockedAdd64(&wddm->PagingBytesMoved, (LONG64)(nextByte - startByte));
             // The journal's record of this slice, at the position the record header above bound it to.
             if (update)
-                PagingJournalUpdate(&pBuildPagingBuffer->UpdatePageTable,startByte,nextByte-startByte,
+                PagingJournalUpdate(hAdapter,&pBuildPagingBuffer->UpdatePageTable,startByte,nextByte-startByte,
                                     WddmPagingBuildPosition(pBuildPagingBuffer),FALSE);
-            else PagingJournalNote(BC250_PJ_FLUSH_TLB,0,NULL,0,WddmPagingBuildPosition(pBuildPagingBuffer),0,0);
+            else PagingJournalNote(hAdapter,BC250_PJ_FLUSH_TLB,0,NULL,0,WddmPagingBuildPosition(pBuildPagingBuffer),0,0);
         }
         pBuildPagingBuffer->MultipassOffset = nextByte;
         if (pagingStatus == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
@@ -9708,7 +9708,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
         pSubmitCommand->DmaBufferSize != 0 && KeGetCurrentIrql() <= APC_LEVEL)
     {
         // Before the submit: a submit that goes to the hardware at once stamps the sequence by this fence.
-        PagingJournalStampFence(pSubmitCommand->DmaBufferVirtualAddress,pSubmitCommand->DmaBufferSize,
+        PagingJournalStampFence(device,pSubmitCommand->DmaBufferVirtualAddress,pSubmitCommand->DmaBufferSize,
                                 pSubmitCommand->SubmissionFenceId);
         if (WddmSubmitPagingHardwareRoot(device,wddm,pSubmitCommand->pDmaBufferPrivateData,
                 pSubmitCommand->DmaBufferPrivateDataSize,pSubmitCommand->DmaBufferVirtualAddress,

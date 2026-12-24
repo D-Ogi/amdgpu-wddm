@@ -204,12 +204,13 @@ static BOOLEAN VidMmRootPhysical(const BC250_DEVICE* d, const ULONGLONG* Address
 static BOOLEAN VidMmTranslatePaging(BC250_DEVICE* d, ULONGLONG Root, ULONGLONG Va, ULONGLONG* Pa, BOOLEAN* System)
 { (void)d; (void)Root; (void)Va; *Pa = 0; *System = FALSE; return FALSE; }
 static NTSTATUS VidMmUpdatePageTable(BC250_DEVICE* d, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u) { (void)d; (void)u; ++vidmm_calls; return mock.vidmm; }
-static void PagingJournalUpdate(const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, ULONG Start, ULONG Count,
-                                ULONGLONG Dma, BOOLEAN Cpu)
-{ (void)u; (void)Dma; ++journal_updates; journal_start = Start; journal_count = Count; journal_cpu = Cpu; }
-static void PagingJournalNote(ULONG Kind, ULONGLONG Va, HANDLE Allocation, ULONGLONG Bytes, ULONGLONG Dma, ULONG Flags,
-                              ULONG Failure)
+static void PagingJournalUpdate(const void* Adapter, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, ULONG Start,
+                                ULONG Count, ULONGLONG Dma, BOOLEAN Cpu)
+{ CHECK(Adapter == &device_state); (void)u; (void)Dma; ++journal_updates; journal_start = Start; journal_count = Count; journal_cpu = Cpu; }
+static void PagingJournalNote(const void* Adapter, ULONG Kind, ULONGLONG Va, HANDLE Allocation, ULONGLONG Bytes,
+                              ULONGLONG Dma, ULONG Flags, ULONG Failure)
 {
+    CHECK(Adapter == &device_state);
     (void)Va; (void)Allocation; (void)Dma; (void)Flags;
     ++journal_notes; journal_kind = Kind; journal_bytes = Bytes; journal_failure = Failure;
 }

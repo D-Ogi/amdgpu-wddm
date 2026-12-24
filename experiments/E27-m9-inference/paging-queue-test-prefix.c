@@ -87,7 +87,7 @@ static long long InterlockedCompareExchange64(volatile long long*p,long long x,l
 {long long v=*p;if(v==c)*p=x;return v;}
 static void GuardLog(const char*f,...){(void)f;}
 /* KMD180 paging journal: the drain stamps each hardware submit's sequence; memory only, nothing to check here. */
-static void PagingJournalStampSeq(ULONG fence,ULONG seq){(void)fence;(void)seq;}
+static void PagingJournalStampSeq(const void* adapter,ULONG fence,ULONG seq){(void)adapter;(void)fence;(void)seq;}
 /* KMD172 progress recorders: sites must balance; the drain's own summary is kept for the quota checks. */
 static int progressOpen,quotaExits;
 static ULONG drainExit,drainRetired;

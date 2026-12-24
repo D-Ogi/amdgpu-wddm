@@ -1798,18 +1798,19 @@ NTSTATUS OpmQueryInterface(BC250_DEVICE* Device, PQUERY_INTERFACE QueryInterface
 // paging_journal.c: the ring of VidMm's paging operations (paging_journal.h, record kinds in bc250kmd_escape.h)
 struct _BC250_PAGING_JOURNAL_RECORD;
 void PagingJournalInit(void);
-void PagingJournalUpdate(_In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, ULONG SliceStart, ULONG SliceCount,
-                         ULONGLONG Dma, BOOLEAN Cpu);
-void PagingJournalNote(ULONG Kind, ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes, ULONGLONG Dma, ULONG Flags,
-                       ULONG Failure);
+void PagingJournalUpdate(_In_opt_ const void* Adapter, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
+                         ULONG SliceStart, ULONG SliceCount, ULONGLONG Dma, BOOLEAN Cpu);
+void PagingJournalNote(_In_opt_ const void* Adapter, ULONG Kind, ULONGLONG Va, _In_opt_ HANDLE Allocation,
+                       ULONGLONG Bytes, ULONGLONG Dma, ULONG Flags, ULONG Failure);
 // KMD193 (bsod-245 items 3 and 4): the destroy's own caller and the allocation's creator, and one record per
 // GFX IB that reached the ring. Same record layout; paging_identity.h packs the fields each kind left unused.
-void PagingJournalDestroy(ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes, ULONG Flags, ULONG Creator,
-                          ULONG BlobVersion, ULONGLONG GemFlags);
-void PagingJournalGfxSubmit(ULONG Seq, ULONG Fence, ULONGLONG Ib1, ULONGLONG Root, ULONGLONG Context, ULONG Node,
-                            ULONG Process, ULONG ContextFlags, ULONG Vmid);
-void PagingJournalStampFence(ULONGLONG DmaStart, ULONG DmaBytes, ULONG Fence);
-void PagingJournalStampSeq(ULONG Fence, ULONG Seq);
+void PagingJournalDestroy(_In_opt_ const void* Adapter, ULONGLONG Va, _In_opt_ HANDLE Allocation, ULONGLONG Bytes,
+                          ULONG Flags, ULONG Creator, ULONG BlobVersion, ULONGLONG GemFlags);
+void PagingJournalGfxSubmit(_In_opt_ const void* Adapter, ULONG Seq, ULONG Fence, ULONGLONG Ib1, ULONGLONG Root,
+                            ULONGLONG Context, ULONG Node, ULONG Process, ULONG ContextFlags, ULONG Vmid);
+void PagingJournalStampFence(_In_opt_ const void* Adapter, ULONGLONG DmaStart, ULONG DmaBytes, ULONG Fence);
+void PagingJournalStampSeq(_In_opt_ const void* Adapter, ULONG Fence, ULONG Seq);
+void PagingJournalDetachAdapter(_In_opt_ const void* Adapter);
 ULONG PagingJournalRead(ULONGLONG From, _Out_writes_to_(Max, return) struct _BC250_PAGING_JOURNAL_RECORD* Page, ULONG Max,
                         _Out_ ULONGLONG* Next, _Out_ ULONGLONG* Total, _Out_ ULONGLONG* Lost);
 

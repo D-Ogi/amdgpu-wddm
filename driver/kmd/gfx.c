@@ -2487,8 +2487,8 @@ static NTSTATUS SubmitIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_GFX*
     KeReleaseSpinLock(&Gfx->VmidLock, irql);
     if (VmidUsed != NULL) *VmidUsed = Vmid;
     if (Identity != NULL)
-        PagingJournalGfxSubmit(seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context, Identity->Node,
-                               Identity->ProcessId, Identity->ContextFlags, Vmid);
+        PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
+                               Identity->Node, Identity->ProcessId, Identity->ContextFlags, Vmid);
     DpmBusyBegin(&Device->Dpm);     // committed: the ring is busy from here (dpm.h)
     if (InterlockedIncrement(&Gfx->PipelineSamples) <= 16) {
         ULONG after = (ULONG)bc250_gfx_fence_read(Adev, BC250_SUBMIT_FENCE_SLOT);
@@ -2904,8 +2904,8 @@ static NTSTATUS SubmitComputeIbsLocked(_Inout_ BC250_DEVICE* Device, _Inout_ BC2
     KeReleaseSpinLock(&Gfx->VmidLock, irql);
     if (VmidUsed != NULL) *VmidUsed = vmid;
     if (Identity != NULL)
-        PagingJournalGfxSubmit(seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context, Identity->Node,
-                               Identity->ProcessId, Identity->ContextFlags, vmid);
+        PagingJournalGfxSubmit(Device, seq, Identity->Fence, firstGpuAddress, RootPhysical, Identity->Context,
+                               Identity->Node, Identity->ProcessId, Identity->ContextFlags, vmid);
     DpmBusyBegin(&Device->Dpm);
     if (InterlockedIncrement(&Gfx->ComputeSubmits) <= 4)
         GuardLog("gfx: compute queued seq%lu prior%lu vmid%lu claim%d", seq, previousSeq, vmid, decision.Claim);

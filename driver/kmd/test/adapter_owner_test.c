@@ -37,6 +37,8 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
 } BC250_DISPLAY_BRIDGE_OPS;
 typedef struct { unsigned DmaRemappingCapable; } BC250_DEVICE_PROFILE;
 static int Bc250DeviceProfileDmaRemappingCapable(const BC250_DEVICE_PROFILE* row) { return (row && row->DmaRemappingCapable) ? 1 : 0; }
+static int Bc250DisplayBackendAllowsDcn201(int backend) { (void)backend; return 1; }
+static int Bc250DeviceProfileHasCyanSkillfishMmio(const BC250_DEVICE_PROFILE* row) { (void)row; return 1; }
 typedef const wchar_t* PCWSTR;
 typedef struct _BC250_DEVICE {
  const BC250_DEVICE_PROFILE* Profile;
@@ -114,6 +116,7 @@ static void release(void* value) { InterlockedIncrement(&frees); free(value); }
 #define FanStop(...) touch()
 #define StartHealthRemove(...) touch()
 #define InteropRemove(...) touch()
+#define PagingJournalDetachAdapter(...) touch()
 #define DisplayUnmapFramebuffer(...) touch()
 #define IhRemove(...) touch()
 #define GuardLog(...) touch()

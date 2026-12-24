@@ -448,6 +448,18 @@
         "clang-host"
       ]
     },
+    "paging-journal-stamp-fence-any-adapter": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
+    },
+    "paging-journal-stamp-seq-any-adapter": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
+    },
     "sdma0-writers": {
       "inputs": [
         "host"

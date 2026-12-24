@@ -40,7 +40,7 @@ code+=extract('static void WddmGpuFencePagingCore(')+'\n'
 code+=extract('void WddmGpuFencePaging(')+'\n'
 # Exact stop-drain block; mocks do not claim hardware retirement.
 a=s.index('    while (wddm->PagingHead) {',s.index('void WddmStop('))
-b=s.index('    VidMmStop();',a)
+b=s.index('    VidMmStop(Device);',a)
 code+='static void TestStopDrain(BC250_WDDM* wddm) {\n'+s[a:b]+'}\n'
 a=s.index('// Accept driver-built work')
 # KMD172 split the watchdog DPC into its body and a wrapper that records the site.
