@@ -91,12 +91,26 @@ int main(void)
         CHECK(amdgpu_ring_alloc(&ring,963)==0 && ring.wptr==0x40000000ull && ring.wptr_old==0x40000000ull &&
               ring.count_dw==976 && memory[0x6d0]==0 && memory[0x7ff]==0 && memory[0x6cf]==0x5a5a5a5au &&
               memory[0]==0x5a5a5a5au);
-        // A reservation that ends exactly at the boundary, and the lab control with the rule off: no pad.
+        // A reservation that ends exactly at the boundary, and the per-device lab control with the rule off: no pad.
         ring.wptr=0x40000000ull-16;
         CHECK(bc250_ring_boundary_pad_size(&ring,16)==0 && amdgpu_ring_alloc(&ring,16)==0 && ring.wptr==0x40000000ull-16);
-        ring.wptr=0x3ffffed0ull; bc250_ring_boundary_pad=0;
-        CHECK(amdgpu_ring_alloc(&ring,963)==0 && ring.wptr==0x3ffffed0ull);
-        bc250_ring_boundary_pad=1;
+        {
+            struct amdgpu_device adev2;
+            struct amdgpu_ring ring2 = ring;
+            memset(&adev2,0,sizeof(adev2));
+            ring2.adev=&adev2;
+            ring.wptr=0x3ffffed0ull; ring2.wptr=0x3ffffed0ull;
+            adev.ring_boundary_pad_disabled=1;
+            // Disabling padding on adapter 1 must not affect adapter 2.
+            CHECK(bc250_ring_boundary_pad_size(&ring,963)==0);
+            CHECK(bc250_ring_boundary_pad_size(&ring2,963)==304);
+            CHECK(amdgpu_ring_alloc(&ring,963)==0 && ring.wptr==0x3ffffed0ull);
+            adev.ring_boundary_pad_disabled=0;
+            CHECK(bc250_ring_boundary_pad_size(&ring,963)==304);
+            // Standalone ring with NULL adev keeps boundary padding enabled by default.
+            ring2.adev=NULL;
+            CHECK(bc250_ring_boundary_pad_size(&ring2,963)==304);
+        }
         // A CP ring (256-dword slots) with a two-slot request across 2^32 dwords: one slot of NOPs, then the request.
         // With the read pointer tracked, the pad and the request need room together; the refusal changes nothing.
         ring.funcs=&funcs; ring.track_rptr=true; ring.max_dw=2048;

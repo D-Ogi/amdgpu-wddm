@@ -1,7 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
- [ValidateSet('none','row','admission','validate-rollback','cleanup','poison','bootmark')][string]$Mutation='none')
+ [ValidateSet('none','row','admission','validate-rollback','cleanup','poison','bootmark','multi-duplicate','multi-limit')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -40,8 +40,10 @@ switch($Mutation) {
   $actual=$actual.Remove($at,$old.Length).Insert($at,'(void)0;')
  }
  'cleanup' {$actual=$actual.Replace('if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_SUCCESS;', 'if (!device) return STATUS_SUCCESS;')}
- 'poison' {$owner=$owner.Replace('uncertain ? &AdapterPoison : NULL','(uncertain && 0) ? &AdapterPoison : NULL')}
+ 'poison' {$owner=$owner.Replace('if (uncertain)','if (uncertain && AdapterPoisoned < 0)')}
  'bootmark' {$actual=$actual.Replace('if (device->GpuStopUnconfirmed) GuardMarkStopUnconfirmed();','(void)0;')}
+ 'multi-duplicate' {$owner=$owner.Replace('if (cur == identity) {','if (cur == NULL && identity == NULL) {')}
+ 'multi-limit' {$owner=$owner.Replace('if (live < limit && freeSlot < BC250_ADAPTER_OWNER_SLOTS) {','if (live < (limit == 1u ? 1u : BC250_ADAPTER_OWNER_SLOTS) && freeSlot < BC250_ADAPTER_OWNER_SLOTS) {')}
 }
 $template=Get-Content -Raw "$PSScriptRoot/adapter_owner_test.c"
 Set-Content -Encoding ascii "$Out/actual.c" $template.Replace('/* ACTUAL_OWNER */',$owner).Replace('/* ACTUAL_PNP */',$actual)

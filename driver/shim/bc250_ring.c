@@ -43,15 +43,14 @@ int bc250_ring_has_space(const struct amdgpu_ring *ring, unsigned int ndw)
  * amdgpu_ring.c at v6.18 pad only to align_mask + 1), and it keeps long payloads in IBs, so its ring
  * packets are short. A CP ring's reservations are 256-dword slots on 256-dword boundaries and its
  * runtime frames are under 256 dwords, so there this rule can only act on a longer request.
- * bc250_ring_boundary_pad is 1 except in a lab control run (the lab KMD's PagingBoundaryMode 0). */
-int bc250_ring_boundary_pad = 1;
-
+ * per-device adev->ring_boundary_pad_disabled is 0 (enabled) except in a lab control run (PagingBoundaryMode 0). */
 unsigned int bc250_ring_boundary_pad_size(const struct amdgpu_ring *ring, unsigned int ndw)
 {
 	u64 mask = ring->funcs->align_mask;
 	u64 end, next;
 
-	if (!bc250_ring_boundary_pad || ndw > (~0u - ring->funcs->align_mask)) return 0;
+	if ((ring->adev != NULL && ring->adev->ring_boundary_pad_disabled) ||
+	    ndw > (~0u - ring->funcs->align_mask)) return 0;
 	end = (ring->wptr + ndw + mask) & ~mask;
 	next = (ring->wptr | (BC250_RING_BOUNDARY_DW - 1)) + 1;
 	return end > next ? (unsigned int)(next - ring->wptr) : 0;

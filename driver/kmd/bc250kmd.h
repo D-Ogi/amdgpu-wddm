@@ -628,6 +628,9 @@ typedef struct _BC250_DEVICE {
     volatile LONG CalibrateFallbackLogged;
     volatile LONG MpoCapsCalls;
     volatile LONG TracedCalls[18];      // C_ASSERTed against TracedCount in wddm.c
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
+#endif
 } BC250_DEVICE;
 
 // The committed source size (modeset.c): the size of the surface the plane reads. Post's until a commit changes it;
@@ -937,8 +940,6 @@ ULONGLONG AccessAttempt(void);
 // Mark a completed report in the start recording that owns this attempt.
 BOOLEAN AccessInventorySaved(ULONGLONG Attempt);
 ULONGLONG GuardLabCommitPagingRingStart(void);
-extern unsigned long long bc250_sdma_lab_ring_start;    // shim/bc250_sdma.c, consumed at the SDMA0 bring-up
-extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 only in a lab control run
 #endif
 // BD-235: no ring reservation straddles ring byte 2^32 (bc250_ring.c; the paging submit pads and publishes first,
 // gfx.c GfxSdmaBoundaryLocked). 1 pad with NOPs up to the boundary, proven on unit A (arm-ringstart3 boot a1); 0 no

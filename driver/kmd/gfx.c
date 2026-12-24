@@ -344,7 +344,15 @@ static void GfxLabSdmaBringupReceipt(_Inout_ BC250_DEVICE* Device, _In_ struct a
 static int StageSdma(struct amdgpu_device* adev)
 {
     BC250_GFX* gfx = CONTAINING_RECORD(adev->backend, BC250_GFX, Sequence);
-    int result = bc250_sdma_hw_init(adev), i;
+    int result, i;
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    if (!gfx->Sequence.Plan && gfx->Sequence.Device->LabSdmaRingStart != 0) {
+        adev->sdma.lab_ring_start = gfx->Sequence.Device->LabSdmaRingStart;
+        gfx->Sequence.Device->LabSdmaRingStart = 0;
+    }
+#endif
+    result = bc250_sdma_hw_init(adev);
 
     // A faulted sequence executes nothing any more: two ring tests could only time out, with the GART lock held.
     if (result != 0 || gfx->Sequence.Plan || !NT_SUCCESS(gfx->Sequence.Fault)) return result;
@@ -428,6 +436,7 @@ static int SetUp(_Inout_ BC250_GFX* Gfx, _In_ struct amdgpu_device* Adev)
     // diagnostic replay keeps the E03 feature-mask policy for trace comparison.
     inputs.pp_gfxoff = !Gfx->Sequence.Device->FullWddm;
     GuardLog("gfx: RLC startup policy pp_gfxoff %u",(ULONG)inputs.pp_gfxoff);
+    Adev->ring_boundary_pad_disabled = (GuardPagingBoundaryMode() == 0) ? 1u : 0u;
     result = bc250_gfx_setup(Adev, &inputs);
     if (result != 0) return result;
     result = bc250_sdma_setup(Adev);
@@ -3985,7 +3994,7 @@ static void GfxLabSdmaReceiptAdev(_Inout_ BC250_DEVICE* Device, _In_ struct amdg
 // bring-up ring test of SDMA0 completed (Result 0) or failed.
 static void GfxLabSdmaBringupReceipt(_Inout_ BC250_DEVICE* Device, _In_ struct amdgpu_device* Adev, int Result)
 {
-    const struct bc250_sdma_lab_receipt* r = &bc250_sdma_lab_bringup;
+    const struct bc250_sdma_lab_receipt* r = &Adev->sdma.lab_bringup;
 
     GuardLog("lab: sdma0 receipt bring-up: requested 0x%llX applied 0x%llX refused %lu adopted %lu, bring-ups %lu",
              r->requested, r->applied, (ULONG)r->refused, (ULONG)r->adopted, (ULONG)r->bringups);

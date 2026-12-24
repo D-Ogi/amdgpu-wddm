@@ -315,14 +315,11 @@ static void bc250_sdma_ctx_switch_enable(struct amdgpu_device *adev, bool enable
  * bc250_ring.c keeps the dword convention of the CP rings and says so.
  * ------------------------------------------------------------------------------------------- */
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-u64 bc250_sdma_lab_ring_start;
-struct bc250_sdma_lab_receipt bc250_sdma_lab_bringup;
-
 /* BD-235 receipt: SDMA0's pointer registers and the two write-back slots after the bring-up writes. Sequential
  * reads. The rptr write-back slot is the one bc250_sdma_setup() cut out of wb_mem for instance 0. */
 static void bc250_sdma_lab_capture(struct amdgpu_device *adev, struct amdgpu_ring *ring)
 {
-	struct bc250_sdma_lab_receipt *r = &bc250_sdma_lab_bringup;
+	struct bc250_sdma_lab_receipt *r = &adev->sdma.lab_bringup;
 
 	r->rptr_lo = RREG32_SOC15_IP(GC, bc250_sdma_reg_offset(adev, 0u, mmSDMA0_GFX_RB_RPTR));
 	r->rptr_hi = RREG32_SOC15_IP(GC, bc250_sdma_reg_offset(adev, 0u, mmSDMA0_GFX_RB_RPTR_HI));
@@ -439,17 +436,17 @@ static int bc250_sdma_gfx_resume_instance(struct amdgpu_device *adev, int i, boo
 	 * slot below. It is consumed at the first look, applied or refused. A start must be a multiple of the ring
 	 * size, so the engine starts at ring offset 0 like a fresh ring, and of 8 bytes (the doorbell unit). */
 	if (i == 0 && !reset_transport) {
-		bc250_sdma_lab_bringup.requested = bc250_sdma_lab_ring_start;
-		bc250_sdma_lab_bringup.applied = 0;
-		bc250_sdma_lab_bringup.refused = 0;
-		bc250_sdma_lab_bringup.adopted = hw_wptr != 0;
+		adev->sdma.lab_bringup.requested = adev->sdma.lab_ring_start;
+		adev->sdma.lab_bringup.applied = 0;
+		adev->sdma.lab_bringup.refused = 0;
+		adev->sdma.lab_bringup.adopted = hw_wptr != 0;
 	}
-	if (i == 0 && !reset_transport && hw_wptr == 0 && bc250_sdma_lab_ring_start != 0) {
-		u64 start = bc250_sdma_lab_ring_start;
+	if (i == 0 && !reset_transport && hw_wptr == 0 && adev->sdma.lab_ring_start != 0) {
+		u64 start = adev->sdma.lab_ring_start;
 
-		bc250_sdma_lab_ring_start = 0;
+		adev->sdma.lab_ring_start = 0;
 		if ((start & 7u) != 0 || ring->ring_size == 0 || (start & ((u64)ring->ring_size - 1u)) != 0) {
-			bc250_sdma_lab_bringup.refused = 1;
+			adev->sdma.lab_bringup.refused = 1;
 			dev_err(adev->dev, "sdma0 lab ring start 0x%llX refused: not a multiple of the %u-byte ring\n",
 				start, ring->ring_size);
 		} else {
@@ -458,7 +455,7 @@ static int bc250_sdma_gfx_resume_instance(struct amdgpu_device *adev, int i, boo
 			WREG32_SOC15_IP(GC, bc250_sdma_reg_offset(adev, (u32)i, mmSDMA0_GFX_RB_WPTR), lower_32_bits(start));
 			WREG32_SOC15_IP(GC, bc250_sdma_reg_offset(adev, (u32)i, mmSDMA0_GFX_RB_WPTR_HI), upper_32_bits(start));
 			adopted = start;
-			bc250_sdma_lab_bringup.applied = start;
+			adev->sdma.lab_bringup.applied = start;
 			dev_info(adev->dev, "sdma0 lab ring start 0x%llX written (read and write pointer)\n", start);
 		}
 	}

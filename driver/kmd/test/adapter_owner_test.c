@@ -6,6 +6,10 @@
 #include <string.h>
 #include "adapter_owner.h"
 typedef void* PDEVICE_OBJECT;
+typedef UCHAR KIRQL;
+C_ASSERT(sizeof(KSPIN_LOCK) == sizeof(SRWLOCK));
+static void KeAcquireSpinLock(KSPIN_LOCK* lock, KIRQL* oldIrql) { *oldIrql = 0; AcquireSRWLockExclusive((PSRWLOCK)lock); }
+static void KeReleaseSpinLock(KSPIN_LOCK* lock, KIRQL oldIrql) { (void)oldIrql; ReleaseSRWLockExclusive((PSRWLOCK)lock); }
 #define NTSTATUS LONG
 #define STATUS_SUCCESS ((LONG)0)
 #define STATUS_DEVICE_BUSY ((LONG)-1)
@@ -240,12 +244,120 @@ int main(void) {
  CHECK(Bc250AddDevice(&pdoA,&b)==STATUS_DEVICE_BUSY); CHECK(touches==before);
  SetEvent(releaseGate);CHECK(WaitForSingleObject(threads[0],5000)==WAIT_OBJECT_0);
  CloseHandle(threads[0]);CloseHandle(enteredGate);CloseHandle(releaseGate);enteredGate=NULL;releaseGate=NULL;
- // Unconfirmed hardware retirement poisons the image, even after context free.
- CHECK(Bc250AddDevice(&pdoA,&a)==0);((BC250_DEVICE*)a)->StopDone=FALSE;retained=1;
+ // Multi-adapter table unlocked in host test (real hardware defaults to limit 1 until hardware gates pass).
+ CHECK(AdapterOwnerGetLimit()==1u && AdapterOwnerCount()==0u);
+ CHECK(AdapterOwnerSetLimit(0u)==1u && AdapterOwnerGetLimit()==1u);
+ CHECK(AdapterOwnerSetLimit(99u)==1u && AdapterOwnerGetLimit()==BC250_ADAPTER_OWNER_SLOTS);
+ {
+  int pdoMulti[BC250_ADAPTER_OWNER_SLOTS + 1];
+  void* ctxMulti[BC250_ADAPTER_OWNER_SLOTS + 1];
+  void* dupCtx=(void*)1;
+  LONG multiAllocs=allocations, multiFrees=frees;
+  HANDLE multiThreads[3]; RACER multiRacers[3]; HANDLE multiStart;
+  memset(ctxMulti,0,sizeof(ctxMulti));
+  // 2-adapter mode: pdoA and pdoB both admit cleanly, duplicate pdoA and 3rd pdoC are refused.
+  CHECK(AdapterOwnerSetLimit(2u)==BC250_ADAPTER_OWNER_SLOTS && AdapterOwnerGetLimit()==2u);
+  CHECK(Bc250AddDevice(&pdoMulti[0],&ctxMulti[0])==0);
+  CHECK(Bc250AddDevice(&pdoMulti[1],&ctxMulti[1])==0);
+  CHECK(AdapterOwnerCount()==2u && AdapterOwnerIs(&pdoMulti[0]) && AdapterOwnerIs(&pdoMulti[1]));
+  before=touches;
+  CHECK(Bc250AddDevice(&pdoMulti[0],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx && touches==before);
+  dupCtx=(void*)1;
+  CHECK(Bc250AddDevice(&pdoMulti[2],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx && touches==before);
+  // Removing adapter 0 frees one slot while adapter 1 remains owned; adapter 2 now admits cleanly.
+  CHECK(Bc250RemoveDevice(ctxMulti[0])==0);
+  CHECK(AdapterOwnerCount()==1u && !AdapterOwnerIs(&pdoMulti[0]) && AdapterOwnerIs(&pdoMulti[1]));
+  CHECK(Bc250AddDevice(&pdoMulti[2],&ctxMulti[2])==0);
+  CHECK(AdapterOwnerCount()==2u && AdapterOwnerIs(&pdoMulti[1]) && AdapterOwnerIs(&pdoMulti[2]));
+  CHECK(Bc250RemoveDevice(ctxMulti[1])==0 && Bc250RemoveDevice(ctxMulti[2])==0);
+  CHECK(AdapterOwnerCount()==0u);
+  // Concurrent 3-way AddDevice at limit 2 admits strictly 2 and refuses 1.
+  multiStart=CreateEventW(NULL,TRUE,FALSE,NULL); CHECK(multiStart!=NULL);
+  memset(multiRacers,0,sizeof(multiRacers));
+  for(i=0;i<3;++i){
+   multiRacers[i].pdo=&pdoMulti[i]; multiRacers[i].start=multiStart;
+   multiThreads[i]=CreateThread(NULL,0,add_thread,&multiRacers[i],0,NULL); CHECK(multiThreads[i]!=NULL);
+  }
+  SetEvent(multiStart); CHECK(WaitForMultipleObjects(3,multiThreads,TRUE,5000)==WAIT_OBJECT_0);
+  CHECK((multiRacers[0].status==0)+(multiRacers[1].status==0)+(multiRacers[2].status==0)==2);
+  for(i=0;i<3;++i){
+   CloseHandle(multiThreads[i]);
+   if(multiRacers[i].status==0){ CHECK(Bc250RemoveDevice(multiRacers[i].context)==0); }
+  }
+  CloseHandle(multiStart);
+  CHECK(AdapterOwnerCount()==0u);
+  // Full 8-slot capacity: 8 distinct PDOs claim, duplicate and 9th refuse, all 8 release cleanly.
+  CHECK(AdapterOwnerSetLimit(BC250_ADAPTER_OWNER_SLOTS)==2u);
+  for(i=0;i<BC250_ADAPTER_OWNER_SLOTS;++i){
+   CHECK(Bc250AddDevice(&pdoMulti[i],&ctxMulti[i])==0);
+   CHECK(AdapterOwnerIs(&pdoMulti[i]) && AdapterOwnerCount()==i+1u);
+  }
+  dupCtx=(void*)1;
+  CHECK(Bc250AddDevice(&pdoMulti[3],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx);
+  dupCtx=(void*)1;
+  CHECK(Bc250AddDevice(&pdoMulti[BC250_ADAPTER_OWNER_SLOTS],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx);
+  for(i=0;i<BC250_ADAPTER_OWNER_SLOTS;++i){ CHECK(Bc250RemoveDevice(ctxMulti[i])==0); }
+  CHECK(AdapterOwnerCount()==0u);
+  // Duplicate PDO is refused even when free slots remain (limit 8, only 1 claimed).
+  CHECK(Bc250AddDevice(&pdoMulti[0],&ctxMulti[0])==0);
+  dupCtx=(void*)1;
+  CHECK(Bc250AddDevice(&pdoMulti[0],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx && AdapterOwnerCount()==1u);
+  CHECK(Bc250RemoveDevice(ctxMulti[0])==0 && AdapterOwnerCount()==0u);
+  // Direct NULL / unknown-PDO release safety (never poisons) and same-PDO concurrent claim race at limit 2.
+  CHECK(AdapterOwnerClaim(NULL)==0 && AdapterOwnerIs(NULL)==0);
+  AdapterOwnerRelease(NULL,1);
+  AdapterOwnerRelease(&pdoMulti[0],1);
+  CHECK(AdapterOwnerSetLimit(2u)==BC250_ADAPTER_OWNER_SLOTS);
+  multiStart=CreateEventW(NULL,TRUE,FALSE,NULL); CHECK(multiStart!=NULL);
+  memset(multiRacers,0,sizeof(multiRacers));
+  for(i=0;i<2;++i){
+   multiRacers[i].pdo=&pdoMulti[0]; multiRacers[i].start=multiStart;
+   multiThreads[i]=CreateThread(NULL,0,add_thread,&multiRacers[i],0,NULL); CHECK(multiThreads[i]!=NULL);
+  }
+  SetEvent(multiStart); CHECK(WaitForMultipleObjects(2,multiThreads,TRUE,5000)==WAIT_OBJECT_0);
+  CHECK((multiRacers[0].status==0)+(multiRacers[1].status==0)==1);
+  CHECK(AdapterOwnerCount()==1u);
+  for(i=0;i<2;++i){
+   CloseHandle(multiThreads[i]);
+   if(multiRacers[i].status==0){ CHECK(Bc250RemoveDevice(multiRacers[i].context)==0); }
+  }
+  CloseHandle(multiStart);
+  // Already-released PDO passed to AdapterOwnerRelease(uncertain=1) must not poison future claims.
+  AdapterOwnerRelease(&pdoMulti[0],1);
+  // Lowering limit from 2 to 1 while 2 PDOs are live keeps both owned, refuses a 3rd, and releases cleanly.
+  CHECK(Bc250AddDevice(&pdoMulti[0],&ctxMulti[0])==0);
+  CHECK(Bc250AddDevice(&pdoMulti[1],&ctxMulti[1])==0);
+  CHECK(AdapterOwnerSetLimit(1u)==2u && AdapterOwnerCount()==2u);
+  CHECK(AdapterOwnerIs(&pdoMulti[0]) && AdapterOwnerIs(&pdoMulti[1]));
+  dupCtx=(void*)1;
+  CHECK(Bc250AddDevice(&pdoMulti[2],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx);
+  CHECK(Bc250RemoveDevice(ctxMulti[0])==0 && Bc250RemoveDevice(ctxMulti[1])==0 && AdapterOwnerCount()==0u);
+  CHECK((allocations - multiAllocs) == (frees - multiFrees));
+ }
+ // Unconfirmed hardware retirement poisons all new admission while letting an already-owned sibling finish teardown.
+ CHECK(AdapterOwnerSetLimit(2u)==1u);
+ { LONG pAllocs=allocations, pFrees=frees;
+ CHECK(Bc250AddDevice(&pdoA,&a)==0);
+ CHECK(Bc250AddDevice(&pdoB,&b)==0);
+ CHECK(AdapterOwnerCount()==2u);
+ ((BC250_DEVICE*)a)->StopDone=FALSE;retained=1;
  CHECK(bootMarks==0);
  CHECK(Bc250RemoveDevice(a)==0);before=touches;
  CHECK(bootMarks==1);       // the mark that a reloaded image's start reads (GuardStopUnconfirmedThisBoot)
+ CHECK(!AdapterOwnerIs(&pdoA) && AdapterOwnerIs(&pdoB) && AdapterOwnerCount()==1u);
+ { int pdoC; void* c=(void*)1;
+   CHECK(Bc250AddDevice(&pdoC,&c)==STATUS_DEVICE_BUSY);CHECK(!c && touches==before);
+   c=(void*)1;
+   CHECK(Bc250AddDevice(&pdoA,&c)==STATUS_DEVICE_BUSY);CHECK(!c && touches==before);
+ }
+ // Sibling pdoB is still owned and tears down cleanly; afterward even pdoB cannot re-claim.
+ retained=0;
+ CHECK(Bc250StopDevice(b)==0 && Bc250RemoveDevice(b)==0);
+ CHECK(!AdapterOwnerIs(&pdoB) && AdapterOwnerCount()==0u);
+ before=touches;
  CHECK(Bc250AddDevice(&pdoB,&b)==STATUS_DEVICE_BUSY);CHECK(!b && touches==before);
- CHECK(Bc250AddDevice(&pdoA,&b)==STATUS_DEVICE_BUSY);CHECK(!b && touches==before);
+ CHECK(AdapterOwnerSetLimit(1u)==2u);
+ CHECK((allocations - pAllocs) == (frees - pFrees));
+ }
  printf("%ld checks, %ld failures\n",checks,failures);return failures?1:0;
 }

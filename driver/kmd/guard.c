@@ -508,7 +508,6 @@ void GuardLabReadPagingRingStart(_In_ PDRIVER_OBJECT DriverObject)
         GuardLog("lab: paging boundary mode %lu read (read only; value %lu, 0x%08X): 0 none (control), else pad",
                  g_LabBoundaryMode, value, mode);
     }
-    bc250_ring_boundary_pad = g_LabBoundaryMode != 0;
     if (g_LabSeedRead == STATUS_OBJECT_NAME_NOT_FOUND) return;
     if (!NT_SUCCESS(g_LabSeedRead) || !NT_SUCCESS(nonce) || g_LabSeed == 0 || g_LabNonce == 0) {
         GuardLog("lab: paging ring start not used: seed 0x%llX (0x%08X), nonce 0x%llX (0x%08X); two nonzero REG_QWORDs "

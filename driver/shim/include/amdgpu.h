@@ -787,6 +787,21 @@ struct amdgpu_sdma_instance {
 	struct amdgpu_ring ring;
 };
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+/* Lab flavour only: per-device SDMA0 ring-start seed receipt captured during fresh bring-up. */
+struct bc250_sdma_lab_receipt {
+	u64 requested;		/* adev->sdma.lab_ring_start at this bring-up, 0 = absent */
+	u64 applied;		/* the value written to RPTR/RPTR_HI/WPTR/WPTR_HI, 0 = nothing written */
+	u32 refused;		/* 1: requested, but not a multiple of the ring size */
+	u32 adopted;		/* 1: the engine kept its pointers (hw_wptr != 0), the seed was not looked at */
+	u32 rptr_lo, rptr_hi, wptr_lo, wptr_hi;	/* SDMA0 GFX RB_RPTR(_HI) and RB_WPTR(_HI), read back */
+	u64 poll;		/* the WPTR poll slot, bytes */
+	u64 rptr_wb;		/* the RPTR write-back slot, bytes */
+	u64 sw_wptr_dw;		/* ring->wptr, dwords */
+	u32 bringups;		/* fresh SDMA0 bring-ups that filled this receipt */
+};
+#endif
+
 struct amdgpu_sdma {
 	struct amdgpu_sdma_instance instance[AMDGPU_MAX_SDMA_INSTANCES];
 	int num_instances;
@@ -800,6 +815,10 @@ struct amdgpu_sdma {
 	 * the CP ones, and for the same reason: an allocation the bring-up does not make cannot
 	 * move an address the bring-up programs into a register. */
 	struct bc250_mem fence_mem;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+	u64 lab_ring_start;
+	struct bc250_sdma_lab_receipt lab_bringup;
+#endif
 };
 
 /* [amdgpu] amdgpu.h: struct amdgpu_mem_scratch, the scratch page whose MC address becomes
@@ -847,6 +866,7 @@ struct amdgpu_device {
 	u64			dummy_page_addr;   /* DMA address of the dummy page (dma_addr_t upstream) */
 	u64			cg_flags;
 	uint32_t		usec_timeout;      /* budget of every poll loop, amdgpu's default is 100000 */
+	u8			ring_boundary_pad_disabled; /* 0 = boundary padding enabled (default); 1 = lab control off */
 
 	void			*backend;          /* the backend's own state, see bc250_shim.h */
 };
@@ -903,9 +923,8 @@ int  amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned int ndw);
 int  bc250_ring_has_space(const struct amdgpu_ring *ring, unsigned int ndw);
 /* [shim] BD-235 (bc250_ring.c): no ring reservation straddles a multiple of 2^30 dwords (ring byte
  * 2^32). The size of the NOP pad up to that boundary that a request of ndw dwords needs, 0 for none;
- * amdgpu_ring_alloc() inserts it. bc250_ring_boundary_pad 0 turns the rule off (a lab control). */
+ * amdgpu_ring_alloc() inserts it. adev->ring_boundary_pad_disabled != 0 turns the rule off per device (lab control). */
 #define BC250_RING_BOUNDARY_DW	(1ull << 30)
-extern int bc250_ring_boundary_pad;
 unsigned int bc250_ring_boundary_pad_size(const struct amdgpu_ring *ring, unsigned int ndw);
 int  bc250_ring_commit_prepare(struct amdgpu_ring *ring, u64 *wptr_out);
 void amdgpu_ring_commit(struct amdgpu_ring *ring);
