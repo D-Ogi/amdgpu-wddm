@@ -604,7 +604,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
  Check 'hw-limits' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits" }
  Check 'phoenix-header-contract' { & python -I -B "$repo\tools\quality\m2_phoenix_contract.py" --clang-cl "$Workspace\toolchain\llvm-23.1.4-win64\bin\clang-cl.exe" }
  Check 'hw-limits-controls' {
-     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard','vram-cap','iommu-limit','caps-family','dma-bits-44','remapped-skip-syslimit','native-virtual-iommu','phys-transfer-iommu','iommu-caps-gate','map-aperture2-refuse','vram-top-reserved','vram-tail-covers','clock-tsc-spread','clock-tsc-bounds','calibrate-clock-valid','mmio-cyan-start-gate','mmio-cyan-accessor','vram-cyan-guard','dcn201-direct-mmio-guard','aperture-addr-mask-44','vidmm-aperture-mask','gfx-aperture-guard')){
+     foreach($rule in @('bar2','rlc-v24','staging-overflow','submit-family','wddm-guard','vram-cap','iommu-limit','caps-family','dma-bits-44','remapped-skip-syslimit','native-virtual-iommu','phys-transfer-iommu','iommu-caps-gate','map-aperture2-refuse','vram-top-reserved','vram-tail-covers','clock-tsc-spread','clock-tsc-bounds','calibrate-clock-valid','mmio-cyan-start-gate','mmio-cyan-accessor','vram-cyan-guard','dcn201-direct-mmio-guard','aperture-addr-mask-44','vidmm-aperture-mask','gfx-aperture-guard','wddm-timeout-snapshot-guard','wddm-paging-timeout-guard','wddm-submit-progress-guard','wddm-adapter-sample-guard')){
          & pwsh -NoProfile -File "$repo\driver\kmd\test\run_hw_limits.ps1" -Root $Workspace -Out "$Out\hw-limits-controls\$rule" -Mutation $rule
          if($LASTEXITCODE -ne 0){ exit 1 }
      }
@@ -1242,6 +1242,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='adapter-reset-release-in-flight';s='driver\kmd\test\run_adapter_reset.ps1';a=@('-Root',$Workspace,'-ReleaseInFlight');Fails=$true}
   @{n='adapter-reset-qreset-after-witness';s='driver\kmd\test\run_adapter_reset.ps1';a=@('-Root',$Workspace,'-QueueResetAfterWitness');Fails=$true;Step='source checks'}
   @{n='adapter-reset-release-first';s='driver\kmd\test\run_adapter_reset.ps1';a=@('-Root',$Workspace,'-ReleaseBeforeBusyCheck');Fails=$true;Step='source checks'}
+  @{n='adapter-reset-no-profile-guard';s='driver\kmd\test\run_adapter_reset.ps1';a=@('-Root',$Workspace,'-NoResetProfileGuard');Fails=$true;Step='source checks'}
+  @{n='adapter-reset-no-engine-profile-guard';s='driver\kmd\test\run_adapter_reset.ps1';a=@('-Root',$Workspace,'-NoResetEngineProfileGuard');Fails=$true;Step='source checks'}
   @{n='kmd-queue-reset';s='driver\kmd\test\run_queue_reset.ps1';a=@('-Root',$Workspace)}
   @{n='kmd-queue-reset-any-vmid';s='driver\kmd\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-AnyVmidPasses');Fails=$true}
   @{n='kmd-queue-reset-stage-first';s='driver\kmd\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-StageBeforeKill');Fails=$true;Step='source checks'}

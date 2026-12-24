@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard', 'wddm-timeout-snapshot-guard', 'wddm-paging-timeout-guard', 'wddm-submit-progress-guard', 'wddm-adapter-sample-guard')]
     [string]$Mutation = 'none'
 )
 
@@ -464,6 +464,13 @@ Done:
 }
 "@
 
+$wddmDiagRaw = (Get-Content -Raw "$repo/driver/kmd/wddm.c").Replace("`r`n", "`n")
+$wddmTimeoutSlice = SliceBetween $wddmDiagRaw 'static void WddmTimeoutSnapshot(' 'static BOOLEAN WddmSubmitProgress('
+$wddmProgressFn = (Body "$repo/driver/kmd/wddm.c" 'WddmSubmitProgress') -join "`n"
+$wddmPagingTimeoutFn = (Body "$repo/driver/kmd/wddm.c" 'WddmPagingTimeoutSnapshot') -join "`n"
+$wddmAdapterSampleSlice = SliceBetween $wddmDiagRaw 'static const ULONG g_AdapterWitnessRegisters[BC250_ADAPTER_SAMPLE_REGISTERS] = {' 'static ULONG WddmAdapterKill('
+$wddmDiagProd = "$wddmTimeoutSlice`n$wddmProgressFn`n$wddmPagingTimeoutFn`n$wddmAdapterSampleSlice"
+
 switch ($Mutation) {
     'bar2' { $doorbellBar = Edit $doorbellBar 'Bc250DoorbellLengthValid(d->u.Memory.Length)' '(d->u.Memory.Length == BC250_DOORBELL_LENGTH)' }
     'rlc-v24' {
@@ -531,6 +538,18 @@ switch ($Mutation) {
         $apertureIommuProd = Edit $apertureIommuProd 'if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;' '(void)Device;'
         $apertureIommuProd = Edit $apertureIommuProd 'addrMask=Bc250ApertureValidAddrMask(Bc250DeviceProfileDmaAddressBits(Device->Profile));' 'addrMask=0x0000FFFFFFFFF000ull;'
     }
+    'wddm-timeout-snapshot-guard' {
+        $wddmDiagProd = Edit $wddmDiagProd "if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {`n        GuardLog(`"wddm: timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)`", Seq);" "if (!Device) {`n        GuardLog(`"wddm: timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)`", Seq);"
+    }
+    'wddm-paging-timeout-guard' {
+        $wddmDiagProd = Edit $wddmDiagProd "if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {`n        GuardLog(`"wddm: paging timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)`", Seq);" "if (!Device) {`n        GuardLog(`"wddm: paging timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)`", Seq);"
+    }
+    'wddm-submit-progress-guard' {
+        $wddmDiagProd = Edit $wddmDiagProd 'if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile))' 'if (Device == NULL)'
+    }
+    'wddm-adapter-sample-guard' {
+        $wddmDiagProd = Edit $wddmDiagProd 'if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return;' 'if (!Device) return;'
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -542,6 +561,7 @@ $template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
 $template = Edit $template '/* ACTUAL_CLOCK_TSC */' $clockTscProd
 $template = Edit $template '/* ACTUAL_CYAN_MMIO */' $cyanMmioProd
 $template = Edit $template '/* ACTUAL_APERTURE_IOMMU */' $apertureIommuProd
+$template = Edit $template '/* ACTUAL_WDDM_DIAG_GUARDS */' $wddmDiagProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)

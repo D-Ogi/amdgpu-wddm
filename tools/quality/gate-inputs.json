@@ -2167,6 +2167,16 @@
         "host"
       ]
     },
+    "adapter-reset-no-profile-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "adapter-reset-no-engine-profile-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
     "phoenix-header-contract": {
       "inputs": [
         "host",

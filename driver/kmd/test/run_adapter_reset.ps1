@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\adapter-reset",[switch]$LastSampleOnly,[switch]$IgnoreSdmaIdle,[switch]$PartialBegin,[switch]$CompleteNonEmptyWindow,[switch]$ReorderWitnessTable,[switch]$CommitBeforeWitness,[switch]$PlanIgnoresMode,[switch]$PlanResetsRetired,[switch]$ReleaseInFlight,[switch]$QueueResetAfterWitness,[switch]$ReleaseBeforeBusyCheck)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\adapter-reset",[switch]$LastSampleOnly,[switch]$IgnoreSdmaIdle,[switch]$PartialBegin,[switch]$CompleteNonEmptyWindow,[switch]$ReorderWitnessTable,[switch]$CommitBeforeWitness,[switch]$PlanIgnoresMode,[switch]$PlanResetsRetired,[switch]$ReleaseInFlight,[switch]$QueueResetAfterWitness,[switch]$ReleaseBeforeBusyCheck,[switch]$NoResetProfileGuard,[switch]$NoResetEngineProfileGuard)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -19,6 +19,8 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 #   -ReleaseInFlight         the commit releases the paging queue while a packet is still on SDMA0.
 #   -QueueResetAfterWitness  wddm.c runs the queue resets after the witnesses (the source check below).
 #   -ReleaseBeforeBusyCheck  wddm.c releases the paging queue before the busy refusal (the source check below).
+#   -NoResetProfileGuard        wddm.c Bc250WddmResetFromTimeout enters WddmAdapterReset without checking GC 10.1.3 profile.
+#   -NoResetEngineProfileGuard  wddm.c Bc250WddmResetEngine enters soft recovery without checking GC 10.1.3 profile.
 $header=Get-Content "$repo\driver\kmd\adapter_reset.h" -Raw
 if($LastSampleOnly){
     $live='    for (i = 0; i < count; i++) busy |= Bc250AdapterSampleBusy(&samples[i], sdmaRingInUse);'
@@ -57,11 +59,13 @@ if($ReleaseInFlight){
 }
 [IO.File]::WriteAllText((Join-Path $Out 'adapter_reset.h'),$header)
 
-# The source checks. The host model cannot compile wddm.c, so two of its properties are read from the text:
+# The source checks. The host model cannot compile wddm.c, so three of its properties are read from the text:
 #  1. g_AdapterWitnessRegisters names the registers in the order of the BC250_ADAPTER_REG_* indexes (the test's own
 #     table, whose offsets it checks against the read list, uses the same order).
 #  2. WddmAdapterReset computes the witnesses, refuses on a busy mask, and only then opens the window and returns
 #     TRUE. A success return before the witnesses would be a success without proof.
+#  3. Bc250WddmResetFromTimeout, Bc250WddmResetEngine, and WddmAdapterSample gate Cyan Skillfish recovery and witness
+#     MMIO behind Bc250DeviceProfileHasCyanSkillfishMmio so non-GC-10.1.3 profiles fail closed.
 # The test-start and test-end lines mark the source checks as a test step: a negative control that must fail here
 # names this step in tools\quality\quick.ps1 (Step), and gate_cache.py accepts only that failure (BD-237).
 Write-Output 'test-start: source checks'
@@ -100,6 +104,16 @@ if($ReleaseBeforeBusyCheck){
     $wddm=$wddm.Replace($live,'')
     $wddm=$wddm.Replace('    if (busy == 0 && Wddm->Stopping) busy |= BC250_ADAPTER_BUSY_STOPPING;',$live + "`n" + '    if (busy == 0 && Wddm->Stopping) busy |= BC250_ADAPTER_BUSY_STOPPING;')
 }
+if($NoResetProfileGuard){
+    $live="        Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) &&`n        WddmAdapterReset(device, wddm)) return STATUS_SUCCESS;"
+    if(!$wddm.Contains($live)){throw 'negative control: the ResetFromTimeout profile guard moved'}
+    $wddm=$wddm.Replace($live,"        WddmAdapterReset(device, wddm)) return STATUS_SUCCESS;")
+}
+if($NoResetEngineProfileGuard){
+    $live="        Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) &&`n        Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))"
+    if(!$wddm.Contains($live)){throw 'negative control: the ResetEngine profile guard moved'}
+    $wddm=$wddm.Replace($live,"        Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))")
+}
 $at=$wddm.IndexOf('static BOOLEAN WddmAdapterReset(')
 if($at -lt 0){Write-Output 'FAIL source check: WddmAdapterReset is not in wddm.c';Write-Output 'test-end: source checks exit 1';exit 1}
 $end=$wddm.IndexOf("`n}",$at)
@@ -113,6 +127,19 @@ foreach($s in $steps){
 }
 $first=$body.IndexOf('return TRUE;')
 if($first -ne $body.LastIndexOf('return TRUE;')){Write-Output 'FAIL source check: WddmAdapterReset has more than one success return (wddm.c)';Write-Output 'test-end: source checks exit 1';exit 1}
+# 3. Non-GC10.1.3 adapters must fail closed before entering Cyan Skillfish soft recovery, S1 reset, or witness MMIO.
+foreach($check in @(
+    @{fn='static NTSTATUS Bc250WddmResetFromTimeout('; guard='Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)'; target='WddmAdapterReset(device, wddm)'},
+    @{fn='static NTSTATUS Bc250WddmResetEngine('; guard='Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)'; target='Bc250SoftRecoveryWanted('},
+    @{fn='static void WddmAdapterSample('; guard='Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)'; target='MmioRead('}
+)){
+    $fnAt=$wddm.IndexOf($check.fn)
+    if($fnAt -lt 0){Write-Output "FAIL source check: $($check.fn) is not in wddm.c";Write-Output 'test-end: source checks exit 1';exit 1}
+    $fnBody=$wddm.Substring($fnAt,$wddm.IndexOf("`n}",$fnAt)-$fnAt)
+    $gAt=$fnBody.IndexOf($check.guard)
+    $tAt=$fnBody.IndexOf($check.target)
+    if($gAt -lt 0 -or $tAt -lt 0 -or $gAt -gt $tAt){Write-Output "FAIL source check: $($check.fn) lacks '$($check.guard)' before '$($check.target)' (wddm.c)";Write-Output 'test-end: source checks exit 1';exit 1}
+}
 Write-Output 'test-end: source checks exit 0'
 Copy-Item "$PSScriptRoot\adapter_reset_test.c" (Join-Path $Out 'adapter_reset_test.c') -Force
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

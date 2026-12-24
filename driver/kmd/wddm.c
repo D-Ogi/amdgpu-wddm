@@ -2126,6 +2126,10 @@ static void WddmTimeoutSnapshot(_Inout_ BC250_DEVICE* Device, ULONG Seq, UINT Fe
 
     C_ASSERT(RTL_NUMBER_OF(registers) == RTL_NUMBER_OF(values));
     C_ASSERT(RTL_NUMBER_OF(values) % 3 == 0);
+    if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        GuardLog("wddm: timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)", Seq);
+        return;
+    }
     if (!GfxWaveSampleBegin(Device)) {
         GuardLog("wddm: timeout seq %lu register snapshot skipped during wave capture", Seq);
         return;
@@ -2180,6 +2184,15 @@ static BOOLEAN WddmSubmitProgress(_Inout_ BC250_DEVICE* Device, _Out_ ULONGLONG*
     ULONGLONG token = BC250_SUBMIT_PROGRESS_SEED;
     ULONG value, i;
 
+    if (!Token) return FALSE;
+    *Token = 0;
+    if (!Device) return FALSE;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile))
+    {
+        if (GfxFenceObserved(Device, &value)) token = Bc250SubmitProgressMix(token, value);
+        *Token = token;
+        return TRUE;
+    }
     // No waiting in the DPC. Leave the previous watchdog observation unchanged
     // if the capture owns the bank; its cleanup restores the bank before release.
     if (!GfxWaveSampleBegin(Device)) return FALSE;
@@ -3213,6 +3226,10 @@ static void WddmPagingTimeoutSnapshot(_Inout_ BC250_DEVICE* Device, ULONG Seq, U
 
     C_ASSERT(RTL_NUMBER_OF(registers) == RTL_NUMBER_OF(values));
     C_ASSERT(RTL_NUMBER_OF(values) < 32);
+    if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        GuardLog("wddm: paging timeout seq %lu register snapshot skipped (non-GC10.1.3 profile)", Seq);
+        return;
+    }
     for (i = 0; i < RTL_NUMBER_OF(values); i++) {
         if (NT_SUCCESS(MmioRead(Device, registers[i].Offset, &values[i]))) valid |= 1ul << i;
         else values[i] = 0;
@@ -9933,7 +9950,9 @@ static void WddmAdapterSample(_In_ const BC250_DEVICE* Device, _Out_ BC250_ADAPT
     unsigned i;
     ULONG value;
 
+    if (!Sample) return;
     RtlZeroMemory(Sample, sizeof(*Sample));
+    if (!Device || !Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return;
     for (i = 0; i < BC250_ADAPTER_SAMPLE_REGISTERS; i++) {
         if (!NT_SUCCESS(MmioRead(Device, g_AdapterWitnessRegisters[i], &value))) continue;
         Sample->Value[i] = (unsigned)value;
@@ -10220,6 +10239,7 @@ static NTSTATUS Bc250WddmResetFromTimeout(_In_ const HANDLE hAdapter)
     BC250_WDDM* wddm=WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm,WddmDdiResetFromTimeout);
     if (device != NULL && wddm != NULL && wddm->AdapterRecovery != BC250_ADAPTER_RECOVERY_OFF &&
+        Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) &&
         WddmAdapterReset(device, wddm)) return STATUS_SUCCESS;
     if (device!=NULL) { StartHealthClose(device); GfxSubmitFail(device); GfxPagingSubmitFail(device); GfxComputeClose(device); }
     // Microsoft requires all GPU memory access stopped before a successful return.
@@ -10391,12 +10411,15 @@ static NTSTATUS Bc250WddmResetEngine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     BC250_WDDM* wddm = WddmOf(hAdapter);
     (void)WddmFirstCalls(wddm, WddmDdiResetEngine);
+    if (device == NULL || pResetEngine == NULL) return STATUS_INVALID_PARAMETER;
 
     // M15.12 stage 1 (docs/archive/design/hang-recovery.md), behind HangRecoveryMode, for the two IB nodes: node 0 (3D)
     // and node 2 (compute), each on its own ring, queue and fence. Node 1 (paging) is never soft-recovered: dxgkrnl
     // follows a successful paging-packet reset with an adapter-wide reset (TDR changes in Windows 8, step 9), which
     // on this part is the 0x116 path anyway, and the hang class never involves node 1.
-    if (wddm != NULL && Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))
+    if (wddm != NULL &&
+        Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) &&
+        Bc250SoftRecoveryWanted(wddm->HangRecoveryMode, pResetEngine->NodeOrdinal))
     {
         const BC250_GFX_COMPLETION* head;
         const BC250_GFX_COMPLETION* tail;

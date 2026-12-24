@@ -26,6 +26,9 @@
 #include "paging_aperture_state.h"
 #include "umd_submit_guard.h"
 #include "umd_caps_dispatch.h"
+#include "adapter_reset.h"
+#include "ih_fault.h"
+#include "submit_watchdog.h"
 typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
 #define BC250_REGS_WITH_TABLES
 #include "regs.generated.h"
@@ -1362,6 +1365,109 @@ static void TestWddm29ApertureAndGfxGuards(void)
     CHECK(ProductionGfxApertureMdlAddrCheck(&dev48, 0x0001000000000000ull) == 0);
 }
 
+/* ---- 12. Spliced production WDDM GC 10.1.3 timeout/watchdog/witness diagnostic guards ------------------------ */
+static unsigned diagMmioReads, diagWaveBegins, diagWaveEnds, diagVmidReports, diagPagingSlotCalls;
+static ULONG diagObservedFence = 0x100u;
+static BOOLEAN diagObservedValid = TRUE;
+static NTSTATUS DiagMockMmioRead(const BC250_DEVICE* Device, ULONG Offset, ULONG* Value)
+{
+    (void)Device;
+    diagMmioReads++;
+    *Value = Offset ^ 0xA5A50000u;
+    return STATUS_SUCCESS;
+}
+static BOOLEAN GfxWaveSampleBegin(BC250_DEVICE* Device) { (void)Device; diagWaveBegins++; return TRUE; }
+static void GfxWaveSampleEnd(BC250_DEVICE* Device) { (void)Device; diagWaveEnds++; }
+static BOOLEAN GfxFenceObserved(const BC250_DEVICE* Device, ULONG* Value)
+{
+    (void)Device;
+    if (!diagObservedValid) return FALSE;
+    *Value = diagObservedFence;
+    return TRUE;
+}
+static void GfxVmidReport(const BC250_DEVICE* Device, const char* Tag, ULONG Vmid)
+{ (void)Device; (void)Tag; (void)Vmid; diagVmidReports++; }
+static BOOLEAN GfxPagingSlots(const BC250_DEVICE* Device, ULONG* Fence, ULONG* Marker)
+{ (void)Device; diagPagingSlotCalls++; *Fence = 1u; *Marker = 2u; return TRUE; }
+#define MmioRead DiagMockMmioRead
+/* ACTUAL_WDDM_DIAG_GUARDS */
+#undef MmioRead
+
+static void TestWddmGc1013DiagGuards(void)
+{
+    static const BC250_DEVICE_PROFILE phx = {
+        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", "gc_11_0_1",
+        BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_NONE,
+        1u, 1u, 6u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
+        BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_TABLE, 44u, 1u
+    };
+    BC250_DEVICE cyanDev, phxDev, nullProfDev;
+    BC250_ADAPTER_SAMPLE sample;
+    ULONGLONG tok1 = 0, tok2 = 0, tokCyan = 0;
+
+    memset(&cyanDev, 0, sizeof(cyanDev));
+    memset(&phxDev, 0, sizeof(phxDev));
+    memset(&nullProfDev, 0, sizeof(nullProfDev));
+    cyanDev.Profile = &g_Bc250DeviceProfiles[0];
+    phxDev.Profile = &phx;
+
+    /* Cyan Skillfish (GC 10.1.3): all 4 diagnostic paths read their full Cyan Skillfish register sets. */
+    diagMmioReads = diagWaveBegins = diagWaveEnds = diagVmidReports = diagPagingSlotCalls = 0;
+    WddmTimeoutSnapshot(&cyanDev, 10u, 20u, 0u);
+    CHECK(diagMmioReads == 21u && diagWaveBegins == 1u && diagWaveEnds == 1u && diagVmidReports == 1u);
+
+    diagMmioReads = diagWaveBegins = diagWaveEnds = 0;
+    diagObservedValid = TRUE; diagObservedFence = 0x11u;
+    CHECK(WddmSubmitProgress(&cyanDev, &tokCyan) == TRUE && diagMmioReads == 5u && diagWaveBegins == 1u && diagWaveEnds == 1u);
+
+    diagMmioReads = diagPagingSlotCalls = 0;
+    WddmPagingTimeoutSnapshot(&cyanDev, 30u, 40u);
+    CHECK(diagMmioReads == 19u && diagPagingSlotCalls == 1u);
+
+    diagMmioReads = 0;
+    WddmAdapterSample(&cyanDev, &sample);
+    CHECK(diagMmioReads == BC250_ADAPTER_SAMPLE_REGISTERS && sample.Read == ((1u << BC250_ADAPTER_SAMPLE_REGISTERS) - 1u));
+
+    /* Phoenix (GC 11.0.1): zero Cyan Skillfish MmioRead / wave-sample calls across all 4 paths. */
+    diagMmioReads = diagWaveBegins = diagWaveEnds = diagVmidReports = diagPagingSlotCalls = 0;
+    WddmTimeoutSnapshot(&phxDev, 11u, 21u, 0u);
+    CHECK(diagMmioReads == 0u && diagWaveBegins == 0u && diagWaveEnds == 0u && diagVmidReports == 0u);
+
+    WddmPagingTimeoutSnapshot(&phxDev, 31u, 41u);
+    CHECK(diagMmioReads == 0u && diagPagingSlotCalls == 0u);
+
+    /* WddmSubmitProgress on Phoenix still tracks GfxFenceObserved changes without reading Cyan Skillfish CP regs. */
+    diagObservedValid = TRUE; diagObservedFence = 0x22u;
+    CHECK(WddmSubmitProgress(&phxDev, &tok1) == TRUE && diagMmioReads == 0u && diagWaveBegins == 0u && diagWaveEnds == 0u);
+    diagObservedFence = 0x23u;
+    CHECK(WddmSubmitProgress(&phxDev, &tok2) == TRUE && tok2 != tok1 && diagMmioReads == 0u);
+
+    /* WddmAdapterSample on Phoenix leaves sample.Read == 0 (fail-closed unproven) with 0 MmioRead calls. */
+    memset(&sample, 0xCC, sizeof(sample));
+    WddmAdapterSample(&phxDev, &sample);
+    CHECK(diagMmioReads == 0u && sample.Read == 0u && sample.Value[0] == 0u);
+
+    /* NULL profile and NULL device / Token fail closed cleanly. */
+    diagMmioReads = diagWaveBegins = diagWaveEnds = 0;
+    WddmTimeoutSnapshot(&nullProfDev, 12u, 22u, 0u);
+    WddmTimeoutSnapshot(NULL, 13u, 23u, 0u);
+    WddmPagingTimeoutSnapshot(&nullProfDev, 32u, 42u);
+    WddmPagingTimeoutSnapshot(NULL, 33u, 43u);
+    CHECK(diagMmioReads == 0u && diagWaveBegins == 0u && diagWaveEnds == 0u);
+    CHECK(WddmSubmitProgress(&nullProfDev, &tok1) == TRUE && diagMmioReads == 0u);
+    tok1 = 0xDEADBEEFull;
+    CHECK(WddmSubmitProgress(NULL, &tok1) == FALSE && tok1 == 0ull);
+    CHECK(WddmSubmitProgress(&cyanDev, NULL) == FALSE);
+    memset(&sample, 0xCC, sizeof(sample));
+    WddmAdapterSample(&nullProfDev, &sample);
+    CHECK(diagMmioReads == 0u && sample.Read == 0u);
+    memset(&sample, 0xCC, sizeof(sample));
+    WddmAdapterSample(NULL, &sample);
+    CHECK(diagMmioReads == 0u && sample.Read == 0u);
+    WddmAdapterSample(&cyanDev, NULL);
+    CHECK(diagMmioReads == 0u);
+}
+
 int main(void)
 {
     TestBar5();
@@ -1375,6 +1481,7 @@ int main(void)
     TestClockTscAndVramTopReserved();
     TestCyanSkillfishMmioGuards();
     TestWddm29ApertureAndGfxGuards();
+    TestWddmGc1013DiagGuards();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }
