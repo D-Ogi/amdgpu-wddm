@@ -1189,6 +1189,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='hang-recovery-no-fence-guard';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-IgnoreFenceGuard');Fails=$true}
   @{n='hang-recovery-any-vmid';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-IgnoreVmidGuard');Fails=$true}
   @{n='hang-recovery-shared-fence';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-SharedLastCompleted');Fails=$true}
+  @{n='phoenix-submit-bridge';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-submit-bridge-literal-wrap';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-UseLiteralWrap');Fails=$true}
+  @{n='phoenix-submit-bridge-skip-epoch';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-SkipEpochCheck');Fails=$true}
+  @{n='phoenix-submit-bridge-self-test-complete';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-CompleteOnSelfTest');Fails=$true}
+  @{n='phoenix-submit-bridge-paging-change';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-AllowPagingFenceChange');Fails=$true}
+  @{n='phoenix-submit-bridge-drop-early';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-DropEarlyEvidence');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}

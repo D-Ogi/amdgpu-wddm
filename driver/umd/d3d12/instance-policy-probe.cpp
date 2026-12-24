@@ -1,8 +1,9 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only probe of the adapter's instance policy: what the system answers for the policy value of the
-// BC-250's software key. No device, no ICD, no engine. Run under an external bounded process Job.
+// adapter's software key. No device, no ICD, no engine. Run under an external bounded process Job.
 #include "instance-policy.h"
+#include "probe-adapter-select.h"
 #include <dxgi1_4.h>
 #include <wrl/client.h>
 #include <cstdio>
@@ -13,18 +14,22 @@ template<class Function> Function system_entry(HMODULE module,const char* name) 
     static_assert(sizeof(entry)==sizeof(address));std::memcpy(&entry,&address,sizeof(entry));return entry;
 }
 }
-int wmain(int argc,wchar_t**) {
-    if(argc!=1){std::puts("instance-policy-probe; no arguments, no device, external watchdog required");return 2;}
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IDXGIFactory1> factory;if(FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))return 1;
-    LUID luid{};bool found=false;
-    for(UINT i=0;;++i){
-        ComPtr<IDXGIAdapter1> adapter;const HRESULT hr=factory->EnumAdapters1(i,&adapter);
-        if(hr==DXGI_ERROR_NOT_FOUND)break;if(FAILED(hr))return 1;
-        DXGI_ADAPTER_DESC1 desc{};if(FAILED(adapter->GetDesc1(&desc)))return 1;
-        if(desc.VendorId==0x1002 && desc.DeviceId==0x13fe){if(found)return 1;luid=desc.AdapterLuid;found=true;}
+int wmain(int argc,wchar_t** argv) {
+    if(argc==2 && !wcscmp(argv[1],L"--help")){
+        std::puts("instance-policy-probe [--device-id <hex>] [--luid <high:low>]; no device, external watchdog required");
+        return 0;
     }
-    if(!found){std::puts("BC-250 adapter not found");return 1;}
+    native12::probe::AdapterSelector selector{};
+    const wchar_t* pos[1]{};
+    int pos_count=0;
+    if(!native12::probe::parse_selector_args(argc,argv,selector,pos,0,pos_count) || pos_count!=0){
+        std::puts("instance-policy-probe [--device-id <hex>] [--luid <high:low>]; no device, external watchdog required");
+        return 2;
+    }
+    LUID luid{};UINT matched_device=0u;
+    if(!native12::probe::find_dxgi_adapter(selector,luid,&matched_device))return 1;
+    std::printf("selected adapter device_id=0x%04x luid=%08lx:%08lx\n",
+        matched_device,static_cast<unsigned long>(luid.HighPart),static_cast<unsigned long>(luid.LowPart));
     HMODULE gdi=LoadLibraryExW(L"gdi32.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);if(!gdi)return 1;
     const native12::MemoryPolicyKmt kmt{
         system_entry<PFND3DKMT_OPENADAPTERFROMLUID>(gdi,"D3DKMTOpenAdapterFromLuid"),

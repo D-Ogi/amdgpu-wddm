@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only adapter-policy probe; run under an external bounded process Job.
 #include "adapter-query-scope.h"
+#include "probe-adapter-select.h"
 #include "bc250_vkd3d_engine.h"
 #include <dxgi1_4.h>
 #include <d3d12.h>
@@ -13,22 +14,30 @@ HRESULT APIENTRY bind(void*,void*,VkQueue){++queue_calls;return E_NOTIMPL;}
 void APIENTRY unbind(void*,void*,VkQueue){++queue_calls;}
 }
 int wmain(int argc,wchar_t** argv) {
-    const bool sparse=argc==4 && !wcscmp(argv[3],L"sparse");
-    if(argc!=3 && !sparse){std::puts("adapter-caps-probe absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required");return argc==2 && !wcscmp(argv[1],L"--help")?0:2;}
-    for(int i=1;i<3;++i)if(wcslen(argv[i])<4 || argv[i][1]!=L':' || argv[i][2]!=L'\\')return 2;
-    using Microsoft::WRL::ComPtr;
-    ComPtr<IDXGIFactory1> factory;HRESULT hr=CreateDXGIFactory1(IID_PPV_ARGS(&factory));if(FAILED(hr))return 1;
-    LUID luid{};bool found=false;
-    for(UINT i=0;;++i){
-        ComPtr<IDXGIAdapter1> adapter;hr=factory->EnumAdapters1(i,&adapter);
-        if(hr==DXGI_ERROR_NOT_FOUND)break;if(FAILED(hr))return 1;
-        DXGI_ADAPTER_DESC1 desc{};if(FAILED(adapter->GetDesc1(&desc)))return 1;
-        if(desc.VendorId==0x1002 && desc.DeviceId==0x13fe){if(found)return 1;luid=desc.AdapterLuid;found=true;}
+    if(argc==2 && !wcscmp(argv[1],L"--help")){
+        std::puts("adapter-caps-probe [--device-id <hex>] [--luid <high:low>] absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required");
+        return 0;
     }
-    if(!found){std::puts("BC-250 adapter not found");return 1;}
+    native12::probe::AdapterSelector selector{};
+    const wchar_t* pos[3]{};
+    int pos_count=0;
+    if(!native12::probe::parse_selector_args(argc,argv,selector,pos,3,pos_count)){
+        std::puts("adapter-caps-probe [--device-id <hex>] [--luid <high:low>] absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required");
+        return 2;
+    }
+    const bool sparse=pos_count==3 && !wcscmp(pos[2],L"sparse");
+    if(pos_count!=2 && !sparse){
+        std::puts("adapter-caps-probe [--device-id <hex>] [--luid <high:low>] absolute-engine-DLL absolute-ICD-DLL [sparse]; no device, external watchdog required");
+        return 2;
+    }
+    for(int i=0;i<2;++i)if(wcslen(pos[i])<4 || pos[i][1]!=L':' || pos[i][2]!=L'\\')return 2;
+    LUID luid{};UINT matched_device=0u;
+    if(!native12::probe::find_dxgi_adapter(selector,luid,&matched_device))return 1;
+    std::printf("selected adapter device_id=0x%04x luid=%08lx:%08lx\n",
+        matched_device,static_cast<unsigned long>(luid.HighPart),static_cast<unsigned long>(luid.LowPart));
     constexpr DWORD flags=LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32;
-    HMODULE engine=LoadLibraryExW(argv[1],nullptr,flags);if(!engine)return 1;
-    HMODULE icd=LoadLibraryExW(argv[2],nullptr,flags);if(!icd){FreeLibrary(engine);return 1;}
+    HMODULE engine=LoadLibraryExW(pos[0],nullptr,flags);if(!engine)return 1;
+    HMODULE icd=LoadLibraryExW(pos[1],nullptr,flags);if(!icd){FreeLibrary(engine);return 1;}
     auto getter=reinterpret_cast<PFN_BC250_VKD3D_ENGINE_GET_FUNCS>(GetProcAddress(engine,BC250_VKD3D_ENGINE_GET_FUNCS_NAME));
     auto get=reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(icd,"vk_icdGetInstanceProcAddr"));
     BC250_VKD3D_ENGINE_FUNCS funcs{};funcs.Size=sizeof(funcs);
@@ -46,7 +55,7 @@ int wmain(int argc,wchar_t** argv) {
             {D3D12_FEATURE_FEATURE_LEVELS,sizeof(feature_levels),&feature_levels,E_UNEXPECTED,0},
             {D3D12_FEATURE_D3D12_OPTIONS,sizeof(options),&options,E_UNEXPECTED,0},
             {D3D12_FEATURE_D3D12_OPTIONS5,sizeof(options5),&options5,E_UNEXPECTED,0}};
-        hr=funcs.QueryAdapterCaps(&info,3,queries);
+        const HRESULT hr=funcs.QueryAdapterCaps(&info,3,queries);
         std::printf("QueryAdapterCaps hr=%08lx closed_without_device_callbacks=%u queue_calls=%u\n",static_cast<unsigned long>(hr),unsigned(scope.completed()),queue_calls);
         ok=SUCCEEDED(hr) && scope.completed() && !queue_calls;
         for(const auto& q:queries){std::printf("feature=%u hr=%08lx\n",q.Feature,static_cast<unsigned long>(q.Result));ok=ok&&SUCCEEDED(q.Result);}
