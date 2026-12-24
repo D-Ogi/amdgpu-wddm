@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The last step of the admission (ADR 0022): are the hardware blocks of this chip the ones that this driver has code
 // for? The firmware of the card leaves a list of them in video memory, the IP discovery table. This file copies the

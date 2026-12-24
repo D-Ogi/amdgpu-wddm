@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Shared GPU family manifest loader and positive board-identity checks (P007 section 12).
 # Windows PowerShell 5.1 syntax only (ASCII only, no ternary, no '??', no '&&').
 

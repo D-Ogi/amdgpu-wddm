@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // The recorder of hardware accesses (access_record.h). Lab flavour only: in the release flavour this file is empty.
 //
 // access_hook.h sends each access of the driver through a function here. The table of a lab image names the Access*

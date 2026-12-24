@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure-C KMD graphics-family admission guard for UMD context creation and virtual IB submission
  * (ADR 0022). Old user-mode clients may still emit GFX10 packets or HIP streams; the kernel

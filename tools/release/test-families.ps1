@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host unit and negative-control tests for tools/release/installer/families.ps1 and install.ps1 board gates.
 # Windows PowerShell 5.1 syntax only.

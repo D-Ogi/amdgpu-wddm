@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* access_hook.h - in the lab flavour, each kernel function that touches the hardware goes through access_record.c.
  *

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * driver/contract/bc250_umd_caps_phoenix.h - pure-C, WDK-free version-3 BC25 UMD caps

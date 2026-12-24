@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Per-adapter state store context (ADR 0022).
 // Kept free of WDK-only headers so kernel code and Win32 host tests share the exact layout.
 #pragma once

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of access_forms.py: each rule has a source that it accepts and one that it refuses."""
 import sys

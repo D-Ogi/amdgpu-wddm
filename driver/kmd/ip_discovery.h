@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* The IP discovery table of an AMD GPU: which hardware blocks the chip has, in which versions and at which register
  * bases. The firmware leaves the table near the end of video memory. AMD's own header has the layout

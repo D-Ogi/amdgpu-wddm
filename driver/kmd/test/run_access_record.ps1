@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The recorder of hardware accesses on the host: driver/kmd/access_record.c, access_record.h and access_hook.h, and the
 # writer of its files, GuardKeepBinary of driver/kmd/guard.c.
 #

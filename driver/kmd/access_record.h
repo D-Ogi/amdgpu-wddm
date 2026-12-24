@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* access_record.h - the record of every access to the hardware in one driver entry, and its file (lab flavour).
  *

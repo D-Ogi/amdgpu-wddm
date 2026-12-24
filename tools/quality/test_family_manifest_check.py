@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Unit and negative-control tests for tools/quality/family_manifest_check.py."""
 

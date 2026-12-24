@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure-C, WDK-free KMD graphics-family capability dispatch for DXGKQAITYPE_UMDRIVERPRIVATE
  * and per-device GPU timestamp counter frequency (ADR 0022).

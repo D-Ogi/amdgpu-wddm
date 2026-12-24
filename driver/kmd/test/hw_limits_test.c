@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test for hardware-format limits and family guards (ADR 0022):
  *   1. BAR5 register range power-of-two [512 KiB .. 16 MiB] (actual mmio.c HasRegisterRange + MmioFindRegisterBarEx).

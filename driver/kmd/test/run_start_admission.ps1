@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The admission that StartDevice makes, on the host: mmio.c MmioCheckResources and MmioFindRegisterBar, pnp.c PnpReadIdentity.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_start_admission.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]

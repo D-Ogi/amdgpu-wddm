@@ -1,3 +1,4 @@
+// Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Loads the declarative GPU family manifest (driver/families.json, embedded at build time)
 // so Inventory, BugReport, and startup diagnostics share one source of truth with the driver INF and installer.

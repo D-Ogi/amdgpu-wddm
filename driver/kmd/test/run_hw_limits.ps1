@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Host test of hardware-format limits and family guards (ADR 0022):
 #   - BAR5 register range (mmio.c HasRegisterRange + MmioFindRegisterBarEx)
 #   - BAR2 doorbell range (gpumem.c FindDoorbellBar)

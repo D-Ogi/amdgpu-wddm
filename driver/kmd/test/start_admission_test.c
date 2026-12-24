@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the admission that StartDevice makes (ADR 0022): the resources from Windows (mmio.c MmioCheckResources),
  * the identity of the function itself (pnp.c PnpReadIdentity), and the register BAR (mmio.c MmioFindRegisterBar). The

@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Pure-C, WDK-free hardware-format memory limit checks for VRAM aperture geometry and
  * VidMm host-address limits (ADR 0022).

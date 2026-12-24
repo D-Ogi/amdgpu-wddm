@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the recorder of hardware accesses: access_record.c, access_hook.h and the writer of its files in guard.c
  * with stand-ins for the kernel. The runner puts the real source in at ACTUAL_RECORDER and ACTUAL_WRITER. The stand-ins

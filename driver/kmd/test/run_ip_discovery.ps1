@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The reader of the IP discovery table on the host: driver/kmd/ip_discovery.c and ip_discovery.h.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_ip_discovery.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]

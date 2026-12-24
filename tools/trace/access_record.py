@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Reader of the hardware access recordings of a lab kernel driver (driver/kmd/access_record.h).
 

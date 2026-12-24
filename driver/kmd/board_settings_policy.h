@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Pure policy helpers for per-adapter state keying and board-gated defaults (ADR 0022).
 // Kept header-only and free of WDK/Win32 types so kernel and host tests share one source of truth.
 #pragma once

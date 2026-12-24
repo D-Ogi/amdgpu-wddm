@@ -1,3 +1,4 @@
+/* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /* Host test of the last step of the admission: driver/kmd/inventory.c with the real reader of the table
  * (ip_discovery.c) and the real register mapping of mmio.c. The stop of that mapping is here too.

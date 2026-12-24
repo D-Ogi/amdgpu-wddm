@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "e575da30fe169bf80f896bd827c63d05137180fd",
+ "head": "74c357c99678fa54c02b28eb591f0b530cbad138",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5570,
+  "ours": 5604,
   "mixed": 79,
   "foreign": 120
  },
@@ -2352,6 +2352,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/bc250_umd_caps_phoenix.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/bc250_umd_firmware.h": {
    "state": "tracked",
    "class": "ours",
@@ -2408,6 +2413,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/contract/test/phoenix_umd_caps_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/contract/test/record-pair-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -2454,6 +2464,11 @@
    "reason": "the notice and the grant of another author: * Copyright 2000 Precision Insight, Inc., Cedar Park, Texas."
   },
   "driver/contract/uapi-shim/drm.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/families.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -2564,6 +2579,21 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/README.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/access_hook.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/access_record.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/access_record.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -2714,6 +2744,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/board_provider.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/board_settings_policy.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3425,6 +3460,21 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/inventory.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/ip_discovery.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/ip_discovery.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/lab_gate.c": {
    "state": "tracked",
    "class": "ours",
@@ -3436,6 +3486,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/log_rate.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/memory_limits.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -3816,6 +3871,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/state_adapter.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/state_board.c": {
    "state": "tracked",
    "class": "ours",
@@ -3887,6 +3947,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/table_budget.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/access_record_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -4182,6 +4247,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/device_profile_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/device_rows.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -4651,6 +4721,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/hw_limits_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/hwinfo_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -4722,6 +4797,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/interop_policy_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/inventory_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/ip_discovery_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -4958,6 +5043,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/ring_gap_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_access_record.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5302,6 +5392,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_hw_limits.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_hwinfo.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -5318,6 +5413,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_interop_policy.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_inventory.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_ip_discovery.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5527,6 +5632,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_start_admission.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_start_health.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -5668,6 +5778,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/sink_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/start_admission_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5844,6 +5959,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/umd_caps.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/umd_caps_dispatch.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/umd_submit_guard.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -20869,6 +20994,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/access_forms.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/adl_page.py": {
    "state": "tracked",
    "class": "ours",
@@ -20980,6 +21110,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/escape_commands.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/family_manifest_check.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -21294,6 +21429,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/test_access_forms.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/test_archived_doc_paths.py": {
    "state": "tracked",
    "class": "ours",
@@ -21355,6 +21495,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_escape_commands.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_family_manifest_check.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -21711,6 +21856,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/installer/engine.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/installer/families.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22126,6 +22276,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test-engine-units.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test-families.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22705,12 +22860,22 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/trace/access_record.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/trace/extract_phase.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
   },
   "tools/trace/summarize_init.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/trace/test_access_record.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22891,6 +23056,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/src/DriverCard.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/src/DriverFamilies.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

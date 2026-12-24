@@ -1,3 +1,5 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # The last step of the admission on the host: driver/kmd/inventory.c, with ip_discovery.c and the mapping of mmio.c.
 #
 #   pwsh -NoProfile -File driver\kmd\test\run_inventory.ps1 -Root P:\BC-250 -Out <dir> [-Mutation <name>]

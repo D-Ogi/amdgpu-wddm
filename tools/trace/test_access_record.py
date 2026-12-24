@@ -1,3 +1,4 @@
+# Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 """Tests of access_record.py. Each rule of the reader has a recording that keeps it and one that breaks it."""
 import contextlib
