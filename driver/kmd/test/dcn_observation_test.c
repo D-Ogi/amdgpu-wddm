@@ -138,9 +138,12 @@ int main(void)
     CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_SUCCESS && line.ScanLine==600);
     // Non-DCN-2.01 display backends fail closed with STATUS_NOT_SUPPORTED and zero MMIO reads.
     {
-        unsigned reads_before = model.reads;
+        unsigned reads_before = model.reads, clock_before = clock_queries;
         d.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
         CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
+        CHECK(Bc250WddmGetScanLine(&d,&line)==STATUS_NOT_SUPPORTED && model.reads==reads_before && clock_queries==clock_before);
+        CHECK(Bc250WddmGetScanLine(NULL,&line)==STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmGetScanLine(&d,NULL)==STATUS_INVALID_PARAMETER);
         d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
         CHECK(DcnReadScanLine(&d,&line.InVerticalBlank,&line.ScanLine)==STATUS_NOT_SUPPORTED && model.reads==reads_before);
         d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;

@@ -38,6 +38,7 @@ static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG old = *p; *p = 
 #define STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE (-6L)
 #define STATUS_GRAPHICS_INVALID_VIDPN (-7L)
 #define STATUS_UNSUCCESSFUL (-8L)
+#define STATUS_NOT_SUPPORTED (-9L)
 /* d3dkmdt.h and d3dukmdt.h of the kit 10.0.26100.0. */
 #define D3DKMDT_VSS_OTHER 255u
 #define D3DDDI_VSSLO_PROGRESSIVE 1u
@@ -114,6 +115,7 @@ typedef struct {
     NTSTATUS (*pfnReleaseTargetModeSet)(void*,void*);
 } DXGK_VIDPN_INTERFACE;
 #include "dcn_caps.h"
+#include "display_backend.h"
 /* The fields of the device that the commit of the connector route reads or writes. */
 typedef struct _BC250_DEVICE {
     struct { NTSTATUS (*DxgkCbQueryVidPnInterface)(D3DKMDT_HVIDPN,unsigned,const DXGK_VIDPN_INTERFACE**); } Dxgk;
@@ -126,6 +128,7 @@ typedef struct _BC250_DEVICE {
     LONG CommitPowerOnly,CommitPowerCalls;
     ULONG CommittedSourceFormat,CommittedSourceWidth,CommittedSourceHeight,Rotation,PciId,WddmLevel;
     const BC250_DCN_CAPS* DcnCaps;
+    BC250_DISPLAY_BACKEND DisplayBackend;
 } BC250_DEVICE;
 #include "edid.h"
 #include "wire_format.h"
@@ -361,6 +364,7 @@ static void Reset(void)
     d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;d.FullWddm=1;d.ComposedSourceModes=1;d.DcnPlaneFormats=1;d.VidPnFlipEnabled=1;
     d.CommittedSourceFormat=21;d.CommittedSourceWidth=640;d.CommittedSourceHeight=480;d.Rotation=D3DKMDT_VPPR_IDENTITY;
     d.DcnCaps=&Bc250DcnCaps201;
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     call.hFunctionalVidPn=&vidpnHandle;
     sink.Generation=7;sink.Sink.Kind=1;sink.Sink.TargetCount=2;
     t[0].PixelClockKhz=148500;t[0].HActive=1920;t[0].HBlank=280;t[0].VActive=1080;t[0].VBlank=45;
@@ -873,6 +877,20 @@ int main(void)
             Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.ModeActive=TRUE;
             CHECK(DisplayPathCommit(&d,NULL,&in,1,&r)==STATUS_SUCCESS);
             CHECK(vpQueries==0 && !d.ModeActive && r.Outcome==BC250_PATH_UNCHANGED);
+            /* Render-only adapter: CommitVidPn accepts empty VidPN (NULL or 0 paths) and refuses >=1 path or missing interface; DisplayPathCommit refuses. */
+            Reset();d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.ModeActive=TRUE;vpPaths=1;
+            CHECK(Bc250CommitVidPn(&d,&call)==STATUS_NOT_SUPPORTED && !d.ModeActive && !linkCalls && vpQueries==1);
+            vpPaths=0;d.ModeActive=TRUE;
+            CHECK(Bc250CommitVidPn(&d,&call)==STATUS_SUCCESS && !d.ModeActive && !linkCalls && vpQueries==2);
+            d.Dxgk.DxgkCbQueryVidPnInterface=NULL;d.ModeActive=TRUE;
+            CHECK(Bc250CommitVidPn(&d,&call)==STATUS_NOT_SUPPORTED && !d.ModeActive && !linkCalls);
+            call.hFunctionalVidPn=NULL;d.ModeActive=TRUE;
+            CHECK(Bc250CommitVidPn(&d,&call)==STATUS_SUCCESS && !d.ModeActive && !linkCalls);
+            d.Dxgk.DxgkCbQueryVidPnInterface=VpQuery;
+            CHECK(Bc250CommitVidPn(NULL,&call)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250CommitVidPn(&d,NULL)==STATUS_INVALID_PARAMETER);
+            CHECK(DisplayPathCommit(&d,&vidpnHandle,&in,1,&r)==STATUS_NOT_SUPPORTED && r.Status==STATUS_NOT_SUPPORTED &&
+                  r.Outcome==BC250_PATH_REFUSED && r.Owner==BC250_PATH_OWNER_NONE && !linkCalls && vpQueries==2);
         }
     }
 

@@ -526,13 +526,32 @@ int main(void)
         CHECK((model.blank & OTG0_OTG_BLANK_CONTROL__OTG_BLANK_DATA_EN_MASK)!=0);}
         // Non-DCN-2.01 display backends fail closed with zero MMIO/sync calls.
         {
-            unsigned syncs_before=model.sync_calls, writes_before=model.writes;
+            unsigned syncs_before=model.sync_calls, writes_before=model.writes, arms_before=model.arms;
             BOOLEAN touched=TRUE;
+            DXGKARG_CONTROLINTERRUPT2 ctrl;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+            d.SourceVisible=FALSE;
+            w.VSyncEnabled=0;
+            w.VSyncArmed=0;
             CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);
             CHECK(DcnSetVisibility(&d,FALSE)==STATUS_NOT_SUPPORTED && model.writes==writes_before);
             CHECK(DcnBeginStartVisibility(&d,&touched)==STATUS_NOT_SUPPORTED && !touched && model.writes==writes_before);
             model.irq=1;CHECK(!DcnVsyncInterrupt(&d) && model.writes==writes_before);model.irq=0;
+            visible.VidPnSourceId=0;visible.Visible=TRUE;
+            connectorEnabled=TRUE;linkNeedsPowerOn=TRUE;
+            { unsigned lq_before=linkQueries;
+            CHECK(Bc250SetVidPnSourceVisibility(&d,&visible)==STATUS_INVALID_PARAMETER && !d.SourceVisible &&
+                  model.arms==arms_before && model.writes==writes_before && linkQueries==lq_before); }
+            connectorEnabled=FALSE;linkNeedsPowerOn=FALSE;
+            CHECK(Bc250SetVidPnSourceVisibility(NULL,&visible)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250SetVidPnSourceVisibility(&d,NULL)==STATUS_INVALID_PARAMETER);
+            WddmVSyncArm(&d,TRUE);
+            CHECK(model.arms==arms_before && !w.VSyncArmed);
+            CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_CRTC_VSYNC,TRUE)==STATUS_NOT_IMPLEMENTED && !w.VSyncEnabled && model.arms==arms_before);
+            CHECK(Bc250WddmControlInterrupt(&d,DXGK_INTERRUPT_DMA_COMPLETED,TRUE)==STATUS_SUCCESS);
+            memset(&ctrl,0,sizeof(ctrl));
+            ctrl.InterruptType=DXGK_INTERRUPT_CRTC_VSYNC;ctrl.CrtcVsyncState=DXGK_VSYNC_ENABLE;
+            CHECK(Bc250WddmControlInterrupt2(&d,ctrl)==STATUS_NOT_IMPLEMENTED && !w.VSyncEnabled && model.arms==arms_before);
             touched=TRUE;
             d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
             CHECK(DcnVsyncEnable(&d,TRUE)==STATUS_NOT_SUPPORTED && model.sync_calls==syncs_before && model.writes==writes_before);

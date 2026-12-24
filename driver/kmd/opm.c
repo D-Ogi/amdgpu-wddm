@@ -51,6 +51,7 @@ static NTSTATUS OpmRefused(PVOID MiniportDeviceContext, ULONG Kind)
     BOOLEAN first;
     NTSTATUS status;
 
+    if (device == NULL) return STATUS_INVALID_PARAMETER;
     ExAcquireFastMutex(&device->Opm.Lock);
     status = (NTSTATUS)OpmRefuse(&device->Opm.Outputs);
     first = OpmFirst(device, Kind);
@@ -92,6 +93,8 @@ static NTSTATUS OpmCreateProtectedOutput(PVOID MiniportDeviceContext, D3DDDI_VID
     NTSTATUS status;
     ULONG kind;
 
+    if (device == NULL || NewProtectedOutputHandle == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_GRAPHICS_OPM_NOT_SUPPORTED;
     ExAcquireFastMutex(&device->Opm.Lock);
     status = (NTSTATUS)OpmCreate(&device->Opm.Outputs, (unsigned)VidPnTargetId, BC250_CHILD_UID,
                                  (unsigned)NewVideoOutputSemantics, &handle);
@@ -161,6 +164,7 @@ static NTSTATUS OpmDestroyProtectedOutput(PVOID MiniportDeviceContext, HANDLE Pr
     BOOLEAN first = FALSE;
     NTSTATUS status;
 
+    if (device == NULL) return STATUS_INVALID_PARAMETER;
     ExAcquireFastMutex(&device->Opm.Lock);
     status = (NTSTATUS)OpmDestroy(&device->Opm.Outputs, (unsigned long long)(ULONG_PTR)ProtectedOutputHandle);
     if (!NT_SUCCESS(status)) first = OpmFirst(device, OPM_LOG_DESTROY_INVALID);
@@ -175,7 +179,11 @@ NTSTATUS OpmQueryInterface(BC250_DEVICE* Device, PQUERY_INTERFACE QueryInterface
     DXGK_OPM_INTERFACE* opm;
     OPM_OUTPUTS counts;
     BOOLEAN first;
-    NTSTATUS status = (NTSTATUS)OpmQueryInterfaceAnswer(QueryInterface->InterfaceType, &GUID_DEVINTERFACE_OPM,
+    NTSTATUS status;
+
+    if (Device == NULL || QueryInterface == NULL) return STATUS_NOT_SUPPORTED;
+    if (!Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    status = (NTSTATUS)OpmQueryInterfaceAnswer(QueryInterface->InterfaceType, &GUID_DEVINTERFACE_OPM,
         QueryInterface->Size, QueryInterface->Version, QueryInterface->Interface, sizeof(DXGK_OPM_INTERFACE),
         DXGK_OPM_INTERFACE_VERSION_1);
 

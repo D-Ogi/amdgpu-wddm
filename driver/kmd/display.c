@@ -1784,7 +1784,25 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
     SIZE_T paths = 0;
     NTSTATUS status;
 
+    if (device == NULL || IsSupportedVidPn == NULL) return STATUS_INVALID_PARAMETER;
     IsSupportedVidPn->IsVidPnSupported = FALSE;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend))
+    {
+        if (IsSupportedVidPn->hDesiredVidPn == NULL)
+        {
+            IsSupportedVidPn->IsVidPnSupported = TRUE;
+            return STATUS_SUCCESS;
+        }
+        if (device->Dxgk.DxgkCbQueryVidPnInterface == NULL) return STATUS_NOT_SUPPORTED;
+        status = device->Dxgk.DxgkCbQueryVidPnInterface(IsSupportedVidPn->hDesiredVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+        if (!NT_SUCCESS(status)) return status;
+        status = vidpn->pfnGetTopology(IsSupportedVidPn->hDesiredVidPn, &hTopology, &topology);
+        if (!NT_SUCCESS(status)) return status;
+        status = topology->pfnGetNumPaths(hTopology, &paths);
+        if (!NT_SUCCESS(status)) return status;
+        IsSupportedVidPn->IsVidPnSupported = (paths == 0) ? TRUE : FALSE;
+        return STATUS_SUCCESS;
+    }
     if (device->Modeset.InheritedFixed && !ConnectorIsEnabled(device)) {
         status = DisplayInheritedVidPn(device, IsSupportedVidPn->hDesiredVidPn, NULL, FALSE,
             &IsSupportedVidPn->IsVidPnSupported, 0u, NULL);
@@ -1869,6 +1887,8 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
     const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
     NTSTATUS status;
 
+    if (device == NULL || Enum == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (ConnectorIsEnabled(device)) {
         BOOLEAN supported;
         return ConnectorVidPn(device, Enum->hConstrainingVidPn, Enum, FALSE, &supported, 0u, NULL);
@@ -1990,19 +2010,25 @@ static void DisplayRetainVisibility(_Inout_ BC250_DEVICE* Device,
 static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG_SETVIDPNSOURCEVISIBILITY* Visibility)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    LONG call=InterlockedIncrement(&device->VisibilityCalls);
-    LONGLONG begin=KeQueryPerformanceCounter(NULL).QuadPart;
+    LONG call;
+    LONGLONG begin;
     NTSTATUS status=STATUS_SUCCESS;
+    BOOLEAN logged;
+
+    if (device == NULL || Visibility == NULL) return STATUS_INVALID_PARAMETER;
+    call=InterlockedIncrement(&device->VisibilityCalls);
+    begin=KeQueryPerformanceCounter(NULL).QuadPart;
     // The first 32 calls, every power of two, and a request that changes the state within the first 1024 calls.
     // BD-247: after a rotated commit dxgkrnl repeated FALSE past call 32, and a later TRUE was not in the log.
-    const BOOLEAN logged=call<=32 || (call&(call-1))==0 ||
+    logged=call<=32 || (call&(call-1))==0 ||
         (call<=1024 && (Visibility->Visible ? TRUE : FALSE)!=device->SourceVisible);
 
     // Normal PASSIVE_LEVEL visibility DDI only. The shared quiet restore helper
     // must remain usable at bugcheck without a logger, allocation or lock.
     if (logged) GuardLog("display visibility: call %ld source 0x%08X visible %u previous %u hardware %u blanked %u",
         call,Visibility->VidPnSourceId,Visibility->Visible,device->SourceVisible,device->VidPnFlipEnabled,device->DcnBlanked);
-    if (Visibility->VidPnSourceId != 0) status=STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) || Visibility->VidPnSourceId != 0)
+        status=STATUS_INVALID_PARAMETER;
     else if (device->DcnWriteEnabled || device->VidPnFlipEnabled ||
              InterlockedCompareExchange(&device->StartVisibilityPending,0,0)) {
         // BD-179: a confirmed OS TRUE is the only release of the startup hold, so the hardware request is
@@ -2028,7 +2054,7 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
         call,status,device->SourceVisible,device->DcnBlanked);
     // BD-195: visibility alone never programs a link. A visible source over a connected sink whose link is off means
     // that no commit has applied a mode since the plug. Logged past the 32-call bound, for the first 16 such calls.
-    if (Visibility->Visible && ConnectorIsEnabled(device)) {
+    if (NT_SUCCESS(status) && Visibility->Visible && ConnectorIsEnabled(device)) {
         BOOLEAN active = FALSE, connected = FALSE;
         if (ConnectorLinkNeedsPowerOn(device,&active,&connected) && InterlockedIncrement(&device->VisibilityLinkOff)<=16)
             GuardLog("display visibility: call %ld visible 1 with the link off and a sink connected, no commit applied",call);
@@ -2040,6 +2066,7 @@ NTSTATUS Bc250SetVidPnSourceVisibility(_In_ const HANDLE hAdapter, _In_ const DX
 {
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
     NTSTATUS status;
+    if (device == NULL || Visibility == NULL) return STATUS_INVALID_PARAMETER;
     StartHealthEnter(device);
     status=SetVisibilityCore(hAdapter,Visibility);
     if (NT_SUCCESS(status)) StartHealthVisibilityLocked(device,device->SourceVisible);
@@ -2297,7 +2324,9 @@ NTSTATUS DisplayPathCommit(_Inout_ BC250_DEVICE* Device, D3DKMDT_HVIDPN VidPnHan
     int hdr10 = 0;
     // The board has one source and one target, so one call has one path. Wire formats and color spaces beyond
     // 8-bit SDR are admitted only when the display IP Hdr10 gate is open and the dynamic connector owns the link.
-    if (Count != 1) status = STATUS_INVALID_PARAMETER;
+    if (Device == NULL || Paths == NULL || Results == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) status = STATUS_NOT_SUPPORTED;
+    else if (Count != 1) status = STATUS_INVALID_PARAMETER;
     else if (Paths->TargetId != BC250_CHILD_UID ||
              !Bc250PathWireDecode(Bc250DcnCapsHdr10(Device->DcnCaps),
                  Paths->WireFormat, Paths->OutputColorSpace, &wireBpc, &hdr10) ||
@@ -2339,6 +2368,24 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
     BC250_DEVICE* device=(BC250_DEVICE*)hAdapter;
     BC250_PATH_INPUT path;
     BC250_PATH_RESULT result;
+    if (device == NULL || Commit == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+        const DXGK_VIDPN_INTERFACE* vidpn = NULL;
+        D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
+        const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
+        SIZE_T paths = 0;
+        NTSTATUS status;
+        device->ModeActive = FALSE;
+        if (Commit->hFunctionalVidPn == NULL) return STATUS_SUCCESS;
+        if (device->Dxgk.DxgkCbQueryVidPnInterface == NULL) return STATUS_NOT_SUPPORTED;
+        status = device->Dxgk.DxgkCbQueryVidPnInterface(Commit->hFunctionalVidPn, DXGK_VIDPN_INTERFACE_VERSION_V1, &vidpn);
+        if (!NT_SUCCESS(status)) return status;
+        status = vidpn->pfnGetTopology(Commit->hFunctionalVidPn, &hTopology, &topology);
+        if (!NT_SUCCESS(status)) return status;
+        status = topology->pfnGetNumPaths(hTopology, &paths);
+        if (!NT_SUCCESS(status)) return status;
+        return paths == 0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+    }
     RtlZeroMemory(&path,sizeof(path));
     path.SourceId=(ULONG)Commit->AffectedVidPnSourceId;
     path.TargetId=BC250_CHILD_UID;
@@ -2351,9 +2398,13 @@ NTSTATUS Bc250CommitVidPn(_In_ const HANDLE hAdapter, _In_ const DXGKARG_COMMITV
 NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ const DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH* const Update)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    const D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling = Update->VidPnPresentPathInfo.ContentTransformation.Scaling;
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling;
     ULONG width, height, support, angle;
     NTSTATUS result;
+
+    if (device == NULL || Update == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    scaling = Update->VidPnPresentPathInfo.ContentTransformation.Scaling;
 
     if (ConnectorIsEnabled(device)) {
         BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
@@ -2412,6 +2463,8 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
     D3DKMDT_MONITOR_SOURCE_MODE* mode = NULL;
     NTSTATUS status;
 
+    if (device == NULL || Recommend == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (ConnectorIsEnabled(device)) {
         BC250_CONNECTOR_SNAPSHOT* snapshot = ConnectorSnapshotAcquire(device);
         ULONG i;
@@ -2470,10 +2523,12 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
 NTSTATUS Bc250QueryVidPnHWCapability(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_QUERYVIDPNHWCAPABILITY* Capability)
 {
     const BC250_DEVICE* device = (const BC250_DEVICE*)hAdapter;
+    if (device == NULL || Capability == NULL) return STATUS_INVALID_PARAMETER;
     // DriverScaling=0 means scaling in the display pipeline (including a
     // retained firmware scaler), not an absence of scaling support. A value
     // of 1 promises a software/graphics-engine scaling implementation.
     RtlZeroMemory(&Capability->VidPnHWCaps, sizeof(Capability->VidPnHWCaps));
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     // BD-247: a rotated image is drawn by the graphics engine (the compositor renders it rotated), never by the
     // display pipeline, which scans out linear surfaces unrotated. The OS clears the bit on a path that is not
     // rotated (display/querying-vidpnhardware-capabilities.md).
@@ -2506,6 +2561,8 @@ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     ULONG i;
 
+    if (device == NULL || Present == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Present->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     if (Present->BytesPerPixel != 4 || Present->Pitch <= 0) return STATUS_GRAPHICS_INVALID_PIXELFORMAT;
     if (!device->Started || device->Framebuffer == NULL || !device->SourceVisible || !device->ModeActive)
@@ -2529,14 +2586,20 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
                                   _Out_ D3DDDIFORMAT* ColorFormat)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
-    const BOOLEAN runtime = InterlockedCompareExchange(&device->RuntimePostValid, 0, 0) != 0;
-    const DXGK_DISPLAY_INFORMATION* post = runtime ? &device->RuntimePost : &device->Post;
-    PVOID framebuffer = runtime ? device->RuntimeFramebuffer : device->Framebuffer;
-    SIZE_T length = runtime ? device->RuntimeFramebufferLength : device->FramebufferLength;
+    BOOLEAN runtime;
+    const DXGK_DISPLAY_INFORMATION* post;
+    PVOID framebuffer;
+    SIZE_T length;
     NTSTATUS status;
     UNREFERENCED_PARAMETER(Flags);
+    if (device == NULL || Width == NULL || Height == NULL || ColorFormat == NULL) return STATUS_INVALID_PARAMETER;
     device->SystemDisplayReady=FALSE;
     *Width=0;*Height=0;*ColorFormat=D3DDDIFMT_UNKNOWN;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    runtime = InterlockedCompareExchange(&device->RuntimePostValid, 0, 0) != 0;
+    post = runtime ? &device->RuntimePost : &device->Post;
+    framebuffer = runtime ? device->RuntimeFramebuffer : device->Framebuffer;
+    length = runtime ? device->RuntimeFramebufferLength : device->FramebufferLength;
     if (!runtime && InterlockedCompareExchange(&device->RuntimeDisplayChanged, 0, 0))
         return STATUS_DEVICE_NOT_READY;
     // A dynamic target must retain its current-size handoff surface. Boot's GOP
@@ -2570,10 +2633,15 @@ void Bc250SystemDisplayWrite(_In_ const PVOID MiniportDeviceContext, _In_ const 
                              _In_ const UINT PositionY)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
-    const BOOLEAN runtime = InterlockedCompareExchange(&device->RuntimePostValid, 0, 0) != 0;
-    const DXGK_DISPLAY_INFORMATION* post = runtime ? &device->RuntimePost : &device->Post;
-    UCHAR* framebuffer = runtime ? device->RuntimeFramebuffer : device->Framebuffer;
-    SIZE_T length = runtime ? device->RuntimeFramebufferLength : device->FramebufferLength;
+    BOOLEAN runtime;
+    const DXGK_DISPLAY_INFORMATION* post;
+    UCHAR* framebuffer;
+    SIZE_T length;
+    if (device == NULL || !Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return;
+    runtime = InterlockedCompareExchange(&device->RuntimePostValid, 0, 0) != 0;
+    post = runtime ? &device->RuntimePost : &device->Post;
+    framebuffer = runtime ? device->RuntimeFramebuffer : device->Framebuffer;
+    length = runtime ? device->RuntimeFramebufferLength : device->FramebufferLength;
     if (!runtime && InterlockedCompareExchange(&device->RuntimeDisplayChanged, 0, 0)) return;
     if (!device->SystemDisplayReady || !framebuffer || !Source ||
         (ULONGLONG)post->Width * 4 > post->Pitch || (ULONGLONG)post->Pitch * post->Height > length) return;

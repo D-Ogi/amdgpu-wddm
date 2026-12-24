@@ -28,6 +28,7 @@
 #include "regs.generated.h"      /* BD-412/BD-439: SMUIO golden TSC offsets */
 #include "gpu_clock.h"           /* BD-412/BD-439: GpuClockRead / GpuClockScale */
 #include "dcn_caps.h"            /* BD-412/BD-439: per-IP display table lookup */
+#include "display_backend.h"     /* explicit 3-state per-adapter display backend */
 typedef struct _BC250_DEVICE_PROFILE { unsigned GcVersion; } BC250_DEVICE_PROFILE;
 static const BC250_DEVICE_PROFILE test_profile_gc1013 = { BC250_IP_VERSION(10, 1, 3) };
 static const BC250_DEVICE_PROFILE test_profile_gc1101 = { BC250_IP_VERSION(11, 0, 1) };
@@ -422,6 +423,7 @@ typedef struct {
     BC250_WDDM *Wddm;
     ULONG PciId;
     const BC250_DCN_CAPS* DcnCaps;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     ULONG WddmLevel;
     ULONG DcnCurrentPitch, DcnFirmwarePitch, DcnPlaneFormat;
     BOOLEAN DcnFirmwareKnown, DcnPlaneFormats;
@@ -956,7 +958,7 @@ static void Setup(BC250_DEVICE *d,BC250_WDDM *w,int level)
     d->Post.Width=1366;d->Post.Height=768;d->Post.Pitch=5632;w->PrimaryPitch=5632;d->DcnQpcFrequency=1000000;
     w->PrimaryBytes=5632ull*768;w->PrimaryPlaneFormat=BC250_PLANE_FORMAT_ARGB8888;
     d->Wddm=w;d->VidPnFlipEnabled=1;w->VSyncEnabled=1;w->ScanoutAdmitGate=TRUE;
-    d->PciId=0x13FE1002ul;d->DcnCaps=Bc250DcnCapsForPciId(d->PciId);d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
+    d->PciId=0x13FE1002ul;d->DcnCaps=Bc250DcnCapsForPciId(d->PciId);d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Profile=&test_profile_gc1013;d->WddmLevel=0x2900ul;d->Mmio=(volatile ULONG*)d;
     GpuClockResolveDesc(d->Profile->GcVersion,0u,1,0x80000ul,
                         BC250_REG_SMUIO_GOLDEN_TSC_COUNT_UPPER_Cyan_Skillfish,
                         BC250_REG_SMUIO_GOLDEN_TSC_COUNT_LOWER_Cyan_Skillfish,
@@ -3952,6 +3954,63 @@ int main(void)
     VSyncOwedFlipDrainAndGpuClock();
     RecordCopies();
     DmaFlips();
+    /* Render-only adapter (DisplayBackend == NONE): display/MPO/flip/CRTC_VSYNC DDIs fail closed cleanly while
+     * DXGK_INTERRUPT_DMA_COMPLETED stays enabled. */
+    {
+        BC250_WDDM rw; BC250_DEVICE rd;
+        DXGKARG_GETMULTIPLANEOVERLAYCAPS mc;
+        DXGKARG_GETPOSTCOMPOSITIONCAPS pc;
+        DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3 ck3;
+        DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2 roPlane, *roPlanes[1];
+        BC250_WDDM_OBJECT roDesktop;
+        DXGKARG_SETVIDPNSOURCEADDRESS flip;
+        DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 mpo3;
+        DXGKARG_POSTMULTIPLANEOVERLAYPRESENT post;
+        DXGKARG_CONTROLINTERRUPT2 ctrl;
+        Setup(&rd, &rw, 0);
+        Mpo3Desktop(&roDesktop);
+        memset(&roPlane, 0, sizeof(roPlane));
+        roPlane.hAllocation = &roDesktop;
+        Mpo3Attributes(&roPlane.PlaneAttributes);
+        roPlanes[0] = &roPlane;
+        memset(&ck3, 0, sizeof(ck3));
+        ck3.PlaneCount = 1u; ck3.ppPlanes = roPlanes;
+        /* Positive control on DCN 2.01: the exact same full-size plane-0 request is Supported == TRUE. */
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&rd, &ck3) == STATUS_SUCCESS && ck3.Supported);
+        rd.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+        rw.VSyncEnabled = 0; rw.Mpo3Notes = 0;
+        memset(&mc, 0, sizeof(mc)); memset(&pc, 0, sizeof(pc));
+        memset(&flip, 0, sizeof(flip));
+        memset(&mpo3, 0, sizeof(mpo3)); memset(&post, 0, sizeof(post));
+        CHECK(Bc250WddmGetMultiplaneOverlayCaps(&rd, &mc) == STATUS_NOT_SUPPORTED);
+        CHECK(Bc250WddmGetPostCompositionCaps(&rd, &pc) == STATUS_NOT_SUPPORTED);
+        ck3.Supported = TRUE; ck3.ReturnInfo.Value = 7u;
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&rd, &ck3) == STATUS_SUCCESS &&
+              !ck3.Supported && ck3.ReturnInfo.Value == 0u && rw.Mpo3Notes == 0);
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(&rd, NULL) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmCheckMultiPlaneOverlaySupport3(NULL, &ck3) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmSetVidPnSourceAddress(&rd, &flip) == STATUS_INVALID_PARAMETER && arms == 0 && hardware == 0);
+        CHECK(Bc250WddmSetVidPnSourceAddress(NULL, &flip) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmSetVidPnSourceAddress(&rd, NULL) == STATUS_INVALID_PARAMETER);
+        mpo3.OutputFlags.Value = 1u;
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(&rd, &mpo3) == STATUS_INVALID_PARAMETER &&
+              mpo3.OutputFlags.Value == 0u && arms == 0 && hardware == 0);
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(NULL, &mpo3) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(&rd, NULL) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmPostMultiPlaneOverlayPresent(&rd, &post) == STATUS_NOT_SUPPORTED);
+        CHECK(Bc250WddmPostMultiPlaneOverlayPresent(NULL, &post) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmPostMultiPlaneOverlayPresent(&rd, NULL) == STATUS_INVALID_PARAMETER);
+        CHECK(Bc250WddmControlInterrupt(&rd, DXGK_INTERRUPT_CRTC_VSYNC, TRUE) == STATUS_NOT_IMPLEMENTED &&
+              !rw.VSyncEnabled && arms == 0);
+        CHECK(Bc250WddmControlInterrupt(&rd, DXGK_INTERRUPT_DMA_COMPLETED, TRUE) == STATUS_SUCCESS);
+        CHECK(Bc250WddmControlInterrupt(NULL, DXGK_INTERRUPT_CRTC_VSYNC, TRUE) == STATUS_SUCCESS && arms == 0);
+        memset(&ctrl, 0, sizeof(ctrl));
+        ctrl.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC; ctrl.CrtcVsyncState = DXGK_VSYNC_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(&rd, ctrl) == STATUS_NOT_IMPLEMENTED && !rw.VSyncEnabled && arms == 0);
+        ctrl.InterruptType = DXGK_INTERRUPT_DMA_COMPLETED; ctrl.InterruptState = DXGK_INTERRUPT_ENABLE;
+        CHECK(Bc250WddmControlInterrupt2(&rd, ctrl) == STATUS_SUCCESS);
+        CHECK(Bc250WddmControlInterrupt2(NULL, ctrl) == STATUS_SUCCESS && arms == 0);
+    }
     CHECK(!in_lock);
     printf("vidpn publication: %u checks, %u failures\n",checks,fails);
     return fails?1:0;

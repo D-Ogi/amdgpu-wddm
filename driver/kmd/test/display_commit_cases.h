@@ -23,6 +23,7 @@ static void DisplayCommitCases(void)
     BC250_DEVICE d;
     DXGKARG_COMMITVIDPN c={0};
     memset(&d,0,sizeof(d));
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     c.hFunctionalVidPn=&c;
 
     /* The connector route. The route stub leaves ModeActive as it is, so each case sets the state of the mode. */
@@ -67,6 +68,7 @@ static void DisplayCommitCases(void)
     /* The static route with no fixed pipe. A VidPN that cannot be read is refused before the route closes the
      * mode, and the display state is closed all the same: the connector is not the owner. */
     memset(&d,0,sizeof(d));
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryRefused;d.ModeActive=TRUE;d.SourceVisible=TRUE;CommitSeamsReset();
     CHECK(Bc250CommitVidPn(&d,&c)==STATUS_ACCESS_DENIED && d.ModeActive && d.CommitSeen);
     CHECK(CommitOneSection() && healthVisible && !healthOpen && !audioCalls);
@@ -74,6 +76,7 @@ static void DisplayCommitCases(void)
     /* The inherited route. It closes the mode before it reads the VidPN. The first commit of a start has one
      * line with the status and the committed state, after the health section. */
     memset(&d,0,sizeof(d));
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d.Modeset.InheritedFixed=TRUE;d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryRefused;d.ModeActive=TRUE;CommitSeamsReset();
     CHECK(Bc250CommitVidPn(&d,&c)==STATUS_ACCESS_DENIED && !d.ModeActive && d.CommitSeen);
     CHECK(CommitOneSection() && !healthOpen && !audioCalls);
@@ -87,6 +90,7 @@ static void DisplayCommitCases(void)
     CHECK(Bc250CommitVidPn(&d,&c)==STATUS_SUCCESS && !d.ModeActive && CommitOneSection() && !healthOpen);
     /* A power transition of the inherited route is power only, and the first-commit line has the two flags. */
     memset(&d,0,sizeof(d));
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     d.Modeset.InheritedFixed=TRUE;d.ModeActive=TRUE;c.Flags.PathPowerTransition=1;c.Flags.PathPoweredOff=1;
     CommitSeamsReset();
     CHECK(Bc250CommitVidPn(&d,&c)==STATUS_SUCCESS && d.ModeActive && d.CommitPowerOnly==1 && !powerQueryDepth);
@@ -106,6 +110,7 @@ static void DisplayPathEntryCases(void)
     static int handle;
     unsigned k;
     memset(&d,0,sizeof(d));memset(&good,0,sizeof(good));
+    d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
     good.TargetId=BC250_CHILD_UID;good.Flags=BC250_PATH_ACTIVE;
     testConnectorEnabled=TRUE;testSinkConnected=TRUE;testLinkActive=TRUE;testConnectorCommitStatus=STATUS_SUCCESS;
     d.ModeActive=TRUE;
@@ -157,7 +162,7 @@ static void DisplayPathEntryCases(void)
 
     /* The firmware's pipe owns each call when the connector is off: the scaler route, the fixed pipe, and a
      * power transition. */
-    memset(&d,0,sizeof(d));q[0]=good;memset(r,0x5a,sizeof(r));
+    memset(&d,0,sizeof(d));d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;q[0]=good;memset(r,0x5a,sizeof(r));
     d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryRefused;
     CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_ACCESS_DENIED);
     CHECK(r[0].Status==STATUS_ACCESS_DENIED && r[0].Owner==BC250_PATH_OWNER_STATIC);
@@ -175,11 +180,11 @@ static void DisplayPathEntryCases(void)
     CHECK(DisplayPathCommit(&d,&handle,q,1,r)==STATUS_ACCESS_DENIED && r[0].Owner==BC250_PATH_OWNER_STATIC);
     /* Real ModesetCommitResult outcomes: fixed pipe UNCHANGED, same shape UNCHANGED, D3 UNCHANGED,
      * failed ProgramLocked DARK/UNKNOWN, unsupported size REFUSED/KEPT. */
-    memset(&d,0,sizeof(d));d.Post.Width=1920;d.Post.Height=1080;
+    memset(&d,0,sizeof(d));d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Post.Width=1920;d.Post.Height=1080;
     d.Modeset.InheritedFixed=TRUE;d.Modeset.InheritedSupport=BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
     CHECK(ModesetCommitResult(&d,1920,1080,BC250_SCALING_IDENTITY,&r[0])==STATUS_SUCCESS);
     CHECK(r[0].Outcome==BC250_PATH_UNCHANGED && r[0].Picture==BC250_PATH_PICTURE_KEPT && r[0].PrimaryPipes==1);
-    memset(&d,0,sizeof(d));d.Post.Width=1920;d.Post.Height=1080;d.Modeset.Level=BC250_DISPLAY_MODES_SCALED;
+    memset(&d,0,sizeof(d));d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.Post.Width=1920;d.Post.Height=1080;d.Modeset.Level=BC250_DISPLAY_MODES_SCALED;
     d.Modeset.Modes.Count=1;d.Modeset.Modes.Modes[0].Width=1280;d.Modeset.Modes.Modes[0].Height=720;
     d.Modeset.SourceWidth=1920;d.Modeset.SourceHeight=1080;d.Modeset.Scaling=BC250_SCALING_IDENTITY;
     CHECK(ModesetCommitResult(&d,1920,1080,BC250_SCALING_IDENTITY,&r[0])==STATUS_SUCCESS);

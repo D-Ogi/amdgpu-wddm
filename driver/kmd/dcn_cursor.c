@@ -61,9 +61,9 @@ typedef struct _DCN_CURSOR {
         PipeGones, TtuWrites, Logged;
 } DCN_CURSOR;
 
-static DCN_CURSOR* CursorOf(_In_ const BC250_DEVICE* Device)
+static DCN_CURSOR* CursorOf(_In_opt_ const BC250_DEVICE* Device)
 {
-    return (DCN_CURSOR*)Device->Cursor;
+    return Device ? (DCN_CURSOR*)Device->Cursor : NULL;
 }
 
 static BOOLEAN CursorLogLine(_Inout_ DCN_CURSOR* c)
@@ -615,7 +615,7 @@ NTSTATUS DcnCursorSetShape(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETP
     KIRQL irql;
 
     RtlZeroMemory(&image, sizeof(image));
-    if (!c || !Arg) return STATUS_NOT_SUPPORTED;
+    if (!Device || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !c || !Arg) return STATUS_NOT_SUPPORTED;
     if (Arg->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     in.Flags = Arg->Flags.Value;
     in.Width = Arg->Width;
@@ -667,7 +667,8 @@ NTSTATUS DcnCursorSetPosition(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_S
     DCN_CURSOR* c = CursorOf(Device);
     NTSTATUS status = STATUS_SUCCESS;
     KIRQL irql;
-    if (!c || !Arg || Arg->VidPnSourceId != 0) return STATUS_SUCCESS;
+    if (!Device || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) || !c || !Arg || Arg->VidPnSourceId != 0)
+        return STATUS_SUCCESS;
     KeAcquireSpinLock(&c->Lock, &irql);
     c->Visible = Arg->Flags.Visible != 0;
     if (c->Visible) { c->X = Arg->X; c->Y = Arg->Y; }

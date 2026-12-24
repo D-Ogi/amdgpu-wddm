@@ -48,6 +48,7 @@ param(
                  'mpo3-imm-cap-ignored', 'mpo3-imm-guard-dropped', 'mpo3-imm-restore-dropped',
                  'mpo3-imm-dcnfmt-dropped', 'mpo3-imm-hsync-dropped',
                  'mpo3-describe-scannable-dropped', 'flip-scannable-dropped',
+                 'mpo-caps-render-only-guard', 'mpo3-flip-render-only-guard', 'vsync-ctrl-render-only-guard',
                  'group-colour-swapped', 'group-umd-nv12', 'group-flags-ignored', 'group-rgb-colour-ignored',
                  'group-post-ignored', 'group-source-ignored')][string]$Mutation = '',
     [switch]$Lab,
@@ -352,6 +353,15 @@ $planeMutations = [ordered]@{
     'flip-scannable-dropped' = @{ find = '            candidate.Scannable=allocation->Scannable?1:0;'
         with = '            candidate.Scannable=((void)allocation->Scannable,1);'
         why = 'WddmFlipTransaction ignores allocation->Scannable and lets non-scannable allocations reach DcnFlipSourceAddress (BD-223)' }
+    'mpo-caps-render-only-guard' = @{ find = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;`n    // One display source"
+        with = "    if (wddm == NULL) return STATUS_DEVICE_NOT_READY;`n    // One display source"
+        why = 'Bc250WddmGetMultiplaneOverlayCaps reports 1 plane on a render-only adapter with 0 VidPN sources' }
+    'mpo3-flip-render-only-guard' = @{ find = "    pSet->OutputFlags.Value = 0;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;"
+        with = "    pSet->OutputFlags.Value = 0;"
+        why = 'Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3 accepts a flip on a render-only adapter' }
+    'vsync-ctrl-render-only-guard' = @{ find = "    case DXGK_INTERRUPT_CRTC_VSYNC:`n        if (device != NULL && !Bc250DisplayBackendHasDisplay(device->DisplayBackend))`n        {`n            status = STATUS_NOT_IMPLEMENTED;`n            break;`n        }"
+        with = "    case DXGK_INTERRUPT_CRTC_VSYNC:"
+        why = 'WddmControlInterruptCommon accepts CRTC_VSYNC and arms VSync on a render-only adapter' }
 }
 $flavour = @('-Wno-multichar', "/I$repo\driver\kmd\test", "/I$repo\driver\shim\dml201")
 # Both flavours link the actual translation, scaled-plane rule, scaler tables, display I/O and EDID sources.

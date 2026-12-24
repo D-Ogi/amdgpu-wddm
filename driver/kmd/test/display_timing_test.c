@@ -63,6 +63,7 @@ struct TEST_VIDPN_INTERFACE;
    ones and have no includes of their own, so the harness judges the real
    decision instead of a stand-in of it. */
 #include "../dcn_caps.h"
+#include "../display_backend.h"
 #include "../wire_format.h"
 typedef struct {BC250_INHERITED_PIPE InheritedPipe;NTSTATUS InheritedPipeStatus;
     ULONG InheritedSupport;BOOLEAN InheritedFixed;ULONG InheritedGate,InheritedGateWord;
@@ -78,6 +79,7 @@ typedef struct {void* Mmio;int FullWddm,ComposedSourceModes,DcnWriteEnabled,VidP
        device whose wire stays 8 bpc SDR. */
     ULONG PciId;
     const BC250_DCN_CAPS* DcnCaps;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     D3DKMDT_VIDEO_SIGNAL_INFO InheritedSignal;BOOLEAN InheritedSignalValid,InheritedTmds;BC250_MODESET Modeset;
     ULONG DisplayStart;
     BOOLEAN ModeActive,CommitSeen,SourceVisible; ULONG CommittedSourceWidth,CommittedSourceHeight,CommittedSourceFormat;
@@ -233,7 +235,7 @@ static void Mode(BC250_DEVICE* d,ULONG w,ULONG h,ULONG ht,ULONG vt,ULONG pixel)
     qpc=0;polls=0;period=200000;frameBase=0;
     stopped=unstable=routeTear=modeTear=skipEdge=frozenQpc=0;stallExtra=0;
     memset(routes,0,sizeof(routes));d->InheritedTmds=FALSE;
-    d->Mmio=d;d->FullWddm=1;d->Post.Width=w;d->Post.Height=h;
+    d->Mmio=d;d->FullWddm=1;d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Post.Width=w;d->Post.Height=h;
     d->Post.Pitch=w*4;PipeFixture(w,h,w,h);
     values[TimingControl]=OTG0_OTG_CONTROL__OTG_MASTER_EN_MASK;
     values[TimingPixelControl]=OTG0_PIXEL_RATE_CNTL__DP_DTO0_ENABLE_MASK;

@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard', 'wddm-timeout-snapshot-guard', 'wddm-paging-timeout-guard', 'wddm-submit-progress-guard', 'wddm-adapter-sample-guard', 'gfx-trace-rlc-guard', 'ih-fault-report-guard', 'connector-interrupt-guard')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard', 'aperture-addr-mask-44', 'vidmm-aperture-mask', 'gfx-aperture-guard', 'wddm-timeout-snapshot-guard', 'wddm-paging-timeout-guard', 'wddm-submit-progress-guard', 'wddm-adapter-sample-guard', 'gfx-trace-rlc-guard', 'ih-fault-report-guard', 'connector-interrupt-guard', 'opm-query-render-only-guard', 'opm-create-render-only-guard', 'present-displayonly-render-only-guard', 'vidpn-hwcap-render-only-guard')]
     [string]$Mutation = 'none'
 )
 
@@ -476,6 +476,13 @@ $ihFaultReportFn = (Body "$repo/driver/kmd/ih.c" 'IhFaultReport') -join "`n"
 $connectorInterruptFn = (Body "$repo/driver/kmd/connector.c" 'ConnectorInterrupt') -join "`n"
 $escapeIsrProd = "$gfxTraceRlcFn`n$ihFaultReportFn`n$connectorInterruptFn"
 
+$opmRaw = (Get-Content -Raw "$repo/driver/kmd/opm.c").Replace("`r`n", "`n")
+$opmStart = $opmRaw.IndexOf("enum {")
+if ($opmStart -lt 0) { throw 'opm.c enum start not found' }
+$opmSlice = $opmRaw.Substring($opmStart)
+$dispRenderOnlyFns = (Body "$repo/driver/kmd/display.c" 'Bc250QueryVidPnHWCapability', 'Bc250PresentDisplayOnly') -join "`n"
+$renderOnlyDisplayProd = "$opmSlice`n$dispRenderOnlyFns"
+
 switch ($Mutation) {
     'bar2' { $doorbellBar = Edit $doorbellBar 'Bc250DoorbellLengthValid(d->u.Memory.Length)' '(d->u.Memory.Length == BC250_DOORBELL_LENGTH)' }
     'rlc-v24' {
@@ -564,6 +571,18 @@ switch ($Mutation) {
     'connector-interrupt-guard' {
         $escapeIsrProd = Edit $escapeIsrProd 'if (Device == NULL || !Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return FALSE;' 'if (Device == NULL) return FALSE;'
     }
+    'opm-query-render-only-guard' {
+        $renderOnlyDisplayProd = Edit $renderOnlyDisplayProd 'if (!Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;' 'if (Device == NULL) return STATUS_NOT_SUPPORTED;'
+    }
+    'opm-create-render-only-guard' {
+        $renderOnlyDisplayProd = Edit $renderOnlyDisplayProd 'if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_GRAPHICS_OPM_NOT_SUPPORTED;' 'if (device == NULL) return STATUS_GRAPHICS_OPM_NOT_SUPPORTED;'
+    }
+    'present-displayonly-render-only-guard' {
+        $renderOnlyDisplayProd = Edit $renderOnlyDisplayProd "    if (device == NULL || Present == NULL) return STATUS_INVALID_PARAMETER;`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;" "    if (device == NULL || Present == NULL) return STATUS_INVALID_PARAMETER;"
+    }
+    'vidpn-hwcap-render-only-guard' {
+        $renderOnlyDisplayProd = Edit $renderOnlyDisplayProd "    RtlZeroMemory(&Capability->VidPnHWCaps, sizeof(Capability->VidPnHWCaps));`n    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;" "    RtlZeroMemory(&Capability->VidPnHWCaps, sizeof(Capability->VidPnHWCaps));"
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -577,6 +596,7 @@ $template = Edit $template '/* ACTUAL_CYAN_MMIO */' $cyanMmioProd
 $template = Edit $template '/* ACTUAL_APERTURE_IOMMU */' $apertureIommuProd
 $template = Edit $template '/* ACTUAL_WDDM_DIAG_GUARDS */' $wddmDiagProd
 $template = Edit $template '/* ACTUAL_ESCAPE_ISR_GUARDS */' $escapeIsrProd
+$template = Edit $template '/* ACTUAL_RENDER_ONLY_DISPLAY_GUARDS */' $renderOnlyDisplayProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)

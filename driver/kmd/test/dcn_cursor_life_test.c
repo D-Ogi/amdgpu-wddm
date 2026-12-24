@@ -58,6 +58,7 @@ typedef struct { LONGLONG QuadPart; } LARGE_INTEGER;
 #include "dcn_cursor_shape.h"
 #include "display_start.h"
 #include "memory_limits.h"
+#include "display_backend.h"
 
 typedef struct { UINT Value; } DXGK_POINTERFLAGS;
 typedef struct { ULONG VidPnSourceId; DXGK_POINTERFLAGS Flags; UINT Width, Height, Pitch; const void* pPixels; UINT XHot, YHot; }
@@ -68,6 +69,7 @@ typedef struct { ULONG VidPnSourceId; INT X, Y; DXGK_SETPOINTERPOSITIONFLAGS Fla
 typedef struct _BC250_DEVICE {
     void* Cursor;
     void* Mmio;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     unsigned long DisplayStart;
     BOOLEAN FullWddm, DcnWriteEnabled, VidPnFlipEnabled, DcnPlaneScaled;
     void* RuntimeFramebuffer;
@@ -176,6 +178,7 @@ static void Fresh(ULONG setting)
     memset(&device, 0, sizeof(device));
     memset(regs, 0, sizeof(regs));
     memset(vram, 0xAA, sizeof(vram));
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
     device.DisplayStart = BC250_DISPLAY_START_INHERITED;
     device.Mmio = &mmioToken; device.FullWddm = device.DcnWriteEnabled = device.VidPnFlipEnabled = 1;
     device.RuntimeFramebuffer = &mmioToken; device.DisplayReservationEnd = 0x01234567ull;
@@ -454,6 +457,21 @@ static void NoPostStop(void)
     Move(5, 5, 1); CHECK(Enable() == 1);
     before = writes; DcnCursorStop(&device);
     CHECK(writes > before && Enable() == 0 && Unlocked());
+    /* Render-only / non-DCN-2.01 adapters fail closed on SetShape and no-op SetPosition with 0 writes. */
+    Fresh(1); (void)DcnCursorPrepare(&device); Ready();
+    CHECK(SetShape(BC250_POINTER_COLOR, 32, 32, 0, 0) == STATUS_SUCCESS);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    before = writes;
+    CHECK(SetShape(BC250_POINTER_COLOR, 32, 32, 0, 0) == STATUS_NOT_SUPPORTED && writes == before);
+    Move(12, 13, 1);
+    CHECK(writes == before);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    CHECK(SetShape(BC250_POINTER_COLOR, 32, 32, 0, 0) == STATUS_NOT_SUPPORTED && writes == before);
+    Move(14, 15, 1);
+    CHECK(writes == before);
+    CHECK(DcnCursorSetShape(NULL, NULL) == STATUS_NOT_SUPPORTED);
+    CHECK(DcnCursorSetPosition(NULL, NULL) == STATUS_SUCCESS);
+    device.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
 }
 
 int main(void)

@@ -3701,11 +3701,14 @@ static void WddmVSyncDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt_
 // The synchronized callback never takes this WDDM lock (one-way lock order).
 static void WddmVSyncArm(_Inout_ BC250_DEVICE* Device, BOOLEAN On)
 {
-    BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    BC250_WDDM* wddm;
     LARGE_INTEGER due;
     BOOLEAN changed = FALSE;
     KIRQL irql;
 
+    if (Device == NULL) return;
+    if (On && !Bc250DisplayBackendHasDisplay(Device->DisplayBackend)) return;
+    wddm = (BC250_WDDM*)Device->Wddm;
     if (wddm == NULL) return;
 
     if (Device->VidPnFlipEnabled)
@@ -13542,7 +13545,7 @@ static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
                                 _Out_opt_ BOOLEAN* EffectiveImmediate)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     // This is the one DDI in the table whose ceiling is above DISPATCH_LEVEL: d3dkmddi.h annotates it
     // _IRQL_requires_max_(PROFILE_LEVEL - 1), and a driver with FlipOnVSyncMmIo gets its flips "at device interrupt
     // request level (DIRQL)" (d3dkmddi.md:12801). Two entries (section 7.2): above DISPATCH_LEVEL dxgmms2 already holds
@@ -13553,8 +13556,11 @@ static NTSTATUS WddmFlipEntryEx(_In_ const HANDLE hAdapter,
     BC250_WDDM_FLIP flip;
 
     if (EffectiveImmediate != NULL) *EffectiveImmediate = FALSE;
+    if (device == NULL || pSetVidPnSourceAddress == NULL) return STATUS_INVALID_PARAMETER;
     if (pSetVidPnSourceAddress->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
     RtlZeroMemory(&flip, sizeof(flip));
     flip.Device = device;
     flip.Wddm = wddm;
@@ -13808,13 +13814,15 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
                                                   _Inout_ DXGKARG_GETMULTIPLANEOVERLAYCAPS* pCaps)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     ULONG stretch = 0;
     BOOLEAN immediate = FALSE;
     LONG note;
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     // One display source owns the overlay pipeline (docs/design/mpo.md, The hardware). Any other source is a
     // request this adapter cannot answer, and the set-address flip of the same family refuses it the same way.
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
@@ -13857,6 +13865,7 @@ static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
     if (WddmOf(hAdapter) == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (pCaps->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
     // A post-composition of anything but the identity is refused by the same check (BC250_MPO3_POST), so no
     // post-composition scaling is offered, in either flavour and for every selector value.
@@ -14086,7 +14095,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
                                                         _Inout_ DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT3* pCheck)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE2* p = NULL;
     const DXGK_MULTIPLANE_OVERLAY_POST_COMPOSITION* post = NULL;
     BC250_SCANOUT_CANDIDATE candidate;
@@ -14097,9 +14106,12 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport3(_In_ const HANDLE hAdapt
     LONG note;
     UINT i;
 
+    if (device == NULL || pCheck == NULL) return STATUS_INVALID_PARAMETER;
     pCheck->Supported = FALSE;
     pCheck->ReturnInfo.Value = 0;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_SUCCESS;
     RtlZeroMemory(&candidate, sizeof(candidate));
     RtlZeroMemory(&plane, sizeof(plane));
     // The log budget first, so that the lines of one call carry one number.
@@ -14211,7 +14223,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     DXGK_MULTIPLANE_OVERLAY_PLANE3* plane = NULL;
     const DXGK_PRIMARYCONTEXTDATA* data;
     DXGKARG_SETVIDPNSOURCEADDRESS flip;
@@ -14222,9 +14234,12 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
     NTSTATUS status;
     UINT i;
 
+    if (device == NULL || pSet == NULL) return STATUS_INVALID_PARAMETER;
     if (pSet->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
     pSet->OutputFlags.Value = 0;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
     if (pSet->PlaneCount != 0 && pSet->ppPlanes == NULL) { InterlockedIncrement(&wddm->Mpo3Refused); return STATUS_INVALID_PARAMETER; }
     // Plane 0 is layer 0. A plane of another layer was never approved: a disabled one asks for nothing and is
     // complete on return, an enabled one is data this adapter cannot show (STATUS_INVALID_PARAMETER, the contract's
@@ -14344,10 +14359,14 @@ static DXGKDDI_POSTMULTIPLANEOVERLAYPRESENT Bc250WddmPostMultiPlaneOverlayPresen
 static NTSTATUS Bc250WddmPostMultiPlaneOverlayPresent(_In_ const HANDLE hAdapter,
                                                       _In_ const DXGKARG_POSTMULTIPLANEOVERLAYPRESENT* pPost)
 {
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
+    BC250_WDDM* wddm;
     LONG note;
 
+    if (device == NULL || pPost == NULL) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     InterlockedIncrement(&wddm->Mpo3PostPresents);
     note = InterlockedIncrement(&wddm->Mpo3Notes);
     (void)pPost;                        // read by the log line only, which the host fixture does not evaluate
@@ -14362,16 +14381,21 @@ static NTSTATUS Bc250WddmPostMultiPlaneOverlayPresent(_In_ const HANDLE hAdapter
 #include "wddm_mpo_group.inc"   // WddmMpo3CheckGroup (BD-223 Part Y), outside the block that the flip test extracts
 #endif
 
-static NTSTATUS WddmControlInterruptCommon(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
+static NTSTATUS WddmControlInterruptCommon(_In_opt_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
                                            _In_ BOOLEAN EnableInterrupt)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm = hAdapter ? WddmOf(hAdapter) : NULL;
     NTSTATUS status = STATUS_SUCCESS;
 
     switch (InterruptType)
     {
     case DXGK_INTERRUPT_CRTC_VSYNC:
+        if (device != NULL && !Bc250DisplayBackendHasDisplay(device->DisplayBackend))
+        {
+            status = STATUS_NOT_IMPLEMENTED;
+            break;
+        }
         // The timer or OTG0 hardware VSync stays armed on disable so phase is preserved and an owed
         // DIRQL flip always has a vblank to retire it (BD-439). Enabling it also arms the source so
         // D3DKMTWaitForVerticalBlankEvent works before any flip is queued.
@@ -14398,7 +14422,7 @@ static DXGKDDI_CONTROLINTERRUPT Bc250WddmControlInterrupt;
 static NTSTATUS Bc250WddmControlInterrupt(_In_ const HANDLE hAdapter, _In_ const DXGK_INTERRUPT_TYPE InterruptType,
                                           _In_ BOOLEAN EnableInterrupt)
 {
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm = hAdapter ? WddmOf(hAdapter) : NULL;
     NTSTATUS status = WddmControlInterruptCommon(hAdapter, InterruptType, EnableInterrupt);
 
     if (WddmFirstCalls(wddm, WddmDdiControlInterrupt))
@@ -14411,7 +14435,7 @@ static DXGKDDI_CONTROLINTERRUPT2 Bc250WddmControlInterrupt2;
 static NTSTATUS Bc250WddmControlInterrupt2(_In_ const HANDLE hAdapter,
                                            _In_ const DXGKARG_CONTROLINTERRUPT2 InterruptControl)
 {
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm = hAdapter ? WddmOf(hAdapter) : NULL;
     NTSTATUS status;
 
     if (InterruptControl.InterruptType == DXGK_INTERRUPT_CRTC_VSYNC)
@@ -14465,11 +14489,15 @@ static DXGKDDI_GETSCANLINE Bc250WddmGetScanLine;
 static NTSTATUS Bc250WddmGetScanLine(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_GETSCANLINE* pGetScanLine)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     LARGE_INTEGER now, frequency;
     ULONGLONG since, period;
-    UINT height = device->RuntimePostValid?device->RuntimePost.Height:device->Post.Height;
+    UINT height;
 
+    if (device == NULL || pGetScanLine == NULL) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
+    wddm = WddmOf(hAdapter);
+    height = device->RuntimePostValid?device->RuntimePost.Height:device->Post.Height;
     if (wddm == NULL || height == 0) return STATUS_NOT_SUPPORTED;
     if (pGetScanLine->VidPnTargetId != wddm->VSyncTargetId) return STATUS_INVALID_PARAMETER;
 
@@ -14536,7 +14564,7 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
                                                         _Inout_ DXGKARG_CHECKMULTIPLANEOVERLAYSUPPORT2* pCheck)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     const DXGK_MULTIPLANE_OVERLAY_PLANE_WITH_SOURCE* p = NULL;
     BC250_WDDM_PLANE_ATTRS attrs;
     BC250_PLANE_REQUEST r;
@@ -14544,9 +14572,12 @@ static NTSTATUS Bc250WddmCheckMultiPlaneOverlaySupport2(_In_ const HANDLE hAdapt
     ULONG verdict = BC250_PLANE_ARGS;
     int scanout = BC250_SCANOUT_NO_ALLOCATION;
 
+    if (device == NULL || pCheck == NULL) return STATUS_INVALID_PARAMETER;
     pCheck->Supported = FALSE;
     pCheck->ReturnInfo.Value = 0;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_SUCCESS;
     if ((wddm->ScaledPlane & BC250_WDDM_SCALED_PLANE_CHECK) == 0) {
         InterlockedIncrement(&wddm->PlaneChecksOff);
         return STATUS_SUCCESS;
@@ -14594,7 +14625,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     _In_ const DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY2* pSet)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
-    BC250_WDDM* wddm = WddmOf(hAdapter);
+    BC250_WDDM* wddm;
     const DXGK_MULTIPLANE_OVERLAY_PLANE2* p;
     DXGKARG_SETVIDPNSOURCEADDRESS flip;
     BC250_WDDM_PLANE_ATTRS attrs;
@@ -14604,8 +14635,11 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay2(_In_ const 
     ULONG verdict, i;
     int scanout;
 
+    if (device == NULL || pSet == NULL) return STATUS_INVALID_PARAMETER;
     if (pSet->VidPnSourceId != 0) return STATUS_INVALID_PARAMETER;
+    wddm = WddmOf(hAdapter);
     if (wddm == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend)) return STATUS_INVALID_PARAMETER;
     InterlockedIncrement(&wddm->PlaneSets);
     // Check approved one enabled plane 0 and nothing else, so nothing else arrives here from a correct OS. The
     // contract allows STATUS_INVALID_PARAMETER for data that is not correct (multiplane-overlay-vidpn-presentation.md).

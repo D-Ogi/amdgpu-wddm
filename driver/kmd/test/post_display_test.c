@@ -618,5 +618,28 @@ int main(void)
     CHECK(d.StartVisibilityPending && d.DcnBlanked);
     CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_SUCCESS);
     CHECK(!d.StartVisibilityPending && !d.DcnBlanked && d.SystemDisplayReady);
+    // Render-only adapters fail closed on SystemDisplayEnable without touching DCN/cursor/modeset.
+    {
+        unsigned writes_before, cursor_before, restore_before;
+        init(&d,fb);
+        writes_before=model.writes; cursor_before=cursor_stops; restore_before=modeset_restores;
+        d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+        d.SystemDisplayReady=TRUE;
+        width=99;height=88;fmt=D3DDDIFMT_X8R8G8B8;
+        CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_NOT_SUPPORTED);
+        CHECK(!d.SystemDisplayReady && width==0 && height==0 && fmt==D3DDDIFMT_UNKNOWN);
+        CHECK(model.writes==writes_before && cursor_stops==cursor_before && modeset_restores==restore_before);
+        CHECK(Bc250SystemDisplayEnable(NULL,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_INVALID_PARAMETER);
+        CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,NULL,&height,&fmt)==STATUS_INVALID_PARAMETER);
+        /* SystemDisplayWrite must still refuse on render-only even if SystemDisplayReady were forced TRUE. */
+        {
+            UCHAR roSrc[4]={0x11,0x22,0x33,0x44};
+            d.SystemDisplayReady=TRUE;
+            fb[0]=0x5Au;
+            Bc250SystemDisplayWrite(NULL,roSrc,1,1,4,0,0);
+            Bc250SystemDisplayWrite(&d,roSrc,1,1,4,0,0);
+            CHECK(fb[0]==0x5Au);
+        }
+    }
     printf("post display restore: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

@@ -28,6 +28,7 @@
 #include "umd_caps_dispatch.h"
 #include "adapter_reset.h"
 #include "ih_fault.h"
+#include "opm_policy.h"
 #include "submit_watchdog.h"
 typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
 #define BC250_REGS_WITH_TABLES
@@ -82,6 +83,12 @@ typedef struct _BC250_CONNECTOR {
     struct { unsigned Events; } Hpd;
 } BC250_CONNECTOR;
 
+typedef struct _BC250_OPM {
+    int Lock;
+    ULONG Logged;
+    OPM_OUTPUTS Outputs;
+} BC250_OPM;
+
 typedef struct _BC250_DEVICE {
     struct {
         HANDLE DeviceHandle;
@@ -92,6 +99,11 @@ typedef struct _BC250_DEVICE {
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
     BC250_CONNECTOR Connector;
+    BC250_OPM Opm;
+    BOOLEAN FullWddm, Started, SourceVisible, ModeActive, PresentSeen;
+    void* Framebuffer;
+    struct { ULONG Width, Height, Pitch; } Post;
+    volatile LONG DisplayOnlyPresents;
     volatile ULONG* Mmio;
     ULONG MmioLength;
     BOOLEAN MmioWriteEnabled;
@@ -1413,6 +1425,81 @@ static BOOLEAN DiagMockQueueDpc(HANDLE h) { (void)h; diagDpcQueues++; return TRU
 /* ACTUAL_ESCAPE_ISR_GUARDS */
 #undef MmioRead
 
+/* ---- 13. Spliced production OPM + display render-only DDI guards -------------------------------------------- */
+#define BC250_CHILD_UID 0x250001u
+#define STATUS_GRAPHICS_OPM_NOT_SUPPORTED ((NTSTATUS)OPM_STATUS_OPM_NOT_SUPPORTED)
+#define STATUS_GRAPHICS_INVALID_PIXELFORMAT ((NTSTATUS)0xC01E0300L)
+#define DXGK_OPM_INTERFACE_VERSION_1 1u
+#define StageFirstPresent 1u
+#define StageFirstPresentDone 2u
+static const GUID GUID_DEVINTERFACE_OPM = { 0xBF4672DEu, 0x6B4Eu, 0x4BE4u, { 0xA3u, 0x25u, 0x68u, 0xA9u, 0x1Eu, 0xA4u, 0x9Cu, 0x09u } };
+typedef ULONG D3DDDI_VIDEO_PRESENT_TARGET_ID;
+typedef ULONG DXGKMDT_CERTIFICATE_TYPE;
+typedef ULONG DXGKMDT_OPM_VIDEO_OUTPUT_SEMANTICS;
+typedef void* PDXGKMDT_OPM_RANDOM_NUMBER;
+typedef void DXGKMDT_OPM_ENCRYPTED_PARAMETERS;
+typedef void DXGKMDT_OPM_GET_INFO_PARAMETERS;
+typedef void DXGKMDT_OPM_COPP_COMPATIBLE_GET_INFO_PARAMETERS;
+typedef void* PDXGKMDT_OPM_REQUESTED_INFORMATION;
+typedef void DXGKMDT_OPM_CONFIGURE_PARAMETERS;
+typedef struct _MOCK_QUERY_INTERFACE {
+    const GUID* InterfaceType;
+    USHORT Size;
+    USHORT Version;
+    void* Interface;
+    void* InterfaceSpecificData;
+} QUERY_INTERFACE, *PQUERY_INTERFACE;
+typedef struct _MOCK_DXGK_OPM_INTERFACE {
+    USHORT Size;
+    USHORT Version;
+    PVOID Context;
+    void (*InterfaceReference)(PVOID);
+    void (*InterfaceDereference)(PVOID);
+    NTSTATUS (*DxgkDdiOPMGetCertificateSize)(PVOID, DXGKMDT_CERTIFICATE_TYPE, PULONG);
+    NTSTATUS (*DxgkDdiOPMGetCertificate)(PVOID, DXGKMDT_CERTIFICATE_TYPE, ULONG, PVOID);
+    NTSTATUS (*DxgkDdiOPMCreateProtectedOutput)(PVOID, D3DDDI_VIDEO_PRESENT_TARGET_ID, DXGKMDT_OPM_VIDEO_OUTPUT_SEMANTICS, PHANDLE);
+    NTSTATUS (*DxgkDdiOPMGetRandomNumber)(PVOID, HANDLE, PDXGKMDT_OPM_RANDOM_NUMBER);
+    NTSTATUS (*DxgkDdiOPMSetSigningKeyAndSequenceNumbers)(PVOID, HANDLE, const DXGKMDT_OPM_ENCRYPTED_PARAMETERS*);
+    NTSTATUS (*DxgkDdiOPMGetInformation)(PVOID, HANDLE, const DXGKMDT_OPM_GET_INFO_PARAMETERS*, PDXGKMDT_OPM_REQUESTED_INFORMATION);
+    NTSTATUS (*DxgkDdiOPMGetCOPPCompatibleInformation)(PVOID, HANDLE, const DXGKMDT_OPM_COPP_COMPATIBLE_GET_INFO_PARAMETERS*, PDXGKMDT_OPM_REQUESTED_INFORMATION);
+    NTSTATUS (*DxgkDdiOPMConfigureProtectedOutput)(PVOID, HANDLE, const DXGKMDT_OPM_CONFIGURE_PARAMETERS*, ULONG, const void*);
+    NTSTATUS (*DxgkDdiOPMDestroyProtectedOutput)(PVOID, HANDLE);
+} DXGK_OPM_INTERFACE;
+typedef struct _MOCK_QUERYVIDPNHWCAPABILITY {
+    ULONG SourceId, TargetId;
+    struct {
+        UINT DriverRotation : 1;
+        UINT DriverScaling : 1;
+        UINT DriverCloning : 1;
+        UINT DriverColorConvert : 1;
+        UINT DriverLinkedAdapaterOutput : 1;
+        UINT DriverRemoteDisplay : 1;
+        UINT Reserved : 26;
+    } VidPnHWCaps;
+} DXGKARG_QUERYVIDPNHWCAPABILITY;
+typedef struct _MOCK_PRESENT_MOVE { POINT SourcePoint; RECT DestRect; } MOCK_PRESENT_MOVE;
+typedef struct _MOCK_PRESENT_DISPLAYONLY {
+    ULONG VidPnSourceId;
+    const void* pSource;
+    ULONG BytesPerPixel;
+    LONG Pitch;
+    ULONG Flags;
+    ULONG NumMoves;
+    const MOCK_PRESENT_MOVE* pMoves;
+    ULONG NumDirtyRects;
+    const RECT* pDirtyRect;
+} DXGKARG_PRESENT_DISPLAYONLY;
+static void ExInitializeFastMutex(int* m) { *m = 0; }
+static void ExAcquireFastMutex(int* m) { *m = 1; }
+static void ExReleaseFastMutex(int* m) { *m = 0; }
+static void GuardStage(ULONG s) { (void)s; }
+static unsigned copyRectCalls;
+static void MockPresentCopyRect(const BC250_DEVICE* Device, const DXGKARG_PRESENT_DISPLAYONLY* Present, RECT Rect)
+{ (void)Device; (void)Present; (void)Rect; copyRectCalls++; }
+#define CopyRect MockPresentCopyRect
+/* ACTUAL_RENDER_ONLY_DISPLAY_GUARDS */
+#undef CopyRect
+
 static void TestWddmGc1013DiagGuards(void)
 {
     static const BC250_DEVICE_PROFILE phx = {
@@ -1558,6 +1645,82 @@ static void TestEscapeAndIsrMultiGpuGuards(void)
     CHECK(ConnectorInterrupt(NULL) == FALSE && diagHpdCalls == 0u && diagDpcQueues == 0u);
 }
 
+static void TestRenderOnlyDisplayDdiGuards(void)
+{
+    BC250_DEVICE dcnDev, roDev;
+    DXGK_OPM_INTERFACE opmIface;
+    QUERY_INTERFACE qi;
+    HANDLE opmHandle = NULL;
+    DXGKARG_QUERYVIDPNHWCAPABILITY hwCap;
+    DXGKARG_PRESENT_DISPLAYONLY present;
+    RECT dirty = { 0, 0, 4, 4 };
+    UCHAR fb[64];
+
+    memset(&dcnDev, 0, sizeof(dcnDev));
+    memset(&roDev, 0, sizeof(roDev));
+    memset(&opmIface, 0, sizeof(opmIface));
+    memset(&qi, 0, sizeof(qi));
+    memset(&hwCap, 0, sizeof(hwCap));
+    memset(&present, 0, sizeof(present));
+    memset(fb, 0, sizeof(fb));
+
+    dcnDev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    dcnDev.FullWddm = TRUE;
+    dcnDev.Started = TRUE;
+    dcnDev.SourceVisible = TRUE;
+    dcnDev.ModeActive = TRUE;
+    dcnDev.Framebuffer = fb;
+    dcnDev.Post.Width = 4; dcnDev.Post.Height = 4; dcnDev.Post.Pitch = 16;
+
+    roDev.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    roDev.FullWddm = TRUE;
+    roDev.Started = TRUE;
+    roDev.SourceVisible = TRUE;
+    roDev.ModeActive = TRUE;
+    roDev.Framebuffer = fb;
+    roDev.Post.Width = 4; roDev.Post.Height = 4; roDev.Post.Pitch = 16;
+
+    /* 1. OpmQueryInterface & OpmCreateProtectedOutput: active on DCN 2.01, refused on render-only & NULL. */
+    qi.InterfaceType = &GUID_DEVINTERFACE_OPM;
+    qi.Size = (USHORT)sizeof(opmIface);
+    qi.Version = DXGK_OPM_INTERFACE_VERSION_1;
+    qi.Interface = &opmIface;
+    CHECK(OpmQueryInterface(&dcnDev, &qi) == STATUS_SUCCESS && opmIface.DxgkDdiOPMCreateProtectedOutput != NULL);
+    CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID, OPM_SEMANTICS_OPM, &opmHandle) == STATUS_SUCCESS && opmHandle != NULL);
+    CHECK(OpmDestroyProtectedOutput(&dcnDev, opmHandle) == STATUS_SUCCESS);
+
+    memset(&opmIface, 0, sizeof(opmIface));
+    CHECK(OpmQueryInterface(&roDev, &qi) == STATUS_NOT_SUPPORTED && opmIface.DxgkDdiOPMCreateProtectedOutput == NULL);
+    CHECK(OpmQueryInterface(NULL, &qi) == STATUS_NOT_SUPPORTED);
+    CHECK(OpmQueryInterface(&dcnDev, NULL) == STATUS_NOT_SUPPORTED);
+    opmHandle = (HANDLE)(uintptr_t)0x5A5A5A5Aull;
+    CHECK(OpmCreateProtectedOutput(&roDev, BC250_CHILD_UID, OPM_SEMANTICS_OPM, &opmHandle) == STATUS_GRAPHICS_OPM_NOT_SUPPORTED &&
+          opmHandle == (HANDLE)(uintptr_t)0x5A5A5A5Aull && roDev.Opm.Outputs.Created == 0u);
+    CHECK(OpmCreateProtectedOutput(NULL, BC250_CHILD_UID, OPM_SEMANTICS_OPM, &opmHandle) == STATUS_INVALID_PARAMETER);
+    CHECK(OpmCreateProtectedOutput(&dcnDev, BC250_CHILD_UID, OPM_SEMANTICS_OPM, NULL) == STATUS_INVALID_PARAMETER);
+
+    /* 2. Bc250QueryVidPnHWCapability: DriverRotation=1 on DCN 2.01 full WDDM, STATUS_NOT_SUPPORTED + zeroed on render-only. */
+    CHECK(Bc250QueryVidPnHWCapability(&dcnDev, &hwCap) == STATUS_SUCCESS && hwCap.VidPnHWCaps.DriverRotation == 1u);
+    hwCap.VidPnHWCaps.DriverRotation = 1u;
+    CHECK(Bc250QueryVidPnHWCapability(&roDev, &hwCap) == STATUS_NOT_SUPPORTED && hwCap.VidPnHWCaps.DriverRotation == 0u);
+    CHECK(Bc250QueryVidPnHWCapability(NULL, &hwCap) == STATUS_INVALID_PARAMETER);
+    CHECK(Bc250QueryVidPnHWCapability(&dcnDev, NULL) == STATUS_INVALID_PARAMETER);
+
+    /* 3. Bc250PresentDisplayOnly: copies on DCN 2.01, STATUS_NOT_SUPPORTED + 0 copies on render-only. */
+    present.VidPnSourceId = 0u;
+    present.pSource = fb;
+    present.BytesPerPixel = 4u;
+    present.Pitch = 16;
+    present.NumDirtyRects = 1u;
+    present.pDirtyRect = &dirty;
+    copyRectCalls = 0u;
+    CHECK(Bc250PresentDisplayOnly(&dcnDev, &present) == STATUS_SUCCESS && copyRectCalls == 1u && dcnDev.DisplayOnlyPresents == 1);
+    copyRectCalls = 0u;
+    CHECK(Bc250PresentDisplayOnly(&roDev, &present) == STATUS_NOT_SUPPORTED && copyRectCalls == 0u && roDev.DisplayOnlyPresents == 0);
+    CHECK(Bc250PresentDisplayOnly(NULL, &present) == STATUS_INVALID_PARAMETER);
+    CHECK(Bc250PresentDisplayOnly(&dcnDev, NULL) == STATUS_INVALID_PARAMETER);
+}
+
 int main(void)
 {
     TestBar5();
@@ -1573,6 +1736,7 @@ int main(void)
     TestWddm29ApertureAndGfxGuards();
     TestWddmGc1013DiagGuards();
     TestEscapeAndIsrMultiGpuGuards();
+    TestRenderOnlyDisplayDdiGuards();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

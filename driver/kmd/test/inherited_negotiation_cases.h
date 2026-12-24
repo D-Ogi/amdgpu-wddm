@@ -151,6 +151,31 @@ static void NegotiationCases(void)
         lines=guardLines;
         CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && guardLines==lines);
         CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);
+        /* Render-only adapter (DisplayBackend == NONE): empty VidPN (NULL or 0 paths) supported,
+         * non-empty VidPN unsupported, EnumVidPnCofuncModality and UpdateActiveVidPnPresentPath refused. */
+        {
+            DXGKARG_ENUMVIDPNCOFUNCMODALITY roCofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
+            DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH roUpdate={0};
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;
+            supported.hDesiredVidPn=NULL; supported.IsVidPnSupported=FALSE;
+            CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
+            supported.hDesiredVidPn=&d; commitPaths=0; supported.IsVidPnSupported=FALSE;
+            CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && supported.IsVidPnSupported);
+            commitPaths=1; supported.IsVidPnSupported=TRUE;
+            CHECK(Bc250IsSupportedVidPn(&d,&supported)==0 && !supported.IsVidPnSupported);
+            d.Dxgk.DxgkCbQueryVidPnInterface=NULL;
+            CHECK(Bc250IsSupportedVidPn(&d,&supported)==STATUS_NOT_SUPPORTED && !supported.IsVidPnSupported);
+            d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+            CHECK(Bc250IsSupportedVidPn(NULL,&supported)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250IsSupportedVidPn(&d,NULL)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250EnumVidPnCofuncModality(&d,&roCofunc)==STATUS_NOT_SUPPORTED);
+            CHECK(Bc250EnumVidPnCofuncModality(NULL,&roCofunc)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250EnumVidPnCofuncModality(&d,NULL)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250UpdateActiveVidPnPresentPath(&d,&roUpdate)==STATUS_NOT_SUPPORTED);
+            CHECK(Bc250UpdateActiveVidPnPresentPath(NULL,&roUpdate)==STATUS_INVALID_PARAMETER);
+            CHECK(Bc250UpdateActiveVidPnPresentPath(&d,NULL)==STATUS_INVALID_PARAMETER);
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;
+        }
     }
     failBoundary=0;sourceIsPinned=targetIsPinned=TRUE;commitPaths=1;
     puts("inherited VidPN: three tuples, standard/custom pins, pivots, commit, refusal and ownership controls passed");
