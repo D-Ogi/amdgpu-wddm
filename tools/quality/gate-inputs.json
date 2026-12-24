@@ -1344,6 +1344,16 @@
         "host"
       ]
     },
+    "guard-start-ignore-confirm-epoch": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "guard-start-ignore-stage-lock": {
+      "inputs": [
+        "host"
+      ]
+    },
     "start-health": {
       "inputs": [
         "host"

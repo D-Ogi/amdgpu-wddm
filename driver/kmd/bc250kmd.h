@@ -350,6 +350,7 @@ typedef struct _BC250_DEVICE {
     BOOLEAN PostDisplayStopAttempted;  // WddmStop restores before freeing scanout objects
     NTSTATUS PostDisplayStopStatus;    // separate from the ordinary StopDevice completion result
     BOOLEAN StopDone;                  // the teardown ran; a StopDevice after a refused release is a no-op (BD-090)
+    ULONG StartBudgetEpoch;            // guard.c: nonzero confirmation epoch when this start flushed one count; 0 = none
     ULONG FramebufferCacheProtect;     // actual successful POST mapping cache attribute
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rotation;
 
@@ -861,10 +862,10 @@ NTSTATUS GuardInit(_In_ PDRIVER_OBJECT DriverObject);
 void GuardCleanup(void);
 void GuardStage(BC250_STAGE Stage);
 BC250_STAGE GuardLastStage(void);
-NTSTATUS GuardCheckAndCountStart(BOOLEAN RequireDurable); // full table needs a durably recorded start
+NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireDurable); // full table needs a durably recorded start
 void GuardMarkStopUnconfirmed(void);        // a remove after an unconfirmed GPU stop: refuse starts until reboot
 BOOLEAN GuardStopUnconfirmedThisBoot(void);  // TRUE when an earlier image of this boot left that mark
-void GuardReleaseStart(void);       // orderly stop of a started device: give the count back in a confirmed boot (BD-090)
+void GuardReleaseStart(_In_opt_ BC250_DEVICE* Device); // orderly stop of a started device: give the count back in a confirmed boot (BD-090)
 void GuardLog(_In_z_ const char* Format, ...);                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
 ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);     // REG_DWORD under Parameters, PASSIVE_LEVEL
 ULONG GuardConsumeSetting(_In_z_ PCWSTR Name, ULONG Default);  // the same, and a value of 1 is written back as 0

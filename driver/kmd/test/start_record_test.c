@@ -416,7 +416,7 @@ static NTSTATUS guardStatus;
 static BOOLEAN earlierImageUnconfirmed;   /* guard.c GuardStopUnconfirmedThisBoot: the volatile mark of this boot */
 static BOOLEAN GuardStopUnconfirmedThisBoot(void) { return earlierImageUnconfirmed; }
 static int guardCounts;
-static NTSTATUS GuardCheckAndCountStart(BOOLEAN durableNeeded) { (void)durableNeeded; guardCounts++; return guardStatus; }
+static NTSTATUS GuardCheckAndCountStart(BC250_DEVICE* d, BOOLEAN durableNeeded) { (void)d; (void)durableNeeded; guardCounts++; return guardStatus; }
 static void StartHealthBegin(BC250_DEVICE* d, BOOLEAN f) { (void)d; (void)f; }
 static void StartHealthClose(BC250_DEVICE* d) { (void)d; Trace("hclose"); }
 static unsigned readyCalls;

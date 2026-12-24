@@ -1152,6 +1152,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-add-identity-first';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-AddIdentityFirst');Fails=$true}
   @{n='start-record-keep-start-at-add';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-KeepStartAtAdd');Fails=$true}
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
+  @{n='guard-start-ignore-confirm-epoch';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreConfirmEpoch');Fails=$true}
+  @{n='guard-start-ignore-stage-lock';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreStageLock');Fails=$true}
   @{n='start-health';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace)}
   @{n='start-health-no-flush';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-IgnoreFlush');Fails=$true}
   # BD-120: the witness re-arms after a recovered engine reset, and after nothing else.

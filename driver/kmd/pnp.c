@@ -225,7 +225,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
 
-    status = GuardCheckAndCountStart(WddmFullTableSelected());
+    status = GuardCheckAndCountStart(device, WddmFullTableSelected());
     if (!NT_SUCCESS(status))
     {
         GuardStage(StageRefusedByGuard);
@@ -662,7 +662,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     device->StopDone=TRUE;
     // BD-090: an orderly stop of a start that completed gives its boot-guard count back in a boot that was once
     // confirmed healthy (guard.c). A start that failed calls this function with Started still FALSE: it keeps it.
-    if (wasStarted) GuardReleaseStart();
+    if (wasStarted) GuardReleaseStart(device);
     GuardStage(StageStopDone);
     GuardRecordStopDone(device);
     // Last, so that the file holds the stop as well. Does nothing unless KeepLog is 1 (Data key of the active state

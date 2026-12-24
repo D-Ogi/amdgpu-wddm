@@ -18,12 +18,14 @@ typedef union { ULONG Value; struct {ULONG HardwareAccess:1,Unused:2,NoAdapterSy
 #define FALSE 0
 #define Executive 0
 #define KernelMode 0
+#define PASSIVE_LEVEL 0
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #define STATUS_RETRY ((NTSTATUS)0xC000022D)
 #define STATUS_INVALID_PARAMETER ((NTSTATUS)0xC000000D)
 #define STATUS_ACCESS_DENIED ((NTSTATUS)0xC0000022)
 #define STATUS_DEVICE_NOT_READY ((NTSTATUS)0xC00000A3)
 #define STATUS_DELETE_PENDING ((NTSTATUS)0xC0000056)
+#define STATUS_INVALID_DEVICE_STATE ((NTSTATUS)0xC0000184)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001)
 #define NT_SUCCESS(s) ((s)>=0)
 #define GuardLog(...) ((void)0)
@@ -58,9 +60,11 @@ void StartHealthFaultPendingReset(BC250_DEVICE*);
 void StartHealthCloseKeepPendingReset(BC250_DEVICE*);
 void StartHealthOutput(BC250_DEVICE*,ULONG,BOOLEAN);
 BC250_START_HEALTH_RECOVERY StartHealthRecovered(BC250_DEVICE*,ULONGLONG*);
+static KMUTEX g_GuardBudgetLock;
+static int KeGetCurrentIrql(void){return PASSIVE_LEVEL;}
 static NTSTATUS OpenParameters(HANDLE*k){*k=(void*)1;return openStatus;}
-static NTSTATUS WriteDword(HANDLE k,const unsigned short*n,ULONG v){(void)k;(void)n;CHECK(v==0 && spins==0 && mutexes==1);writes++;return writeStatus;}
-static NTSTATUS ZwFlushKey(HANDLE k){(void)k;CHECK(spins==0 && mutexes==1);flushes++;if(faultDuringFlush)StartHealthFault(live);
+static NTSTATUS WriteDword(HANDLE k,const unsigned short*n,ULONG v){(void)k;(void)n;CHECK(v==0 && spins==0 && mutexes==2);writes++;return writeStatus;}
+static NTSTATUS ZwFlushKey(HANDLE k){(void)k;CHECK(spins==0 && mutexes==2);flushes++;if(faultDuringFlush)StartHealthFault(live);
     // 1 = our latch closed the witness first, 2 = the OS TDR reached ResetEngine first and it was never closed.
     if(recoverDuringFlush==1){ULONGLONG e=0;StartHealthFaultPendingReset(live);
         CHECK(StartHealthRecovered(live,&e)==BC250_START_HEALTH_RECOVERY_REOPENED);}
@@ -85,7 +89,7 @@ static NTSTATUS DpmConfirmKnownCurve(BC250_DEVICE*d,const char*why){(void)d;(voi
 // Lifecycle, with no spin lock held. Also when a fault during the flush makes the request STATUS_RETRY: the
 // interval before it was durably confirmed (start_health.c), so it can outnumber the CU confirmations.
 static unsigned bootMarks;
-static void GuardStartConfirmed(void){CHECK(spins==0 && mutexes==1 && flushes>0 && writeStatus==0 && flushStatus==0);bootMarks++;}
+static void GuardStartConfirmed(void){CHECK(spins==0 && mutexes==2 && flushes>0 && writeStatus==0 && flushStatus==0);bootMarks++;}
 // wddm.c (QUIET, 0.7.216.104): the last primary generation whose programming succeeded, read under the witness's
 // spin lock. wddmPresent 0 is no WDDM state, or a writer between Begin and End: FALSE, never quiet. Every case
 // before the QUIET ones runs with it 0, so their flag words are the ones they always were.

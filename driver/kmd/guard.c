@@ -26,12 +26,15 @@
 #include <ntstrsafe.h>
 #include <stdarg.h>
 
+C_ASSERT(sizeof(BC250_STAGE) == sizeof(LONG));
 static WCHAR g_History[256];
-static BC250_STAGE g_LastStage;
-// BD-090: this image's start wrote and flushed one count, and no confirmation has cleared it since. Per image on
-// purpose: a stop runs in the image of the start it ends (a restart or an update unloads the image in between).
-// Start, confirmation (under StartHealth.Lifecycle, closed by StartHealthClose) and stop never overlap.
-static BOOLEAN g_StartCounted;
+static volatile LONG g_LastStage;
+static KMUTEX g_GuardStageLock;         // PASSIVE_LEVEL: serializes g_History, g_LastStage, and stage breadcrumbs
+// Multi-adapter boot-loop budget lock (PASSIVE_LEVEL). Lock order: StartHealth.Lifecycle -> g_GuardBudgetLock.
+// Each adapter records its own nonzero StartBudgetEpoch (0 = none) on BC250_DEVICE so concurrent starts, failed
+// sibling starts, or post-confirmation stops of an earlier adapter never steal another adapter's count.
+static KMUTEX g_GuardBudgetLock;
+static ULONG g_StartConfirmEpoch = 1;
 static HANDLE g_KeepRoot;
 
 // ---- the log ring --------------------------------------------------------------------------------------------
@@ -149,6 +152,11 @@ NTSTATUS GuardInit(_In_ PDRIVER_OBJECT DriverObject)
     NTSTATUS status;
     // The ring first, so that everything DriverEntry does from here on is in it, including a failure below.
     KeInitializeSpinLock(&g_LogLock);
+    KeInitializeMutex(&g_GuardStageLock, 0);
+    KeInitializeMutex(&g_GuardBudgetLock, 0);
+    g_History[0] = L'\0';
+    InterlockedExchange(&g_LastStage, (LONG)StageNone);
+    g_StartConfirmEpoch = 1;
     g_LogStart = KeQueryInterruptTime();
     g_LogReady = TRUE;
 
@@ -175,8 +183,12 @@ void GuardStage(BC250_STAGE Stage)
     UNICODE_STRING name;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || !DriverStateReady()) return;
-    if (Stage == g_LastStage) return;
-    g_LastStage = Stage;
+    KeWaitForSingleObject(&g_GuardStageLock, Executive, KernelMode, FALSE, NULL);
+    if ((LONG)Stage == InterlockedCompareExchange(&g_LastStage, 0, 0)) {
+        KeReleaseMutex(&g_GuardStageLock, FALSE);
+        return;
+    }
+    InterlockedExchange(&g_LastStage, (LONG)Stage);
 
     // Keep the tail if the history is full: the end of the trail is what matters after a hang.
     if (NT_SUCCESS(RtlStringCchPrintfW(item, RTL_NUMBER_OF(item), L"%u ", (ULONG)Stage)) &&
@@ -186,18 +198,22 @@ void GuardStage(BC250_STAGE Stage)
         RtlStringCchCatW(g_History, RTL_NUMBER_OF(g_History), item);
     }
 
-    if (!NT_SUCCESS(OpenParameters(&key))) return;
-    WriteDword(key, L"LastStage", (ULONG)Stage);
-    RtlInitUnicodeString(&name, L"StageHistory");
-    ZwSetValueKey(key, &name, 0, REG_SZ, g_History, (ULONG)((wcslen(g_History) + 1) * sizeof(WCHAR)));
-    ZwFlushKey(key);        // the point of a breadcrumb is that it is on disk before the next step runs
-    ZwClose(key);
-    GuardLog("stage %u", (ULONG)Stage);
+    if (NT_SUCCESS(OpenParameters(&key))) {
+        WriteDword(key, L"LastStage", (ULONG)Stage);
+        RtlInitUnicodeString(&name, L"StageHistory");
+        ZwSetValueKey(key, &name, 0, REG_SZ, g_History, (ULONG)((wcslen(g_History) + 1) * sizeof(WCHAR)));
+        ZwFlushKey(key);        // the point of a breadcrumb is that it is on disk before the next step runs
+        ZwClose(key);
+        KeReleaseMutex(&g_GuardStageLock, FALSE);
+        GuardLog("stage %u", (ULONG)Stage);
+        return;
+    }
+    KeReleaseMutex(&g_GuardStageLock, FALSE);
 }
 
 BC250_STAGE GuardLastStage(void)
 {
-    return g_LastStage;
+    return (BC250_STAGE)InterlockedCompareExchange(&g_LastStage, 0, 0);
 }
 
 // A failed read is 0, not the default: a name outside the catalog (STATUS_INVALID_PARAMETER), a closed group or a
@@ -967,15 +983,23 @@ ULONG GuardConsumeSetting(_In_z_ PCWSTR Name, ULONG Default)
     return value;
 }
 
-NTSTATUS GuardCheckAndCountStart(BOOLEAN RequireDurable)
+NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireDurable)
 {
     HANDLE key;
     ULONG starts;
     BOOLEAN countWritten;
-    NTSTATUS status = OpenParameters(&key);
+    NTSTATUS status;
 
-    g_StartCounted=FALSE;   // set below only when this start's count is on the disk
+    if (Device != NULL) {
+        Device->StartBudgetEpoch = 0;   // set below only when this start's count is on the disk
+    }
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
+        return RequireDurable ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
+    }
+    KeWaitForSingleObject(&g_GuardBudgetLock, Executive, KernelMode, FALSE, NULL);
+    status = OpenParameters(&key);
     if (!NT_SUCCESS(status)) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: open failed 0x%08X, durable required %u",status,RequireDurable);
         return RequireDurable ? status : STATUS_SUCCESS; // retain display-only recovery policy
     }
@@ -984,11 +1008,12 @@ NTSTATUS GuardCheckAndCountStart(BOOLEAN RequireDurable)
     // not a fresh budget for the full table. ReadDword initializes starts to zero.
     if (!NT_SUCCESS(status) && status!=STATUS_OBJECT_NAME_NOT_FOUND) {
         GuardLog("guard: read failed 0x%08X, durable required %u",status,RequireDurable);
-        if (RequireDurable) { ZwClose(key); return status; }
+        if (RequireDurable) { ZwClose(key); KeReleaseMutex(&g_GuardBudgetLock, FALSE); return status; }
     }
     if (starts >= BC250_MAX_UNCONFIRMED_STARTS)
     {
         ZwClose(key);
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: %u starts nobody confirmed, refusing to start", starts);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -996,16 +1021,22 @@ NTSTATUS GuardCheckAndCountStart(BOOLEAN RequireDurable)
     countWritten=NT_SUCCESS(status);
     if (!NT_SUCCESS(status)) {
         GuardLog("guard: count write failed 0x%08X, durable required %u",status,RequireDurable);
-        if (RequireDurable) { ZwClose(key); return status; }
+        if (RequireDurable) { ZwClose(key); KeReleaseMutex(&g_GuardBudgetLock, FALSE); return status; }
     }
     status=ZwFlushKey(key);
     ZwClose(key);
     if (!NT_SUCCESS(status)) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: count flush failed 0x%08X, durable required %u",status,RequireDurable);
         if (RequireDurable) return status;
     } else if (countWritten) {
-        g_StartCounted=TRUE;
+        if (Device != NULL) {
+            Device->StartBudgetEpoch = g_StartConfirmEpoch;
+        }
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: count %u -> %u flushed, durable required %u",starts,starts+1,RequireDurable);
+    } else {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
     }
     return STATUS_SUCCESS;
 }
@@ -1571,13 +1602,20 @@ static void GuardStartConfirmed(void);
 NTSTATUS GuardConfirmStartDurable(void)
 {
     HANDLE key;
-    NTSTATUS status=OpenParameters(&key);
-    if (!NT_SUCCESS(status)) return status;
+    NTSTATUS status;
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return STATUS_INVALID_DEVICE_STATE;
+    KeWaitForSingleObject(&g_GuardBudgetLock, Executive, KernelMode, FALSE, NULL);
+    status=OpenParameters(&key);
+    if (!NT_SUCCESS(status)) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
+        return status;
+    }
     status=WriteDword(key,L"UnconfirmedStarts",0);
     if (NT_SUCCESS(status)) status=ZwFlushKey(key);
     ZwClose(key);
-    GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
     if (NT_SUCCESS(status)) GuardStartConfirmed();
+    KeReleaseMutex(&g_GuardBudgetLock, FALSE);
+    GuardLog("guard: healthy start confirmation persistence 0x%08X",status);
     return status;
 }
 
@@ -2254,31 +2292,40 @@ BOOLEAN GuardStopUnconfirmedThisBoot(void)
     return NT_SUCCESS(status) && mark == 1;
 }
 
+// Caller holds g_GuardBudgetLock.
 static void GuardStartConfirmed(void)
 {
     NTSTATUS status;
 
-    g_StartCounted = FALSE;     // the caller zeroed the count: nothing of this start is left to give back
+    // Advance confirmation epoch (skipping 0, which means uncounted) so prior starts cannot give back later.
+    g_StartConfirmEpoch = (g_StartConfirmEpoch + 1u) != 0u ? (g_StartConfirmEpoch + 1u) : 1u;
     status = GuardVolatileStore(GUARD_BOOT_KEY, GUARD_BOOT_CONFIRMED, 1);
     GuardLog("guard: boot marked confirmed 0x%08X", status);
 }
 
-void GuardReleaseStart(void)
+void GuardReleaseStart(_In_opt_ BC250_DEVICE* Device)
 {
     HANDLE key;
-    ULONG starts, confirmed;
+    ULONG starts, confirmed, epoch;
     NTSTATUS status;
 
-    if (!g_StartCounted) return;
-    g_StartCounted = FALSE;     // once per counted start, whatever happens below
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    if (Device == NULL || KeGetCurrentIrql() != PASSIVE_LEVEL) return;
+    KeWaitForSingleObject(&g_GuardBudgetLock, Executive, KernelMode, FALSE, NULL);
+    epoch = Device->StartBudgetEpoch;
+    Device->StartBudgetEpoch = 0;       // once per counted start, whatever happens below
+    if (epoch == 0 || epoch != g_StartConfirmEpoch) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
+        return;
+    }
     status = GuardVolatileQuery(GUARD_BOOT_KEY, GUARD_BOOT_CONFIRMED, &confirmed);
     if (!NT_SUCCESS(status) || confirmed != 1) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: stop keeps the count, boot not confirmed (0x%08X)", status);
         return;
     }
     status = OpenParameters(&key);
     if (!NT_SUCCESS(status)) {
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: stop give-back open failed 0x%08X", status);
         return;
     }
@@ -2287,9 +2334,13 @@ void GuardReleaseStart(void)
     if (NT_SUCCESS(status) && starts > 0) {
         status = WriteDword(key, L"UnconfirmedStarts", starts - 1);
         if (NT_SUCCESS(status)) status = ZwFlushKey(key);
+        ZwClose(key);
+        KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: orderly stop in a confirmed boot, count %u -> %u status 0x%08X", starts, starts - 1, status);
+        return;
     }
     ZwClose(key);
+    KeReleaseMutex(&g_GuardBudgetLock, FALSE);
 }
 
 // StopDevice can follow a successful StartDevice before Windows admits the

@@ -199,7 +199,7 @@ static void GuardStage(int s){(void)s;}
 static void GuardLogKeep(void){keptThrough=logCount;}
 /* BD-090: the give-back runs once per stop of a started device, after the last block is down. */
 static unsigned releases;
-static void GuardReleaseStart(void){CHECK(model.unmaps==1);releases++;}
+static void GuardReleaseStart(BC250_DEVICE* d){(void)d;CHECK(model.unmaps==1);releases++;}
 /* One kept log file per device stop (0.7.216.10), named before any teardown, so that the stop's own lines land in it. */
 static unsigned stopEpisodes;
 static void GuardLogKeepEpisode(const wchar_t*label)

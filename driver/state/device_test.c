@@ -122,8 +122,8 @@ static void GuardRecordStartRefused(NTSTATUS status){CHECK(!NT_SUCCESS(status));
 static BOOLEAN WddmFullTableSelected(void){return TRUE;}
 // BD-185: the EnableFullWddm one-shot is consumed only after a committed activation.
 static void WddmGateConsume(void){++gate_calls;}
-static NTSTATUS GuardCheckAndCountStart(BOOLEAN full)
-{CHECK(full);++budget_calls;budget_order=++order;return budget_status;}
+static NTSTATUS GuardCheckAndCountStart(BC250_DEVICE *device, BOOLEAN full)
+{CHECK(device!=NULL && full);++budget_calls;budget_order=++order;return budget_status;}
 static NTSTATUS HardwareBoundary(void){++boundary_calls;return STATUS_SUCCESS;}
 // An earlier driver image of this boot left a GPU stop unconfirmed (guard.c volatile mark).
 static BOOLEAN earlier_unconfirmed;
