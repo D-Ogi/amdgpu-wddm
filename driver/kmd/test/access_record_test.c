@@ -50,6 +50,8 @@ typedef struct {
 #define NT_SUCCESS(s) ((s) >= 0)
 #define STATUS_SUCCESS 0L
 #define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
+#define STATUS_REQUEST_ABORTED ((NTSTATUS)0xC0000240L)
+#define STATUS_CANNOT_MAKE ((NTSTATUS)0xC00002EAL)
 #define STATUS_UNSUCCESSFUL ((NTSTATUS)0xC0000001L)
 #define KernelMode 0
 #define MM_COPY_MEMORY_PHYSICAL 1u
@@ -520,6 +522,66 @@ static void SwitchOff(ULONG value)
     CHECK(allocations == 0 && fileCount == 0 && g_Access.Gate == 0);
 }
 
+static ULONGLONG during, otherThread;
+static DWORD WINAPI ReadOtherThread(void* unused)
+{
+    (void)unused;
+    otherThread = AccessAttempt();
+    if (AccessInventorySaved(during)) otherThread = ~0ULL;
+    return 0;
+}
+static void ReadAttempt(void)
+{
+    HANDLE worker;
+    during = AccessAttempt();
+    CHECK(!AccessInventorySaved(during + 1));
+    InterlockedAnd(&g_Access.Gate, ~GATE_OPEN);
+    CHECK(AccessAttempt() == 0 && !AccessInventorySaved(during));
+    InterlockedOr(&g_Access.Gate, GATE_OPEN);
+    otherThread = ~0ULL;
+    worker = CreateThread(NULL, 0, ReadOtherThread, NULL, 0, NULL);
+    CHECK(worker != NULL);
+    if (worker) {
+        CHECK(WaitForSingleObject(worker, INFINITE) == WAIT_OBJECT_0);
+        CHECK(otherThread == 0);
+        CloseHandle(worker);
+    }
+}
+
+static void StartDuringAdd(void)
+{
+    BC250_ACCESS_RECORD* outer = g_Access.Records;
+    CHECK(Start() == STATUS_SUCCESS);
+    CHECK(g_Access.Records == outer);
+    /* If the nested entry took the buffer, the outer entry cannot finish. */
+    if (g_Access.Records != outer) exit(EXIT_FAILURE);
+}
+static void OtherEntry(void)
+{
+    ForgetFiles();
+    during = ~0ULL;
+    startBody = ReadAttempt;
+    startAnswer = STATUS_SUCCESS;
+    addBody = StartDuringAdd;
+    CHECK(Add() == STATUS_SUCCESS);
+    CHECK(fileCount == 1 && strcmp(files[0].Head.Entry, "add") == 0);
+    CHECK(during == 0);
+    startBody = addBody = NULL;
+}
+
+static void AttemptNumber(void)
+{
+    ForgetFiles();
+    during = 0;
+    startBody = ReadAttempt;
+    startAnswer = STATUS_SUCCESS;
+    CHECK(AccessAttempt() == 0);
+    CHECK(Start() == STATUS_SUCCESS);
+    CHECK(fileCount == 1 && during != 0 && during == files[0].Head.Begin);
+    CHECK(AccessAttempt() == 0);
+    startBody = NULL;
+}
+
 static void RefusedAdd(void)
 {
     ForgetFiles();
@@ -788,8 +850,8 @@ static void SameTime(void)
     CHECK(files[0].Head.Begin == files[2].Head.Begin);          /* the header has the time itself */
 }
 
-/* A file that is not complete is an error in the log, also when Windows calls the short write a success. It changes no
- * answer of the driver. */
+/* A file that is not complete is an error in the log, also when Windows calls the short write a success. It does
+ * not change the result of an ordinary start. */
 static void Unwritten(NTSTATUS result, unsigned written)
 {
     char text[24];
@@ -801,6 +863,75 @@ static void Unwritten(NTSTATUS result, unsigned written)
     CHECK((fileCount == 0 ? 0 : files[0].Writes) == written && (fileCount == 0 || files[0].Flushed == NT_SUCCESS(result)));
     directoryAnswer = createAnswer = flushAnswer = writeAnswer = STATUS_SUCCESS; badWrite = 0; startBody = NULL;
 }
+
+/* Only an inventory-only start needs both files for its planned stop. The access header has the inner
+ * result. The driver can know the result of the write only after it has sent that header. */
+static void InventoryRead(void)
+{
+    ULONGLONG attempt = AccessAttempt();
+    if (!attempt) {
+        startAnswer = STATUS_CANNOT_MAKE;
+        return;
+    }
+    ReadOne();
+    CHECK(AccessInventorySaved(attempt));
+}
+
+static void InventoryFileResults(void)
+{
+    const NTSTATUS ioError = (NTSTATUS)0xC0000185L;
+    mapped = registers;
+    startBody = InventoryRead;
+    startAnswer = STATUS_REQUEST_ABORTED;
+
+    ForgetFiles();
+    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && files[0].Head.Records == 1);
+
+    ForgetFiles(); badWrite = 1;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 1 && !files[0].Flushed);
+    ForgetFiles(); badWrite = 2;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    badWrite = 0;
+    ForgetFiles(); createAnswer = ioError;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    createAnswer = STATUS_SUCCESS;
+
+    ForgetFiles(); flushAnswer = ioError;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && files[0].Writes == 2 && !files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_REQUEST_ABORTED && strstr(lastLog, "file 0xC0000185") != NULL);
+    ForgetFiles(); startBody = ReadOne; startAnswer = STATUS_CANNOT_MAKE;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 1 && !files[0].Flushed);
+    CHECK(files[0].Head.Status == (ULONG)STATUS_CANNOT_MAKE && strstr(lastLog, "file 0xC0000185") != NULL);
+    ForgetFiles(); startAnswer = STATUS_UNSUCCESSFUL;
+    CHECK(Start() == STATUS_UNSUCCESSFUL && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    ForgetFiles(); startAnswer = STATUS_SUCCESS;
+    CHECK(Start() == STATUS_SUCCESS && fileCount == 1 && !files[0].Flushed);
+    flushAnswer = STATUS_SUCCESS;
+
+    ForgetFiles(); startBody = InventoryRead; startAnswer = STATUS_REQUEST_ABORTED;
+    poolFails = TRUE;
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    poolFails = FALSE;
+    startAnswer = STATUS_REQUEST_ABORTED;
+    AccessRecordEnable(0);
+    CHECK(Start() == STATUS_CANNOT_MAKE && fileCount == 0);
+    AccessRecordEnable(1);
+    startAnswer = STATUS_REQUEST_ABORTED;
+    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && files[0].Flushed && openHandles == 0);
+    /* A state or PnP failure can give the same status before InventoryAdmit. */
+    ForgetFiles(); startBody = NULL; flushAnswer = ioError;
+    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 1 && !files[0].Flushed);
+    flushAnswer = STATUS_SUCCESS;
+    ForgetFiles(); AccessRecordEnable(0);
+    CHECK(Start() == STATUS_REQUEST_ABORTED && fileCount == 0);
+    AccessRecordEnable(1);
+    startAnswer = STATUS_SUCCESS; startBody = NULL;
+    CHECK(!AccessInventorySaved(0) && !AccessInventorySaved(1));
+}
+
 static void FilesThatFail(void)
 {
     BC250_ACCESS_HEADER head = {0};
@@ -1146,6 +1277,8 @@ int main(void)
     SwitchOff(2);
     AccessRecordEnable(1);
     RefusedAdd();
+    AttemptNumber();
+    OtherEntry();
     EachForm();
     WithoutThread();
     LiveMappings();
@@ -1157,6 +1290,7 @@ int main(void)
     Failures();
     SameTime();
     FilesThatFail();
+    InventoryFileResults();
     MappingsBeyondTheTable();
     Full();
     Threads();

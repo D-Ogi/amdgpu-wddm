@@ -254,6 +254,9 @@ typedef struct _BC250_DEVICE {
     // it with Profile. A start that cannot read it, or that finds another device, ends there, before anything uses it.
     ULONG RetainedDownFailed;
     ULONG PciId;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    BC250_PCI_IDENTITY PciIdentity;      // the complete checked identity for this start's inventory report
+#endif
     const BC250_DEVICE_PROFILE* Profile; // the admitted row, set in Bc250AddDevice before Windows has the device; never NULL
     const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps; // NULL on BC250_DISPLAY_DIRECT_DCN (BC-250)
     PVOID DisplayBridgeContext;         // per-device non-paged bridge context (NULL when unused)
@@ -896,6 +899,10 @@ NTSTATUS GuardKeepBinary(_In_z_ const char* Kind, _In_z_ const char* Entry,
 // Lab flavour only (access_record.c): the build of the running image, TimeDateStamp and SizeOfImage of its PE header.
 // The stamp comes from the content of the image (/Brepro), and a signature changes neither of the two. PASSIVE_LEVEL.
 void AccessImage(_Out_ ULONG* Stamp, _Out_ ULONG* Bytes);
+// At PASSIVE_LEVEL, the recording's Begin for the start that opened it. Zero otherwise.
+ULONGLONG AccessAttempt(void);
+// Mark a completed report in the start recording that owns this attempt.
+BOOLEAN AccessInventorySaved(ULONGLONG Attempt);
 ULONGLONG GuardLabCommitPagingRingStart(void);
 extern unsigned long long bc250_sdma_lab_ring_start;    // shim/bc250_sdma.c, consumed at the SDMA0 bring-up
 extern int bc250_ring_boundary_pad;                     // shim/bc250_ring.c, 0 only in a lab control run

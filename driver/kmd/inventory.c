@@ -16,6 +16,10 @@
 #include <ntstrsafe.h>
 #include <stdarg.h>
 #include "ip_discovery.h"
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+#include "inventory_report.h"
+#include "state_kernel.h"
+#endif
 #include "soc15_hw_ip.h"
 #define __maybe_unused                  // an attribute of GCC in the next header
 #include "cyan_skillfish_ip_offset.h"
@@ -181,23 +185,168 @@ static NTSTATUS Compare(_In_ const BC250_IP_TABLE* Table)
     return STATUS_SUCCESS;
 }
 
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+// A single WDM full descriptor, as in MmioCheckResources. DeviceSpecificData,
+// if present, follows the last partial descriptor (wdm.h). Bound both terms
+// before adding them. Preserve every byte of the translated list.
+static unsigned ResourceBytes(_In_ const CM_RESOURCE_LIST* List)
+{
+    const unsigned prefix = sizeof(CM_RESOURCE_LIST) - sizeof(CM_PARTIAL_RESOURCE_DESCRIPTOR);
+    const unsigned stride = sizeof(CM_PARTIAL_RESOURCE_DESCRIPTOR);
+    const CM_PARTIAL_RESOURCE_LIST* partial;
+    unsigned bytes, i;
+
+    C_ASSERT(sizeof(CM_PARTIAL_RESOURCE_DESCRIPTOR) == 20);
+    C_ASSERT(sizeof(CM_RESOURCE_LIST) == 40);
+    if (!List || List->Count != 1) return 0;
+    partial = &List->List[0].PartialResourceList;
+    if (!partial->Count || partial->Count > (NAGI_REPORT_MAX_RESOURCES - prefix) / stride) return 0;
+    bytes = prefix + partial->Count * stride;
+    for (i = 0; i < partial->Count; ++i) {
+        const CM_PARTIAL_RESOURCE_DESCRIPTOR* d = &partial->PartialDescriptors[i];
+        if (d->Type == CmResourceTypeDeviceSpecific) {
+            ULONG extra = d->u.DeviceSpecificData.DataSize;
+            if (i + 1 != partial->Count || extra > NAGI_REPORT_MAX_RESOURCES - bytes) return 0;
+            bytes += extra;
+        }
+    }
+    return bytes;
+}
+
+// Same field limits as the transfer record in driver/state/transfer.c.
+static BOOLEAN ProductFields(_In_z_ PCSTR Text, _Out_writes_(4) USHORT* Fields)
+{
+    unsigned i;
+    for (i = 0; i < 4; ++i) {
+        unsigned value = 0, digits = 0;
+        while (*Text >= '0' && *Text <= '9') {
+            if (++digits > 5) return FALSE;
+            value = value * 10 + (unsigned)(*Text++ - '0');
+        }
+        if (!digits || value > 65535 || *Text != (i < 3 ? '.' : '\0')) return FALSE;
+        Fields[i] = (USHORT)value;
+        ++Text;
+    }
+    return TRUE;
+}
+
+typedef struct _INVENTORY_CAPTURE {
+    NAGI_INVENTORY_BLOCK Blocks[BC250_IP_BLOCKS];
+    unsigned char Report[NAGI_REPORT_MAX_BYTES];
+} INVENTORY_CAPTURE;
+
+// At PASSIVE_LEVEL after ReadTable has closed its last mapping. Use the
+// checked copy and the PCI identity from this start. Do no further I/O to
+// the device. A recording fault cannot turn a report into a matching pair.
+static NTSTATUS Capture(_In_ const BC250_DEVICE* Device, _In_ const BC250_PCI_IDENTITY* Id,
+                        _In_ const BC250_IP_TABLE* Table, ULONG MiB, ULONGLONG Attempt)
+{
+    NAGI_INVENTORY_INPUT input = {0};
+    INVENTORY_CAPTURE* capture;
+    LARGE_INTEGER now;
+    ULONG stamp, bytes;
+    unsigned i, written;
+    NAGI_REPORT_RESULT result;
+    NTSTATUS status;
+
+    C_ASSERT((unsigned)BC250_IP_UNKNOWN == NAGI_REPORT_UNKNOWN &&
+             (unsigned)BC250_IP_PRESENT == NAGI_REPORT_PRESENT &&
+             (unsigned)BC250_IP_DISABLED == NAGI_REPORT_HARVESTED);
+    input.Resources = Device->DeviceInfo.TranslatedResourceList;
+    input.ResourceBytes = ResourceBytes(Device->DeviceInfo.TranslatedResourceList);
+    if (!input.ResourceBytes || !ProductFields(DriverStateProductVersion(), input.DriverVersion))
+        return Refuse(STATUS_CANNOT_MAKE, "missing resources or package version for the inventory report");
+    AccessImage(&stamp, &bytes);
+    input.DriverStamp = stamp;
+    input.DriverBytes = bytes;
+    input.Attempt = Attempt;
+    KeQuerySystemTime(&now);
+    input.Time100ns = (ULONGLONG)now.QuadPart;
+    input.Recorded = 1;
+    input.StartStatus = (unsigned)STATUS_REQUEST_ABORTED;
+    input.Vendor = (USHORT)Id->Vendor;
+    input.Device = (USHORT)Id->Device;
+    input.SubVendor = (USHORT)Id->Subsystem;
+    input.SubDevice = (USHORT)(Id->Subsystem >> 16);
+    input.Revision = (UCHAR)Id->Revision;
+    input.MemoryBytes = (ULONGLONG)MiB << 20;
+    input.ImageAt = input.MemoryBytes - BC250_IP_IMAGE_BELOW_END;
+    input.Image = Table->Image;
+    input.ImageBytes = Table->Bytes;
+    input.IpVersion = (UCHAR)Table->Version;
+    input.BaseBytes = (UCHAR)Table->BaseBytes;
+    capture = (INVENTORY_CAPTURE*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*capture), BC250_TAG);
+    if (!capture) return Refuse(STATUS_CANNOT_MAKE, "no memory for the inventory report");
+    input.Blocks = capture->Blocks;
+    input.BlockCount = Table->Count;
+    for (i = 0; i < Table->Count; ++i) {
+        const BC250_IP_BLOCK* b = &Table->Blocks[i];
+        NAGI_INVENTORY_BLOCK* row = &capture->Blocks[i];
+        row->Version = b->Version;
+        row->HwId = b->HwId;
+        row->At = b->At;
+        row->Die = b->Die;
+        row->Instance = b->Instance;
+        row->Bases = b->Bases;
+        row->Harvest = b->Harvest;
+    }
+    result = NagiInventoryReportPack(&input, capture->Report, sizeof(capture->Report), &written);
+    if (result != NAGI_REPORT_OK) {
+        ExFreePoolWithTag(capture, BC250_TAG);
+        return Refuse(STATUS_CANNOT_MAKE, "inventory report pack error %u", (unsigned)result);
+    }
+    status = GuardKeepBinary("inventory", "start", capture->Report, written, NULL, 0);
+    ExFreePoolWithTag(capture, BC250_TAG);
+    if (status != STATUS_SUCCESS) return Refuse(STATUS_CANNOT_MAKE, "inventory report write failed (0x%08X)", status);
+    if (!AccessInventorySaved(Attempt)) return Refuse(STATUS_CANNOT_MAKE, "inventory recording changed");
+    GuardLog("inventory: saved %u bytes, attempt %llu, recorded %u, planned stop", written, input.Attempt, input.Recorded);
+    GuardStartDetail(L"inventory saved, attempt %llu, planned stop", input.Attempt);
+    return STATUS_REQUEST_ABORTED;
+}
+#endif
+
 NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
 {
     BC250_IP_TABLE* table;
     ULONG size;
     NTSTATUS status;
 
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    const BOOLEAN capture = Device->Profile->InventoryOnly != 0;
+    const ULONGLONG attempt = capture ? AccessAttempt() : 0;
+    if (capture && !attempt) return Refuse(STATUS_CANNOT_MAKE, "inventory needs an access recording");
+    if (capture && (Device->Profile->InventoryOnly != 1 || Device->Profile->Inventory != BC250_INVENTORY_TABLE))
+        return Refuse(STATUS_CANNOT_MAKE, "invalid inventory-only profile");
+#endif
     if (Device->Profile->Inventory == BC250_INVENTORY_FIXED) {
         GuardLog("inventory: %s has the versions of its row, and no IP table is read", Device->Profile->ChipName);
         return STATUS_SUCCESS;
     }
-    if (GuardReadSetting(L"EnableMmio", 0) != 1) return STATUS_SUCCESS;     // this start uses no register at all
+    if (GuardReadSetting(L"EnableMmio", 0) != 1) {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (capture) return Refuse(STATUS_CANNOT_MAKE, "inventory needs register access");
+#endif
+        return STATUS_SUCCESS;     // this start uses no register at all
+    }
     table = (BC250_IP_TABLE*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*table), BC250_TAG);
     if (table == NULL) return Refuse(STATUS_INSUFFICIENT_RESOURCES, "no memory for the IP table");
     status = ReadTable(Device, (ULONG*)table->Image, &size);
-    if (!NT_SUCCESS(status)) status = Refuse(status, "the IP table was not read, video memory 0x%X MiB", size);
-    else switch (Bc250IpTableCheck(table)) {
+    if (!NT_SUCCESS(status)) {
+        NTSTATUS reason = status;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        // A callback can return either reserved status. Only a report can own it.
+        if (capture && (status == STATUS_REQUEST_ABORTED || status == STATUS_CANNOT_MAKE))
+            reason = STATUS_DEVICE_DATA_ERROR;
+#endif
+        status = Refuse(reason, "the IP table was not read (0x%08X), video memory 0x%X MiB", status, size);
+    } else switch (Bc250IpTableCheck(table)) {
     case BC250_IP_GOOD:
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (capture) {
+            status = Capture(Device, &Device->PciIdentity, table, size, attempt);
+            break;
+        }
+#endif
         status = Compare(table);
         break;
     case BC250_IP_MISSING:

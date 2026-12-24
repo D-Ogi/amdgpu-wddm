@@ -26,6 +26,10 @@
 #   taken    this count is taken before the calls from before the recording are done
 #   early    a copy of physical memory is recorded before Windows made it
 #   foreign  a start for another device object changes the interface of the adapter that runs
+#   attempt  a report can take the number of the preceding recording
+#   result   an inventory stop ignores a failed recording write
+#   open     a closed recording still gives a start number
+#   prior    a report from a previous start changes the result of a later start
 #   short    a write that ends with success before its last byte counts as a complete one
 #   apcs     the writer starts in a guarded region, where the end of its write never comes
 #   keep     the result of a recording goes over the registry value of the keep log
@@ -41,7 +45,7 @@
 #   ranges   the file of a stop does not have the memory ranges of the device
 #   moved    the ranges of the first start stay, also when Windows gives other ones at the next start
 param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
-      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','length','failed','refused','taken','early','foreign','short','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
+      [ValidateSet('none','lost','order','writers','inside','kind','owner','maps','begin','end','unmap','borrow','count','place','gone','length','failed','refused','taken','early','foreign','short','attempt','result','prior','open','apcs','keep','unload','init','name','late','out','after','before','missed','map','again','quiet','ranges','moved')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
@@ -59,7 +63,7 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 switch($Mutation) {
     'lost'    {$source=Edit $source '{ InterlockedIncrement(&g_Access.Lost); return; }' '{ return; }'}
     'order'   {$source=Edit $source "    AccessAdd(one, BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n    (WRITE_REGISTER_ULONG)(Register, Value);`n" "    (WRITE_REGISTER_ULONG)(Register, Value);`n    AccessAdd(one, BC250_ACCESS_WRITE, 4, (ULONG_PTR)Register, Value, _ReturnAddress());`n"}
-    'writers' {$source=Edit $source "until the driver is loaded again`");`n        return;`n" "until the driver is loaded again`");`n"}
+    'writers' {$source=Edit $source "until the driver is loaded again`");`n        return written;`n" "until the driver is loaded again`");`n"}
     'inside'  {$source=Edit $source '(ULONG)(g_Access.Lost + inside)' '(ULONG)g_Access.Lost'}
     'kind'    {$source=Edit $source "    now = KeQueryPerformanceCounter(NULL);`n    record = &g_Access.Records[at];`n" "    record = &g_Access.Records[at];`n    record->Kind = Kind;`n    now = KeQueryPerformanceCounter(NULL);`n"}
     'owner'   {$source=Edit $source 'InterlockedCompareExchange(&g_Access.Busy, 1, 0) != 0' '(InterlockedExchange(&g_Access.Busy, 1), 0)'}
@@ -78,6 +82,10 @@ switch($Mutation) {
                $source=Edit $source $count ''; $source=Edit $source "    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n" "$count    InterlockedOr(&g_Access.Gate, GATE_OPEN);`n"}
     'early'   {$source=Edit $source "    NTSTATUS status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n" "    NTSTATUS status;`n    if ((Flags & MM_COPY_MEMORY_PHYSICAL) != 0)`n        AccessAdd(one, BC250_ACCESS_PHYSICAL_COPY, 0, (ULONGLONG)Source.PhysicalAddress.QuadPart, Bytes, _ReturnAddress());`n    status = (MmCopyMemory)(Target, Source, Bytes, Flags, Copied);`n"}
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
+    'open'    {$source=Edit $source 'if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_OPEN) == 0) return 0;' ''}
+    'prior'   {$source=Edit $source 'g_Access.InventorySaved = FALSE;' '(void)0;'}
+    'result'  {$source=Edit $source 'written = RecordingEnd("start", status);' 'written = RecordingEnd("start", status); written = STATUS_SUCCESS;'}
+    'attempt' {$source=Edit $source 'if (InterlockedCompareExchangePointer(&g_Access.StartThread, NULL, NULL) != PsGetCurrentThreadId()) return 0;' ''}
     'short'   {$writer=Edit $writer 'NT_SUCCESS(status) && io.Information != Bytes ? STATUS_UNEXPECTED_IO_ERROR : status' 'status'}
     'apcs'    {$writer=Edit $writer ' || KeAreAllApcsDisabled()' ''}
     'keep'    {$writer=Edit $writer "        }`n    }`n    return status;`n" "        }`n    }`n    KeepStatus(status);`n    return status;`n"}

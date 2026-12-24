@@ -159,6 +159,9 @@ static NTSTATUS PnpReadIdentity(_Inout_ BC250_DEVICE* Device)
                  id.Vendor, id.Device, id.Subsystem, id.Revision, Device->Profile->ChipName);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    Device->PciIdentity = id;
+#endif
     (void)Ps5PlatformBind(Device);
     Device->DpAudio.AudN = Device->Profile->DefaultDpAudioN != 0ul ? Device->Profile->DefaultDpAudioN
                                                                    : BC250_DPAUDIO_AUD_N_DEFAULT;

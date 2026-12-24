@@ -14,7 +14,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* A profile with no optional conditions omits its trailing fields. */
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wmissing-field-initializers"
+#endif
 #include "device_profile.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#undef C_ASSERT
+#define C_ASSERT(e) _Static_assert((e), #e)
+#endif
 #include "test/device_rows.h"
 #include "bc250_mmio_bar.h"
 #include "ip_discovery.h"
@@ -40,6 +50,7 @@ typedef enum { MmNonCached = 0, MmCached = 1, MmWriteCombined = 2 } MEMORY_CACHI
 
 /* wdm.h: the fields and the values that the driver uses. */
 #define CmResourceTypeMemory 3
+#define CmResourceTypeDeviceSpecific 5
 #define CM_RESOURCE_MEMORY_READ_WRITE 0x0000
 #define CM_RESOURCE_MEMORY_WRITEABILITY_MASK 0x0003
 #define CM_RESOURCE_MEMORY_COMPAT_FOR_INACCESSIBLE_RANGE 0x0100
@@ -47,7 +58,11 @@ typedef enum { MmNonCached = 0, MmCached = 1, MmWriteCombined = 2 } MEMORY_CACHI
 typedef struct {
     UCHAR Type, ShareDisposition;
     USHORT Flags;
-    union { struct { PHYSICAL_ADDRESS Start; ULONG Length; } Memory; } u;
+    union {
+        struct { PHYSICAL_ADDRESS Start; ULONG Length; } Memory;
+        struct { ULONG DataSize, Reserved1, Reserved2; } DeviceSpecificData;
+        struct { ULONG Level, Vector; ULONGLONG Affinity; } Interrupt;
+    } u;
 } CM_PARTIAL_RESOURCE_DESCRIPTOR;
 #pragma pack(pop)
 typedef struct { USHORT Version, Revision; ULONG Count; CM_PARTIAL_RESOURCE_DESCRIPTOR PartialDescriptors[1]; } CM_PARTIAL_RESOURCE_LIST;
@@ -64,6 +79,9 @@ typedef struct {
     } Dxgk;
     struct { CM_RESOURCE_LIST* TranslatedResourceList; } DeviceInfo;
     const BC250_DEVICE_PROFILE* Profile;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    BC250_PCI_IDENTITY PciIdentity;
+#endif
     BC250_SMU_OWNER Smu;
     volatile ULONG* Mmio;
     ULONG MmioLength;
@@ -94,6 +112,7 @@ static void Event(char kind, ULONG at, ULONG value)
 static ULONG windows[8][16];            /* the addresses of the mappings: another place each time, so an old one shows */
 static struct { ULONG* Base; ULONG At, Bytes; } live;
 static unsigned maps, unmaps, mapFailsAt, unmapFailsAt, configFails, liveAtMap;
+static NTSTATUS unmapError;
 static ULONG bar5Register, memsize, readyAfter, index, indexHigh;
 static ULONGLONG now;
 static ULONG tick;                      /* how long one delay lasts, in 100 ns */
@@ -167,7 +186,7 @@ static NTSTATUS UnmapMemory(HANDLE handle, PVOID base)
 {
     CHECK(handle == (HANDLE)&device && base != NULL && base == (PVOID)live.Base);
     Event('u', live.At, live.Bytes);
-    if (++unmaps == unmapFailsAt) return STATUS_DEVICE_CONFIGURATION_ERROR;
+    if (++unmaps == unmapFailsAt) return unmapError;
     live.Base = NULL;
     return STATUS_SUCCESS;
 }
@@ -175,12 +194,12 @@ static NTSTATUS UnmapMemory(HANDLE handle, PVOID base)
 /* The owner of the SMU has a copy of the address. It lets go while the mapping is still there. */
 static void SmuOwnerStop(BC250_SMU_OWNER* owner) { CHECK(owner == &device.Smu && unmaps == 0u); owner->Stopped++; }
 
-static BOOL poolFails;
+static BOOL poolFails, reportPoolFails;
 static int blocksLive;
 static PVOID ExAllocatePool2(ULONGLONG flags, size_t bytes, ULONG tag)
 {
     CHECK(flags == POOL_FLAG_PAGED && tag == BC250_TAG);
-    if (poolFails) return NULL;
+    if (poolFails || (reportPoolFails && blocksLive)) return NULL;
     blocksLive++;
     return calloc(1, bytes);
 }
@@ -204,6 +223,43 @@ static void GuardStartDetail(PCWSTR format, ...)
 }
 static NTSTATUS RtlStringCbVPrintfA(char* out, size_t bytes, const char* format, va_list arguments)
 { return _vsnprintf_s(out, bytes, _TRUNCATE, format, arguments) < 0 ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS; }
+
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+#include "inventory_report.h"
+#define STATUS_REQUEST_ABORTED ((NTSTATUS)0xC0000240L)
+#define STATUS_CANNOT_MAKE ((NTSTATUS)0xC00002EAL)
+#define STATUS_UNEXPECTED_IO_ERROR ((NTSTATUS)0xC00000E9L)
+
+static ULONG imageBytes, savedBytes, writes;
+static ULONGLONG attempt;
+static NTSTATUS writeStatus;
+static PCSTR product;
+static unsigned char saved[NAGI_REPORT_MAX_BYTES];
+
+static PCSTR DriverStateProductVersion(void) { return product; }
+static ULONGLONG AccessAttempt(void) { return attempt; }
+static BOOLEAN recordingChanged, marked;
+static BOOLEAN AccessInventorySaved(ULONGLONG number)
+{
+    CHECK(number == attempt && number != 0 && !marked);
+    CHECK(writes == 1 && writeStatus == STATUS_SUCCESS && savedBytes != 0);
+    if (recordingChanged) return FALSE;
+    marked = TRUE;
+    return TRUE;
+}
+static void AccessImage(ULONG* stamp, ULONG* bytes) { *stamp = 0xfe11ee22; *bytes = imageBytes; }
+static void KeQuerySystemTime(LARGE_INTEGER* time) { time->QuadPart = 0x1122334455667788LL; }
+static NTSTATUS GuardKeepBinary(PCSTR kind, PCSTR entry, const void* header, ULONG bytes,
+                                const void* body, ULONG rest)
+{
+    CHECK(!strcmp(kind, "inventory") && !strcmp(entry, "start"));
+    CHECK(header != NULL && bytes <= sizeof(saved) && !body && rest == 0);
+    CHECK(live.Base == NULL && maps == 3 && unmaps == maps && ++writes == 1);
+    if (header != NULL && bytes <= sizeof(saved)) memcpy(saved, header, bytes);
+    savedBytes = bytes;
+    return writeStatus;
+}
+#endif
 
 /* ACTUAL_MMIO */
 /* ACTUAL_INVENTORY */
@@ -254,6 +310,15 @@ static void Reset(void)
     eventCount = maps = unmaps = mapFailsAt = unmapFailsAt = configFails = liveAtMap = strange = details = 0;
     bar5Register = (ULONG)BAR5; memsize = 0x2000u; readyAfter = 0; index = 0x12345678u; indexHigh = 0x77777777u;
     now = 5000000000ull; tick = 156250u; gate = 1; poolFails = FALSE; lastLog[0] = 0; detail[0] = 0;
+    unmapError = STATUS_DEVICE_CONFIGURATION_ERROR;
+    reportPoolFails = FALSE;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    product = "0.7.216.65535";
+    attempt = 0x100000002ull;
+    imageBytes = 0x321000u;
+    writes = savedBytes = 0;
+    writeStatus = STATUS_SUCCESS;
+#endif
     memcpy(memory, unit, sizeof(memory));
     memcpy(records, unitRecords, sizeof(records)); recordCount = unitCount;
     resources.Count = 1; resources.List[0].PartialResourceList.Count = 1;
@@ -273,6 +338,10 @@ static NTSTATUS Admit(void)
     CHECK(strange == 0 && liveAtMap == 0 && blocksLive == 0 && eventCount <= RTL_NUMBER_OF(events));
     CHECK(live.Base == NULL || (unmapFailsAt != 0 && unmaps == unmapFailsAt));
     CHECK(details == (NT_SUCCESS(status) ? 0u : 1u));
+    #ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    if (status == STATUS_REQUEST_ABORTED) CHECK(strstr(lastLog, "planned stop") != NULL);
+    else
+#endif
     if (!NT_SUCCESS(status)) CHECK(strstr(lastLog, "refused") != NULL && detail[0] != 0);
     return status;
 }
@@ -479,6 +548,137 @@ static void TestRows(void)
     CHECK(tables == 1);
 }
 
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+static void TestInputs(void)
+{
+    static const char* const bad[] = {
+        "", ".1.2.3", "0..2.3", "0.1.2.", "0.1.2", "0.1.2.3.4", "0.1.2.3-tester",
+        "0.1.2.65536", "65536.1.2.3", "000000.1.2.3", "0.1.-2.3", " 0.1.2.3"
+    };
+    struct {
+        CM_RESOURCE_LIST List;
+        CM_PARTIAL_RESOURCE_DESCRIPTOR Second;
+        unsigned char Data[8];
+    } sample = {0};
+    CM_PARTIAL_RESOURCE_LIST* group = &sample.List.List[0].PartialResourceList;
+    USHORT fields[4];
+    unsigned i;
+
+    CHECK(ProductFields("65535.0.10.5", fields));
+    CHECK(fields[0] == 65535 && !fields[1] && fields[2] == 10 && fields[3] == 5);
+    for (i = 0; i < RTL_NUMBER_OF(bad); ++i) CHECK(!ProductFields(bad[i], fields));
+    CHECK(!ResourceBytes(NULL) && !ResourceBytes(&sample.List));
+    sample.List.Count = 1;
+    CHECK(!ResourceBytes(&sample.List));
+    group->Count = ~0ul;
+    CHECK(!ResourceBytes(&sample.List));
+    group->Count = 2;
+    group->PartialDescriptors[0].Type = CmResourceTypeDeviceSpecific;
+    CHECK(!ResourceBytes(&sample.List));
+    group->PartialDescriptors[0].Type = CmResourceTypeMemory;
+    sample.Second.Type = CmResourceTypeDeviceSpecific;
+    sample.Second.u.DeviceSpecificData.DataSize = ~0ul;
+    CHECK(!ResourceBytes(&sample.List));
+    sample.Second.u.DeviceSpecificData.DataSize = sizeof(sample.Data);
+    CHECK(ResourceBytes(&sample.List) == 68);
+    sample.List.Count = 2;
+    CHECK(!ResourceBytes(&sample.List));
+}
+
+static ULONGLONG Field(unsigned at, unsigned bytes)
+{
+    ULONGLONG value = 0;
+    CHECK(bytes <= sizeof(value) && at + bytes <= savedBytes);
+    memcpy(&value, saved + at, bytes);
+    return value;
+}
+
+static BC250_DEVICE_PROFILE captureProfile;
+static struct {
+    CM_RESOURCE_LIST List;
+    CM_PARTIAL_RESOURCE_DESCRIPTOR Interrupt;
+} assigned;
+
+static void CaptureSetup(void)
+{
+    Reset();
+    marked = recordingChanged = FALSE;
+    captureProfile = *device.Profile;
+    captureProfile.InventoryOnly = 1;
+    device.Profile = &captureProfile;
+    device.PciIdentity.Vendor = 0x1002;
+    device.PciIdentity.Device = 0x13fe;
+    device.PciIdentity.Subsystem = 0x12345678;
+    device.PciIdentity.Revision = 0xc1;
+    assigned.List = resources;
+    assigned.List.List[0].PartialResourceList.Count = 2;
+    assigned.Interrupt.Type = 2;
+    assigned.Interrupt.Flags = 2;
+    assigned.Interrupt.u.Interrupt.Level = 5;
+    assigned.Interrupt.u.Interrupt.Vector = 49;
+    assigned.Interrupt.u.Interrupt.Affinity = 0x8000000000000001ull;
+    device.DeviceInfo.TranslatedResourceList = &assigned.List;
+}
+
+static void TestCapture(void)
+{
+    unsigned bytes;
+    CaptureSetup();
+    CHECK(Admit() == STATUS_REQUEST_ABORTED && writes == 1 && EventsAre(0));
+    CHECK(Detail("planned stop") && marked);
+    bytes = memory[10] | ((unsigned)memory[11] << 8);
+    CHECK(Field(8, 4) == savedBytes && savedBytes == 88 + 60 + bytes + 12 * unitCount + 8);
+    CHECK(Field(12, 4) == 60 && Field(16, 4) == bytes && Field(20, 4) == unitCount);
+    CHECK(Field(24, 8) == attempt && Field(32, 8) == 0x1122334455667788ull && Field(79, 1) == 1);
+    CHECK(Field(40, 8) == 0x200000000ull && Field(48, 8) == 0x1ffff0000ull);
+    CHECK(Field(56, 8) == 0xffff00d800070000ull && Field(64, 4) == 0xc0000240u);
+    CHECK(Field(68, 8) == 0x1234567813fe1002ull && Field(76, 1) == 0xc1);
+    CHECK(Field(80, 4) == 0xfe11ee22 && Field(84, 4) == imageBytes);
+    CHECK(!memcmp(saved + 88, &assigned.List, 60));
+    CHECK(!memcmp(saved + 148, memory, bytes));
+    CHECK(!memcmp(saved + savedBytes - 8, "DONE", 4));
+    CaptureSetup(); attempt = 0;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && Detail("recording"));
+    CHECK(eventCount == 0 && maps == 0 && unmaps == 0 && writes == 0 && savedBytes == 0 && !marked);
+    CaptureSetup(); recordingChanged = TRUE;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && writes == 1 && !marked);
+    CaptureSetup(); writeStatus = STATUS_UNEXPECTED_IO_ERROR;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && writes == 1 && !marked && EventsAre(0));
+    CaptureSetup(); writeStatus = STATUS_UNSUCCESSFUL;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && writes == 1 && Detail("write failed"));
+    CaptureSetup(); product = "0.1.2.65536";
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes);
+    CaptureSetup(); imageBytes = 0;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes);
+    CaptureSetup(); reportPoolFails = TRUE;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes);
+    CaptureSetup(); assigned.List.Count = 2;
+    CHECK(!NT_SUCCESS(Admit()) && !writes && maps == 0);
+    CaptureSetup(); captureProfile.Inventory = BC250_INVENTORY_FIXED;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes && eventCount == 0);
+    CaptureSetup(); captureProfile.InventoryOnly = 2;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes && eventCount == 0);
+    CaptureSetup(); gate = 0;
+    CHECK(Admit() == STATUS_CANNOT_MAKE && !writes && eventCount == 0);
+    CaptureSetup(); unmapFailsAt = 3;
+    CHECK(Admit() == STATUS_DEVICE_CONFIGURATION_ERROR && !writes);
+    CaptureSetup(); unmapFailsAt = 3; unmapError = STATUS_REQUEST_ABORTED;
+    CHECK(Admit() == STATUS_DEVICE_DATA_ERROR && !writes && Detail("C0000240"));
+    CaptureSetup(); unmapFailsAt = 1; unmapError = STATUS_CANNOT_MAKE;
+    CHECK(Admit() == STATUS_DEVICE_DATA_ERROR && !writes && Detail("C00002EA"));
+    CaptureSetup(); records[recordCount] = *Find(11); ++recordCount;
+    CHECK(Changed() == STATUS_CANNOT_MAKE && !writes);
+    CaptureSetup(); records[recordCount] = *Find(11); records[recordCount++].Instance = 1;
+    CHECK(Changed() == STATUS_REQUEST_ABORTED && writes == 1);
+    CaptureSetup(); records[recordCount] = *Find(11); records[recordCount++].Die = 1;
+    CHECK(Changed() == STATUS_REQUEST_ABORTED && writes == 1);
+    CaptureSetup(); memory[10] = memory[11] = 0;
+    CHECK(Admit() == STATUS_DATA_ERROR && !writes);
+    CaptureSetup(); memset(memory, 0, sizeof(memory));
+    CHECK(Admit() == STATUS_NOT_FOUND && !writes);
+}
+#endif
+
 int main(int argc, char** argv)
 {
     static BC250_IP_TABLE table;
@@ -508,6 +708,10 @@ int main(int argc, char** argv)
     TestRefusals();
     TestBlocks();
     TestRows();
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    TestInputs();
+    TestCapture();
+#endif
     printf("%s inventory: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

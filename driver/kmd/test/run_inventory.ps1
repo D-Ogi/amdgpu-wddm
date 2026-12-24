@@ -23,10 +23,17 @@
 #   fixed     a chip with a fixed list is asked for a table
 #   memory    the memory of the table stays allocated
 #   stop      a refused unmap ends the stop
-param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
+# -Capture adds the lab path and the real report packer to the same simulated device.
+#   attempt   the report uses its own clock instead of the active recording
+#   write     a short transfer still gives the planned stop
+#   recording capture starts without its own recording
+#   skip      a closed register gate lets the inventory-only start continue
+param([switch]$Plan, [switch]$Capture, [Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
       [ValidateSet('none','high','aperture','place','size','twice','status','wait','limit','version','where','second','bases',
-                   'zero','damaged','gate','fixed','memory','stop')][string]$Mutation='none')
+                   'zero','damaged','gate','fixed','memory','stop','attempt','write','recording','skip')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
+if ($Mutation -in 'attempt','write','recording','skip') { $Capture = $true }
+if ($Plan) { "Inventory test in $Out. Lab capture $Capture. Mutation $Mutation."; exit 0 }
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out=(Resolve-Path $Out).Path;$env:TEMP=$Out;$env:TMP=$Out
@@ -63,7 +70,7 @@ function Edit([string]$Text,[string]$Old,[string]$New) {
 switch($Mutation) {
     'high'     {$source=Edit $source 'WRITE_REGISTER_ULONG(&Registers[AT_INDEX_HI], high);' ''}
     'aperture' {$source=Edit $source '(ULONG)At | BIF_BX_PF_MM_INDEX__MM_APER_MASK' '(ULONG)At'}
-    'place'    {$source=Edit $source '<< 20) - BC250_IP_IMAGE_BELOW_END' '<< 20) - BC250_IP_IMAGE_BYTES'}
+    'place'    {$source=Edit $source '*MiB << 20) - BC250_IP_IMAGE_BELOW_END' '*MiB << 20) - BC250_IP_IMAGE_BYTES'}
     'size'     {$source=Edit $source '*MiB == 0 || *MiB == ~0ul' '*MiB == 0'}
     'twice'    {$source=Edit $source 'return MmioUnmap(Device, message);' 'return STATUS_SUCCESS;'}
     'status'   {$source=Edit $source 'return MmioUnmap(Device, size);' '(void)MmioUnmap(Device, size); return STATUS_SUCCESS;'}
@@ -75,12 +82,16 @@ switch($Mutation) {
     'bases'    {$source=Edit $source ' || base != known->Bases->segment[n])' ')'}
     'zero'     {$source=Edit $source ' || base != known->Bases->segment[n])' ' || (known->Bases->segment[n] != 0 && base != known->Bases->segment[n]))'}
     'damaged'  {$source=Edit $source "    default:`n        status = Refuse(STATUS_DATA_ERROR, `"the IP table is damaged: %s`", table->Fault);`n" "    default:`n"}
-    'gate'     {$source=Edit $source 'if (GuardReadSetting(L"EnableMmio", 0) != 1) return STATUS_SUCCESS;' ''}
+    'gate'     {$source=Edit $source 'if (GuardReadSetting(L"EnableMmio", 0) != 1)' 'if (0)'}
     'fixed'    {$source=Edit $source 'Device->Profile->Inventory == BC250_INVENTORY_FIXED' 'Device->Profile == NULL'}
+    'attempt'  {$source=Edit $source 'input.Recorded = 1;' 'input.Attempt = input.Time100ns; input.Recorded = 1;'}
+    'write'    {$source=Edit $source 'if (status != STATUS_SUCCESS) return Refuse(STATUS_CANNOT_MAKE,' 'if (status != STATUS_SUCCESS && status != STATUS_UNEXPECTED_IO_ERROR) return Refuse(STATUS_CANNOT_MAKE,'}
+    'recording' {$source=Edit $source 'if (capture && !attempt) return Refuse(STATUS_CANNOT_MAKE, "inventory needs an access recording");' ''}
+    'skip'     {$source=Edit $source 'if (capture) return Refuse(STATUS_CANNOT_MAKE,' 'if (!capture) return Refuse(STATUS_CANNOT_MAKE,'}
     'memory'   {$source=Edit $source 'ExFreePoolWithTag(table, BC250_TAG);' ''}
     'stop'     {$mmio=Edit $mmio 'if (Device->Mmio != NULL) (void)MmioUnmap(Device, Device->Mmio);' 'if (Device->Mmio != NULL && !NT_SUCCESS(MmioUnmap(Device, Device->Mmio))) return;'}
 }
-$source=[regex]::Replace($source,'(?m)^#include (?:"bc250kmd\.h"|<ntstrsafe\.h>)[^\n]*','')
+$source=[regex]::Replace($source,'(?m)^#include (?:"bc250kmd\.h"|"state_kernel\.h"|<ntstrsafe\.h>)[^\n]*','')
 $template=(Get-Content -Raw "$PSScriptRoot/inventory_test.c").Replace("`r`n","`n")
 $template=Edit $template '/* ACTUAL_MMIO */' ((Body $mmio 'HasRegisterRange','MmioFindRegisterBar','MmioMap','MmioUnmap','MmioStop') -join "`n")
 [IO.File]::WriteAllText("$Out/actual.c",(Edit $template '/* ACTUAL_INVENTORY */' $source))
@@ -89,8 +100,15 @@ $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-O
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"
 $env:INCLUDE='';$env:LIB=''
 $flags='/nologo','/TC','/W4','/WX','/O2','/MT'
-if($Mutation -ne 'none'){$flags+='/wd4189','/wd4702','/wd4101','/wd4505'}     # a removed line can leave an unused name
-& "$($msvc.FullName)\bin\Hostx64\x64\cl.exe" $flags "/I$repo\driver\kmd" "/I$repo\driver\shim\include" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" "/Fo$Out\" "/Fe$Out\inventory_test.exe" "$Out\actual.c" "$repo\driver\kmd\ip_discovery.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
+$cc = "$Root\toolchain\llvm-23.1.4-win64\bin\clang-cl.exe"
+$flags += '/clang:-march=x86-64-v3','/clang:-fuse-ld=lld'
+$extra = @()
+if ($Capture) {
+    $flags += '/DAMDGPU_WDDM_LAB_FLAVOUR'
+    $extra += "$repo\driver\kmd\inventory_report.c"
+}
+if($Mutation -ne 'none'){$flags+='/clang:-Wno-unused-function','/clang:-Wno-unused-variable','/clang:-Wno-unused-but-set-variable'}     # a removed line can leave an unused name
+& $cc $flags "/I$repo\driver\kmd" "/I$repo\driver\shim\include" "/I$repo\third_party\linux-amdgpu" "/imsvc$($msvc.FullName)\include" "/imsvc$sdk\Include\10.0.26100.0\ucrt" "/imsvc$sdk\Include\10.0.26100.0\um" "/imsvc$sdk\Include\10.0.26100.0\shared" "/Fo$Out\" "/Fe$Out\inventory_test.exe" "$Out\actual.c" "$repo\driver\kmd\ip_discovery.c" @extra /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
 if($LASTEXITCODE -ne 0){throw 'Inventory test compile failed'}
 $lines=@(& "$Out/inventory_test.exe" "$repo\evidence\linux\2026-09-21-E01-recon-binaries\ip-discovery.bin");$code=$LASTEXITCODE;$lines | Tee-Object "$Out/test.log"
 if($Mutation -eq 'none'){exit $code}

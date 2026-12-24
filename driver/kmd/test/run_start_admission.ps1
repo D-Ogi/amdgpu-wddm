@@ -9,7 +9,7 @@
 #   size      a field that is longer than its place is read
 #   short     a read of the identity that gives fewer bytes counts as a good one
 #   board     only the chip of the function is compared with the row, not its board
-param([Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
+param([switch]$Capture, [Parameter(Mandatory=$true)][string]$Root,[Parameter(Mandatory=$true)][string]$Out,
       [ValidateSet('none','range','length','list','size','short','board')][string]$Mutation='none')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path "$PSScriptRoot/../../..").Path
@@ -48,7 +48,9 @@ $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"
 $env:INCLUDE='';$env:LIB=''
-& "$($msvc.FullName)\bin\Hostx64\x64\cl.exe" /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\kmd" "/I$repo\driver\shim\include" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" "/Fo$Out\" "/Fe$Out\start_admission_test.exe" "$Out\actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
+$extra = @()
+if ($Capture) { $extra += '/DAMDGPU_WDDM_LAB_FLAVOUR' }
+& "$($msvc.FullName)\bin\Hostx64\x64\cl.exe" @extra /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\kmd" "/I$repo\driver\shim\include" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" "/Fo$Out\" "/Fe$Out\start_admission_test.exe" "$Out\actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
 if($LASTEXITCODE -ne 0){throw 'Start admission test compile failed'}
 $lines=@(& "$Out/start_admission_test.exe");$code=$LASTEXITCODE;$lines | Tee-Object "$Out/test.log"
 if($Mutation -eq 'none'){exit $code}
