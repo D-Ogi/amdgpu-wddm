@@ -280,6 +280,9 @@ typedef struct _BC250_GFX {
     // after the lock is released, as it did before). A few instructions under the lock, no GuardLog inside it.
     KSPIN_LOCK PagingLogLock;
     BC250_LOG_RATE PagingLogRate;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    volatile LONG LabCrossed[2];    // bit 31 and bit 32 wptr receipts logged (once per adapter start)
+#endif
 } BC250_GFX;
 
 // DPC-safe CPU lifetime references. Admission and pointer lookup share a device
@@ -5325,10 +5328,6 @@ static int PagingWriteRing(void* Context, const PAGING_PRIVATE_SPAN* Span)
 // the submits that wrote nothing, with the time they took and the totals of this device start, so a quiet log is
 // never read as a quiet node - the same rule D5 gave the node-0 submit lines, with a cadence instead of a gate.
 // Nothing here touches the ring or the fence: a failure to log is not a failure to submit.
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-static volatile LONG GfxLabCrossed[2];   // BD-235: the bit 31 and bit 32 receipts were logged (once per boot)
-#endif
-
 static void GfxLogPagingSubmit(_Inout_ BC250_GFX* Gfx, ULONG Dwords, ULONGLONG Start, ULONG Seq)
 {
     BC250_LOG_RATE_NOTE note;
@@ -5534,12 +5533,12 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
     // sdma0-writers). The stage ring tests of a retained resume, which runs with paging closed, can move the
     // pointer between two paging submissions, and a crossing that they make is not seen here.
     if (labBefore < (1ull << 31) && wptrBytes >= (1ull << 31) &&
-        InterlockedCompareExchange(&GfxLabCrossed[0], 1, 0) == 0) {
+        InterlockedCompareExchange(&gfx->LabCrossed[0], 1, 0) == 0) {
         GuardLog("lab: sdma0 wptr crossed bit 31: 0x%llX -> 0x%llX bytes, seq %lu", labBefore, wptrBytes, seq);
         GfxLabSdmaReceiptAdev(Device, gfx->PagingDevicePtr, "bit 31", seq);
     }
     if (labBefore < (1ull << 32) && wptrBytes >= (1ull << 32) &&
-        InterlockedCompareExchange(&GfxLabCrossed[1], 1, 0) == 0) {
+        InterlockedCompareExchange(&gfx->LabCrossed[1], 1, 0) == 0) {
         GuardLog("lab: sdma0 wptr crossed bit 32: 0x%llX -> 0x%llX bytes, seq %lu", labBefore, wptrBytes, seq);
         GfxLabSdmaReceiptAdev(Device, gfx->PagingDevicePtr, "bit 32", seq);
     }

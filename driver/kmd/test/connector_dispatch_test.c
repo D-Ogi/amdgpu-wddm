@@ -52,7 +52,6 @@ typedef struct { D3DKMT_HANDLE hAdapter; } D3DKMT_CLOSEADAPTER;
 #define LabEscapeDcnFlip 8
 #define LabEscapeFbdump 9
 #define LabEscapeSdma 10
-static ULONG g_Presents;
 static unsigned UnexpectedCalls,HipCalls,Opens,Closes,KmtCalls,CheckCliPayload;
 static NTSTATUS LastKmtResult;
 static void Unexpected(void) { ++UnexpectedCalls;CHECK(0); }

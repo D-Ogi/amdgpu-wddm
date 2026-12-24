@@ -129,9 +129,9 @@ typedef struct _BC250_HANG_DUMP_RANGE {
 } BC250_HANG_DUMP_RANGE;
 
 // Static, like the progress record: the DPC and the thread touch nothing whose lifetime a device stop or remove
-// could end. Created/CallbackRegistered/Thread are changed only by Start/Stop, which dxgkrnl serializes.
+// could end. Lifecycle transitions are serialized under g_HangLock (PASSIVE_LEVEL) and refcounted across adapters.
 typedef struct _BC250_HANG {
-    BOOLEAN Created;
+    BC250_HANG_LIFECYCLE Lifecycle;
     BOOLEAN CallbackRegistered;
     PKTHREAD Thread;
     KEVENT StopEvent;
@@ -146,6 +146,16 @@ typedef struct _BC250_HANG {
 } BC250_HANG;
 
 static BC250_HANG g_Hang;
+static KMUTEX g_HangLock;
+static BOOLEAN g_HangLockInitialized;
+
+_IRQL_requires_(PASSIVE_LEVEL)
+void HangDetectorDriverInit(void)
+{
+    KeInitializeMutex(&g_HangLock, 0);
+    RtlZeroMemory(&g_Hang, sizeof(g_Hang));
+    g_HangLockInitialized = TRUE;
+}
 
 static KSTART_ROUTINE HangHeartbeatThread;
 static void HangHeartbeatThread(_In_ PVOID Context)
@@ -231,17 +241,49 @@ static void HangAddPages(_In_ KBUGCHECK_CALLBACK_REASON Reason, _In_ struct _KBU
     pages->Context = (PVOID)(index + 1);
 }
 
+// Order: stop judging, retire the timer and join its DPC, then end and join the thread, then the callback. After
+// this nothing of the detector runs, so the device state can go and the image can unload. Caller holds g_HangLock.
+static void HangTeardownLocked(void)
+{
+    InterlockedExchange(&g_Bc250Progress.Watch.Active, 0);
+    KeCancelTimer(&g_Hang.Timer);
+    KeRemoveQueueDpc(&g_Hang.Dpc);
+    KeFlushQueuedDpcs();
+    if (g_Hang.Thread != NULL) {
+        KeSetEvent(&g_Hang.StopEvent, IO_NO_INCREMENT, FALSE);
+        (void)KeWaitForSingleObject(g_Hang.Thread, Executive, KernelMode, FALSE, NULL);
+        ObDereferenceObject(g_Hang.Thread);
+        g_Hang.Thread = NULL;
+    }
+    if (g_Hang.CallbackRegistered) (void)KeDeregisterBugCheckReasonCallback(&g_Hang.Callback);
+    g_Hang.CallbackRegistered = FALSE;
+    InterlockedExchange(&g_Bc250Progress.Watch.Armed, 0);
+    GuardLog("hang: detector stopped after %ld checks, heartbeat %ld", g_Bc250Progress.Watch.Checks,
+             g_Bc250Progress.Watch.Heartbeat);
+}
+
 _IRQL_requires_(PASSIVE_LEVEL)
-void HangDetectorStart(_In_ const BC250_DEVICE* Device)
+void HangDetectorStart(_Inout_ BC250_DEVICE* Device)
 {
     OBJECT_ATTRIBUTES attributes;
     HANDLE handle;
     LARGE_INTEGER due;
     ULONG requested, seconds;
     NTSTATUS status;
+    int beginResult, watchActive = 0;
 
-    if (g_Hang.Created || !Device->FullWddm || Device->Wddm == NULL) return;
+    if (!g_HangLockInitialized || Device == NULL || !Device->FullWddm || Device->Wddm == NULL) return;
     if (GuardReadSetting(L"EnableHangBugcheck", 0) != 1) return;     // closed: nothing is created
+
+    KeWaitForSingleObject(&g_HangLock, Executive, KernelMode, FALSE, NULL);
+    beginResult = Bc250HangClaimBegin(&g_Hang.Lifecycle, &Device->HangClaim, &watchActive);
+    if (beginResult <= 0) {
+        if (beginResult == 0 && watchActive)
+            InterlockedExchange(&g_Bc250Progress.Watch.Active, 1);
+        KeReleaseMutex(&g_HangLock, FALSE);
+        return;
+    }
+
     requested = GuardReadSetting(L"HangBugcheckSeconds", BC250_HANG_SECONDS_DEFAULT);
     seconds = Bc250HangSeconds(requested);
 
@@ -257,6 +299,7 @@ void HangDetectorStart(_In_ const BC250_DEVICE* Device)
     status = PsCreateSystemThread(&handle, THREAD_ALL_ACCESS, &attributes, NULL, NULL, HangHeartbeatThread, NULL);
     if (!NT_SUCCESS(status)) {
         GuardLog("hang: detector NOT armed, heartbeat thread refused 0x%08X", status);
+        KeReleaseMutex(&g_HangLock, FALSE);
         return;
     }
     status = ObReferenceObjectByHandle(handle, SYNCHRONIZE, *PsThreadType, KernelMode, (PVOID*)&g_Hang.Thread, NULL);
@@ -267,6 +310,7 @@ void HangDetectorStart(_In_ const BC250_DEVICE* Device)
         ZwClose(handle);
         g_Hang.Thread = NULL;
         GuardLog("hang: detector NOT armed, heartbeat thread reference refused 0x%08X", status);
+        KeReleaseMutex(&g_HangLock, FALSE);
         return;
     }
     ZwClose(handle);
@@ -282,53 +326,67 @@ void HangDetectorStart(_In_ const BC250_DEVICE* Device)
     InterlockedExchange(&g_Bc250Progress.Watch.LimitSeconds, (LONG)seconds);
     InterlockedExchange(&g_Bc250Progress.Watch.Fired, 0);
     InterlockedExchange(&g_Bc250Progress.Watch.Armed, 1);
-    g_Hang.Created = TRUE;
+    Bc250HangClaimCreated(&g_Hang.Lifecycle, &Device->HangClaim);
     due.QuadPart = -10000ll * BC250_HANG_CHECK_MS;
     KeSetTimerEx(&g_Hang.Timer, due, BC250_HANG_CHECK_MS, &g_Hang.Dpc);
     InterlockedExchange(&g_Bc250Progress.Watch.Active, 1);          // last: the check judges only from here on
     GuardLog("hang: detector ARMED: bugcheck 0x%08X after %lu s without a heartbeat (requested %lu), progress %p, "
              "dump pages %s", (ULONG)BC250_HANG_BUGCHECK_CODE, seconds, requested, (void*)&g_Bc250Progress,
              g_Hang.CallbackRegistered ? "registered" : "NOT registered");
+    KeReleaseMutex(&g_HangLock, FALSE);
 }
 
-// Order: stop judging, retire the timer and join its DPC, then end and join the thread, then the callback. After
-// this nothing of the detector runs, so the device state can go and the image can unload.
 _IRQL_requires_(PASSIVE_LEVEL)
-void HangDetectorStop(void)
+void HangDetectorStop(_Inout_ BC250_DEVICE* Device)
 {
-    if (!g_Hang.Created) return;
-    InterlockedExchange(&g_Bc250Progress.Watch.Active, 0);
-    KeCancelTimer(&g_Hang.Timer);
-    KeRemoveQueueDpc(&g_Hang.Dpc);
-    KeFlushQueuedDpcs();
-    KeSetEvent(&g_Hang.StopEvent, IO_NO_INCREMENT, FALSE);
-    (void)KeWaitForSingleObject(g_Hang.Thread, Executive, KernelMode, FALSE, NULL);
-    ObDereferenceObject(g_Hang.Thread);
-    g_Hang.Thread = NULL;
-    if (g_Hang.CallbackRegistered) (void)KeDeregisterBugCheckReasonCallback(&g_Hang.Callback);
-    g_Hang.CallbackRegistered = FALSE;
-    InterlockedExchange(&g_Bc250Progress.Watch.Armed, 0);
-    g_Hang.Created = FALSE;
-    GuardLog("hang: detector stopped after %ld checks, heartbeat %ld", g_Bc250Progress.Watch.Checks,
-             g_Bc250Progress.Watch.Heartbeat);
+    int watchActive = 0, reprime = 0, teardown;
+
+    if (!g_HangLockInitialized || Device == NULL) return;
+    KeWaitForSingleObject(&g_HangLock, Executive, KernelMode, FALSE, NULL);
+    teardown = Bc250HangRelease(&g_Hang.Lifecycle, &Device->HangClaim, &watchActive, &reprime);
+    if (teardown) {
+        HangTeardownLocked();
+    } else if (reprime) {
+        InterlockedExchange(&g_Hang.Reprime, 1);
+        InterlockedExchange(&g_Bc250Progress.Watch.Active, watchActive ? 1 : 0);
+    }
+    KeReleaseMutex(&g_HangLock, FALSE);
 }
 
-// A power transition may park threads legitimately; the detector judges only a started device in D0.
+_IRQL_requires_(PASSIVE_LEVEL)
+void HangDetectorDriverUnload(void)
+{
+    if (!g_HangLockInitialized) return;
+    KeWaitForSingleObject(&g_HangLock, Executive, KernelMode, FALSE, NULL);
+    if (Bc250HangForceUnload(&g_Hang.Lifecycle))
+        HangTeardownLocked();
+    KeReleaseMutex(&g_HangLock, FALSE);
+}
+
+// A power transition may park threads legitimately; the detector judges only while all active devices are in D0.
 // Pause is a flag, not a barrier: a check DPC already past its Active test when Pause stores 0 can still reach
 // KeBugCheckEx after Pause returns. Only HangDetectorStop closes the detector (its KeFlushQueuedDpcs). A Pause that
 // excluded such a trip would need a synchronized disarm; this lab diagnostic accepts the narrow window.
 _IRQL_requires_(PASSIVE_LEVEL)
-void HangDetectorPause(void)
+void HangDetectorPause(_Inout_ BC250_DEVICE* Device)
 {
-    if (!g_Hang.Created) return;
-    InterlockedExchange(&g_Bc250Progress.Watch.Active, 0);
-    InterlockedExchange(&g_Hang.Reprime, 1);
+    if (!g_HangLockInitialized || Device == NULL) return;
+    KeWaitForSingleObject(&g_HangLock, Executive, KernelMode, FALSE, NULL);
+    if (Bc250HangPause(&g_Hang.Lifecycle, &Device->HangClaim)) {
+        InterlockedExchange(&g_Bc250Progress.Watch.Active, 0);
+        InterlockedExchange(&g_Hang.Reprime, 1);
+    }
+    KeReleaseMutex(&g_HangLock, FALSE);
 }
 
 _IRQL_requires_(PASSIVE_LEVEL)
-void HangDetectorResume(void)
+void HangDetectorResume(_Inout_ BC250_DEVICE* Device)
 {
-    if (!g_Hang.Created) return;
-    InterlockedExchange(&g_Hang.Reprime, 1);
-    InterlockedExchange(&g_Bc250Progress.Watch.Active, 1);
+    if (!g_HangLockInitialized || Device == NULL) return;
+    KeWaitForSingleObject(&g_HangLock, Executive, KernelMode, FALSE, NULL);
+    if (Bc250HangResume(&g_Hang.Lifecycle, &Device->HangClaim)) {
+        InterlockedExchange(&g_Hang.Reprime, 1);
+        InterlockedExchange(&g_Bc250Progress.Watch.Active, 1);
+    }
+    KeReleaseMutex(&g_HangLock, FALSE);
 }

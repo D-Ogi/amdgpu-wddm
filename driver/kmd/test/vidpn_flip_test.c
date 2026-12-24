@@ -452,6 +452,7 @@ typedef struct {
     ULONG GpuCounterFreqKhz;
     BC250_VRR_RANGE CommittedVrrRange;
     BC250_TARGET_TIMING CommittedVrrTiming;
+    volatile LONG MpoCapsCalls;
 } BC250_DEVICE;
 static ULONG ReadULongNoFence(const volatile ULONG* p) { return *p; }
 static void ConnectorQueueHdrMeta(BC250_DEVICE* d, BOOLEAN active, const BC250_HDR10_METADATA* meta)

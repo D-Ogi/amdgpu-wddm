@@ -94,6 +94,8 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
         return status;
     }
     PagingJournalInit();
+    HangDetectorDriverInit();
+    FanDriverInit();
     InteropDriverInit();    // \Callback\PowerState: a clean restart ends the GPU DWM session (BD-059)
     GuardStage(StageDriverEntry);
     GuardReadHardwarePointer(DriverObject);        // read only, taken by DcnCursorPrepare at StartDevice
@@ -122,7 +124,9 @@ NTSTATUS DriverEntry(_In_ PDRIVER_OBJECT DriverObject, _In_ PUNICODE_STRING Regi
     status = WddmGateOpen() ? InitializeFullWddm(DriverObject, RegistryPath)
                             : InitializeDisplayOnly(DriverObject, RegistryPath);
     if (!NT_SUCCESS(status)) {
+        HangDetectorDriverUnload();
         InteropDriverUnload();
+        FanDriverUnload();
         PspDriverCleanup();
         GuardCleanup();
     }

@@ -38,8 +38,6 @@ C_ASSERT(BC250_VPPR_UNPINNED == D3DKMDT_VPPR_UNPINNED && BC250_VPPR_NOTSPECIFIED
 #define BC250_BOOT_LOGO_DEFAULT 1ul
 #define BC250_BOOT_LOGO_ANCHOR_DEFAULT 350ul
 
-static ULONG g_Presents;
-
 static BOOLEAN IsPostFormatSupported(D3DDDIFORMAT Format)
 {
     return Format == D3DDDIFMT_X8R8G8B8 || Format == D3DDDIFMT_A8R8G8B8;
@@ -425,14 +423,12 @@ static NTSTATUS PagingJournalEscape(_In_ const BC250_DEVICE* device, _In_ const 
 // summaries would otherwise still rotate the ring, one line a poll: 720 lines an hour at the old 5 s cadence,
 // against 768 rotating lines. The first lines are written in full and then one a BC250_LOG_RATE_INTERVAL_MS, so
 // a reader always sees that summaries were taken and how often, without the ring paying for each one. The state
-// needs no lock of its own: BC250_ESCAPE_LOG_SUMMARY is a Level Two escape, so dxgkrnl serializes two of them on
-// this adapter, which is the same guarantee WddmSummary is called under.
-static BC250_LOG_RATE g_SummaryNoteRate;
-
-static void LogSummaryNote(ULONG First, ULONG Lines, ULONG Dropped, ULONG RingSeq)
+// lives on BC250_DEVICE (per adapter) and needs no lock of its own: BC250_ESCAPE_LOG_SUMMARY is a Level Two escape,
+// so dxgkrnl serializes two of them on this adapter, which is the same guarantee WddmSummary is called under.
+static void LogSummaryNote(_Inout_ BC250_DEVICE* Device, ULONG First, ULONG Lines, ULONG Dropped, ULONG RingSeq)
 {
     BC250_LOG_RATE_NOTE note;
-    ULONG outcome = Bc250LogRateDecide(&g_SummaryNoteRate, GuardLogMilliseconds(), &note);
+    ULONG outcome = Bc250LogRateDecide(&Device->SummaryNoteRate, GuardLogMilliseconds(), &note);
 
     if (outcome == BC250_LOG_RATE_LINE)
         GuardLog("log: summary of %lu lines beside the ring at seq %lu (%lu did not fit), read from %lu",
@@ -512,7 +508,7 @@ static NTSTATUS LogEscape(_In_ BC250_DEVICE* device, _In_ const DXGKARG_ESCAPE* 
             GuardLogSummaryEnd(&first, &lines, &dropped, &ringSeq);
             summaryFrom = first;
             from = summaryFrom;
-            LogSummaryNote(first, lines, dropped, ringSeq);
+            LogSummaryNote(device, first, lines, dropped, ringSeq);
         }
         else
         {
@@ -1058,10 +1054,10 @@ NTSTATUS Bc250Escape(_In_ const HANDLE hAdapter, _In_ const DXGKARG_ESCAPE* Esca
     data->Height = device->Post.Height;
     data->Pitch = device->Post.Pitch;
     data->ColorFormat = (unsigned long)device->Post.ColorFormat;
-    data->Presents = g_Presents;            // display-only present count (Bc250PresentDisplayOnly); 0 under FullWddm
+    data->Presents = (ULONG)InterlockedCompareExchange(&device->DisplayOnlyPresents, 0, 0);
     {
         // Reserved[0]/[1] (2026-09-22): blits and flips, the full table's own present counters - both 0 outside
-        // FullWddm, same as g_Presents above is 0 inside it. See bc250kmd_escape.h's comment on BC250_ESCAPE.
+        // FullWddm, same as DisplayOnlyPresents above is 0 inside it. See bc250kmd_escape.h's comment on BC250_ESCAPE.
         LONG blits = 0, flips = 0;
         WddmCounters(device, &blits, &flips);
         data->Reserved[0] = (unsigned long)blits;
@@ -2519,7 +2515,7 @@ NTSTATUS Bc250PresentDisplayOnly(_In_ const HANDLE hAdapter, _In_ const DXGKARG_
     // The source image is the complete new frame, so a move is just one more rectangle that changed.
     for (i = 0; i < Present->NumMoves; i++) CopyRect(device, Present, Present->pMoves[i].DestRect);
     for (i = 0; i < Present->NumDirtyRects; i++) CopyRect(device, Present, Present->pDirtyRect[i]);
-    g_Presents++;
+    InterlockedIncrement(&device->DisplayOnlyPresents);
 
     if (!device->PresentSeen) { device->PresentSeen = TRUE; GuardStage(StageFirstPresentDone); }
     return STATUS_SUCCESS;

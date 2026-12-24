@@ -76,8 +76,43 @@ C_ASSERT(BC250_FAN_OP_BOARD == BC250_FAN_MODE_BOARD + 1u && BC250_FAN_OP_CURVE =
 static const char* const g_FanGate[] = { "ok", "EnableFanControl 0", "reader offline", "customer ID not unit A" };
 C_ASSERT(RTL_NUMBER_OF(g_FanGate) == BC250_FAN_GATE_COUNT);
 
-// The device a stop path has not stopped yet, for Bc250Unload, which has no device argument. One adapter.
-static BC250_DEVICE* volatile g_FanDevice;
+// Fan-configured devices that a stop path has not stopped yet, for Bc250Unload (no device argument).
+// Protected by g_FanListLock; FanDriverUnload pops under the lock and calls FanStop outside it.
+static LIST_ENTRY g_FanList;
+static KSPIN_LOCK g_FanListLock;
+static BOOLEAN g_FanListInitialized;
+
+void FanDriverInit(void)
+{
+    InitializeListHead(&g_FanList);
+    KeInitializeSpinLock(&g_FanListLock);
+    g_FanListInitialized = TRUE;
+}
+
+static void FanUnloadListRegister(BC250_FAN_OWNER* Owner)
+{
+    KIRQL irql;
+    if (!g_FanListInitialized || Owner == NULL) return;
+    KeAcquireSpinLock(&g_FanListLock, &irql);
+    if (!Owner->OnUnloadList) {
+        InsertTailList(&g_FanList, &Owner->UnloadLink);
+        Owner->OnUnloadList = TRUE;
+    }
+    KeReleaseSpinLock(&g_FanListLock, irql);
+}
+
+static void FanUnloadListUnregister(BC250_FAN_OWNER* Owner)
+{
+    KIRQL irql;
+    if (!g_FanListInitialized || Owner == NULL) return;
+    KeAcquireSpinLock(&g_FanListLock, &irql);
+    if (Owner->OnUnloadList) {
+        RemoveEntryList(&Owner->UnloadLink);
+        InitializeListHead(&Owner->UnloadLink);
+        Owner->OnUnloadList = FALSE;
+    }
+    KeReleaseSpinLock(&g_FanListLock, irql);
+}
 
 static ULONG FanMsSince(ULONGLONG Now, ULONGLONG Then)
 {
@@ -476,6 +511,8 @@ void FanInitialize(BC250_DEVICE* Device)
     BC250_FAN_OWNER* owner = &Device->Fan;
 
     RtlZeroMemory(owner, sizeof(*owner));
+    InitializeListHead(&owner->UnloadLink);
+    owner->OnUnloadList = FALSE;
     KeInitializeSpinLock(&owner->SnapLock);
     KeInitializeMutex(&owner->RequestLock, 0);
     KeInitializeTimerEx(&owner->Timer, NotificationTimer);
@@ -573,7 +610,7 @@ void FanStart(BC250_DEVICE* Device)
     owner->LoggedReason = owner->LoggedDoubt = owner->LoggedBoost = 0;
     InterlockedExchange64(&owner->LastStepAt, (LONG64)KeQueryInterruptTime());
     owner->Configured = TRUE;
-    g_FanDevice = Device;
+    FanUnloadListRegister(owner);
     if (owner->Enabled) {
         LARGE_INTEGER due;
         owner->BugCheckRegistered = KeRegisterBugCheckCallback(&owner->BugCheck, FanBugCheck, owner,
@@ -609,6 +646,7 @@ void FanStop(BC250_DEVICE* Device, ULONG Reason)
 {
     BC250_FAN_OWNER* owner = &Device->Fan;
 
+    FanUnloadListUnregister(owner);
     if (!owner->Configured) return;
     if (owner->TimerArmed) {
         (void)KeCancelTimer(&owner->Timer);
@@ -639,7 +677,6 @@ void FanStop(BC250_DEVICE* Device, ULONG Reason)
         IoFreeWorkItem(owner->Worker);
         owner->Worker = NULL;
     }
-    if (g_FanDevice == Device) g_FanDevice = NULL;
     FanRelease(owner);
 }
 
@@ -679,9 +716,23 @@ void FanResume(BC250_DEVICE* Device)
 // device that no stop path reached, while the image's code is still there for the watchdog and the callback.
 void FanDriverUnload(void)
 {
-    BC250_DEVICE* device = g_FanDevice;
+    if (!g_FanListInitialized) return;
+    for (;;) {
+        BC250_DEVICE* device = NULL;
+        KIRQL irql;
 
-    if (device != NULL) FanStop(device, BC250_FAN_REASON_UNLOAD);
+        KeAcquireSpinLock(&g_FanListLock, &irql);
+        if (!IsListEmpty(&g_FanList)) {
+            PLIST_ENTRY entry = RemoveHeadList(&g_FanList);
+            BC250_FAN_OWNER* owner = CONTAINING_RECORD(entry, BC250_FAN_OWNER, UnloadLink);
+            InitializeListHead(&owner->UnloadLink);
+            owner->OnUnloadList = FALSE;
+            device = CONTAINING_RECORD(owner, BC250_DEVICE, Fan);
+        }
+        KeReleaseSpinLock(&g_FanListLock, irql);
+        if (device == NULL) break;
+        FanStop(device, BC250_FAN_REASON_UNLOAD);
+    }
 }
 
 // ---- the stored choice ------------------------------------------------------------------------------------------

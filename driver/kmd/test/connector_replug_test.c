@@ -61,6 +61,7 @@ typedef struct {
     BOOLEAN MmioGfxEnabled,MmioIhEnabled,DcnWriteEnabled;
     int Smu;
     struct { ULONG Width,Height,Pitch,ColorFormat; } Post;
+    volatile LONG DisplayOnlyPresents;
     volatile LONG RetainedPowerPhase;
     struct {
         BOOLEAN (*DxgkCbQueueDpc)(void*);

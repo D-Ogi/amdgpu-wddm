@@ -1306,6 +1306,15 @@ typedef struct _BC250_WDDM {
     volatile LONG Mpo3FlipVerdicts[BC250_MPO3_VERDICTS];
     volatile LONG Mpo3FlipOddTaken;
     BC250_MPO3_PLANE Mpo3FlipOdd;
+    // Per-adapter first-call diagnostic counters (isolated per WDDM start, never shared across adapters).
+    volatile LONG PagingOpSeen[32];
+    volatile LONG SubmitNodeSeen[BC250_WDDM_NODE_COUNT_MAX];
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    volatile LONG LabRetiredOnce;
+    volatile LONG64 LabGdiKernelSkips;
+    volatile LONG64 LabGdiDispatchDrops;
+    volatile LONG LabGdiSubmits;
+#endif
 } BC250_WDDM;
 
 // The gate-closed starting value of wddm->NodeCount (WddmStart) and of the DXGK_DRIVERCAPS answer before
@@ -3033,9 +3042,6 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
     unsigned retiredCount=0;
     ULONG iterations=0;
     PAGING_DRAIN_EXIT exitReason=PagingDrainExitIdle;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    static volatile LONG labRetiredOnce;     // BD-235: the receipt at the first retired paging fence, once per boot
-#endif
     if (!wddm) return;
     ProgressEnter(ProgressSitePagingDrain);
     for (;;) {
@@ -3118,7 +3124,7 @@ static void WddmGpuFencePagingCore(_Inout_ BC250_DEVICE* Device, BOOLEAN QueueRe
         }
         KeReleaseSpinLock(&wddm->Lock,irql);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        if (completed && labSeq != 0 && InterlockedCompareExchange(&labRetiredOnce, 1, 0) == 0) {
+        if (completed && labSeq != 0 && InterlockedCompareExchange(&wddm->LabRetiredOnce, 1, 0) == 0) {
             GuardLog("lab: sdma0 first retired paging fence: seq %lu", labSeq);
             GfxLabSdmaReceipt(Device, "first retired", 0);
         }
@@ -8872,14 +8878,14 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
     // The first few calls of EACH operation, not of the DDI: a thousand page table updates come first (E16 run 005)
     // and would use up the DDI's allowance before the first aperture mapping shows.
     {
-        static volatile LONG seen[32];
         ULONG operation = (ULONG)pBuildPagingBuffer->Operation;
         ULONG segment = 0;
 
         (void)WddmFirstCalls(wddm, WddmDdiBuildPagingBuffer);
         if (operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->MapApertureSegment.SegmentId;
         else if (operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) segment = pBuildPagingBuffer->UnmapApertureSegment.SegmentId;
-        if (wddm != NULL && operation < RTL_NUMBER_OF(seen) && InterlockedIncrement(&seen[operation]) <= 4 &&
+        if (wddm != NULL && operation < RTL_NUMBER_OF(wddm->PagingOpSeen) &&
+            InterlockedIncrement(&wddm->PagingOpSeen[operation]) <= 4 &&
             KeGetCurrentIrql() <= DISPATCH_LEVEL)
             GuardLog("wddm: BuildPagingBuffer operation %u segment %u, %u bytes free, pass offset %u", operation, segment,
                      pBuildPagingBuffer->DmaSize, pBuildPagingBuffer->MultipassOffset);
@@ -9512,9 +9518,6 @@ static NTSTATUS WddmSubmitUmd(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM*
 #define BC250_GDI_DIAG_CALLS 12
 #define BC250_GDI_DIAG_RECTS 32u
 #define BC250_GDI_DIAG_SUBMITS 16
-static volatile LONG64 g_LabGdiKernelSkips;     // LabGdiHwAccel 2: kernel items not offered to the batch
-static volatile LONG64 g_LabGdiDispatchDrops;   // LabGdiHwAccel 2: calls dropped because a fallback dispatched
-static volatile LONG g_LabGdiSubmits;
 
 static ULONGLONG WddmGdiDiagHash(_In_reads_(Dwords) const unsigned int* Out, unsigned int Dwords)
 {
@@ -9590,14 +9593,14 @@ static void WddmGdiDiagCommand(LONG64 Call, UINT Index, const BC250_GDI_OP* Raw,
         GuardLog("wddm: gdi diag c%lu k%u %u sub-rectangles not logged", c, Index, SubCount - BC250_GDI_DIAG_RECTS);
 }
 
-static void WddmGdiDiagEnd(LONG64 Call, const BC250_GDI_BATCH* Batch, unsigned int Used, ULONGLONG Hash,
-                           unsigned int Committed, LONG64 Skipped)
+static void WddmGdiDiagEnd(_In_ const BC250_WDDM* Wddm, LONG64 Call, const BC250_GDI_BATCH* Batch, unsigned int Used,
+                           ULONGLONG Hash, unsigned int Committed, LONG64 Skipped)
 {
     if (Call > BC250_GDI_DIAG_CALLS) return;
     GuardLog("wddm: gdi diag c%lu end used %u committed %u code 0x%llX disp %u rows %u fall %u", (ULONG)Call, Used,
              Committed, Batch->CodeVa, Batch->Dispatches, Batch->RowItems, Batch->Fallbacks);
     GuardLog("wddm: gdi diag c%lu hash 0x%016llX lab-skipped %lld lab-dropped %lld", (ULONG)Call, Hash, Skipped,
-             g_LabGdiDispatchDrops);
+             Wddm->LabGdiDispatchDrops);
 }
 #endif
 
@@ -9616,8 +9619,9 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     // "0 hardware submitted" could not be told apart from "dxgkrnl never submitted anything" (facts M110). The
     // same shape BuildPagingBuffer already uses for its own operations, and for the same reason.
     {
-        static volatile LONG seen[BC250_WDDM_NODE_COUNT_MAX];
-        LONG calls = (node < RTL_NUMBER_OF(seen)) ? InterlockedIncrement(&seen[node]) : 0;
+        LONG calls = (wddm != NULL && node < RTL_NUMBER_OF(wddm->SubmitNodeSeen))
+            ? InterlockedIncrement(&wddm->SubmitNodeSeen[node])
+            : 0;
         first = calls > 0 && calls <= BC250_WDDM_LOG_CALLS && KeGetCurrentIrql() <= DISPATCH_LEVEL;
     }
     (void)WddmFirstCalls(wddm, WddmDdiSubmitCommandVirtual);    // the DDI's own call count, logging aside
@@ -9641,7 +9645,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
         if (claimed != 0) InterlockedAdd64(&wddm->GdiRenderDmaRaced, (LONG64)claimed);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
         {
-            LONG n = InterlockedIncrement(&g_LabGdiSubmits);
+            LONG n = InterlockedIncrement(&wddm->LabGdiSubmits);
             // Lab flavour: each early GDI submission and whether its address range released a RenderGdi window.
             if (n <= BC250_GDI_DIAG_SUBMITS)
                 GuardLog("wddm: gdi diag submit%ld fence %u node %u flags 0x%08X va 0x%llX size %u freed %u raced %u",
@@ -10665,8 +10669,6 @@ static VOID Bc250WddmSetStablePowerState(_In_ const HANDLE hAdapter, _In_ const 
     DpmSetStable((BC250_DEVICE*)hAdapter, pArgs->Enabled ? TRUE : FALSE);
 }
 
-static LONG volatile g_CalibrateFallbackLogged;     // the QPC stand-in below is logged once per driver load
-
 static unsigned long long CalibrateCpu(void* Context)
 {
     UNREFERENCED_PARAMETER(Context);
@@ -10717,7 +10719,7 @@ static NTSTATUS Bc250WddmCalibrateGpuClock(_In_ const HANDLE hAdapter, _In_ UINT
             ? GpuClockScale((ULONGLONG)qpc.QuadPart, (ULONGLONG)qpcHz.QuadPart, gpuHz)
             : (ULONGLONG)qpc.QuadPart;
         pClockCalibration->CpuClockCounter = (ULONGLONG)qpc.QuadPart;
-        if (InterlockedCompareExchange(&g_CalibrateFallbackLogged, 1, 0) == 0)
+        if (device != NULL && InterlockedCompareExchange(&device->CalibrateFallbackLogged, 1, 0) == 0)
             GuardLog("wddm: CalibrateGpuClock: TSC read skipped/failed (%d: 1 refused, 2 all ones, 3 non-GC10.1.3), "
                      "the QPC scaled to %llu Hz stands in", error, gpuHz);
     }
@@ -12042,7 +12044,7 @@ static NTSTATUS Bc250WddmRenderGdi(_In_ const HANDLE hContext, _Inout_ DXGKARG_R
             if (engineOnly && item.Work == (unsigned int)Bc250GdiWorkKernel)
             {
                 skipped++;
-                InterlockedIncrement64(&g_LabGdiKernelSkips);
+                InterlockedIncrement64(&wddm->LabGdiKernelSkips);
                 continue;
             }
 #endif
@@ -12083,7 +12085,7 @@ static NTSTATUS Bc250WddmRenderGdi(_In_ const HANDLE hContext, _Inout_ DXGKARG_R
     // LabGdiHwAccel 2: a copy or fill whose rows did not fit took the dispatch, so the whole call is dropped.
     if (engineOnly && batch.Dispatches != 0 && !overflow)
     {
-        InterlockedIncrement64(&g_LabGdiDispatchDrops);
+        InterlockedIncrement64(&wddm->LabGdiDispatchDrops);
         WddmGdiDropCall(wddm, call, "lab-engine-only", bytes, planned, used, capacity, claim.Ahead);
         used = 0;
     }
@@ -12153,7 +12155,7 @@ static NTSTATUS Bc250WddmRenderGdi(_In_ const HANDLE hContext, _Inout_ DXGKARG_R
     // calls behind it instead of holding a slot that no submission would ever release.
     if (used == 0) WddmGdiGiveBackClaim(context, &claim);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    WddmGdiDiagEnd(call, &batch, batch.Used, diagHash, used, skipped);
+    WddmGdiDiagEnd(wddm, call, &batch, batch.Used, diagHash, used, skipped);
 #endif
     if (call <= BC250_WDDM_LOG_CALLS || overflow)
         GuardLog("wddm: RenderGdi%lld ctx%p commands%u bytes%u dwords%u rects%u fall%u over%u",
@@ -13756,7 +13758,6 @@ static void WddmMpoCapsFactor(_Out_ float* Factor, _In_ ULONG Bits)
 // colour space (Bc250Mpo3PlaneVerdict, driver/kmd/mpo3_track.h). One plane means MaxPlanes 1, because that count
 // includes the primary, and the count never comes from a selector. Stretch caps (StretchRGB, filters, 16.0 and 4.0)
 // follow BC250_WDDM_SCALED_PLANE_STRETCH_CAPS in both flavours.
-static volatile LONG g_MpoCapsCalls;
 static DXGKDDI_GETMULTIPLANEOVERLAYCAPS Bc250WddmGetMultiplaneOverlayCaps;
 static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
                                                   _Inout_ DXGKARG_GETMULTIPLANEOVERLAYCAPS* pCaps)
@@ -13789,7 +13790,7 @@ static NTSTATUS Bc250WddmGetMultiplaneOverlayCaps(_In_ const HANDLE hAdapter,
         pCaps->OverlayCaps.Immediate = 1;
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, stretch ? BC250_WDDM_MPO_STRETCH_BITS : BC250_WDDM_MPO_ONE_BITS);
     WddmMpoCapsFactor(&pCaps->MaxShrinkFactor, stretch ? BC250_WDDM_MPO_SHRINK_BITS : BC250_WDDM_MPO_ONE_BITS);
-    note = InterlockedIncrement(&g_MpoCapsCalls);
+    note = InterlockedIncrement(&device->MpoCapsCalls);
     if (note <= BC250_WDDM_MPO3_LOG_CALLS) {
         // Integers only, in thousandths: no float in a log line. Two lines, because one format is over the
         // guardlog-width limit of 159 characters. The second line names the lab bit when it is set.
@@ -13806,6 +13807,7 @@ static DXGKDDI_GETPOSTCOMPOSITIONCAPS Bc250WddmGetPostCompositionCaps;
 static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
                                                 _Inout_ DXGKARG_GETPOSTCOMPOSITIONCAPS* pCaps)
 {
+    BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     LONG note;
 
     if (pCaps == NULL || hAdapter == NULL) return STATUS_INVALID_PARAMETER;
@@ -13815,7 +13817,7 @@ static NTSTATUS Bc250WddmGetPostCompositionCaps(_In_ const HANDLE hAdapter,
     // post-composition scaling is offered, in either flavour and for every selector value.
     WddmMpoCapsFactor(&pCaps->MaxStretchFactor, BC250_WDDM_MPO_ONE_BITS);
     WddmMpoCapsFactor(&pCaps->MaxShrinkFactor, BC250_WDDM_MPO_ONE_BITS);
-    note = InterlockedIncrement(&g_MpoCapsCalls);
+    note = InterlockedIncrement(&device->MpoCapsCalls);
     if (note <= BC250_WDDM_MPO3_LOG_CALLS) {
         GuardLog("wddm: MPO post caps %ld src %u stretch 1000 shrink 1000", note, pCaps->VidPnSourceId);
     }
@@ -14706,7 +14708,7 @@ static void WddmCheckReserved(_In_ const DRIVER_INITIALIZATION_DATA* Data)
 // E16 run 005: the full adapter starts and then nothing on the display side happens, and the display DDIs this
 // table shares with the display-only one were silent. These wrappers change no answer; they count each call and
 // log the first few with the status, so that the next kept log says how far dxgkrnl's display core got. The
-// counters are file-scope because the child DDIs may run before BC250_WDDM exists. All of these DDIs are
+// counters live on BC250_DEVICE (per adapter, valid before BC250_WDDM exists). All of these DDIs are
 // PASSIVE_LEVEL ones; the IRQL test only guards the log's spin lock against an annotation being wrong.
 typedef enum _BC250_WDDM_TRACED {
     TracedQueryChildRelations = 0, TracedQueryChildStatus, TracedQueryDeviceDescriptor, TracedGetChildContainerId,
@@ -14719,11 +14721,14 @@ typedef enum _BC250_WDDM_TRACED {
     TracedCount
 } BC250_WDDM_TRACED;
 
-static volatile LONG g_TracedCalls[TracedCount];
+C_ASSERT((unsigned)TracedCount == RTL_NUMBER_OF(((BC250_DEVICE*)0)->TracedCalls));
 
-static NTSTATUS WddmTraced(BC250_WDDM_TRACED Slot, _In_z_ const char* Name, NTSTATUS Status, ULONG Detail)
+static NTSTATUS WddmTraced(_In_opt_ BC250_DEVICE* Device, BC250_WDDM_TRACED Slot,
+                           _In_z_ const char* Name, NTSTATUS Status, ULONG Detail)
 {
-    LONG calls = InterlockedIncrement(&g_TracedCalls[Slot]);
+    LONG calls = (Device != NULL && (unsigned)Slot < RTL_NUMBER_OF(Device->TracedCalls))
+        ? InterlockedIncrement(&Device->TracedCalls[Slot])
+        : 1;
     // STATUS_MONITOR_NO_DESCRIPTOR is the designed answer of GetChildContainerId (step 4 of DP audio): it keeps the
     // container ID the operating system offers. NT_SUCCESS is false for it, so without this line the designed answer
     // of every call would be logged as a failure for the first 64 calls (b26 review finding F2). The exemption is
@@ -14741,7 +14746,8 @@ static DXGKDDI_QUERY_CHILD_RELATIONS Bc250WddmQueryChildRelations;
 static NTSTATUS Bc250WddmQueryChildRelations(_In_ const PVOID Context, _Inout_updates_bytes_(Size) PDXGK_CHILD_DESCRIPTOR Relations,
                                              _In_ ULONG Size)
 {
-    return WddmTraced(TracedQueryChildRelations, "QueryChildRelations", Bc250QueryChildRelations(Context, Relations, Size), Size);
+    return WddmTraced((BC250_DEVICE*)Context, TracedQueryChildRelations, "QueryChildRelations",
+                      Bc250QueryChildRelations(Context, Relations, Size), Size);
 }
 
 static DXGKDDI_QUERY_CHILD_STATUS Bc250WddmQueryChildStatus;
@@ -14749,20 +14755,22 @@ static NTSTATUS Bc250WddmQueryChildStatus(_In_ const PVOID Context, _Inout_ PDXG
 {
     ULONG type = (ULONG)ChildStatus->Type;
 
-    return WddmTraced(TracedQueryChildStatus, "QueryChildStatus", Bc250QueryChildStatus(Context, ChildStatus, NonDestructiveOnly), type);
+    return WddmTraced((BC250_DEVICE*)Context, TracedQueryChildStatus, "QueryChildStatus",
+                      Bc250QueryChildStatus(Context, ChildStatus, NonDestructiveOnly), type);
 }
 
 static DXGKDDI_QUERY_DEVICE_DESCRIPTOR Bc250WddmQueryDeviceDescriptor;
 static NTSTATUS Bc250WddmQueryDeviceDescriptor(_In_ const PVOID Context, _In_ ULONG ChildUid, _Inout_ PDXGK_DEVICE_DESCRIPTOR Descriptor)
 {
-    return WddmTraced(TracedQueryDeviceDescriptor, "QueryDeviceDescriptor", Bc250QueryDeviceDescriptor(Context, ChildUid, Descriptor), ChildUid);
+    return WddmTraced((BC250_DEVICE*)Context, TracedQueryDeviceDescriptor, "QueryDeviceDescriptor",
+                      Bc250QueryDeviceDescriptor(Context, ChildUid, Descriptor), ChildUid);
 }
 
 static DXGKDDI_GET_CHILD_CONTAINER_ID Bc250WddmGetChildContainerId;
 static NTSTATUS Bc250WddmGetChildContainerId(_In_ const PVOID Context, _In_ ULONG ChildUid,
                                              _Inout_ PDXGK_CHILD_CONTAINER_ID ContainerId)
 {
-    return WddmTraced(TracedGetChildContainerId, "GetChildContainerId",
+    return WddmTraced((BC250_DEVICE*)Context, TracedGetChildContainerId, "GetChildContainerId",
                       Bc250GetChildContainerId(Context, ChildUid, ContainerId), ChildUid);
 }
 
@@ -14770,7 +14778,7 @@ static NTSTATUS Bc250WddmGetChildContainerId(_In_ const PVOID Context, _In_ ULON
     static DdiType Bc250WddmTraced##Name;                                                                      \
     static NTSTATUS Bc250WddmTraced##Name(_In_ const HANDLE hAdapter, ArgType pArgs)                           \
     {                                                                                                          \
-        return WddmTraced(Traced##Name, #Name, Bc250##Name(hAdapter, pArgs), 0);                               \
+        return WddmTraced((BC250_DEVICE*)hAdapter, Traced##Name, #Name, Bc250##Name(hAdapter, pArgs), 0);      \
     }
 
 BC250_WDDM_TRACED_DDI(DXGKDDI_ISSUPPORTEDVIDPN, IsSupportedVidPn, DXGKARG_ISSUPPORTEDVIDPN*)

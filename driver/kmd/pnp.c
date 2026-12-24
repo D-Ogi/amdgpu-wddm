@@ -88,7 +88,7 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
     // Remove may follow a failed start without an ordinary StopDevice.
     if (!device->StopDone) (void)Bc250StopDevice(device);
     BoardMemoryStop(device);
-    HangDetectorStop();     // idempotent; a remove without a stop still joins the thread and the timer
+    HangDetectorStop(device);     // idempotent; a remove without a stop still joins the thread and the timer
     CpuStop(device);        // before DpmStop: a trial's revert still needs the mailbox and the governor's busy share
     DpmStop(device);        // idempotent, like the detector: its thread runs this image's code
     SmuMetricsStop(device); // after DpmStop: the governor thread was the one reading the page
@@ -552,7 +552,7 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
     InterlockedExchange(&device->CommitBlankPending,0);
     DcnCursorStop(device);  // the hardware pointer off before any owner below changes the pipe (dcn_cursor.c)
     wasStarted=device->Started;
-    HangDetectorStop();     // first: a stop may legitimately wait, and the detector must not judge it
+    HangDetectorStop(device);     // first: a stop may legitimately wait, and the detector must not judge it
     GuardRecordStopBegin(device); // closes health and saves the pre-teardown log without KeepLog
     GuardStage(StageStopEnter);
     // The stop starts a separate episode. With KeepLog off, the only text file for a recorded
@@ -956,7 +956,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
             // BD-170 r6: dxgmms2 flushed the flip queue before this call (facts M904), so the power writers below owe
             // no flip (wddm.c's WddmFlipFlushed).
             WddmFlipFlushed(device);
-            HangDetectorPause(); CpuPause(device); DpmPause(device,ActionType); FanPause(device);
+            HangDetectorPause(device); CpuPause(device); DpmPause(device,ActionType); FanPause(device);
             DpAudioStop(device);    // AUDIO_ENABLED 0 before the display block goes down
             // The display half, then the engines: a failed display step no longer skips the save of the
             // engines (power.c, BD-188).
@@ -981,7 +981,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
             CpuResume(device);  // nothing of the CPU surface survives D3 in the chip: read it again (0.7.211)
             if (!ConnectorIsEnabled(device)) HdmiLinkStartAudio(device,TRUE);
             else if (!InterlockedCompareExchange(&device->Connector.Pending,0,0)) DpAudioStart(device);
-            HangDetectorResume();
+            HangDetectorResume(device);
             InteropAdapterPower(device,DevicePowerState,ActionType);
         }
         return status;
@@ -1002,7 +1002,7 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
 
 void Bc250Unload(void)
 {
-    HangDetectorStop();     // its thread and DPC run this image's code: joined before the image goes
+    HangDetectorDriverUnload();     // its thread and DPC run this image's code: joined before the image goes
     InteropDriverUnload();  // likewise the power callback
     FanDriverUnload();      // likewise the fan watchdog and its bugcheck callback; the fan goes back to the board
     PspDriverCleanup();     // retained images and device workers have drained before driver unload

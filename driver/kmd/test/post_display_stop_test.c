@@ -174,7 +174,7 @@ static LIST_ENTRY*RemoveHeadList(LIST_ENTRY*h){LIST_ENTRY*e=h->Flink;h->Flink=e-
 static void WddmReleaseCaptures(BC250_WDDM_OBJECT*o){(void)o;CHECK(model.restores==1);}
 static void*freedOrder[4];
 static void ExFreePoolWithTag(void*p,int tag){(void)tag;CHECK(model.restores==1 && model.vidmm==1);if(model.objects<4)freedOrder[model.objects]=p;model.objects++;}
-static void HangDetectorStop(void){CHECK(model.smu==0 && model.restores==0);}   /* KMD172: before any teardown */
+static void HangDetectorStop(BC250_DEVICE* d){(void)d;CHECK(model.smu==0 && model.restores==0);}   /* KMD172: before any teardown */
 /* dcn_cursor.c: the hardware pointer goes off first, before any owner below changes the pipe or unmaps BAR5. The
    release turns it off before its handoff and the teardown it runs turns it off once more: two calls. */
 static unsigned cursorStops;

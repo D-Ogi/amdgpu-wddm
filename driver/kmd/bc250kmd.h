@@ -78,6 +78,8 @@
 #include "dpm.h"
 #include "hwmon.h"
 #include "fan.h"
+#include "hang_lifecycle.h"
+#include "log_rate.h"
 #include "smu_metrics.h"
 #include "cpu.h"
 #include "interop.h"
@@ -619,6 +621,13 @@ typedef struct _BC250_DEVICE {
     // device, not in a start: dxgkrnl may query and hold an interface across a stop and a start.
     BC250_OPM Opm;
     BC250_QUERY_LOG QueryLog;
+    // Per-adapter lifecycle and diagnostic state (never shared across adapters).
+    BC250_HANG_ADAPTER_CLAIM HangClaim;
+    volatile LONG DisplayOnlyPresents;
+    BC250_LOG_RATE SummaryNoteRate;
+    volatile LONG CalibrateFallbackLogged;
+    volatile LONG MpoCapsCalls;
+    volatile LONG TracedCalls[18];      // C_ASSERTed against TracedCount in wddm.c
 } BC250_DEVICE;
 
 // The committed source size (modeset.c): the size of the surface the plane reads. Post's until a commit changes it;
@@ -767,6 +776,7 @@ void FanStop(BC250_DEVICE* Device, ULONG Reason);      // enum bc250_fan_reason;
 void FanPause(BC250_DEVICE* Device);
 void FanResume(BC250_DEVICE* Device);
 void FanResetDevice(BC250_DEVICE* Device);             // HIGH_LEVEL: port writes only
+void FanDriverInit(void);
 void FanDriverUnload(void);
 // The governor thread, after HwmonSample. Load is that step's load feed (fan.h) and may be null.
 void FanStep(BC250_DEVICE* Device, LONG TctlMc, BOOLEAN TctlValid, const BC250_FAN_LOAD* Load);
@@ -1041,10 +1051,12 @@ void ProgressIhDone(ULONG Passes, BOOLEAN Requeued);
 void ProgressDrainDone(ULONG Iterations, ULONG Retired, ULONG Exit);   // Exit: PAGING_DRAIN_EXIT
 // PASSIVE_LEVEL, serialized by dxgkrnl's PnP and power calls (Level Three). Start after the WDDM state exists and
 // the device is marked started; Stop before any of it goes. Stop is idempotent. Pause/Resume bracket power changes.
-_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorStart(_In_ const BC250_DEVICE* Device);
-_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorStop(void);
-_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorPause(void);
-_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorResume(void);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorDriverInit(void);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorStart(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorStop(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorPause(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorResume(_Inout_ BC250_DEVICE* Device);
+_IRQL_requires_(PASSIVE_LEVEL) void HangDetectorDriverUnload(void);
 
 // mmio.c
 NTSTATUS MmioCheckResources(_In_ const BC250_DEVICE* Device);   // before the first access to the function

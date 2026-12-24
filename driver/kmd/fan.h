@@ -83,6 +83,8 @@ typedef struct _BC250_FAN_OWNER {
     PIO_WORKITEM Worker;
     volatile LONG WorkerQueued;
     ULONGLONG WorkerQueuedAt;
+    LIST_ENTRY UnloadLink;                  // linked in g_FanList while configured (FanDriverUnload safety net)
+    BOOLEAN OnUnloadList;
     KBUGCHECK_CALLBACK_RECORD BugCheck;
     // The log's memory, so that a state is logged once when it changes and not once a second.
     ULONG LoggedState, LoggedReason, LoggedDoubt, LoggedBoost;

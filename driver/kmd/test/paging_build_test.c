@@ -77,6 +77,7 @@ typedef struct {
     ULONGLONG PagingDmaLastVa, PagingDmaLastRoot, PagingDmaLastPa, PagingDmaLastCpu;
     volatile LONG AdapterResetWindow, WindowDdiCalls, PagingEvictionNotices;   /* TDR recovery S1 */
     volatile LONG64 PagingPerPageFillCalls, PagingPerPageTransferCalls, PagingPerPageBytes;
+    volatile LONG PagingOpSeen[32];
 } BC250_WDDM;
 #define BC250_WDDM_WINDOW_LOG_CALLS 64
 typedef struct { int Unused; } BC250_DEVICE;
