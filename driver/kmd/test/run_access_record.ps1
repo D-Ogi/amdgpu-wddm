@@ -65,6 +65,15 @@ $begin=$guard.IndexOf('void GuardLogKeep(void)',$ordinal)
 $end=$guard.IndexOf("`nvoid GuardLogKeepRecording(void)",$ordinal)
 if($begin -lt 0 -or $end -lt $begin -or $first -lt $end){throw 'guard.c has no keep rules before KeepWriteAll'}
 $rules=$guard.Substring($begin,$guard.IndexOf("`n}`n",$end,$ordinal)+3-$begin)+"#endif`n"
+function GuardFunction([string]$Signature) {
+    $from=$guard.IndexOf($Signature,$ordinal)
+    if($from -lt 0 -or $guard.LastIndexOf($Signature,$ordinal) -ne $from){throw "Missing or duplicate $Signature"}
+    $end=$guard.IndexOf("`n}`n",$from,$ordinal)
+    if($end -le $from){throw "No end of $Signature"}
+    return $guard.Substring($from,$end+3-$from)
+}
+$reader=GuardFunction 'static NTSTATUS ParameterDword('
+$selector=GuardFunction 'void GuardLabReadAccessRecord('
 function Edit([string]$Text,[string]$Old,[string]$New) {
     if($Text.Split(@($Old),[StringSplitOptions]::None).Count -ne 2){throw "The mutation '$Mutation' does not find its line one time"}
     return $Text.Replace($Old,$New)
@@ -123,10 +132,11 @@ switch($Mutation) {
 }
 $source=[regex]::Replace($source,'(?m)^#include[^\r\n]*','')
 $template=Get-Content -Raw "$PSScriptRoot/access_record_test.c"
-foreach($place in '/* ACTUAL_RECORDER */','/* ACTUAL_KEEP_RULES */','/* ACTUAL_WRITER */'){
+foreach($place in '/* ACTUAL_RECORDER */','/* ACTUAL_KEEP_RULES */','/* ACTUAL_WRITER */','/* ACTUAL_READER */','/* ACTUAL_SELECTOR */'){
     if($template.Split(@($place),[StringSplitOptions]::None).Count -ne 2){throw "The test has no single place $place"}
 }
-[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_KEEP_RULES */',$rules).Replace('/* ACTUAL_WRITER */',$writer).Replace('/* ACTUAL_RECORDER */',$source))
+[IO.File]::WriteAllText("$Out/actual.c",$template.Replace('/* ACTUAL_KEEP_RULES */',$rules).Replace('/* ACTUAL_WRITER */',$writer).Replace('/* ACTUAL_RECORDER */',$source).
+    Replace('/* ACTUAL_READER */',$reader).Replace('/* ACTUAL_SELECTOR */',$selector))
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c";$libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"

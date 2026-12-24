@@ -847,22 +847,38 @@ ULONG GuardLabAllocLogMiB(void)
 }
 
 // The recorder of hardware accesses (access_record.c), lab flavour only, not a catalog setting for the same reason.
-// LabAccessRecord (REG_DWORD, Parameters, read only at DriverEntry): 1 = each PnP entry leaves a file with its
-// accesses in the Logs directory. Absent or another value: no recording.
+// Read LabAccessRecord at DriverEntry. Try Parameters first. Only an absent value permits DefaultsV2.
+// A DWORD of 1 enables a log of the accesses in each PnP entry. Any other result disables recording.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
 {
     HANDLE key;
     NTSTATUS status;
+    const char* source = "Parameters";
     ULONG value = 0;
 
     status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
     if (NT_SUCCESS(status)) {
         status = ParameterDword(key, L"LabAccessRecord", &value);
+        // A fresh service can have only the DefaultsV2 child. A value in Parameters, even zero, takes precedence.
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+            UNICODE_STRING name;
+            OBJECT_ATTRIBUTES attributes;
+            HANDLE defaults;
+
+            source = "DefaultsV2";
+            RtlInitUnicodeString(&name, L"DefaultsV2");
+            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+            status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
+            if (NT_SUCCESS(status)) {
+                status = ParameterDword(defaults, L"LabAccessRecord", &value);
+                ZwClose(defaults);
+            }
+        }
         ZwClose(key);
     }
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
-        GuardLog("lab: access record selector read (read only; value %lu, 0x%08X)", value, status);
+        GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
 }
 #endif
 

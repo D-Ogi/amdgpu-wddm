@@ -358,6 +358,112 @@ static NTSTATUS Bc250StopDeviceAndReleasePostDisplayOwnership(PVOID c, D3DDDI_VI
 #include "access_hook.h"
 /* ACTUAL_RECORDER */
 
+/* The lab recorder switch in DriverEntry. The two handles stand for Parameters and its DefaultsV2 child. */
+typedef void* PDRIVER_OBJECT;
+typedef struct { PCWSTR Buffer; } UNICODE_STRING;
+typedef struct { HANDLE Root; UNICODE_STRING* Name; ULONG Flags; } OBJECT_ATTRIBUTES;
+#define DriverRegKeyParameters 1
+#define OBJ_CASE_INSENSITIVE 0x40
+#define OBJ_KERNEL_HANDLE 0x200
+#define STATUS_OBJECT_NAME_NOT_FOUND ((NTSTATUS)0xC0000034L)
+#define STATUS_OBJECT_TYPE_MISMATCH ((NTSTATUS)0xC0000024L)
+#define RtlInitUnicodeString(s,n) ((s)->Buffer = (n))
+#define InitializeObjectAttributes(a,n,f,r,s) do { (a)->Root = (r); (a)->Name = (n); (a)->Flags = (f); } while (0)
+static int rootValue, childValue, childOpens;
+enum { Missing = -1, BadType = -2, ReadError = -3, OpenError = -4, ShortData = -5, LongData = -6, Denied = -7, NoChild = -8,
+       WideData = -9 };
+
+static NTSTATUS IoOpenDriverRegistryKey(PDRIVER_OBJECT driver, ULONG which, ULONG access, ULONG flags, HANDLE* out)
+{
+    CHECK(driver == &rootValue && which == DriverRegKeyParameters && access == KEY_QUERY_VALUE && flags == 0);
+    if (rootValue == OpenError) return STATUS_UNSUCCESSFUL;
+    ++openHandles;
+    *out = &rootValue;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS ZwOpenKey(HANDLE* out, ULONG access, OBJECT_ATTRIBUTES* attrs)
+{
+    CHECK(attrs->Root == &rootValue && access == KEY_QUERY_VALUE && !wcscmp(attrs->Name->Buffer, L"DefaultsV2"));
+    CHECK(attrs->Flags == (OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE));
+    ++childOpens;
+    if (childValue == NoChild) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (childValue == OpenError) return STATUS_UNSUCCESSFUL;
+    ++openHandles;
+    *out = &childValue;
+    return STATUS_SUCCESS;
+}
+
+/* A type or a length error can come with bytes that otherwise mean enabled. */
+typedef struct {
+    ULONG TitleIndex, Type, DataLength;
+    UCHAR Data[1];
+} KEY_VALUE_PARTIAL_INFORMATION, *PKEY_VALUE_PARTIAL_INFORMATION;
+#define KeyValuePartialInformation 2
+static NTSTATUS ZwQueryValueKey(HANDLE key, UNICODE_STRING* name, ULONG kind, PKEY_VALUE_PARTIAL_INFORMATION info,
+                                 ULONG capacity, ULONG* length)
+{
+    int setting = key == &rootValue ? rootValue : childValue;
+    ULONG data[8] = { setting < 0 ? 1u : (ULONG)setting };
+    CHECK((key == &rootValue || key == &childValue) && !wcscmp(name->Buffer, L"LabAccessRecord"));
+    CHECK(kind == KeyValuePartialInformation && capacity >= sizeof(*info));
+    if (setting == Missing) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (setting == ReadError) return STATUS_UNSUCCESSFUL;
+    if (setting == Denied) return (NTSTATUS)0xC0000022L;
+    info->Type = setting == BadType ? REG_SZ : REG_DWORD;
+    /* WideData fits in the query buffer. Only the exact DWORD length check can reject it. */
+    info->DataLength = setting == ShortData ? 2 : setting == WideData ? 8 :
+                       setting == LongData ? sizeof(data) : sizeof(data[0]);
+    *length = FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) + info->DataLength;
+    if (capacity < *length) return (NTSTATUS)0x80000005L;
+    RtlCopyMemory(info->Data, data, info->DataLength);
+    return STATUS_SUCCESS;
+}
+
+/* ACTUAL_READER */
+/* ACTUAL_SELECTOR */
+
+static void RecorderSetting(int root, int child, ULONG enabled, const char* source, const char* error)
+{
+    rootValue = root;
+    childValue = child;
+    childOpens = 0;
+    lastLog[0] = 0;
+    AccessRecordEnable(!enabled);
+    GuardLabReadAccessRecord(&rootValue);
+    CHECK(g_LabAccessRecord == enabled);
+    CHECK(openHandles == 0 && childOpens == (root == Missing));
+    if (source) CHECK(strstr(lastLog, source) != NULL);
+    if (error) CHECK(strstr(lastLog, error) != NULL);
+}
+
+static void RecorderSettings(void)
+{
+    RecorderSetting(Missing, 1, 1, "DefaultsV2", NULL);
+    RecorderSetting(0, 1, 0, "Parameters", NULL);
+    RecorderSetting(1, 0, 1, "Parameters", NULL);
+    RecorderSetting(2, 1, 0, "Parameters", NULL);
+    RecorderSetting(Missing, 0, 0, "DefaultsV2", NULL);
+    RecorderSetting(Missing, 2, 0, "DefaultsV2", NULL);
+    RecorderSetting(Missing, Missing, 0, NULL, NULL);
+    RecorderSetting(BadType, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, BadType, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(ReadError, 1, 0, "Parameters", "C0000001");
+    RecorderSetting(Missing, ReadError, 0, "DefaultsV2", "C0000001");
+    RecorderSetting(OpenError, 1, 0, "Parameters", "C0000001");
+    RecorderSetting(Missing, OpenError, 0, "DefaultsV2", "C0000001");
+    RecorderSetting(ShortData, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, ShortData, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(WideData, 1, 0, "Parameters", "C0000024");
+    RecorderSetting(Missing, WideData, 0, "DefaultsV2", "C0000024");
+    RecorderSetting(LongData, 1, 0, "Parameters", "80000005");
+    RecorderSetting(Missing, LongData, 0, "DefaultsV2", "80000005");
+    RecorderSetting(Denied, 1, 0, "Parameters", "C0000022");
+    RecorderSetting(Missing, Denied, 0, "DefaultsV2", "C0000022");
+    RecorderSetting(Missing, NoChild, 0, NULL, NULL);
+}
+
+
 /* ---- scenarios ------------------------------------------------------------------------------------------------- */
 static const ULONGLONG BAR5 = 0xFE800000ull;
 static volatile ULONG* mapped;
@@ -1369,6 +1475,7 @@ int main(void)
 
     AccessRecordInit();
     MapBar5(); MmUnmapIoSpace((PVOID)mapped, 0x80000);      /* before DriverEntry reads the switch */
+    RecorderSettings();
     SwitchOff(0);
     SwitchOff(2);
     AccessRecordEnable(1);
