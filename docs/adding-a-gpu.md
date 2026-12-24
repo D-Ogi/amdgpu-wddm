@@ -95,14 +95,21 @@ The lab flavour of the kernel driver can record each access to the hardware (`dr
 Use the recording to prove that a refused device gets no access.
 Use it also to prove that a first start writes nothing outside of its list.
 
-- Set the REG_DWORD value `LabAccessRecord` to 1 in the `Parameters` key of the driver service. Then start Windows again.
+- Before the trial, record the initial settings of `LabAccessRecord` in the `Parameters` key of the driver service and in its `DefaultsV2` subkey.
+- Set the REG_DWORD value `LabAccessRecord` to 1 in `Parameters`.
+- Start Windows again.
+- The driver reads the value in `Parameters` when it loads. It reads `DefaultsV2` only if the value is absent from `Parameters`. Only a REG_DWORD value of 1 enables recording.
 - The driver writes one `access-*.bin` file to its `Logs` directory for each `AddDevice`, `StartDevice`, `StopDevice`, and `RemoveDevice`. The file of a stop that gives the display back to Windows has the name `release`.
 - Read the lines of the driver log with the prefix `access:`. They tell if a file is missing or is not complete. The table after this list gives the causes.
 - Print a file with `python tools/trace/access_record.py summary <file>`.
 - Check a file against a list of permitted places with `python tools/trace/access_record.py check <file> --allow <list>`. A register has the same form in the files of all calls, for example `BAR5+0x1234`. For a refused device, use `--none`.
 - The recording contains the accesses of the whole driver, also those for another device. So use `--none` only when this driver has no started device in the machine.
 - After a move of code, compare two recordings with `python tools/trace/access_record.py compare <before> <after>`. It ignores the stalls and the sleeps, because their number depends on the time. The option `--waits` compares the ones outside of a poll too.
-- Delete the value and the files after the trial. The driver does not delete them.
+- After the trial, set `LabAccessRecord` to 0 in `Parameters`. Save a copy of the files.
+- Start Windows again. Until the driver loads again, it can still write files when Windows stops or removes a device.
+- Save the remaining files. Delete only the files of this trial from the log directory. The driver does not delete them.
+- Restore the initial setting in `DefaultsV2`.
+- Restore the initial setting in `Parameters` or leave `LabAccessRecord` at 0 there to keep recording disabled. If you delete this value, a value of 1 in `DefaultsV2` enables recording at the next load.
 
 | What can be missing | Cause | Line in the driver log |
 |---|---|---|
