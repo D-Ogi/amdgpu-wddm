@@ -10,6 +10,8 @@
 #ifndef BC250_UMD_CAPS_DISPATCH_H
 #define BC250_UMD_CAPS_DISPATCH_H
 
+#include <stddef.h>
+
 #include "asic_ip.h"
 #include "gpu_clock.h"
 #include "umd_caps.h"
@@ -42,11 +44,28 @@ BC250_UMD_CAPS_DISPATCH_INLINE BC250_UMD_CAPS_FAMILY Bc250UmdCapsFamilyOf(unsign
     return BC250_UMD_CAPS_FAMILY_NONE;
 }
 
+BC250_UMD_CAPS_DISPATCH_INLINE int Bc250UmdCapsRangesOverlap(
+    const void* a, size_t aBytes, const void* b, size_t bBytes)
+{
+    size_t aStart = (size_t)a;
+    size_t bStart = (size_t)b;
+    size_t aEnd = aStart + aBytes;
+    size_t bEnd = bStart + bBytes;
+    if (aBytes == 0u || bBytes == 0u) {
+        return 0;
+    }
+    /* Reject address wrap-around as unsafe overlap. */
+    if (aEnd < aStart || bEnd < bStart) {
+        return 1;
+    }
+    return (aStart < bEnd && bStart < aEnd) ? 1 : 0;
+}
+
 /* Build a 1472-byte version-3 Phoenix/Hawk Point capability blob into caller-owned
  * scratch storage and copy it to out only on BC250_PHX_CAPS_OK.
  *
- * On any failure (null pointer, short buffer, nodeCount mismatch, or invalid Phoenix
- * caps fields), out is left completely untouched. */
+ * On any failure (null pointer, overlapping buffers, short buffer, nodeCount mismatch,
+ * or invalid Phoenix caps fields), out is left completely untouched. */
 BC250_UMD_CAPS_DISPATCH_INLINE int Bc250UmdCapsFillPhoenix(
     const struct bc250_phoenix_caps_input* in,
     unsigned nodeCount,
@@ -59,6 +78,11 @@ BC250_UMD_CAPS_DISPATCH_INLINE int Bc250UmdCapsFillPhoenix(
     int rc;
 
     if (in == 0 || scratch == 0 || out == 0 || bytes < UMD_CAPS_BYTES) {
+        return BC250_PHX_CAPS_ERR_NULL;
+    }
+    if (Bc250UmdCapsRangesOverlap(scratch, sizeof(*scratch), out, UMD_CAPS_BYTES) ||
+        Bc250UmdCapsRangesOverlap(in, sizeof(*in), out, UMD_CAPS_BYTES) ||
+        Bc250UmdCapsRangesOverlap(in, sizeof(*in), scratch, sizeof(*scratch))) {
         return BC250_PHX_CAPS_ERR_NULL;
     }
 

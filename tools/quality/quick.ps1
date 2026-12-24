@@ -1237,6 +1237,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-submit-bridge-self-test-complete';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-CompleteOnSelfTest');Fails=$true}
   @{n='phoenix-submit-bridge-paging-change';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-AllowPagingFenceChange');Fails=$true}
   @{n='phoenix-submit-bridge-drop-early';s='driver\kmd\test\run_phoenix_submit_bridge.ps1';a=@('-Root',$Workspace,'-DropEarlyEvidence');Fails=$true}
+  @{n='phoenix-caps-bridge';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-caps-bridge-trust-ids-flags';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-TrustConfigIdsFlags');Fails=$true}
+  @{n='phoenix-caps-bridge-skip-ip-match';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-SkipIpTableMatch');Fails=$true}
+  @{n='phoenix-caps-bridge-compute-max-ibs';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-CopyComputeMaxIbsClosed');Fails=$true}
+  @{n='phoenix-caps-bridge-all-vram-vis';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-AssumeAllVramVisible');Fails=$true}
+  @{n='phoenix-caps-bridge-skip-ext-rev';s='driver\kmd\test\run_phoenix_caps_bridge.ps1';a=@('-Root',$Workspace,'-SkipExternalRevCheck');Fails=$true}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}

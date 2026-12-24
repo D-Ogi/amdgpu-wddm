@@ -133,29 +133,24 @@ struct bc250_phoenix_caps_input {
     __u32 pci_func;
 };
 
-/* Populate a 1472-byte version-3 bc250_umd_private blob for Phoenix / Hawk Point.
- * Fails closed and leaves *out zeroed on any invalid or incomplete input. */
+/* Validate a bc250_phoenix_caps_input without writing any output blob.
+ * Returns BC250_PHX_CAPS_OK on success (optionally returning total active CUs
+ * in *out_cu_total) or a negative BC250_PHX_CAPS_ERR_* code on any violation. */
 static __inline int
-bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
-                             struct bc250_umd_private *out)
+bc250_umd_caps_validate_phoenix(const struct bc250_phoenix_caps_input *in,
+                                __u32 *out_cu_total)
 {
-    unsigned char *raw;
-    unsigned long idx;
     __u32 se, sa, i;
-    __u32 gfx_maj, gfx_min, gfx_uapi;
-    __u32 sdma_maj = 0u, sdma_min = 0u, sdma_uapi = 0u;
+    __u32 gfx_maj, gfx_min;
+    __u32 sdma_maj, sdma_min;
     __u32 cu_total = 0u;
     __u32 valid_cu_mask, valid_rb_mask, valid_tcc_mask;
     __u32 any_max_ibs = 0u;
-    __u64 vis_vram;
 
-    if (out != 0) {
-        raw = (unsigned char *)out;
-        for (idx = 0u; idx < sizeof(*out); idx++) {
-            raw[idx] = 0u;
-        }
+    if (out_cu_total != 0) {
+        *out_cu_total = 0u;
     }
-    if (in == 0 || out == 0) {
+    if (in == 0) {
         return BC250_PHX_CAPS_ERR_NULL;
     }
     if (in->pci_device_id == 0u || in->pci_device_id > 0xFFFFu ||
@@ -170,7 +165,6 @@ bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
 
     gfx_maj = (in->gfx_ip_ver_32 >> 24u) & 0xFFu;
     gfx_min = (in->gfx_ip_ver_32 >> 16u) & 0xFFu;
-    gfx_uapi = bc250_phx_ip_ver32_to_uapi(in->gfx_ip_ver_32);
     if (gfx_maj != 11u || gfx_min != 0u) {
         return BC250_PHX_CAPS_ERR_GFX_IP;
     }
@@ -178,7 +172,6 @@ bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
     if (in->sdma_ip_ver_32 != 0u) {
         sdma_maj = (in->sdma_ip_ver_32 >> 24u) & 0xFFu;
         sdma_min = (in->sdma_ip_ver_32 >> 16u) & 0xFFu;
-        sdma_uapi = bc250_phx_ip_ver32_to_uapi(in->sdma_ip_ver_32);
         if (sdma_maj != 6u || sdma_min != 0u) {
             return BC250_PHX_CAPS_ERR_SDMA_IP;
         }
@@ -292,6 +285,50 @@ bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
                 return BC250_PHX_CAPS_ERR_MAX_IBS;
             }
         }
+    }
+
+    if (out_cu_total != 0) {
+        *out_cu_total = cu_total;
+    }
+    return BC250_PHX_CAPS_OK;
+}
+
+/* Populate a 1472-byte version-3 bc250_umd_private blob for Phoenix / Hawk Point.
+ * Fails closed and leaves *out zeroed on any invalid or incomplete input. */
+static __inline int
+bc250_umd_caps_build_phoenix(const struct bc250_phoenix_caps_input *in,
+                             struct bc250_umd_private *out)
+{
+    unsigned char *raw;
+    unsigned long idx;
+    __u32 se, sa, i;
+    __u32 gfx_maj, gfx_min, gfx_uapi;
+    __u32 sdma_maj = 0u, sdma_min = 0u, sdma_uapi = 0u;
+    __u32 cu_total = 0u;
+    __u64 vis_vram;
+    int rc;
+
+    if (out != 0) {
+        raw = (unsigned char *)out;
+        for (idx = 0u; idx < sizeof(*out); idx++) {
+            raw[idx] = 0u;
+        }
+    }
+    if (in == 0 || out == 0) {
+        return BC250_PHX_CAPS_ERR_NULL;
+    }
+    rc = bc250_umd_caps_validate_phoenix(in, &cu_total);
+    if (rc != BC250_PHX_CAPS_OK) {
+        return rc;
+    }
+
+    gfx_maj = (in->gfx_ip_ver_32 >> 24u) & 0xFFu;
+    gfx_min = (in->gfx_ip_ver_32 >> 16u) & 0xFFu;
+    gfx_uapi = bc250_phx_ip_ver32_to_uapi(in->gfx_ip_ver_32);
+    if (in->sdma_ip_ver_32 != 0u) {
+        sdma_maj = (in->sdma_ip_ver_32 >> 24u) & 0xFFu;
+        sdma_min = (in->sdma_ip_ver_32 >> 16u) & 0xFFu;
+        sdma_uapi = bc250_phx_ip_ver32_to_uapi(in->sdma_ip_ver_32);
     }
 
     vis_vram = (in->cpu_visible_vram_bytes != 0u) ? in->cpu_visible_vram_bytes : in->vram_bytes;
