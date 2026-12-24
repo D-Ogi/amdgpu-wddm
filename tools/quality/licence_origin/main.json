@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "639c5751044bea11a065cdc3bc6a16c35ec5706f",
+ "head": "5fcc3d0c78c88e8ddc85924ad48e983a1af99f54",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5763,
+  "ours": 5766,
   "mixed": 79,
   "foreign": 120
  },
@@ -5872,6 +5872,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/run_wddm29_iommu_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/run_wddm_level.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -6062,6 +6067,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/wddm29_iommu_bridge_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/wddm_level_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -6149,6 +6159,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/wddm.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/wddm29_iommu_bridge.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
