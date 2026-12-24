@@ -156,7 +156,7 @@ NTSTATUS ModesetPrepareInherited(BC250_DEVICE* Device, const D3DKMDT_VIDEO_SIGNA
     // ConnectorStart: that record is the one a tester sends us (BD-169), and
     // without the gate it says only that admission refused.
     if (m->InheritedFixed || !m->InheritedSupport)
-        GuardStartDetail(L"inherited source %ux%u pitch %u target %ux%u total %ux%u pixel %Iu support %08X pipe %08X valid %08X gate %u %hs word %08X",
+        GuardStartDetail(Device, L"inherited source %ux%u pitch %u target %ux%u total %ux%u pixel %Iu support %08X pipe %08X valid %08X gate %u %hs word %08X",
             Device->Post.Width,Device->Post.Height,Device->Post.Pitch,Signal->ActiveSize.cx,Signal->ActiveSize.cy,
             Signal->TotalSize.cx,Signal->TotalSize.cy,Signal->PixelRate,m->InheritedSupport,(ULONG)status,m->InheritedPipe.Valid,
             m->InheritedGate,Bc250InheritedPipeGateText(m->InheritedGate),m->InheritedGateWord);

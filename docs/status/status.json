@@ -179,7 +179,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StartDevice",
-       "source": "driver/kmd/pnp.c:186",
+       "source": "driver/kmd/pnp.c:187",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -193,7 +193,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250StopDevice",
-       "source": "driver/kmd/pnp.c:585",
+       "source": "driver/kmd/pnp.c:586",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -221,7 +221,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DispatchIoRequest",
-       "source": "driver/kmd/pnp.c:813",
+       "source": "driver/kmd/pnp.c:814",
        "done": false,
        "reason": "every return is a failure constant",
        "applicability": {
@@ -235,7 +235,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250SetPowerState",
-       "source": "driver/kmd/pnp.c:1037",
+       "source": "driver/kmd/pnp.c:1038",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -264,7 +264,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250ResetDevice",
-       "source": "driver/kmd/pnp.c:793",
+       "source": "driver/kmd/pnp.c:794",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -278,7 +278,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Unload",
-       "source": "driver/kmd/pnp.c:1124",
+       "source": "driver/kmd/pnp.c:1125",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -364,7 +364,7 @@
        "since": "WIN8",
        "targeted": true,
        "function": "Bc250StopDeviceAndReleasePostDisplayOwnership",
-       "source": "driver/kmd/pnp.c:712",
+       "source": "driver/kmd/pnp.c:713",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -440,7 +440,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250InterruptRoutine",
-       "source": "driver/kmd/pnp.c:851",
+       "source": "driver/kmd/pnp.c:852",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -454,7 +454,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250DpcRoutine",
-       "source": "driver/kmd/pnp.c:867",
+       "source": "driver/kmd/pnp.c:868",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2059,7 +2059,7 @@
        "since": "WDDM2_6",
        "targeted": true,
        "function": "Bc250CollectDiagnosticInfo",
-       "source": "driver/kmd/diag_collect.c:121",
+       "source": "driver/kmd/diag_collect.c:136",
        "done": true,
        "reason": "does work",
        "applicability": {

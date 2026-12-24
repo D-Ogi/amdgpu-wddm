@@ -41,7 +41,7 @@ if ($VersionInBucket) { Set-Mutation 'DiagAppend(Bucket, "bc250kmd_");' 'DiagApp
 # The step and sub-step names of the start code, read from the sources by text.
 $names=[Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 foreach ($file in Get-ChildItem $kmd -Filter *.c) {
-    foreach ($m in [regex]::Matches((Get-Content $file.FullName -Raw),'GuardStart(Sub)?Step\(L"([^"]+)"\)')) {
+    foreach ($m in [regex]::Matches((Get-Content $file.FullName -Raw),'GuardStart(Sub)?Step\([^,]+,\s*L"([^"]+)"\)')) {
         [void]$names.Add($(if ($m.Groups[1].Value) { 'sub:' } else { 'step:' }) + $m.Groups[2].Value)
     }
 }

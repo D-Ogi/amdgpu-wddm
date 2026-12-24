@@ -32,6 +32,8 @@ C_ASSERT(BC250_DIAG_STATUS_NOT_SUPPORTED == STATUS_NOT_SUPPORTED);
 // The enum fields of the device block are read as one ULONG each.
 C_ASSERT(sizeof(D3DDDIFORMAT) == sizeof(ULONG));
 C_ASSERT(sizeof(UINT) == sizeof(ULONG) && sizeof(LONG) == sizeof(ULONG));
+C_ASSERT(sizeof(BC250_START_RESULT_STATE) == sizeof(ULONG));
+C_ASSERT(BC250_START_RECORD_SLOTS == BC250_ADAPTER_OWNER_SLOTS);
 
 #define BC250_DIAG_LOG_CALLS 16     // the first calls of a load that reach the guard log
 
@@ -84,6 +86,12 @@ static void DiagReadDevice(BC250_DEVICE* Device, BC250_DIAG_SNAPSHOT* Snapshot)
     d->FlipRefused = (ULONG)ReadNoFence(&Device->DcnFlipRefused);
     d->LockTimeouts = (ULONG)ReadNoFence(&Device->DcnLockTimeouts);
     d->VsyncTicks = (ULONG)ReadNoFence(&Device->DcnVsyncTicks);
+
+    Snapshot->Start.Result = ReadULongNoFence((ULONG const volatile*)&Device->StartRecord.Result);
+    Snapshot->Start.Status = (long)ReadULongNoFence((ULONG const volatile*)&Device->StartRecord.Status);
+    Snapshot->Start.DisplayStart = ReadULongNoFence(&Device->StartRecord.DisplayStart);
+    Snapshot->Start.Step = (const unsigned short*)ReadPointerNoFence((PVOID const volatile*)&Device->StartRecord.Step);
+    Snapshot->Start.SubStep = (const unsigned short*)ReadPointerNoFence((PVOID const volatile*)&Device->StartRecord.SubStep);
 }
 
 // Tiers 1 and 2 for one call. Tier 2 needs three things: a handle, a device object that owns this image, and a
@@ -107,13 +115,20 @@ static void DiagSnapshot(PDEVICE_OBJECT PhysicalDeviceObject, HANDLE Adapter, UL
     GuardAddRecordView(PhysicalDeviceObject, &Snapshot->Add);
     if (Snapshot->Owner == BC250_DIAG_OWNER_CURRENT) {
         Snapshot->LastStage = (ULONG)GuardLastStage();
-        GuardStartRecordView(&Snapshot->Start);
     }
-    if (device == NULL) return;
+    if (device == NULL) {
+        if (Snapshot->Owner == BC250_DIAG_OWNER_CURRENT) {
+            GuardStartRecordView(PhysicalDeviceObject, &Snapshot->Start);
+        }
+        return;
+    }
     if (Snapshot->Owner == BC250_DIAG_OWNER_CURRENT && device->PhysicalDeviceObject == PhysicalDeviceObject) {
         Snapshot->HaveAdapter = 1;
         DiagReadDevice(device, Snapshot);
     } else {
+        if (Snapshot->Owner == BC250_DIAG_OWNER_CURRENT) {
+            GuardStartRecordView(PhysicalDeviceObject, &Snapshot->Start);
+        }
         Snapshot->Flags |= BC250_DIAG_FLAG_HADAPTER_UNUSED;
     }
 }

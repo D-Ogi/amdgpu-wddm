@@ -106,6 +106,7 @@ NTSTATUS Bc250RemoveDevice(_In_ const PVOID MiniportDeviceContext)
     // Keep admission closed until every cleanup above has completed. An unconfirmed stop also outlives this image
     // (guard.c GuardMarkStopUnconfirmed): a reload in the same boot must not start over engines nobody halted.
     if (device->GpuStopUnconfirmed) GuardMarkStopUnconfirmed();
+    GuardReleaseStartRecord(device->PhysicalDeviceObject);
     AdapterOwnerRelease(device->PhysicalDeviceObject, device->GpuStopUnconfirmed);
     ExFreePoolWithTag(device, BC250_TAG);
     return STATUS_SUCCESS;
@@ -213,22 +214,22 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // every exit below that does not reach a started device writes its reason into it (guard.c, StartRecord). The
     // refusal above this line is not one: it is a foreign or absent device object, which this driver does not own
     // and must leave no trace for.
-    GuardRecordStartAttempt();
+    GuardRecordStartAttempt(device);
     device->InheritedSignalValid=FALSE;
     if (device->GpuStopUnconfirmed) {
         GuardLog("start refused: previous GPU stop is unconfirmed for this device object");
-        GuardStartStep(L"PreviousStopUnconfirmed");
+        GuardStartStep(device, L"PreviousStopUnconfirmed");
         // This exit fails the start as surely as the goto failed paths do, so it leaves the stage every reader of
         // LastStage and StageHistory keys off, and the record's documented "Stage 91 for a failure" holds here too.
         GuardStage(StageStartFailed);
-        GuardRecordStartFailed(STATUS_DEVICE_HARDWARE_ERROR);
+        GuardRecordStartFailed(device, STATUS_DEVICE_HARDWARE_ERROR);
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
     if (GuardStopUnconfirmedThisBoot()) {
         GuardLog("start refused: an earlier driver image of this boot left a GPU stop unconfirmed; restart Windows");
-        GuardStartStep(L"EarlierImageStopUnconfirmed");
+        GuardStartStep(device, L"EarlierImageStopUnconfirmed");
         GuardStage(StageStartFailed);
-        GuardRecordStartFailed(STATUS_DEVICE_HARDWARE_ERROR);
+        GuardRecordStartFailed(device, STATUS_DEVICE_HARDWARE_ERROR);
         return STATUS_DEVICE_HARDWARE_ERROR;
     }
 
@@ -236,8 +237,8 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     if (!NT_SUCCESS(status))
     {
         GuardStage(StageRefusedByGuard);
-        GuardStartStep(L"BootLoopGuard");
-        GuardRecordStartRefused(status);
+        GuardStartStep(device, L"BootLoopGuard");
+        GuardRecordStartRefused(device, status);
         return status;
     }
     GuardStage(StageStartGuardPassed);
@@ -268,17 +269,17 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     RtlCopyMemory(&device->Dxgk, DxgkInterface, min((SIZE_T)DxgkInterface->Size, sizeof(device->Dxgk)));
     // The rest of the admission (ADR 0022): the resources from Windows first, because they need no access, then the
     // identity of the function itself, and then its hardware blocks.
-    GuardStartStep(L"DxgkCbGetDeviceInformation");
+    GuardStartStep(device, L"DxgkCbGetDeviceInformation");
     status = device->Dxgk.DxgkCbGetDeviceInformation(device->Dxgk.DeviceHandle, &device->DeviceInfo);
     if (!NT_SUCCESS(status)) goto failed;
     GuardStage(StageStartDeviceInfo);
-    GuardStartStep(L"DeviceResources");
+    GuardStartStep(device, L"DeviceResources");
     status = MmioCheckResources(device);
     if (!NT_SUCCESS(status)) goto failed;
-    GuardStartStep(L"DeviceIdentity");
+    GuardStartStep(device, L"DeviceIdentity");
     status = PnpReadIdentity(device);
     if (!NT_SUCCESS(status)) goto failed;
-    GuardStartStep(L"DeviceInventory");
+    GuardStartStep(device, L"DeviceInventory");
     status = InventoryAdmit(device);
     if (!NT_SUCCESS(status)) goto failed;
     {
@@ -307,16 +308,16 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     {
         RtlZeroMemory(&device->Post, sizeof(device->Post));
         device->DisplayStart = BC250_DISPLAY_START_NO_POST;
-        GuardStartDisplay(device->DisplayStart);
+        GuardStartDisplay(device, device->DisplayStart);
         GuardLog("post display: skipped (display backend %s)", Bc250DisplayBackendName(device->DisplayBackend));
     }
     else
     {
-        GuardStartStep(L"AcquirePostDisplayOwnership");
+        GuardStartStep(device, L"AcquirePostDisplayOwnership");
         status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
         // Its own step: the firmware answered, and what it answered may have no display in it. That is a BIOS or
         // seamless-boot question, not a driver one, and the two must not read the same in the record.
-        GuardStartStep(L"PostDisplayGeometry");
+        GuardStartStep(device, L"PostDisplayGeometry");
         // BD-090: what Windows handed over, logged before the check, so that the record of a start names it.
         // After a PnP stop this is what the release below returned (pnputil /restart-device), or zeros after it failed.
         GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
@@ -326,7 +327,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // part of the driver after it, reads DisplayStart and not the geometry.
         device->DisplayStart = Bc250DisplayStartClassify(status, device->Post.Width, device->Post.Height,
             device->Post.Pitch, (ULONGLONG)device->Post.PhysicAddress.QuadPart);
-        GuardStartDisplay(device->DisplayStart);
+        GuardStartDisplay(device, device->DisplayStart);
         if (device->DisplayStart == BC250_DISPLAY_START_NO_POST)
         {
             // Nothing of a partial answer is used: every reader of Post sees zeros, and none of them divides by them.
@@ -341,7 +342,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
 
     if (device->DisplayStart == BC250_DISPLAY_START_INHERITED)
     {
-        GuardStartStep(L"DisplayMapFramebuffer");
+        GuardStartStep(device, L"DisplayMapFramebuffer");
         status = DisplayMapFramebuffer(device);
         if (!NT_SUCCESS(status)) goto failed;
         GuardStage(StageStartFramebufferMapped);
@@ -373,7 +374,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     {
         // WDDM 1.2 PnP start: keep sync, but send black regardless of the firmware surface's pixels.
         // A framebuffer clear cannot enforce that while another owner can still draw into it.
-        GuardStartStep(L"StartDisplayBlank");
+        GuardStartStep(device, L"StartDisplayBlank");
         status=DcnBeginStartVisibility(device,&displayBlankOwned);
         if (!NT_SUCCESS(status)) {
             // A read-only admission refusal must not make stop write to an unsupported firmware pipe.
@@ -397,11 +398,11 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         if (device->Mmio==NULL)
             GuardLog("smu: native owner start skipped, EnableNativeSmu 1 with EnableMmio 0 (no BAR5 mapping)");
         else {
-            GuardStartStep(L"SmuOwnerStart");
+            GuardStartStep(device, L"SmuOwnerStart");
             status=SmuOwnerStart(&device->Smu,device->Mmio);
             GuardLog("smu: native owner start status 0x%08X",status);
             if (!NT_SUCCESS(status)) {
-                GuardStartFailureMark();        // BD-122: the record's log lines end here, not after the cleanup
+                GuardStartFailureMark(device);        // BD-122: the record's log lines end here, not after the cleanup
                 // The common stop must restore visibility before it unmaps BAR5.
                 goto failed;
             }
@@ -414,12 +415,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // GART, PSP and pool windows, bc250kmd.h). A stale pipe can give a reserve that reaches into the tail, and the
         // firmware could then scan out of memory that those owners write. Refuse the start, do not pass silently.
         const ULONGLONG topReserved = Bc250ResolveVramTopReserved(device->VramTopReserved, BC250_VRAM_TOP_RESERVED);
-        GuardStartStep(L"ColdScanoutReserve");
+        GuardStartStep(device, L"ColdScanoutReserve");
         status = VramFirmwareRangeBelowTop(device, topReserved);
         if (!NT_SUCCESS(status)) {
             GuardLog("vram: cold scan-out reserve 0x%lX in the top 0x%llX of VRAM 0x%llX, status 0x%08X",
                      device->ColdScanoutBytes, topReserved, device->VramLength, (ULONG)status);
-            GuardStartFailureMark();
+            GuardStartFailureMark(device);
             goto failed;
         }
     }
@@ -451,12 +452,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     GfxStart(device);       // same rule
     IhStart(device);        // same rule
     // WddmStart and GpuStartupInitialize name their own sub-steps inside this one (GuardStartSubStep).
-    GuardStartStep(L"WddmStart");
+    GuardStartStep(device, L"WddmStart");
     status = WddmStart(device);
     if (!NT_SUCCESS(status)) {
         // BD-122: the failure point, before the whole device is torn down below. The stop of a GPU that got this
         // far writes dozens of its own log lines, and the record keeps the 64 that lead up to here.
-        GuardStartFailureMark();
+        GuardStartFailureMark(device);
         // The common failure path preserves teardown ordering and retained/quarantined ownership.
         goto failed;
     }
@@ -467,10 +468,10 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     if (device->DisplayStart == BC250_DISPLAY_START_INHERITED &&
         Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
     {
-        GuardStartStep(L"DisplayPrepareInheritedTiming");
+        GuardStartStep(device, L"DisplayPrepareInheritedTiming");
         status=DisplayPrepareInheritedTiming(device);
         if (!NT_SUCCESS(status)) {
-            GuardStartFailureMark();        // BD-122: before the teardown of a GPU that started, as above
+            GuardStartFailureMark(device);        // BD-122: before the teardown of a GPU that started, as above
             goto failed;
         }
         if (device->DisplayBridgeOps != NULL && device->DisplayBridgeOps->Start != NULL) {
@@ -502,7 +503,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // The initial admission keeps the inherited timing, with visibility held false. Subsequent HPD events
     // go through the passive owner and an OS-selected VidPN transaction.
     if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
-        GuardStartStep(L"ConnectorStart");
+        GuardStartStep(device, L"ConnectorStart");
         status=ConnectorStart(device);
         // A connector that cannot be admitted or planned has programmed nothing, so
         // the firmware's stream is still on the wire and the static inherited path
@@ -519,7 +520,7 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     // BD-341: a start without a firmware display lit nothing and blanked nothing, so there is nothing to recheck.
     if (device->DisplayStart == BC250_DISPLAY_START_INHERITED)
     {
-        GuardStartStep(L"StartDisplayBlankConfirm");
+        GuardStartStep(device, L"StartDisplayBlankConfirm");
         status=DcnSetVisibility(device,FALSE);
         if (!NT_SUCCESS(status)) goto failed;
     }
@@ -557,13 +558,13 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
     CpuStart(device);
     BoardMemoryStart(device); // Read-only self-check; never fails display start.
     GuardStage(StageStartDone);
-    GuardRecordStartStarted();      // BD-122: this start is not a reason for anything
+    GuardRecordStartStarted(device);      // BD-122: this start is not a reason for anything
     return STATUS_SUCCESS;
 
 failed:
     // BD-122, first of all and before the cleanup: the failure point of every step that did not mark one itself.
     GuardLog("start: failing step status 0x%08X before display handoff", status);
-    GuardStartFailureMark();
+    GuardStartFailureMark(device);
     if (!device->StopDone) (void)Bc250StopDevice(device);
     // The PnP start contract requires a usable GOP mode on failure. Do not report an ordinary refusal when
     // we touched display state but failed to return it to the next display driver.
@@ -578,7 +579,7 @@ failed:
     GuardStage(StageStartFailed);
     // BD-122, last and after the existing cleanup, which is unchanged: Stage is then the 91 a tester's
     // start-confirm.log already prints, and the kept ring lines are the ones up to the mark taken above.
-    GuardRecordStartFailed(status);
+    GuardRecordStartFailed(device, status);
     return status;
 }
 

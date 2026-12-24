@@ -83,8 +83,11 @@ static NTSTATUS DeviceAdmit(PDEVICE_OBJECT device, const BC250_DEVICE_PROFILE** 
 /* guard.c: the AddDevice record that DxgkDdiCollectDiagnosticInfo reads. It changes no device state, so it does not
    touch: a refused AddDevice still touches nothing. */
 static void* addPdo; static const wchar_t* addStep; static LONG addStatus, addRecords;
+static void* releasedStartRecordPdo; static LONG releasedStartRecordCalls;
 static void GuardRecordAddDevice(void* pdo, const wchar_t* step, LONG status)
 { addPdo=pdo; addStep=step; addStatus=status; InterlockedIncrement(&addRecords); }
+static void GuardReleaseStartRecord(void* pdo)
+{ CHECK(AdapterOwnerIs(pdo)); releasedStartRecordPdo=pdo; InterlockedIncrement(&releasedStartRecordCalls); }
 static int AddRecordIs(void* pdo, const wchar_t* step, LONG status, LONG records)
 { return addRecords==records && addPdo==pdo && addStatus==status && (step ? addStep && !wcscmp(addStep,step) : !addStep); }
 static void KeInitializeMutex(int* mutex,int level) { CHECK(!*mutex && !level);*mutex=1;touch(); }
@@ -283,8 +286,12 @@ int main(void) {
   CHECK(Bc250AddDevice(&pdoMulti[0],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx && touches==before);
   dupCtx=(void*)1;
   CHECK(Bc250AddDevice(&pdoMulti[2],&dupCtx)==STATUS_DEVICE_BUSY && !dupCtx && touches==before);
-  // Removing adapter 0 frees one slot while adapter 1 remains owned; adapter 2 now admits cleanly.
-  CHECK(Bc250RemoveDevice(ctxMulti[0])==0);
+  // Removing adapter 0 frees one slot and releases its StartRecord mirror while adapter 1 remains owned.
+  {
+   LONG beforeRel = releasedStartRecordCalls;
+   CHECK(Bc250RemoveDevice(ctxMulti[0])==0);
+   CHECK(releasedStartRecordCalls==beforeRel+1 && releasedStartRecordPdo==&pdoMulti[0]);
+  }
   CHECK(AdapterOwnerCount()==1u && !AdapterOwnerIs(&pdoMulti[0]) && AdapterOwnerIs(&pdoMulti[1]));
   CHECK(Bc250AddDevice(&pdoMulti[2],&ctxMulti[2])==0);
   CHECK(AdapterOwnerCount()==2u && AdapterOwnerIs(&pdoMulti[1]) && AdapterOwnerIs(&pdoMulti[2]));

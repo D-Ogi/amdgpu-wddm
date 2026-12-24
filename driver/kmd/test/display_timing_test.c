@@ -149,12 +149,12 @@ static void KeStallExecutionProcessor(ULONG);
 // BD-122 (#38): the real refusal logger under its own name; the decoder under test calls the counting stub, so the
 // read counts of the decoder checks below stay the decoder's own.
 static wchar_t detail[400];
-static void GuardStartDetail(const wchar_t* format,...){va_list a;va_start(a,format);vswprintf(detail,400,format,a);va_end(a);}
+static void GuardStartDetail(BC250_DEVICE* d, const wchar_t* format,...){va_list a;(void)d;va_start(a,format);vswprintf(detail,400,format,a);va_end(a);}
 #define DisplayLogRefusedTiming RealDisplayLogRefusedTiming
 #include "display_timing_refused.h"
 #undef DisplayLogRefusedTiming
 static unsigned refusedLogs;static NTSTATUS lastRefusal;
-static void DisplayLogRefusedTiming(const BC250_DEVICE* d,NTSTATUS s){(void)d;refusedLogs++;lastRefusal=s;}
+static void DisplayLogRefusedTiming(BC250_DEVICE* d,NTSTATUS s){(void)d;refusedLogs++;lastRefusal=s;}
 NTSTATUS DisplayValidateInheritedSignal(BC250_DEVICE*);
 /* dcn_cursor.c: a change of rotation places the hardware pointer again (dcn_cursor_test.c tests the turn). */
 static unsigned cursorRefreshes;static ULONG cursorRefreshRotation;

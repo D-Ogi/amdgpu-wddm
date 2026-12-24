@@ -1151,6 +1151,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='start-record-no-memory-record';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoMemoryRecord');Fails=$true}
   @{n='start-record-add-identity-first';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-AddIdentityFirst');Fails=$true}
   @{n='start-record-keep-start-at-add';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-KeepStartAtAdd');Fails=$true}
+  @{n='start-record-no-record-lock';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-NoRecordLock');Fails=$true}
+  @{n='start-record-mirror-ignore-pdo';s='driver\kmd\test\run_start_record.ps1';a=@('-Root',$Workspace,'-MirrorIgnorePdo');Fails=$true}
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
   @{n='guard-start-ignore-confirm-epoch';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreConfirmEpoch');Fails=$true}
   @{n='guard-start-ignore-stage-lock';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreStageLock');Fails=$true}
@@ -1211,6 +1213,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   # The same DDI as the kernel runs it (diag_collect.c): who gets tier 2, the flags, BufferSizeOut, the log bound.
   @{n='diag-collect';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace)}
   @{n='diag-collect-no-owner-check';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace,'-NoOwnerCheck');Fails=$true}
+  @{n='diag-collect-ignore-device-start-record';s='driver\kmd\test\run_diag_collect.ps1';a=@('-Root',$Workspace,'-IgnoreDeviceStartRecord');Fails=$true}
   # BD-403: SupportContextlessPresent from 2.4, and a DxgkDdiPresent call without a context (present_contextless.h).
   @{n='present-contextless';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace)}
   @{n='present-contextless-every-level';s='driver\kmd\test\run_present_contextless.ps1';a=@('-Root',$Workspace,'-EveryLevel');Fails=$true}

@@ -216,9 +216,10 @@ static void GuardLog(const char* format, ...)
     va_list a;
     va_start(a, format); vsnprintf(lastLog, sizeof(lastLog), format, a); va_end(a);
 }
-static void GuardStartDetail(PCWSTR format, ...)
+static void GuardStartDetail(BC250_DEVICE* device, PCWSTR format, ...)
 {
     va_list a;
+    (void)device;
     va_start(a, format); _vsnwprintf_s(detail, RTL_NUMBER_OF(detail), _TRUNCATE, format, a); va_end(a);
     details++;
 }

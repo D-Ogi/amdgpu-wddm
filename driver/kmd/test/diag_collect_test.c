@@ -30,8 +30,11 @@ typedef LONG NTSTATUS;
 
 static LONG InterlockedIncrement(volatile LONG* Value) { return ++*Value; }
 
-/* The fields of BC250_DEVICE that diag_collect.c reads outside DiagReadDevice. */
-typedef struct BC250_DEVICE { PDEVICE_OBJECT PhysicalDeviceObject; } BC250_DEVICE;
+/* The fields of BC250_DEVICE that diag_collect.c reads outside/inside DiagReadDevice. */
+typedef struct BC250_DEVICE {
+    PDEVICE_OBJECT PhysicalDeviceObject;
+    BC250_START_RECORD_VIEW StartRecord;
+} BC250_DEVICE;
 
 /* dispmprt.h 2654-2667, the same members in the same order. */
 typedef struct DXGKARG_COLLECTDIAGNOSTICINFO {
@@ -45,18 +48,28 @@ typedef struct DXGKARG_COLLECTDIAGNOSTICINFO {
     PVOID pBuffer;
 } DXGKARG_COLLECTDIAGNOSTICINFO;
 
-/* adapter_owner.c: one device object owns the image; NULL is never the owner. */
+/* adapter_owner.c: up to two co-resident owners in this test; NULL is never an owner. */
 static void* owner;
-static int AdapterOwnerIs(void* Identity) { return Identity != NULL && Identity == owner; }
+static void* owner2;
+static int AdapterOwnerIs(void* Identity)
+{ return Identity != NULL && (Identity == owner || Identity == owner2); }
 
 /* guard.c */
 static ULONG lastStage = 39;
 static unsigned stageReads, startReads;
-static BC250_START_RECORD_VIEW startView;
+static void* startPdoA;
+static void* startPdoB;
+static BC250_START_RECORD_VIEW startViewA, startViewB;
 static void* addPdo;
 static BC250_ADD_RECORD_VIEW addView;
 static ULONG GuardLastStage(void) { stageReads++; return lastStage; }
-static void GuardStartRecordView(BC250_START_RECORD_VIEW* View) { startReads++; *View = startView; }
+static void GuardStartRecordView(void* Pdo, BC250_START_RECORD_VIEW* View)
+{
+    startReads++;
+    if (Pdo != NULL && Pdo == startPdoA) *View = startViewA;
+    else if (Pdo != NULL && Pdo == startPdoB) *View = startViewB;
+    else memset(View, 0, sizeof(*View));
+}
 static void GuardAddRecordView(void* Pdo, BC250_ADD_RECORD_VIEW* View)
 {
     if (Pdo != NULL && Pdo == addPdo) *View = addView;
@@ -78,7 +91,6 @@ static unsigned reads;
 static ULONG phase = BC250_POWER_ACTIVE;
 static void DiagReadDevice(BC250_DEVICE* Device, BC250_DIAG_SNAPSHOT* Snapshot)
 {
-    (void)Device;
     reads++;
     Snapshot->Adapter.Started = 1;
     Snapshot->Adapter.PowerPhase = phase;
@@ -86,6 +98,7 @@ static void DiagReadDevice(BC250_DEVICE* Device, BC250_DIAG_SNAPSHOT* Snapshot)
     Snapshot->Display.SourceVisible = 1;
     Snapshot->Display.CommitSeen = 1;
     Snapshot->Display.PresentSeen = 1;
+    Snapshot->Start = Device->StartRecord;
 }
 
 /* ACTUAL_COLLECT */
@@ -126,10 +139,16 @@ int main(void)
     BC250_DEVICE devA, devB;
     unsigned before, i;
 
+    memset(&devA, 0, sizeof(devA));
+    memset(&devB, 0, sizeof(devB));
     devA.PhysicalDeviceObject = &pdoA;
     devB.PhysicalDeviceObject = &pdoB;
+    devA.StartRecord.Result = BC250_START_RESULT_STARTED;
+    devA.StartRecord.DisplayStart = BC250_DISPLAY_START_INHERITED;
     owner = &pdoA;
-    startView.Result = BC250_START_RESULT_STARTED;
+    owner2 = NULL;
+    startPdoA = &pdoA;
+    startViewA = devA.StartRecord;
     addPdo = &pdoA;
     addView.Result = BC250_ADD_RESULT_ADDED;
 
@@ -137,9 +156,9 @@ int main(void)
     CHECK(Bc250CollectDiagnosticInfo(&pdoA, NULL) == STATUS_INVALID_PARAMETER);
     CHECK(g_DiagCalls == 0 && logs == 0 && reads == 0);
 
-    /* The owner, with its own block: tier 2, the start record, all five sections. */
+    /* The owner, with its own block: tier 2 reads devA->StartRecord directly (no mirror lookup needed). */
     CHECK(Ask(&pdoA, &devA, BC250_DIAG_TYPE_BLACKSCREEN, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
-    CHECK(reads == 1 && startReads == 1 && stageReads == 1);
+    CHECK(reads == 1 && startReads == 0 && stageReads == 1);
     CHECK(a.BufferSizeOut == BC250_DIAG_MAX_BYTES && Flags(&a) == BC250_DIAG_FLAG_ADAPTER);
     CHECK(!strcmp(a.BucketingString, "bc250kmd_black_display_active"));
     CHECK(a.pReserved == &reserved);
@@ -151,13 +170,13 @@ int main(void)
     CHECK(a.BufferSizeOut == BC250_DIAG_MAX_BYTES && !strcmp(a.BucketingString, "bc250kmd_black_power_suspended"));
     phase = BC250_POWER_ACTIVE;
 
-    /* hAdapter NULL: no tier 2, flag bit 1, the start record of the owner all the same. */
+    /* hAdapter NULL: no tier 2, flag bit 1, the PDO-keyed start record of the owner all the same. */
     before = reads;
     CHECK(Ask(&pdoA, NULL, BC250_DIAG_TYPE_BLACKSCREEN, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
-    CHECK(reads == before && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_NULL);
+    CHECK(reads == before && startReads == 1 && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_NULL);
     CHECK(!strcmp(a.BucketingString, "bc250kmd_black_no_adapter"));
     CHECK(Ask(&pdoA, NULL, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
-    CHECK(!strcmp(a.BucketingString, "bc250kmd_start_started"));
+    CHECK(startReads == 2 && !strcmp(a.BucketingString, "bc250kmd_start_started"));
 
     /* A device object that does not own the image, with a block that names it: no tier 2, no start record. */
     before = reads; i = startReads;
@@ -183,6 +202,65 @@ int main(void)
     CHECK(Ask(&pdoA, &devA, BC250_DIAG_TYPE_ADDDEVICE, NULL, 4096, &a) == STATUS_SUCCESS);
     CHECK(a.BufferSizeOut == 0 && !strcmp(a.BucketingString, "bc250kmd_add_added"));
     CHECK(Ask(&pdoA, &devA, BC250_DIAG_TYPE_ADDDEVICE, buffer, 0, &a) == STATUS_SUCCESS && a.BufferSizeOut == 0);
+
+    /* Unowned PDO with hAdapter NULL and with live owned devA: no tier 2, no start record, zero leakage. */
+    {
+        static int pdoC;
+        before = reads; i = startReads;
+        CHECK(Ask(&pdoB, NULL, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(reads == before && startReads == i && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_NULL);
+        CHECK(!strcmp(a.BucketingString, "bc250kmd_start_no_record"));
+        CHECK(Ask(&pdoC, &devA, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(reads == before && startReads == i && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_UNUSED);
+        CHECK(!strcmp(a.BucketingString, "bc250kmd_start_no_record"));
+    }
+
+    /* Co-resident two-adapter diagnostic isolation: pdoA (Tier-2 STARTED vs distinct mirror DeviceInventory) and
+       pdoB (FAILED WddmStart/gfx-initialize) both own slots in adapter_owner; matching hAdapter uses Tier-2
+       Device->StartRecord directly (distinct from mirror), NULL hAdapter uses PDO-keyed mirror, and mismatched
+       hAdapter in both directions never leaks the sibling's record. */
+    {
+        static const unsigned short stepWddm[] = L"WddmStart";
+        static const unsigned short subGfx[] = L"gfx-initialize";
+        static const unsigned short stepInv[] = L"DeviceInventory";
+        BC250_START_RECORD_VIEW savedViewA = startViewA;
+        owner2 = &pdoB;
+        startPdoB = &pdoB;
+        /* Make mirror startViewA distinct from devA.StartRecord to prove Tier-2 precedence on matching hAdapter. */
+        startViewA.Result = BC250_START_RESULT_FAILED;
+        startViewA.Status = (long)0xC000000DL;
+        startViewA.DisplayStart = BC250_DISPLAY_START_NO_POST;
+        startViewA.Step = stepInv;
+        startViewA.SubStep = NULL;
+
+        devB.StartRecord.Result = BC250_START_RESULT_FAILED;
+        devB.StartRecord.Status = (long)0xC0000022UL;
+        devB.StartRecord.DisplayStart = BC250_DISPLAY_START_NO_POST;
+        devB.StartRecord.Step = stepWddm;
+        devB.StartRecord.SubStep = subGfx;
+        startViewB = devB.StartRecord;
+
+        i = startReads;
+        CHECK(Ask(&pdoA, &devA, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(startReads == i && !strcmp(a.BucketingString, "bc250kmd_start_started"));
+        CHECK(Ask(&pdoB, &devB, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(startReads == i && !strcmp(a.BucketingString, "bc250kmd_start_WddmStart_gfx-initialize"));
+
+        CHECK(Ask(&pdoA, NULL, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(startReads == i + 1 && !strcmp(a.BucketingString, "bc250kmd_start_DeviceInventory"));
+        CHECK(Ask(&pdoB, NULL, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(startReads == i + 2 && !strcmp(a.BucketingString, "bc250kmd_start_WddmStart_gfx-initialize"));
+
+        before = reads;
+        CHECK(Ask(&pdoA, &devB, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(reads == before && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_UNUSED &&
+              !strcmp(a.BucketingString, "bc250kmd_start_DeviceInventory"));
+        CHECK(Ask(&pdoB, &devA, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a) == STATUS_SUCCESS);
+        CHECK(reads == before && Flags(&a) == BC250_DIAG_FLAG_HADAPTER_UNUSED &&
+              !strcmp(a.BucketingString, "bc250kmd_start_WddmStart_gfx-initialize"));
+        startViewA = savedViewA;
+        owner2 = NULL;
+    }
 
     /* The first 16 calls of a load are logged, and no later one. */
     while (g_DiagCalls < 20) (void)Ask(&pdoA, &devA, BC250_DIAG_TYPE_STARTDEVICE, buffer, sizeof(buffer), &a);

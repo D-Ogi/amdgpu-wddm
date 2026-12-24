@@ -17,6 +17,7 @@
 // 0.7.1 it is safe up to DISPATCH_LEVEL, because the M7 submission and DPC paths log.
 #include <ntifs.h>
 #include "bc250kmd.h"
+#include "adapter_owner.h"
 #include "bc250kmd_escape.h"
 #include "wave_snapshot.h"
 #include "guard_keep_prune.h"
@@ -1899,74 +1900,164 @@ NTSTATUS GuardRecordWaveSnapshot(const BC250_WAVE_HEADER* Header)
 // record then still belongs to the previous start, and the consumers compare TimeUtc with the boot's own time and
 // say so. A reader that finds no subkey at all is reading a KMD older than 0.7.216.30.
 //
-// PASSIVE_LEVEL only, like every other writer in this file, and called from the PnP start path, which dxgkrnl
-// serializes. A failure of any of these writes is logged in one line and otherwise ignored: this is evidence,
-// never a gate, and a start must not fail because the registry did (requirement 4).
+// PASSIVE_LEVEL only, like every other writer in this file. dxgkrnl serializes PnP starts per adapter, and
+// g_StartRecordLock serializes registry writes across co-resident adapters. A failure of any of these writes is
+// logged in one line and otherwise ignored: this is evidence, never a gate, and a start must not fail because the
+// registry did (requirement 4).
 #define BC250_START_RECORD_LINES 64u            // the newest ring lines kept with a failure
 #define BC250_START_RECORD_CHUNK 8u             // lines per GuardLogRead call: 8 * sizeof(BC250_LOG_LINE) of stack
 
-// The step names. Written by the PnP start thread only (one start at a time, serialized by dxgkrnl) and read by
-// the record writer on that same thread, so no lock and no interlocked access: a pointer to a string literal of
-// this image, which the record writer cannot outlive. Safe at any IRQL - they are two stores.
-// DxgkDdiCollectDiagnosticInfo reads them too, on any thread (GuardStartRecordView below): an aligned pointer is
-// read whole, and a literal of this image lives as long as the code that reads it.
-static PCWSTR volatile g_StartStep;
-static PCWSTR volatile g_StartSubStep;
+// Per-adapter start-record storage lives in BC250_DEVICE.StartRecord so concurrent or interleaved starts on
+// co-resident adapters never overwrite each other's step, sub-step, failure mark, detail, display-start state, or
+// result. This bounded PDO-keyed mirror keeps the five level-zero fields readable for DxgkDdiCollectDiagnosticInfo
+// when dxgkrnl passes hAdapter == NULL (diag_collect.c). Each slot uses an odd/even monotonic seqlock (Seq):
+// writers increment Seq to odd before mutating Pdo or fields and to even after all stores complete, so lock-free
+// level-zero readers never observe torn in-place updates or Pdo ABA across reset, eviction, or reclaim.
+typedef struct _BC250_START_RECORD_SLOT {
+    volatile LONG Seq;
+    PVOID volatile Pdo;
+    BC250_START_RESULT_STATE volatile Result;
+    NTSTATUS volatile Status;
+    ULONG volatile DisplayStart;
+    PCWSTR volatile Step;
+    PCWSTR volatile SubStep;
+} BC250_START_RECORD_SLOT;
 
-// The Result and the Status of the newest record, in memory (start_record.h). Each recorder sets them before its
-// registry write, so they do not depend on the registry: a hive that refuses every write still leaves them right.
-// Read by DxgkDdiCollectDiagnosticInfo (diag_collect.c) with no lock, beside the step names: each value is a whole
-// value of some record, and not one atomic view of all of them (docs/design/collect-diagnostic-info.md).
-static ULONG volatile g_StartResult;        // BC250_START_RESULT_*, NONE until the first start of this image
-static NTSTATUS volatile g_StartStatus;
+static BC250_START_RECORD_SLOT g_StartMirror[BC250_START_RECORD_SLOTS];
+static KSPIN_LOCK g_StartMirrorLock;    // zero-initialized BSS spinlock is free on Windows
+static ULONG g_StartMirrorNext;
 
-void GuardStartStep(_In_opt_z_ PCWSTR Step)
+// PASSIVE_LEVEL serialization for registry StartRecord writes across co-resident adapters.
+// Lock order: g_StartRecordLock -> StateLock -> g_LogLock. GuardLog always runs outside this lock.
+static KMUTEX g_StartRecordLock;
+static volatile LONG g_StartRecordLockState;
+
+static void StartRecordLockAcquire(void)
 {
-    g_StartStep = Step;
-    g_StartSubStep = NULL;      // a new step owns no sub-step until one names itself
+    if (InterlockedCompareExchange(&g_StartRecordLockState, 1, 0) == 0) {
+        KeInitializeMutex(&g_StartRecordLock, 0);
+        InterlockedExchange(&g_StartRecordLockState, 2);
+    } else {
+        while (InterlockedCompareExchange(&g_StartRecordLockState, 2, 2) != 2) YieldProcessor();
+    }
+    (void)KeWaitForSingleObject(&g_StartRecordLock, Executive, KernelMode, FALSE, NULL);
 }
 
-void GuardStartSubStep(_In_opt_z_ PCWSTR SubStep)
+static void StartRecordLockRelease(void)
 {
-    g_StartSubStep = SubStep;
+    (void)KeReleaseMutex(&g_StartRecordLock, FALSE);
+}
+
+static BC250_START_RECORD_SLOT* StartMirrorFindOrClaimLocked(_In_ PVOID Pdo)
+{
+    ULONG i;
+    BC250_START_RECORD_SLOT* empty = NULL;
+    BC250_START_RECORD_SLOT* unowned = NULL;
+
+    for (i = 0; i < BC250_START_RECORD_SLOTS; i++) {
+        PVOID cur = InterlockedCompareExchangePointer(&g_StartMirror[i].Pdo, NULL, NULL);
+        if (cur == Pdo) return &g_StartMirror[i];
+        if (cur == NULL) {
+            if (empty == NULL) empty = &g_StartMirror[i];
+        } else if (unowned == NULL && !AdapterOwnerIs(cur)) {
+            unowned = &g_StartMirror[i];
+        }
+    }
+    if (empty != NULL) return empty;
+    if (unowned != NULL) return unowned;
+    return &g_StartMirror[(g_StartMirrorNext++) % BC250_START_RECORD_SLOTS];
+}
+
+static void StartMirrorPublish(_In_ const BC250_DEVICE* Device)
+{
+    KIRQL irql;
+    BC250_START_RECORD_SLOT* slot;
+    PVOID pdo;
+
+    if (Device == NULL) return;
+    pdo = Device->PhysicalDeviceObject;
+    if (pdo == NULL || KeGetCurrentIrql() > DISPATCH_LEVEL) return;
+    KeAcquireSpinLock(&g_StartMirrorLock, &irql);
+    slot = StartMirrorFindOrClaimLocked(pdo);
+    (void)InterlockedIncrement(&slot->Seq);     // odd: writer active (full barrier)
+    slot->Pdo = pdo;
+    slot->Step = Device->StartRecord.Step;
+    slot->SubStep = Device->StartRecord.SubStep;
+    slot->DisplayStart = Device->StartRecord.DisplayStart;
+    slot->Status = Device->StartRecord.Status;
+    slot->Result = Device->StartRecord.Result;
+    (void)InterlockedIncrement(&slot->Seq);     // even: snapshot consistent (full barrier)
+    KeReleaseSpinLock(&g_StartMirrorLock, irql);
+}
+
+void GuardReleaseStartRecord(_In_opt_ PVOID PhysicalDeviceObject)
+{
+    KIRQL irql;
+    ULONG i;
+
+    if (PhysicalDeviceObject == NULL || KeGetCurrentIrql() > DISPATCH_LEVEL) return;
+    KeAcquireSpinLock(&g_StartMirrorLock, &irql);
+    for (i = 0; i < BC250_START_RECORD_SLOTS; i++) {
+        if (InterlockedCompareExchangePointer(&g_StartMirror[i].Pdo, NULL, NULL) == PhysicalDeviceObject) {
+            (void)InterlockedIncrement(&g_StartMirror[i].Seq);
+            g_StartMirror[i].Pdo = NULL;
+            g_StartMirror[i].Result = Bc250StartResultNone;
+            g_StartMirror[i].Status = STATUS_SUCCESS;
+            g_StartMirror[i].DisplayStart = BC250_DISPLAY_START_UNKNOWN;
+            g_StartMirror[i].Step = NULL;
+            g_StartMirror[i].SubStep = NULL;
+            (void)InterlockedIncrement(&g_StartMirror[i].Seq);
+            break;
+        }
+    }
+    KeReleaseSpinLock(&g_StartMirrorLock, irql);
+}
+
+void GuardStartStep(_Inout_opt_ BC250_DEVICE* Device, _In_opt_z_ PCWSTR Step)
+{
+    if (Device == NULL) return;
+    Device->StartRecord.Step = Step;
+    Device->StartRecord.SubStep = NULL;     // a new step owns no sub-step until one names itself
+    StartMirrorPublish(Device);
+}
+
+void GuardStartSubStep(_Inout_opt_ BC250_DEVICE* Device, _In_opt_z_ PCWSTR SubStep)
+{
+    if (Device == NULL) return;
+    Device->StartRecord.SubStep = SubStep;
+    StartMirrorPublish(Device);
 }
 
 // The ring sequence at the moment a failure became known, before any cleanup of that failure ran. The record is
 // written last on the failure path, and the teardown of a GPU that had already started writes dozens of GuardLog
 // lines of its own (WddmStop, GartStop, PspStop, GfxStop and the rest): without this mark the 64 kept lines would
 // hold that unwind and not the step that refused, which is the one thing the record exists for. The first caller
-// of a start wins, because the earliest failure point is where the lines must end. Same thread and lifetime as the
-// step names: one load and two stores, safe at any IRQL.
-static ULONG volatile g_StartLogMark;
-static BOOLEAN volatile g_StartLogMarked;
-
-void GuardStartFailureMark(void)
+// of a start wins, because the earliest failure point is where the lines must end. Per-adapter, safe at any IRQL.
+void GuardStartFailureMark(_Inout_opt_ BC250_DEVICE* Device)
 {
-    if (g_StartLogMarked) return;
-    g_StartLogMark = GuardLogSequence();
-    g_StartLogMarked = TRUE;
+    if (Device == NULL || Device->StartRecord.LogMarked) return;
+    Device->StartRecord.LogMark = GuardLogSequence();
+    Device->StartRecord.LogMarked = 1;
+}
+
+// BD-341: the display-start state of this start (display_start.h). Per-adapter; every record carries it, a started
+// one too: "started without a firmware display" is a fact that a support file needs.
+void GuardStartDisplay(_Inout_opt_ BC250_DEVICE* Device, ULONG State)
+{
+    if (Device == NULL) return;
+    Device->StartRecord.DisplayStart = State;
+    StartMirrorPublish(Device);
 }
 
 // GitHub #38: one line of measured values for a step whose NTSTATUS alone does not say which rule refused it (the
-// inherited timing). Same thread and lifetime as the step names: every attempt clears it, a failure or a refusal
-// writes it as Detail, every other record deletes Detail. Integer conversions only, so any IRQL; a line too long
-// for the buffer is kept truncated.
-static WCHAR g_StartDetail[320];
-
-// BD-341: the display-start state of this start (display_start.h). Same thread and lifetime as the step names. Every
-// record carries it, a started one too: "started without a firmware display" is a fact that a support file needs.
-static ULONG volatile g_StartDisplay;
-
-void GuardStartDisplay(ULONG State)
-{
-    g_StartDisplay = State;
-}
-
-void GuardStartDetail(_In_z_ _Printf_format_string_ PCWSTR Format, ...)
+// inherited timing). Per-adapter: every attempt clears it, a failure or a refusal writes it as Detail, every other
+// record deletes Detail. Integer conversions only, so any IRQL; a line too long for the buffer is kept truncated.
+void GuardStartDetail(_Inout_opt_ BC250_DEVICE* Device, _In_z_ _Printf_format_string_ PCWSTR Format, ...)
 {
     va_list args;
+    if (Device == NULL || Format == NULL) return;
     va_start(args, Format);
-    (void)RtlStringCchVPrintfW(g_StartDetail, RTL_NUMBER_OF(g_StartDetail), Format, args);
+    (void)RtlStringCchVPrintfW(Device->StartRecord.Detail, RTL_NUMBER_OF(Device->StartRecord.Detail), Format, args);
     va_end(args);
 }
 
@@ -2088,15 +2179,16 @@ static void StartRecordKeep(_Inout_ NTSTATUS* First, NTSTATUS Status)
 
 // One record. Result is what a reader trusts (see the rule above); Failed says whether the ring lines belong with
 // it. Every failure here ends in one GuardLog line and nothing else: the caller's status is never touched.
-static void StartRecordWrite(_In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reason)
+static void StartRecordWrite(_In_ const BC250_DEVICE* Device, _In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reason)
 {
     HANDLE parameters, key;
     UNICODE_STRING name;
     OBJECT_ATTRIBUTES attributes;
     WCHAR time[32];
-    PCWSTR step = g_StartStep ? g_StartStep : L"-";
-    PCWSTR sub = g_StartSubStep ? g_StartSubStep : L"-";
-    ULONG mark = g_StartLogMark;        // 0 until a failure path marked one: then the lines end there
+    PCWSTR step = Device->StartRecord.Step ? Device->StartRecord.Step : L"-";
+    PCWSTR sub = Device->StartRecord.SubStep ? Device->StartRecord.SubStep : L"-";
+    ULONG mark = Device->StartRecord.LogMark;   // 0 until a failure path marked one: then the lines end there
+    ULONG display = Device->StartRecord.DisplayStart;
     ULONG starts = 0, lines = 0;
     NTSTATUS status, first = STATUS_SUCCESS, logStatus = STATUS_SUCCESS;
 
@@ -2104,8 +2196,10 @@ static void StartRecordWrite(_In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reas
         GuardLog("start record %ws: not written, IRQL or no Parameters path", Result);
         return;
     }
+    StartRecordLockAcquire();
     status = OpenParameters(&parameters);
     if (!NT_SUCCESS(status)) {
+        StartRecordLockRelease();
         GuardLog("start record %ws: not written, Parameters open 0x%08X", Result, status);
         return;
     }
@@ -2117,6 +2211,7 @@ static void StartRecordWrite(_In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reas
     status = ZwCreateKey(&key, KEY_READ | KEY_WRITE, &attributes, 0, NULL, REG_OPTION_NON_VOLATILE, NULL);
     ZwClose(parameters);
     if (!NT_SUCCESS(status)) {
+        StartRecordLockRelease();
         GuardLog("start record %ws: not written, subkey create 0x%08X", Result, status);
         return;
     }
@@ -2137,8 +2232,9 @@ static void StartRecordWrite(_In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reas
     StartRecordKeep(&first, WriteDwordOrClear(key, L"UnconfirmedStarts", starts));
     StartRecordKeep(&first, WriteDwordOrClear(key, L"Version", BC250_KMD_VERSION));
     StartRecordKeep(&first, WriteStringOrClear(key, L"TimeUtc", time));
-    StartRecordKeep(&first, WriteDwordOrClear(key, L"DisplayStart", g_StartDisplay));
-    if (Failed && g_StartDetail[0] != L'\0') StartRecordKeep(&first, WriteStringOrClear(key, L"Detail", g_StartDetail));
+    StartRecordKeep(&first, WriteDwordOrClear(key, L"DisplayStart", display));
+    if (Failed && Device->StartRecord.Detail[0] != L'\0')
+        StartRecordKeep(&first, WriteStringOrClear(key, L"Detail", Device->StartRecord.Detail));
     else DeleteString(key, L"Detail");
     // The lines belong to the failure they were written for. An attempt or a started device deletes them, and so
     // does a failed write of them, so that no reader can pair this start's Result with another start's log.
@@ -2150,61 +2246,97 @@ static void StartRecordWrite(_In_z_ PCWSTR Result, BOOLEAN Failed, NTSTATUS Reas
     if (NT_SUCCESS(status)) status = WriteStringOrClear(key, L"Result", Result);
     if (NT_SUCCESS(status)) status = ZwFlushKey(key);   // on the disk before the start returns Code 43 to dxgkrnl
     ZwClose(key);
+    StartRecordLockRelease();
     GuardLog("start record %ws %ws %ws 0x%08X, %u lines, write 0x%08X", Result, step, sub, Reason, lines, status);
     if (!NT_SUCCESS(logStatus)) GuardLog("start record %ws: log lines not kept, 0x%08X", Result, logStatus);
 }
 
-// The top of Bc250StartDevice: this attempt owns the record from here on. Nothing of the last start is left to
-// pair with it - not its step, not its detail line and not its failure point.
-void GuardRecordStartAttempt(void)
+// The top of Bc250StartDevice: this attempt owns this adapter's record from here on. Nothing of this adapter's last
+// start is left to pair with it - not its step, not its detail line and not its failure point.
+void GuardRecordStartAttempt(_Inout_opt_ BC250_DEVICE* Device)
 {
-    GuardStartStep(NULL);
-    g_StartDetail[0] = L'\0';
-    g_StartDisplay = BC250_DISPLAY_START_UNKNOWN;
-    g_StartLogMark = 0;
-    g_StartLogMarked = FALSE;
-    g_StartStatus = STATUS_SUCCESS;
-    g_StartResult = BC250_START_RESULT_ATTEMPT;
-    StartRecordWrite(L"attempt", FALSE, STATUS_SUCCESS);
+    if (Device == NULL) return;
+    Device->StartRecord.Step = NULL;
+    Device->StartRecord.SubStep = NULL;
+    Device->StartRecord.Detail[0] = L'\0';
+    Device->StartRecord.DisplayStart = BC250_DISPLAY_START_UNKNOWN;
+    Device->StartRecord.LogMark = 0;
+    Device->StartRecord.LogMarked = 0;
+    Device->StartRecord.Status = STATUS_SUCCESS;
+    Device->StartRecord.Result = Bc250StartResultAttempt;
+    StartMirrorPublish(Device);
+    StartRecordWrite(Device, L"attempt", FALSE, STATUS_SUCCESS);
 }
 
 // The boot-loop guard refused the start (stage 90). UnconfirmedStarts in the record says how many starts nobody
 // confirmed; BC250_MAX_UNCONFIRMED_STARTS is the limit it reached.
-void GuardRecordStartRefused(NTSTATUS Status)
+void GuardRecordStartRefused(_Inout_opt_ BC250_DEVICE* Device, NTSTATUS Status)
 {
-    g_StartStatus = Status;
-    g_StartResult = BC250_START_RESULT_GUARD;
-    StartRecordWrite(L"guard", TRUE, Status);
+    if (Device == NULL) return;
+    Device->StartRecord.Status = Status;
+    Device->StartRecord.Result = Bc250StartResultGuard;
+    StartMirrorPublish(Device);
+    StartRecordWrite(Device, L"guard", TRUE, Status);
 }
 
 // A step of Bc250StartDevice failed (stage 91). Called after GuardStage(StageStartFailed) and after the existing
 // cleanup, so Stage is the stage a tester's start-confirm.log already prints; the lines still run up to the
 // failure and not through the unwind, because the failure path marked that point (GuardStartFailureMark).
-void GuardRecordStartFailed(NTSTATUS Status)
+void GuardRecordStartFailed(_Inout_opt_ BC250_DEVICE* Device, NTSTATUS Status)
 {
-    g_StartStatus = Status;
-    g_StartResult = BC250_START_RESULT_FAILED;
-    StartRecordWrite(L"failed", TRUE, Status);
+    if (Device == NULL) return;
+    Device->StartRecord.Status = Status;
+    Device->StartRecord.Result = Bc250StartResultFailed;
+    StartMirrorPublish(Device);
+    StartRecordWrite(Device, L"failed", TRUE, Status);
 }
 
 // The device is started (stage 39). Nothing in the record is a reason any more.
-void GuardRecordStartStarted(void)
+void GuardRecordStartStarted(_Inout_opt_ BC250_DEVICE* Device)
 {
-    GuardStartStep(NULL);
-    g_StartStatus = STATUS_SUCCESS;
-    g_StartResult = BC250_START_RESULT_STARTED;
-    StartRecordWrite(L"started", FALSE, STATUS_SUCCESS);
+    if (Device == NULL) return;
+    Device->StartRecord.Step = NULL;
+    Device->StartRecord.SubStep = NULL;
+    Device->StartRecord.Status = STATUS_SUCCESS;
+    Device->StartRecord.Result = Bc250StartResultStarted;
+    StartMirrorPublish(Device);
+    StartRecordWrite(Device, L"started", FALSE, STATUS_SUCCESS);
 }
 
-// The start record in memory, for DxgkDdiCollectDiagnosticInfo (diag_collect.c). No lock, any IRQL, any thread:
-// five aligned reads, each one an independent sample (see the statics above).
-void GuardStartRecordView(_Out_ BC250_START_RECORD_VIEW* View)
+// The start record in memory for one PDO when DxgkDdiCollectDiagnosticInfo has no hAdapter (diag_collect.c).
+// No lock, any IRQL, any thread: reads each slot under its odd/even seqlock (Seq) with bounded retries so a
+// concurrent in-place update, reset, eviction, or removal never exposes a torn view or Pdo ABA mix.
+void GuardStartRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_START_RECORD_VIEW* View)
 {
-    View->Result = g_StartResult;
-    View->Status = g_StartStatus;
-    View->DisplayStart = g_StartDisplay;
-    View->Step = g_StartStep;
-    View->SubStep = g_StartSubStep;
+    ULONG attempt, i;
+
+    if (View == NULL) return;
+    RtlZeroMemory(View, sizeof(*View));
+    if (PhysicalDeviceObject == NULL) return;
+    for (attempt = 0; attempt < 4u; attempt++) {
+        BOOLEAN sawBusy = FALSE;
+        for (i = 0; i < BC250_START_RECORD_SLOTS; i++) {
+            BC250_START_RECORD_VIEW snap;
+            LONG seq1 = InterlockedCompareExchange(&g_StartMirror[i].Seq, 0, 0);
+            PVOID pdo;
+
+            if ((seq1 & 1L) != 0) { sawBusy = TRUE; continue; }
+            pdo = InterlockedCompareExchangePointer(&g_StartMirror[i].Pdo, NULL, NULL);
+            if (pdo != PhysicalDeviceObject) continue;
+            snap.Result = (ULONG)g_StartMirror[i].Result;
+            snap.Status = g_StartMirror[i].Status;
+            snap.DisplayStart = g_StartMirror[i].DisplayStart;
+            snap.Step = g_StartMirror[i].Step;
+            snap.SubStep = g_StartMirror[i].SubStep;
+            if (InterlockedCompareExchange(&g_StartMirror[i].Seq, 0, 0) == seq1) {
+                *View = snap;
+                return;
+            }
+            sawBusy = TRUE;
+            break;
+        }
+        if (!sawBusy) return;
+    }
 }
 
 // The AddDevice record: why dxgkrnl got no device from Bc250AddDevice, for DxgkDdiCollectDiagnosticInfo of type
@@ -2222,15 +2354,10 @@ static PCWSTR volatile g_AddStep;           // a literal of this image, NULL for
 
 void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status)
 {
-    // An added device object owns the image now (adapter_owner.c), and none of its starts has run: the start record
-    // in memory of an earlier device object is not its record. A refused one leaves the owner's record alone. The
-    // registry record stays; the next start writes over it.
-    if (NT_SUCCESS(Status)) {
-        g_StartResult = BC250_START_RESULT_NONE;
-        g_StartStatus = STATUS_SUCCESS;
-        GuardStartStep(NULL);
-        g_StartDisplay = BC250_DISPLAY_START_UNKNOWN;
-    }
+    // Release any stale start-record mirror slot for this device object when it is admitted: a newly added adapter
+    // has no start yet (absent from mirror reads as NONE without consuming or evicting a slot), while co-resident
+    // sibling adapters keep their own start records intact. A refused AddDevice leaves every slot untouched.
+    if (NT_SUCCESS(Status)) GuardReleaseStartRecord(PhysicalDeviceObject);
     (void)InterlockedExchangePointer(&g_AddDevice, NULL);
     g_AddResult = NT_SUCCESS(Status) ? BC250_ADD_RESULT_ADDED : BC250_ADD_RESULT_REFUSED;
     g_AddStatus = Status;

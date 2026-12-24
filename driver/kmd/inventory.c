@@ -68,7 +68,8 @@ static const KNOWN_BLOCK g_Known[] = {
 };
 
 // One line for the log and for the start record (guard.c). The status tells the refusals apart.
-static NTSTATUS Refuse(NTSTATUS Status, _In_z_ _Printf_format_string_ PCSTR Format, ...)
+static NTSTATUS Refuse(_Inout_opt_ BC250_DEVICE* Device, NTSTATUS Status,
+                       _In_z_ _Printf_format_string_ PCSTR Format, ...)
 {
     char text[160];
     va_list arguments;
@@ -77,7 +78,7 @@ static NTSTATUS Refuse(NTSTATUS Status, _In_z_ _Printf_format_string_ PCSTR Form
     (void)RtlStringCbVPrintfA(text, sizeof(text), Format, arguments);
     va_end(arguments);
     GuardLog("inventory: %s, refused (0x%08X)", text, Status);
-    GuardStartDetail(L"%hs", text);
+    GuardStartDetail(Device, L"%hs", text);
     return Status;
 }
 
@@ -159,7 +160,7 @@ static NTSTATUS ReadTable(_In_ const BC250_DEVICE* Device, _Out_writes_bytes_(BC
 // Each known block is in the table one time, at the place, in the version and with the register bases that this driver
 // was built for. AMD's header stops at the last base that has a register of the chip, and the table can have more
 // behind it. The blocks that the driver does not use have no rule.
-static NTSTATUS Compare(_In_ const BC250_IP_TABLE* Table)
+static NTSTATUS Compare(_Inout_opt_ BC250_DEVICE* Device, _In_ const BC250_IP_TABLE* Table)
 {
     ULONG i, n;
 
@@ -171,15 +172,15 @@ static NTSTATUS Compare(_In_ const BC250_IP_TABLE* Table)
         for (n = 0; n < Table->Count; n++)
             if (Table->Blocks[n].HwId == known->HwId) { block = &Table->Blocks[n]; count++; }
         if (block == NULL || count != 1)
-            return Refuse(STATUS_NOT_SUPPORTED, "%s is %u times in the IP table, not one time", known->Name, count);
+            return Refuse(Device, STATUS_NOT_SUPPORTED, "%s is %u times in the IP table, not one time", known->Name, count);
         if (block->Version != known->Version || block->Die != 0 || block->Instance != 0)
-            return Refuse(STATUS_NOT_SUPPORTED, "%s has version 0x%08X on die %u instance %u, this driver has code for 0x%08X",
+            return Refuse(Device, STATUS_NOT_SUPPORTED, "%s has version 0x%08X on die %u instance %u, this driver has code for 0x%08X",
                           known->Name, block->Version, block->Die, block->Instance, known->Version);
         while (bases > 0 && known->Bases->segment[bases - 1] == 0) bases--;
         for (n = 0; n < bases; n++) {
             unsigned base = 0;
             if (!Bc250IpTableBase(Table, block, n, &base) || base != known->Bases->segment[n])
-                return Refuse(STATUS_NOT_SUPPORTED, "%s has register base %u at 0x%08X, this driver has it at 0x%08X",
+                return Refuse(Device, STATUS_NOT_SUPPORTED, "%s has register base %u at 0x%08X, this driver has it at 0x%08X",
                               known->Name, n, base, known->Bases->segment[n]);
         }
     }
@@ -239,7 +240,7 @@ typedef struct _INVENTORY_CAPTURE {
 // At PASSIVE_LEVEL after ReadTable has closed its last mapping. Use the
 // checked copy and the PCI identity from this start. Do no further I/O to
 // the device. A recording fault cannot turn a report into a matching pair.
-static NTSTATUS Capture(_In_ const BC250_DEVICE* Device, _In_ const BC250_PCI_IDENTITY* Id,
+static NTSTATUS Capture(_Inout_ BC250_DEVICE* Device, _In_ const BC250_PCI_IDENTITY* Id,
                         _In_ const BC250_IP_TABLE* Table, ULONG MiB, ULONGLONG Attempt)
 {
     NAGI_INVENTORY_INPUT input = {0};
@@ -256,7 +257,7 @@ static NTSTATUS Capture(_In_ const BC250_DEVICE* Device, _In_ const BC250_PCI_ID
     input.Resources = Device->DeviceInfo.TranslatedResourceList;
     input.ResourceBytes = ResourceBytes(Device->DeviceInfo.TranslatedResourceList);
     if (!input.ResourceBytes || !ProductFields(DriverStateProductVersion(), input.DriverVersion))
-        return Refuse(STATUS_CANNOT_MAKE, "missing resources or package version for the inventory report");
+        return Refuse(Device, STATUS_CANNOT_MAKE, "missing resources or package version for the inventory report");
     AccessImage(&stamp, &bytes);
     input.DriverStamp = stamp;
     input.DriverBytes = bytes;
@@ -277,7 +278,7 @@ static NTSTATUS Capture(_In_ const BC250_DEVICE* Device, _In_ const BC250_PCI_ID
     input.IpVersion = (UCHAR)Table->Version;
     input.BaseBytes = (UCHAR)Table->BaseBytes;
     capture = (INVENTORY_CAPTURE*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*capture), BC250_TAG);
-    if (!capture) return Refuse(STATUS_CANNOT_MAKE, "no memory for the inventory report");
+    if (!capture) return Refuse(Device, STATUS_CANNOT_MAKE, "no memory for the inventory report");
     input.Blocks = capture->Blocks;
     input.BlockCount = Table->Count;
     for (i = 0; i < Table->Count; ++i) {
@@ -294,19 +295,19 @@ static NTSTATUS Capture(_In_ const BC250_DEVICE* Device, _In_ const BC250_PCI_ID
     result = NagiInventoryReportPack(&input, capture->Report, sizeof(capture->Report), &written);
     if (result != NAGI_REPORT_OK) {
         ExFreePoolWithTag(capture, BC250_TAG);
-        return Refuse(STATUS_CANNOT_MAKE, "inventory report pack error %u", (unsigned)result);
+        return Refuse(Device, STATUS_CANNOT_MAKE, "inventory report pack error %u", (unsigned)result);
     }
     status = GuardKeepBinary("inventory", "start", capture->Report, written, NULL, 0);
     ExFreePoolWithTag(capture, BC250_TAG);
-    if (status != STATUS_SUCCESS) return Refuse(STATUS_CANNOT_MAKE, "inventory report write failed (0x%08X)", status);
-    if (!AccessInventorySaved(Attempt)) return Refuse(STATUS_CANNOT_MAKE, "inventory recording changed");
+    if (status != STATUS_SUCCESS) return Refuse(Device, STATUS_CANNOT_MAKE, "inventory report write failed (0x%08X)", status);
+    if (!AccessInventorySaved(Attempt)) return Refuse(Device, STATUS_CANNOT_MAKE, "inventory recording changed");
     GuardLog("inventory: saved %u bytes, attempt %llu, recorded %u, planned stop", written, input.Attempt, input.Recorded);
-    GuardStartDetail(L"inventory saved, attempt %llu, planned stop", input.Attempt);
+    GuardStartDetail(Device, L"inventory saved, attempt %llu, planned stop", input.Attempt);
     return STATUS_REQUEST_ABORTED;
 }
 #endif
 
-NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
+NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device)
 {
     BC250_IP_TABLE* table;
     ULONG size;
@@ -315,9 +316,9 @@ NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     const BOOLEAN capture = Device->Profile->InventoryOnly != 0;
     const ULONGLONG attempt = capture ? AccessAttempt() : 0;
-    if (capture && !attempt) return Refuse(STATUS_CANNOT_MAKE, "inventory needs an access recording");
+    if (capture && !attempt) return Refuse(Device, STATUS_CANNOT_MAKE, "inventory needs an access recording");
     if (capture && (Device->Profile->InventoryOnly != 1 || Device->Profile->Inventory != BC250_INVENTORY_TABLE))
-        return Refuse(STATUS_CANNOT_MAKE, "invalid inventory-only profile");
+        return Refuse(Device, STATUS_CANNOT_MAKE, "invalid inventory-only profile");
 #endif
     if (Device->Profile->Inventory == BC250_INVENTORY_FIXED) {
         GuardLog("inventory: %s has the versions of its row, and no IP table is read", Device->Profile->ChipName);
@@ -325,12 +326,12 @@ NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
     }
     if (GuardReadSetting(L"EnableMmio", 0) != 1) {
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
-        if (capture) return Refuse(STATUS_CANNOT_MAKE, "inventory needs register access");
+        if (capture) return Refuse(Device, STATUS_CANNOT_MAKE, "inventory needs register access");
 #endif
         return STATUS_SUCCESS;     // this start uses no register at all
     }
     table = (BC250_IP_TABLE*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*table), BC250_TAG);
-    if (table == NULL) return Refuse(STATUS_INSUFFICIENT_RESOURCES, "no memory for the IP table");
+    if (table == NULL) return Refuse(Device, STATUS_INSUFFICIENT_RESOURCES, "no memory for the IP table");
     status = ReadTable(Device, (ULONG*)table->Image, &size);
     if (!NT_SUCCESS(status)) {
         NTSTATUS reason = status;
@@ -339,7 +340,7 @@ NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
         if (capture && (status == STATUS_REQUEST_ABORTED || status == STATUS_CANNOT_MAKE))
             reason = STATUS_DEVICE_DATA_ERROR;
 #endif
-        status = Refuse(reason, "the IP table was not read (0x%08X), video memory 0x%X MiB", status, size);
+        status = Refuse(Device, reason, "the IP table was not read (0x%08X), video memory 0x%X MiB", status, size);
     } else switch (Bc250IpTableCheck(table)) {
     case BC250_IP_GOOD:
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
@@ -348,15 +349,15 @@ NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device)
             break;
         }
 #endif
-        status = Compare(table);
+        status = Compare(Device, table);
         break;
     case BC250_IP_MISSING:
-        status = Refuse(STATUS_NOT_FOUND, "no IP table near the end of 0x%X MiB of video memory, 0x%08X is there", size,
+        status = Refuse(Device, STATUS_NOT_FOUND, "no IP table near the end of 0x%X MiB of video memory, 0x%08X is there", size,
                         *(const ULONG*)table->Image);
         break;
     case BC250_IP_DAMAGED:
     default:
-        status = Refuse(STATUS_DATA_ERROR, "the IP table is damaged: %s", table->Fault);
+        status = Refuse(Device, STATUS_DATA_ERROR, "the IP table is damaged: %s", table->Fault);
         break;
     }
     if (NT_SUCCESS(status))

@@ -7,7 +7,7 @@
 #pragma once
 #include "display_timing_snapshot.h"
 
-static void DisplayLogRefusedTiming(_In_ const BC250_DEVICE* Device, NTSTATUS Refusal)
+static void DisplayLogRefusedTiming(_Inout_ BC250_DEVICE* Device, NTSTATUS Refusal)
 {
     ULONG v[TimingCount], otg1 = 0xFFFFFFFFu;
     NTSTATUS read = STATUS_DEVICE_NOT_READY;
@@ -22,7 +22,7 @@ static void DisplayLogRefusedTiming(_In_ const BC250_DEVICE* Device, NTSTATUS Re
     if (!NT_SUCCESS(read)) {
         GuardLog("display: inherited timing refused 0x%08lX, post %ux%u, registers not read 0x%08lX", (ULONG)Refusal,
                  Device->Post.Width, Device->Post.Height, (ULONG)read);
-        GuardStartDetail(L"timing 0x%08lX post %ux%u registers not read 0x%08lX", (ULONG)Refusal, Device->Post.Width,
+        GuardStartDetail(Device, L"timing 0x%08lX post %ux%u registers not read 0x%08lX", (ULONG)Refusal, Device->Post.Width,
                          Device->Post.Height, (ULONG)read);
         return;
     }
@@ -33,7 +33,7 @@ static void DisplayLogRefusedTiming(_In_ const BC250_DEVICE* Device, NTSTATUS Re
              v[TimingVTotalControl]);
     GuardLog("display: pixel rate control %08lX dto phase %08lX modulo %08lX reference %08lX, otg1 control %08lX",
              v[TimingPixelControl], v[TimingPhase], v[TimingModulo], v[TimingReference], otg1);
-    GuardStartDetail(L"timing 0x%08lX post %ux%u pitch %u otg0 ctl %08lX ht %08lX vt %08lX hb %08lX vb %08lX il %08lX "
+    GuardStartDetail(Device, L"timing 0x%08lX post %ux%u pitch %u otg0 ctl %08lX ht %08lX vt %08lX hb %08lX vb %08lX il %08lX "
                      L"vtc %08lX prc %08lX dto %08lX/%08lX ref %08lX otg1 ctl %08lX",
                      (ULONG)Refusal, Device->Post.Width, Device->Post.Height, Device->Post.Pitch, v[TimingControl],
                      v[TimingHTotal], v[TimingVTotal], v[TimingHBlank], v[TimingVBlank], v[TimingInterlace],

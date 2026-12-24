@@ -352,6 +352,17 @@ typedef struct _BC250_DEVICE {
     NTSTATUS PostDisplayStopStatus;    // separate from the ordinary StopDevice completion result
     BOOLEAN StopDone;                  // the teardown ran; a StopDevice after a refused release is a no-op (BD-090)
     ULONG StartBudgetEpoch;            // guard.c: nonzero confirmation epoch when this start flushed one count; 0 = none
+    // Per-adapter start record state (guard.c StartRecord & DxgkDdiCollectDiagnosticInfo). Zeroed at AddDevice.
+    struct {
+        PCWSTR volatile Step;
+        PCWSTR volatile SubStep;
+        BC250_START_RESULT_STATE volatile Result;
+        NTSTATUS volatile Status;
+        ULONG volatile DisplayStart;
+        ULONG volatile LogMark;
+        UCHAR volatile LogMarked;
+        WCHAR Detail[BC250_START_DETAIL_CHARS];
+    } StartRecord;
     ULONG FramebufferCacheProtect;     // actual successful POST mapping cache attribute
     D3DKMDT_VIDPN_PRESENT_PATH_ROTATION Rotation;
 
@@ -992,28 +1003,33 @@ NTSTATUS GuardDeleteSetting(_In_z_ PCWSTR Name);                    // deleted a
 NTSTATUS GuardVolatileQuery(_In_z_ PCWSTR Subkey, _In_z_ PCWSTR Name, _Out_ ULONG* Value); // gone at reboot
 NTSTATUS GuardVolatileStore(_In_z_ PCWSTR Subkey, _In_z_ PCWSTR Name, ULONG Value);
 // BD-122: why a start failed, in the StartRecord subkey of the state store's Data key (guard.c), with no gate at
-// all - a device with Code 43 answers no escape, so the log ring is unreadable exactly when the reason is wanted. GuardStartStep names the step of
-// Bc250StartDevice that is about to run and GuardStartSubStep the step inside WddmStart / GpuStartupInitialize
-// (both take a literal of this image, take no lock and are safe at any IRQL). The four recorders write the record
-// at PASSIVE_LEVEL and never return a failure: see the rule above GuardRecordStartAttempt in guard.c, which also
-// lists the value names. Call order of one start: Attempt, then Refused or Failed or Started.
-void GuardStartStep(_In_opt_z_ PCWSTR Step);
-void GuardStartSubStep(_In_opt_z_ PCWSTR SubStep);
+// all - a device with Code 43 answers no escape, so the log ring is unreadable exactly when the reason is wanted.
+// GuardStartStep names the step of Bc250StartDevice that is about to run and GuardStartSubStep the step inside
+// WddmStart / GpuStartupInitialize (both take a literal of this image). GuardStartStep, GuardStartSubStep, and
+// GuardStartDisplay update Device->StartRecord directly at any IRQL and publish to the PDO mirror under
+// g_StartMirrorLock when IRQL <= DISPATCH_LEVEL (calls above DISPATCH_LEVEL update Device->StartRecord only).
+// GuardStartFailureMark and GuardStartDetail touch Device->StartRecord with no lock (any IRQL). The four recorders
+// publish to the mirror (<= DISPATCH_LEVEL) and serialize registry writes at PASSIVE_LEVEL under g_StartRecordLock,
+// never returning a failure. Call order of one start: Attempt, then Refused or Failed or Started.
+void GuardStartStep(_Inout_opt_ BC250_DEVICE* Device, _In_opt_z_ PCWSTR Step);
+void GuardStartSubStep(_Inout_opt_ BC250_DEVICE* Device, _In_opt_z_ PCWSTR SubStep);
 // The earliest point of a failure path, before its cleanup runs: the ring lines the record keeps end there, so the
 // teardown's own lines cannot push the refusing step's out. The first call of a start wins; any IRQL.
-void GuardStartFailureMark(void);
+void GuardStartFailureMark(_Inout_opt_ BC250_DEVICE* Device);
 // GitHub #38: one line of measured values kept as Detail with a failure (integer conversions only, any IRQL).
-void GuardStartDetail(_In_z_ _Printf_format_string_ PCWSTR Format, ...);
-void GuardRecordStartAttempt(void);
-void GuardRecordStartRefused(NTSTATUS Status);
-void GuardRecordStartFailed(NTSTATUS Status);
-void GuardRecordStartStarted(void);
+void GuardStartDetail(_Inout_opt_ BC250_DEVICE* Device, _In_z_ _Printf_format_string_ PCWSTR Format, ...);
+void GuardRecordStartAttempt(_Inout_opt_ BC250_DEVICE* Device);
+void GuardRecordStartRefused(_Inout_opt_ BC250_DEVICE* Device, NTSTATUS Status);
+void GuardRecordStartFailed(_Inout_opt_ BC250_DEVICE* Device, NTSTATUS Status);
+void GuardRecordStartStarted(_Inout_opt_ BC250_DEVICE* Device);
 // BD-341: the display-start state of this start (display_start.h), written into every start record as DisplayStart.
-void GuardStartDisplay(ULONG State);
+void GuardStartDisplay(_Inout_opt_ BC250_DEVICE* Device, ULONG State);
 // WDDM 2.6, DxgkDdiCollectDiagnosticInfo (diag_collect.c): the start record in memory, and the AddDevice record that
-// Bc250AddDevice writes at each exit. The views take no lock and are safe at any IRQL; the AddDevice view names
-// a record only when the record is of PhysicalDeviceObject (start_record.h).
-void GuardStartRecordView(_Out_ BC250_START_RECORD_VIEW* View);
+// Bc250AddDevice writes at each exit. GuardStartRecordView and GuardAddRecordView take no lock and are safe at any
+// IRQL; each view names a record only when the record belongs to PhysicalDeviceObject (start_record.h).
+// GuardReleaseStartRecord clears and releases a PDO's mirror slot under g_StartMirrorLock (IRQL <= DISPATCH_LEVEL).
+void GuardStartRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_START_RECORD_VIEW* View);
+void GuardReleaseStartRecord(_In_opt_ PVOID PhysicalDeviceObject);
 void GuardRecordAddDevice(_In_opt_ PVOID PhysicalDeviceObject, _In_opt_z_ PCWSTR Step, NTSTATUS Status);
 void GuardAddRecordView(_In_opt_ PVOID PhysicalDeviceObject, _Out_ BC250_ADD_RECORD_VIEW* View);
 void GuardRecordStopBegin(BC250_DEVICE* Device);
@@ -1084,7 +1100,7 @@ _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioFindRegisterBarEx(_In_ const BC250_D
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioMap(_In_ const BC250_DEVICE* Device, PHYSICAL_ADDRESS Address, ULONG Bytes,
                                                 _Out_ volatile ULONG** Registers);
 _IRQL_requires_(PASSIVE_LEVEL) NTSTATUS MmioUnmap(_In_ const BC250_DEVICE* Device, _In_ volatile ULONG* Registers);
-_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS InventoryAdmit(_In_ const BC250_DEVICE* Device);    // inventory.c
+_IRQL_requires_(PASSIVE_LEVEL) NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device);    // inventory.c
 NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
 NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value);
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value);

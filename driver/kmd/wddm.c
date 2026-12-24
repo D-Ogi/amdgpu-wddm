@@ -4913,7 +4913,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     }
 
     // BD-122: the sub-steps of this function inside the start record's WddmStart step (guard.c StartRecord).
-    GuardStartSubStep(L"wddm-pool");
+    GuardStartSubStep(Device, L"wddm-pool");
     // Required state must exist before the adapter starts accepting paging work.
     wddm = (BC250_WDDM*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*wddm), BC250_WDDM_TAG);
     if (wddm == NULL) { GuardLog("wddm: no pool for the adapter state"); return STATUS_INSUFFICIENT_RESOURCES; }
@@ -5252,7 +5252,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
                  (ULONG)Device->Post.TargetId, (ULONG)BC250_CHILD_UID);
     wddm->VSyncLast = KeQueryPerformanceCounter(&wddm->VSyncFrequency);
     // Production full WDDM requires its GPU VA/paging resources at admission.
-    GuardStartSubStep(L"gpu-va-layout");
+    GuardStartSubStep(Device, L"gpu-va-layout");
     // A carve-out with no room above its first 1 GiB physical boundary gets the 2 MiB layout when
     // LargePagesSmallCarveout asks for it, else no large pages. It does not get a failed start.
     WddmSettleLargePageLayout(Device, GuardLargePagesSmallCarveout());
@@ -5304,7 +5304,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
                                 "no allocation changes");
         }
     }
-    GuardStartSubStep(L"os-aperture");
+    GuardStartSubStep(Device, L"os-aperture");
     status=GartCaptureAperture(Device,&Device->WddmAperture);
     if (!NT_SUCCESS(status) && Device->WddmApertureRequest!=PAGING_APERTURE_MIN_BYTES) {
         GuardLog("wddm: GART refused a %llu MiB OS aperture (0x%08X), retrying at 256 MiB",
@@ -5316,11 +5316,11 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     GuardLog("wddm: OS aperture %llu MiB at gpu 0x%llX, PTE slice 0x%llX",
              Device->WddmAperture.bytes/PAGING_APERTURE_MIB,Device->WddmAperture.mc,Device->WddmAperture.table);
     vidmmPrepared=TRUE; // VidMmStartLayout initializes its lock even on failure.
-    GuardStartSubStep(L"vidmm-layout");
+    GuardStartSubStep(Device, L"vidmm-layout");
     status=VidMmStartLayout(Device,segmentOffset,segmentLength,BC250_WDDM_SEGMENT_VRAM,
                            tableOffset,tableLength,BC250_WDDM_SEGMENT_TABLES);
     if (!NT_SUCCESS(status)) goto Failed;
-    GuardStartSubStep(L"gpu-startup");     // startup.c names a step of its own at each phase
+    GuardStartSubStep(Device, L"gpu-startup");     // startup.c names a step of its own at each phase
     status=GpuStartupInitialize(Device,startup);
     if (!NT_SUCCESS(status)) goto Failed;
     ExFreePoolWithTag(startup,BC250_WDDM_TAG);

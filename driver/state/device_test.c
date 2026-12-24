@@ -114,11 +114,11 @@ static BOOLEAN AdapterOwnerIs(PDEVICE_OBJECT device){CHECK(device==(PDEVICE_OBJE
 static void BoardMemoryIdentityClear(BC250_DEVICE *device){CHECK(device!=NULL);++guard_calls;}
 static void GuardStage(ULONG stage){CHECK(stage>=StageStartEnter && stage<=StageStartGuardPassed);++guard_calls;}
 static void GuardLogKeepEpisode(PCWSTR episode){CHECK(!wcscmp(episode,L"start"));++guard_calls;}
-static void GuardRecordStartAttempt(void){++guard_calls;}
+static void GuardRecordStartAttempt(BC250_DEVICE *device){CHECK(device!=NULL);++guard_calls;}
 static void GuardLog(const char *message,...){CHECK(message!=NULL);++guard_calls;}
-static void GuardStartStep(PCWSTR step){CHECK(step!=NULL);++guard_calls;}
-static void GuardRecordStartFailed(NTSTATUS status){CHECK(!NT_SUCCESS(status));++guard_calls;}
-static void GuardRecordStartRefused(NTSTATUS status){CHECK(!NT_SUCCESS(status));++guard_calls;}
+static void GuardStartStep(BC250_DEVICE *device, PCWSTR step){CHECK(device!=NULL && step!=NULL);++guard_calls;}
+static void GuardRecordStartFailed(BC250_DEVICE *device, NTSTATUS status){CHECK(device!=NULL && !NT_SUCCESS(status));++guard_calls;}
+static void GuardRecordStartRefused(BC250_DEVICE *device, NTSTATUS status){CHECK(device!=NULL && !NT_SUCCESS(status));++guard_calls;}
 static BOOLEAN WddmFullTableSelected(void){return TRUE;}
 // BD-185: the EnableFullWddm one-shot is consumed only after a committed activation.
 static void WddmGateConsume(void){++gate_calls;}

@@ -86,20 +86,24 @@ typedef unsigned long long ULONGLONG;
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 // sal.h and stdlib.h are already in through <stdio.h>: take these names over rather than redefine them.
 #undef _In_
+#undef _In_opt_
 #undef _In_z_
 #undef _In_opt_z_
 #undef _Out_
 #undef _Inout_
+#undef _Inout_opt_
 #undef _Out_writes_
 #undef _Out_writes_z_
 #undef _Out_writes_to_
 #undef _Outptr_
 #undef min
 #define _In_
+#define _In_opt_
 #define _In_z_
 #define _In_opt_z_
 #define _Out_
 #define _Inout_
+#define _Inout_opt_
 #define _Out_writes_(n)
 #define _Out_writes_z_(n)
 #define _Out_writes_to_(a,b)
@@ -165,13 +169,66 @@ static ULONG GuardLogRead(ULONG From, BC250_LOG_LINE* Lines, ULONG Max, ULONG* N
 static ULONG lastStage;
 static ULONG GuardLastStage(void) { return lastStage; }
 
-// The interlocked pointer calls of the AddDevice record. This test has one thread: a hook runs a reader at each
-// exchange, which is the moment a level-zero reader on another thread can come in.
+// The interlocked pointer and synchronization calls of the StartRecord / AddDevice record. This test has one thread:
+// a hook runs a reader at each exchange, which is the moment a level-zero reader on another thread can come in.
+typedef ULONG KSPIN_LOCK;
+typedef UCHAR KIRQL;
+typedef struct { int Init; int Held; } KMUTEX;
+#define Executive 0
+#define KernelMode 0
+static unsigned recordLockAcquires, recordLockReleases, recordLockDepth, recordLockMaxDepth, recordLockBadIrql;
+static unsigned mirrorLockAcquires, mirrorLockReleases, mirrorLockDepth;
 static void (*exchangeHook)(void);
 static PVOID InterlockedExchangePointer(PVOID volatile* Target, PVOID Value)
 { PVOID old = *Target; *Target = Value; if (exchangeHook) exchangeHook(); return old; }
 static PVOID InterlockedCompareExchangePointer(PVOID volatile* Target, PVOID Exchange, PVOID Comparand)
 { PVOID old = *Target; if (old == Comparand) *Target = Exchange; return old; }
+static LONG InterlockedExchange(volatile LONG* Target, LONG Value)
+{ LONG old = *Target; *Target = Value; return old; }
+static LONG InterlockedCompareExchange(volatile LONG* Target, LONG Exchange, LONG Comparand)
+{ LONG old = *Target; if (old == Comparand) *Target = Exchange; return old; }
+static LONG InterlockedIncrement(volatile LONG* Target)
+{ LONG next = ++(*Target); if (exchangeHook) exchangeHook(); return next; }
+static int AdapterOwnerIs(void* id);
+static void YieldProcessor(void) {}
+static void KeInitializeMutex(KMUTEX* Mutex, ULONG Level) { (void)Level; Mutex->Init = 1; Mutex->Held = 0; }
+static NTSTATUS KeWaitForSingleObject(KMUTEX* Mutex, int Reason, int Mode, BOOLEAN Alertable, PVOID Timeout)
+{
+    (void)Reason; (void)Mode; (void)Alertable; (void)Timeout;
+    if (!Mutex->Init || Mutex->Held) abort();
+    if (g_Irql != PASSIVE_LEVEL) recordLockBadIrql++;
+    Mutex->Held = 1;
+    recordLockAcquires++;
+    recordLockDepth++;
+    if (recordLockDepth > recordLockMaxDepth) recordLockMaxDepth = recordLockDepth;
+    return STATUS_SUCCESS;
+}
+static LONG KeReleaseMutex(KMUTEX* Mutex, BOOLEAN Wait)
+{
+    (void)Wait;
+    if (!Mutex->Init || !Mutex->Held || recordLockDepth == 0) abort();
+    Mutex->Held = 0;
+    recordLockReleases++;
+    recordLockDepth--;
+    return 0;
+}
+static void KeAcquireSpinLock(KSPIN_LOCK* Lock, KIRQL* OldIrql)
+{
+    if (*Lock != 0 || g_Irql > DISPATCH_LEVEL) abort();
+    *Lock = 1;
+    *OldIrql = (KIRQL)g_Irql;
+    g_Irql = DISPATCH_LEVEL;
+    mirrorLockAcquires++;
+    mirrorLockDepth++;
+}
+static void KeReleaseSpinLock(KSPIN_LOCK* Lock, KIRQL OldIrql)
+{
+    if (*Lock != 1 || mirrorLockDepth == 0) abort();
+    *Lock = 0;
+    g_Irql = (int)OldIrql;
+    mirrorLockReleases++;
+    mirrorLockDepth--;
+}
 
 // ---- the registry model ---------------------------------------------------------------------------------------
 // Handle 1 is the Data key (OpenParameters), handle 2 is its StartRecord subkey. Every write is counted so a failure can be injected
@@ -303,8 +360,6 @@ static ULONG GuardReadSetting(PCWSTR Name, ULONG Default)
     return Default;
 }
 
-#include "record_actual.inc"
-
 // ---- the start path -------------------------------------------------------------------------------------------
 typedef struct { ULONG Width, Height, Pitch, ColorFormat, TargetId; LARGE_INTEGER PhysicAddress; } FAKE_POST;
 typedef struct FAKE_IF {
@@ -336,6 +391,16 @@ typedef struct _BC250_DEVICE {
     PVOID DisplayBridgeContext;
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, Started, FullWddm;
     ULONG StartInfo, DeviceInfo;
+    struct {
+        PCWSTR volatile Step;
+        PCWSTR volatile SubStep;
+        BC250_START_RESULT_STATE volatile Result;
+        NTSTATUS volatile Status;
+        ULONG volatile DisplayStart;
+        ULONG volatile LogMark;
+        UCHAR volatile LogMarked;
+        WCHAR Detail[BC250_START_DETAIL_CHARS];
+    } StartRecord;
     struct { BOOLEAN BoardAllowed; } Smu;
     FAKE_IF Dxgk;
     FAKE_POST Post;
@@ -361,6 +426,8 @@ typedef struct _BC250_DEVICE {
     LONG CommitBlankPending;
     NTSTATUS PostDisplayStopStatus;
 } BC250_DEVICE;
+
+#include "record_actual.inc"
 #define PDXGK_START_INFO ULONG*
 #define PDXGKRNL_INTERFACE FAKE_IF*
 
@@ -404,7 +471,17 @@ static int EventBefore(enum START_EVENT first, enum START_EVENT last)
     }
     return 0;
 }
-static int AdapterOwnerIs(void* id) { return id && id == ownerIdentity; }
+static void* ownerExtra[BC250_START_RECORD_SLOTS];
+static unsigned ownerExtraCount;
+static int AdapterOwnerIs(void* id)
+{
+    unsigned i;
+    if (id == NULL) return 0;
+    if (id == ownerIdentity) return 1;
+    for (i = 0; i < ownerExtraCount && i < BC250_START_RECORD_SLOTS; i++)
+        if (ownerExtra[i] == id) return 1;
+    return 0;
+}
 // State activation failures are covered by the actual state-device fixture.
 static NTSTATUS DriverStateActivateDevice(void* id) { return id ? STATUS_SUCCESS : STATUS_DEVICE_BUSY; }
 static void GuardStage(ULONG stage)
@@ -515,9 +592,9 @@ static NTSTATUS DisplayPrepareInheritedTiming(BC250_DEVICE* d)
 {
     (void)d;
     timingCalls++;
-    if (!NT_SUCCESS(timingStatus)) GuardStartDetail(L"timing 0x%08X post %ux%u otg0 ctl %08X", timingStatus, 800u, 600u, 0u);
+    if (!NT_SUCCESS(timingStatus)) GuardStartDetail(d, L"timing 0x%08X post %ux%u otg0 ctl %08X", timingStatus, 800u, 600u, 0u);
     else if (inheritedGateDetail)
-        GuardStartDetail(L"inherited source 2720x1481 pitch 10880 target 2720x1481 total 3000x1500 pixel 483326400"
+        GuardStartDetail(d, L"inherited source 2720x1481 pitch 10880 target 2720x1481 total 3000x1500 pixel 483326400"
                          L" support 00000000 pipe C00000BB valid 007FFFFF gate 14 tiling word 00000080");
     return timingStatus;
 }
@@ -591,7 +668,7 @@ static NTSTATUS PnpReadIdentity(BC250_DEVICE* d)
     if (d->Mmio != NULL || EventSeen(EVENT_MMIO)) mmioAtIdentity++;
     return identityStatus;
 }
-static NTSTATUS InventoryAdmit(const BC250_DEVICE* d)
+static NTSTATUS InventoryAdmit(BC250_DEVICE* d)
 {
     inventoryCalls++;
     if (!identityCalls) earlyInventory++;
@@ -602,8 +679,8 @@ static NTSTATUS InventoryAdmit(const BC250_DEVICE* d)
 static PCWSTR wddmSubStep;
 static NTSTATUS WddmStart(BC250_DEVICE* d)
 {
-    (void)d; gpuCalls++; visibleAtGpu = hardwareVisible; StartEvent(EVENT_GPU);
-    if (wddmSubStep) GuardStartSubStep(wddmSubStep);
+    gpuCalls++; visibleAtGpu = hardwareVisible; StartEvent(EVENT_GPU);
+    if (wddmSubStep) GuardStartSubStep(d, wddmSubStep);
     return wddmStatus;
 }
 static void ModesetStart(BC250_DEVICE* d) { (void)d; modesetCalls++; }
@@ -615,8 +692,6 @@ static void SmuMetricsStart(BC250_DEVICE* d) { (void)d; }
 static void OcTierStart(BC250_DEVICE* d) { (void)d; }
 static void DpmStart(BC250_DEVICE* d) { (void)d; }
 static void CpuStart(BC250_DEVICE* d) { (void)d; }
-static void InterlockedExchange(LONG* t, LONG v) { *t = v; }
-static LONG InterlockedCompareExchange(volatile LONG* t, LONG ex, LONG cmp) { LONG o = *t; if (o == cmp) *t = ex; return o; }
 static void ExAcquireFastMutex(int* m) { if (*m != 0) abort(); *m = 1; }
 static void ExReleaseFastMutex(int* m) { if (*m != 1) abort(); *m = 0; }
 static unsigned stops;
@@ -700,6 +775,8 @@ static void Reset(void)
     wddmSubStep = NULL; g_Irql = PASSIVE_LEVEL;
     stateReady = 1;
     ownerIdentity = &ownedPdo;
+    ownerExtraCount = 0;
+    memset(ownerExtra, 0, sizeof(ownerExtra));
     dev.PhysicalDeviceObject = &ownedPdo;
     dev.PciId = 0x13FE1002ul;
     dev.Profile = &fakeDisplayProfile;
@@ -709,7 +786,7 @@ static void Reset(void)
     iface.DeviceHandle = &iface;
     iface.DxgkCbGetDeviceInformation = GetDeviceInfo;
     iface.DxgkCbAcquirePostDisplayOwnership = AcquirePost;
-    GuardStartStep(NULL);
+    GuardStartStep(&dev, NULL);
 }
 static NTSTATUS Start(void)
 {
@@ -754,7 +831,7 @@ static int RecordIs(PCWSTR result, PCWSTR step, PCWSTR sub, ULONG status, ULONG 
     {
         BC250_START_RECORD_VIEW view;
         char word[16];
-        GuardStartRecordView(&view);
+        GuardStartRecordView(dev.PhysicalDeviceObject, &view);
         Narrow(result, word, sizeof(word));
         if (strcmp(Bc250StartResultName(view.Result), word)) return 0;
         if (view.Step ? wcscmp(view.Step, step) != 0 : wcscmp(step, L"-") != 0) return 0;
@@ -779,6 +856,31 @@ static void AddRecordReader(void)
         !(a.Result == BC250_ADD_RESULT_REFUSED && a.Status == STATUS_INSUFFICIENT_RESOURCES && a.Step &&
           !wcscmp(a.Step, L"ExAllocatePool2"))) hookMixed++;
     if (b.Result != BC250_ADD_RESULT_NONE) hookMixed++;    // B's record is being replaced: absent, never a mix
+}
+
+/* Lock-free seqlock concurrency reader for g_StartMirror: invoked at every InterlockedIncrement (odd/even)
+ * during in-place FAILED -> STARTED transition and release. At odd Seq the reader must return NONE (never a
+ * torn mix); at even Seq it must return either the complete old FAILED state, the complete new STARTED state,
+ * or NONE (after release). */
+static void* seqHookPdo;
+static unsigned seqHookReads, seqHookOddNone, seqHookComplete, seqHookTorn;
+static void StartMirrorSeqlockReader(void)
+{
+    BC250_START_RECORD_VIEW v;
+    GuardStartRecordView(seqHookPdo, &v);
+    seqHookReads++;
+    if (v.Result == BC250_START_RESULT_NONE && v.Status == 0 && v.Step == NULL && v.SubStep == NULL) {
+        seqHookOddNone++;
+    } else if (v.Result == BC250_START_RESULT_STARTED && v.Status == STATUS_SUCCESS &&
+               v.Step == NULL && v.SubStep == NULL) {
+        seqHookComplete++;
+    } else if (v.Result == BC250_START_RESULT_FAILED && v.Status == STATUS_ACCESS_DENIED &&
+               v.Step != NULL && !wcscmp(v.Step, L"WddmStart") &&
+               v.SubStep != NULL && !wcscmp(v.SubStep, L"gfx-initialize")) {
+        seqHookComplete++;
+    } else {
+        seqHookTorn++;
+    }
 }
 
 int main(void)
@@ -1239,7 +1341,7 @@ int main(void)
         watchInsideStart = 0;
         // The same record read on its own: Step "-" and no lines say the start got nowhere.
         Reset(); memcpy(vals, keep, sizeof(vals));
-        GuardRecordStartAttempt();
+        GuardRecordStartAttempt(&dev);
         CHECK(RecordIs(L"attempt", L"-", L"-", 0, 0) && Find(2, L"Log") < 0 && durable == 1);
 
         // A torn write, on the kind of machine this record is for: one value of the record cannot be written. The
@@ -1264,7 +1366,7 @@ int main(void)
         // The record in memory does not depend on the registry: it says "started" all the same.
         {
             BC250_START_RECORD_VIEW view;
-            GuardStartRecordView(&view);
+            GuardStartRecordView(dev.PhysicalDeviceObject, &view);
             CHECK(view.Result == BC250_START_RESULT_STARTED && view.Status == 0 && view.Step == NULL);
         }
         // And a failure on that hive: the step and the status are in memory, where the DDI reads them.
@@ -1272,7 +1374,7 @@ int main(void)
         CHECK(Start() == STATUS_ACCESS_DENIED);
         {
             BC250_START_RECORD_VIEW view;
-            GuardStartRecordView(&view);
+            GuardStartRecordView(dev.PhysicalDeviceObject, &view);
             CHECK(view.Result == BC250_START_RESULT_FAILED && view.Status == STATUS_ACCESS_DENIED);
             CHECK(view.Step != NULL && !wcscmp(view.Step, L"DisplayMapFramebuffer"));
         }
@@ -1306,11 +1408,19 @@ int main(void)
     }
     // Nothing is written above PASSIVE_LEVEL, and nothing before GuardInit took the Parameters path.
     Reset(); g_Irql = DISPATCH_LEVEL;
-    GuardRecordStartFailed(STATUS_ACCESS_DENIED);
-    CHECK(opens == 0 && creates == 0 && writeOps == 0 && LoggedTimes("IRQL or no Parameters path") == 1);
+    {
+        unsigned beforeAcq = recordLockAcquires;
+        GuardRecordStartFailed(&dev, STATUS_ACCESS_DENIED);
+        CHECK(opens == 0 && creates == 0 && writeOps == 0 && LoggedTimes("IRQL or no Parameters path") == 1);
+        CHECK(recordLockAcquires == beforeAcq && recordLockDepth == 0 && recordLockBadIrql == 0);
+    }
     Reset(); stateReady = 0;
-    GuardRecordStartFailed(STATUS_ACCESS_DENIED);
-    CHECK(opens == 0 && creates == 0 && writeOps == 0 && LoggedTimes("IRQL or no Parameters path") == 1);
+    {
+        unsigned beforeAcq = recordLockAcquires;
+        GuardRecordStartFailed(&dev, STATUS_ACCESS_DENIED);
+        CHECK(opens == 0 && creates == 0 && writeOps == 0 && LoggedTimes("IRQL or no Parameters path") == 1);
+        CHECK(recordLockAcquires == beforeAcq && recordLockDepth == 0);
+    }
     // A start that works answers exactly as before: no stop, two records, two flushes, nothing else.
     Reset();
     CHECK(Start() == STATUS_SUCCESS && stops == 0 && flushes == 2 && creates == 2 && closes == 4);
@@ -1335,14 +1445,14 @@ int main(void)
     {
         BC250_ADD_RECORD_VIEW view;
         BC250_START_RECORD_VIEW start, before;
-        GuardStartRecordView(&before);
+        GuardStartRecordView(dev.PhysicalDeviceObject, &before);
         CHECK(before.Result != BC250_START_RESULT_NONE);        // the starts above left a record
         GuardRecordAddDevice(&hookPdoA, L"AdapterOwnerClaim", STATUS_DEVICE_BUSY);
         GuardAddRecordView(&hookPdoA, &view);
         CHECK(view.Result == BC250_ADD_RESULT_REFUSED && view.Status == STATUS_DEVICE_BUSY && view.Step != NULL &&
               !wcscmp(view.Step, L"AdapterOwnerClaim"));
         // A refused device object (a second adapter) leaves the owner's start record as it is.
-        GuardStartRecordView(&start);
+        GuardStartRecordView(dev.PhysicalDeviceObject, &start);
         CHECK(start.Result == before.Result && start.Status == before.Status && start.Step == before.Step);
         GuardAddRecordView(&hookPdoB, &view);                   // the record of another device object
         CHECK(view.Result == BC250_ADD_RESULT_NONE && view.Status == 0 && view.Step == NULL);
@@ -1351,11 +1461,18 @@ int main(void)
         GuardRecordAddDevice(&hookPdoB, NULL, STATUS_SUCCESS);
         GuardAddRecordView(&hookPdoB, &view);
         CHECK(view.Result == BC250_ADD_RESULT_ADDED && view.Status == 0 && view.Step == NULL);
-        // An added device object owns the image from now on, and no start of it has run: the start record of an
-        // earlier device object of this image is not its record.
-        GuardStartRecordView(&start);
+        // A newly added sibling PDO has no start record yet, while the already-started owner keeps its own record.
+        GuardStartRecordView(&hookPdoB, &start);
         CHECK(start.Result == BC250_START_RESULT_NONE && start.Status == 0 && start.Step == NULL &&
               start.SubStep == NULL);
+        GuardStartRecordView(dev.PhysicalDeviceObject, &start);
+        CHECK(start.Result == before.Result && start.Status == before.Status && start.Step == before.Step);
+        // Re-adding the same PDO after a prior start clears that PDO's stale start record in memory.
+        GuardRecordAddDevice(dev.PhysicalDeviceObject, NULL, STATUS_SUCCESS);
+        GuardStartRecordView(dev.PhysicalDeviceObject, &start);
+        CHECK(start.Result == BC250_START_RESULT_NONE && start.Status == 0 && start.Step == NULL &&
+              start.SubStep == NULL);
+        GuardReleaseStartRecord(&hookPdoB);
         GuardAddRecordView(&hookPdoA, &view);                   // only the newest AddDevice has a record
         CHECK(view.Result == BC250_ADD_RESULT_NONE);
         // A reader at each exchange of the next write: never a mix of two records.
@@ -1431,6 +1548,226 @@ int main(void)
             CHECK(dev.Iommu.State == BC250_WDDM29_EXCL_ACTIVE && dev.Iommu.DomainEpoch == 1ULL &&
                   dev.Iommu.BeginCount == 1ULL && dev.IommuExclusiveBlocking == 1);
             CHECK(LoggedTimes("start: refused while IOMMU exclusive access active") == 1);
+        }
+        /* Multi-GPU per-adapter StartRecord isolation: interleaved/co-resident starts on two adapters keep
+           separate Step, SubStep, DisplayStart, Detail, LogMark, and PDO mirror slots; registry writes serialize
+           symmetrically under g_StartRecordLock; GuardReleaseStartRecord cleans only its own PDO; NULL/high-IRQL
+           inputs fail safe. */
+        {
+            static int pdoA, pdoB;
+            BC250_DEVICE devA, devB;
+            BC250_START_RECORD_VIEW viewA, viewB;
+            unsigned beforeAcq, beforeRel, linesBefore;
+            ULONG v = 0;
+
+            Reset();
+            memset(&devA, 0, sizeof(devA));
+            memset(&devB, 0, sizeof(devB));
+            devA.PhysicalDeviceObject = &pdoA;
+            devB.PhysicalDeviceObject = &pdoB;
+
+            beforeAcq = recordLockAcquires;
+            beforeRel = recordLockReleases;
+            ringTotal = 12;
+            GuardRecordAddDevice(&pdoA, NULL, STATUS_SUCCESS);
+            GuardRecordStartAttempt(&devA);
+            GuardStartStep(&devA, L"WddmStart");
+            GuardStartSubStep(&devA, L"gfx-initialize");
+            GuardStartDisplay(&devA, BC250_DISPLAY_START_INHERITED);
+            GuardStartDetail(&devA, L"adapterA detail %u", 101u);
+            GuardStartFailureMark(&devA);
+
+            /* Interleaved second adapter add + full start must not clobber adapter A's StartRecord or mirror. */
+            GuardRecordAddDevice(&pdoB, NULL, STATUS_SUCCESS);
+            GuardRecordStartAttempt(&devB);
+            GuardStartStep(&devB, L"DeviceInventory");
+            GuardStartDisplay(&devB, BC250_DISPLAY_START_NO_POST);
+            GuardStartDetail(&devB, L"adapterB detail %u", 202u);
+            ringTotal = 30;
+            /* First failure mark wins per adapter: a second mark on devA at ringTotal=30 must keep 12. */
+            GuardStartFailureMark(&devA);
+            GuardStartFailureMark(&devB);
+            GuardRecordStartStarted(&devB);
+
+            CHECK(devA.StartRecord.Step != NULL && !wcscmp(devA.StartRecord.Step, L"WddmStart"));
+            CHECK(devA.StartRecord.SubStep != NULL && !wcscmp(devA.StartRecord.SubStep, L"gfx-initialize"));
+            CHECK(devA.StartRecord.DisplayStart == BC250_DISPLAY_START_INHERITED);
+            CHECK(!wcscmp(devA.StartRecord.Detail, L"adapterA detail 101"));
+            CHECK(devA.StartRecord.LogMarked == 1u && devA.StartRecord.LogMark == 12u);
+
+            GuardStartRecordView(&pdoA, &viewA);
+            GuardStartRecordView(&pdoB, &viewB);
+            CHECK(viewA.Result == BC250_START_RESULT_ATTEMPT && viewA.DisplayStart == BC250_DISPLAY_START_INHERITED &&
+                  viewA.Step != NULL && !wcscmp(viewA.Step, L"WddmStart") &&
+                  viewA.SubStep != NULL && !wcscmp(viewA.SubStep, L"gfx-initialize"));
+            CHECK(viewB.Result == BC250_START_RESULT_STARTED && viewB.DisplayStart == BC250_DISPLAY_START_NO_POST &&
+                  viewB.Step == NULL && viewB.SubStep == NULL);
+
+            /* Finishing adapter A writes A's own step, sub-step, detail, display state, and 12-line mark (not B's 30). */
+            lastStage = StageStartFailed;
+            GuardRecordStartFailed(&devA, STATUS_ACCESS_DENIED);
+            CHECK(Str(L"Result") != NULL && !wcscmp(Str(L"Result"), L"failed"));
+            CHECK(Str(L"Step") != NULL && !wcscmp(Str(L"Step"), L"WddmStart"));
+            CHECK(Str(L"SubStep") != NULL && !wcscmp(Str(L"SubStep"), L"gfx-initialize"));
+            CHECK(Str(L"Detail") != NULL && !wcscmp(Str(L"Detail"), L"adapterA detail 101"));
+            CHECK(Dword(L"DisplayStart", &v) && v == BC250_DISPLAY_START_INHERITED);
+            linesBefore = LogLines(NULL);
+            CHECK(linesBefore == 12u);
+
+            /* Both PDO mirror views remain isolated after A fails. */
+            GuardStartRecordView(&pdoA, &viewA);
+            GuardStartRecordView(&pdoB, &viewB);
+            CHECK(viewA.Result == BC250_START_RESULT_FAILED && viewA.Status == STATUS_ACCESS_DENIED &&
+                  viewA.Step != NULL && !wcscmp(viewA.Step, L"WddmStart"));
+            CHECK(viewB.Result == BC250_START_RESULT_STARTED && viewB.Status == STATUS_SUCCESS && viewB.Step == NULL);
+
+            /* Release removes only pdoA from mirror; pdoB remains intact. */
+            GuardReleaseStartRecord(&pdoA);
+            GuardStartRecordView(&pdoA, &viewA);
+            GuardStartRecordView(&pdoB, &viewB);
+            CHECK(viewA.Result == BC250_START_RESULT_NONE && viewA.Step == NULL);
+            CHECK(viewB.Result == BC250_START_RESULT_STARTED && viewB.DisplayStart == BC250_DISPLAY_START_NO_POST);
+            GuardReleaseStartRecord(&pdoB);
+            GuardStartRecordView(&pdoB, &viewB);
+            CHECK(viewB.Result == BC250_START_RESULT_NONE);
+
+            /* Registry lock acquired & released symmetrically on every StartRecordWrite (4 writes above). */
+            CHECK(recordLockAcquires == beforeAcq + 4u && recordLockReleases == beforeRel + 4u &&
+                  recordLockDepth == 0u && recordLockMaxDepth == 1u && recordLockBadIrql == 0u &&
+                  mirrorLockDepth == 0u);
+
+            /* NULL and raised-IRQL safety on all StartRecord entry points. */
+            GuardStartStep(NULL, L"Ignored");
+            GuardStartSubStep(NULL, L"Ignored");
+            GuardStartFailureMark(NULL);
+            GuardStartDisplay(NULL, BC250_DISPLAY_START_INHERITED);
+            GuardStartDetail(NULL, L"ignored %u", 1u);
+            GuardStartDetail(&devA, NULL);
+            GuardRecordStartAttempt(NULL);
+            GuardRecordStartRefused(NULL, STATUS_DEVICE_BUSY);
+            GuardRecordStartFailed(NULL, STATUS_ACCESS_DENIED);
+            GuardRecordStartStarted(NULL);
+            GuardStartRecordView(NULL, &viewA);
+            CHECK(viewA.Result == BC250_START_RESULT_NONE);
+            GuardStartRecordView(&pdoA, NULL);
+            GuardReleaseStartRecord(NULL);
+            g_Irql = DISPATCH_LEVEL + 1;
+            GuardStartStep(&devA, L"HighIrqlStep");
+            GuardStartSubStep(&devA, L"HighIrqlSub");
+            GuardStartDisplay(&devA, BC250_DISPLAY_START_NO_POST);
+            GuardReleaseStartRecord(&pdoA);
+            g_Irql = PASSIVE_LEVEL;
+            CHECK(devA.StartRecord.Step != NULL && !wcscmp(devA.StartRecord.Step, L"HighIrqlStep") &&
+                  devA.StartRecord.SubStep != NULL && !wcscmp(devA.StartRecord.SubStep, L"HighIrqlSub") &&
+                  devA.StartRecord.DisplayStart == BC250_DISPLAY_START_NO_POST && mirrorLockDepth == 0u);
+            /* Device != NULL with PhysicalDeviceObject == NULL updates Device->StartRecord safely with zero mirror publish. */
+            {
+                BC250_DEVICE devNullPdo;
+                memset(&devNullPdo, 0, sizeof(devNullPdo));
+                GuardRecordStartAttempt(&devNullPdo);
+                GuardStartStep(&devNullPdo, L"DeviceResources");
+                GuardRecordStartFailed(&devNullPdo, STATUS_DEVICE_CONFIGURATION_ERROR);
+                CHECK(devNullPdo.StartRecord.Result == Bc250StartResultFailed &&
+                      devNullPdo.StartRecord.Status == STATUS_DEVICE_CONFIGURATION_ERROR &&
+                      devNullPdo.StartRecord.Step != NULL && !wcscmp(devNullPdo.StartRecord.Step, L"DeviceResources") &&
+                      mirrorLockDepth == 0u);
+            }
+
+            /* Seqlock concurrency proof: level-zero reader invoked at every InterlockedIncrement (odd/even)
+               during in-place FAILED -> STARTED transition and release must never observe a torn mix. */
+            {
+                static int seqPdo;
+                BC250_DEVICE seqDev;
+                BC250_START_RECORD_VIEW snap;
+
+                memset(&seqDev, 0, sizeof(seqDev));
+                seqDev.PhysicalDeviceObject = &seqPdo;
+                GuardRecordStartAttempt(&seqDev);
+                GuardStartStep(&seqDev, L"WddmStart");
+                GuardStartSubStep(&seqDev, L"gfx-initialize");
+                GuardRecordStartFailed(&seqDev, STATUS_ACCESS_DENIED);
+                GuardStartRecordView(&seqPdo, &snap);
+                CHECK(snap.Result == BC250_START_RESULT_FAILED && snap.Status == STATUS_ACCESS_DENIED &&
+                      snap.Step != NULL && !wcscmp(snap.Step, L"WddmStart"));
+
+                seqHookPdo = &seqPdo;
+                seqHookReads = seqHookOddNone = seqHookComplete = seqHookTorn = 0;
+                exchangeHook = StartMirrorSeqlockReader;
+                GuardRecordStartStarted(&seqDev);
+                GuardReleaseStartRecord(&seqPdo);
+                exchangeHook = NULL;
+                /* 2 increments on Started (odd->NONE, even->STARTED) + 2 on Release (odd->NONE, even->NONE). */
+                CHECK(seqHookReads == 4u && seqHookOddNone == 3u && seqHookComplete == 1u && seqHookTorn == 0u);
+            }
+
+            /* 8-slot mirror saturation & ownership-aware eviction:
+               - 7 owned PDOs + 1 unowned/stale PDO fill all 8 slots.
+               - A 9th PDO reclaims the unowned slot first without evicting any of the 7 live owned PDOs.
+               - AddDevice on a 10th PDO never evicts or consumes any slot.
+               - When all 8 slots hold live owned PDOs, a 9th PDO falls back to round-robin leaving the other 7 intact. */
+            {
+                static int slotPdos[BC250_START_RECORD_SLOTS + 2];
+                BC250_DEVICE slotDevs[BC250_START_RECORD_SLOTS + 2];
+                BC250_START_RECORD_VIEW sv;
+                unsigned k, liveKept = 0;
+
+                Reset();
+                /* Release default dev slot if present so all 8 slots start clean. */
+                GuardReleaseStartRecord(&ownedPdo);
+                memset(slotDevs, 0, sizeof(slotDevs));
+                for (k = 0; k < BC250_START_RECORD_SLOTS + 2; k++)
+                    slotDevs[k].PhysicalDeviceObject = &slotPdos[k];
+
+                /* Mark slots 0..6 as live owned; slot 7 is unowned/stale. */
+                ownerExtraCount = BC250_START_RECORD_SLOTS - 1;
+                for (k = 0; k < ownerExtraCount; k++) ownerExtra[k] = &slotPdos[k];
+                for (k = 0; k < BC250_START_RECORD_SLOTS; k++) {
+                    trace[0] = 0;
+                    GuardRecordStartAttempt(&slotDevs[k]);
+                    GuardRecordStartStarted(&slotDevs[k]);
+                }
+                /* Publish 9th PDO (index 8, live owned): must reclaim unowned slot 7, keeping all 0..6 intact! */
+                ownerExtra[ownerExtraCount++] = &slotPdos[8];
+                trace[0] = 0;
+                GuardRecordStartAttempt(&slotDevs[8]);
+                GuardRecordStartStarted(&slotDevs[8]);
+                for (k = 0; k < BC250_START_RECORD_SLOTS - 1; k++) {
+                    GuardStartRecordView(&slotPdos[k], &sv);
+                    CHECK(sv.Result == BC250_START_RESULT_STARTED);
+                }
+                GuardStartRecordView(&slotPdos[7], &sv);
+                CHECK(sv.Result == BC250_START_RESULT_NONE);
+                GuardStartRecordView(&slotPdos[8], &sv);
+                CHECK(sv.Result == BC250_START_RESULT_STARTED);
+
+                /* Successful AddDevice for a 10th PDO (index 9) must NOT evict any of the 8 active slots! */
+                GuardRecordAddDevice(&slotPdos[9], NULL, STATUS_SUCCESS);
+                GuardStartRecordView(&slotPdos[9], &sv);
+                CHECK(sv.Result == BC250_START_RESULT_NONE);
+                for (k = 0; k < BC250_START_RECORD_SLOTS - 1; k++) {
+                    GuardStartRecordView(&slotPdos[k], &sv);
+                    CHECK(sv.Result == BC250_START_RESULT_STARTED);
+                }
+                GuardStartRecordView(&slotPdos[8], &sv);
+                CHECK(sv.Result == BC250_START_RESULT_STARTED);
+
+                /* Now publish 10th PDO when all 8 slots are live owned: round-robin evicts 1, keeping 7 + new one intact. */
+                trace[0] = 0;
+                GuardRecordStartAttempt(&slotDevs[9]);
+                GuardRecordStartStarted(&slotDevs[9]);
+                GuardStartRecordView(&slotPdos[9], &sv);
+                CHECK(sv.Result == BC250_START_RESULT_STARTED);
+                for (k = 0; k < BC250_START_RECORD_SLOTS - 1; k++) {
+                    GuardStartRecordView(&slotPdos[k], &sv);
+                    if (sv.Result == BC250_START_RESULT_STARTED) liveKept++;
+                }
+                GuardStartRecordView(&slotPdos[8], &sv);
+                if (sv.Result == BC250_START_RESULT_STARTED) liveKept++;
+                CHECK(liveKept == BC250_START_RECORD_SLOTS - 1);
+
+                for (k = 0; k < BC250_START_RECORD_SLOTS + 2; k++) GuardReleaseStartRecord(&slotPdos[k]);
+                ownerExtraCount = 0;
+            }
         }
     }
 

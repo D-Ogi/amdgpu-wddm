@@ -201,10 +201,10 @@ static void GuardLogKeepEpisode(PCWSTR label) { if (!wcscmp(label, L"start")) ep
  * record that opened the key would change every opens/writes/flushes/closes count below. */
 static unsigned records, recordAttempts, recordRefusals, recordFailures;
 static PCWSTR recordStep;
-static void GuardStartStep(PCWSTR step) { recordStep = step; }
-static void GuardRecordStartAttempt(void) { records++; recordAttempts++; recordStep = NULL; }
-static void GuardRecordStartRefused(NTSTATUS s) { (void)s; records++; recordRefusals++; }
-static void GuardRecordStartFailed(NTSTATUS s) { (void)s; records++; recordFailures++; }
+static void GuardStartStep(BC250_DEVICE* d, PCWSTR step) { (void)d; recordStep = step; }
+static void GuardRecordStartAttempt(BC250_DEVICE* d) { (void)d; records++; recordAttempts++; recordStep = NULL; }
+static void GuardRecordStartRefused(BC250_DEVICE* d, NTSTATUS s) { (void)d; (void)s; records++; recordRefusals++; }
+static void GuardRecordStartFailed(BC250_DEVICE* d, NTSTATUS s) { (void)d; (void)s; records++; recordFailures++; }
 #include "guard_actual.inc"
 #include "release_actual.inc"
 #include "stage_actual.inc"

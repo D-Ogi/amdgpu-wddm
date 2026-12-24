@@ -1532,6 +1532,11 @@
         "host"
       ]
     },
+    "diag-collect-ignore-device-start-record": {
+      "inputs": [
+        "host"
+      ]
+    },
     "start-record-no-memory-record": {
       "inputs": [
         "host"
@@ -1543,6 +1548,16 @@
       ]
     },
     "start-record-keep-start-at-add": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-no-record-lock": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "start-record-mirror-ignore-pdo": {
       "inputs": [
         "host"
       ]

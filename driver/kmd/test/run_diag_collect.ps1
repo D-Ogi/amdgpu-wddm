@@ -9,14 +9,17 @@
 # diag_collect.c by text, as they are, and builds them into the test. The kernel compile of the file itself is
 # the build's (driver\kmd\build.ps1); this test holds its decisions.
 #
-# The negative control must make the test fail:
-#   -NoOwnerCheck  tier 2 for any device object whose block names it, owner or not: a device object that does not
-#                  own the image reads the device block and gets the owner's state (the design, "Locking").
+# The negative controls must make the test fail:
+#   -NoOwnerCheck             tier 2 for any device object whose block names it, owner or not: a device object that
+#                             does not own the image reads the device block and gets the owner's state.
+#   -IgnoreDeviceStartRecord  DiagSnapshot passes NULL PDO into both GuardStartRecordView fallback calls (NULL
+#                             hAdapter and mismatched hAdapter): PDO-keyed STARTDEVICE fallback tests must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\diag-collect",
       [string]$Kits="$Root\toolchain\nuget",
       [string]$KitVersion='10.0.26100.0',
-      [switch]$NoOwnerCheck)
+      [switch]$NoOwnerCheck,
+      [switch]$IgnoreDeviceStartRecord)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $kmd=Join-Path $repo 'driver\kmd'
@@ -51,6 +54,12 @@ if ($NoOwnerCheck) {
     $live='Snapshot->Owner == BC250_DIAG_OWNER_CURRENT && device->PhysicalDeviceObject == PhysicalDeviceObject'
     if (!$actual.Contains($live)) { throw 'negative control: the tier-2 admission moved in diag_collect.c' }
     $actual=$actual.Replace($live,'device->PhysicalDeviceObject == PhysicalDeviceObject')
+}
+if ($IgnoreDeviceStartRecord) {
+    $live='GuardStartRecordView(PhysicalDeviceObject, &Snapshot->Start);'
+    $count=([regex]::Matches($actual,[regex]::Escape($live))).Count
+    if ($count -ne 2) { throw "negative control: expected 2 PDO-keyed GuardStartRecordView calls in diag_collect.c, found $count" }
+    $actual=$actual.Replace($live,'GuardStartRecordView(NULL, &Snapshot->Start);')
 }
 $template=Get-Content (Join-Path $PSScriptRoot 'diag_collect_test.c') -Raw
 if (!$template.Contains('/* ACTUAL_COLLECT */')) { throw 'diag_collect_test.c has no ACTUAL_COLLECT mark' }

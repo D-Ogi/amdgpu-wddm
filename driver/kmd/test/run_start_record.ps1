@@ -41,6 +41,9 @@
 #                      programs them with wrong addresses: the inventory cases must fail.
 #   -NoRenderOnlyDisplaySkip  Render-only (DisplayBackend == NONE) takes UEFI POST display ownership and runs DCN 2.01
 #                             startup blanking/connector steps: the render-only cases must fail.
+#   -NoRecordLock             StartRecordWrite drops g_StartRecordLock acquisition/release: the lock checks must fail.
+#   -MirrorIgnorePdo          GuardStartRecordView ignores PhysicalDeviceObject and returns the first non-NULL slot:
+#                             the multi-adapter mirror isolation checks must fail.
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
       [string]$Out="$Root\scratch\build\startrecord",
       [string]$Repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path,
@@ -48,7 +51,8 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
       [switch]$LogAfterCleanup,[switch]$NoInitialBlank,[switch]$NoFinalBlank,
       [switch]$KeepStopVisibilityHold,[switch]$NoColdReserveCheck,[switch]$NoChildBegin,[switch]$NoStartOutput,
       [switch]$NoMemoryRecord,[switch]$AddIdentityFirst,[switch]$KeepStartAtAdd,[switch]$NoIdentityCheck,
-      [switch]$NoResourceCheck,[switch]$NoInventoryCheck,[switch]$NoRenderOnlyDisplaySkip)
+      [switch]$NoResourceCheck,[switch]$NoInventoryCheck,[switch]$NoRenderOnlyDisplaySkip,
+      [switch]$NoRecordLock,[switch]$MirrorIgnorePdo)
 $ErrorActionPreference='Stop'
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $env:TEMP | Out-Null
@@ -64,16 +68,17 @@ if ($first -lt 0 -or $last -lt $first) {
 /* No BD-122 section in this tree. The entry points exist so the test can run and report what is absent. Every
    function the test or the extracted Bc250StartDevice calls has to be here, or the control fails to build instead
    of reporting what the base tree does not do. */
-void GuardStartStep(PCWSTR Step){(void)Step;}
-void GuardStartSubStep(PCWSTR SubStep){(void)SubStep;}
-void GuardStartDetail(PCWSTR Format, ...){(void)Format;}
-void GuardStartFailureMark(void){}
-void GuardRecordStartAttempt(void){}
-void GuardRecordStartRefused(NTSTATUS Status){(void)Status;}
-void GuardRecordStartFailed(NTSTATUS Status){(void)Status;}
-void GuardRecordStartStarted(void){}
-void GuardStartDisplay(ULONG State){(void)State;}
-void GuardStartRecordView(BC250_START_RECORD_VIEW* View){memset(View,0,sizeof(*View));}
+void GuardStartStep(BC250_DEVICE* Device, PCWSTR Step){(void)Device;(void)Step;}
+void GuardStartSubStep(BC250_DEVICE* Device, PCWSTR SubStep){(void)Device;(void)SubStep;}
+void GuardStartDetail(BC250_DEVICE* Device, PCWSTR Format, ...){(void)Device;(void)Format;}
+void GuardStartFailureMark(BC250_DEVICE* Device){(void)Device;}
+void GuardRecordStartAttempt(BC250_DEVICE* Device){(void)Device;}
+void GuardRecordStartRefused(BC250_DEVICE* Device, NTSTATUS Status){(void)Device;(void)Status;}
+void GuardRecordStartFailed(BC250_DEVICE* Device, NTSTATUS Status){(void)Device;(void)Status;}
+void GuardRecordStartStarted(BC250_DEVICE* Device){(void)Device;}
+void GuardStartDisplay(BC250_DEVICE* Device, ULONG State){(void)Device;(void)State;}
+void GuardStartRecordView(PVOID Pdo, BC250_START_RECORD_VIEW* View){(void)Pdo;memset(View,0,sizeof(*View));}
+void GuardReleaseStartRecord(PVOID Pdo){(void)Pdo;}
 void GuardRecordAddDevice(PVOID Pdo, PCWSTR Step, NTSTATUS Status){(void)Pdo;(void)Step;(void)Status;}
 void GuardAddRecordView(PVOID Pdo, BC250_ADD_RECORD_VIEW* View){(void)Pdo;memset(View,0,sizeof(*View));}
 '@
@@ -87,25 +92,29 @@ void GuardAddRecordView(PVOID Pdo, BC250_ADD_RECORD_VIEW* View){(void)Pdo;memset
         $code=$code.Replace('if (KeGetCurrentIrql() != PASSIVE_LEVEL || !DriverStateReady()) {',
                             'if (!DriverStateReady()) {')
     }
+    function Set-ExactMutation([string]$Text,[string]$Live,[string]$Dead,[int]$Expected,[string]$What) {
+        $count = ([regex]::Matches($Text, [regex]::Escape($Live))).Count
+        if ($count -ne $Expected) { throw "negative control ($What): expected $Expected occurrence(s), found $count" }
+        return $Text.Replace($Live, $Dead)
+    }
     if ($LogAfterCleanup) {
-        $mark='ULONG mark = g_StartLogMark;'
-        if (!$code.Contains($mark)) { throw 'guard.c does not read g_StartLogMark into the record write' }
-        $code=$code.Replace($mark,'ULONG mark = 0;')
+        $code = Set-ExactMutation $code 'ULONG mark = Device->StartRecord.LogMark;' 'ULONG mark = 0;' 1 'LogAfterCleanup'
     }
     if ($NoMemoryRecord) {
-        $set='    g_StartResult = BC250_START_RESULT_FAILED;'
-        if (!$code.Contains($set)) { throw 'guard.c does not keep the failed result in memory' }
-        $code=$code.Replace($set,'')
+        $code = Set-ExactMutation $code '    Device->StartRecord.Result = Bc250StartResultFailed;' '' 1 'NoMemoryRecord'
     }
     if ($AddIdentityFirst) {
-        $clear='    (void)InterlockedExchangePointer(&g_AddDevice, NULL);'
-        if (!$code.Contains($clear)) { throw 'guard.c does not clear the AddDevice identity first' }
-        $code=$code.Replace($clear,'    (void)InterlockedExchangePointer(&g_AddDevice, PhysicalDeviceObject);')
+        $code = Set-ExactMutation $code '    (void)InterlockedExchangePointer(&g_AddDevice, NULL);' '    (void)InterlockedExchangePointer(&g_AddDevice, PhysicalDeviceObject);' 1 'AddIdentityFirst'
     }
     if ($KeepStartAtAdd) {
-        $reset='        g_StartResult = BC250_START_RESULT_NONE;'
-        if (!$code.Contains($reset)) { throw 'guard.c does not clear the start record at an added device object' }
-        $code=$code.Replace($reset,'')
+        $code = Set-ExactMutation $code '    if (NT_SUCCESS(Status)) GuardReleaseStartRecord(PhysicalDeviceObject);' '' 1 'KeepStartAtAdd'
+    }
+    if ($NoRecordLock) {
+        $code = Set-ExactMutation $code '    StartRecordLockAcquire();' '' 1 'NoRecordLock acquire'
+        $code = Set-ExactMutation $code 'StartRecordLockRelease();' '' 3 'NoRecordLock release'
+    }
+    if ($MirrorIgnorePdo) {
+        $code = Set-ExactMutation $code '            if (pdo != PhysicalDeviceObject) continue;' '            if (pdo == NULL) continue;' 1 'MirrorIgnorePdo'
     }
 }
 [IO.File]::WriteAllText((Join-Path $Out 'record_actual.inc'),$code)
@@ -119,7 +128,7 @@ $pnp=$source.Substring($first,$last-$first)
 foreach($mutation in @(@{Enabled=$NoInitialBlank;Step='StartDisplayBlank';Call='DcnBeginStartVisibility\(device,\s*&displayBlankOwned\)'},
                        @{Enabled=$NoFinalBlank;Step='StartDisplayBlankConfirm';Call='DcnSetVisibility\(device,\s*FALSE\)'})) {
     if(!$mutation.Enabled){continue}
-    $step='GuardStartStep(L"'+$mutation.Step+'");'
+    $step='GuardStartStep(device, L"'+$mutation.Step+'");'
     $at=$pnp.IndexOf($step)
     if($at -lt 0){throw "pnp.c has no $step for the blanking control"}
     $call=[regex]::Match($pnp.Substring($at),'status\s*=\s*'+$mutation.Call+';')
@@ -128,14 +137,14 @@ foreach($mutation in @(@{Enabled=$NoInitialBlank;Step='StartDisplayBlank';Call='
     $pnp=$pnp.Remove($at,$call.Length).Insert($at,'status=STATUS_SUCCESS; /* negative control */')
 }
 if ($NoAttemptRecord) {
-    if ($pnp -notmatch '(?m)^\s*GuardRecordStartAttempt\(\);') { throw 'pnp.c has no GuardRecordStartAttempt call to drop' }
-    $pnp=$pnp -replace '(?m)^\s*GuardRecordStartAttempt\(\);',''
+    if ($pnp -notmatch '(?m)^\s*GuardRecordStartAttempt\(device\);') { throw 'pnp.c has no GuardRecordStartAttempt call to drop' }
+    $pnp=$pnp -replace '(?m)^\s*GuardRecordStartAttempt\(device\);',''
 }
 if ($RecordBeforeCleanup) {
-    if ($pnp -notmatch '(?m)^\s*GuardRecordStartFailed\(status\);') { throw 'pnp.c has no GuardRecordStartFailed(status) call to move' }
-    $pnp=$pnp -replace '(?m)^\s*GuardRecordStartFailed\(status\);',''
-    $pnp=$pnp.Replace("failed:`n","failed:`n    GuardRecordStartFailed(status);`n")
-    $pnp=$pnp.Replace("failed:`r`n","failed:`r`n    GuardRecordStartFailed(status);`r`n")
+    if ($pnp -notmatch '(?m)^\s*GuardRecordStartFailed\(device, status\);') { throw 'pnp.c has no GuardRecordStartFailed(device, status) call to move' }
+    $pnp=$pnp -replace '(?m)^\s*GuardRecordStartFailed\(device, status\);',''
+    $pnp=$pnp.Replace("failed:`n","failed:`n    GuardRecordStartFailed(device, status);`n")
+    $pnp=$pnp.Replace("failed:`r`n","failed:`r`n    GuardRecordStartFailed(device, status);`r`n")
 }
 if ($NoColdReserveCheck) {
     $check='status = VramFirmwareRangeBelowTop(device, topReserved);'

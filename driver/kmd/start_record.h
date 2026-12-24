@@ -1,13 +1,13 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
-/* start_record.h - the start record and the AddDevice record of guard.c (BD-122 section), as a level-zero caller
- * reads them in memory.
+/* start_record.h - the per-adapter start record and the AddDevice record of guard.c (BD-122 section), as a
+ * level-zero caller reads them in memory.
  *
- * guard.c writes the start record into the registry (StartRecord, read by the installation's tools) and keeps the
- * same result, status, step names and display start in image statics. DxgkDdiCollectDiagnosticInfo
- * (diag_collect.c, docs/design/collect-diagnostic-info.md) reads those statics on any thread, with no lock. So does
- * the AddDevice record, which exists only in memory: dxgkrnl asks for the reason of a failed AddDevice through the
- * same DDI.
+ * guard.c writes the start record into the registry (StartRecord, read by the installation's tools) and keeps
+ * each adapter's own result, status, step names, display start, failure mark, and detail in BC250_DEVICE.StartRecord,
+ * plus a bounded lock-free PDO-keyed mirror for level-zero DxgkDdiCollectDiagnosticInfo calls with hAdapter == NULL
+ * (diag_collect.c, docs/design/collect-diagnostic-info.md). So does the AddDevice record, which exists only in
+ * memory: dxgkrnl asks for the reason of a failed AddDevice through the same DDI.
  *
  * Plain C with no WDK types, so that the builder (diag_info.c) and the host tests include it as it is. A step name
  * is a pointer to a UTF-16 literal of the driver image: in C, the wchar_t of MSVC and the WCHAR of the WDK are
@@ -23,6 +23,17 @@
 #define BC250_START_RESULT_STARTED  2u      /* "started" */
 #define BC250_START_RESULT_FAILED   3u      /* "failed": a step of Bc250StartDevice failed (stage 91) */
 #define BC250_START_RESULT_GUARD    4u      /* "guard": the boot-loop guard refused the start (stage 90) */
+
+#define BC250_START_DETAIL_CHARS    320u
+#define BC250_START_RECORD_SLOTS    8u      /* matches BC250_ADAPTER_OWNER_SLOTS */
+
+typedef enum BC250_START_RESULT_STATE {
+    Bc250StartResultNone    = BC250_START_RESULT_NONE,
+    Bc250StartResultAttempt = BC250_START_RESULT_ATTEMPT,
+    Bc250StartResultStarted = BC250_START_RESULT_STARTED,
+    Bc250StartResultFailed  = BC250_START_RESULT_FAILED,
+    Bc250StartResultGuard   = BC250_START_RESULT_GUARD
+} BC250_START_RESULT_STATE;
 
 /* The AddDevice record. NONE: the record does not name the device object that the caller asked about. */
 #define BC250_ADD_RESULT_NONE       0u
