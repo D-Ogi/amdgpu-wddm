@@ -62,8 +62,10 @@ static long MmioAzRead(void* Context, unsigned long Offset, unsigned long* Value
     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
 
     *Value = 0;
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250AzReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
 }
@@ -72,8 +74,10 @@ static long MmioAzWrite(void* Context, unsigned long Offset, unsigned long Value
 {
     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
 
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
 }
@@ -274,21 +278,27 @@ static void StartCore(_Inout_ BC250_DEVICE* Device, BOOLEAN Resume)
     BC250_DPAUDIO* audio = &Device->DpAudio;
     DPAUDIO_START* start;
     BC250_AZ_IO io;
-    ULONG enable = GuardReadSetting(DPAUDIO_SETTING_ENABLE, 1);
-    ULONG endpointSwitch = GuardReadSetting(DPAUDIO_SETTING_ENDPOINT, 1);
-    ULONG streamSwitch = GuardReadSetting(DPAUDIO_SETTING_STREAM, 1);
-    ULONG containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
+    ULONG enable, endpointSwitch, streamSwitch, containerSwitch;
     ULONGLONG portId = 0;
     ULONG osManufacturer = 0, osProduct = 0, identityDiffers = 0;
     ULONG hdmiClock = 0;
     BOOLEAN hdmiSink = FALSE;
     BOOLEAN bridgeAudioEnable = FALSE;
-    BOOLEAN tmds=Device->InheritedTmds, dynamic=ConnectorIsEnabled(Device);
+    BOOLEAN tmds, dynamic;
     BOOLEAN linkReady=TRUE;
     BC250_CONNECTOR_SNAPSHOT* snapshot=NULL;
     const BC250_EDID_INFO* edid;
-    D3DKMDT_VIDEO_SIGNAL_INFO signal=Device->InheritedSignal;
+    D3DKMDT_VIDEO_SIGNAL_INFO signal;
     KIRQL irql;
+
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return;
+    enable = GuardReadSetting(DPAUDIO_SETTING_ENABLE, 1);
+    endpointSwitch = GuardReadSetting(DPAUDIO_SETTING_ENDPOINT, 1);
+    streamSwitch = GuardReadSetting(DPAUDIO_SETTING_STREAM, 1);
+    containerSwitch = GuardReadSetting(DPAUDIO_SETTING_CONTAINER, 1);
+    tmds = Device->InheritedTmds;
+    dynamic = ConnectorIsEnabled(Device);
+    signal = Device->InheritedSignal;
 
     // From pool: the observation alone is 270 bytes, and a start already runs deep in dxgkrnl's stack (M104).
     start = (DPAUDIO_START*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*start), BC250_TAG);
@@ -660,7 +670,8 @@ void DpAudioRequest(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_DPAUDIO* 
     }
     Data->Flags = Device->Mmio != NULL ? BC250_ESCAPE_FLAG_MMIO_MAPPED : 0;
     if (op == BC250_DPAUDIO_OP_OBSERVE) {
-        if (Device->Mmio == NULL) status = STATUS_DEVICE_NOT_READY;
+        if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) status = STATUS_NOT_SUPPORTED;
+        else if (Device->Mmio == NULL) status = STATUS_DEVICE_NOT_READY;
         else {
             obs = (BC250_DPAUDIO_OBSERVATION*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*obs), BC250_TAG);
             if (obs == NULL) status = STATUS_INSUFFICIENT_RESOURCES;

@@ -98,6 +98,11 @@ NTSTATUS VramStart(_Inout_ BC250_DEVICE* Device)
     Device->Bar0Physical.QuadPart = 0;
     Device->Bar0Length = 0;
     if (GuardReadSetting(L"EnableVram", 0) != 1 || Device->Mmio == NULL) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile))
+    {
+        GuardLog("vram: Cyan Skillfish probe skipped on non-GC10.1.3 profile");
+        return STATUS_SUCCESS;
+    }
 
     status = MmioRead(Device, BC250_REG_GC_GCMC_VM_FB_OFFSET, &offset);
     if (NT_SUCCESS(status)) status = MmioRead(Device, BC250_REG_GC_GCMC_VM_FB_LOCATION_BASE, &base);

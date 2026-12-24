@@ -1390,8 +1390,10 @@ static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Valu
 {
     BC250_DEVICE* device=Context;
     *Value=0;
+    if (device==NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (!device->Mmio) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul)!=0ul || Offset>=device->MmioLength || !Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
     *Value=READ_REGISTER_ULONG(device->Mmio+Offset/sizeof(ULONG));
     return STATUS_SUCCESS;
 }
@@ -1399,8 +1401,10 @@ static long RuntimeRead(void* Context, unsigned long Offset, unsigned long* Valu
 static long RuntimeWrite(void* Context, unsigned long Offset, unsigned long Value)
 {
     BC250_DEVICE* device=Context;
+    if (device==NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (!device->Mmio || !device->DcnWriteEnabled) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250DispWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul)!=0ul || Offset>=device->MmioLength || !Bc250DispWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG(device->Mmio+Offset/sizeof(ULONG),Value);
     return STATUS_SUCCESS;
 }
@@ -2667,7 +2671,7 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
     {
         if (i == FifoStatus && (!(valid & (1u << FeCntl)) || !(v[FeCntl] & DIG0_DIG_FE_CNTL__DIG_SYMCLK_FE_ON_MASK)))
             continue;
-        if (!Bc250DispReadAllowed(offsets[i])) continue;
+        if (offsets[i] >= Device->MmioLength || !Bc250DispReadAllowed(offsets[i])) continue;
         v[i] = READ_REGISTER_ULONG(&Device->Mmio[offsets[i] / sizeof(ULONG)]);
         valid |= 1u << i;
     }

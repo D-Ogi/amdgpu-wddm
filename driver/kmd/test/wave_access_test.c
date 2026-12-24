@@ -12,6 +12,7 @@ typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
 #define BC250_REGS_WITH_TABLES
 #include "regs.generated.h"
 #include "gc_10_1_0_sh_mask.h"
+#include "device_profile.h"
 
 typedef int NTSTATUS, BOOLEAN;
 typedef long LONG;
@@ -38,6 +39,7 @@ typedef struct { long long QuadPart; } LARGE_INTEGER;
 #define STATUS_MOCK_GART (-7)
 #define STATUS_INVALID_PARAMETER (-8)
 #define STATUS_INSUFFICIENT_RESOURCES (-9)
+#define STATUS_NOT_SUPPORTED (-10)
 #define NT_SUCCESS(s) ((s) >= 0)
 #define BC250_KMD_VERSION 0x00070100u
 #define BC250_GFX_STAGE_INTERRUPTS 8u
@@ -49,6 +51,7 @@ typedef struct BC250_GFX {
 } BC250_GFX;
 typedef struct BC250_DEVICE {
     int Started;
+    const BC250_DEVICE_PROFILE* Profile;
     void* Gfx;
     void* GpuMem;
     volatile LONG RetainedPowerPhase;
@@ -469,12 +472,23 @@ static void test_sampling_admission(void)
 
 static void test_global_write_filter(void)
 {
+    static const BC250_DEVICE_PROFILE gc1013 = { 0x1002u, 0x13FEu, "Cyan Skillfish", NULL, BC250_IP_VERSION(10, 1, 3) };
+    static const BC250_DEVICE_PROFILE gc1101 = { 0x1002u, 0x15BFu, "Phoenix", NULL, BC250_IP_VERSION(11, 0, 1) };
     reset(); memset(fakeBar, 0, sizeof(fakeBar));
+    device.Profile = &gc1013;
     device.Mmio = fakeBar; device.MmioLength = BC250_BAR5_LENGTH; device.MmioGfxEnabled = TRUE;
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_DATA, 7) == STATUS_ACCESS_DENIED);
     CHECK(model.HardwareWrites == 0);
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_INDEX, 7) == STATUS_SUCCESS);
     CHECK(model.HardwareWrites == 1 && fakeBar[BC250_REG_GC_SQ_IND_INDEX / sizeof(ULONG)] == 7);
+    /* Non-GC-10.1.3 and NULL profiles fail closed with STATUS_NOT_SUPPORTED (SQ_IND_DATA stays STATUS_ACCESS_DENIED). */
+    device.Profile = &gc1101;
+    CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_INDEX, 9) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_DATA, 9) == STATUS_ACCESS_DENIED);
+    device.Profile = NULL;
+    CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_INDEX, 9) == STATUS_NOT_SUPPORTED);
+    CHECK(model.HardwareWrites == 1 && fakeBar[BC250_REG_GC_SQ_IND_INDEX / sizeof(ULONG)] == 7);
+    device.Profile = &gc1013;
     device.Mmio = NULL; device.MmioLength = 0; device.MmioGfxEnabled = FALSE;
     CHECK(ProductionMmioGfxWrite(&device, BC250_REG_GC_SQ_IND_DATA, 7) == STATUS_ACCESS_DENIED);
     CHECK(model.HardwareWrites == 1);

@@ -226,11 +226,14 @@ NTSTATUS MmioStart(_Inout_ BC250_DEVICE* Device)
     Device->MmioPhysical = start;
     Device->MmioLength = length;
     Device->Mmio = registers;
-    Device->MmioWriteEnabled = (GuardReadSetting(L"EnableMmioWrite", 0) == 1);
-    Device->MmioGartEnabled = (GuardReadSetting(L"EnableGart", 0) == 1);
-    Device->MmioPspEnabled = Device->MmioGartEnabled && (GuardReadSetting(L"EnablePsp", 0) == 1);
-    Device->MmioGfxEnabled = Device->MmioPspEnabled && (GuardReadSetting(L"EnableGfx", 0) == 1);
-    Device->MmioIhEnabled = Device->MmioGfxEnabled && (GuardReadSetting(L"EnableIh", 0) == 1);
+    {
+        const BOOLEAN cyanMmio = Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;
+        Device->MmioWriteEnabled = cyanMmio && (GuardReadSetting(L"EnableMmioWrite", 0) == 1);
+        Device->MmioGartEnabled = cyanMmio && (GuardReadSetting(L"EnableGart", 0) == 1);
+        Device->MmioPspEnabled = Device->MmioGartEnabled && (GuardReadSetting(L"EnablePsp", 0) == 1);
+        Device->MmioGfxEnabled = Device->MmioPspEnabled && (GuardReadSetting(L"EnableGfx", 0) == 1);
+        Device->MmioIhEnabled = Device->MmioGfxEnabled && (GuardReadSetting(L"EnableIh", 0) == 1);
+    }
     // Independent of the Gart/Psp/Gfx/Ih chain above (DMU is not behind any of them): EnableMmio and
     // EnableDcnWrite together, exactly as ADR 0011 point 3 step 2 asks. Read only once mapping succeeded, so
     // this is already "EnableMmio == 1 && EnableDcnWrite == 1" without saying so twice.
@@ -266,6 +269,8 @@ void MmioStop(_Inout_ BC250_DEVICE* Device)
 NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioReadAllow, BC250_MMIO_READ_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;        // the length check does not rely on what the generator put into the table
@@ -290,6 +295,8 @@ NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ U
 
 NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioWriteEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioWriteAllow, BC250_MMIO_WRITE_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -303,6 +310,8 @@ NTSTATUS MmioWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioGartEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength ||
         (!InTable(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, Offset) && !InTable(g_MmioReadAllow, BC250_MMIO_READ_ALLOW_COUNT, Offset)))
@@ -313,6 +322,8 @@ NTSTATUS MmioGartRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG
 
 NTSTATUS MmioGartWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioGartEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGartAllow, BC250_MMIO_GART_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -325,6 +336,8 @@ NTSTATUS MmioGartWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Valu
 NTSTATUS MmioPspRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioPspEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -334,6 +347,8 @@ NTSTATUS MmioPspRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 
 NTSTATUS MmioPspWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioPspEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioPspAllow, BC250_MMIO_PSP_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -348,6 +363,8 @@ NTSTATUS MmioPspWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value
 NTSTATUS MmioGfxRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioGfxEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -360,6 +377,8 @@ NTSTATUS MmioGfxWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value
     // SQ_IND_DATA exposes wave state. It belongs to the legacy mixed table for
     // reads only; no GFX sequence may use it as a write destination.
     if (Offset == BC250_REG_GC_SQ_IND_DATA) return STATUS_ACCESS_DENIED;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioGfxEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioGfxAllow, BC250_MMIO_GFX_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -380,6 +399,8 @@ ULONG MmioGartTable(_Outptr_ const unsigned long** Table)
 NTSTATUS MmioIhRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioIhEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -389,6 +410,8 @@ NTSTATUS MmioIhRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* 
 
 NTSTATUS MmioIhWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 {
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL || !Device->MmioIhEnabled) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioIhAllow, BC250_MMIO_IH_ALLOW_COUNT, Offset))
         return STATUS_ACCESS_DENIED;
@@ -403,6 +426,7 @@ NTSTATUS MmioIhWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
 NTSTATUS MmioDcnRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
     if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !InTable(g_MmioDcnAllow, BC250_MMIO_DCN_ALLOW_COUNT, Offset))
@@ -456,6 +480,11 @@ NTSTATUS MmioDcnWriteEx(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Val
 {
     NTSTATUS status;
 
+    if (Device == NULL)
+    {
+        if (!Quiet) GuardLog("dcnflip: write 0x%05X = 0x%08X -> 0x%08X", Offset, Value, STATUS_DEVICE_NOT_READY);
+        return STATUS_DEVICE_NOT_READY;
+    }
     if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) status = STATUS_NOT_SUPPORTED;
     else if (Device->Mmio == NULL || !Device->DcnWriteEnabled) status = STATUS_DEVICE_NOT_READY;
     else if ((Offset & 3) != 0 || Offset >= Device->MmioLength || !DcnWriteAllowed(Offset))

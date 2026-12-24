@@ -35,8 +35,10 @@ static long ModesetRead(void* Context, unsigned long Offset, unsigned long* Valu
     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
 
     *Value = 0;
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG((PULONG)&device->Mmio[Offset / 4]);
     return STATUS_SUCCESS;
 }
@@ -45,8 +47,10 @@ static long ModesetWrite(void* Context, unsigned long Offset, unsigned long Valu
 {
     const BC250_DEVICE* device = (const BC250_DEVICE*)Context;
 
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (device->Mmio == NULL || !device->DcnWriteEnabled) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250DispWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250DispWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG((PULONG)&device->Mmio[Offset / 4], Value);
     return STATUS_SUCCESS;
 }

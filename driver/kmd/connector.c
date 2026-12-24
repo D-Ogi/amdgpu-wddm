@@ -69,8 +69,10 @@ static long ConnectorRead(void* Context, unsigned long Offset, unsigned long* Va
 {
     BC250_DEVICE* device = Context;
     *Value = 0;
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (!device->Mmio) return STATUS_DEVICE_NOT_READY;
-    if (!Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250DispReadAllowed(Offset)) return STATUS_ACCESS_DENIED;
     *Value = READ_REGISTER_ULONG(device->Mmio + Offset / sizeof(ULONG));
     return STATUS_SUCCESS;
 }
@@ -80,8 +82,11 @@ static long ConnectorWrite(void* Context, unsigned long Offset, unsigned long Va
     BC250_DEVICE* device = Context;
     // Cleanup remains possible after a generation change. Stop drains the worker
     // before MMIO is removed; discovery's guarded wrapper rejects stale work.
+    if (device == NULL) return STATUS_DEVICE_NOT_READY;
+    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;
     if (!device->Mmio) return STATUS_DEVICE_NOT_READY;
-    if (!device->DcnWriteEnabled || !Bc250DispWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;
+    if (!device->DcnWriteEnabled || (Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250DispWriteAllowed(Offset))
+        return STATUS_ACCESS_DENIED;
     WRITE_REGISTER_ULONG(device->Mmio + Offset / sizeof(ULONG), Value);
     return STATUS_SUCCESS;
 }
@@ -970,6 +975,13 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
         // External bridge owns HPD and link programming; never arm direct DCN HPD0 or open CONNECTOR_LINK.
         c->StartPreserved = 1;
         GuardLog("connector: external bridge route; direct HPD0 and CONNECTOR_LINK skipped");
+        return c->LastStatus = c->StartStatus = STATUS_SUCCESS;
+    }
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        // Non-DCN-2.01 backend (e.g. render-only Phoenix): never probe Cyan Skillfish HPD0 registers.
+        c->StartPreserved = 1;
+        GuardLog("connector: non-DCN201 backend (%u); direct HPD0 and CONNECTOR_LINK skipped",
+                 (ULONG)Device->DisplayBackend);
         return c->LastStatus = c->StartStatus = STATUS_SUCCESS;
     }
     if (Device->DisplayStart == BC250_DISPLAY_START_NO_POST) {

@@ -5860,7 +5860,8 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     Device->Gfx = NULL;
     Device->GfxStopQuiet = TRUE;
     Device->GfxStopPrepared = FALSE;
-    if (!Device->MmioGfxEnabled || Device->Psp == NULL || Device->GpuMem == NULL) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) || !Device->MmioGfxEnabled ||
+        Device->Psp == NULL || Device->GpuMem == NULL) return STATUS_SUCCESS;
     gfx = (BC250_GFX*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*gfx), BC250_GFX_TAG);
     if (gfx == NULL) return STATUS_SUCCESS;         // never fails the start
     gfx->Sequence.Name = "gfx";

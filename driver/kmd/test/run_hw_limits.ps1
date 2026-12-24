@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse', 'vram-top-reserved', 'vram-tail-covers', 'clock-tsc-spread', 'clock-tsc-bounds', 'calibrate-clock-valid', 'mmio-cyan-start-gate', 'mmio-cyan-accessor', 'vram-cyan-guard', 'dcn201-direct-mmio-guard')]
     [string]$Mutation = 'none'
 )
 
@@ -53,6 +53,36 @@ function Edit([string]$Text, [string]$Old, [string]$New) {
 
 $mmioBar = (Body "$repo/driver/kmd/mmio.c" 'HasRegisterRange', 'MmioFindRegisterBarEx') -join "`n"
 $clockTscProd = ((Body "$repo/driver/kmd/mmio.c" 'MmioReadClockTsc') + (Body "$repo/driver/kmd/wddm.c" 'Bc250WddmCalibrateGpuClock')) -join "`n"
+$mmioAccessors = (Body "$repo/driver/kmd/mmio.c" 'InTable', 'MmioRead', 'MmioWrite', 'MmioGartRead', 'MmioGartWrite', 'MmioPspRead', 'MmioPspWrite', 'MmioGfxRead', 'MmioGfxWrite', 'MmioIhRead', 'MmioIhWrite', 'MmioDcnRead', 'DcnWriteAllowed', 'MmioDcnWriteEx') -join "`n"
+$dcnDirectAccessors = @(
+    (Body "$repo/driver/kmd/modeset.c" 'ModesetRead', 'ModesetWrite')
+    (Body "$repo/driver/kmd/connector.c" 'ConnectorRead', 'ConnectorWrite')
+    (Body "$repo/driver/kmd/dpaudio.c" 'MmioAzRead', 'MmioAzWrite')
+    (Body "$repo/driver/kmd/dcn.c" 'RuntimeRead', 'RuntimeWrite')
+) -join "`n"
+$mmioStartFn = @(Body "$repo/driver/kmd/mmio.c" 'MmioStart')[0]
+$mmioStartGateBlock = SliceBetween $mmioStartFn '        const BOOLEAN cyanMmio = Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)' '    // Independent of the Gart/Psp/Gfx/Ih chain above'
+$vramStartFn = @(Body "$repo/driver/kmd/vram.c" 'VramStart')[0]
+$vramCyanGuardBlock = SliceBetween $vramStartFn '    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile))' '    status = MmioRead(Device, BC250_REG_GC_GCMC_VM_FB_OFFSET, &offset);'
+$cyanMmioProd = @"
+$mmioAccessors
+$dcnDirectAccessors
+
+static void ProductionMmioStartCyanGates(BC250_DEVICE* Device, ULONG regVal)
+{
+    #define GuardReadSetting(name, defVal) ((void)(name), (void)(defVal), regVal)
+    {
+$mmioStartGateBlock
+    #undef GuardReadSetting
+}
+
+static int ProductionVramStartAllowsCyanProbe(const BC250_DEVICE* Device)
+{
+$vramCyanGuardBlock
+    return 1;
+}
+"@
+$cyanMmioProd = $cyanMmioProd.Replace("        return STATUS_SUCCESS;`n    }", "        return 0;`n    }")
 $doorbellBar = (Body "$repo/driver/kmd/gpumem.c" 'FindDoorbellBar') -join "`n"
 $pspLayout = (Body "$repo/driver/kmd/psp.c" 'LayOut') -join "`n"
 # Adapt LayOut for the 20-image synthetic test fixture without altering its logic.
@@ -291,6 +321,18 @@ switch ($Mutation) {
     'calibrate-clock-valid' {
         $clockTscProd = Edit $clockTscProd 'if (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0)' 'if (device != NULL && device->Mmio != NULL)'
     }
+    'mmio-cyan-start-gate' {
+        $cyanMmioProd = Edit $cyanMmioProd 'const BOOLEAN cyanMmio = Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;' 'const BOOLEAN cyanMmio = TRUE;'
+    }
+    'mmio-cyan-accessor' {
+        $cyanMmioProd = Edit $cyanMmioProd "*Value = 0;`n    if (Device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) return STATUS_NOT_SUPPORTED;`n    if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;" "*Value = 0;`n    if (Device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;"
+    }
+    'vram-cyan-guard' {
+        $cyanMmioProd = Edit $cyanMmioProd "    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile))`n    {`n        GuardLog(`"vram: Cyan Skillfish probe skipped on non-GC10.1.3 profile`");`n        return 0;`n    }" "    (void)Device;"
+    }
+    'dcn201-direct-mmio-guard' {
+        $cyanMmioProd = Edit $cyanMmioProd "    if (device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (!Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) return STATUS_NOT_SUPPORTED;`n    if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;`n    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;" "    if (device == NULL) return STATUS_DEVICE_NOT_READY;`n    if (device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;`n    if ((Offset & 3ul) != 0ul || Offset >= device->MmioLength || !Bc250AzWriteAllowed(Offset)) return STATUS_ACCESS_DENIED;"
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -300,6 +342,7 @@ $template = Edit $template '/* ACTUAL_PSP_LAYOUT */' $pspLayout
 $template = Edit $template '/* ACTUAL_WDDM_GUARDS */' $wddmGuards
 $template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
 $template = Edit $template '/* ACTUAL_CLOCK_TSC */' $clockTscProd
+$template = Edit $template '/* ACTUAL_CYAN_MMIO */' $cyanMmioProd
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)

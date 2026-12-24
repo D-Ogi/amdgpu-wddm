@@ -347,7 +347,9 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         // how much of the bottom of VRAM the firmware can still scan out of (amdgpu's rule), which the memory layout
         // keeps clear. Reads only, and only through the BAR5 mapping that MmioStart made for this start by its own
         // gate. With no mapping the answer is unknown, and the VGA allocation is kept clear.
-        device->ColdScanoutBytes = device->Mmio != NULL ? ModesetReadColdPipe(device) : BC250_DISPLAY_START_VGA_ALLOCATION;
+        device->ColdScanoutBytes = (device->Mmio != NULL && Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+            ? ModesetReadColdPipe(device)
+            : BC250_DISPLAY_START_VGA_ALLOCATION;
     }
     else
     {

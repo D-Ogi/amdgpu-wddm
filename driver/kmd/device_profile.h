@@ -251,4 +251,13 @@ static __inline int Bc250DeviceProfileDmaRemappingCapable(const BC250_DEVICE_PRO
     return (row != 0 && row->DmaRemappingCapable != 0u) ? 1 : 0;
 }
 
+/* Nonzero iff the admitted profile uses the Cyan Skillfish (GC 10.1.3) BAR5 register tables
+ * (mmio.c g_Mmio*Allow) and GC/NBIO 2.3 VRAM and bring-up paths. Non-GC-10.1.3 families still
+ * map BAR5 for family-agnostic paths (such as MmioReadClockTsc and IP discovery) while every
+ * Cyan Skillfish register-table accessor and bring-up owner fails closed. */
+static __inline int Bc250DeviceProfileHasCyanSkillfishMmio(const BC250_DEVICE_PROFILE* row)
+{
+    return (row != 0 && row->GcVersion == BC250_IP_VERSION(10, 1, 3)) ? 1 : 0;
+}
+
 #endif

@@ -20,10 +20,14 @@
 #include "bc250_pte.h"
 #include "bc250kmd_escape.h"
 #include "device_profile.h"
+#include "display_backend.h"
 #include "gpu_clock.h"
 #include "memory_limits.h"
 #include "umd_submit_guard.h"
 #include "umd_caps_dispatch.h"
+typedef struct { const char* Name; unsigned long Offset; } BC250_DCN_REG_INFO;
+#define BC250_REGS_WITH_TABLES
+#include "regs.generated.h"
 
 /* Verify verbatim Linux v7.3 RLC firmware header sizes. */
 C_ASSERT(sizeof(struct common_firmware_header) == 32);
@@ -66,21 +70,22 @@ typedef struct { USHORT Version, Revision; ULONG Count; CM_PARTIAL_RESOURCE_DESC
 typedef struct { int InterfaceType; ULONG BusNumber; CM_PARTIAL_RESOURCE_LIST PartialResourceList; } CM_FULL_RESOURCE_DESCRIPTOR;
 typedef struct { ULONG Count; CM_FULL_RESOURCE_DESCRIPTOR List[1]; } CM_RESOURCE_LIST, *PCM_RESOURCE_LIST;
 
-typedef struct _BC250_MOCK_PROFILE {
-    unsigned GcVersion;
-    unsigned DmaAddressBits;
-    unsigned DmaRemappingCapable;
-} BC250_MOCK_PROFILE;
-
 typedef struct _BC250_DEVICE {
     struct {
         HANDLE DeviceHandle;
         NTSTATUS (*DxgkCbReadDeviceSpace)(HANDLE, ULONG, PVOID, ULONG, ULONG, PULONG);
     } Dxgk;
     struct { PCM_RESOURCE_LIST TranslatedResourceList; } DeviceInfo;
-    const BC250_MOCK_PROFILE* Profile;
+    const BC250_DEVICE_PROFILE* Profile;
+    BC250_DISPLAY_BACKEND DisplayBackend;
     volatile ULONG* Mmio;
     ULONG MmioLength;
+    BOOLEAN MmioWriteEnabled;
+    BOOLEAN MmioGartEnabled;
+    BOOLEAN MmioPspEnabled;
+    BOOLEAN MmioGfxEnabled;
+    BOOLEAN MmioIhEnabled;
+    BOOLEAN DcnWriteEnabled;
     ULONG GpuCounterFreqKhz;
     BC250_CLOCK_TSC_DESC ClockTsc;
     volatile LONG CalibrateFallbackLogged;
@@ -449,10 +454,12 @@ static void TestPspOver16Commands(void)
 /* ---- 6. KMD GFX-family submit guard tests (helper + spliced wddm.c call sites) -------------------------------- */
 static void TestSubmitGuard(void)
 {
-    BC250_MOCK_PROFILE gc1013 = { BC250_IP_VERSION(10, 1, 3) };
-    BC250_MOCK_PROFILE gc1101 = { BC250_IP_VERSION(11, 0, 1) };
-    BC250_MOCK_PROFILE gcZero = { 0u };
+    BC250_DEVICE_PROFILE gc1013 = { 0 };
+    BC250_DEVICE_PROFILE gc1101 = { 0 };
+    BC250_DEVICE_PROFILE gcZero = { 0 };
     BC250_DEVICE d10 = { 0 }, d11 = { 0 }, d0 = { 0 }, dNull = { 0 };
+    gc1013.GcVersion = BC250_IP_VERSION(10, 1, 3);
+    gc1101.GcVersion = BC250_IP_VERSION(11, 0, 1);
     d10.Profile = &gc1013;
     d11.Profile = &gc1101;
     d0.Profile = &gcZero;
@@ -868,6 +875,11 @@ typedef struct _DXGKARG_CALIBRATEGPUCLOCK {
 #define BC250_WDDM_NODE_COMPUTE 2u
 #define WddmDdiCalibrateGpuClock 0
 #define READ_REGISTER_ULONG(p) (*(const volatile ULONG*)(p))
+#define WRITE_REGISTER_ULONG(p, v) (*(volatile ULONG*)(p) = (v))
+static int Bc250DispReadAllowed(unsigned long off) { return (off & 3ul) == 0ul ? 1 : 0; }
+static int Bc250DispWriteAllowed(unsigned long off) { return (off & 3ul) == 0ul ? 1 : 0; }
+static int Bc250AzReadAllowed(unsigned long off) { return (off & 3ul) == 0ul ? 1 : 0; }
+static int Bc250AzWriteAllowed(unsigned long off) { return (off & 3ul) == 0ul ? 1 : 0; }
 static unsigned calMmioReads;
 static LONGLONG calQpcTick = 10000000ll;
 static unsigned long long CalibrateCpu(void* Context)
@@ -897,6 +909,7 @@ static int CalibrateRead(void* Context, unsigned long Offset, unsigned long* Val
     return NT_SUCCESS(status) ? 0 : 1;
 }
 /* ACTUAL_CLOCK_TSC */
+/* ACTUAL_CYAN_MMIO */
 #undef BC250_WDDM
 
 static void TestClockTscAndVramTopReserved(void)
@@ -1000,6 +1013,154 @@ static void TestClockTscAndVramTopReserved(void)
           calOut.GpuClockCounter == GpuClockScale(calOut.CpuClockCounter, 10000000ull, 99810000ull));
 }
 
+/* ---- 10. GC 10.1.3 Cyan Skillfish BAR5 MMIO & VRAM bring-up guards -------------------------------------------- */
+static void TestCyanSkillfishMmioGuards(void)
+{
+    static ULONG mockBar5[0x80000u / 4u];
+    BC250_DEVICE_PROFILE gc1013 = { 0 };
+    BC250_DEVICE_PROFILE phx = { 0 };
+    BC250_DEVICE_PROFILE dgpu = { 0 };
+    BC250_DEVICE d;
+    ULONG val = 0;
+
+    gc1013.GcVersion = BC250_IP_VERSION(10, 1, 3);
+    phx.GcVersion = BC250_IP_VERSION(11, 0, 1);
+    dgpu.GcVersion = BC250_IP_VERSION(11, 0, 0);
+
+    CHECK(Bc250DeviceProfileHasCyanSkillfishMmio(&gc1013) == 1);
+    CHECK(Bc250DeviceProfileHasCyanSkillfishMmio(&phx) == 0);
+    CHECK(Bc250DeviceProfileHasCyanSkillfishMmio(&dgpu) == 0);
+    CHECK(Bc250DeviceProfileHasCyanSkillfishMmio(NULL) == 0);
+
+    /* MmioStart Cyan gates: enabled on GC 10.1.3 when registry gates are 1, forced FALSE on Phoenix/NULL. */
+    memset(&d, 0, sizeof(d));
+    d.Profile = &gc1013;
+    ProductionMmioStartCyanGates(&d, 1ul);
+    CHECK(d.MmioWriteEnabled && d.MmioGartEnabled && d.MmioPspEnabled && d.MmioGfxEnabled && d.MmioIhEnabled);
+    CHECK(ProductionVramStartAllowsCyanProbe(&d) == 1);
+
+    memset(&d, 0, sizeof(d));
+    d.Profile = &phx;
+    ProductionMmioStartCyanGates(&d, 1ul);
+    CHECK(!d.MmioWriteEnabled && !d.MmioGartEnabled && !d.MmioPspEnabled && !d.MmioGfxEnabled && !d.MmioIhEnabled);
+    CHECK(ProductionVramStartAllowsCyanProbe(&d) == 0);
+
+    memset(&d, 0, sizeof(d));
+    d.Profile = NULL;
+    ProductionMmioStartCyanGates(&d, 1ul);
+    CHECK(!d.MmioWriteEnabled && !d.MmioGartEnabled && !d.MmioPspEnabled && !d.MmioGfxEnabled && !d.MmioIhEnabled);
+    CHECK(ProductionVramStartAllowsCyanProbe(&d) == 0);
+
+    /* All 10 Cyan Skillfish MMIO accessors admit GC 10.1.3 and fail closed with STATUS_NOT_SUPPORTED on Phoenix/NULL
+     * even if every Mmio*Enabled flag was forced TRUE, while MmioReadClockTsc remains family-generic. */
+    memset(mockBar5, 0, sizeof(mockBar5));
+    mockBar5[g_MmioReadAllow[0] / 4u] = 0x11223344ul;
+    mockBar5[g_MmioGartAllow[0] / 4u] = 0x22334455ul;
+    mockBar5[g_MmioPspAllow[0] / 4u] = 0x33445566ul;
+    mockBar5[g_MmioGfxAllow[0] / 4u] = 0x44556677ul;
+    mockBar5[g_MmioIhAllow[0] / 4u] = 0x55667788ul;
+    mockBar5[0x5A8B4u / 4u] = 0xCAFEBABEul;
+
+    memset(&d, 0, sizeof(d));
+    d.Mmio = mockBar5;
+    d.MmioLength = sizeof(mockBar5);
+    d.MmioWriteEnabled = d.MmioGartEnabled = d.MmioPspEnabled = d.MmioGfxEnabled = d.MmioIhEnabled = TRUE;
+
+    d.Profile = &gc1013;
+    CHECK(MmioRead(&d, g_MmioReadAllow[0], &val) == STATUS_SUCCESS && val == 0x11223344ul);
+    CHECK(MmioWrite(&d, g_MmioWriteAllow[0], 0xAABBCCDDul) == STATUS_SUCCESS && mockBar5[g_MmioWriteAllow[0] / 4u] == 0xAABBCCDDul);
+    CHECK(MmioGartRead(&d, g_MmioGartAllow[0], &val) == STATUS_SUCCESS && val == 0x22334455ul);
+    CHECK(MmioGartWrite(&d, g_MmioGartAllow[0], 0x12340001ul) == STATUS_SUCCESS && mockBar5[g_MmioGartAllow[0] / 4u] == 0x12340001ul);
+    CHECK(MmioPspRead(&d, g_MmioPspAllow[0], &val) == STATUS_SUCCESS && val == 0x33445566ul);
+    CHECK(MmioPspWrite(&d, g_MmioPspAllow[0], 0x23450002ul) == STATUS_SUCCESS && mockBar5[g_MmioPspAllow[0] / 4u] == 0x23450002ul);
+    CHECK(MmioGfxRead(&d, g_MmioGfxAllow[0], &val) == STATUS_SUCCESS && val == 0x44556677ul);
+    CHECK(MmioGfxWrite(&d, BC250_REG_GC_SQ_IND_INDEX, 0x34560003ul) == STATUS_SUCCESS && mockBar5[BC250_REG_GC_SQ_IND_INDEX / 4u] == 0x34560003ul);
+    CHECK(MmioIhRead(&d, g_MmioIhAllow[0], &val) == STATUS_SUCCESS && val == 0x55667788ul);
+    CHECK(MmioIhWrite(&d, g_MmioIhAllow[0], 0x45670004ul) == STATUS_SUCCESS && mockBar5[g_MmioIhAllow[0] / 4u] == 0x45670004ul);
+
+    /* Non-GC-10.1.3 (Phoenix) and NULL profile: all 10 accessors zero *Value and leave BAR5 untouched. */
+    {
+        const BC250_DEVICE_PROFILE* rejected[2] = { &phx, NULL };
+        unsigned k;
+        for (k = 0; k < 2; k++) {
+            d.Profile = rejected[k];
+            val = 0xBADF00Dul; CHECK(MmioRead(&d, g_MmioReadAllow[0], &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+            CHECK(MmioWrite(&d, g_MmioWriteAllow[0], 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[g_MmioWriteAllow[0] / 4u] == 0xAABBCCDDul);
+            val = 0xBADF00Dul; CHECK(MmioGartRead(&d, g_MmioGartAllow[0], &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+            CHECK(MmioGartWrite(&d, g_MmioGartAllow[0], 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[g_MmioGartAllow[0] / 4u] == 0x12340001ul);
+            val = 0xBADF00Dul; CHECK(MmioPspRead(&d, g_MmioPspAllow[0], &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+            CHECK(MmioPspWrite(&d, g_MmioPspAllow[0], 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[g_MmioPspAllow[0] / 4u] == 0x23450002ul);
+            val = 0xBADF00Dul; CHECK(MmioGfxRead(&d, g_MmioGfxAllow[0], &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+            CHECK(MmioGfxWrite(&d, BC250_REG_GC_SQ_IND_INDEX, 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[BC250_REG_GC_SQ_IND_INDEX / 4u] == 0x34560003ul);
+            CHECK(MmioGfxWrite(&d, BC250_REG_GC_SQ_IND_DATA, 0xDEADBEEFul) == STATUS_ACCESS_DENIED);
+            val = 0xBADF00Dul; CHECK(MmioIhRead(&d, g_MmioIhAllow[0], &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+            CHECK(MmioIhWrite(&d, g_MmioIhAllow[0], 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[g_MmioIhAllow[0] / 4u] == 0x45670004ul);
+        }
+    }
+
+    /* Descriptor-scoped MmioReadClockTsc stays usable on Phoenix with mapped BAR5. */
+    d.Profile = &phx;
+    GpuClockResolveDesc(phx.GcVersion, 0u, 1, d.MmioLength, 0x5AC14ul, 0x5AC18ul, 1, 0x16A00ul, &d.ClockTsc);
+    CHECK(MmioReadClockTsc(&d, 0x5A8B4ul, &val) == STATUS_SUCCESS && val == 0xCAFEBABEul);
+
+    /* Device == NULL fails safely across all 10 Cyan accessors + MmioDcnRead/MmioDcnWriteEx. */
+    val = 0xBADF00Dul; CHECK(MmioRead(NULL, g_MmioReadAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioWrite(NULL, g_MmioWriteAllow[0], 1ul) == STATUS_DEVICE_NOT_READY);
+    val = 0xBADF00Dul; CHECK(MmioGartRead(NULL, g_MmioGartAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioGartWrite(NULL, g_MmioGartAllow[0], 1ul) == STATUS_DEVICE_NOT_READY);
+    val = 0xBADF00Dul; CHECK(MmioPspRead(NULL, g_MmioPspAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioPspWrite(NULL, g_MmioPspAllow[0], 1ul) == STATUS_DEVICE_NOT_READY);
+    val = 0xBADF00Dul; CHECK(MmioGfxRead(NULL, g_MmioGfxAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioGfxWrite(NULL, BC250_REG_GC_SQ_IND_INDEX, 1ul) == STATUS_DEVICE_NOT_READY);
+    val = 0xBADF00Dul; CHECK(MmioIhRead(NULL, g_MmioIhAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioIhWrite(NULL, g_MmioIhAllow[0], 1ul) == STATUS_DEVICE_NOT_READY);
+    val = 0xBADF00Dul; CHECK(MmioDcnRead(NULL, g_MmioDcnAllow[0], &val) == STATUS_DEVICE_NOT_READY && val == 0ul);
+    CHECK(MmioDcnWriteEx(NULL, g_MmioDcnWriteAllow[0], 1ul, TRUE) == STATUS_DEVICE_NOT_READY);
+
+    /* Direct DCN 2.01 / Azalia BAR5 accessors (ModesetRead/Write, ConnectorRead/Write, MmioAzRead/Write,
+     * RuntimeRead/Write): fail closed with STATUS_NOT_SUPPORTED on DisplayBackend != DCN_2_01, reject
+     * out-of-BAR offsets, and succeed on DCN_2_01 inside BAR5. */
+    {
+        const unsigned long testOff = 0x0E118ul;
+        mockBar5[testOff / 4u] = 0x13579BDFul;
+        d.DcnWriteEnabled = TRUE;
+
+        d.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+        val = 0xBADF00Dul; CHECK(ModesetRead(&d, testOff, &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+        CHECK(ModesetWrite(&d, testOff, 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[testOff / 4u] == 0x13579BDFul);
+        val = 0xBADF00Dul; CHECK(ConnectorRead(&d, testOff, &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+        CHECK(ConnectorWrite(&d, testOff, 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[testOff / 4u] == 0x13579BDFul);
+        val = 0xBADF00Dul; CHECK(MmioAzRead(&d, testOff, &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+        CHECK(MmioAzWrite(&d, testOff, 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[testOff / 4u] == 0x13579BDFul);
+        val = 0xBADF00Dul; CHECK(RuntimeRead(&d, testOff, &val) == STATUS_NOT_SUPPORTED && val == 0ul);
+        CHECK(RuntimeWrite(&d, testOff, 0xDEADBEEFul) == STATUS_NOT_SUPPORTED && mockBar5[testOff / 4u] == 0x13579BDFul);
+
+        d.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+        CHECK(ModesetRead(&d, testOff, &val) == STATUS_SUCCESS && val == 0x13579BDFul);
+        CHECK(ModesetWrite(&d, testOff, 0x2468ACE0ul) == STATUS_SUCCESS && mockBar5[testOff / 4u] == 0x2468ACE0ul);
+        CHECK(ConnectorRead(&d, testOff, &val) == STATUS_SUCCESS && val == 0x2468ACE0ul);
+        CHECK(ConnectorWrite(&d, testOff, 0x3579BDF1ul) == STATUS_SUCCESS && mockBar5[testOff / 4u] == 0x3579BDF1ul);
+        CHECK(MmioAzRead(&d, testOff, &val) == STATUS_SUCCESS && val == 0x3579BDF1ul);
+        CHECK(MmioAzWrite(&d, testOff, 0x468ACE02ul) == STATUS_SUCCESS && mockBar5[testOff / 4u] == 0x468ACE02ul);
+        CHECK(RuntimeRead(&d, testOff, &val) == STATUS_SUCCESS && val == 0x468ACE02ul);
+        CHECK(RuntimeWrite(&d, testOff, 0x579BDF13ul) == STATUS_SUCCESS && mockBar5[testOff / 4u] == 0x579BDF13ul);
+
+        /* Out-of-BAR5 and NULL-device checks on all 8 direct DCN/Azalia accessors. */
+        val = 0xBADF00Dul; CHECK(ModesetRead(&d, d.MmioLength, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+        CHECK(ModesetWrite(&d, d.MmioLength, 1ul) == STATUS_ACCESS_DENIED);
+        val = 0xBADF00Dul; CHECK(ConnectorRead(&d, d.MmioLength, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+        CHECK(ConnectorWrite(&d, d.MmioLength, 1ul) == STATUS_ACCESS_DENIED);
+        val = 0xBADF00Dul; CHECK(MmioAzRead(&d, d.MmioLength, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+        CHECK(MmioAzWrite(&d, d.MmioLength, 1ul) == STATUS_ACCESS_DENIED);
+        val = 0xBADF00Dul; CHECK(RuntimeRead(&d, d.MmioLength, &val) == STATUS_ACCESS_DENIED && val == 0ul);
+        CHECK(RuntimeWrite(&d, d.MmioLength, 1ul) == STATUS_ACCESS_DENIED);
+        CHECK(ModesetRead(NULL, testOff, &val) == STATUS_DEVICE_NOT_READY && ModesetWrite(NULL, testOff, 1ul) == STATUS_DEVICE_NOT_READY);
+        CHECK(ConnectorRead(NULL, testOff, &val) == STATUS_DEVICE_NOT_READY && ConnectorWrite(NULL, testOff, 1ul) == STATUS_DEVICE_NOT_READY);
+        CHECK(MmioAzRead(NULL, testOff, &val) == STATUS_DEVICE_NOT_READY && MmioAzWrite(NULL, testOff, 1ul) == STATUS_DEVICE_NOT_READY);
+        CHECK(RuntimeRead(NULL, testOff, &val) == STATUS_DEVICE_NOT_READY && RuntimeWrite(NULL, testOff, 1ul) == STATUS_DEVICE_NOT_READY);
+    }
+}
+
 int main(void)
 {
     TestBar5();
@@ -1011,6 +1172,7 @@ int main(void)
     TestVramAndIommuLimits();
     TestUmdCapsDispatch();
     TestClockTscAndVramTopReserved();
+    TestCyanSkillfishMmioGuards();
     printf("%s hw_limits_test: %u checks, %u failures\n", failures ? "FAIL" : "PASS", checks, failures);
     return failures ? 1 : 0;
 }

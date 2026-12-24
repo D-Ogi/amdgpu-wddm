@@ -820,7 +820,8 @@ NTSTATUS IhStart(_Inout_ BC250_DEVICE* Device)
     // A previous start's object is kept and reused, never freed here: whether dxgkrnl has the interrupt connected
     // during DxgkDdiStartDevice is not documented, and the interrupt routine reads Device->Ih without a lock. The only
     // free is IhRemove's. With the gate closed the object stays, inactive.
-    if (!Device->MmioIhEnabled || Device->GpuMem == NULL) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) || !Device->MmioIhEnabled ||
+        Device->GpuMem == NULL) return STATUS_SUCCESS;
     if (ih == NULL)
     {
         ih = (BC250_IH*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*ih), BC250_IH_TAG);

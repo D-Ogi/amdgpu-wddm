@@ -8,6 +8,7 @@
 #include "regs.generated.h"
 #include "umd_caps.h"
 #include "paging_window.h"
+#include "device_profile.h"
 #include "memory_limits.h"
 typedef void* PVOID;
 typedef unsigned char* PUCHAR;
@@ -51,6 +52,7 @@ static void log_reset(void){memset(log_lines,0,sizeof(log_lines));log_count=0;}
 static LONG64 InterlockedExchange64(volatile LONG64*target,LONG64 value){LONG64 old=*target;*target=value;return old;}
 typedef struct {LONGLONG QuadPart;} PHYSICAL_ADDRESS;
 typedef struct {
+ const BC250_DEVICE_PROFILE* Profile;
  struct {ULONGLONG bytes;} WddmAperture;
  void* Mmio;BOOLEAN VramEnabled,VramWriteEnabled;
  PHYSICAL_ADDRESS VramPhysical,Bar0Physical;ULONGLONG VramLength,VramTopReserved,VramMcBase,Bar0Length,DisplayReservationEnd;
@@ -66,7 +68,7 @@ struct bc250_pte_context {ULONGLONG vram_base;unsigned large_pages,huge_pages_on
 struct fake_adev {void *dev,*backend;struct {ULONGLONG mc_vram_size,real_vram_size,vram_start;} gmc;};
 struct bc250_gmc_inputs {u64 gart_table_mc,mem_scratch_mc,dummy_page_dma;int noretry;};
 typedef struct {const BC250_DEVICE* Device;struct fake_adev Adev;int TableBo,Sequence,SetUp;PHYSICAL_ADDRESS DummyPhysical;} BC250_GART;
-static unsigned checks,failures,os_checks;
+static unsigned checks,failures,os_checks,mmio_reads;
 static ULONG gc_gib,nbio_mib;
 static ULONG fb_offset_override,fb_base_override,fb_top_override;
 static int missing_bar,shim_mismatch;
@@ -74,6 +76,7 @@ static int missing_bar,shim_mismatch;
 static ULONG GuardReadSetting(const wchar_t* name,ULONG fallback){(void)name;(void)fallback;return 1;}
 static NTSTATUS MmioRead(const BC250_DEVICE* d,ULONG offset,ULONG* value){
  (void)d;
+ mmio_reads++;
  switch(offset){
  case BC250_REG_GC_GCMC_VM_FB_OFFSET:*value=fb_offset_override?fb_offset_override:0x270;break;
  case BC250_REG_GC_GCMC_VM_FB_LOCATION_BASE:*value=fb_base_override?fb_base_override:0x8000;break;
@@ -97,8 +100,8 @@ static int bc250_gmc_setup(struct fake_adev* adev,const struct bc250_gmc_inputs*
 }
 /* ACTUAL_SOURCE */
 static void init(BC250_DEVICE* d,ULONG gib){
- memset(d,0,sizeof(*d));d->WddmAperture.bytes=384ull<<20;d->Mmio=d;d->Post.Pitch=7680;d->Post.Height=1200;
- d->Post.PhysicAddress.QuadPart=0xc0000000ull;gc_gib=gib;nbio_mib=gib*1024;missing_bar=0;shim_mismatch=0;os_checks=0;
+ memset(d,0,sizeof(*d));d->Profile=&g_Bc250DeviceProfiles[0];d->WddmAperture.bytes=384ull<<20;d->Mmio=d;d->Post.Pitch=7680;d->Post.Height=1200;
+ d->Post.PhysicAddress.QuadPart=0xc0000000ull;gc_gib=gib;nbio_mib=gib*1024;missing_bar=0;shim_mismatch=0;os_checks=0;mmio_reads=0;
  fb_offset_override=0;fb_base_override=0;fb_top_override=0;
 }
 static void check_caps(BC250_DEVICE* d, ULONGLONG expected)
@@ -586,6 +589,24 @@ int main(void){
    d.VramTopReserved=64ull<<20;
    VramStop(&d);
    CHECK(!d.VramEnabled && !d.VramWriteEnabled && d.VramTopReserved==0 && d.UmaActiveBytes==0);
+  }
+  /* Non-GC-10.1.3 profiles (Phoenix GC 11.0.1, discrete RDNA3 GC 11.0.0, NULL) clear every stale
+   * VRAM/BAR0 field and skip Cyan Skillfish VramStart with zero MMIO reads and zero OS memory checks. */
+  {
+   static const BC250_DEVICE_PROFILE phx={0x1002u,0x15BFu,"Phoenix",NULL,BC250_IP_VERSION(11,0,1)};
+   static const BC250_DEVICE_PROFILE dgpu={0x1002u,0x744Cu,"Navi31",NULL,BC250_IP_VERSION(11,0,0)};
+   const BC250_DEVICE_PROFILE* nonCyan[3]={&phx,&dgpu,NULL};
+   unsigned n;
+   for(n=0;n<3;n++){
+    init(&d,8);d.Profile=nonCyan[n];log_reset();
+    d.VramEnabled=TRUE;d.VramWriteEnabled=TRUE;d.VramPhysical.QuadPart=0x270000000ll;
+    d.VramLength=8ull<<30;d.VramTopReserved=64ull<<20;d.UmaActiveBytes=(LONG64)(8ull<<30);
+    d.VramMcBase=0xF400000000ull;d.Bar0Physical.QuadPart=0xC0000000ll;d.Bar0Length=256ull<<20;
+    CHECK(VramStart(&d)==0 && !d.VramEnabled && !d.VramWriteEnabled && d.VramPhysical.QuadPart==0 &&
+          d.VramLength==0 && d.VramTopReserved==0 && d.UmaActiveBytes==0 && d.VramMcBase==0 &&
+          d.Bar0Physical.QuadPart==0 && d.Bar0Length==0);
+    CHECK(mmio_reads==0 && os_checks==0 && logged("Cyan Skillfish probe skipped on non-GC10.1.3 profile"));
+   }
   }
  }
  printf("VRAM geometry: %u checks, %u failures\n",checks,failures);return failures?1:0;

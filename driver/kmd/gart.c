@@ -478,7 +478,8 @@ NTSTATUS GartStart(_Inout_ BC250_DEVICE* Device)
     Device->Gart = NULL;
     Device->GartStopPrepared = FALSE;
     Device->GartStopQuiet = TRUE;
-    if (!Device->MmioGartEnabled || !Device->VramEnabled) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) || !Device->MmioGartEnabled || !Device->VramEnabled)
+        return STATUS_SUCCESS;
 
     gart = (BC250_GART*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*gart), BC250_GART_TAG);
     if (gart == NULL) return STATUS_SUCCESS;        // never fails the start

@@ -1373,6 +1373,13 @@ int main(void)
         CHECK(dev.ClockTsc.MmioValid == 0u && dev.ClockTsc.FrequencyHz == 99810000ull &&
               dev.ClockTsc.UpperByteOffset == 0ul && dev.ClockTsc.LowerByteOffset == 0ul);
 
+        /* Render-only NO_POST start with mapped BAR5 must not call ModesetReadColdPipe (DCN 2.01 registers). */
+        Reset(); dev.Profile = &fakeRenderOnlyProfile;
+        iface.DxgkCbAcquirePostDisplayOwnership = AcquirePostEmpty;
+        CHECK(Start() == STATUS_SUCCESS);
+        CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && coldPipeLogs == 0 &&
+              dev.ColdScanoutBytes == BC250_DISPLAY_START_VGA_ALLOCATION);
+
         Reset(); dev.PciId = 0x15BF1002ul;
         CHECK(Start() == STATUS_SUCCESS);
         CHECK(dev.DisplayBackend == BC250_DISPLAY_BACKEND_NONE && dev.DcnCaps == NULL);

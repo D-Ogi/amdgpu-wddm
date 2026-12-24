@@ -124,7 +124,8 @@ NTSTATUS GpuMemStart(_Inout_ BC250_DEVICE* Device)
     NTSTATUS status;
 
     Device->GpuMem = NULL;
-    if (!Device->MmioGfxEnabled || Device->Gart == NULL || !Device->VramEnabled) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) || !Device->MmioGfxEnabled ||
+        Device->Gart == NULL || !Device->VramEnabled) return STATUS_SUCCESS;
     if (!Bc250VramTailCovers(Device->VramTopReserved, BC250_VRAM_TOP_RESERVED, BC250_GPUMEM_POOL_BELOW) ||
         Device->VramLength < 2 * BC250_GPUMEM_POOL_BELOW || !PoolIsAboveFramebuffer(Device))
     {

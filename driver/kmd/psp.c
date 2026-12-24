@@ -779,7 +779,8 @@ NTSTATUS PspStart(_Inout_ BC250_DEVICE* Device)
 
     Device->Psp = NULL;
     Device->PspStopQuiet = TRUE;
-    if (!Device->MmioPspEnabled || !Device->MmioGartEnabled || !Device->VramEnabled || Device->Gart == NULL) return STATUS_SUCCESS;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) || !Device->MmioPspEnabled ||
+        !Device->MmioGartEnabled || !Device->VramEnabled || Device->Gart == NULL) return STATUS_SUCCESS;
     psp = (BC250_PSP*)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*psp), BC250_PSP_TAG);
     if (psp == NULL) return STATUS_SUCCESS;         // never fails the start
     psp->Sequence.Name = "psp";
