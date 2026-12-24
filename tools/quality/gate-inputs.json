@@ -2111,6 +2111,12 @@
       "inputs": [
         "host"
       ]
+    },
+    "phoenix-header-contract": {
+      "inputs": [
+        "host",
+        "clang-host"
+      ]
     }
   },
   "toolchain_environment": [
