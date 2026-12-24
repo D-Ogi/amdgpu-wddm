@@ -111,10 +111,13 @@ static void kmd_sleep_ms(void *ctx, uint32_t msec)
 static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_adapter_size,
     (const void *)nagi_phx_validate_inventory,
+    (const void *)nagi_phx_validate_m4_inventory,
     (const void *)nagi_phx_adapter_create,
     (const void *)nagi_phx_adapter_destroy,
     (const void *)nagi_phx_get_status,
     (const void *)nagi_phx_get_journal,
+    (const void *)nagi_phx_report_host_fault,
+    (const void *)nagi_phx_confirm_gpu_halt,
     (const void *)nagi_phx_order_start,
     (const void *)nagi_phx_order_stop,
     (const void *)nagi_phx_order_d3,
@@ -145,6 +148,16 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_queue_mes_build_reset_legacy,
     (const void *)nagi_phx_irq_validate_msi,
     (const void *)nagi_phx_irq_decode_iv,
+    (const void *)nagi_phx_irq_classify_sdma_trap,
+    (const void *)nagi_phx_sdma_arm_copy_boundary,
+    (const void *)nagi_phx_sdma_record_trap_irq,
+    (const void *)nagi_phx_sdma_verify_copy_proof,
+    (const void *)nagi_phx_sdma_reset_copy_boundary,
+    (const void *)nagi_phx_ih_sw_init,
+    (const void *)nagi_phx_ih_sw_fini,
+    (const void *)nagi_phx_sdma_exercise_ib,
+    (const void *)nagi_phx_fw_init_m4_microcode,
+    (const void *)nagi_phx_check_pci_master,
     (const void *)nagi_phx_service_catalog,
     (const void *)nagi_phx_check_sleep_irql,
     (const void *)nagi_phx_check_doorbell_bounds,
@@ -171,7 +184,8 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
     ops.stall_us = kmd_stall_us;
     ops.sleep_ms = kmd_sleep_ms;
 
-    if (g_keep_refs[0] == NULL || nagi_phx_service_catalog(&cat_count) == NULL || cat_count == 0u) {
+    if (NAGI_PHX_API_VERSION != 2u || g_keep_refs[0] == NULL ||
+        nagi_phx_service_catalog(&cat_count) == NULL || cat_count == 0u) {
         return STATUS_UNSUCCESSFUL;
     }
     return STATUS_SUCCESS;

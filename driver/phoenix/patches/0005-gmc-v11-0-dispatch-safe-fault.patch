@@ -1,0 +1,34 @@
+# Reason: ADR 0022: gmc_v11_0_process_interrupt() runs at DISPATCH_LEVEL
+# inside the IH DPC. Upstream reads hub->vm_l2_pro_fault_status and writes
+# hub->vm_l2_pro_fault_cntl (GC registers on GFXHUB) for BOTH retry and non-retry faults,
+# violating ADR 0022 (0 GC MMIO in DPC). Capture fault metadata into the lock-free fault
+# cache via amdgpu_vm_update_fault_cache() with ZERO GC/GFXHUB MMIO in DPC and defer
+# register status read/clear to a power-checked PASSIVE_LEVEL workitem.
+--- a/drivers/gpu/drm/amd/amdgpu/gmc_v11_0.c
++++ b/drivers/gpu/drm/amd/amdgpu/gmc_v11_0.c
+@@ -122,22 +122,12 @@
+ 	}
+ 
+ 	if (!amdgpu_sriov_vf(adev)) {
+-		/*
+-		 * Issue a dummy read to wait for the status register to
+-		 * be updated to avoid reading an incorrect value due to
+-		 * the new fast GRBM interface.
+-		 */
+-		if (entry->vmid_src == AMDGPU_GFXHUB(0))
+-			RREG32(hub->vm_l2_pro_fault_status);
+-
+-		status = RREG32(hub->vm_l2_pro_fault_status);
+-		WREG32_P(hub->vm_l2_pro_fault_cntl, 1, ~1);
+-
+-		amdgpu_vm_update_fault_cache(adev, entry->pasid, addr, status,
+-					     entry->vmid_src ? AMDGPU_MMHUB0(0) : AMDGPU_GFXHUB(0));
++		/* Nagi ADR 0022 patch: 0 GC/GFXHUB MMIO at DISPATCH_LEVEL; defer status/cntl to PASSIVE worker. */
++		u32 fault_meta = (entry->vmid & 0xFu) |
++				 ((entry->ring_id & 0xFFu) << 8) |
++				 (retry_fault ? 0x10000u : 0u) |
++				 (write_fault ? 0x20000u : 0u);
++		amdgpu_vm_update_fault_cache(adev, entry->pasid, addr, fault_meta, vmhub_index);
+ 	}
+ 
+ 	if (printk_ratelimit()) {

@@ -46,6 +46,7 @@ typedef struct FakeHost {
     uint32_t  smu_msg_reg;
     uint32_t  smu_resp_reg;
     uint32_t  mmhub_base1;
+    uint32_t  gc_base0;
     uint32_t  smu_msg_writes;
     bool      smu_fail;
     uint64_t  fake_ns;
@@ -68,6 +69,37 @@ typedef struct FakeHost {
     char      last_trap_sym[96];
     NagiPhxAdapter *arm_d3_on_sleep;
     uint32_t  d3_armed_event_count;
+    /* M4 mock host extensions: host-fault notify, DMA BO allocator, PCI master, firmware store. */
+    NagiPhxAdapter *self_adapter;
+    uint32_t  notify_mode; /* 0=normal, 1=allow_mmio denies 1st write, 2=wreg32 reports host fault on 1st write */
+    uint32_t  notify_denied;
+    uint32_t  notify_write_callbacks;
+    uint32_t  notify_later_writes;
+    bool      reenter_fault_in_on_trap;
+    uint32_t  doorbell64_writes;
+    uint32_t  last_doorbell64_index;
+    uint32_t  pci_cmd_word;
+    bool      pci_set_master_fault;
+    uint32_t  dma_alloc_count;
+    uint32_t  dma_free_count;
+    uint32_t  dma_fail_on_alloc_num; /* 1-based; 0 = never fail */
+    uint64_t  dma_next_mc;
+    uint64_t  dma_next_pa;
+    uint32_t  fw_load_count;
+    uint32_t  fw_release_count;
+    bool      fw_corrupt_sdma;
+    bool      fw_corrupt_rlc;
+    bool      fw_corrupt_cp;
+    uint32_t  deny_write_after_smu_fail_reg;
+    bool      deny_write_after_smu_fail;
+    uint32_t  indirect_rreg_calls;
+    bool      indirect_rreg_fault_first;
+    bool      arm_d3_on_smu_write;
+    uint32_t  d3_on_smu_event_count;
+    uint32_t  fw_cp_mode; /* 0=v2.0 ok, 1=trunc 48B, 2=mec corrupt only, 3=RS64 d_sz=0, 4=v1.0 OOB jt */
+    bool      exact_clock_ns;
+    bool      doorbell64_fault;
+    bool      fault_on_sleep;
 } FakeHost;
 
 static uint64_t g_test_tid = 1001ULL;
@@ -128,6 +160,11 @@ static void host_sleep_ms(void *ctx, uint32_t msec)
             NagiPhxAdapter *t = h->arm_d3_on_sleep;
             h->arm_d3_on_sleep = NULL;
             (void)nagi_phx_gfx_set_power_state(t, NAGI_PHX_GFX_POWER_D3);
+            h->d3_armed_event_count = h->event_count;
+        }
+        if (h->fault_on_sleep && h->self_adapter) {
+            h->fault_on_sleep = false;
+            (void)nagi_phx_report_host_fault(h->self_adapter, "host_sleep_fault", NAGI_PHX_ERR_IO);
             h->d3_armed_event_count = h->event_count;
         }
     }
@@ -247,6 +284,12 @@ static uint32_t host_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
         (h->regs[h->mmhub_base1 + 0x0774u] & 0x00F80001u) == 0x00F80001u) {
         val |= 1u;
     }
+    /* GFXHUB ENG17 GART flush ACK (used in STEP_GFXHUB direct VMID0 TLB flush before CP start): respond once written. */
+    if (!h->tlb_ack_enable && !h->withhold_tlb_ack && h->gc_base0 != 0u &&
+        dword_off == (h->gc_base0 + 0x16CEu) &&
+        (h->regs[h->gc_base0 + 0x16BCu] & 0x00F80001u) == 0x00F80001u) {
+        val |= 1u;
+    }
     /* Strict TLB ACK: only respond on the exact expected ACK register after a real PTE/PDE invalidation write. */
     if (h->tlb_ack_enable &&
         (h->tlb_expected_ack_reg == 0u || dword_off == h->tlb_expected_ack_reg) &&
@@ -277,6 +320,11 @@ static void host_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t ac
         h->smu_msg_writes++;
         if (h->smu_resp_reg < REG_BANK_DWORDS) {
             h->regs[h->smu_resp_reg] = h->smu_fail ? 0xFEu : 1u;
+        }
+        if (h->arm_d3_on_smu_write && h->self_adapter) {
+            h->arm_d3_on_smu_write = false;
+            (void)nagi_phx_gfx_set_power_state(h->self_adapter, NAGI_PHX_GFX_POWER_D3);
+            h->d3_on_smu_event_count = h->event_count + 1u;
         }
     }
     if (h->tlb_ack_enable && (h->tlb_expected_req_reg == 0u || dword_off == h->tlb_expected_req_reg)) {
@@ -348,7 +396,9 @@ static uint64_t host_monotonic_ns(void *ctx)
     if (!h) {
         return 0ULL;
     }
-    h->fake_ns += 1000000ULL;
+    if (!h->exact_clock_ns) {
+        h->fake_ns += 1000000ULL;
+    }
     return h->fake_ns;
 }
 
@@ -362,6 +412,248 @@ static void host_on_trap(void *ctx, const char *sym, uint32_t irql, int err)
     h->last_trap_irql = irql;
     h->last_trap_err = err;
     snprintf(h->last_trap_sym, sizeof(h->last_trap_sym), "%s", sym ? sym : "<null>");
+    if (h->reenter_fault_in_on_trap && h->self_adapter) {
+        h->reenter_fault_in_on_trap = false;
+        (void)nagi_phx_report_host_fault(h->self_adapter, "reentrant_on_trap_fault", NAGI_PHX_ERR_IO);
+    }
+}
+
+static bool host_allow_mmio_m4(void *ctx, uint32_t dword_off, bool is_write)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (h && h->notify_mode == 1u && is_write && h->notify_denied == 0u) {
+        h->notify_denied++;
+        return false;
+    }
+    if (h && h->deny_write_after_smu_fail && h->smu_msg_writes > 0u &&
+        is_write && dword_off == h->deny_write_after_smu_fail_reg) {
+        return false;
+    }
+    return host_allow_mmio(ctx, dword_off, is_write);
+}
+
+static void host_wreg32_m4(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_flags)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (h) {
+        h->notify_write_callbacks++;
+        if (h->notify_denied > 0u) {
+            h->notify_later_writes++;
+        }
+        if (h->notify_mode == 2u && h->notify_denied == 0u && h->self_adapter) {
+            h->notify_denied++;
+            (void)nagi_phx_report_host_fault(h->self_adapter, "synthetic_host_write", NAGI_PHX_ERR_IO);
+            return;
+        }
+    }
+    host_wreg32(ctx, dword_off, val, acc_flags);
+}
+
+static void host_wdoorbell64(void *ctx, uint32_t index, uint64_t val)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    (void)val;
+    if (h) {
+        h->doorbell64_writes++;
+        h->last_doorbell64_index = index;
+        if (h->doorbell64_fault && h->self_adapter) {
+            (void)nagi_phx_report_host_fault(h->self_adapter, "host_wdoorbell64_fault", NAGI_PHX_ERR_IO);
+        }
+    }
+}
+
+static int host_pci_read_config32(void *ctx, int where, uint32_t *out_val)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (!h || !out_val) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    *out_val = (where == 4) ? h->pci_cmd_word : 0u;
+    return NAGI_PHX_OK;
+}
+
+static void host_pci_set_master(void *ctx)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (h && h->pci_set_master_fault && h->self_adapter) {
+        (void)nagi_phx_report_host_fault(h->self_adapter, "host_pci_set_master_fault", NAGI_PHX_ERR_IO);
+    }
+}
+
+static uint32_t host_indirect_rreg32(void *ctx, uint32_t reg_index)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    (void)reg_index;
+    if (h) {
+        h->indirect_rreg_calls++;
+        if (h->indirect_rreg_fault_first && h->indirect_rreg_calls == 1u && h->self_adapter) {
+            (void)nagi_phx_report_host_fault(h->self_adapter, "host_indirect_rreg32_fault", NAGI_PHX_ERR_IO);
+            return 0xFFFFFFFFu;
+        }
+    }
+    return 0x12345678u;
+}
+
+static int host_m4_alloc_dma_bo(void *ctx, uint64_t size, uint32_t align, uint32_t domain, NagiPhxDmaBo *out_bo)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    uint64_t sz;
+    void *buf;
+    (void)align;
+    (void)domain;
+    if (!h || !out_bo || size == 0ULL) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (h->dma_fail_on_alloc_num != 0u && (h->dma_alloc_count + 1u) == h->dma_fail_on_alloc_num) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    sz = (size + 4095ULL) & ~4095ULL;
+    buf = calloc(1u, (size_t)sz);
+    if (!buf) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    if (h->dma_next_mc == 0ULL) {
+        h->dma_next_mc = 0x000000F500100000ULL;
+    }
+    if (h->dma_next_pa == 0ULL) {
+        h->dma_next_pa = 0x0000000720000000ULL;
+    }
+    out_bo->handle = buf;
+    out_bo->cpu_va = buf;
+    out_bo->gpu_mc_addr = h->dma_next_mc;
+    out_bo->phys_addr = h->dma_next_pa;
+    out_bo->size = sz;
+    out_bo->in_system = true;
+    h->dma_next_mc += sz + 4096ULL;
+    h->dma_next_pa += sz + 4096ULL;
+    h->dma_alloc_count++;
+    return NAGI_PHX_OK;
+}
+
+static void host_m4_free_dma_bo(void *ctx, const NagiPhxDmaBo *bo)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (bo && bo->handle) {
+        free(bo->handle);
+        if (h) {
+            h->dma_free_count++;
+        }
+    }
+}
+
+static void wr16_le_m4(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void wr32_le_m4(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static int host_m4_load_firmware(void *ctx, const char *name, const uint8_t **out_data, size_t *out_size)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    uint8_t *img;
+    size_t sz;
+    if (!h || !name || !out_data || !out_size) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (strcmp(name, "sdma_6_0_1.bin") == 0) {
+        sz = h->fw_corrupt_sdma ? 40u : 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) {
+            return NAGI_PHX_ERR_NOMEM;
+        }
+        if (!h->fw_corrupt_sdma) {
+            /* sdma_firmware_header_v2_0 (68 B): common(32 B) + 9 u32 fields */
+            wr32_le_m4(img + 4u, 68u);    /* header_size_bytes */
+            wr16_le_m4(img + 8u, 2u);     /* header_version_major = 2 */
+            wr16_le_m4(img + 10u, 0u);    /* header_version_minor = 0 */
+            wr32_le_m4(img + 16u, 0x601u);/* ucode_version */
+            wr32_le_m4(img + 20u, 1024u); /* ucode_size_bytes */
+            wr32_le_m4(img + 24u, 256u);  /* ucode_array_offset_bytes */
+            wr32_le_m4(img + 32u, 1u);    /* ucode_feature_version */
+            wr32_le_m4(img + 36u, 1024u); /* ctx_ucode_size_bytes */
+            wr32_le_m4(img + 48u, 1280u); /* ctl_ucode_offset */
+            wr32_le_m4(img + 52u, 512u);  /* ctl_ucode_size_bytes */
+        }
+    } else if (strcmp(name, "gc_11_0_1_rlc.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) {
+            return NAGI_PHX_ERR_NOMEM;
+        }
+        wr32_le_m4(img + 4u, 204u);
+        wr16_le_m4(img + 8u, 2u);
+        wr16_le_m4(img + 10u, 3u);
+        wr32_le_m4(img + 16u, 0x1101u);
+        wr32_le_m4(img + 20u, h->fw_corrupt_rlc ? 90000u : 1024u);
+        wr32_le_m4(img + 24u, 256u);
+    } else if (strcmp(name, "gc_11_0_1_pfp.bin") == 0 ||
+               strcmp(name, "gc_11_0_1_me.bin") == 0 ||
+               strcmp(name, "gc_11_0_1_mec.bin") == 0) {
+        bool corrupt_this = h->fw_corrupt_cp || (h->fw_cp_mode == 1u) ||
+                            (h->fw_cp_mode == 2u && strcmp(name, "gc_11_0_1_mec.bin") == 0);
+        sz = corrupt_this ? 48u : 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) {
+            return NAGI_PHX_ERR_NOMEM;
+        }
+        if (!corrupt_this) {
+            if (h->fw_cp_mode == 4u) {
+                /* Legacy gfx_firmware_header_v1_0 (52 B) with out-of-bounds jt_offset/jt_size */
+                wr32_le_m4(img + 4u, 52u);    /* header_size_bytes */
+                wr16_le_m4(img + 8u, 1u);     /* header_version_major = 1 */
+                wr16_le_m4(img + 10u, 0u);    /* header_version_minor = 0 */
+                wr32_le_m4(img + 16u, 0x1101u);
+                wr32_le_m4(img + 20u, 512u);  /* ucode_size_bytes */
+                wr32_le_m4(img + 24u, 256u);  /* ucode_array_offset_bytes */
+                wr32_le_m4(img + 32u, 1u);    /* ucode_feature_version */
+                wr32_le_m4(img + 36u, 1000u); /* jt_offset (dwords -> 4000 bytes + 256 > 4096!) */
+                wr32_le_m4(img + 40u, 500u);  /* jt_size (dwords) */
+            } else {
+                /* gfx_firmware_header_v2_0 (60 B): common(32 B) + 7 u32 fields */
+                wr32_le_m4(img + 4u, 60u);    /* header_size_bytes */
+                wr16_le_m4(img + 8u, 2u);     /* header_version_major = 2 */
+                wr16_le_m4(img + 10u, 0u);    /* header_version_minor = 0 */
+                wr32_le_m4(img + 16u, 0x2201u);
+                wr32_le_m4(img + 32u, 2u);    /* ucode_feature_version */
+                wr32_le_m4(img + 36u, 1024u); /* ucode_size_bytes */
+                wr32_le_m4(img + 40u, 256u);  /* ucode_offset_bytes */
+                wr32_le_m4(img + 44u, (h->fw_cp_mode == 3u) ? 0u : 512u); /* data_size_bytes */
+                wr32_le_m4(img + 48u, 1536u); /* data_offset_bytes */
+            }
+        }
+    } else {
+        return NAGI_PHX_ERR_NODEV;
+    }
+    h->fw_load_count++;
+    *out_data = img;
+    *out_size = sz;
+    return NAGI_PHX_OK;
+}
+
+static void host_m4_release_firmware(void *ctx, const uint8_t *data)
+{
+    FakeHost *h = (FakeHost *)ctx;
+    if (data) {
+        free((void *)(uintptr_t)data);
+        if (h) {
+            h->fw_release_count++;
+        }
+    }
+}
+
+static void populate_m4_memory_extents(NagiPhxInventory *inv)
+{
+    /* Non-identity IOMMU DMA addresses for GART PD and dummy page, plus proven VRAM scratch. */
+    inv->gart_pd_in_system = true;
+    inv->require_m4_memory_proof = true;
+    inv->gart_size = 0x0000000020000000ULL; /* 512 MiB -> 131072 PTEs -> 1 MiB PD */
+    inv->gart_pd_addr = 0x0000000712340000ULL;
+    inv->gart_pd_size = (inv->gart_size / 4096ULL) * 8ULL;
+    inv->dummy_page_pa = 0x0000000712500000ULL;
+    inv->dummy_page_size = 4096ULL;
+    inv->mem_scratch_gpu_addr = inv->vram_start + 0x00400000ULL;
+    inv->mem_scratch_size = 4096ULL;
 }
 
 static int host_dummy_alloc_dma(void *ctx, uint64_t size, uint32_t align, uint32_t domain, NagiPhxDmaBo *out_bo)
@@ -384,6 +676,7 @@ static void init_host_ops(FakeHost *h, NagiPhxHostOps *ops)
     h->smu_msg_reg  = 0x00016400u + 0x0282u;
     h->smu_resp_reg = 0x00016400u + 0x029Au;
     h->mmhub_base1  = 0x00024080u;
+    h->gc_base0     = 0x00001260u;
     h->regs[h->smu_resp_reg] = 1u; /* SMU idle/ready (SMU_RESP_OK) */
     ops->ctx = h;
     ops->alloc_zero = host_alloc_zero;
@@ -412,6 +705,7 @@ static void host_set_mp1_delta(FakeHost *h, uint32_t base_delta)
     h->smu_msg_reg  = 0x00016400u + base_delta + 0x0282u;
     h->smu_resp_reg = 0x00016400u + base_delta + 0x029Au;
     h->mmhub_base1  = 0x00024080u + base_delta;
+    h->gc_base0     = 0x00001260u + base_delta;
     h->regs[h->smu_resp_reg] = 1u;
 }
 
@@ -831,12 +1125,6 @@ int main(void)
            (hostA->tlb_last_req_val & (1u << 3)) != 0u &&
            hostA->regs[0x24080u + 0x0751u + 4u] == 0u,
            "POS_TLB_FLUSH_REAL_AMD_PTE_PDE_BITS_AND_MMHUB_SEM");
-    /* Negative test: denied MMHUB semaphore-release write MUST propagate ALLOWLIST error, never OK. */
-    hostA->deny_write_reg = 0x24080u + 0x0751u + 4u;
-    hostA->deny_write_armed = true;
-    EXPECT(nagi_phx_addr_flush_gpu_tlb(a, 3u, NAGI_PHX_HUB_MM0, 4u) == NAGI_PHX_ERR_ALLOWLIST,
-           "NEG_TLB_SEM_RELEASE_TRAP_PROPAGATED");
-    hostA->deny_write_armed = false;
     hostA->tlb_ack_vmid = 4u; /* wrong ACK bit (engine instead of vmid) -> MUST FAIL */
     hostA->irql = NAGI_PHX_IRQL_DIRQL; /* Also verifies DIRQL poll is strictly bounded <= 50 us! */
     uint32_t ev_tlb_dirql = hostA->event_count;
@@ -880,6 +1168,22 @@ int main(void)
            hostA->regs[0x1260u + 0x16F3u] == ((uint32_t)inv.gart_pd_addr | 1u) &&
            hostA->regs[0x1260u + 0x16F4u] == (uint32_t)(inv.gart_pd_addr >> 32),
            "POS_GFXHUB_CONTEXT0_PT_BASE_HAS_PTE_VALID");
+    /* Negative test: denied MMHUB semaphore-release write MUST propagate ALLOWLIST error AND
+     * immediately block further forward TLB / HDP flushes with zero MMIO (forward-op barrier). */
+    hostA->tlb_ack_vmid = 3u;
+    hostA->deny_write_reg = 0x24080u + 0x0751u + 4u;
+    hostA->deny_write_armed = true;
+    EXPECT(nagi_phx_addr_flush_gpu_tlb(a, 3u, NAGI_PHX_HUB_MM0, 4u) == NAGI_PHX_ERR_ALLOWLIST,
+           "NEG_TLB_SEM_RELEASE_TRAP_PROPAGATED");
+    hostA->deny_write_armed = false;
+    {
+        uint32_t ev_after_trap = hostA->event_count;
+        EXPECT(nagi_phx_addr_flush_gpu_tlb(a, 3u, NAGI_PHX_HUB_MM0, 4u) == NAGI_PHX_ERR_ALLOWLIST &&
+               nagi_phx_addr_flush_hdp_direct(a) == NAGI_PHX_ERR_ALLOWLIST &&
+               nagi_phx_addr_flush_hdp_device(a) == NAGI_PHX_ERR_ALLOWLIST &&
+               hostA->event_count == ev_after_trap,
+               "NEG_FORWARD_BARRIER_BLOCKS_TLB_AND_HDP_FLUSH_ZERO_MMIO");
+    }
     nagi_phx_adapter_destroy(a);
     a = NULL;
     /* Negative test: gart_pd_addr == 0 refuses addr_init_nbio_mmhub cleanly with 0 MMIO (never __fastfail). */
@@ -1013,11 +1317,11 @@ int main(void)
     init_host_ops(hostA, &opsA);
     EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "RECREATE_TRAPS_WITH_SLEEP");
 
-    EXPECT(nagi_phx_check_doorbell_bounds(a, (uint32_t)(inv.bar2_doorbell_len / 4u), 0x1234u) == NAGI_PHX_ERR_ALLOWLIST &&
-           hostA->doorbell_writes == 0u && strcmp(hostA->last_trap_sym, "amdgpu_mm_wdoorbell") == 0,
-           "NEG_DOORBELL_OOB_REJECTED_ZERO_WRITES");
     EXPECT(nagi_phx_check_doorbell_bounds(a, 0x320u, 0x5678u) == NAGI_PHX_OK && hostA->doorbell_writes == 1u,
            "POS_DOORBELL_0x320_RDNA3_ALLOWED");
+    EXPECT(nagi_phx_check_doorbell_bounds(a, (uint32_t)(inv.bar2_doorbell_len / 4u), 0x1234u) == NAGI_PHX_ERR_ALLOWLIST &&
+           hostA->doorbell_writes == 1u && strcmp(hostA->last_trap_sym, "amdgpu_mm_wdoorbell") == 0,
+           "NEG_DOORBELL_OOB_REJECTED_ZERO_WRITES");
     /* 64-bit doorbell at last dword (byte_off + 8 > bar2_doorbell_len) MUST trap with zero write. */
     uint32_t db64_before = hostA->doorbell_writes;
     EXPECT(nagi_phx_check_unimplemented_trap(a, "amdgpu_mm_wdoorbell64_oob") == NAGI_PHX_ERR_ALLOWLIST &&
@@ -1318,6 +1622,25 @@ int main(void)
     EXPECT(apc_rc == NAGI_PHX_ERR_IRQL && hostA->trap_calls >= 1u, "NEG_SCOPE_ENTER_AT_APC_REFUSED");
     hostA->trap_calls = 0u;
 
+    /* Verify flush_gpu_tlb PASSIVE retry loop re-checks forward-op barrier after sleep_ms with zero post-fault MMIO. */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "RESTART_FOR_TLB_RETRY_FAULT_RACE");
+    hostA->self_adapter = a;
+    hostA->event_count = 0u;
+    hostA->withhold_tlb_sem = true;
+    hostA->fault_on_sleep = true;
+    hostA->d3_armed_event_count = 0u;
+    hostA->trap_calls = 0u;
+    {
+        int tlb_flt_rc = nagi_phx_addr_flush_gpu_tlb(a, 3u, NAGI_PHX_HUB_MM0, 4u);
+        hostA->withhold_tlb_sem = false;
+        hostA->fault_on_sleep = false;
+        EXPECT(tlb_flt_rc == NAGI_PHX_ERR_IO &&
+               hostA->d3_armed_event_count > 0u &&
+               hostA->event_count == hostA->d3_armed_event_count,
+               "NEG_M1_TLB_PASSIVE_RETRY_EXITS_ON_HOST_FAULT_ZERO_MMIO");
+    }
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "STOP_AFTER_TLB_RETRY_FAULT_RACE");
+
     /* Verify flush_gpu_tlb PASSIVE retry loop re-checks D3 power fence after sleep_ms with zero post-D3 MMIO/traps. */
     EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "RESTART_FOR_TLB_RETRY_D3_RACE");
     hostA->event_count = 0u;
@@ -1412,6 +1735,843 @@ int main(void)
            hostA->trap_calls == 0u && hostB->trap_calls == 0u, "TWO_ADAPTER_STOP_BA");
     nagi_phx_adapter_destroy(b);
     EXPECT(hostA->alloc_count == hostA->free_count && hostB->alloc_count == hostB->free_count, "TWO_ADAPTER_ZERO_LEAKS_BA");
+
+    /* ============================================================================
+     * ---- 9. M4 Phoenix Hardening Verification Suite (r2 Review + Plan r2) ----
+     * ============================================================================ */
+    EXPECT(NAGI_PHX_API_VERSION == 2u, "M4_API_VERSION_2");
+
+    /* 9.1 M4 fault notify matrix (3 cases) + on_trap re-entrancy guard + pci_set_master + indirect_rreg64 barrier */
+    for (uint32_t nmode = 0u; nmode < 3u; nmode++) {
+        NagiPhxStatus nst;
+        NagiPhxAcquireJournal nj;
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.allow_mmio = host_allow_mmio_m4;
+        opsA.wreg32 = host_wreg32_m4;
+        hostA->notify_mode = nmode;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               hostA->notify_write_callbacks == 0u, "M4_NOTIFY_CREATE");
+        hostA->self_adapter = a;
+        if (nmode == 2u) {
+            hostA->reenter_fault_in_on_trap = true;
+        }
+        int nrc = nagi_phx_order_start(a);
+        nagi_phx_get_status(a, &nst);
+        nagi_phx_get_journal(a, &nj);
+        if (nmode == 0u) {
+            EXPECT(nrc == NAGI_PHX_OK && nst.started && nst.trap_count == 0u &&
+                   hostA->trap_calls == 0u && hostA->smu_msg_writes >= 1u,
+                   "M4_NOTIFY_CASE0_NORMAL_OK");
+            EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M4_NOTIFY_CASE0_STOP");
+        } else if (nmode == 1u) {
+            EXPECT(nrc == NAGI_PHX_ERR_ALLOWLIST && !nst.started &&
+                   nst.trap_count == 1u && hostA->trap_calls == 1u &&
+                   hostA->notify_later_writes == 0u && hostA->notify_write_callbacks == 0u &&
+                   hostA->smu_msg_writes == 0u && nj.failed_step == (int32_t)NAGI_PHX_STEP_NBIO,
+                   "M4_NOTIFY_CASE1_ALLOW_MMIO_ZERO_LATER_WRITES_ZERO_SMU");
+        } else {
+            EXPECT(nrc == NAGI_PHX_ERR_IO && !nst.started &&
+                   nst.first_error == NAGI_PHX_ERR_IO && nst.trapped &&
+                   hostA->trap_calls == 1u && /* re-entrant fault inside on_trap did NOT re-enter on_trap! */
+                   hostA->notify_later_writes == 0u && hostA->notify_write_callbacks == 1u &&
+                   hostA->smu_msg_writes == 0u && nj.failed_step == (int32_t)NAGI_PHX_STEP_NBIO,
+                   "M4_NOTIFY_CASE2_HOST_FAULT_ZERO_LATER_WRITES_ZERO_SMU_NO_REENTER");
+        }
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->alloc_count == hostA->free_count, "M4_NOTIFY_ZERO_LEAKS");
+    }
+
+    /* pci_set_master read-verify, M4 mandatory pci_read_config32, and indirect_rreg64 forward barrier */
+    {
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.pci_read_config32 = host_pci_read_config32;
+        hostA->pci_cmd_word = 0x0002u; /* Memory Space only; Bus Master (bit 2) ABSENT */
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_PCI_BM_CREATE_1");
+        EXPECT(nagi_phx_check_pci_master(a) == NAGI_PHX_ERR_IO &&
+               hostA->event_count == 0u,
+               "M4_NEG_CHECK_PCI_MASTER_ABSENT_DIRECT");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_ERR_IO &&
+               hostA->event_count == 0u && hostA->smu_msg_writes == 0u,
+               "M4_NEG_PCI_BUS_MASTER_ABSENT_ZERO_MMIO");
+        hostA->pci_cmd_word = 0x0006u; /* Bus Master PRESENT */
+        EXPECT(nagi_phx_check_pci_master(a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK && nagi_phx_order_stop(a) == NAGI_PHX_OK,
+               "M4_POS_PCI_BUS_MASTER_PRESENT_STARTS_OK");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        init_host_ops(hostA, &opsA);
+        opsA.pci_set_master = host_pci_set_master;
+        opsA.pci_read_config32 = host_pci_read_config32;
+        hostA->pci_cmd_word = 0x0006u;
+        hostA->pci_set_master_fault = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_PCI_BM_CREATE_2");
+        hostA->self_adapter = a;
+        EXPECT(nagi_phx_check_pci_master(a) == NAGI_PHX_ERR_IO &&
+               hostA->event_count == 0u &&
+               nagi_phx_order_start(a) == NAGI_PHX_ERR_IO &&
+               hostA->event_count == 0u && hostA->smu_msg_writes == 0u,
+               "M4_NEG_PCI_SET_MASTER_HOST_FAULT_ZERO_MMIO");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* require_m4_memory_proof == true MUST fail closed when ops.pci_read_config32 == NULL */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        populate_m4_memory_extents(&inv);
+        init_host_ops(hostA, &opsA);
+        opsA.pci_read_config32 = NULL;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_ERR_NOTSUPP &&
+               hostA->event_count == 0u && hostA->smu_msg_writes == 0u,
+               "M4_NEG_PROOF_REQUIRES_PCI_READ_CONFIG32_ZERO_MMIO");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* indirect_rreg64 fault on 1st read MUST abort before issuing 2nd indirect_rreg32 call! */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.indirect_rreg32 = host_indirect_rreg32;
+        hostA->indirect_rreg_fault_first = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_INDIRECT_RREG64_CREATE");
+        hostA->self_adapter = a;
+        EXPECT(nagi_phx_check_unimplemented_trap(a, "m4_indirect_rreg64_fault_check") == NAGI_PHX_ERR_IO &&
+               hostA->indirect_rreg_calls == 1u,
+               "M4_NEG_INDIRECT_RREG64_FIRST_FAULT_ZERO_SECOND_READ");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+    }
+
+    /* 9.2 M4 IRQ matrix: 1024 IV decode + SDMA trap classifier + copy-IRQ boundary proof */
+    {
+        const uint32_t clients[2] = { NAGI_PHX_IH_CLIENTID_GFX, 0x08u /* wrong legacy SDMA0 client */ };
+        const uint32_t sources[2] = { NAGI_PHX_IRQSRC_SDMA_TRAP, NAGI_PHX_IRQSRC_SDMA_FENCE };
+        uint32_t decoded_ok = 0u, admitted = 0u, rejected = 0u;
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_IRQ_CREATE");
+        for (uint32_t c = 0u; c < 2u; c++) {
+            for (uint32_t s = 0u; s < 2u; s++) {
+                for (uint32_t r = 0u; r < 256u; r++) {
+                    uint32_t raw[8] = { clients[c] | (sources[s] << 8) | (r << 16), 101u, 0u, 0u, 0u, 0u, 0u, 0u };
+                    uint32_t dc = 0u, ds = 0u, dr = 0u, dv = 0u, inst = 99u, q = 99u;
+                    uint64_t dts = 0ULL;
+                    if (nagi_phx_irq_decode_iv(raw, &dc, &ds, &dr, &dv, &dts) == NAGI_PHX_OK &&
+                        dc == clients[c] && ds == sources[s] && dr == r && dv == 0u && dts == 101ULL) {
+                        decoded_ok++;
+                    }
+                    int cl_rc = nagi_phx_irq_classify_sdma_trap(a, dc, ds, dr, &inst, &q);
+                    if (cl_rc == NAGI_PHX_OK) {
+                        if (c == 0u && s == 0u && r == 0u && inst == 0u && q == 0u) {
+                            admitted++;
+                        }
+                    } else {
+                        rejected++;
+                    }
+                }
+            }
+        }
+        EXPECT(decoded_ok == 1024u && admitted == 1u && rejected == 1023u,
+               "M4_IRQ_1024_DECODE_AND_EXACT_1_OF_1024_SDMA_TRAP_ADMISSION");
+        /* ring_id > 0xFF MUST be rejected (no silent 8-bit truncation to 0!) */
+        {
+            uint32_t inst = 99u, q = 99u;
+            EXPECT(nagi_phx_irq_classify_sdma_trap(a, NAGI_PHX_IH_CLIENTID_GFX,
+                                                   NAGI_PHX_IRQSRC_SDMA_TRAP, 0x100u, &inst, &q) == NAGI_PHX_ERR_INVALID,
+                   "M4_NEG_IRQ_RING_ID_GT_0XFF_REJECTED");
+        }
+
+        /* Copy-IRQ boundary correlation proof */
+        NagiPhxSdmaCopyBoundary bnd;
+        NagiPhxSdmaTrapEvent ev;
+        uint64_t irq_gen = 0ULL;
+        memset(&bnd, 0, sizeof(bnd));
+        bnd.rptr = 16ULL;
+        bnd.wptr = 16ULL;
+        bnd.wb_val = 41u;
+        bnd.expected_wb_val = 42u;
+        bnd.min_iv_timestamp = 100ULL;
+        EXPECT(nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK, "M4_COPY_BOUNDARY_ARM");
+        /* Single outstanding job enforced */
+        EXPECT(nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_ERR_BUSY, "M4_NEG_COPY_DOUBLE_ARM_REFUSED");
+        /* Writeback matches 42 with NO new interrupt -> MUST FAIL! */
+        EXPECT(nagi_phx_sdma_verify_copy_proof(a, 42u, 32ULL, 32ULL, bnd.out_armed_gen + 1ULL) == NAGI_PHX_ERR_TIMEOUT,
+               "M4_NEG_COPY_WB_MATCH_NO_IRQ_FAILS");
+        /* Delayed trap across boundary (iv_timestamp = 99 < baseline 100) -> MUST FAIL even if WB matches! */
+        memset(&ev, 0, sizeof(ev));
+        ev.msi_msg_num = 0u;
+        ev.client_id = NAGI_PHX_IH_CLIENTID_GFX;
+        ev.src_id = NAGI_PHX_IRQSRC_SDMA_TRAP;
+        ev.ring_id = 0u;
+        ev.iv_timestamp = 99ULL;
+        ev.observed_rptr = 32ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_sdma_verify_copy_proof(a, 42u, 32ULL, 32ULL, irq_gen + 1ULL) == NAGI_PHX_ERR_IO,
+               "M4_NEG_COPY_DELAYED_TRAP_ACROSS_BOUNDARY_REJECTED");
+
+        /* Reset & arm fresh boundary, deliver genuine post-boundary trap, test negative WB/gen then positive verify */
+        EXPECT(nagi_phx_sdma_reset_copy_boundary(a) == NAGI_PHX_OK &&
+               nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK, "M4_COPY_BOUNDARY_REARM");
+        ev.msi_msg_num = 1u; /* wrong MSI message */
+        ev.iv_timestamp = 105ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_ERR_MSI_COUNT,
+               "M4_NEG_COPY_WRONG_MSI_MSG_REJECTED");
+        ev.msi_msg_num = 0u;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_OK &&
+               irq_gen == bnd.out_armed_gen + 1ULL, "M4_POS_COPY_NEW_TRAP_RECORDED");
+        /* Old WB (41) rejected, old gen (armed_gen) rejected, unadvanced rptr rejected */
+        EXPECT(nagi_phx_sdma_verify_copy_proof(a, 41u, 32ULL, 32ULL, irq_gen) == NAGI_PHX_ERR_IO &&
+               nagi_phx_sdma_verify_copy_proof(a, 42u, 32ULL, 32ULL, bnd.out_armed_gen) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_sdma_verify_copy_proof(a, 42u, 16ULL, 32ULL, irq_gen) == NAGI_PHX_ERR_IO,
+               "M4_NEG_COPY_OLD_WB_OLD_GEN_UNADVANCED_RPTR_REJECTED");
+        /* Full positive correlated copy proof succeeds and unlocks boundary for next job */
+        EXPECT(nagi_phx_sdma_verify_copy_proof(a, 42u, 32ULL, 32ULL, irq_gen) == NAGI_PHX_OK,
+               "M4_POS_COPY_CORRELATED_PROOF_OK");
+        /* an older unarmed trap timestamp (50 < 105) MUST NOT regress monotonic last_iv_ts! */
+        ev.iv_timestamp = 50ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_OK,
+               "M4_POS_OLDER_UNARMED_TRAP_DOES_NOT_REGRESS_TS");
+        bnd.rptr = 32ULL; bnd.wptr = 32ULL; bnd.wb_val = 42u; bnd.expected_wb_val = 43u; bnd.min_iv_timestamp = 0ULL;
+        EXPECT(nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK, "M4_POS_COPY_NEXT_JOB_ARMABLE");
+        /* min_iv_timestamp == 0 MUST NOT allow delayed trap <= last_iv_ts (105, even after unarmed ts=50)! */
+        ev.iv_timestamp = 100ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_ERR_NOT_READY,
+               "M4_NEG_COPY_ZERO_MIN_TS_STILL_REJECTS_DELAYED_TRAP");
+        /* duplicate trap on an already-matched armed boundary MUST set ambiguous_provenance! */
+        EXPECT(nagi_phx_sdma_reset_copy_boundary(a) == NAGI_PHX_OK, "M4_COPY_RESET_FOR_DUP_TRAP");
+        bnd.min_iv_timestamp = 105ULL;
+        EXPECT(nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK, "M4_COPY_ARM_FOR_DUP_TRAP");
+        ev.observed_rptr = 48ULL;
+        ev.iv_timestamp = 110ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_OK, "M4_COPY_FIRST_TRAP_OK");
+        ev.iv_timestamp = 111ULL;
+        EXPECT(nagi_phx_sdma_record_trap_irq(a, &ev, &irq_gen) == NAGI_PHX_ERR_IO &&
+               nagi_phx_sdma_verify_copy_proof(a, 43u, 48ULL, 48ULL, irq_gen) == NAGI_PHX_ERR_IO,
+               "M4_NEG_COPY_DUPLICATE_TRAP_AMBIGUOUS_PROVENANCE");
+        /* > 48-bit timestamp rejected */
+        EXPECT(nagi_phx_sdma_reset_copy_boundary(a) == NAGI_PHX_OK, "M4_COPY_RESET_FOR_TS48");
+        bnd.min_iv_timestamp = (1ULL << 48);
+        EXPECT(nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_COPY_TS_OVER_48BIT_REJECTED");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* MSI_COUNT_UNKNOWN MUST be refused by nagi_phx_sdma_arm_copy_boundary */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        inv.msi_count_state = NAGI_PHX_MSI_COUNT_UNKNOWN;
+        inv.msi_message_count = 0u;
+        init_host_ops(hostA, &opsA);
+        bnd.min_iv_timestamp = 100ULL;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_ERR_MSI_COUNT,
+               "M4_NEG_COPY_ARM_REFUSED_ON_UNKNOWN_MSI");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+    }
+
+    /* 9.3 Pre-create M4 memory proof (non-identity IOMMU DMA, distinct VRAM/MC base, overlaps, SDMA hole, DMU/VCN) */
+    {
+        NagiPhxInventory minv;
+        NagiPhxStatus mst;
+        make_phoenix_inventory(&minv, 0u, 0x000000F400000000ULL);
+        minv.vram_start = 0x0000008000000000ULL;
+        minv.vram_size  = 0x0000000100000000ULL;
+        minv.vram_base_offset = 0x000000F400000000ULL; /* distinct VRAM MC vs PA base! */
+        populate_m4_memory_extents(&minv);
+        init_host_ops(hostA, &opsA);
+        EXPECT(nagi_phx_validate_m4_inventory(&minv) == NAGI_PHX_OK &&
+               nagi_phx_adapter_create(&minv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_addr_mc2pa(a, minv.mem_scratch_gpu_addr) == (0x000000F400000000ULL + 0x00400000ULL) &&
+               nagi_phx_addr_gmc_hw_init(a) == NAGI_PHX_OK &&
+               hostA->regs[0x24080u + 0x07ABu] == ((uint32_t)minv.gart_pd_addr | 0x7u) &&
+               hostA->regs[0x24080u + 0x07ACu] == (uint32_t)(minv.gart_pd_addr >> 32),
+               "M4_POS_PRE_CREATE_NONIDENTITY_IOMMU_AND_DISTINCT_VRAM_MC_BASE");
+        nagi_phx_get_status(a, &mst);
+        /* 9.4 soc21 doorbell table & SDMA instance count + DMU/VCN state */
+        EXPECT(mst.dmu_present && mst.vcn_row_present && mst.vcn_state == NAGI_PHX_HARVEST_PRESENT &&
+               mst.sdma_instances == 1u &&
+               mst.doorbell_sdma0 == 0x100u &&
+               mst.doorbell_ih == 0x178u &&
+               mst.doorbell_max_assignment == 0x320u &&
+               mst.doorbell_sdma_range == 20u,
+               "M4_POS_SOC21_DOORBELL_TABLE_0X320_AND_SDMA_INSTANCES_1");
+        /* Doorbell bounds against max_assignment (0x320 OK, 0x321 refused with 0 writes!) */
+        uint32_t db_c = hostA->doorbell_writes;
+        EXPECT(nagi_phx_check_doorbell_bounds(a, 0x320u, 0x1111u) == NAGI_PHX_OK &&
+               hostA->doorbell_writes == db_c + 1u &&
+               nagi_phx_check_doorbell_bounds(a, 0x321u, 0x2222u) == NAGI_PHX_ERR_ALLOWLIST &&
+               hostA->doorbell_writes == db_c + 1u,
+               "M4_DOORBELL_MAX_ASSIGNMENT_0X320_BOUND_ENFORCED");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* Negative: mem_scratch overlaps reserved_ranges[0] -> refused with 0 MMIO writes */
+        NagiPhxInventory bad = minv;
+        bad.reserved_range_count = 1u;
+        bad.reserved_ranges[0].start = bad.mem_scratch_gpu_addr - 4096ULL;
+        bad.reserved_ranges[0].size = 8192ULL;
+        init_host_ops(hostA, &opsA);
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_BUSY &&
+               a == NULL && hostA->event_count == 0u,
+               "M4_NEG_MEM_SCRATCH_OVERLAPS_RESERVED_ZERO_MMIO");
+
+        /* Negative: under-sized gart_pd_size -> refused */
+        bad = minv;
+        bad.gart_pd_size -= 8ULL;
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_INVALID && a == NULL,
+               "M4_NEG_UNDERSIZED_GART_PD_REFUSED");
+
+        /* Negative: dummy_page overlaps gart_pd -> refused */
+        bad = minv;
+        bad.dummy_page_pa = bad.gart_pd_addr + 4096ULL;
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_INVALID && a == NULL,
+               "M4_NEG_DUMMY_PAGE_OVERLAPS_GART_PD_REFUSED");
+
+        /* Negative: mem_scratch outside VRAM -> refused */
+        bad = minv;
+        bad.mem_scratch_gpu_addr = bad.vram_start + bad.vram_size;
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_INVALID && a == NULL,
+               "M4_NEG_MEM_SCRATCH_OUTSIDE_VRAM_REFUSED");
+
+        /* Negative: mc2pa overflows 48-bit PA -> refused */
+        bad = minv;
+        bad.vram_base_offset = (1ULL << 48) - 4096ULL;
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_OVERFLOW && a == NULL,
+               "M4_NEG_MEM_SCRATCH_MC2PA_48BIT_OVERFLOW_REFUSED");
+
+        /* C3: vram_base_offset + vram_off == 2^64 (wraps to PA 0x0!) -> MUST refuse OVERFLOW! */
+        bad = minv;
+        bad.vram_base_offset = 0xFFFFFFFFFFFFF000ULL;
+        bad.mem_scratch_gpu_addr = bad.vram_start + 0x1000ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_OVERFLOW &&
+               nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_ERR_OVERFLOW && a == NULL,
+               "M4_NEG_MC2PA_U64_WRAP_TO_ZERO_REFUSED");
+
+        /* C3: ranges_overlap_u64 at exact 2^64 boundary -> MUST detect overlap (never wrap end to 0)! */
+        bad = minv;
+        bad.vram_start = 0xFFFFFFFFFFFF0000ULL;
+        bad.vram_size = 0x10000ULL;
+        bad.vram_base_offset = 0x000000F400000000ULL;
+        bad.mem_scratch_gpu_addr = 0xFFFFFFFFFFFFF000ULL;
+        bad.mem_scratch_size = 0x1000ULL;
+        bad.reserved_range_count = 1u;
+        bad.reserved_ranges[0].start = 0xFFFFFFFFFFFFF000ULL;
+        bad.reserved_ranges[0].size = 0x1000ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_BUSY,
+               "M4_NEG_RESERVED_RANGE_AT_U64_MAX_DETECTS_OVERLAP");
+
+        /* M2: bar2_doorbell_len < 0xC88 -> refused by nagi_phx_validate_m4_inventory */
+        bad = minv;
+        bad.bar2_doorbell_len = 0xC80ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_BAR2_DOORBELL_TOO_SMALL_REFUSED");
+
+        /* M2: reserved_ranges[i].size == 0 -> fail closed */
+        bad = minv;
+        bad.reserved_range_count = 1u;
+        bad.reserved_ranges[0].start = 0x0000008000000000ULL;
+        bad.reserved_ranges[0].size = 0ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_ZERO_SIZE_RESERVED_RANGE_REFUSED");
+
+        /* M2: VRAM-backed GART PD (gart_pd_in_system == false) is a VRAM PA (vram_base_offset + off)
+         * whereas vram_start, mem_scratch_gpu_addr, and reserved_ranges[] are VRAM MC addresses! */
+        bad = minv;
+        bad.gart_pd_in_system = false;
+        bad.gart_pd_addr = bad.vram_start + 0x01000000ULL; /* raw MC (< vram_base_offset) -> MUST reject */
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_VRAM_GART_PD_RAW_MC_REFUSED");
+        bad = minv;
+        bad.gart_pd_in_system = false;
+        bad.gart_pd_addr = bad.vram_base_offset + bad.vram_size; /* PA outside VRAM -> MUST reject */
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_VRAM_GART_PD_OUTSIDE_VRAM_REFUSED");
+        bad = minv;
+        bad.gart_pd_in_system = false;
+        bad.gart_pd_addr = bad.vram_base_offset + 0x01000000ULL; /* translated pd_mc = vram_start + 0x01000000 */
+        bad.reserved_range_count = 1u;
+        bad.reserved_ranges[0].start = bad.vram_start + 0x01000000ULL;
+        bad.reserved_ranges[0].size = 4096ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_BUSY,
+               "M4_NEG_VRAM_GART_PD_TRANSLATED_MC_OVERLAPS_RESERVED_REFUSED");
+        bad = minv;
+        bad.gart_pd_in_system = false;
+        /* mem_scratch_gpu_addr is vram_start + 0x00400000; VRAM PA at vram_base_offset + 0x00400000 overlaps it! */
+        bad.gart_pd_addr = bad.vram_base_offset + 0x00400000ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_VRAM_GART_PD_TRANSLATED_MC_OVERLAPS_SCRATCH_REFUSED");
+        bad = minv;
+        bad.gart_pd_in_system = false;
+        bad.gart_pd_addr = bad.vram_base_offset + 0x01000000ULL; /* valid VRAM PA disjoint from reserved & scratch */
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_OK,
+               "M4_POS_VRAM_GART_PD_PA_DISJOINT_OK");
+
+        /* Negative: SDMA0 hole (instance 0 + instance 2 without instance 1) -> refused */
+        bad = minv;
+        {
+            uint32_t sdma_b[3] = { 0x1000u, 0x2000u, 0x3000u };
+            NagiPhxIpRow *r = &bad.ip_rows[bad.ip_row_count++];
+            r->die = 0u; r->hw_id = NAGI_PHX_HWID_SDMA0; r->instance = 2u;
+            r->harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT; r->base_count = 3u;
+            r->version = NAGI_PHX_IP_VER(6, 0, 1);
+            r->bases[0] = sdma_b[0]; r->bases[1] = sdma_b[1]; r->bases[2] = sdma_b[2];
+        }
+        EXPECT(nagi_phx_validate_inventory(&bad) == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_SDMA0_INSTANCE_HOLE_REFUSED");
+
+        /* Negative: missing DMU 3.1.4 -> refused by nagi_phx_validate_m4_inventory */
+        bad = minv;
+        for (uint32_t i = 0u; i < bad.ip_row_count; i++) {
+            if (bad.ip_rows[i].hw_id == NAGI_PHX_HWID_DMU) {
+                bad.ip_rows[i].harvest = (uint8_t)NAGI_PHX_HARVEST_HARVESTED;
+            }
+        }
+        EXPECT(nagi_phx_validate_m4_inventory(&bad) == NAGI_PHX_ERR_NOTSUPP,
+               "M4_NEG_MISSING_DMU_314_REFUSED");
+
+        /* Positive: VCN harvested vs absent recorded accurately */
+        bad = minv;
+        for (uint32_t i = 0u; i < bad.ip_row_count; i++) {
+            if (bad.ip_rows[i].hw_id == NAGI_PHX_HWID_VCN) {
+                bad.ip_rows[i].harvest = (uint8_t)NAGI_PHX_HARVEST_HARVESTED;
+            }
+        }
+        EXPECT(nagi_phx_adapter_create(&bad, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &mst) == NAGI_PHX_OK &&
+               mst.vcn_row_present && mst.vcn_state == NAGI_PHX_HARVEST_HARVESTED,
+               "M4_POS_VCN_HARVESTED_RECORDED");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+    }
+
+    /* 9.5 Dual IH rings (ih + ih_soft) positive + partial-failure unwind with 0 BO/WB leaks */
+    {
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_IH_CREATE");
+        /* Positive: allocates ih BO (1), WB BO (2), ih_soft BO (3); fini frees ih + ih_soft; destroy frees WB */
+        EXPECT(nagi_phx_ih_sw_init(a) == NAGI_PHX_OK && hostA->dma_alloc_count == 3u &&
+               nagi_phx_ih_sw_fini(a) == NAGI_PHX_OK && hostA->dma_free_count == 2u,
+               "M4_POS_DUAL_IH_RINGS_INIT_AND_FINI");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_DUAL_IH_ZERO_LEAKS");
+
+        /* Partial failure: ih succeeds (alloc #1) + WB succeeds (alloc #2), ih_soft BO fails (alloc #3)
+         * -> MUST cleanly unwind ih BO & WB slots with 0 leaks! */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        hostA->dma_fail_on_alloc_num = 3u;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_IH_PARTIAL_CREATE");
+        EXPECT(nagi_phx_ih_sw_init(a) == NAGI_PHX_ERR_NOMEM &&
+               hostA->dma_alloc_count == 2u && hostA->dma_free_count == 1u,
+               "M4_NEG_IH_SOFT_FAIL_UNWINDS_IH_ZERO_BO_LEAKS");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_NEG_IH_PARTIAL_FAIL_TOTAL_ZERO_LEAKS");
+
+        /* nagi_phx_ih_sw_init failing at amdgpu_irq_init (MSI_COUNT_UNKNOWN) -> unwinds ih + ih_soft,
+         * 0 BO/heap leaks, and clean retry on valid MSI succeeds! */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        inv.msi_count_state = NAGI_PHX_MSI_COUNT_UNKNOWN;
+        inv.msi_message_count = 0u;
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_ih_sw_init(a) == NAGI_PHX_ERR_MSI_COUNT &&
+               hostA->dma_alloc_count == 3u && hostA->dma_free_count == 2u,
+               "M4_NEG_IH_IRQ_INIT_FAIL_UNWINDS_BOTH_IH_RINGS");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_NEG_IH_IRQ_INIT_FAIL_ZERO_LEAKS");
+    }
+
+    /* 9.6 Timeout Quarantine vs Clean Completion (real sdma_v6_0 + amdgpu_ib_* + dma_fence_*) */
+    {
+        NagiPhxStatus qst;
+        NagiPhxAcquireJournal qj;
+        uint32_t out_wb = 0u;
+
+        /* (a) Unhalted timeout -> IB BO + fence slot + ring BO + WB slots quarantined,
+         * ZERO dma_free_count while GPU is unhalted (C1!), and same_boot_rebind_forbidden blocks order_start (M1!) */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_QUARANTINE_CREATE");
+        int qrc = nagi_phx_sdma_exercise_ib(a, 5u, false, false, &out_wb);
+        nagi_phx_get_status(a, &qst);
+        nagi_phx_get_journal(a, &qj);
+        EXPECT(qrc == NAGI_PHX_ERR_TIMEOUT &&
+               hostA->doorbell64_writes >= 1u &&
+               hostA->last_doorbell64_index == 0x200u && /* SDMA0 doorbell 0x100 << 1 == 0x200! */
+               qst.quarantined_resources == 2u &&        /* IB slot + fence slot */
+               qst.live_resources == 2u &&
+               qst.completed_releases == 0u &&
+               qst.same_boot_rebind_forbidden &&
+               !qst.gpu_halt_confirmed &&
+               qj.quarantined_resources == 2u && qj.same_boot_rebind_forbidden &&
+               hostA->dma_alloc_count >= 3u &&
+               hostA->dma_free_count == 0u,
+               "M4_NEG_TIMEOUT_QUARANTINES_ALL_DMA_ZERO_FREE_WHILE_UNHALTED");
+        /* M1: same_boot_rebind_forbidden MUST block nagi_phx_order_start with zero MMIO */
+        {
+            uint32_t ev_before_rebind = hostA->event_count;
+            EXPECT(nagi_phx_order_start(a) == NAGI_PHX_ERR_BUSY &&
+                   hostA->event_count == ev_before_rebind,
+                   "M4_NEG_SAME_BOOT_REBIND_FORBIDDEN_BLOCKS_START");
+        }
+        /* Confirming GPU halt releases quarantined IB BO, ring BO, WB slots, and fence slot cleanly! */
+        EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.gpu_halt_confirmed && qst.quarantined_resources == 0u &&
+               qst.live_resources == 0u && qst.completed_releases == 2u &&
+               hostA->dma_free_count == 2u, /* IB BO + ring BO freed; adapter WB BO stays alive until destroy */
+               "M4_POS_CONFIRM_HALT_RELEASES_QUARANTINED_RESOURCES");
+        /* C1: post-confirm_gpu_halt re-arm MUST clear gpu_halt_confirmed so a 2nd timeout quarantines again! */
+        {
+            uint32_t free_before_2nd = hostA->dma_free_count;
+            int qrc2 = nagi_phx_sdma_exercise_ib(a, 5u, false, false, &out_wb);
+            nagi_phx_get_status(a, &qst);
+            EXPECT(qrc2 == NAGI_PHX_ERR_TIMEOUT &&
+                   !qst.gpu_halt_confirmed &&
+                   qst.quarantined_resources == 2u &&
+                   hostA->dma_free_count == free_before_2nd &&
+                   nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+                   hostA->dma_free_count == free_before_2nd + 2u,
+                   "M4_NEG_POST_HALT_REARM_QUARANTINES_AGAIN");
+        }
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_QUARANTINE_AFTER_HALT_ZERO_LEAKS");
+
+        /* (a2) C1 Multi-IB (num_ibs = 2) unhalted timeout -> BOTH IBs + fence + ring BO quarantined (0 frees!) */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_check_unimplemented_trap(a, "m4_multi_ib_quarantine_check") == NAGI_PHX_ERR_TIMEOUT,
+               "M4_NEG_MULTI_IB_TIMEOUT");
+        nagi_phx_get_status(a, &qst);
+        EXPECT(qst.quarantined_resources == 3u && qst.live_resources == 3u &&
+               hostA->dma_free_count == 0u &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.quarantined_resources == 0u && qst.live_resources == 0u && qst.completed_releases == 3u,
+               "M4_POS_MULTI_IB_QUARANTINE_AND_HALT_RELEASE");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_MULTI_IB_ZERO_LEAKS");
+
+        /* (a3) C2 f == NULL submit fence-slot reclamation (>32 submits without exhausting 32-slot pool) */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_check_unimplemented_trap(a, "m4_fence_null_reclaim_check") == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.live_resources == 0u && qst.quarantined_resources == 0u,
+               "M4_POS_FENCE_NULL_SUBMIT_40X_RECLAIMS_SLOTS");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_FENCE_NULL_ZERO_LEAKS");
+
+        /* (a3b) commit-trap in nagi_phx_sdma_exercise_ib MUST quarantine ring BO + IB BO + fence + WB (0 DMA frees!) */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        hostA->doorbell64_fault = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_COMMIT_TRAP_CREATE");
+        hostA->self_adapter = a;
+        EXPECT(nagi_phx_sdma_exercise_ib(a, 5u, false, false, &out_wb) == NAGI_PHX_ERR_IO &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.quarantined_resources == 2u &&
+               qst.same_boot_rebind_forbidden &&
+               hostA->dma_alloc_count >= 3u &&
+               hostA->dma_free_count == 0u &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.quarantined_resources == 0u && qst.live_resources == 0u,
+               "M4_NEG_COMMIT_TRAP_QUARANTINES_RING_IB_WB_ZERO_FREE");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_COMMIT_TRAP_HALT_ZERO_LEAKS");
+
+        /* (a3c) unhalted f == NULL timeout MUST quarantine ring BO + IB BO + fence + WB (0 DMA frees!) */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_check_unimplemented_trap(a, "m4_fence_null_timeout_check") == NAGI_PHX_ERR_TIMEOUT &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.quarantined_resources == 2u &&
+               qst.same_boot_rebind_forbidden &&
+               hostA->dma_alloc_count >= 3u &&
+               hostA->dma_free_count == 0u &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &qst) == NAGI_PHX_OK &&
+               qst.quarantined_resources == 0u && qst.live_resources == 0u,
+               "M4_NEG_FENCE_NULL_TIMEOUT_QUARANTINES_RING_IB_WB_ZERO_FREE");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_FENCE_NULL_TIMEOUT_HALT_ZERO_LEAKS");
+
+        /* (a4) M3 dma_fence_wait_timeout with sleep_ms == NULL falls back to 50 us stall_us with 20x iter cap */
+        init_host_ops(hostA, &opsA);
+        hostA->exact_clock_ns = true;
+        opsA.sleep_ms = NULL;
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_sdma_exercise_ib(a, 2u, false, true, &out_wb) == NAGI_PHX_ERR_TIMEOUT &&
+               hostA->stall_us_total == 2000u && hostA->trap_calls == 0u,
+               "M4_POS_FENCE_WAIT_STALL_FALLBACK_SCALED");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* (b) Clean completion -> live=0, quarantined=0, completed_releases=2, same_boot_rebind_forbidden=false */
+        init_host_ops(hostA, &opsA);
+        opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+        opsA.free_dma_bo = host_m4_free_dma_bo;
+        opsA.wdoorbell64 = host_wdoorbell64;
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_CLEAN_IB_CREATE");
+        int crc = nagi_phx_sdma_exercise_ib(a, 50u, true, false, &out_wb);
+        nagi_phx_get_status(a, &qst);
+        EXPECT(crc == NAGI_PHX_OK && out_wb == 0xDEADBEEFu &&
+               qst.live_resources == 0u && qst.quarantined_resources == 0u &&
+               qst.completed_releases == 2u && !qst.same_boot_rebind_forbidden,
+               "M4_POS_CLEAN_IB_COMPLETION_ZERO_QUARANTINE");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+               hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_CLEAN_IB_ZERO_LEAKS");
+    }
+
+    /* 9.7 Partial-failure journal: NBIO sub-stage unwind + unwind failure recorded in unwind_failed_mask */
+    {
+        NagiPhxAcquireJournal pj;
+        /* (a) NBIO 3rd sub-step (enable_doorbell_aperture: NBIO base0 0x0 + regRCC_DEV0_EPF0_0_RCC_DOORBELL_APER_EN)
+         * fails after HDP_REMAPPED + MC_ENABLED -> MC access disabled during unwind! */
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        /* regBIF_BX1_BIF_FB_EN is written in mc_access_enable (NBIO base2 0xD20 + ...),
+         * regRCC_DEV0_EPF0_0_RCC_DOORBELL_APER_EN is written in enable_doorbell_aperture (3rd write after 2 HDP + 1 FB_EN). */
+        /* First capture exact reg offset of 4th write in a clean run, then deny it. */
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK, "M4_CAPTURE_NBIO_REGS");
+        uint32_t fb_en_reg = 0u, db_aper_reg = 0u, w_seen = 0u;
+        for (uint32_t i = 0u; i < hostA->event_count; i++) {
+            if (hostA->events[i].is_write) {
+                w_seen++;
+                if (w_seen == 3u) fb_en_reg = hostA->events[i].reg;
+                if (w_seen == 4u) { db_aper_reg = hostA->events[i].reg; break; }
+            }
+        }
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M4_CAPTURE_NBIO_STOP");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        init_host_ops(hostA, &opsA);
+        hostA->deny_write_reg = db_aper_reg;
+        hostA->deny_write_armed = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_NBIO_SUB_CREATE");
+        int nbio_rc = nagi_phx_order_start(a);
+        nagi_phx_get_journal(a, &pj);
+        EXPECT(nbio_rc == NAGI_PHX_ERR_ALLOWLIST &&
+               pj.failed_step == (int32_t)NAGI_PHX_STEP_NBIO &&
+               pj.last_substage_step == (int32_t)NAGI_PHX_STEP_NBIO &&
+               pj.last_substage_mask == (NAGI_PHX_SUBSTAGE_NBIO_HDP_REMAPPED | NAGI_PHX_SUBSTAGE_NBIO_MC_ENABLED) &&
+               fb_en_reg != 0u && hostA->regs[fb_en_reg] == 0u,
+               "M4_NEG_NBIO_PARTIAL_SUBSTAGE_UNWINDS_MC_ACCESS");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* (b) Unwind failure: STEP_SMU fails, then during unwind STEP_GMC hw_fini write to
+         * regMMVM_CONTEXT0_CNTL (0x24080 + 0x0740) is denied -> MUST record STEP_GMC in
+         * unwind_failed_mask (NOT unwound_mask!), capture first_cleanup_step/error, and
+         * preserve original STEP_SMU failure! */
+        init_host_ops(hostA, &opsA);
+        opsA.allow_mmio = host_allow_mmio_m4;
+        hostA->smu_fail = true;
+        hostA->deny_write_after_smu_fail = true;
+        hostA->deny_write_after_smu_fail_reg = 0x24080u + 0x0740u;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_UNWIND_FAIL_CREATE");
+        int uw_rc = nagi_phx_order_start(a);
+        nagi_phx_get_journal(a, &pj);
+        EXPECT(uw_rc != NAGI_PHX_OK && uw_rc != NAGI_PHX_ERR_ALLOWLIST &&
+               pj.failed_step == (int32_t)NAGI_PHX_STEP_SMU &&
+               pj.last_error == uw_rc &&
+               (pj.unwind_failed_mask & (1u << NAGI_PHX_STEP_GMC)) != 0u &&
+               (pj.unwound_mask & (1u << NAGI_PHX_STEP_GMC)) == 0u &&
+               pj.first_cleanup_step == (int32_t)NAGI_PHX_STEP_GMC &&
+               pj.first_cleanup_error == NAGI_PHX_ERR_ALLOWLIST,
+               "M4_NEG_UNWIND_FAILURE_IN_FAILED_MASK_PRESERVES_ORIGINAL_ERROR");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* (c) Mid-unwind hw_access_lost (D3 armed during STEP_SMU unwind) -> MUST stop all
+         * remaining MMIO writes in STEP_GMC/STEP_NBIO AND preserve POWER_D3 (never overwrite to UNKNOWN)! */
+        init_host_ops(hostA, &opsA);
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK, "M4_MID_UNWIND_START");
+        hostA->self_adapter = a;
+        hostA->arm_d3_on_smu_write = true;
+        hostA->d3_on_smu_event_count = 0u;
+        {
+            NagiPhxStatus h1st;
+            (void)nagi_phx_order_stop(a);
+            nagi_phx_get_status(a, &h1st);
+            EXPECT(hostA->d3_on_smu_event_count > 0u &&
+                   hostA->event_count == hostA->d3_on_smu_event_count &&
+                   h1st.gfx_power_state == NAGI_PHX_GFX_POWER_D3,
+                   "M4_NEG_MID_UNWIND_D3_ZERO_POST_D3_MMIO_PRESERVES_D3");
+        }
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+
+        /* (d) order_hibernate after STEP_SMU failed to unwind -> MUST still send PrepareMp1ForUnload! */
+        init_host_ops(hostA, &opsA);
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_order_start(a) == NAGI_PHX_OK, "M4_HIB_START");
+        hostA->smu_fail = true;
+        EXPECT(nagi_phx_order_stop(a) != NAGI_PHX_OK, "M4_STOP_SMU_UNWIND_FAIL");
+        nagi_phx_get_journal(a, &pj);
+        EXPECT((pj.unwind_failed_mask & (1u << NAGI_PHX_STEP_SMU)) != 0u,
+               "M4_STOP_RECORDED_SMU_UNWIND_FAIL");
+        hostA->smu_fail = false;
+        hostA->regs[hostA->smu_resp_reg] = 1u;
+        {
+            uint32_t smu_pre_hib = hostA->smu_msg_writes;
+            EXPECT(nagi_phx_order_hibernate(a) == NAGI_PHX_OK &&
+                   hostA->smu_msg_writes >= smu_pre_hib + 2u,
+                   "M4_POS_HIBERNATE_SENDS_MP1_UNLOAD_AFTER_SMU_UNWIND_FAIL");
+        }
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+    }
+
+    /* 9.8 Microcode parsers (SDMA, RLC, CP) positive + truncated/malformed negative tests */
+    {
+        make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        init_host_ops(hostA, &opsA);
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+               nagi_phx_fw_init_m4_microcode(a, true, true, true) == NAGI_PHX_OK &&
+               hostA->fw_load_count == 5u && hostA->trap_calls == 0u,
+               "M4_POS_UCODE_SDMA_RLC_PFP_ME_MEC_PARSED_OK");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_POS_UCODE_ZERO_LEAKS");
+
+        /* Negative: truncated SDMA, out-of-bounds RLC, truncated CP */
+        init_host_ops(hostA, &opsA);
+        opsA.load_firmware = host_m4_load_firmware;
+        opsA.release_firmware = host_m4_release_firmware;
+        EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK, "M4_NEG_UCODE_CREATE");
+        hostA->fw_corrupt_sdma = true;
+        EXPECT(nagi_phx_fw_init_m4_microcode(a, true, false, false) != NAGI_PHX_OK,
+               "M4_NEG_UCODE_TRUNCATED_SDMA_REJECTED");
+        hostA->fw_corrupt_sdma = false;
+        hostA->fw_corrupt_rlc = true;
+        EXPECT(nagi_phx_fw_init_m4_microcode(a, false, true, false) != NAGI_PHX_OK,
+               "M4_NEG_UCODE_OOB_RLC_REJECTED");
+        hostA->fw_corrupt_rlc = false;
+        hostA->fw_corrupt_cp = true;
+        EXPECT(nagi_phx_fw_init_m4_microcode(a, false, false, true) != NAGI_PHX_OK,
+               "M4_NEG_UCODE_TRUNCATED_CP_REJECTED");
+        hostA->fw_corrupt_cp = false;
+        /* partial failure (sdma + rlc + pfp + me ok, mec fails) -> MUST release all immediately before destroy! */
+        hostA->fw_cp_mode = 2u;
+        EXPECT(nagi_phx_fw_init_m4_microcode(a, true, true, true) != NAGI_PHX_OK &&
+               hostA->fw_load_count == hostA->fw_release_count,
+               "M4_NEG_PARTIAL_UCODE_FAIL_RELEASES_ALL_IMMEDIATELY");
+        /* M3: RS64 *_STACK with d_sz == 0 rejected; legacy v1 MEC1_JT OOB rejected */
+        hostA->fw_cp_mode = 3u;
+        EXPECT(nagi_phx_check_unimplemented_trap(a, "m4_cp_rs64_stack_check") == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_CP_RS64_STACK_ZERO_DATA_REJECTED");
+        hostA->fw_cp_mode = 4u;
+        EXPECT(nagi_phx_check_unimplemented_trap(a, "m4_cp_v1_mec1_jt_check") == NAGI_PHX_ERR_INVALID,
+               "M4_NEG_CP_V1_MEC1_JT_OOB_REJECTED");
+        hostA->fw_cp_mode = 0u;
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        EXPECT(hostA->fw_load_count == hostA->fw_release_count &&
+               hostA->alloc_count == hostA->free_count,
+               "M4_NEG_UCODE_ZERO_LEAKS");
+    }
+
+    /* 9.9 Verify all 8 promoted M4 symbols are is_trap == false in service catalog */
+    {
+        const char *promoted[8] = {
+            "amdgpu_ih_ring_init", "amdgpu_fence_process", "amdgpu_ib_get",
+            "amdgpu_ib_schedule", "dma_fence_wait_timeout", "amdgpu_sdma_init_microcode",
+            "amdgpu_gfx_rlc_init_microcode", "amdgpu_gfx_cp_init_microcode"
+        };
+        uint32_t found_promoted = 0u;
+        uint32_t m4_cat_cnt = 0u;
+        const NagiPhxServiceDesc *m4_cat = nagi_phx_service_catalog(&m4_cat_cnt);
+        for (uint32_t p = 0u; p < 8u; p++) {
+            for (uint32_t i = 0u; i < m4_cat_cnt; i++) {
+                if (strcmp(m4_cat[i].name, promoted[p]) == 0 && !m4_cat[i].is_trap) {
+                    found_promoted++;
+                    break;
+                }
+            }
+        }
+        EXPECT(found_promoted == 8u, "M4_CATALOG_ALL_8_PROMOTED_IS_TRAP_FALSE");
+    }
 
     free(hostA);
     free(hostB);

@@ -201,6 +201,8 @@ struct drm_panel; struct cec_adapter;
 /* Per-adapter RLC autoload table accessor (used by patches/0001-gfx-v11-0-per-adapter-rlc-autoload-info.patch). */
 struct amdgpu_device;
 void *nagi_phx_int_rlc_autoload_buf(struct amdgpu_device *adev);
+/* Flag bit passed to amdgpu_wb_free() on MES timeout to quarantine the WB slot (patch 0003). */
+#define NAGI_PHX_WB_QUARANTINE_FLAG 0x80000000u
 #include <drm/display/drm_dp_helper.h>
 #include <drm/display/drm_dsc.h>
 #define kvmalloc_obj(x, ...) kvzalloc_obj(x)

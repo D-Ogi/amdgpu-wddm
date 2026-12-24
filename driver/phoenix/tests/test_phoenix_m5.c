@@ -1,0 +1,2533 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/*
+ * M5 Phoenix Wave 1 Host Verification Suite (ADR 0022).
+ *
+ * Includes ONLY standard C headers and driver/phoenix/include/nagi_phoenix_api.h.
+ * Links against the EXACT SAME nagi_phoenix.lib binary that links into nagi_phoenix_gate.sys.
+ * Exercises real unmodified Linux v7.3 Phoenix blocks (NBIO 7.7.0, MMHUB 3.0.1, GMC 11.0,
+ * IH 6.0, PSP 13.0.4, SMU 13.0.4, GFXHUB 3.0, GC 11.0.1, MES 11.0, SDMA 6.0.1) end-to-end.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nagi_phoenix_api.h"
+
+#define M5_REG_BANK_DWORDS   0x40000u
+#define M5_MAX_DMA_TRACK     128u
+#define M5_MAX_MES_LOG       128u
+#define M5_MAX_SMU_LOG       64u
+
+/* Phoenix GC 11.0.1 / MP0 13.0.4 / MP1 13.0.4 / NBIO 7.7.0 relative register offsets. */
+#define REG_GC_GB_ADDR_CONFIG           0x13DEu /* GC base 0 */
+#define REG_GC_VM_FAULT_STATUS          0x15C8u /* GC base 0 */
+#define REG_GC_VM_CONTEXT0_CNTL         0x1688u /* GC base 0 */
+#define REG_GC_VM_CTX0_PT_START_LO      0x1713u /* GC base 0 (written strictly once by gfxhub gart_enable) */
+#define REG_GC_SPI_COMPUTE_QUEUE_RESET  0x1F73u /* GC base 0 */
+#define REG_GC_RLC_SAFE_MODE            0x0980u /* GC base 1 */
+#define REG_GC_RLC_SPM_MC_CNTL          0x0982u /* GC base 1 */
+#define REG_GC_SCRATCH_REG0             0x2040u /* GC base 1 */
+#define REG_GC_RLC_CNTL                 0x4C00u /* GC base 1 (bit 0 = RLC_ENABLE_F32) */
+#define REG_GC_RLC_BOOTLOAD_STATUS      0x4E7Eu /* GC base 1 (gc_11_0_1) */
+#define REG_GC_CP_MES_GP0_LO            0x2843u /* GC base 1 */
+#define REG_GC_CP_MES_GP1_LO            0x2845u /* GC base 1 */
+#define REG_GC_CP_MES_GP3_LO            0x2849u /* GC base 1 (MES sched/KIQ version) */
+#define REG_GC_CP_HQD_ACTIVE            0x1FABu /* GC base 0 */
+#define REG_GC_CP_HQD_DEQUEUE_REQ       0x1FC1u /* GC base 0 */
+#define REG_GC_CP_HQD_PQ_BASE           0x1FB1u /* GC base 0 */
+#define REG_GC_CP_HQD_PQ_BASE_HI        0x1FB2u /* GC base 0 */
+#define REG_GC_SDMA0_STATUS_REG         0x0025u /* GC base 0 (SDMA0 offset = 0x1000) */
+#define REG_GC_SDMA0_QUEUE0_PREEMPT     0x00B0u /* GC base 0 */
+
+#define REG_MMHUB_VM_FAULT_STATUS       0x070Cu /* MMHUB base 1 */
+#define REG_MMHUB_VM_CONTEXT0_CNTL      0x0740u /* MMHUB base 1 */
+
+#define REG_MP0_C2PMSG_64               0x0080u /* MP0 base 0 */
+#define REG_MP0_C2PMSG_67               0x0083u /* MP0 base 0 */
+#define REG_MP0_C2PMSG_69               0x0085u /* MP0 base 0 */
+#define REG_MP0_C2PMSG_70               0x0086u /* MP0 base 0 */
+#define REG_MP0_C2PMSG_71               0x0087u /* MP0 base 0 */
+#define REG_MP0_C2PMSG_81               0x0091u /* MP0 base 0 */
+
+#define REG_MP1_C2PMSG_66               0x0282u /* MP1 base 1 (0x16400) */
+#define REG_MP1_C2PMSG_90               0x029Au /* MP1 base 1 (0x16400) */
+
+#define REG_NBIO_RCC_STRAP0             0x0015u /* NBIO base 2 (0xD20) */
+#define REG_NBIO_SELFRING_CNTL          0x00F5u /* NBIO base 2 (0xD20) */
+#define REG_NBIO_GPU_HDP_FLUSH_REQ      0x0106u /* NBIO base 2 (0xD20) */
+#define REG_NBIO_PCIE_MST_CTRL_3        0x4201C6u /* NBIO base 5 (0x28000) -> PCIe indirect */
+
+/* SMU 13.0.4 PPSMC message IDs. */
+#define PPSMC_MSG_PREPARE_MP1_UNLOAD    0x0Cu
+#define PPSMC_MSG_ENABLE_GFX_IMU        0x16u
+#define PPSMC_MSG_ALLOW_GFXOFF          0x19u
+#define PPSMC_MSG_DISALLOW_GFXOFF       0x1Au
+
+/* PSP GFX command IDs & firmware types (C1: exact psp_gfx_if.h enum IDs!). */
+#define PSP_CMD_SETUP_TMR               0x05u
+#define PSP_CMD_LOAD_IP_FW              0x06u
+#define PSP_CMD_DESTROY_TMR             0x07u
+#define PSP_CMD_LOAD_TOC                0x20u
+#define PSP_CMD_AUTOLOAD_RLC            0x21u
+
+#define PSP_FW_RLC_G                    8u
+#define PSP_FW_CP_MES                   33u
+#define PSP_FW_MES_STACK                34u
+#define PSP_FW_SDMA_TH0                 71u
+#define PSP_FW_SDMA_TH1                 72u
+#define PSP_FW_CP_MES_KIQ               81u
+#define PSP_FW_MES_KIQ_STACK            82u
+
+/* MES 11.0 scheduler opcodes & doorbell indices (<< 1 for 64-bit doorbells). */
+#define MES_OP_SET_HW_RSRC              0u
+#define MES_OP_ADD_QUEUE                2u
+#define MES_OP_REMOVE_QUEUE             3u
+#define MES_OP_SUSPEND                  6u
+#define MES_OP_RESUME                   7u
+#define MES_OP_RESET                    8u
+#define MES_OP_QUERY_STATUS             11u
+#define MES_OP_MISC                     14u
+#define MES_OP_SET_HW_RSRC_1            19u
+
+#define DB_KIQ                          (0x000u << 1)
+#define DB_MEC_RING0                    (0x003u << 1)
+#define DB_MES_RING0                    (0x00Bu << 1)
+#define DB_MES_RING1                    (0x00Cu << 1)
+#define DB_GFX_RING0                    (0x08Bu << 1)
+#define DB_SDMA_ENGINE0                 (0x100u << 1)
+
+/* PM4 Packet3 opcodes. */
+#define PM4_CONTEXT_CONTROL             0x28u
+#define PM4_WAIT_REG_MEM                0x3Cu
+#define PM4_INDIRECT_BUFFER             0x3Fu
+#define PM4_PFP_SYNC_ME                 0x42u
+#define PM4_RELEASE_MEM                 0x49u
+#define PM4_HDP_FLUSH                   0x95u
+
+typedef struct DmaEntry {
+    bool     active;
+    uint64_t mc_addr;
+    uint64_t size;
+    uint8_t *cpu_va;
+} DmaEntry;
+
+typedef struct MesPktLog {
+    uint32_t opcode;
+    uint32_t queue_type;
+    uint32_t use_mmio;
+    uint32_t raw_dw1;
+} MesPktLog;
+
+typedef struct PendingMesWrite {
+    bool     pending;
+    uint64_t addr;
+    uint64_t val;
+    uint32_t wait_sleeps;
+} PendingMesWrite;
+
+typedef struct PendingWork {
+    bool   pending;
+    void (*fn)(void *);
+    void  *arg;
+} PendingWork;
+
+typedef struct M5Host {
+    uint32_t  id;
+    uint32_t  base_delta;
+    uint32_t  regs[M5_REG_BANK_DWORDS];
+    uint32_t  irql;
+    uint64_t  fake_ns;
+
+    /* Per-block base shortcuts. */
+    uint32_t  gc_base0;
+    uint32_t  gc_base1;
+    uint32_t  mmhub_base1;
+    uint32_t  nbio_base2;
+    uint32_t  nbio_base5;
+    uint32_t  mp0_base0;
+    uint32_t  mp1_base1;
+
+    /* Resource counters (must hit 0 leaks on teardown). */
+    uint32_t  alloc_count;
+    uint32_t  free_count;
+    uint32_t  dma_alloc_count;
+    uint32_t  dma_free_count;
+    uint32_t  fw_load_count;
+    uint32_t  fw_release_count;
+    uint64_t  dma_next_mc;
+    uint64_t  dma_next_pa;
+    bool      override_dma_pa;
+    uint64_t  forced_dma_pa;
+    DmaEntry  dmas[M5_MAX_DMA_TRACK];
+
+    /* Deferred work queue (simulates PASSIVE OS workqueue). */
+    bool        defer_works;
+    PendingWork works[16];
+
+    /* MMIO / PCIe / doorbell telemetry. */
+    uint32_t  mmio_reads;
+    uint32_t  mmio_writes;
+    uint32_t  gc_mmio_accesses;
+    uint32_t  spm_mc_cntl_accesses;
+    uint32_t  hqd_spi_reset_writes;
+    uint32_t  gfxhub_ctx0_writes;
+    uint32_t  pcie_reads;
+    uint32_t  pcie_writes;
+    bool      saw_pcie_mst_ctrl3_write;
+    bool      saw_selfring_enable;
+    bool      saw_selfring_disable;
+    uint32_t  doorbell64_writes;
+    uint32_t  sleep_calls;
+    uint32_t  stall_calls;
+    uint32_t  trap_calls;
+    int       last_trap_err;
+
+    /* SMU mailbox log & fault injection. */
+    uint32_t  smu_msgs[M5_MAX_SMU_LOG];
+    uint32_t  smu_msg_count;
+    uint32_t  smu_reject_msg;       /* 0 = accept all, else reject this PPSMC_MSG_* */
+
+    /* PSP KM ring mock state. */
+    uint64_t  psp_ring_mc;
+    uint32_t  psp_ring_rptr_dw;
+    uint32_t  psp_cmds_seen;
+    bool      psp_fail_autoload;
+    bool      psp_sos_dead;
+    bool      psp_zero_tmr;
+    bool      psp_ring_create_fail;
+    bool      psp_poison_wptr;
+    uint32_t  psp_poison_wptr_val;
+    bool      psp_fail_destroy_tmr;
+    uint32_t  mes_fw_ver_override;
+
+    /* MES ring mock state. */
+    uint64_t  mes_ring_mc;
+    uint32_t  mes_ring_dw_mask;
+    uint32_t  mes_ring_rptr_dw;
+    MesPktLog mes_log[M5_MAX_MES_LOG];
+    uint32_t  mes_log_count;
+    bool      mes_unresponsive;
+    uint32_t  mes_delay_sleeps;     /* >0: complete MES fence/status only after N sleep_ms ticks */
+    PendingMesWrite pending_mes[4];
+
+    /* Targeted fault injection knobs for every step & contracts. */
+    bool      deny_nbio_write;
+    bool      withhold_gmc_tlb_sem;
+    bool      withhold_gfxhub_tlb_ack;
+    uint32_t  fail_dma_alloc_at;    /* 1-based dma_alloc_count failure */
+    bool      fail_cleaner_bo_alloc;
+    bool      missing_mes_fw;
+    bool      missing_sdma_fw;
+    bool      corrupt_rlc_missing_srm;
+    bool      gfx_bootload_timeout;
+    bool      rlc_safe_mode_timeout;
+    bool      sdma_ring_test_timeout;
+    bool      deny_gfxhub_write;
+    bool      corrupt_mmhub_ctx0_readback;
+    bool      corrupt_gfxhub_ctx0_readback;
+    uint32_t corrupt_mmhub_vmid_readback; /* 1..15 to corrupt that VMID's MMVM_CONTEXTn_CNTL */
+    uint32_t corrupt_gfxhub_vmid_readback; /* 1..15 to corrupt that VMID's GCVM_CONTEXTn_CNTL */
+    bool      auto_complete_gfx_ib;
+    bool      auto_emit_gfx_eop_on_ib;
+    bool      auto_emit_stale_intermediate_eop;
+    uint32_t  stale_eop_ts;
+    uint32_t  eop_delay_sleeps;
+    uint32_t  pending_eop_wait;
+    uint32_t  pending_eop_packed;
+    NagiPhxAdapter *self_adapter;
+} M5Host;
+
+static uint64_t g_m5_tid = 2001ULL;
+static int g_m5_fails = 0;
+
+static void m5_expect(int cond, const char *label, const char *expr)
+{
+    if (!cond) {
+        printf("FAIL [%s]: %s\n", label, expr);
+        g_m5_fails++;
+    } else {
+        printf("PASS [%s]\n", label);
+    }
+}
+#define EXPECT(cond, label) m5_expect((cond) != 0, label, #cond)
+
+static void wr16_le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static void wr32_le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static uint32_t rd32_le(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint64_t rd64_le(const uint8_t *p)
+{
+    return (uint64_t)rd32_le(p) | ((uint64_t)rd32_le(p + 4u) << 32);
+}
+
+static uint8_t *dma_mc_to_cpu(M5Host *h, uint64_t mc_addr, uint64_t len)
+{
+    for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+        if (!h->dmas[i].active) {
+            continue;
+        }
+        if (mc_addr >= h->dmas[i].mc_addr &&
+            (mc_addr - h->dmas[i].mc_addr) + len <= h->dmas[i].size) {
+            return h->dmas[i].cpu_va + (mc_addr - h->dmas[i].mc_addr);
+        }
+    }
+    return NULL;
+}
+
+static void m5_flush_pending_mes(M5Host *h)
+{
+    for (uint32_t i = 0u; i < 4u; i++) {
+        if (!h->pending_mes[i].pending) {
+            continue;
+        }
+        if (h->pending_mes[i].wait_sleeps > 0u) {
+            h->pending_mes[i].wait_sleeps--;
+        }
+        if (h->pending_mes[i].wait_sleeps == 0u) {
+            uint8_t *p = dma_mc_to_cpu(h, h->pending_mes[i].addr, 8u);
+            if (p) {
+                uint64_t v = h->pending_mes[i].val;
+                wr32_le(p, (uint32_t)(v & 0xFFFFFFFFULL));
+                wr32_le(p + 4u, (uint32_t)(v >> 32));
+            }
+            h->pending_mes[i].pending = false;
+        }
+    }
+}
+
+static uint32_t mes_api_status_offset(uint32_t opcode)
+{
+    switch (opcode) {
+    case MES_OP_SET_HW_RSRC:    return 200u;
+    case MES_OP_ADD_QUEUE:      return 148u;
+    case MES_OP_REMOVE_QUEUE:   return 20u;
+    case MES_OP_SUSPEND:        return 28u;
+    case MES_OP_RESUME:         return 16u;
+    case MES_OP_RESET:          return 96u;
+    case MES_OP_QUERY_STATUS:   return 8u;
+    case MES_OP_MISC:           return 8u;
+    case MES_OP_SET_HW_RSRC_1:  return 4u;
+    default:                    return 0u;
+    }
+}
+
+static void m5_process_mes_ring(M5Host *h, uint64_t wptr_dw)
+{
+    uint8_t *ring_cpu = NULL;
+    uint32_t dw_mask = h->mes_ring_dw_mask ? h->mes_ring_dw_mask : 0x7FFu;
+
+    /* Locate MES ring BO dynamically (size >= 4096 B, valid MES_API_TYPE_SCHEDULER 64-dw packet). */
+    if (h->mes_ring_mc != 0ULL) {
+        ring_cpu = dma_mc_to_cpu(h, h->mes_ring_mc, (uint64_t)(dw_mask + 1u) * 4ULL);
+    }
+    if (!ring_cpu) {
+        for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+            if (!h->dmas[i].active || h->dmas[i].size < 4096u || h->dmas[i].size > 65536u) {
+                continue;
+            }
+            uint32_t cand_mask = (uint32_t)(h->dmas[i].size / 4u) - 1u;
+            uint32_t hdr = rd32_le(h->dmas[i].cpu_va + (size_t)(h->mes_ring_rptr_dw & cand_mask) * 4u);
+            if ((hdr & 0xFu) == 1u && ((hdr >> 12) & 0xFFu) == 64u) {
+                h->mes_ring_mc = h->dmas[i].mc_addr;
+                h->mes_ring_dw_mask = cand_mask;
+                dw_mask = cand_mask;
+                ring_cpu = h->dmas[i].cpu_va;
+                break;
+            }
+        }
+    }
+    if (!ring_cpu) {
+        return;
+    }
+
+    uint32_t target_dw = (uint32_t)(wptr_dw & dw_mask);
+    uint32_t guard = 0u;
+    while (h->mes_ring_rptr_dw != target_dw && guard < 32u) {
+        uint8_t *pkt = ring_cpu + (size_t)h->mes_ring_rptr_dw * 4u;
+        uint32_t hdr = rd32_le(pkt);
+        uint32_t opcode = (hdr >> 4) & 0xFFu;
+        uint32_t st_off = mes_api_status_offset(opcode);
+
+        if (h->mes_log_count < M5_MAX_MES_LOG) {
+            MesPktLog *e = &h->mes_log[h->mes_log_count++];
+            e->opcode = opcode;
+            e->raw_dw1 = rd32_le(pkt + 4u);
+            e->queue_type = 0u;
+            e->use_mmio = 0u;
+            if (opcode == MES_OP_RESET) {
+                /* MESAPI__RESET: queue_type is after legacy_gfx(bit0)/use_mmio(bit1)/etc. */
+                uint32_t flags = rd32_le(pkt + 4u);
+                e->use_mmio = (flags >> 1) & 1u;
+                e->queue_type = rd32_le(pkt + 20u);
+            } else if (opcode == MES_OP_ADD_QUEUE) {
+                e->queue_type = rd32_le(pkt + 76u);
+            } else if (opcode == MES_OP_REMOVE_QUEUE) {
+                e->queue_type = rd32_le(pkt + 12u);
+            }
+        }
+
+        if (!h->mes_unresponsive && st_off != 0u) {
+            uint64_t fence_addr = rd64_le(pkt + st_off);
+            uint64_t fence_val  = rd64_le(pkt + st_off + 8u);
+            if (h->mes_delay_sleeps > 0u) {
+                for (uint32_t s = 0u; s < 4u; s++) {
+                    if (!h->pending_mes[s].pending) {
+                        h->pending_mes[s].pending = true;
+                        h->pending_mes[s].addr = fence_addr;
+                        h->pending_mes[s].val = fence_val;
+                        h->pending_mes[s].wait_sleeps = h->mes_delay_sleeps;
+                        break;
+                    }
+                }
+            } else {
+                uint8_t *dst = dma_mc_to_cpu(h, fence_addr, 8u);
+                if (dst) {
+                    wr32_le(dst, (uint32_t)(fence_val & 0xFFFFFFFFULL));
+                    wr32_le(dst + 4u, (uint32_t)(fence_val >> 32));
+                }
+            }
+        }
+
+        h->mes_ring_rptr_dw = (h->mes_ring_rptr_dw + 64u) & dw_mask;
+        guard++;
+    }
+}
+
+static void m5_process_psp_ring(M5Host *h, uint32_t wptr_dw)
+{
+    uint8_t *ring_cpu = dma_mc_to_cpu(h, h->psp_ring_mc, 4096u);
+    if (!ring_cpu) {
+        return;
+    }
+    uint32_t guard = 0u;
+    while (h->psp_ring_rptr_dw != (wptr_dw & 0x3FFu) && guard < 64u) {
+        uint8_t *frame = ring_cpu + (size_t)h->psp_ring_rptr_dw * 4u;
+        uint64_t cmd_mc = (uint64_t)rd32_le(frame + 0u) | ((uint64_t)rd32_le(frame + 4u) << 32);
+        uint64_t f_mc   = (uint64_t)rd32_le(frame + 12u) | ((uint64_t)rd32_le(frame + 16u) << 32);
+        uint32_t f_val  = rd32_le(frame + 20u);
+        uint8_t *cmd_cpu = dma_mc_to_cpu(h, cmd_mc, 1024u);
+        uint8_t *f_cpu   = dma_mc_to_cpu(h, f_mc, 4u);
+
+        if (cmd_cpu) {
+            uint32_t cmd_id = rd32_le(cmd_cpu + 8u);
+            uint32_t status = 0u;
+            h->psp_cmds_seen++;
+            if (cmd_id == PSP_CMD_LOAD_TOC) {
+                wr32_le(cmd_cpu + 864u + 16u, h->psp_zero_tmr ? 0u : 0x100000u);
+            } else if (cmd_id == PSP_CMD_AUTOLOAD_RLC && h->psp_fail_autoload) {
+                status = 0x100u;
+            } else if (cmd_id == PSP_CMD_DESTROY_TMR && h->psp_fail_destroy_tmr) {
+                status = 0x200u;
+            }
+            wr32_le(cmd_cpu + 864u + 0u, status); /* resp.status */
+        }
+        if (f_cpu) {
+            wr32_le(f_cpu, f_val);
+        }
+        h->psp_ring_rptr_dw = (h->psp_ring_rptr_dw + 16u) & 0x3FFu; /* 64-byte frame = 16 dwords */
+        guard++;
+    }
+}
+
+/* ---- Host Ops Implementation ---- */
+
+static uint64_t m5_tid(void) { return g_m5_tid; }
+
+static uint32_t m5_current_irql(void *ctx)
+{
+    M5Host *h = (M5Host *)ctx;
+    return h ? h->irql : NAGI_PHX_IRQL_PASSIVE;
+}
+
+static uint64_t m5_lock_acquire(void *ctx, uint32_t *lock_word, bool irq_safe)
+{
+    M5Host *h = (M5Host *)ctx;
+    uint32_t prev = h ? h->irql : NAGI_PHX_IRQL_PASSIVE;
+    uint32_t target = irq_safe ? NAGI_PHX_IRQL_DIRQL : NAGI_PHX_IRQL_DISPATCH;
+    if (h && h->irql < target) {
+        h->irql = target;
+    }
+    if (lock_word) {
+        *lock_word = 1u;
+    }
+    return (uint64_t)prev;
+}
+
+static void m5_lock_release(void *ctx, uint32_t *lock_word, uint64_t token, bool irq_safe)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)irq_safe;
+    if (lock_word) {
+        *lock_word = 0u;
+    }
+    if (h) {
+        h->irql = (uint32_t)token;
+    }
+}
+
+static void m5_stall_us(void *ctx, uint32_t usec)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (h) {
+        h->stall_calls++;
+        h->fake_ns += (uint64_t)usec * 1000ULL;
+    }
+}
+
+static void m5_sleep_ms(void *ctx, uint32_t msec)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (h) {
+        h->sleep_calls++;
+        h->fake_ns += (uint64_t)msec * 1000000ULL;
+        m5_flush_pending_mes(h);
+        if (h->pending_eop_wait > 0u) {
+            h->pending_eop_wait--;
+            if (h->pending_eop_wait == 0u && h->self_adapter && h->pending_eop_packed != 0u) {
+                (void)nagi_phx_check_m5_runtime(h->self_adapter, "inject_ih_iv_full",
+                                                h->pending_eop_packed, 0u, NULL);
+                h->pending_eop_packed = 0u;
+            }
+        }
+    }
+}
+
+static uint64_t m5_monotonic_ns(void *ctx)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (!h) {
+        return 1000ULL;
+    }
+    h->fake_ns += 1000ULL;
+    return h->fake_ns;
+}
+
+static void m5_run_pending_works(M5Host *h)
+{
+    if (!h) {
+        return;
+    }
+    for (uint32_t i = 0u; i < 16u; i++) {
+        if (h->works[i].pending) {
+            void (*fn)(void *) = h->works[i].fn;
+            void *arg = h->works[i].arg;
+            h->works[i].pending = false;
+            h->works[i].fn = NULL;
+            h->works[i].arg = NULL;
+            if (fn) {
+                fn(arg);
+            }
+        }
+    }
+}
+
+static bool m5_schedule_work(void *ctx, void (*fn)(void *), void *arg, uint32_t delay_ms)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)delay_ms;
+    if (h && (h->defer_works || h->irql > NAGI_PHX_IRQL_PASSIVE)) {
+        for (uint32_t i = 0u; i < 16u; i++) {
+            if (!h->works[i].pending) {
+                h->works[i].pending = true;
+                h->works[i].fn = fn;
+                h->works[i].arg = arg;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (fn) {
+        fn(arg);
+    }
+    return true;
+}
+
+static bool m5_cancel_work_sync(void *ctx, void *arg)
+{
+    M5Host *h = (M5Host *)ctx;
+    bool was_pending = false;
+    if (h) {
+        for (uint32_t i = 0u; i < 16u; i++) {
+            if (h->works[i].pending && h->works[i].arg == arg) {
+                h->works[i].pending = false;
+                h->works[i].fn = NULL;
+                h->works[i].arg = NULL;
+                was_pending = true;
+            }
+        }
+    }
+    return was_pending;
+}
+
+static void *m5_alloc_zero(void *ctx, size_t bytes)
+{
+    M5Host *h = (M5Host *)ctx;
+    void *p = calloc(1u, bytes ? bytes : 1u);
+    if (p && h) {
+        h->alloc_count++;
+    }
+    return p;
+}
+
+static void m5_free_mem(void *ctx, void *ptr)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (ptr) {
+        if (h) {
+            h->free_count++;
+        }
+        free(ptr);
+    }
+}
+
+static int m5_alloc_dma_bo(void *ctx, uint64_t size, uint32_t align, uint32_t domain, NagiPhxDmaBo *out_bo)
+{
+    M5Host *h = (M5Host *)ctx;
+    uint64_t sz = (size + 4095ULL) & ~4095ULL;
+    uint8_t *buf;
+    (void)align;
+    if (!h || !out_bo || sz == 0ULL) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (h->fail_dma_alloc_at != 0u && (h->dma_alloc_count + 1u) == h->fail_dma_alloc_at) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    if (h->fail_cleaner_bo_alloc && size < 4096ULL && domain == 6u) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    buf = (uint8_t *)calloc(1u, (size_t)sz);
+    if (!buf) {
+        return NAGI_PHX_ERR_NOMEM;
+    }
+    h->dma_alloc_count++;
+    memset(out_bo, 0, sizeof(*out_bo));
+    out_bo->handle = buf;
+    out_bo->cpu_va = buf;
+    out_bo->size = sz;
+    out_bo->in_system = ((domain & 4u) == 0u); /* GTT/CPU = system DMA; VRAM (4) = device memory */
+    out_bo->gpu_mc_addr = h->dma_next_mc;
+    out_bo->phys_addr = h->override_dma_pa ? h->forced_dma_pa : h->dma_next_pa;
+    h->dma_next_mc += sz + 0x10000ULL;
+    if (!h->override_dma_pa) {
+        h->dma_next_pa += sz + 0x10000ULL;
+    }
+
+    for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+        if (!h->dmas[i].active) {
+            h->dmas[i].active = true;
+            h->dmas[i].mc_addr = out_bo->gpu_mc_addr;
+            h->dmas[i].size = sz;
+            h->dmas[i].cpu_va = buf;
+            break;
+        }
+    }
+    return NAGI_PHX_OK;
+}
+
+static void m5_free_dma_bo(void *ctx, const NagiPhxDmaBo *bo)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (!h || !bo || !bo->handle) {
+        return;
+    }
+    for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+        if (h->dmas[i].active && h->dmas[i].cpu_va == (uint8_t *)bo->handle) {
+            h->dmas[i].active = false;
+            break;
+        }
+    }
+    free(bo->handle);
+    h->dma_free_count++;
+}
+
+static int m5_recover_gart(void *ctx, uint32_t *out_restored)
+{
+    (void)ctx;
+    if (out_restored) {
+        *out_restored = 4u;
+    }
+    return NAGI_PHX_OK;
+}
+
+static void m5_release_all_bos(void *ctx) { (void)ctx; }
+
+static int m5_pci_read_config32(void *ctx, int where, uint32_t *out_val)
+{
+    (void)ctx;
+    if (!out_val) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    *out_val = (where == 4) ? 0x00100007u : 0u; /* Bus Master + Memory + IO enabled */
+    return NAGI_PHX_OK;
+}
+
+static void m5_pci_set_master(void *ctx) { (void)ctx; }
+
+static bool m5_allow_mmio(void *ctx, uint32_t dword_off, bool is_write)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (!h) {
+        return false;
+    }
+    if (is_write && h->deny_nbio_write && dword_off == (h->nbio_base2 + REG_NBIO_SELFRING_CNTL)) {
+        return false;
+    }
+    if (is_write && h->deny_gfxhub_write && dword_off >= h->gc_base0 && dword_off < (h->gc_base0 + 0x2000u)) {
+        return false;
+    }
+    return true;
+}
+
+static bool is_gc_mmio_reg(const M5Host *h, uint32_t off)
+{
+    if (off >= h->gc_base0 && off < (h->gc_base0 + 0x4000u)) return true;
+    if (off >= h->gc_base1 && off < (h->gc_base1 + 0x6000u)) return true;
+    return false;
+}
+
+static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
+{
+    M5Host *h = (M5Host *)ctx;
+    uint32_t val = 0u;
+    (void)acc_flags;
+    if (!h) {
+        return 0xFFFFFFFFu;
+    }
+    h->mmio_reads++;
+    if (is_gc_mmio_reg(h, dword_off)) {
+        h->gc_mmio_accesses++;
+    }
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_SPM_MC_CNTL)) {
+        h->spm_mc_cntl_accesses++;
+    }
+    if (dword_off < M5_REG_BANK_DWORDS) {
+        val = h->regs[dword_off];
+    }
+    /* readback fault injection on MMHUB/GFXHUB VMID 0..15 CONTEXTn_CNTL (OR-in bad bit). */
+    if (h->corrupt_mmhub_ctx0_readback && dword_off == (h->mmhub_base1 + REG_MMHUB_VM_CONTEXT0_CNTL)) {
+        val |= 0x2u; /* Corrupt PAGE_TABLE_DEPTH bit on readback */
+    }
+    if (h->corrupt_gfxhub_ctx0_readback && dword_off == (h->gc_base0 + REG_GC_VM_CONTEXT0_CNTL)) {
+        val |= 0x8u; /* Corrupt PAGE_TABLE_BLOCK_SIZE bit on readback */
+    }
+    if (h->corrupt_mmhub_vmid_readback >= 1u && h->corrupt_mmhub_vmid_readback <= 15u &&
+        dword_off == (h->mmhub_base1 + REG_MMHUB_VM_CONTEXT0_CNTL + h->corrupt_mmhub_vmid_readback)) {
+        val |= 0x80u; /* Corrupt RETRY_PERMISSION_OR_INVALID_PAGE_FAULT (bit 7 = 0x80) on VMID 7 or 15! */
+    }
+    if (h->corrupt_gfxhub_vmid_readback >= 1u && h->corrupt_gfxhub_vmid_readback <= 15u &&
+        dword_off == (h->gc_base0 + REG_GC_VM_CONTEXT0_CNTL + h->corrupt_gfxhub_vmid_readback)) {
+        val |= 0x80u; /* Corrupt RETRY_PERMISSION_OR_INVALID_PAGE_FAULT (bit 7 = 0x80) on VMID 7 or 15! */
+    }
+    /* MMHUB TLB invalidation semaphore (ENG0..ENG17). */
+    if (!h->withhold_gmc_tlb_sem &&
+        dword_off >= (h->mmhub_base1 + 0x0751u) && dword_off < (h->mmhub_base1 + 0x0751u + 18u)) {
+        val = 1u;
+    }
+    /* MMHUB ENG17 GART flush ACK. */
+    if (!h->withhold_gmc_tlb_sem && dword_off == (h->mmhub_base1 + 0x0786u) &&
+        (h->regs[h->mmhub_base1 + 0x0774u] & 0x00F80001u) == 0x00F80001u) {
+        val |= 1u;
+    }
+    /* GFXHUB VM invalidation semaphores (ENG0..ENG17 at gc_base0 + 0x1699..0x16AA) & ACKs (0x16BD..0x16CE). */
+    if (dword_off >= (h->gc_base0 + 0x1699u) && dword_off <= (h->gc_base0 + 0x16AAu)) {
+        val = 1u;
+    }
+    if (!h->withhold_gfxhub_tlb_ack &&
+        dword_off >= (h->gc_base0 + 0x16BDu) && dword_off <= (h->gc_base0 + 0x16CEu)) {
+        val = 0xFFFFu;
+    }
+    /* PSP C2PMSG_64 ready bit (bit 31 = 1, unless psp_ring_create_fail injected for). */
+    if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_64)) {
+        if (h->psp_ring_create_fail) {
+            val &= ~0x80000000u;
+        } else {
+            val |= 0x80000000u;
+        }
+    }
+    /* PSP C2PMSG_67 wptr poison for C2 OOB/unaligned/wrap tests. */
+    if (h->psp_poison_wptr && dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_67)) {
+        val = h->psp_poison_wptr_val;
+    }
+    /* PSP SOS alive C2PMSG_81 != 0 (unless psp_sos_dead fault injected). */
+    if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_81)) {
+        val = h->psp_sos_dead ? 0u : 0x1u;
+    }
+    /* RLC bootload status: bit 31 = BOOTLOAD_COMPLETE unless fault injected. */
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_BOOTLOAD_STATUS)) {
+        val = h->gfx_bootload_timeout ? 0u : 0x80000000u;
+    }
+    /* CP MES version register: GP3_LO = sched/kiq version 0x93 (or mes_fw_ver_override for). */
+    if (dword_off == (h->gc_base1 + REG_GC_CP_MES_GP0_LO) ||
+        dword_off == (h->gc_base1 + REG_GC_CP_MES_GP1_LO) ||
+        dword_off == (h->gc_base1 + REG_GC_CP_MES_GP3_LO)) {
+        val = h->mes_fw_ver_override ? h->mes_fw_ver_override : 0x00000093u;
+    }
+    return val;
+}
+
+static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_flags)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)acc_flags;
+    if (!h) {
+        return;
+    }
+    h->mmio_writes++;
+    if (is_gc_mmio_reg(h, dword_off)) {
+        h->gc_mmio_accesses++;
+    }
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_SPM_MC_CNTL)) {
+        h->spm_mc_cntl_accesses++;
+    }
+    if (dword_off == (h->gc_base0 + REG_GC_VM_CTX0_PT_START_LO)) {
+        h->gfxhub_ctx0_writes++;
+    }
+    if (dword_off == (h->gc_base0 + REG_GC_CP_HQD_DEQUEUE_REQ) ||
+        dword_off == (h->gc_base0 + REG_GC_SPI_COMPUTE_QUEUE_RESET)) {
+        h->hqd_spi_reset_writes++;
+    }
+    if (dword_off < M5_REG_BANK_DWORDS) {
+        h->regs[dword_off] = val;
+    }
+    /* RLC safe mode handshake: hardware clears CMD bit 0 once safe mode is entered (unless timeout injected). */
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_SAFE_MODE) && (val & 1u) != 0u && !h->rlc_safe_mode_timeout) {
+        h->regs[dword_off] = val & ~1u;
+    }
+    /* NBIO doorbell selfring aperture enable/disable tracking. */
+    if (dword_off == (h->nbio_base2 + REG_NBIO_SELFRING_CNTL)) {
+        if ((val & 1u) != 0u) {
+            h->saw_selfring_enable = true;
+        } else {
+            h->saw_selfring_disable = true;
+        }
+    }
+    /* CP HQD dequeue clears ACTIVE immediately (bit 0 or bit 1 = drain+reset). */
+    if (dword_off == (h->gc_base0 + REG_GC_CP_HQD_DEQUEUE_REQ) && (val & 0x3u) != 0u) {
+        h->regs[h->gc_base0 + REG_GC_CP_HQD_ACTIVE] = 0u;
+    }
+    /* PSP KM ring base + wptr handling. */
+    if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_69)) {
+        h->psp_ring_mc = (h->psp_ring_mc & 0xFFFFFFFF00000000ULL) | (uint64_t)val;
+        h->psp_ring_rptr_dw = 0u;
+    } else if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_70)) {
+        h->psp_ring_mc = (h->psp_ring_mc & 0x00000000FFFFFFFFULL) | ((uint64_t)val << 32);
+    } else if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_67)) {
+        m5_process_psp_ring(h, val);
+    }
+    /* SMU 13.0.4 MP1 mailbox (C2PMSG_66 msg -> C2PMSG_90 resp). */
+    if (dword_off == (h->mp1_base1 + REG_MP1_C2PMSG_66)) {
+        if (h->smu_msg_count < M5_MAX_SMU_LOG) {
+            h->smu_msgs[h->smu_msg_count++] = val;
+        }
+        if (h->smu_reject_msg != 0u && val == h->smu_reject_msg) {
+            h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 0xFEu; /* SMU_RESP_Failed */
+        } else {
+            h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u;    /* SMU_RESP_OK */
+        }
+    }
+}
+
+static uint32_t m5_pcie_rreg32(void *ctx, uint32_t reg_addr)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (h) {
+        h->pcie_reads++;
+    }
+    (void)reg_addr;
+    return 0u;
+}
+
+static void m5_pcie_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)val;
+    if (h) {
+        h->pcie_writes++;
+        if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_MST_CTRL_3) << 2)) {
+            h->saw_pcie_mst_ctrl3_write = true;
+        }
+    }
+}
+
+static void m5_wdoorbell32(void *ctx, uint32_t index, uint32_t val)
+{
+    (void)ctx;
+    (void)index;
+    (void)val;
+}
+
+static void m5_wdoorbell64(void *ctx, uint32_t index, uint64_t val)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (!h) {
+        return;
+    }
+    h->doorbell64_writes++;
+
+    if (index == DB_MES_RING0) {
+        m5_process_mes_ring(h, val);
+    } else if (index == DB_KIQ || index == DB_MES_RING1 || index == DB_GFX_RING0 || index == DB_MEC_RING0) {
+        /* Emulate gfx_v11_0_ring_test_ring: 0xCAFEDEAD -> 0xDEADBEEF in regSCRATCH_REG0. */
+        uint32_t scratch = h->gc_base1 + REG_GC_SCRATCH_REG0;
+        if (h->regs[scratch] == 0xCAFEDEADu) {
+            h->regs[scratch] = 0xDEADBEEFu;
+        }
+        /* Emulate gfx_v11_0_ring_test_ib on BOTH GFX KGQ (ring_id=0) AND Compute KCQ (ring_id=4 => me=1,p=0,q=0). */
+        if ((index == DB_GFX_RING0 || index == DB_MEC_RING0) && h->auto_complete_gfx_ib) {
+            uint32_t qtype = (index == DB_GFX_RING0) ? NAGI_PHX_QUEUE_GFX : NAGI_PHX_QUEUE_COMPUTE;
+            uint32_t ring_id = (index == DB_GFX_RING0) ? 0x00u : 0x04u; /* me=1, pipe=0, queue=0 for KCQ */
+            for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+                if (!h->dmas[i].active) continue;
+                uint32_t dwords = (uint32_t)(h->dmas[i].size / 4u);
+                for (uint32_t d = 0u; d < dwords; d++) {
+                    uint8_t *p = h->dmas[i].cpu_va + (size_t)d * 4u;
+                    if (rd32_le(p) == 0xCAFEDEADu) {
+                        wr32_le(p, 0xDEADBEEFu);
+                    }
+                }
+            }
+            if (h->self_adapter) {
+                uint32_t comp = 0u, sub = 0u;
+                (void)nagi_phx_queue_read_fence(h->self_adapter, qtype, &comp, &sub);
+                if (sub > comp) {
+                    (void)nagi_phx_check_m5_runtime(h->self_adapter, "signal_queue_fence",
+                                                    qtype, sub, NULL);
+                }
+                {
+                    uint32_t packed = (uint32_t)NAGI_PHX_IH_CLIENTID_GRBM_CP |
+                                      ((uint32_t)NAGI_PHX_IRQSRC_CP_EOP << 8) |
+                                      (ring_id << 16);
+                    if (h->auto_emit_stale_intermediate_eop) {
+                        /* inject an intermediate-only EOP vector whose GPU timestamp is <= armed_min_ts
+                         * AFTER final WB completes -> paired gate MUST reject it! */
+                        (void)nagi_phx_check_m5_runtime(h->self_adapter, "inject_ih_iv_with_ts",
+                                                        packed, h->stale_eop_ts, NULL);
+                    } else if (h->auto_emit_gfx_eop_on_ib) {
+                        if (h->eop_delay_sleeps > 0u) {
+                            /* M2: delay EOP vector delivery across sleep_ms ticks (WB-before-IH arrival!). */
+                            h->pending_eop_wait = h->eop_delay_sleeps;
+                            h->pending_eop_packed = packed;
+                        } else {
+                            (void)nagi_phx_check_m5_runtime(h->self_adapter, "inject_ih_iv_full", packed, 0u, NULL);
+                        }
+                    }
+                }
+            }
+        }
+    } else if (index == DB_SDMA_ENGINE0) {
+        /* Emulate sdma_v6_0_ring_test_ring: scan WB BO for 0xCAFEDEAD -> 0xDEADBEEF. */
+        if (!h->sdma_ring_test_timeout) {
+            for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+                if (!h->dmas[i].active) {
+                    continue;
+                }
+                uint32_t dwords = (uint32_t)(h->dmas[i].size / 4u);
+                for (uint32_t d = 0u; d < dwords; d++) {
+                    uint8_t *p = h->dmas[i].cpu_va + (size_t)d * 4u;
+                    if (rd32_le(p) == 0xCAFEDEADu) {
+                        wr32_le(p, 0xDEADBEEFu);
+                    }
+                }
+            }
+        }
+    }
+}
+
+static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
+{
+    (void)ctx;
+    (void)level;
+    (void)msg;
+}
+
+static void m5_on_trap(void *ctx, const char *sym, uint32_t irql, int err)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)sym;
+    (void)irql;
+    if (h) {
+        h->trap_calls++;
+        h->last_trap_err = err;
+    }
+}
+
+/* ---- Synthetic Valid Phoenix Firmware Store ---- */
+
+static int m5_load_firmware(void *ctx, const char *name, const uint8_t **out_data, size_t *out_size)
+{
+    M5Host *h = (M5Host *)ctx;
+    uint8_t *img = NULL;
+    size_t sz = 0u;
+    if (!h || !name || !out_data || !out_size) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+
+    if (strcmp(name, "psp_13_0_4_toc.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        wr32_le(img + 4u, 48u);       /* header_size_bytes */
+        wr16_le(img + 8u, 1u);        /* header_version_major = 1 */
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00130004u); /* ucode_version */
+        wr32_le(img + 20u, 512u);     /* ucode_size_bytes */
+        wr32_le(img + 24u, 256u);     /* ucode_array_offset_bytes */
+        wr32_le(img + 32u, 1u);       /* sos.fw_version */
+    } else if (strcmp(name, "psp_13_0_4_ta.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        wr32_le(img + 4u, 36u);
+        wr16_le(img + 8u, 2u);        /* ta_firmware_header_v2_0 */
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00020001u);
+        wr32_le(img + 24u, 256u);     /* ucode_array_offset_bytes */
+        wr32_le(img + 32u, 0u);       /* ta_fw_bin_count = 0 (valid) */
+    } else if (strcmp(name, "sdma_6_0_1.bin") == 0) {
+        if (h->missing_sdma_fw) return NAGI_PHX_ERR_NODEV;
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* sdma_firmware_header_v2_0 (68 B): common(32 B) + 9 u32 fields */
+        wr32_le(img + 4u, 68u);
+        wr16_le(img + 8u, 2u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00000025u); /* fw_version = 37 */
+        wr32_le(img + 20u, 1024u);       /* ucode_size_bytes */
+        wr32_le(img + 24u, 256u);        /* ucode_array_offset_bytes */
+        wr32_le(img + 32u, 1u);          /* ucode_feature_version */
+        wr32_le(img + 36u, 1024u);       /* ctx_ucode_size_bytes (TH0) */
+        wr32_le(img + 48u, 1280u);       /* ctl_ucode_offset (TH1) */
+        wr32_le(img + 52u, 512u);        /* ctl_ucode_size_bytes (TH1) */
+    } else if (strcmp(name, "gc_11_0_1_imu.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* imu_firmware_header_v1_0 */
+        wr32_le(img + 4u, 48u);
+        wr16_le(img + 8u, 1u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00000042u);
+        wr32_le(img + 20u, 1024u);
+        wr32_le(img + 24u, 256u);
+        wr32_le(img + 32u, 512u);        /* imu_iram_ucode_size_bytes */
+        wr32_le(img + 36u, 256u);        /* imu_iram_ucode_offset_bytes */
+        wr32_le(img + 40u, 512u);        /* imu_dram_ucode_size_bytes */
+        wr32_le(img + 44u, 768u);        /* imu_dram_ucode_offset_bytes */
+    } else if (strcmp(name, "gc_11_0_1_pfp.bin") == 0 ||
+               strcmp(name, "gc_11_0_1_me.bin") == 0 ||
+               strcmp(name, "gc_11_0_1_mec.bin") == 0) {
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* gfx_firmware_header_v2_0 (RS64) */
+        wr32_le(img + 4u, 60u);
+        wr16_le(img + 8u, 2u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00002201u);
+        wr32_le(img + 32u, 2u);          /* ucode_feature_version */
+        wr32_le(img + 36u, 1024u);       /* ucode_size_bytes */
+        wr32_le(img + 40u, 256u);        /* ucode_offset_bytes */
+        wr32_le(img + 44u, 512u);        /* data_size_bytes */
+        wr32_le(img + 48u, 1536u);       /* data_offset_bytes */
+    } else if (strcmp(name, "gc_11_0_1_rlc.bin") == 0) {
+        sz = 8192u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* rlc_firmware_header_v2_3 (204 B): common(32) + v2_0(72) + v2_1(52) + v2_2(16) + v2_3(32) */
+        wr32_le(img + 4u, 204u);
+        wr16_le(img + 8u, 2u);
+        wr16_le(img + 10u, 3u);
+        wr32_le(img + 16u, 0x00001105u);
+        wr32_le(img + 20u, 512u);        /* RLC_G size */
+        wr32_le(img + 24u, 512u);        /* RLC_G offset */
+        /* v2_1 save/restore lists: cntl(116/120), gpm(132/136), srm(148/152) */
+        wr32_le(img + 116u, 256u); wr32_le(img + 120u, 1024u);
+        wr32_le(img + 132u, 256u); wr32_le(img + 136u, 1280u);
+        wr32_le(img + 148u, h->corrupt_rlc_missing_srm ? 0u : 256u); wr32_le(img + 152u, 1536u);
+        /* v2_2 iram/dram: (156/160), (164/168) */
+        wr32_le(img + 156u, 256u); wr32_le(img + 160u, 1792u);
+        wr32_le(img + 164u, 256u); wr32_le(img + 168u, 2048u);
+        /* v2_3 rlcp/rlcv: (180/184), (196/200) */
+        wr32_le(img + 180u, 256u); wr32_le(img + 184u, 2304u);
+        wr32_le(img + 196u, 256u); wr32_le(img + 200u, 2560u);
+    } else if (strcmp(name, "gc_11_0_1_mes_2.bin") == 0 ||
+               strcmp(name, "gc_11_0_1_mes1.bin") == 0) {
+        if (h->missing_mes_fw) return NAGI_PHX_ERR_NODEV;
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* mes_firmware_header_v1_0 */
+        wr32_le(img + 4u, 72u);
+        wr16_le(img + 8u, 1u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x00000093u); /* ucode_version */
+        wr32_le(img + 32u, 0x00000093u); /* mes_ucode_version */
+        wr32_le(img + 36u, 1024u);       /* mes_ucode_size_bytes */
+        wr32_le(img + 40u, 256u);        /* mes_ucode_offset_bytes */
+        wr32_le(img + 44u, 0x00000093u); /* mes_ucode_data_version */
+        wr32_le(img + 48u, 512u);        /* mes_ucode_data_size_bytes */
+        wr32_le(img + 52u, 1280u);       /* mes_ucode_data_offset_bytes */
+        /* Version dword at sizeof(union amdgpu_firmware_header) (256) + 24*4 = 352. */
+        wr32_le(img + 256u + 24u * 4u, 0x00000093u);
+    } else {
+        return NAGI_PHX_ERR_NODEV;
+    }
+
+    h->fw_load_count++;
+    *out_data = img;
+    *out_size = sz;
+    return NAGI_PHX_OK;
+}
+
+static void m5_release_firmware(void *ctx, const uint8_t *data)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (data) {
+        free((void *)(uintptr_t)data);
+        if (h) {
+            h->fw_release_count++;
+        }
+    }
+}
+
+/* ---- Inventory & Host Init Helpers ---- */
+
+static void add_ip_row(NagiPhxInventory *inv, uint16_t hw_id, uint32_t ver,
+                       uint8_t base_count, const uint32_t *bases)
+{
+    NagiPhxIpRow *r = &inv->ip_rows[inv->ip_row_count++];
+    r->die = 0u;
+    r->hw_id = hw_id;
+    r->instance = 0u;
+    r->harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    r->base_count = base_count;
+    r->version = ver;
+    for (uint8_t i = 0u; i < base_count && i < NAGI_PHX_MAX_BASES; i++) {
+        r->bases[i] = bases[i];
+    }
+}
+
+static void make_m5_inventory(NagiPhxInventory *inv, uint32_t base_delta)
+{
+    uint32_t gc_b[3]     = { 0x00001260u + base_delta, 0x0000A000u + base_delta, 0x0001C000u + base_delta };
+    uint32_t mm_b[3]     = { 0x0001A000u + base_delta, 0x00024080u + base_delta, 0x00025000u + base_delta };
+    uint32_t nbio_b[6]   = { 0x00000000u + base_delta, 0x00000014u + base_delta, 0x00000D20u + base_delta,
+                             0x00010400u + base_delta, 0x00024180u + base_delta, 0x00028000u + base_delta };
+    uint32_t hdp_b[2]    = { 0x00000F20u + base_delta, 0x00003800u + base_delta };
+    uint32_t sdma_b[3]   = { 0x00001000u + base_delta, 0x00002000u + base_delta, 0x00003000u + base_delta };
+    uint32_t mp0_b[6]    = { 0x00015000u + base_delta, 0x00015400u + base_delta, 0x00015800u + base_delta,
+                             0x00015C00u + base_delta, 0x00015E00u + base_delta, 0x00015F00u + base_delta };
+    uint32_t mp1_b[6]    = { 0x00016000u + base_delta, 0x00016400u + base_delta, 0x00016800u + base_delta,
+                             0x00016C00u + base_delta, 0x00016E00u + base_delta, 0x00016F00u + base_delta };
+    uint32_t dmu_b[5]    = { 0x00004000u + base_delta, 0x00005000u + base_delta, 0x00006000u + base_delta,
+                             0x00007000u + base_delta, 0x00008000u + base_delta };
+    uint32_t oss_b[2]    = { 0x000010A0u + base_delta, 0x000020A0u + base_delta };
+    uint32_t dummy_b[2]  = { 0x00001000u + base_delta, 0x00002000u + base_delta };
+
+    memset(inv, 0, sizeof(*inv));
+    inv->vendor_id = NAGI_PHX_PCI_VENDOR_AMD;
+    inv->device_id = NAGI_PHX_PCI_DEVICE_PHOENIX;
+    inv->subsys_vendor_id = NAGI_PHX_PCI_SUBSYS_VENDOR;
+    inv->subsys_device_id = NAGI_PHX_PCI_SUBSYS_DEVICE;
+    inv->revision_id = NAGI_PHX_PCI_REVISION_LEGION;
+
+    add_ip_row(inv, NAGI_PHX_HWID_GC,     NAGI_PHX_IP_VER(11, 0, 1), 3u, gc_b);
+    add_ip_row(inv, NAGI_PHX_HWID_MMHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, mm_b);
+    add_ip_row(inv, NAGI_PHX_HWID_HDP,    NAGI_PHX_IP_VER(5, 2, 1),  2u, hdp_b);
+    add_ip_row(inv, NAGI_PHX_HWID_NBIF,   NAGI_PHX_IP_VER(7, 7, 0),  6u, nbio_b);
+    add_ip_row(inv, NAGI_PHX_HWID_OSSSYS, NAGI_PHX_IP_VER(6, 0, 1),  2u, oss_b);
+    add_ip_row(inv, NAGI_PHX_HWID_SDMA0,  NAGI_PHX_IP_VER(6, 0, 1),  3u, sdma_b);
+    add_ip_row(inv, NAGI_PHX_HWID_MP0,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp0_b);
+    add_ip_row(inv, NAGI_PHX_HWID_MP1,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp1_b);
+    add_ip_row(inv, NAGI_PHX_HWID_DMU,    NAGI_PHX_IP_VER(3, 1, 4),  5u, dmu_b);
+    add_ip_row(inv, NAGI_PHX_HWID_VCN,    NAGI_PHX_IP_VER(4, 0, 2),  2u, dummy_b);
+
+    inv->bar0_fb_start = 0x0000000100000000ULL;
+    inv->bar0_fb_len = 0x100000000ULL;
+    inv->bar2_doorbell_start = 0x0000000200000000ULL;
+    inv->bar2_doorbell_len = 0x00A00000ULL; /* 10 MiB Legion Go BAR2 */
+    inv->bar5_mmio_start = 0x00000000FE000000ULL;
+    inv->bar5_mmio_len = (uint64_t)M5_REG_BANK_DWORDS * 4ULL;
+
+    inv->msi_count_state = NAGI_PHX_MSI_COUNT_VERIFIED;
+    inv->msi_message_count = 1u;
+    inv->msi_message_number = 0u;
+
+    inv->is_apu = true;
+    inv->is_passthrough = false;
+    inv->enable_mes = true;
+    inv->enable_uni_mes = false;
+    inv->enable_umsch_mm = false;
+    inv->has_dc_support = true;
+    inv->gart_pd_in_system = true;
+    inv->require_m4_memory_proof = true;
+    inv->enable_m5_runtime = true;
+
+    inv->vram_start = 0x000000F400000000ULL;
+    inv->vram_size = 0x0000000100000000ULL;
+    inv->vram_base_offset = 0x0000000800000000ULL;
+    inv->gart_start = 0x000000F500000000ULL;
+    inv->gart_size = 0x0000000020000000ULL;
+    inv->rmmio_remap_offset = 0x4000u;
+    inv->gart_pd_addr = 0x0000000712340000ULL;
+    inv->gart_pd_size = (inv->gart_size / 4096ULL) * 8ULL;
+    inv->dummy_page_pa = 0x0000000712500000ULL;
+    inv->dummy_page_size = 4096ULL;
+    inv->mem_scratch_gpu_addr = inv->vram_start + 0x00400000ULL;
+    inv->mem_scratch_size = 4096ULL;
+    inv->vm_num_level = 3u;
+    inv->vm_block_size = 9u;
+    inv->vm_max_pfn = (1ULL << 36);
+}
+
+static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t base_delta)
+{
+    memset(h, 0, sizeof(*h));
+    memset(ops, 0, sizeof(*ops));
+    h->id = id;
+    h->base_delta = base_delta;
+    h->gc_base0    = 0x00001260u + base_delta;
+    h->gc_base1    = 0x0000A000u + base_delta;
+    h->mmhub_base1 = 0x00024080u + base_delta;
+    h->nbio_base2  = 0x00000D20u + base_delta;
+    h->nbio_base5  = 0x00028000u + base_delta;
+    h->mp0_base0   = 0x00015400u + base_delta; /* MP0 base 1 (mp_13_0_4_offset.h BASE_IDX=1) */
+    h->mp1_base1   = 0x00016400u + base_delta;
+
+    h->dma_next_mc = 0x000000F401000000ULL + ((uint64_t)id << 32);
+    h->dma_next_pa = 0x0000000720000000ULL + ((uint64_t)id << 28);
+
+    /* Default live hardware registers. */
+    h->regs[h->gc_base0 + REG_GC_GB_ADDR_CONFIG] = 0x00000242u;
+    h->regs[h->gc_base1 + REG_GC_RLC_CNTL] = 0x00000001u; /* RLC_ENABLE_F32 = 1 after autoload */
+    h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u; /* SMU_RESP_OK */
+    /* Live NBIO 7.7 strap chip_rev = 2 (bits 27:24) -> external_rev = 3, distinct from PCI rev 0x04 (M5)! */
+    h->regs[h->nbio_base2 + REG_NBIO_RCC_STRAP0] = (2u << 24);
+    h->regs[h->gc_base0 + REG_GC_VM_FAULT_STATUS] = 0x0000A5A5u;
+    h->regs[h->mmhub_base1 + REG_MMHUB_VM_FAULT_STATUS] = 0x00005A5Au;
+
+    ops->ctx = h;
+    ops->rreg32 = m5_rreg32;
+    ops->wreg32 = m5_wreg32;
+    ops->pcie_rreg32 = m5_pcie_rreg32;
+    ops->pcie_wreg32 = m5_pcie_wreg32;
+    ops->pciep_rreg32 = m5_pcie_rreg32;
+    ops->pciep_wreg32 = m5_pcie_wreg32;
+    ops->wdoorbell32 = m5_wdoorbell32;
+    ops->wdoorbell64 = m5_wdoorbell64;
+    ops->allow_mmio = m5_allow_mmio;
+    ops->pci_read_config32 = m5_pci_read_config32;
+    ops->pci_set_master = m5_pci_set_master;
+    ops->alloc_zero = m5_alloc_zero;
+    ops->free_mem = m5_free_mem;
+    ops->alloc_dma_bo = m5_alloc_dma_bo;
+    ops->free_dma_bo = m5_free_dma_bo;
+    ops->recover_gart = m5_recover_gart;
+    ops->release_all_bos = m5_release_all_bos;
+    ops->current_irql = m5_current_irql;
+    ops->lock_acquire = m5_lock_acquire;
+    ops->lock_release = m5_lock_release;
+    ops->current_thread_id = m5_tid;
+    ops->stall_us = m5_stall_us;
+    ops->sleep_ms = m5_sleep_ms;
+    ops->monotonic_ns = m5_monotonic_ns;
+    ops->schedule_work = m5_schedule_work;
+    ops->cancel_work_sync = m5_cancel_work_sync;
+    ops->load_firmware = m5_load_firmware;
+    ops->release_firmware = m5_release_firmware;
+    ops->log_msg = m5_log_msg;
+    ops->on_trap = m5_on_trap;
+}
+
+static bool host_has_zero_leaks(const M5Host *h)
+{
+    return (h->alloc_count == h->free_count) &&
+           (h->dma_alloc_count == h->dma_free_count) &&
+           (h->fw_load_count == h->fw_release_count);
+}
+
+static uint32_t count_mes_opcode(const M5Host *h, uint32_t opcode)
+{
+    uint32_t n = 0u;
+    for (uint32_t i = 0u; i < h->mes_log_count; i++) {
+        if (h->mes_log[i].opcode == opcode) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static bool check_reverse_disjoint_journal(const NagiPhxAcquireJournal *j)
+{
+    if ((j->unwound_mask & j->unwind_failed_mask) != 0u) {
+        return false;
+    }
+    if (((j->unwound_mask | j->unwind_failed_mask) & j->acquired_mask) != j->acquired_mask) {
+        return false;
+    }
+    /* Any extra bit in unwind_failed_mask may only be partial-step cleanup of failed_step. */
+    if ((j->unwind_failed_mask & ~j->acquired_mask) != 0u) {
+        uint32_t extra = j->unwind_failed_mask & ~j->acquired_mask;
+        if (j->failed_step < 0 || extra != (1u << (uint32_t)j->failed_step)) {
+            return false;
+        }
+    }
+    if (j->unwind_count != j->acquire_count) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < j->acquire_count; i++) {
+        if (j->unwind_order[i] != j->acquire_order[j->acquire_count - 1u - i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* ---- Test 1: Full M5 Bring-Up, GFX 11.0.1 Config Table, Doorbells, PSP Trace, SMU, MES, Submission, IRQ ---- */
+static void test_m5_full_bringup_and_runtime(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxGfxConfig cfg;
+    NagiPhxAcquireJournal j;
+    uint32_t out_val = 0u;
+    int rc;
+
+    init_m5_host(h, &ops, 1u, 0u);
+    make_m5_inventory(&inv, 0u);
+
+    rc = nagi_phx_adapter_create(&inv, &ops, &a);
+    EXPECT(rc == NAGI_PHX_OK && a != NULL, "M5_FULL_CREATE");
+
+    /* Part A: IP block table & Vega10+ full-page doorbell geometry before start (M1: 0x800 = 2048 dwords). */
+    EXPECT(nagi_phx_check_m5_runtime(a, "check_ip_block_mes", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 8u,
+           "M5_IP_BLOCK_MES_AND_KIQ_FLAG");
+    EXPECT(nagi_phx_check_m5_runtime(a, "check_doorbell_geom", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 0x800u,
+           "M5_VEGA10_FULL_PAGE_MES_DOORBELL_2048_DW");
+    EXPECT(nagi_phx_check_m5_runtime(a, "mes_bad_bar2_refused", 0u, 0u, NULL) < 0,
+           "M5_NEG_MES_DB_COLLISION_REFUSED");
+    rc = nagi_phx_check_m5_runtime(a, "snprintf_long", 2u, 0u, &out_val);
+    EXPECT(rc == NAGI_PHX_OK && out_val > 24u, "M5_SNPRINTF_RESPECTS_FULL_SIZE");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_vsnprintf_ext", 0u, 0u, &out_val) == NAGI_PHX_OK,
+           "M5_VSNPRINTF_P_ZU_HU_PREC_S");
+    /* BAR5 OOB rreg/wreg MUST trap ALLOWLIST with ZERO PCIe fallback! */
+    {
+        uint32_t pr_before = h->pcie_reads, pw_before = h->pcie_writes;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_bar5_oob_trap", 0u, 0u, NULL) == NAGI_PHX_ERR_ALLOWLIST &&
+               nagi_phx_check_m5_runtime(a, "test_bar5_oob_trap", 1u, 0u, NULL) == NAGI_PHX_ERR_ALLOWLIST &&
+               h->pcie_reads == pr_before && h->pcie_writes == pw_before,
+               "M5_BAR5_OOB_TRAPS_ALLOWLIST_ZERO_PCIE_FALLBACK");
+        h->trap_calls = 0u;
+    }
+
+    /* Part B: Full M5 order_start. */
+    h->self_adapter = a;
+    rc = nagi_phx_order_start(a);
+    EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M5_FULL_ORDER_START_OK");
+
+    EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+           j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+           j.acquired_mask == ((1u << NAGI_PHX_STEP_COUNT) - 1u) &&
+           j.failed_step == -1,
+           "M5_B_ALL_11_STEPS_ACQUIRED_IN_ORDER");
+    EXPECT(h->saw_pcie_mst_ctrl3_write, "M5_NBIO_INIT_REGISTERS_WROTE_MST_CTRL3");
+    EXPECT(h->saw_selfring_enable, "M5_NBIO_SELFRING_APERTURE_ENABLED");
+    /* GFXHUB gart_enable ran strictly ONCE (not twice!). */
+    EXPECT(h->gfxhub_ctx0_writes == 1u, "M5_NO_DUPLICATE_GFXHUB_GART_ENABLE");
+    /* C4: SPM VMID programmed once in hw_init (not in sw_init). */
+    EXPECT(h->spm_mc_cntl_accesses >= 1u, "M5_SPM_VMID_PROGRAMMED_IN_HW_INIT");
+
+    /* Part A: GFX 11.0.1 Config Table (DIRQL-safe!), family=148, external_rev=3 (separate from PCI rev 4!), 12288B DB. */
+    h->irql = NAGI_PHX_IRQL_DIRQL;
+    rc = nagi_phx_gfx_get_config(a, &cfg);
+    h->irql = NAGI_PHX_IRQL_PASSIVE;
+    EXPECT(rc == NAGI_PHX_OK &&
+           cfg.ip_discovery_version == 0x0B0001u &&
+           cfg.gb_addr_config == 0x00000242u &&
+           cfg.family == 148u &&
+           cfg.external_rev == 3u &&
+           cfg.mes_doorbell_reserved_bytes == 12288u &&
+           cfg.max_submitted_ibs_gfx == 16u &&
+           cfg.max_submitted_ibs_compute == 16u &&
+           cfg.vmid_mask_driver == 0x00FAu &&
+           cfg.num_se == 1u && cfg.num_sa_per_se == 2u && cfg.num_cu_per_sh == 6u &&
+           cfg.num_rb == 4u && cfg.num_tcc == 4u && cfg.gl2c_kib == 2048u &&
+           cfg.vram_type == 12u && cfg.vram_bit_width == 128u && cfg.ids_flags == 0x09u &&
+           cfg.max_ibs_per_submit == 16u &&
+           cfg.vm_num_ids_gfxhub == 16u && cfg.vm_num_ids_mmhub == 16u,
+           "M5_GFX_CONFIG_TABLE_EXACT_PHOENIX");
+    EXPECT(cfg.gfx_num_fences_mask > 0u && ((cfg.gfx_num_fences_mask + 1u) & cfg.gfx_num_fences_mask) == 0u &&
+           cfg.compute_num_fences_mask > 0u && cfg.mes_num_fences_mask > 0u,
+           "M5_RING_NUM_FENCES_MASK_NONZERO_POT");
+    EXPECT(cfg.mes_gfx_hqd_mask != 0u && cfg.mes_compute_hqd_mask != 0u,
+           "M5_MES_NONZERO_GFX_AND_COMPUTE_HQD_MASKS");
+    EXPECT(cfg.mes_db_start_dw_offset == 0x800u &&
+           ((uint64_t)cfg.mes_db_start_dw_offset * 4ULL) + 4096ULL <= inv.bar2_doorbell_len,
+           "M5_MES_DB_OFFSET_2048_IN_CFG");
+    EXPECT(cfg.pfp_fw_version != 0u && cfg.me_fw_version != 0u && cfg.mec_fw_version != 0u &&
+           cfg.rlc_fw_version != 0u && cfg.mes_fw_version != 0u && cfg.mes_kiq_fw_version != 0u &&
+           cfg.sdma_fw_version != 0u && cfg.imu_fw_version != 0u,
+           "M5_ALL_FW_VERSIONS_POPULATED");
+
+    /* Part A (C4): Cleaner shader BO allocated & populated. */
+    EXPECT(nagi_phx_check_m5_runtime(a, "cleaner_shader_bo", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val != 0u,
+           "M5_CLEANER_SHADER_BO_ALLOCATED_AND_POPULATED");
+
+    /* Part B (C1 PSP trace): ALL 25 required numeric GFX_FW_TYPE_* values including MES 33,34,81,82
+     * strictly before RLC_G (8), and ZERO legacy bogus 76..79 IDs! */
+    {
+        static const uint32_t k_req_25[25] = {
+            71u, 72u,
+            68u, 69u,
+            87u, 90u, 91u,
+            88u, 92u, 93u,
+            89u, 94u, 95u, 96u, 97u,
+            33u, 34u, 81u, 82u,
+            22u, 20u, 21u, 26u, 48u, 8u
+        };
+        uint32_t trace[32];
+        uint32_t cnt = 0u;
+        bool autoload = false;
+        bool all_25_present = true;
+        bool no_bogus_mes = true;
+        bool no_toc_in_load_ip_fw = true;
+        int idx_mes0 = -1, idx_mes0d = -1, idx_mes1 = -1, idx_mes1d = -1, idx_rlc_g = -1;
+        rc = nagi_phx_psp_get_load_trace(a, trace, 32u, &cnt, &autoload);
+        for (uint32_t i = 0u; i < cnt; i++) {
+            if (trace[i] >= 76u && trace[i] <= 79u) no_bogus_mes = false;
+            if (trace[i] == 29u) no_toc_in_load_ip_fw = false; /* GFX_FW_TYPE_TOC never in LOAD_IP_FW log */
+            if (trace[i] == PSP_FW_CP_MES) idx_mes0 = (int)i;
+            if (trace[i] == PSP_FW_MES_STACK) idx_mes0d = (int)i;
+            if (trace[i] == PSP_FW_CP_MES_KIQ) idx_mes1 = (int)i;
+            if (trace[i] == PSP_FW_MES_KIQ_STACK) idx_mes1d = (int)i;
+            if (trace[i] == PSP_FW_RLC_G) idx_rlc_g = (int)i;
+        }
+        for (uint32_t k = 0u; k < 25u; k++) {
+            bool found = false;
+            for (uint32_t i = 0u; i < cnt; i++) {
+                if (trace[i] == k_req_25[k]) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) {
+                all_25_present = false;
+                break;
+            }
+        }
+        EXPECT(rc == NAGI_PHX_OK && autoload && all_25_present && no_bogus_mes && no_toc_in_load_ip_fw &&
+               idx_mes0 >= 0 && idx_mes0d > idx_mes0 && idx_mes1 > idx_mes0d &&
+               idx_mes1d > idx_mes1 && idx_rlc_g > idx_mes1d && idx_rlc_g == (int)(cnt - 1u),
+               "M5_PSP_EXACT_25_LOAD_IP_FW_MES_33_34_81_82_BEFORE_RLC_G");
+    }
+
+    /* Part A: Unified GFXOFF mailbox ownership: STEP_SMU holds refcount=1; false/true keeps 1! */
+    {
+        NagiPhxStatus st;
+        uint32_t msgs_before = h->smu_msg_count;
+        int idx_imu = -1, idx_disallow = -1;
+        for (uint32_t i = 0u; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_ENABLE_GFX_IMU) idx_imu = (int)i;
+            if (h->smu_msgs[i] == PPSMC_MSG_DISALLOW_GFXOFF) idx_disallow = (int)i;
+        }
+        EXPECT(idx_imu >= 0 && idx_disallow > idx_imu, "M5_R2M1_DIRECT_SMU_DISALLOW_GFXOFF_AFTER_IMU");
+        EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.gfxoff_refcount == 1u,
+               "M5_UNIFIED_GFXOFF_REFCOUNT_1_AFTER_START");
+        EXPECT(nagi_phx_gfx_off_control(a, false) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.gfxoff_refcount == 2u &&
+               h->smu_msg_count == msgs_before,
+               "M5_NESTED_DISALLOW_BUMPS_TO_2_ZERO_SMU_MSG");
+        EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.gfxoff_refcount == 1u &&
+               h->smu_msg_count == msgs_before,
+               "M5_NESTED_ALLOW_RETURNS_TO_1_PRESERVES_SMU_HOLD");
+    }
+
+    /* Part C: Observed MES SET_HW_RSRC + MAP_LEGACY_QUEUE (KGQ + KCQ). */
+    EXPECT(count_mes_opcode(h, MES_OP_SET_HW_RSRC) >= 1u &&
+           count_mes_opcode(h, MES_OP_ADD_QUEUE) >= 2u,
+           "M5_C_MES_SET_HW_RSRC_AND_MAP_KGQ_KCQ");
+
+    /* Part C (C3): PASSIVE MES poll > 50 us via sleep_ms(1) WITHOUT NAGI_PHX_ERR_IRQL! */
+    {
+        uint32_t sleeps_before = h->sleep_calls;
+        uint32_t traps_before = h->trap_calls;
+        h->mes_delay_sleeps = 3u; /* 3 ms >> 50 us */
+        rc = nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_GFX, 1u);
+        h->mes_delay_sleeps = 0u;
+        EXPECT(rc == NAGI_PHX_OK && h->sleep_calls >= (sleeps_before + 3u) && h->trap_calls == traps_before,
+               "M5_MES_PASSIVE_POLL_OVER_50US_ZERO_IRQL_TRAP");
+    }
+
+    /* Part C: KGQ reset uses MESAPI__RESET (use_mmio=0); KCQ reset uses SUSPEND -> RESET(use_mmio=1) -> RESUME! */
+    {
+        uint32_t log_before = h->mes_log_count;
+        rc = nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_GFX, 1u);
+        bool saw_kgq_reset = false;
+        for (uint32_t i = log_before; i < h->mes_log_count; i++) {
+            if (h->mes_log[i].opcode == MES_OP_RESET && h->mes_log[i].use_mmio == 0u) {
+                saw_kgq_reset = true;
+            }
+        }
+        EXPECT(rc == NAGI_PHX_OK && saw_kgq_reset, "M5_KGQ_RESET_VIA_MESAPI_RESET_NON_MMIO");
+
+        /* KCQ reset: MMIO reset bracketed by SUSPEND -> REMOVE_QUEUE -> ADD_QUEUE -> RESUME (0 MESAPI__RESET). */
+        log_before = h->mes_log_count;
+        rc = nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_COMPUTE, 1u);
+        int idx_sus = -1, idx_rem = -1, idx_add = -1, idx_res = -1;
+        bool saw_mes_reset_pkt = false;
+        for (uint32_t i = log_before; i < h->mes_log_count; i++) {
+            if (h->mes_log[i].opcode == MES_OP_SUSPEND && idx_sus < 0) idx_sus = (int)i;
+            if (h->mes_log[i].opcode == MES_OP_REMOVE_QUEUE && idx_rem < 0) idx_rem = (int)i;
+            if (h->mes_log[i].opcode == MES_OP_ADD_QUEUE && idx_add < 0) idx_add = (int)i;
+            if (h->mes_log[i].opcode == MES_OP_RESUME && idx_res < 0) idx_res = (int)i;
+            if (h->mes_log[i].opcode == MES_OP_RESET) saw_mes_reset_pkt = true;
+        }
+        EXPECT(rc == NAGI_PHX_OK && !saw_mes_reset_pkt &&
+               idx_sus >= 0 && idx_rem > idx_sus && idx_add > idx_rem && idx_res > idx_add,
+               "M5_KCQ_RESET_VIA_SUSPEND_MMIO_RESET_RESUME");
+    }
+
+    /* Part C / D: Multi-IB submission (1..16 IBs), negative controls, PIPELINE_SYNC before VM flush (C12). */
+    {
+        NagiPhxIbDesc ibs[17];
+        uint32_t seq1 = 0u, seq2 = 0u, seq_c = 0u, seq_s = 0u;
+        uint32_t wptr_before = 0u, wptr_after = 0u;
+        for (uint32_t i = 0u; i < 17u; i++) {
+            ibs[i].gpu_mc_addr = 0x000000F405000000ULL + (uint64_t)i * 0x1000ULL;
+            ibs[i].length_dw = 16u;
+            ibs[i].flags = 0u;
+        }
+        /* Negative controls: 0 IBs, 17 IBs, VMID 8 (MES-reserved), VMID 15, zero MC addr,
+         * and 20-bit IB_SIZE overflow (0, 0x100000, 0x100010 CHAIN-bit leak) + unaligned addr
+         * both as single IB and as 16th of 16 descriptors on BOTH KGQ and KCQ with 0 wptr/seq drift! */
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, ibs, 0u, &seq1) == NAGI_PHX_ERR_INVALID,
+               "M5_NEG_SUBMIT_ZERO_IBS_REFUSED");
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, ibs, 17u, &seq1) == NAGI_PHX_ERR_INVALID,
+               "M5_NEG_SUBMIT_17_IBS_REFUSED");
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 8u, 0x800400000ULL, ibs, 1u, &seq1) == NAGI_PHX_ERR_INVALID,
+               "M5_NEG_SUBMIT_VMID_8_MES_RESERVED_REFUSED");
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 15u, 0x800400000ULL, ibs, 1u, &seq1) == NAGI_PHX_ERR_INVALID,
+               "M5_NEG_SUBMIT_VMID_15_MES_RESERVED_REFUSED");
+        {
+            static const uint32_t k_bad_lens[3] = { 0u, 0x100000u, 0x100010u };
+            for (uint32_t qt = 0u; qt < 2u; qt++) {
+                uint32_t q = (qt == 0u) ? NAGI_PHX_QUEUE_GFX : NAGI_PHX_QUEUE_COMPUTE;
+                const char *wcmd = (qt == 0u) ? "get_gfx_ring_wptr" : "get_compute_ring_wptr";
+                uint32_t w0 = 0u, w1 = 0u, c0 = 0u, s0 = 0u, c1 = 0u, s1 = 0u;
+                bool all_ok = true;
+                (void)nagi_phx_check_m5_runtime(a, wcmd, 0u, 0u, &w0);
+                (void)nagi_phx_queue_read_fence(a, q, &c0, &s0);
+                for (uint32_t li = 0u; li < 3u; li++) {
+                    /* Single IB bad length */
+                    NagiPhxIbDesc bad1 = ibs[0];
+                    bad1.length_dw = k_bad_lens[li];
+                    if (nagi_phx_queue_submit_ibs(a, q, 1u, 0x800400000ULL, &bad1, 1u, &seq1) != NAGI_PHX_ERR_INVALID) {
+                        all_ok = false;
+                    }
+                    /* 16th (last) of 16 descriptors bad length */
+                    ibs[15].length_dw = k_bad_lens[li];
+                    if (nagi_phx_queue_submit_ibs(a, q, 1u, 0x800400000ULL, ibs, 16u, &seq1) != NAGI_PHX_ERR_INVALID) {
+                        all_ok = false;
+                    }
+                    ibs[15].length_dw = 16u;
+                }
+                /* Unaligned IB gpu_mc_addr (+2 bytes) as single IB and as 16th descriptor */
+                ibs[15].gpu_mc_addr += 2ULL;
+                if (nagi_phx_queue_submit_ibs(a, q, 1u, 0x800400000ULL, &ibs[15], 1u, &seq1) != NAGI_PHX_ERR_INVALID ||
+                    nagi_phx_queue_submit_ibs(a, q, 1u, 0x800400000ULL, ibs, 16u, &seq1) != NAGI_PHX_ERR_INVALID) {
+                    all_ok = false;
+                }
+                ibs[15].gpu_mc_addr -= 2ULL;
+                (void)nagi_phx_check_m5_runtime(a, wcmd, 0u, 0u, &w1);
+                (void)nagi_phx_queue_read_fence(a, q, &c1, &s1);
+                EXPECT(all_ok && w1 == w0 && s1 == s0,
+                       qt == 0u ? "M5_IBSIZE_GFX_IB_SIZE_20BIT_AND_ALIGN_REJECTED_ZERO_DRIFT"
+                                : "M5_IBSIZE_COMPUTE_IB_SIZE_20BIT_AND_ALIGN_REJECTED_ZERO_DRIFT");
+            }
+        }
+
+        /* Positive 1-IB submission + exact C12 ring packet order inspection. */
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &wptr_before) == NAGI_PHX_OK, "M5_GET_WPTR_BEFORE");
+        rc = nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, ibs, 1u, &seq1);
+        EXPECT(rc == NAGI_PHX_OK && seq1 >= 1u, "M5_POS_SUBMIT_1_IB_GFX");
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &wptr_after) == NAGI_PHX_OK && wptr_after > wptr_before,
+               "M5_GET_WPTR_AFTER");
+
+        {
+            int idx_hdp = -1, idx_pipe_sync = -1, idx_vm_flush = -1, idx_cntx = -1, idx_ib = -1, idx_rel = -1;
+            uint32_t rel_mem_count = 0u;
+            uint32_t ib_vmid_ok_count = 0u;
+            uint32_t hdp_req_reg = h->nbio_base2 + REG_NBIO_GPU_HDP_FLUSH_REQ;
+            for (uint32_t d = wptr_before; d < wptr_after; d++) {
+                uint32_t dw = 0u, dw1 = 0u, dw2 = 0u, dw3 = 0u;
+                (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+                if ((dw >> 30) == 3u) {
+                    uint32_t op = (dw >> 8) & 0xFFu;
+                    if (op == PM4_WAIT_REG_MEM) {
+                        (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &dw1);
+                        (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 2u, 0u, &dw2);
+                        if ((dw1 & 0x10u) == 0u && (dw1 & 0x40u) != 0u && dw2 == hdp_req_reg && idx_hdp < 0) {
+                            idx_hdp = (int)d;       /* Register-space OPERATION(1) on NBIO HDP_FLUSH_REQ = HDP flush */
+                        } else if ((dw1 & 0x10u) != 0u && idx_pipe_sync < 0) {
+                            idx_pipe_sync = (int)d; /* Memory-space WAIT_REG_MEM = PIPELINE_SYNC */
+                        }
+                    }
+                    if (op == PM4_PFP_SYNC_ME && idx_vm_flush < 0) idx_vm_flush = (int)d;
+                    if (op == PM4_CONTEXT_CONTROL && idx_cntx < 0) idx_cntx = (int)d;
+                    if (op == PM4_INDIRECT_BUFFER) {
+                        if (idx_ib < 0) idx_ib = (int)d;
+                        (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 3u, 0u, &dw3);
+                        if (((dw3 >> 24) & 0xFu) == 1u) {
+                            ib_vmid_ok_count++;
+                        }
+                    }
+                    if (op == PM4_RELEASE_MEM) {
+                        rel_mem_count++;
+                        if (idx_rel < 0) idx_rel = (int)d;
+                    }
+                }
+            }
+            /* Native x86-64 APU emits ZERO ring HDP flush, PFP_SYNC_ME on GFX,
+             * strictly ONE final RELEASE_MEM, AND exact non-zero VMID 1 in IB control DW3! */
+            EXPECT(idx_hdp == -1 && idx_pipe_sync >= 0 &&
+                   idx_vm_flush > idx_pipe_sync && idx_cntx > idx_vm_flush &&
+                   idx_ib > idx_cntx && idx_rel > idx_ib && rel_mem_count == 1u && ib_vmid_ok_count == 1u,
+                   "M5_VMID_NATIVE_APU_EXACT_ORDER_AND_GFX_IB_VMID_1");
+        }
+
+        /* Positive 16-IB submission on GFX (ALL 16 IB DW3 carry VMID 3, NEVER 0!). */
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &wptr_before) == NAGI_PHX_OK, "M5_GET_WPTR_16_BEFORE");
+        rc = nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 3u, 0x800400000ULL, ibs, 16u, &seq2);
+        EXPECT(rc == NAGI_PHX_OK && seq2 == (seq1 + 1u), "M5_POS_SUBMIT_16_IBS_GFX");
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &wptr_after) == NAGI_PHX_OK, "M5_GET_WPTR_16_AFTER");
+        {
+            uint32_t ib_pkts = 0u;
+            uint32_t ib_vmid3_ok = 0u;
+            for (uint32_t d = wptr_before; d < wptr_after; d++) {
+                uint32_t dw = 0u, dw3 = 0u;
+                (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+                if ((dw >> 30) == 3u && ((dw >> 8) & 0xFFu) == PM4_INDIRECT_BUFFER) {
+                    ib_pkts++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 3u, 0u, &dw3);
+                    if (((dw3 >> 24) & 0xFu) == 3u) {
+                        ib_vmid3_ok++;
+                    }
+                }
+            }
+            EXPECT(ib_pkts == 16u && ib_vmid3_ok == 16u, "M5_VMID_ALL_16_GFX_IB_PACKETS_HAVE_VMID_3");
+        }
+        /* Explicit VMID 7 check on GFX KGQ. */
+        {
+            uint32_t gw_b = 0u, gw_a = 0u, seq7 = 0u, ok7 = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &gw_b);
+            EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 7u, 0x800400000ULL, ibs, 2u, &seq7) == NAGI_PHX_OK,
+                   "M5_VMID_SUBMIT_GFX_VMID_7");
+            (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &gw_a);
+            for (uint32_t d = gw_b; d < gw_a; d++) {
+                uint32_t dw = 0u, dw3 = 0u;
+                (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+                if ((dw >> 30) == 3u && ((dw >> 8) & 0xFFu) == PM4_INDIRECT_BUFFER) {
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 3u, 0u, &dw3);
+                    if (((dw3 >> 24) & 0xFu) == 7u) ok7++;
+                }
+            }
+            EXPECT(ok7 == 2u, "M5_VMID_GFX_IB_DW3_EXACT_VMID_7");
+            seq2 = seq7;
+        }
+
+        /* Compute & SDMA multi-IB submissions: Compute emits ZERO CNTX_CNTL,
+         * ZERO PFP_SYNC_ME, AND exact non-zero VMID 4 & VMID 7 in EVERY Compute IB DW3! */
+        {
+            uint32_t cw_before = 0u, cw_after = 0u;
+            bool saw_cntx_on_compute = false;
+            bool saw_pfp_sync_on_compute = false;
+            uint32_t cib_pkts = 0u, cib_vmid4_ok = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw_before);
+            EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_COMPUTE, 4u, 0x800400000ULL, ibs, 4u, &seq_c) == NAGI_PHX_OK && seq_c >= 1u,
+                   "M5_POS_SUBMIT_4_IBS_COMPUTE");
+            (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw_after);
+            for (uint32_t d = cw_before; d < cw_after; d++) {
+                uint32_t dw = 0u, dw3 = 0u;
+                (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d, 0u, &dw);
+                if ((dw >> 30) == 3u) {
+                    uint32_t op = (dw >> 8) & 0xFFu;
+                    if (op == PM4_CONTEXT_CONTROL) saw_cntx_on_compute = true;
+                    if (op == PM4_PFP_SYNC_ME) saw_pfp_sync_on_compute = true;
+                    if (op == PM4_INDIRECT_BUFFER) {
+                        cib_pkts++;
+                        (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d + 3u, 0u, &dw3);
+                        if (((dw3 >> 24) & 0xFu) == 4u) cib_vmid4_ok++;
+                    }
+                }
+            }
+            EXPECT(!saw_cntx_on_compute && !saw_pfp_sync_on_compute &&
+                   cib_pkts == 4u && cib_vmid4_ok == 4u,
+                   "M5_VMID_COMPUTE_ZERO_CNTX_PFP_AND_EXACT_VMID_4");
+
+            /* 16-IB Compute KCQ submission with VMID 7 -> all 16 IB DW3 carry VMID 7! */
+            uint32_t cw7_b = 0u, cw7_a = 0u, seq_c7 = 0u, c7_pkts = 0u, c7_ok = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw7_b);
+            EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_COMPUTE, 7u, 0x800400000ULL, ibs, 16u, &seq_c7) == NAGI_PHX_OK,
+                   "M5_VMID_SUBMIT_16_IBS_COMPUTE_VMID_7");
+            (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw7_a);
+            for (uint32_t d = cw7_b; d < cw7_a; d++) {
+                uint32_t dw = 0u, dw3 = 0u;
+                (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d, 0u, &dw);
+                if ((dw >> 30) == 3u && ((dw >> 8) & 0xFFu) == PM4_INDIRECT_BUFFER) {
+                    c7_pkts++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d + 3u, 0u, &dw3);
+                    if (((dw3 >> 24) & 0xFu) == 7u) c7_ok++;
+                }
+            }
+            EXPECT(c7_pkts == 16u && c7_ok == 16u, "M5_VMID_ALL_16_COMPUTE_IB_PACKETS_HAVE_VMID_7");
+        }
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_SDMA, 5u, 0x800400000ULL, ibs, 2u, &seq_s) == NAGI_PHX_OK && seq_s >= 1u,
+               "M5_POS_SUBMIT_2_IBS_SDMA");
+
+        /* DIRQL-safe fence readback. */
+        {
+            uint32_t comp = 0u, sub = 0u;
+            EXPECT(nagi_phx_check_m5_runtime(a, "signal_queue_fence", NAGI_PHX_QUEUE_GFX, seq2, NULL) == NAGI_PHX_OK,
+                   "M5_SIGNAL_GFX_FENCE");
+            h->irql = NAGI_PHX_IRQL_DIRQL;
+            rc = nagi_phx_queue_read_fence(a, NAGI_PHX_QUEUE_GFX, &comp, &sub);
+            h->irql = NAGI_PHX_IRQL_PASSIVE;
+            EXPECT(rc == NAGI_PHX_OK && comp == seq2 && sub == seq2 && h->trap_calls == 0u,
+                   "M5_DIRQL_QUEUE_READ_FENCE_EXACT");
+        }
+    }
+
+    /* Part C: IH 6.0 DPC drain at DISPATCH_LEVEL (0 GC MMIO!) + deferred PASSIVE fault worker
+     * + unmatched userq EOP does NOT increment cp_eop_count + paired IRQ+WB IB gate! */
+    {
+        NagiPhxIrqDrainStats stats;
+        uint32_t gc_mmio_before;
+        uint32_t vmf_tot = 0u, vmf_runs = 0u, vmf_stat = 0u, df_ecc = 0u;
+
+        h->defer_works = true;
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GRBM_CP, NAGI_PHX_IRQSRC_CP_EOP, NULL) == NAGI_PHX_OK, "M5_INJ_CP_EOP");
+        /* Unmatched userq EOP (me=0, pipe=0, queue=1 => ring_id=0x10, doorbell=0x100): MUST NOT count as cp_eop_count! */
+        {
+            uint32_t uq_packed = (uint32_t)NAGI_PHX_IH_CLIENTID_GRBM_CP |
+                                 ((uint32_t)NAGI_PHX_IRQSRC_CP_EOP << 8) |
+                                 (0x10u << 16);
+            EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", uq_packed, 0x100u, NULL) == NAGI_PHX_OK, "M5_INJ_USERQ_EOP");
+        }
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GRBM_CP, NAGI_PHX_IRQSRC_CP_BAD_OP, NULL) == NAGI_PHX_OK, "M5_INJ_CP_BAD_OP");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GRBM_CP, NAGI_PHX_IRQSRC_CP_PRIV_REG, NULL) == NAGI_PHX_OK, "M5_INJ_CP_PRIV_REG");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GRBM_CP, NAGI_PHX_IRQSRC_CP_PRIV_INST, NULL) == NAGI_PHX_OK, "M5_INJ_CP_PRIV_INST");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GFX, NAGI_PHX_IRQSRC_SDMA_TRAP, NULL) == NAGI_PHX_OK, "M5_INJ_SDMA_TRAP");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GFX, NAGI_PHX_IRQSRC_SDMA_FENCE, NULL) == NAGI_PHX_OK, "M5_INJ_SDMA_FENCE");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GFX, NAGI_PHX_IRQSRC_VM_FAULT, NULL) == NAGI_PHX_OK, "M5_INJ_UTCL2_VM_FAULT");
+        /* MMHUB VMC fault has vmid_src = 1 (bit 31 -> bit 28 in packed arg0). */
+        {
+            uint32_t vmc_packed = (uint32_t)NAGI_PHX_IH_CLIENTID_VMC |
+                                  ((uint32_t)NAGI_PHX_IRQSRC_VM_FAULT << 8) |
+                                  (1u << 28);
+            EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", vmc_packed, 0u, NULL) == NAGI_PHX_OK, "M5_INJ_MMHUB_VM_FAULT");
+        }
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_DF, NAGI_PHX_IRQSRC_VM_FAULT, NULL) == NAGI_PHX_OK, "M5_INJ_DF_FAULT");
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv", 0x00u, 0x00u, NULL) == NAGI_PHX_OK, "M5_INJ_BOGUS_CLIENT0");
+
+        gc_mmio_before = h->gc_mmio_accesses;
+        h->irql = NAGI_PHX_IRQL_DISPATCH;
+        rc = nagi_phx_irq_drain_dpc(a, 32u, &stats);
+        h->irql = NAGI_PHX_IRQL_PASSIVE;
+        EXPECT(rc == NAGI_PHX_OK &&
+               stats.drained == 11u &&
+               stats.cp_eop_count == 1u && /* Strictly 1 kernel ring EOP; userq did NOT bump cp_eop_count! */
+               stats.cp_fault_count == 3u &&
+               stats.sdma_trap_count == 1u &&
+               stats.sdma_fence_count == 1u &&
+               stats.gfxhub_vm_fault_count == 1u &&
+               stats.mmhub_vm_fault_count == 1u &&
+               stats.df_fault_count == 1u &&
+               stats.unhandled_count == 1u &&
+               h->gc_mmio_accesses == gc_mmio_before &&
+               h->trap_calls == 0u,
+               "M5_IH6_DPC_ZERO_GC_MMIO_AND_EXACT_RING_EOP_MATCH");
+
+        /* Run deferred PASSIVE fault worker (power-checked!) -> reads & clears status safely. */
+        m5_run_pending_works(h);
+        h->defer_works = false;
+        (void)nagi_phx_check_m5_runtime(a, "test_vm_fault_stats", 0u, 0u, &vmf_tot);
+        (void)nagi_phx_check_m5_runtime(a, "test_vm_fault_stats", 2u, 0u, &vmf_runs);
+        (void)nagi_phx_check_m5_runtime(a, "test_vm_fault_stats", 3u, 0u, &vmf_stat);
+        (void)nagi_phx_check_m5_runtime(a, "test_vm_fault_stats", 4u, 0u, &df_ecc);
+        EXPECT(vmf_tot >= 2u && vmf_runs >= 1u && vmf_stat != 0u && df_ecc >= 1u,
+               "M5_DEFERRED_PASSIVE_VM_FAULT_WORKER_AND_DF_ECC");
+
+        /* Paired IRQ + WB IB completion gate on BOTH GFX (KGQ) AND Compute (KCQ)!
+         * 1. WB-only without EOP IRQ -> REJECTED (TIMEOUT) on BOTH GFX & Compute
+         * 2. Delayed intermediate-only EOP (ts <= armed_min_ts) after final WB -> REJECTED on BOTH GFX & Compute
+         * 3. WB + delayed fresh EOP (WB-before-IH arrival across sleep_ms ticks) -> PASS on BOTH GFX & Compute
+         * 4. Poll-wins-first then EOP arrives -> PASS
+         * 5. Invalid SDMA_TRAP ring_id (inst=1, q=1) rejected by classifier in DPC! */
+        for (uint32_t rmode = 0u; rmode < 2u; rmode++) {
+            uint32_t gate_arg = (rmode == 0u) ? 0u : 2u; /* 0 = GFX KGQ, 2 = Compute KCQ */
+            uint32_t last_ts_lo = 0u;
+            h->auto_complete_gfx_ib = true;
+            h->auto_emit_gfx_eop_on_ib = false;
+            h->auto_emit_stale_intermediate_eop = false;
+            h->eop_delay_sleeps = 0u;
+            EXPECT(nagi_phx_check_m5_runtime(a, "test_paired_ib_gate", gate_arg, 0u, NULL) == NAGI_PHX_ERR_TIMEOUT,
+                   rmode == 0u ? "M5_NEG_GFX_WB_ONLY_WITHOUT_EOP_IRQ_FAILS"
+                               : "M5_NEG_COMPUTE_WB_ONLY_WITHOUT_EOP_IRQ_FAILS");
+            (void)nagi_phx_check_m5_runtime(a, "get_last_ih_ts_lo", 0u, 0u, &last_ts_lo);
+            h->stale_eop_ts = (last_ts_lo > 0x10u) ? (last_ts_lo - 0x10u) : last_ts_lo;
+            h->auto_emit_stale_intermediate_eop = true;
+            EXPECT(nagi_phx_check_m5_runtime(a, "test_paired_ib_gate", gate_arg, 0u, NULL) == NAGI_PHX_ERR_TIMEOUT,
+                   rmode == 0u ? "M5_GFX_DELAYED_INTERMEDIATE_EOP_REJECTED"
+                               : "M5_COMPUTE_DELAYED_INTERMEDIATE_EOP_REJECTED");
+            h->auto_emit_stale_intermediate_eop = false;
+            h->auto_emit_gfx_eop_on_ib = true;
+            h->eop_delay_sleeps = 2u; /* WB completes first, EOP vector arrives 2 ms later! */
+            EXPECT(nagi_phx_check_m5_runtime(a, "test_paired_ib_gate", gate_arg, 0u, NULL) == NAGI_PHX_OK,
+                   rmode == 0u ? "M5_POS_GFX_WB_BEFORE_DELAYED_EOP_PASSES"
+                               : "M5_POS_COMPUTE_WB_BEFORE_DELAYED_EOP_PASSES");
+            h->eop_delay_sleeps = 0u;
+            EXPECT(nagi_phx_check_m5_runtime(a, "test_paired_ib_gate", gate_arg, 0u, NULL) == NAGI_PHX_OK,
+                   rmode == 0u ? "M5_POS_GFX_WB_PLUS_MATCHING_EOP_IRQ_PASSES"
+                               : "M5_POS_COMPUTE_WB_PLUS_MATCHING_EOP_IRQ_PASSES");
+        }
+        h->auto_complete_gfx_ib = false;
+        h->auto_emit_gfx_eop_on_ib = false;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_paired_ib_gate", 1u, 0u, NULL) == NAGI_PHX_OK,
+               "M5_POLL_WINS_FIRST_DOES_NOT_HIDE_EOP_IRQ");
+        {
+            /* M2: SDMA_TRAP with non-zero inst/queue (ring_id = 0x11) MUST be filtered out in DPC! */
+            NagiPhxIrqDrainStats bad_sdma_st;
+            uint32_t bad_sdma_packed = (uint32_t)NAGI_PHX_IH_CLIENTID_GFX |
+                                       ((uint32_t)NAGI_PHX_IRQSRC_SDMA_TRAP << 8) |
+                                       (0x11u << 16);
+            EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", bad_sdma_packed, 0u, NULL) == NAGI_PHX_OK,
+                   "M5_INJ_INVALID_SDMA_TRAP");
+            h->irql = NAGI_PHX_IRQL_DISPATCH;
+            rc = nagi_phx_irq_drain_dpc(a, 8u, &bad_sdma_st);
+            h->irql = NAGI_PHX_IRQL_PASSIVE;
+            EXPECT(rc == NAGI_PHX_OK && bad_sdma_st.sdma_trap_count == 0u && bad_sdma_st.unhandled_count == 1u,
+                   "M5_INVALID_SDMA_TRAP_FILTERED_UNHANDLED");
+        }
+
+        /* Non-trapping DPC stubs: 3 prior CP faults + 3 new stub calls => out_val >= 3. */
+        h->irql = NAGI_PHX_IRQL_DISPATCH;
+        rc = nagi_phx_check_m5_runtime(a, "dpc_non_trapping_stubs", 0x100u, 0u, &out_val);
+        h->irql = NAGI_PHX_IRQL_PASSIVE;
+        EXPECT(rc == NAGI_PHX_OK && out_val >= 3u && h->trap_calls == 0u,
+               "M5_DPC_STUBS_NON_TRAPPING");
+    }
+
+    /* runtime negative checks on live started adapter: C3 pre-commit, versions, RLC safe mode,
+     * fw<0x63, unpowered SPM, ring alloc undo & 0-drift! (Unresponsive MES quarantine
+     * tests live in Test 2 & Test 6F so Test 1 stays clean with 0 quarantined BOs on normal stop.) */
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_mes_precommit_timeout", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 20u,
+           "M5_MES_PRECOMMIT_TIMEOUT_ETIMEDOUT_AND_SYNC_SEQ_ROLLBACK");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_mes_version_gates", 0u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_MES_FW_VERSION_GATES_FAIL_CLOSED_EOPNOTSUPP");
+    {
+        uint32_t hqd_before = h->hqd_spi_reset_writes;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_rlc_safe_mode_fail", 0u, 0u, NULL) == NAGI_PHX_OK &&
+               h->hqd_spi_reset_writes == hqd_before,
+               "M5_RLC_ABSENT_CG_FLAGS_FAIL_CLOSED_ZERO_HQD_SPI_WRITES");
+        h->rlc_safe_mode_timeout = true;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_rlc_safe_mode_fail", 1u, 0u, NULL) == NAGI_PHX_OK &&
+               h->hqd_spi_reset_writes == hqd_before,
+               "M5_RLC_SAFE_MODE_TIMEOUT_FAIL_CLOSED_ZERO_HQD_SPI_WRITES");
+        h->rlc_safe_mode_timeout = false;
+    }
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_kcq_resume_fail", 0u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_KCQ_RESET_FW_LT_63_EOPNOTSUPP");
+    {
+        uint32_t spm_before = h->spm_mc_cntl_accesses;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_spm_unpowered", 0u, 0u, NULL) == NAGI_PHX_OK &&
+               h->spm_mc_cntl_accesses == spm_before,
+               "M5_UNPOWERED_SPM_VMID_ZERO_GC_MMIO");
+    }
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_kiq_undo_and_alloc_fail", 0u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_RING_ALLOC_FAIL_AND_UNDO_ZERO_WPTR_DRIFT_AND_ZERO_SEQ_GAP");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_sync_seq_no_flicker", 0u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_SEQ_ZERO_UNCOMMITTED_SYNC_SEQ_FLICKER_SUBMIT_AND_IB_SCHEDULE");
+    h->trap_calls = 0u; /* Clear intentional trap count from pre-commit fault probe */
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_ring_alloc_rptr_32bit_wrap", 0u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_RPTR_RING_ALLOC_32BIT_WRAP_RPTR_AND_FULL_BOUNDARY");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_topology_invalid", 0u, 0u, NULL) == NAGI_PHX_ERR_INVALID &&
+           nagi_phx_check_m5_runtime(a, "test_topology_invalid", 9u, 0u, NULL) == NAGI_PHX_ERR_INVALID,
+           "M5_INVALID_GC_TOPOLOGY_REJECTED");
+
+    /* Part A (L3): Ring backpressure refuses overwrite with -ENOSPC. */
+    EXPECT(nagi_phx_check_m5_runtime(a, "ring_backpressure", 0u, 0u, &out_val) == NAGI_PHX_ERR_NOSPC && out_val > 0u,
+           "M5_RING_ALLOC_BACKPRESSURE_ENOSPC");
+
+    /* Part B (Stop): Clean reverse unwind + UNMAP_LEGACY_QUEUE + selfring disabled + idempotent 2nd stop + 0 leaks. */
+    {
+        uint32_t unmaps_before = count_mes_opcode(h, MES_OP_REMOVE_QUEUE);
+        rc = nagi_phx_order_stop(a);
+        EXPECT(rc == NAGI_PHX_OK, "M5_FULL_ORDER_STOP_OK");
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK && check_reverse_disjoint_journal(&j) &&
+               j.unwind_failed_mask == 0u,
+               "M5_B_STOP_EXACT_REVERSE_DISJOINT_UNWIND");
+        EXPECT(count_mes_opcode(h, MES_OP_REMOVE_QUEUE) >= (unmaps_before + 2u),
+               "M5_C_STOP_UNMAPPED_KGQ_AND_KCQ");
+        EXPECT(h->saw_selfring_disable, "M5_STOP_DISABLED_SELFRING_APERTURE");
+
+        /* Idempotent 2nd stop: zero additional MMIO writes, identical unwind_count. */
+        {
+            uint32_t w_before = h->mmio_writes;
+            uint32_t ucnt_before = j.unwind_count;
+            rc = nagi_phx_order_stop(a);
+            EXPECT(rc == NAGI_PHX_OK && h->mmio_writes == w_before &&
+                   nagi_phx_get_journal(a, &j) == NAGI_PHX_OK && j.unwind_count == ucnt_before,
+                   "M5_B_SECOND_STOP_IDEMPOTENT_ZERO_MMIO");
+        }
+        EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 0u,
+               "M5_ZERO_INTERNAL_BO_WB_LEAKS_AFTER_STOP");
+    }
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "M5_FULL_ZERO_HOST_LEAKS_AFTER_DESTROY");
+    free(h);
+}
+
+/* ---- Test 2: MES Timeout WB Quarantine (C3) + Confirm Halt Release ---- */
+static void test_m5_mes_timeout_wb_quarantine(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxStatus st;
+    uint32_t q_cnt = 0u;
+    int rc;
+
+    init_m5_host(h, &ops, 2u, 0u);
+    make_m5_inventory(&inv, 0u);
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_MESQ_CREATE");
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_MESQ_START");
+
+    /* Make MES unresponsive -> misc_op times out and quarantines status WB + MES DMA BOs,
+     * plus verify KCQ resume fail / null hung_db_array / pipe-fallback-disabled! */
+    h->mes_unresponsive = true;
+    rc = nagi_phx_check_m5_runtime(a, "mes_timeout_wb_quarantine", 0u, 0u, &q_cnt);
+    EXPECT(rc == NAGI_PHX_OK && q_cnt >= 1u, "M5_MES_TIMEOUT_WB_SLOT_QUARANTINED_AND_NEVER_REUSED");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_kcq_resume_fail", 1u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_KCQ_RESET_NULL_HUNG_ARRAY_AND_RESUME_FAIL_NO_SCHED_RESTART");
+    EXPECT(nagi_phx_check_m5_runtime(a, "test_kcq_resume_fail", 2u, 0u, NULL) == NAGI_PHX_OK,
+           "M5_MES_PIPE_FALLBACK_DISABLED_IN_M5");
+
+    /* Unresponsive MES also stops cleanly (even if unmap times out) and confirm_gpu_halt frees quarantined WB. */
+    h->mes_unresponsive = false;
+    (void)nagi_phx_order_stop(a);
+    EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_CONFIRM_HALT_RELEASES_MES_WB");
+    EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.quarantined_resources == 0u,
+           "M5_ZERO_QUARANTINED_AFTER_HALT");
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "M5_MESQ_ZERO_HOST_LEAKS");
+    free(h);
+}
+
+/* ---- Test 3: Exhaustive Per-Step Fault Injection & Exact Reverse Unwind ---- */
+typedef enum FaultKind {
+    FAULT_NBIO = 0,
+    FAULT_GMC_SEM,
+    FAULT_IH_DMA,
+    FAULT_PSP_MISSING_MES_FW,
+    FAULT_PSP_AUTOLOAD_ERR,
+    FAULT_SMU_ENABLE_IMU_REJECT,
+    FAULT_SMU_DISALLOW_GFXOFF_REJECT,
+    FAULT_GFXHUB_WRITE_DENY,
+    FAULT_GFX_BOOTLOAD_TIMEOUT,
+    FAULT_MES_UNRESPONSIVE,
+    FAULT_SDMA_RING_TEST_TIMEOUT,
+    FAULT_KIND_COUNT
+} FaultKind;
+
+static void test_m5_per_step_fault_injection(void)
+{
+    static const char *k_names[FAULT_KIND_COUNT] = {
+        "M5_FAULT_STEP_NBIO",
+        "M5_FAULT_STEP_GMC_SEM",
+        "M5_FAULT_STEP_IH_DMA",
+        "M5_FAULT_STEP_PSP_MISSING_MES_FW",
+        "M5_FAULT_STEP_PSP_AUTOLOAD_ERR",
+        "M5_FAULT_STEP_SMU_ENABLE_IMU_REJECT",
+        "M5_FAULT_STEP_SMU_DISALLOW_GFXOFF_REJECT",
+        "M5_FAULT_STEP_GFXHUB_WRITE_DENY",
+        "M5_FAULT_STEP_GFX_BOOTLOAD_TIMEOUT",
+        "M5_FAULT_STEP_MES_UNRESPONSIVE",
+        "M5_FAULT_STEP_SDMA_RING_TEST_TIMEOUT",
+    };
+
+    for (uint32_t k = 0u; k < (uint32_t)FAULT_KIND_COUNT; k++) {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        uint32_t leaks = 0u;
+        int rc;
+
+        init_m5_host(h, &ops, 10u + k, 0u);
+        make_m5_inventory(&inv, 0u);
+
+        switch ((FaultKind)k) {
+        case FAULT_NBIO:
+            h->deny_nbio_write = true;
+            break;
+        case FAULT_GMC_SEM:
+            h->withhold_gmc_tlb_sem = true;
+            break;
+        case FAULT_IH_DMA:
+            h->fail_dma_alloc_at = 2u; /* fail inside IH ring allocation */
+            break;
+        case FAULT_PSP_MISSING_MES_FW:
+            h->missing_mes_fw = true;
+            break;
+        case FAULT_PSP_AUTOLOAD_ERR:
+            h->psp_fail_autoload = true;
+            break;
+        case FAULT_SMU_ENABLE_IMU_REJECT:
+            h->smu_reject_msg = PPSMC_MSG_ENABLE_GFX_IMU;
+            break;
+        case FAULT_SMU_DISALLOW_GFXOFF_REJECT:
+            h->smu_reject_msg = PPSMC_MSG_DISALLOW_GFXOFF;
+            break;
+        case FAULT_GFXHUB_WRITE_DENY:
+            h->deny_gfxhub_write = true;
+            break;
+        case FAULT_GFX_BOOTLOAD_TIMEOUT:
+            h->gfx_bootload_timeout = true;
+            break;
+        case FAULT_MES_UNRESPONSIVE:
+            h->mes_unresponsive = true;
+            break;
+        case FAULT_SDMA_RING_TEST_TIMEOUT:
+            h->sdma_ring_test_timeout = true;
+            break;
+        default:
+            break;
+        }
+
+        rc = nagi_phx_adapter_create(&inv, &ops, &a);
+        EXPECT(rc == NAGI_PHX_OK && a != NULL, k_names[k]);
+
+        rc = nagi_phx_order_start(a);
+        EXPECT(rc < 0, k_names[k]);
+
+        /* Verify exact reverse-order disjoint unwind journal. */
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.failed_step >= 0 &&
+               j.last_error < 0 &&
+               check_reverse_disjoint_journal(&j),
+               k_names[k]);
+
+        /* Missing MES firmware MUST fail before AUTOLOAD_RLC is ever issued! */
+        if ((FaultKind)k == FAULT_PSP_MISSING_MES_FW) {
+            bool autoload = true;
+            uint32_t cnt = 99u;
+            (void)nagi_phx_psp_get_load_trace(a, NULL, 0u, &cnt, &autoload);
+            EXPECT(!autoload && cnt == 0u, "M5_NEG_PSP_MISSING_MES_ZERO_AUTOLOAD");
+        }
+
+        /* SMU DisallowGfxOff rejection MUST fail at STEP_SMU without entering GFXHUB/GFX/MES/SDMA. */
+        if ((FaultKind)k == FAULT_SMU_DISALLOW_GFXOFF_REJECT) {
+            EXPECT(j.failed_step == (int32_t)NAGI_PHX_STEP_SMU &&
+                   (j.acquired_mask & ((1u << NAGI_PHX_STEP_GFXHUB) | (1u << NAGI_PHX_STEP_GFX))) == 0u,
+                   "M5_NEG_R2M1_SMU_DISALLOW_GFXOFF_REJECT_STOPS_BEFORE_GFX");
+        }
+
+        /* If MES timed out, confirm halt so any quarantined MES WB slot releases cleanly before destroy. */
+        if ((FaultKind)k == FAULT_MES_UNRESPONSIVE) {
+            h->mes_unresponsive = false;
+            (void)nagi_phx_confirm_gpu_halt(a);
+        }
+
+        EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &leaks) == NAGI_PHX_OK && leaks == 0u,
+               k_names[k]);
+
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), k_names[k]);
+        free(h);
+    }
+}
+
+/* ---- Test 4: D3 Lost-Access (0 MMIO After hw_access_lost) ---- */
+static void test_m5_d3_zero_mmio_and_idempotent(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxAcquireJournal j;
+    uint32_t r_before, w_before;
+    uint32_t leaks = 0u;
+
+    init_m5_host(h, &ops, 30u, 0u);
+    make_m5_inventory(&inv, 0u);
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_D3_CREATE");
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_D3_START");
+
+    /* Arm hw_access_lost (D3 power loss) BEFORE teardown -> strictly 0 MMIO reads & 0 MMIO writes!
+     *: active PSP & GFX queues cannot unmap under lost access -> MUST quarantine
+     * DMA BOs, record STEP_GFX & STEP_PSP in unwind_failed_mask, forbid same-boot rebind, and
+     * release cleanly after nagi_phx_confirm_gpu_halt() with 0 leaks! */
+    EXPECT(nagi_phx_gfx_set_power_state(a, NAGI_PHX_GFX_POWER_D3) == NAGI_PHX_OK, "M5_D3_ARM_LOST_ACCESS");
+    r_before = h->mmio_reads;
+    w_before = h->mmio_writes;
+    EXPECT(nagi_phx_order_stop(a) < 0, "M5_D3_QUAR_STOP_ACTIVE_QUEUES_REPORTS_UNWIND_FAIL");
+    EXPECT(h->mmio_reads == r_before && h->mmio_writes == w_before, "M5_D3_ZERO_MMIO_AFTER_HW_ACCESS_LOST");
+    EXPECT(nagi_phx_order_d3(a) == NAGI_PHX_OK && h->mmio_reads == r_before && h->mmio_writes == w_before,
+           "M5_D3_TRANSITION_IDEMPOTENT_ZERO_MMIO");
+    EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK && check_reverse_disjoint_journal(&j) &&
+           (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_SDMA)) != 0u &&
+           (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_MES)) != 0u &&
+           (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_GFX)) != 0u &&
+           (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_PSP)) != 0u &&
+           j.same_boot_rebind_forbidden,
+           "M5_D3_QUAR_QUARANTINES_SDMA_MES_GFX_PSP_AND_FORBIDS_REBIND");
+    {
+        uint32_t qbos = 0u;
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK && qbos > 0u,
+               "M5_D3_QUAR_DMA_BOS_PINNED_UNTIL_CONFIRM_HALT");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_ERR_BUSY, "M5_D3_QUAR_SAME_BOOT_REBIND_REFUSED");
+        EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_D3_QUAR_CONFIRM_HALT");
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK && qbos == 0u,
+               "M5_D3_QUAR_ALL_QUARANTINED_BOS_RELEASED_ON_HALT");
+    }
+    EXPECT(nagi_phx_check_m5_runtime(a, "check_active_bo_wb_leaks", 0u, 0u, &leaks) == NAGI_PHX_OK && leaks == 0u,
+           "M5_D3_ZERO_INTERNAL_LEAKS");
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "M5_D3_ZERO_HOST_LEAKS");
+    free(h);
+}
+
+/* Test 6: Targeted Negative & Boundary Suite ---- */
+static void test_m5_safety_hardening_suite(void)
+{
+    /* 6A (C1): PSP SOS dead, LOAD_TOC tmr_size=0, and missing required RLC SRM slice all fail closed! */
+    for (int mode = 0; mode < 3; mode++) {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        init_m5_host(h, &ops, 60u + (uint32_t)mode, 0u);
+        make_m5_inventory(&inv, 0u);
+        if (mode == 0) h->psp_sos_dead = true;
+        if (mode == 1) h->psp_zero_tmr = true;
+        if (mode == 2) h->corrupt_rlc_missing_srm = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_PSP_CREATE");
+        EXPECT(nagi_phx_order_start(a) < 0, mode == 0 ? "M5_PSP_PSP_SOS_DEAD_FAIL_CLOSED" :
+                                            mode == 1 ? "M5_PSP_PSP_ZERO_TMR_FAIL_CLOSED" :
+                                                        "M5_PSP_MISSING_REQUIRED_RLC_SLICE_FAIL_CLOSED");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_PSP_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 6B: PSP bad wptr (unaligned / OOB / 32-bit wrap) fails closed with -EIO,
+     * quarantines PSP BOs, forbids rebind, and frees cleanly on confirm_gpu_halt! */
+    {
+        static const uint32_t k_bad_wptrs[3] = { 1u, 1024u, 0x40000001u };
+        for (int i = 0; i < 3; i++) {
+            M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+            NagiPhxHostOps ops;
+            NagiPhxInventory inv;
+            NagiPhxAdapter *a = NULL;
+            uint32_t qbos = 0u;
+            init_m5_host(h, &ops, 65u + (uint32_t)i, 0u);
+            make_m5_inventory(&inv, 0u);
+            EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_PSP_WPTR_CREATE");
+            EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_PSP_WPTR_START");
+            h->psp_poison_wptr = true;
+            h->psp_poison_wptr_val = k_bad_wptrs[i];
+            EXPECT(nagi_phx_order_stop(a) < 0, "M5_PSP_WPTR_BAD_PSP_WPTR_FAIL_CLOSED");
+            EXPECT(nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK && qbos > 0u,
+                   "M5_QUAR_PSP_STOP_FAIL_QUARANTINES_BOS");
+            EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_PSP_WPTR_CONFIRM_HALT");
+            nagi_phx_adapter_destroy(a);
+            EXPECT(host_has_zero_leaks(h), "M5_PSP_WPTR_ZERO_LEAKS");
+            free(h);
+        }
+    }
+
+    /* 6C: Live regGB_ADDR_CONFIG == 0 fails closed; cleaner BO alloc failure fails closed;
+     * GFXHUB direct VMID0 TLB flush timeout fails closed at STEP_GFXHUB BEFORE CP start (both M5 & M4)! */
+    for (int mode = 0; mode < 4; mode++) {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        init_m5_host(h, &ops, 70u + (uint32_t)mode, 0u);
+        make_m5_inventory(&inv, 0u);
+        if (mode == 0) h->regs[h->gc_base0 + REG_GC_GB_ADDR_CONFIG] = 0u;
+        if (mode == 1) h->fail_cleaner_bo_alloc = true;
+        if (mode == 2) h->withhold_gfxhub_tlb_ack = true;
+        if (mode == 3) { h->withhold_gfxhub_tlb_ack = true; inv.enable_m5_runtime = false; }
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_SAFETY_6C_CREATE");
+        EXPECT(nagi_phx_order_start(a) < 0, mode == 0 ? "M5_CFG_LIVE_ZERO_GB_ADDR_CONFIG_FAIL_CLOSED" :
+                                            mode == 1 ? "M5_CLEANER_CLEANER_ALLOC_FAIL_CLOSED" :
+                                            mode == 2 ? "M5_TLB_GFXHUB_TLB_TIMEOUT_FAIL_CLOSED" :
+                                                        "M5_TLB_GFXHUB_TLB_TIMEOUT_FAIL_CLOSED");
+        if (mode >= 2) {
+            EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+                   j.failed_step == (int32_t)NAGI_PHX_STEP_GFXHUB &&
+                   (j.acquired_mask & (1u << NAGI_PHX_STEP_GFX)) == 0u,
+                   mode == 2 ? "M5_TLB_STOPS_AT_GFXHUB_BEFORE_CP"
+                             : "M5_TLB_STOPS_AT_GFXHUB_BEFORE_CP");
+        }
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_SAFETY_6C_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 6D: Corrupted MMHUB / GFXHUB VMID 0, VMID 7 (driver), and VMID 15 (MES)
+     * context register readbacks MUST ALL fail closed BEFORE CP starts! */
+    for (int hub = 0; hub < 2; hub++) {
+        static const uint32_t k_vmids[3] = { 0u, 7u, 15u };
+        for (int vi = 0; vi < 3; vi++) {
+            M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+            NagiPhxHostOps ops;
+            NagiPhxInventory inv;
+            NagiPhxAdapter *a = NULL;
+            init_m5_host(h, &ops, 75u + (uint32_t)(hub * 3 + vi), 0u);
+            make_m5_inventory(&inv, 0u);
+            if (hub == 0) {
+                if (k_vmids[vi] == 0u) h->corrupt_mmhub_ctx0_readback = true;
+                else                   h->corrupt_mmhub_vmid_readback = k_vmids[vi];
+            } else {
+                if (k_vmids[vi] == 0u) h->corrupt_gfxhub_ctx0_readback = true;
+                else                   h->corrupt_gfxhub_vmid_readback = k_vmids[vi];
+            }
+            EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_VMID_CREATE");
+            EXPECT(nagi_phx_order_start(a) < 0,
+                   (hub == 0 && vi == 0) ? "M5_VMID_MMHUB_VMID0_READBACK_MISMATCH_FAIL" :
+                   (hub == 0 && vi == 1) ? "M5_VMID_MMHUB_VMID7_READBACK_MISMATCH_FAIL" :
+                   (hub == 0 && vi == 2) ? "M5_VMID_MMHUB_VMID15_READBACK_MISMATCH_FAIL" :
+                   (hub == 1 && vi == 0) ? "M5_VMID_GFXHUB_VMID0_READBACK_MISMATCH_FAIL" :
+                   (hub == 1 && vi == 1) ? "M5_VMID_GFXHUB_VMID7_READBACK_MISMATCH_FAIL" :
+                                           "M5_VMID_GFXHUB_VMID15_READBACK_MISMATCH_FAIL");
+            nagi_phx_adapter_destroy(a);
+            EXPECT(host_has_zero_leaks(h), "M5_VMID_ZERO_LEAKS");
+            free(h);
+        }
+    }
+
+    /* 6E: Strict 44-bit system DMA bounds (< 1ULL << 44) & 12288 B Vega10+ BAR2 doorbell check! */
+    {
+        NagiPhxInventory inv;
+        make_m5_inventory(&inv, 0u);
+        /* M1: BAR2 = 8192 B (< 12288 B) refused when enable_mes; 12288 B accepted! */
+        inv.bar2_doorbell_len = 8192ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_ERR_INVALID, "M5_DB_BAR2_8192_REFUSED");
+        inv.bar2_doorbell_len = 12288ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_OK, "M5_DB_BAR2_12288_ACCEPTED");
+
+        /* dummy_page_pa at (1ULL<<44)-4096 passes; 1ULL<<44 fails; crossing 1ULL<<44 fails! */
+        make_m5_inventory(&inv, 0u);
+        inv.dummy_page_pa = (1ULL << 44) - 4096ULL;
+        inv.dummy_page_size = 4096ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_OK, "M5_DMA44_DUMMY_MAX_44BIT_PASS");
+
+        inv.dummy_page_pa = (1ULL << 44);
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_ERR_INVALID, "M5_DMA44_DUMMY_AT_1_SHL_44_FAIL");
+
+        inv.dummy_page_pa = (1ULL << 44) - 4096ULL;
+        inv.dummy_page_size = 8192ULL;
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_ERR_INVALID, "M5_DMA44_DUMMY_CROSS_44BIT_FAIL");
+
+        make_m5_inventory(&inv, 0u);
+        inv.gart_pd_addr = (1ULL << 44) - inv.gart_pd_size;
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_OK, "M5_DMA44_GART_PD_MAX_44BIT_PASS");
+        inv.gart_pd_addr = (1ULL << 44);
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_ERR_INVALID, "M5_DMA44_GART_PD_AT_1_SHL_44_FAIL");
+        inv.gart_pd_addr = (1ULL << 44) - 4096ULL; /* size = 1 MiB -> crosses 1ULL<<44 */
+        EXPECT(nagi_phx_validate_m4_inventory(&inv) == NAGI_PHX_ERR_INVALID, "M5_DMA44_GART_PD_CROSS_44BIT_FAIL");
+
+        /* dynamic BO allocation boundary test. */
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxAdapter *a = NULL;
+        init_m5_host(h, &ops, 80u, 0u);
+        make_m5_inventory(&inv, 0u);
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_DMA44_BO_CREATE");
+        h->override_dma_pa = true;
+        h->forced_dma_pa = (1ULL << 44) - 4096ULL;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_sys_dma_44bit_bo", 4096u, 0u, NULL) == NAGI_PHX_OK,
+               "M5_DMA44_BO_MAX_44BIT_PASS");
+        h->forced_dma_pa = (1ULL << 44);
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_sys_dma_44bit_bo", 4096u, 0u, NULL) < 0,
+               "M5_DMA44_BO_AT_1_SHL_44_FAIL");
+        h->forced_dma_pa = (1ULL << 44) - 4096ULL;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_sys_dma_44bit_bo", 8192u, 0u, NULL) < 0,
+               "M5_DMA44_BO_CROSS_44BIT_FAIL");
+        h->override_dma_pa = false;
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMA44_BO_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 6F (passthrough & storm containment):
+     * - Passthrough APU emits HDP flush AFTER VM_FLUSH and BEFORE CNTX_CNTL!
+     * - Mode 2 reset clears started=false & power=UNKNOWN!
+     * - >32 VM faults in DPC trigger storm containment without GC MMIO! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxStatus st;
+        NagiPhxIbDesc ib = { 0x000000F407000000ULL, 8u, 0u };
+        uint32_t w_before = 0u, w_after = 0u, seq = 0u, suppressed = 0u;
+        int idx_pipe = -1, idx_vm = -1, idx_hdp = -1, idx_cntx = -1;
+
+        init_m5_host(h, &ops, 85u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.is_passthrough = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_SAFETY_6F_CREATE");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_SAFETY_6F_START");
+
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w_before);
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ib, 1u, &seq) == NAGI_PHX_OK,
+               "M5_PASS_PASSTHROUGH_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w_after);
+        uint32_t hdp_req_reg = h->nbio_base2 + REG_NBIO_GPU_HDP_FLUSH_REQ;
+        for (uint32_t d = w_before; d < w_after; d++) {
+            uint32_t dw = 0u, dw1 = 0u, dw2 = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) {
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &dw1);
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 2u, 0u, &dw2);
+                    if ((dw1 & 0x10u) != 0u && idx_pipe < 0) idx_pipe = (int)d;
+                    else if ((dw1 & 0x10u) == 0u && (dw1 & 0x40u) != 0u && dw2 == hdp_req_reg && idx_hdp < 0) idx_hdp = (int)d;
+                }
+                if (op == PM4_PFP_SYNC_ME && idx_vm < 0) idx_vm = (int)d;
+                if (op == PM4_CONTEXT_CONTROL && idx_cntx < 0) idx_cntx = (int)d;
+            }
+        }
+        EXPECT(idx_pipe >= 0 && idx_vm > idx_pipe && idx_hdp > idx_vm && idx_cntx > idx_hdp,
+               "M5_PASS_PASSTHROUGH_HDP_AFTER_VM_AND_BEFORE_CNTX");
+
+        /* storm containment: inject 40 GFXHUB VM faults -> 0 GC MMIO in DPC, storm_suppressed >= 8! */
+        h->defer_works = true;
+        for (uint32_t k = 0u; k < 40u; k++) {
+            (void)nagi_phx_check_m5_runtime(a, "inject_ih_iv", NAGI_PHX_IH_CLIENTID_GFX, NAGI_PHX_IRQSRC_VM_FAULT, NULL);
+        }
+        {
+            uint32_t gc_before = h->gc_mmio_accesses;
+            NagiPhxIrqDrainStats dst;
+            h->irql = NAGI_PHX_IRQL_DISPATCH;
+            (void)nagi_phx_irq_drain_dpc(a, 64u, &dst);
+            h->irql = NAGI_PHX_IRQL_PASSIVE;
+            (void)nagi_phx_check_m5_runtime(a, "test_vm_fault_stats", 1u, 0u, &suppressed);
+            EXPECT(dst.gfxhub_vm_fault_count == 40u && h->gc_mmio_accesses == gc_before && suppressed >= 8u,
+                   "M5_STORM_VM_FAULT_STORM_CONTAINMENT_ZERO_GC_MMIO");
+        }
+        m5_run_pending_works(h);
+        h->defer_works = false;
+
+        /* Mode 2 reset clears started=false & gfx_power_state=UNKNOWN! */
+        EXPECT(nagi_phx_order_mode2_reset(a) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               !st.started && st.gfx_power_state == NAGI_PHX_GFX_POWER_UNKNOWN && st.gfxoff_refcount == 0u,
+               "M5_RESET_MODE2_RESET_CLEARS_STARTED_AND_POWER_UNKNOWN");
+
+        (void)nagi_phx_order_stop(a);
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_SAFETY_6F_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 6G:
+     * -: Full per-page continuity validation (rejects interior page hole with preserved endpoints,
+     *       bad offset, insufficient page_count, and >= 2^44 extent!).
+     * - M2: Separate callback-table NULL checks vs synthetic non-identity IOVA check.
+     * -: Non-idle regCP_STAT != 0 after AUTOLOAD_RLC + SMU power-up fails closed BEFORE CP start! */
+    {
+        /* per-page continuity check */
+        const uint64_t ok_pfns[4] = { 0x1000ULL, 0x1001ULL, 0x1002ULL, 0x1003ULL };
+        const uint64_t hole_pfns[4] = { 0x1000ULL, 0x1001ULL, 0x1099ULL, 0x1003ULL }; /* Same endpoints 0x1000 & 0x1003! */
+        const uint64_t hi_pfns[2] = { (1ULL << 32) - 1ULL, (1ULL << 32) };
+        uint64_t base_pa = 0ULL;
+        EXPECT(nagi_phx_addr_validate_contiguous_dma_pages(ok_pfns, 4u, 0x200u, 0x3A00ULL, &base_pa) == NAGI_PHX_OK &&
+               base_pa == 0x0000000001000200ULL,
+               "M5_CONTIG_CONTIGUOUS_4_PAGES_PASS");
+        EXPECT(nagi_phx_addr_validate_contiguous_dma_pages(hole_pfns, 4u, 0u, 0x4000ULL, &base_pa) == NAGI_PHX_ERR_INVALID,
+               "M5_CONTIG_INTERIOR_PAGE_HOLE_SAME_ENDPOINTS_REJECTED");
+        EXPECT(nagi_phx_addr_validate_contiguous_dma_pages(ok_pfns, 4u, 4096u, 4096ULL, &base_pa) == NAGI_PHX_ERR_INVALID,
+               "M5_CONTIG_OFFSET_GE_4096_REJECTED");
+        EXPECT(nagi_phx_addr_validate_contiguous_dma_pages(ok_pfns, 3u, 0x200u, 0x3F00ULL, &base_pa) == NAGI_PHX_ERR_INVALID,
+               "M5_CONTIG_INSUFFICIENT_PAGE_COUNT_REJECTED");
+        EXPECT(nagi_phx_addr_validate_contiguous_dma_pages(hi_pfns, 2u, 0u, 8192ULL, &base_pa) == NAGI_PHX_ERR_INVALID,
+               "M5_CONTIG_CROSS_44BIT_PFN_REJECTED");
+    }
+    {
+        /* M2 (a): Callback-table / NULL-pointer availability checks (distinct from active IOMMU remapping). */
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        init_m5_host(h, &ops, 90u, 0u);
+        make_m5_inventory(&inv, 0u);
+        ops.free_dma_bo = NULL; /* Asymmetric alloc != NULL && free == NULL MUST fail at create */
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_ERR_INVALID && a == NULL,
+               "M5_DMA_CB_ASYMMETRIC_DMA_CALLBACKS_REJECTED");
+        ops.alloc_dma_bo = NULL; /* Both NULL: adapter creates, DMA allocation returns NOTSUPP */
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "M5_DMA_CB_NO_DMA_CALLBACKS_CREATE_OK");
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_non_identity_iova", 0u, 0u, NULL) == NAGI_PHX_ERR_NOTSUPP,
+               "M5_DMA_CB_MISSING_ALLOC_DMA_CALLBACK_NOTSUPP");
+        nagi_phx_adapter_destroy(a);
+        a = NULL;
+        /* M2 (b): Synthetic non-identity IOVA check (phys_addr != gpu_mc_addr, < 2^44). */
+        init_m5_host(h, &ops, 91u, 0u);
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "M5_DMA_CB_IOVA_CREATE");
+        h->override_dma_pa = true;
+        h->forced_dma_pa = 0x0000001234560000ULL;
+        EXPECT(nagi_phx_check_m5_runtime(a, "test_non_identity_iova", 0u, 0u, NULL) == NAGI_PHX_OK,
+               "M5_DMA_CB_SYNTHETIC_NON_IDENTITY_IOVA_PASS");
+        h->override_dma_pa = false;
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_DMA_CB_ZERO_LEAKS");
+        free(h);
+    }
+    {
+        /* Non-idle CP (regCP_STAT != 0) after PSP AUTOLOAD_RLC + SMU power-up fails closed BEFORE CP start! */
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        init_m5_host(h, &ops, 92u, 0u);
+        make_m5_inventory(&inv, 0u);
+        h->regs[h->gc_base0 + 0x0F40u] = 1u; /* regCP_STAT != 0 */
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_CP_STAT_CREATE");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_ERR_BUSY, "M5_CP_STAT_NON_IDLE_CP_STAT_FAILS_CLOSED");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_CP_STAT_ZERO_LEAKS");
+        free(h);
+    }
+    {
+        /* MES sched_version < 0x47 in mes_v11_0_kiq_hw_init disables MES BEFORE queue_init and returns -EOPNOTSUPP! */
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        init_m5_host(h, &ops, 93u, 0u);
+        make_m5_inventory(&inv, 0u);
+        h->mes_fw_ver_override = 0x46u;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_MES_VER_LT_47_CREATE");
+        EXPECT(nagi_phx_order_start(a) < 0, "M5_MES_VER_MES_KIQ_LT_47_DISABLES_AND_FAILS_CLOSED");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_MES_VER_LT_47_ZERO_LEAKS");
+        free(h);
+    }
+    {
+        /* PSP ring_create failure after C2PMSG_69/70/64 programming quarantines rbuf & forbids rebind until halt! */
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        uint32_t qbos = 0u;
+        init_m5_host(h, &ops, 94u, 0u);
+        make_m5_inventory(&inv, 0u);
+        h->psp_ring_create_fail = true;
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK, "M5_PSP_RING_CREATE");
+        EXPECT(nagi_phx_order_start(a) < 0, "M5_PSP_RING_CREATE_FAIL_CLOSED");
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK && j.same_boot_rebind_forbidden,
+               "M5_PSP_RING_CREATE_FAIL_FORBIDS_REBIND");
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK && qbos >= 1u,
+               "M5_PSP_RING_CREATE_FAIL_QUARANTINES_RBUF");
+        EXPECT(nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK, "M5_PSP_RING_CONFIRM_HALT");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "M5_PSP_RING_ZERO_LEAKS");
+        free(h);
+    }
+}
+
+/* ---- Test 5: Two Concurrent Phoenix Adapters Started & Stopped in Both Orders ---- */
+static void test_m5_two_concurrent_adapters(void)
+{
+    for (int reverse_stop = 0; reverse_stop < 2; reverse_stop++) {
+        M5Host *hA = (M5Host *)calloc(1u, sizeof(M5Host));
+        M5Host *hB = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps opsA, opsB;
+        NagiPhxInventory invA, invB;
+        NagiPhxAdapter *a = NULL, *b = NULL;
+        NagiPhxGfxConfig cfgA, cfgB;
+        NagiPhxIbDesc ib = { 0x000000F406000000ULL, 8u, 0u };
+        uint32_t seqA = 0u, seqB = 0u;
+
+        init_m5_host(hA, &opsA, 40u + (uint32_t)reverse_stop, 0x0000u);
+        init_m5_host(hB, &opsB, 50u + (uint32_t)reverse_stop, 0x0400u);
+        make_m5_inventory(&invA, 0x0000u);
+        make_m5_inventory(&invB, 0x0400u);
+
+        /* Distinct live GB_ADDR_CONFIG on adapter B to prove zero global cross-bleed. */
+        hB->regs[hB->gc_base0 + REG_GC_GB_ADDR_CONFIG] = 0x00000243u;
+
+        EXPECT(nagi_phx_adapter_create(&invA, &opsA, &a) == NAGI_PHX_OK, "M5_2ADAPT_CREATE_A");
+        EXPECT(nagi_phx_adapter_create(&invB, &opsB, &b) == NAGI_PHX_OK, "M5_2ADAPT_CREATE_B");
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "M5_2ADAPT_START_A");
+        EXPECT(nagi_phx_order_start(b) == NAGI_PHX_OK, "M5_2ADAPT_START_B");
+
+        EXPECT(nagi_phx_gfx_get_config(a, &cfgA) == NAGI_PHX_OK && cfgA.gb_addr_config == 0x00000242u &&
+               nagi_phx_gfx_get_config(b, &cfgB) == NAGI_PHX_OK && cfgB.gb_addr_config == 0x00000243u,
+               "M5_2ADAPT_ZERO_CROSS_BLEED_GB_ADDR_CONFIG");
+
+        EXPECT(nagi_phx_queue_submit_ibs(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ib, 1u, &seqA) == NAGI_PHX_OK &&
+               nagi_phx_queue_submit_ibs(b, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ib, 1u, &seqB) == NAGI_PHX_OK &&
+               seqA == 1u && seqB == 1u,
+               "M5_2ADAPT_INDEPENDENT_SUBMISSIONS");
+
+        if (reverse_stop == 0) {
+            EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_2ADAPT_STOP_A_FIRST");
+            EXPECT(nagi_phx_order_stop(b) == NAGI_PHX_OK, "M5_2ADAPT_STOP_B_SECOND");
+        } else {
+            EXPECT(nagi_phx_order_stop(b) == NAGI_PHX_OK, "M5_2ADAPT_STOP_B_FIRST");
+            EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "M5_2ADAPT_STOP_A_SECOND");
+        }
+
+        nagi_phx_adapter_destroy(a);
+        nagi_phx_adapter_destroy(b);
+        EXPECT(host_has_zero_leaks(hA) && host_has_zero_leaks(hB), "M5_2ADAPT_ZERO_HOST_LEAKS");
+        free(hA);
+        free(hB);
+    }
+}
+
+int main(void)
+{
+    test_m5_full_bringup_and_runtime();
+    test_m5_mes_timeout_wb_quarantine();
+    test_m5_per_step_fault_injection();
+    test_m5_d3_zero_mmio_and_idempotent();
+    test_m5_two_concurrent_adapters();
+    test_m5_safety_hardening_suite();
+
+    printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
+    return (g_m5_fails == 0) ? 0 : 1;
+}

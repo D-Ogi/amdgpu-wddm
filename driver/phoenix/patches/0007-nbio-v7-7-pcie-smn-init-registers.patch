@@ -1,0 +1,54 @@
+# Reason: ADR 0022: NBIO 7.7 registers at SMN apertures beyond Phoenix's
+# 512 KiB BAR5 (regGDC0_BIF_IH_DOORBELL_RANGE = 0x4f0af2 at base 3, regBIF0_PCIE_MST_CTRL_3
+# = 0x4201c6 at base 5, and regRCC_DEV0_EPF5_STRAP4 = 0xd284 at base 5) must NOT rely on
+# DIRQL-callable amdgpu_device_rreg/wreg silently redirecting OOB offsets to PCIE indirect.
+# Route them explicitly through DISPATCH/PASSIVE-gated RREG32_PCIE / WREG32_PCIE helpers!
+--- a/drivers/gpu/drm/amd/amdgpu/nbio_v7_7.c
++++ b/drivers/gpu/drm/amd/amdgpu/nbio_v7_7.c
+@@ -145,8 +145,8 @@
+ static void nbio_v7_7_ih_doorbell_range(struct amdgpu_device *adev,
+ 					bool use_doorbell, int doorbell_index)
+ {
+-	u32 ih_doorbell_range = RREG32_SOC15(NBIO, 0,
+-								regGDC0_BIF_IH_DOORBELL_RANGE);
++	u32 ih_doorbell_range = RREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0,
++						regGDC0_BIF_IH_DOORBELL_RANGE) << 2);
+ 
+ 	if (use_doorbell) {
+ 		ih_doorbell_range = REG_SET_FIELD(ih_doorbell_range,
+@@ -161,8 +161,8 @@
+ 						  0);
+ 	}
+ 
+-	WREG32_SOC15(NBIO, 0, regGDC0_BIF_IH_DOORBELL_RANGE,
+-			 ih_doorbell_range);
++	WREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0, regGDC0_BIF_IH_DOORBELL_RANGE) << 2,
++		    ih_doorbell_range);
+ }
+ 
+ static void nbio_v7_7_ih_control(struct amdgpu_device *adev)
+@@ -237,19 +237,20 @@
+ {
+ 	uint32_t def, data;
+ 
+-	def = data = RREG32_SOC15(NBIO, 0, regBIF0_PCIE_MST_CTRL_3);
++	/* Nagi ADR 0022 patch: explicit DISPATCH/PASSIVE SMN PCIE indirect access. */
++	def = data = RREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0, regBIF0_PCIE_MST_CTRL_3) << 2);
+ 	data = REG_SET_FIELD(data, BIF0_PCIE_MST_CTRL_3,
+ 			     CI_SWUS_MAX_READ_REQUEST_SIZE_MODE, 1);
+ 	data = REG_SET_FIELD(data, BIF0_PCIE_MST_CTRL_3,
+ 			     CI_SWUS_MAX_READ_REQUEST_SIZE_PRIV, 1);
+ 
+ 	if (def != data)
+-		WREG32_SOC15(NBIO, 0, regBIF0_PCIE_MST_CTRL_3, data);
++		WREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0, regBIF0_PCIE_MST_CTRL_3) << 2, data);
+ 
+ 	switch (amdgpu_ip_version(adev, NBIO_HWIP, 0)) {
+ 	case IP_VERSION(7, 7, 0):
+-		data = RREG32_SOC15(NBIO, 0, regRCC_DEV0_EPF5_STRAP4) & ~BIT(23);
+-		WREG32_SOC15(NBIO, 0, regRCC_DEV0_EPF5_STRAP4, data);
++		data = RREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0, regRCC_DEV0_EPF5_STRAP4) << 2) & ~BIT(23);
++		WREG32_PCIE(SOC15_REG_OFFSET(NBIO, 0, regRCC_DEV0_EPF5_STRAP4) << 2, data);
+ 		break;
+ 	}
+ }
