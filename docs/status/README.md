@@ -60,7 +60,7 @@ Tables at DDI build 0122: `D3D12DDI_ADAPTERFUNCS`, `D3D12DDI_DEVICE_FUNCS_CORE_0
 
 ## Counting rules
 
-- **Done:** the table stores a function that returns success and does work (15 kernel-mode and 10 user-mode done slots refuse some inputs).
+- **Done:** the table stores a function that returns success and does work (16 kernel-mode and 10 user-mode done slots refuse some inputs).
 - **Not done:** stubs that only log, count, zero memory, return failure constants or use `FailSafe` or `NULL`.
 - **Applicability:** `tools/docs/ddi_applicability.json` classifies every slot as `applicable`, `optional` or `not-applicable` with WDK and Microsoft documentation sources.
 - **Static audit:** the script reads source code only and writes every slot to `docs/status/status.json`. Done means implemented, not lab-tested.

@@ -235,9 +235,10 @@
        "since": null,
        "targeted": true,
        "function": "Bc250SetPowerState",
-       "source": "driver/kmd/pnp.c:957",
+       "source": "driver/kmd/pnp.c:962",
        "done": true,
        "reason": "does work",
+       "partial": true,
        "applicability": {
         "class": "applicable",
         "reason": "In the minimum DDI set that the docs require even of a compute-only (MCDM) driver. A full graphics driver needs it too.",
@@ -277,7 +278,7 @@
        "since": null,
        "targeted": true,
        "function": "Bc250Unload",
-       "source": "driver/kmd/pnp.c:1019",
+       "source": "driver/kmd/pnp.c:1036",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2755,12 +2756,12 @@
    "summary": {
     "done": 72,
     "total": 147,
-    "partial": 15,
+    "partial": 16,
     "percent": 48.98,
     "applicable": {
      "done": 64,
      "total": 77,
-     "partial": 13,
+     "partial": 14,
      "percent": 83.12
     },
     "classes": {
@@ -2771,12 +2772,12 @@
     "all_versions": {
      "done": 72,
      "total": 181,
-     "partial": 15,
+     "partial": 16,
      "percent": 39.78,
      "applicable": {
       "done": 64,
       "total": 77,
-      "partial": 13,
+      "partial": 14,
       "percent": 83.12
      },
      "classes": {

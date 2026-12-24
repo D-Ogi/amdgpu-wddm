@@ -1082,6 +1082,12 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='power-coordinator-lost-before-witness';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-LostBeforeWitness');Fails=$true}
   @{n='power-coordinator-no-firmware-hold';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoFirmwareHold');Fails=$true}
 @{n='power-coordinator-no-resume-output';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoResumeOutput');Fails=$true}
+  @{n='power-coordinator-no-profile-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoProfileGuard');Fails=$true}
+  @{n='power-coordinator-no-down-profile-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoDownProfileGuard');Fails=$true}
+  @{n='power-coordinator-no-down-display-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoDownDisplayGuard');Fails=$true}
+  @{n='power-coordinator-no-restore-display-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoRestoreDisplayGuard');Fails=$true}
+  @{n='power-coordinator-no-resume-notify-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoResumeNotifyGuard');Fails=$true}
+  @{n='power-coordinator-no-thermal-board-guard';s='driver\kmd\test\run_power_coordinator.ps1';a=@('-Root',$Workspace,'-NoThermalBoardGuard');Fails=$true}
   @{n='power-loss';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace)}
   # ResetEngine without the power-lost refusal, a fence advance in the resume of the forced pause (condition c), an IH
   # called quiet with open interrupt admission, and the display repair after an unsaved way down.
@@ -1089,6 +1095,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='power-loss-fence-at-resume';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace,'-FenceAdvanceAtResume');Fails=$true;Step='source checks'}
   @{n='power-loss-ih-quiet-always';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace,'-IhQuietAlways');Fails=$true;Step='source checks'}
   @{n='power-loss-repair-after-unsaved';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace,'-RepairAfterUnsaved');Fails=$true;Step='source checks'}
+  @{n='power-loss-no-profile-power-guard';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace,'-NoProfilePowerGuard');Fails=$true;Step='source checks'}
+  @{n='power-loss-no-display-backend-guard';s='driver\kmd\test\run_power_loss.ps1';a=@('-Root',$Workspace,'-NoDisplayBackendPowerGuard');Fails=$true;Step='source checks'}
   @{n='connector-resume';s='driver\kmd\test\run_connector_resume.ps1';a=@('-Root',$Workspace)}
   @{n='connector-resume-refusal-fails-d0';s='driver\kmd\test\run_connector_resume.ps1';a=@('-Root',$Workspace,'-RefusalFailsD0');Fails=$true}
   @{n='vram-geometry';s='driver\kmd\test\run_vram_geometry.ps1';a=@('-Root',$Workspace)}

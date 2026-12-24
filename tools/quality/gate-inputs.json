@@ -1170,6 +1170,46 @@
         "host"
       ]
     },
+    "power-coordinator-no-profile-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-coordinator-no-down-profile-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-coordinator-no-down-display-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-coordinator-no-restore-display-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-coordinator-no-resume-notify-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-coordinator-no-thermal-board-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-loss-no-profile-power-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "power-loss-no-display-backend-guard": {
+      "inputs": [
+        "host"
+      ]
+    },
     "connector-resume": {
       "inputs": [
         "host"

@@ -948,9 +948,14 @@ NTSTATUS Bc250QueryDeviceDescriptor(_In_ const PVOID MiniportDeviceContext, _In_
 NTSTATUS Bc250GetChildContainerId(_In_ const PVOID MiniportDeviceContext, _In_ ULONG ChildUid,
                                   _Inout_ PDXGK_CHILD_CONTAINER_ID ContainerId)
 {
-    if (ChildUid != BC250_CHILD_UID || ContainerId == NULL) return STATUS_INVALID_PARAMETER;
-    DpAudioContainerId((BC250_DEVICE*)MiniportDeviceContext, ContainerId->EldInfo.PortId,
-                       ContainerId->EldInfo.ManufacturerName, ContainerId->EldInfo.ProductCode);
+    BC250_DEVICE* device = (BC250_DEVICE*)MiniportDeviceContext;
+    if (!device || !Bc250DisplayBackendHasDisplay(device->DisplayBackend) ||
+        ChildUid != BC250_CHILD_UID || ContainerId == NULL)
+        return STATUS_INVALID_PARAMETER;
+    if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+        DpAudioContainerId(device, ContainerId->EldInfo.PortId,
+                           ContainerId->EldInfo.ManufacturerName, ContainerId->EldInfo.ProductCode);
+    }
     return STATUS_MONITOR_NO_DESCRIPTOR;
 }
 
@@ -959,6 +964,11 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
 {
     BC250_DEVICE* device=(BC250_DEVICE*)MiniportDeviceContext;
     if (!device || !AdapterOwnerIs(device->PhysicalDeviceObject)) return STATUS_DEVICE_NOT_READY;
+    if (DeviceUid==DISPLAY_ADAPTER_HW_ID && device->FullWddm && device->Started &&
+        !Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)) {
+        GuardLog("power: adapter state %u unsupported for non-GC10.1.3 profile",(ULONG)DevicePowerState);
+        return STATUS_NOT_SUPPORTED;
+    }
     // BD-059: down for a system sleep or shutdown ends the GPU DWM session while the registry is still up (registry
     // only, before any hardware step); the way back to D0 marks it again if devices still use the path.
     if (DeviceUid==DISPLAY_ADAPTER_HW_ID && DevicePowerState!=PowerDeviceD0)
@@ -973,7 +983,8 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
             // no flip (wddm.c's WddmFlipFlushed).
             WddmFlipFlushed(device);
             HangDetectorPause(device); CpuPause(device); DpmPause(device,ActionType); FanPause(device);
-            DpAudioStop(device);    // AUDIO_ENABLED 0 before the display block goes down
+            if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))
+                DpAudioStop(device);    // AUDIO_ENABLED 0 before the display block goes down
             // The display half, then the engines: a failed display step no longer skips the save of the
             // engines (power.c, BD-188).
             status=PowerAdapterDown(device,DevicePowerState,ActionType);
@@ -984,19 +995,23 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
         // after it gives the CPU surface its owner back (PowerFailedThermal, BD-293).
         // BD-188 D-2: no repair after an unsaved way down (Bc250PowerDownRepairsDisplay, power_phase.h).
         if (DevicePowerState!=PowerDeviceD0 && !NT_SUCCESS(status) && !ConnectorIsEnabled(device) &&
+            Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&
             Bc250PowerDownRepairsDisplay(InterlockedCompareExchange(&device->RetainedPowerPhase,0,0))) {
             ModesetPowerUp(device);
             HdmiLinkStartAudio(device,TRUE);
         }
         if (DevicePowerState==PowerDeviceD0 && !NT_SUCCESS(status)) PowerFailedThermal(device);
         if (DevicePowerState==PowerDeviceD0 && NT_SUCCESS(status)) {
-            if (!InterlockedCompareExchange(&device->RuntimeDisplayChanged,0,0) &&
+            if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&
+                !InterlockedCompareExchange(&device->RuntimeDisplayChanged,0,0) &&
                 !InterlockedCompareExchange(&device->Connector.Pending,0,0)) ModesetPowerUp(device);
             DpmResume(device);
             FanResume(device);
             CpuResume(device);  // nothing of the CPU surface survives D3 in the chip: read it again (0.7.211)
-            if (!ConnectorIsEnabled(device)) HdmiLinkStartAudio(device,TRUE);
-            else if (!InterlockedCompareExchange(&device->Connector.Pending,0,0)) DpAudioStart(device);
+            if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+                if (!ConnectorIsEnabled(device)) HdmiLinkStartAudio(device,TRUE);
+                else if (!InterlockedCompareExchange(&device->Connector.Pending,0,0)) DpAudioStart(device);
+            }
             HangDetectorResume(device);
             InteropAdapterPower(device,DevicePowerState,ActionType);
         }
@@ -1009,8 +1024,10 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
         DpmStop(device);
         SmuMetricsStop(device);
         FanStop(device, BC250_FAN_REASON_POWER);
-        DpAudioStop(device);    // like the governor: stopped here, started again only by the next start
-        HdmiLinkStop(device);
+        if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {
+            DpAudioStop(device);    // like the governor: stopped here, started again only by the next start
+            HdmiLinkStop(device);
+        }
         SmuOwnerStop(&device->Smu);
     }
     return STATUS_SUCCESS;

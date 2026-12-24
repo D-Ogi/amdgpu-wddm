@@ -86,6 +86,10 @@ static NTSTATUS PowerRestoreDisplay(BC250_DEVICE* Device)
 {
     DXGK_DISPLAY_INFORMATION post;
     NTSTATUS status;
+    if (!Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        Device->SourceVisible=FALSE;
+        return Device->DisplayBackend==BC250_DISPLAY_BACKEND_NONE ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED;
+    }
     RtlZeroMemory(&post,sizeof(post));
     status=Device->Dxgk.DxgkCbAcquirePostDisplayOwnership(Device->Dxgk.DeviceHandle,&post);
     if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
@@ -162,6 +166,10 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     if (!Device || KeGetCurrentIrql()!=PASSIVE_LEVEL || !Device->Started || !Device->FullWddm)
         return STATUS_INVALID_DEVICE_STATE;
     if (State<PowerDeviceD0 || State>PowerDeviceD3) return STATUS_INVALID_PARAMETER;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        GuardLog("power: state %u unsupported for non-GC10.1.3 profile",(ULONG)State);
+        return STATUS_NOT_SUPPORTED;
+    }
     phase=InterlockedCompareExchange(&Device->RetainedPowerPhase,0,0);
     unsaved=phase==BC250_POWER_SUSPENDED_UNSAVED;
     if (State==PowerDeviceD0 && phase==BC250_POWER_ACTIVE) return STATUS_SUCCESS;
@@ -279,7 +287,7 @@ NTSTATUS GpuSetPowerRetained(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POW
     InterlockedExchange(&Device->RetainedPowerPhase,BC250_POWER_ACTIVE);
     if (unsaved)
         GuardLog("power: unsaved way down restored after power loss, failed steps 0x%02lX",Device->RetainedDownFailed);
-    if (ConnectorIsEnabled(Device)) {
+    if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend) && ConnectorIsEnabled(Device)) {
         status=ConnectorResumeNotifications(Device);
         if (!NT_SUCCESS(status)) goto Failed;
     }
@@ -304,6 +312,7 @@ Done:
 void PowerFailedThermal(BC250_DEVICE* Device)
 {
     NTSTATUS status=STATUS_SUCCESS;
+    if (!Device || !Device->Smu.BoardAllowed) return;
     if (InterlockedCompareExchange(&Device->RetainedPowerPhase,0,0)!=BC250_POWER_FAILED) return;
     if (!Device->Smu.Online) status=SmuOwnerStart(&Device->Smu,Device->Mmio);
     if (!NT_SUCCESS(status)) {
@@ -325,22 +334,29 @@ void PowerFailedThermal(BC250_DEVICE* Device)
 NTSTATUS PowerAdapterDown(BC250_DEVICE* Device, DEVICE_POWER_STATE State, POWER_ACTION Action)
 {
     NTSTATUS display=STATUS_SUCCESS;
-    // The hardware pointer off before anything else: the static inherited path has no connector suspend, and the
-    // connector's suspend can stop early. A pointer left enabled would be written again over reset registers at D0.
-    DcnCursorPipeGone(Device);
-    if (ConnectorIsEnabled(Device)) display=ConnectorSuspend(Device);
-    if (!InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0)) {
-        if (!HdmiLinkStop(Device) && NT_SUCCESS(display)) display=STATUS_DEVICE_DATA_ERROR;
-        ModesetPowerDown(Device);
+    if (!Device) return STATUS_INVALID_DEVICE_STATE;
+    if (!Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile)) {
+        GuardLog("power: adapter down state %u unsupported for non-GC10.1.3 profile",(ULONG)State);
+        return STATUS_NOT_SUPPORTED;
     }
-    if (!NT_SUCCESS(display))
-        GuardLog("power: display suspend for action %u failed 0x%08X; the engines are saved all the same",
-            (ULONG)Action,(ULONG)display);
-    if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
-        Device->DisplayBridgeOps->Suspend != NULL) {
-        NTSTATUS bridgeStatus = Device->DisplayBridgeOps->Suspend(Device, Device->DisplayBridgeContext);
-        if (!NT_SUCCESS(bridgeStatus)) {
-            GuardLog("power: external display bridge suspend 0x%08X", (ULONG)bridgeStatus);
+    if (Bc250DisplayBackendAllowsDcn201(Device->DisplayBackend)) {
+        // The hardware pointer off before anything else: the static inherited path has no connector suspend, and the
+        // connector's suspend can stop early. A pointer left enabled would be written again over reset registers at D0.
+        DcnCursorPipeGone(Device);
+        if (ConnectorIsEnabled(Device)) display=ConnectorSuspend(Device);
+        if (!InterlockedCompareExchange(&Device->RuntimeDisplayChanged,0,0)) {
+            if (!HdmiLinkStop(Device) && NT_SUCCESS(display)) display=STATUS_DEVICE_DATA_ERROR;
+            ModesetPowerDown(Device);
+        }
+        if (!NT_SUCCESS(display))
+            GuardLog("power: display suspend for action %u failed 0x%08X; the engines are saved all the same",
+                (ULONG)Action,(ULONG)display);
+        if (Device->DisplayBridgeOps != NULL && Device->DisplayBridgeContext != NULL &&
+            Device->DisplayBridgeOps->Suspend != NULL) {
+            NTSTATUS bridgeStatus = Device->DisplayBridgeOps->Suspend(Device, Device->DisplayBridgeContext);
+            if (!NT_SUCCESS(bridgeStatus)) {
+                GuardLog("power: external display bridge suspend 0x%08X", (ULONG)bridgeStatus);
+            }
         }
     }
     return GpuSetPowerRetained(Device,State,Action);

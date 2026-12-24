@@ -7,6 +7,8 @@
 #include <stdarg.h>
 #include "power_phase.h"
 #include "power_loss.h"
+#include "device_profile.h"
+#include "display_backend.h"
 typedef int NTSTATUS,BOOLEAN,DEVICE_POWER_STATE,POWER_ACTION;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -39,8 +41,9 @@ typedef struct _BC250_DISPLAY_BRIDGE_OPS {
     NTSTATUS (*Suspend)(struct _BC250_DEVICE* Device, void* Context);
     NTSTATUS (*Resume)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
-typedef struct _BC250_DEVICE {int Started,FullWddm;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;int Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
-static unsigned checks,failures;static char trace[128];static unsigned pos;static char failAt;static int postMismatch,allocFail;static int d0PostSet;static DXGK_DISPLAY_INFORMATION d0Post;
+typedef struct {int Online;BOOLEAN BoardAllowed;} BC250_SMU_MOCK;
+typedef struct _BC250_DEVICE {int Started,FullWddm;const BC250_DEVICE_PROFILE* Profile;BC250_DISPLAY_BACKEND DisplayBackend;const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;void* DisplayBridgeContext;volatile LONG RetainedPowerPhase,RuntimeDisplayChanged;struct {int Enabled;volatile LONG Pending;} Connector;DEVICE_POWER_STATE RetainedDownState;POWER_ACTION RetainedDownAction;ULONG RetainedDownFailed,PowerWitness;BOOLEAN PowerWitnessArmed;BC250_SMU_MOCK Smu;int PassiveClock;void*Mmio;int GfxTlbBootstrap,ModeActive,SourceVisible;DXGK_DISPLAY_INFORMATION Post;unsigned long DisplayStart;volatile LONG FirmwarePipesHeld;struct {void*DeviceHandle;NTSTATUS(*DxgkCbAcquirePostDisplayOwnership)(void*,DXGK_DISPLAY_INFORMATION*);}Dxgk;} BC250_DEVICE;
+static unsigned checks,failures;static char trace[128];static unsigned pos;static char failAt;static int postMismatch,allocFail,smuStartCalls;static int d0PostSet;static DXGK_DISPLAY_INFORMATION d0Post;
 #define CHECK(x) do{checks++;if(!(x)){failures++;printf("FAIL %u: %s\n",__LINE__,#x);}}while(0)
 static NTSTATUS note(char c){trace[pos++]=c;trace[pos]=0;return c==failAt?-9:0;}
 static int KeGetCurrentIrql(void){return 0;}
@@ -86,7 +89,8 @@ static int oneLineHas(const char*a,const char*b)
     return 0;
 }
 static void StartHealthClose(BC250_DEVICE*d){(void)d;(void)note('H');}
-static void SmuOwnerStop(int*s){(void)s;(void)note('S');}
+static void SmuOwnerStop(BC250_SMU_MOCK*s){if(s)s->Online=0;(void)note('S');}
+static void CpuResumeAlone(BC250_DEVICE*d){(void)d;(void)note('R');}
 static NTSTATUS WddmSuspendRetained(BC250_DEVICE*d){(void)d;return note('W');}
 /* BD-188 D-2: X the forced pause, A and Q a witness write and read, y x z u the power-lost state of IH, GFX, PSP
  * and GART. witnessReg is the register: the test sets it to 0 for a power loss between the way down and D0. */
@@ -104,14 +108,14 @@ static NTSTATUS GfxSetPowerRetained(BC250_DEVICE*d,int resume){if(resume)d->GfxT
 static NTSTATUS PspSetPowerRetained(BC250_DEVICE*d,int resume,BC250_ESCAPE_PSP*r){(void)d;CHECK(r!=NULL);return note(resume?'p':'P');}
 static NTSTATUS GartSetPowerRetained(BC250_DEVICE*d,int resume){if(resume)d->GfxTlbBootstrap=1;return note(resume?'t':'T');}
 static BOOLEAN DpmIsPassive(const BC250_DEVICE* d){return d && d->PassiveClock?TRUE:FALSE;}
-static NTSTATUS SmuOwnerStart(int*s,void*m){(void)s;(void)m;return note('s');}
-static NTSTATUS SmuPrepareClock(int*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('c');}
-static NTSTATUS SmuObserveClock(int*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('o');}
+static NTSTATUS SmuOwnerStart(BC250_SMU_MOCK*s,void*m){(void)m;smuStartCalls++;if(!s||!s->BoardAllowed)return STATUS_NOT_SUPPORTED;s->Online=1;return note('s');}
+static NTSTATUS SmuPrepareClock(BC250_SMU_MOCK*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('c');}
+static NTSTATUS SmuObserveClock(BC250_SMU_MOCK*s,struct bc250_clock_report*r){(void)s;r->ready=1;return note('o');}
 static NTSTATUS DcnSetVisibility(BC250_DEVICE*d,int on){CHECK(!on);d->SourceVisible=0;return note('b');}
 static NTSTATUS ModesetValidateInherited(BC250_DEVICE*d){(void)d;return note('v');}
 static int GfxStartupResources(BC250_DEVICE*d,int on){CHECK(on&&!d->GfxTlbBootstrap);return 1;}
 static NTSTATUS WddmResumeRetained(BC250_DEVICE*d){CHECK(!d->SourceVisible);return note('w');}
-static void StartHealthResumeReady(BC250_DEVICE*d,int mode){CHECK(!d->SourceVisible&&(mode||d->Connector.Pending));(void)note('h');}
+static void StartHealthResumeReady(BC250_DEVICE*d,int mode){CHECK(!d->SourceVisible&&(mode||d->Connector.Pending||!Bc250DisplayBackendAllowsDcn201(d->DisplayBackend)));(void)note('h');}
 static NTSTATUS acquire(void*handle,DXGK_DISPLAY_INFORMATION*p){BC250_DEVICE*d=handle;*p=d0PostSet?d0Post:d->Post;p->Width+=(unsigned)postMismatch;return note('d');}
 /* k: the start blank on a pipe that the firmware lit at D0 (BD-341). */
 static NTSTATUS DcnBeginStartVisibility(BC250_DEVICE*d,BOOLEAN*touched){(void)d;*touched=1;return note('k');}
@@ -130,9 +134,18 @@ static BOOLEAN HdmiLinkStop(BC250_DEVICE*d){CHECK(d->RetainedPowerPhase==0);retu
 static void ModesetPowerDown(BC250_DEVICE*d){CHECK(d->RetainedPowerPhase==0);(void)note('M');}
 /* K: the hardware pointer off (dcn_cursor.c), first, on the static path too (no connector suspend there). */
 static void DcnCursorPipeGone(BC250_DEVICE*d){CHECK(d->RetainedPowerPhase==0 && pos==0);(void)note('K');}
+static NTSTATUS BridgeSuspend(BC250_DEVICE*d,void*ctx){(void)d;(void)ctx;return note('B');}
+static NTSTATUS BridgeResume(BC250_DEVICE*d,void*ctx){(void)d;(void)ctx;return note('E');}
+static const BC250_DISPLAY_BRIDGE_OPS g_bridgeOps={BridgeSuspend,BridgeResume};
 /* ACTUAL_SOURCE */
-static void resetTrace(void){pos=0;trace[0]=0;failAt=0;}
-static void setup(BC250_DEVICE*d){memset(d,0,sizeof(*d));allocFail=0;d->Started=d->FullWddm=d->ModeActive=d->SourceVisible=1;d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=1234;d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbAcquirePostDisplayOwnership=acquire;postMismatch=0;d0PostSet=0;memset(&d0Post,0,sizeof(d0Post));resetTrace();}
+static const BC250_DEVICE_PROFILE g_phoenixProfile = {
+    BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", "gc_11_0_1",
+    BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_NONE,
+    1u, 1u, 6u, 12u, 12u, BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_NONE,
+    BC250_BUDGET_UMA_UNIFIED, BC250_CU_UNLOCK_NONE, 0u, 0x8000ul, 0u, 0u, 0u, BC250_INVENTORY_TABLE, 44u, 1u
+};
+static void resetTrace(void){pos=0;trace[0]=0;failAt=0;smuStartCalls=0;}
+static void setup(BC250_DEVICE*d){memset(d,0,sizeof(*d));allocFail=0;d->Started=d->FullWddm=d->ModeActive=d->SourceVisible=1;d->Profile=&g_Bc250DeviceProfiles[0];d->DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d->Smu.BoardAllowed=TRUE;d->Post.Width=1920;d->Post.Height=1200;d->Post.Pitch=7680;d->Post.PhysicAddress.QuadPart=1234;d->Dxgk.DeviceHandle=d;d->Dxgk.DxgkCbAcquirePostDisplayOwnership=acquire;postMismatch=0;d0PostSet=0;memset(&d0Post,0,sizeof(d0Post));resetTrace();}
 int main(void){BC250_DEVICE d;
  setup(&d);CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&!pos);
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,7)==0&&d.RetainedPowerPhase==2&&d.RetainedDownAction==7);
@@ -333,5 +346,41 @@ int main(void){BC250_DEVICE d;
  resetTrace();resetLog();
  CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==0&&d.RetainedPowerPhase==0);
  CHECK(oneLineHas("action 0 (another action)","witness 0 (no proof)"));
+ // Multi-GPU guards: Phoenix (GC 11.0.1) and NULL profile fail closed without touching DCN 2.01, bridge, or Cyan Skillfish engines.
+ setup(&d);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.Smu.BoardAllowed=FALSE;d.Connector.Enabled=1;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD3,3)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);
+ d.RetainedPowerPhase=BC250_POWER_SUSPENDED;
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_SUSPENDED);
+ // Even if DisplayBackend were DCN 2.01 and an external bridge were bound, non-GC-10.1.3 or NULL profile must not touch display or bridge.
+ setup(&d);d.Profile=&g_phoenixProfile;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.DisplayBridgeOps=&g_bridgeOps;d.DisplayBridgeContext=&d;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);
+ setup(&d);d.Profile=NULL;d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_2_01;d.DisplayBridgeOps=&g_bridgeOps;d.DisplayBridgeContext=&d;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_NOT_SUPPORTED&&pos==0&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);
+ CHECK(PowerAdapterDown(NULL,PowerDeviceD3,3)==STATUS_INVALID_DEVICE_STATE&&pos==0);
+ // Oberon external bridge (GC 10.1.3 + DCN 2.01 + DisplayBridgeOps): symmetric Suspend ('B') on D3 and Resume ('E') on D0.
+ setup(&d);d.DisplayBridgeOps=&g_bridgeOps;d.DisplayBridgeContext=&d;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_SUCCESS&&!strcmp(trace,"KLMBHSWIGPT"));resetTrace();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_SUCCESS&&!strcmp(trace,"scdEbtpigwh")&&!d.SourceVisible);
+ // Render-only Cyan Skillfish (GC 10.1.3 with DisplayBackend == NONE, realistic ModeActive == 0, bridge & connector defensively set):
+ // engines suspend and restore without touching DCN 2.01, external bridge, or ConnectorResumeNotifications.
+ setup(&d);d.DisplayBackend=BC250_DISPLAY_BACKEND_NONE;d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.ModeActive=0;d.Connector.Enabled=1;d.DisplayBridgeOps=&g_bridgeOps;d.DisplayBridgeContext=&d;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_SUCCESS&&d.RetainedPowerPhase==BC250_POWER_SUSPENDED);
+ CHECK(!strcmp(trace,"HSWIGPT"));resetTrace();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_SUCCESS&&d.RetainedPowerPhase==BC250_POWER_ACTIVE);
+ CHECK(!strcmp(trace,"sctpigwh")&&!d.SourceVisible);
+ // Non-DCN-2.01 active display backend (DCN 3.1.4) on GC 10.1.3: skips DCN 2.01 on D3 and fails closed on D0 restore.
+ setup(&d);d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+ CHECK(PowerAdapterDown(&d,PowerDeviceD3,3)==STATUS_SUCCESS&&!strcmp(trace,"HSWIGPT"));resetTrace();
+ CHECK(GpuSetPowerRetained(&d,PowerDeviceD0,99)==STATUS_NOT_SUPPORTED&&d.RetainedPowerPhase==BC250_POWER_FAILED);
+ CHECK(!strcmp(trace,"scHS")&&!strchr(trace,'d')&&!strchr(trace,'b')&&!strchr(trace,'t'));
+ // PowerFailedThermal: only runs when BoardAllowed is TRUE and RetainedPowerPhase is FAILED.
+ setup(&d);PowerFailedThermal(NULL);CHECK(pos==0&&smuStartCalls==0);
+ PowerFailedThermal(&d);CHECK(pos==0&&smuStartCalls==0); // ACTIVE phase -> no-op
+ d.RetainedPowerPhase=BC250_POWER_FAILED;d.Smu.BoardAllowed=FALSE;d.Smu.Online=0;resetLog();
+ PowerFailedThermal(&d);CHECK(pos==0&&smuStartCalls==0&&logText[0]==0&&!d.Smu.Online);
+ d.Smu.BoardAllowed=TRUE;d.Smu.Online=0;
+ PowerFailedThermal(&d);CHECK(!strcmp(trace,"sR")&&smuStartCalls==1&&d.Smu.Online);resetTrace();
+ PowerFailedThermal(&d);CHECK(!strcmp(trace,"R")&&smuStartCalls==0);
  printf("Power coordinator: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

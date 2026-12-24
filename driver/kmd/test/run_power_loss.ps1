@@ -1,19 +1,21 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\power-loss",[switch]$NoPowerLostRule,[switch]$FenceAdvanceAtResume,[switch]$IhQuietAlways,[switch]$RepairAfterUnsaved)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\power-loss",[switch]$NoPowerLostRule,[switch]$FenceAdvanceAtResume,[switch]$IhQuietAlways,[switch]$RepairAfterUnsaved,[switch]$NoProfilePowerGuard,[switch]$NoDisplayBackendPowerGuard)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out | Out-Null
 # BD-188 D-2. power_loss_test.c checks the pure rules of power_loss.h. The host cannot
-# compile wddm.c, ih.c, gfx.c or pnp.c, so five of their properties are read from the text (the pattern of run_adapter_reset.ps1). Each
+# compile wddm.c, ih.c, gfx.c or pnp.c, so six of their properties are read from the text (the pattern of run_adapter_reset.ps1). Each
 # negative control changes a copy of the text and must fail by a source check:
-#   -NoPowerLostRule        ResetEngine no longer refuses a job that the power took, so the kill and the queue reset
-#                           run on an engine that holds nothing of it.
-#   -FenceAdvanceAtResume   WddmResumeRetained advances a fence: only the adapter-reset commit may (condition c).
-#   -IhQuietAlways          IhPowerLost calls the IH quiet when interrupt admission did not close, so GfxPowerLost
-#                           clears GpuStopUnconfirmed while an ISR can still run (review T001 M1).
-#   -RepairAfterUnsaved     pnp.c repairs the display after an unsaved way down, on engines that are down (T001 M2).
+#   -NoPowerLostRule             ResetEngine no longer refuses a job that the power took, so the kill and the queue reset
+#                                run on an engine that holds nothing of it.
+#   -FenceAdvanceAtResume        WddmResumeRetained advances a fence: only the adapter-reset commit may (condition c).
+#   -IhQuietAlways               IhPowerLost calls the IH quiet when interrupt admission did not close, so GfxPowerLost
+#                                clears GpuStopUnconfirmed while an ISR can still run (review T001 M1).
+#   -RepairAfterUnsaved          pnp.c repairs the display after an unsaved way down, on engines that are down (T001 M2).
+#   -NoProfilePowerGuard         pnp.c Bc250SetPowerState pauses HangDetector / Interop before refusing non-GC10.1.3 profiles.
+#   -NoDisplayBackendPowerGuard  pnp.c Bc250SetPowerState calls DCN 2.01 ModesetPowerUp without checking DisplayBackend.
 Write-Output 'test-start: source checks'
 $wddm=Get-Content "$repo\driver\kmd\wddm.c" -Raw
 if($NoPowerLostRule){
@@ -38,6 +40,16 @@ if($RepairAfterUnsaved){
     $live=' &&' + "`n" + '            Bc250PowerDownRepairsDisplay(InterlockedCompareExchange(&device->RetainedPowerPhase,0,0))) {'
     if(!$pnp.Contains($live)){throw 'negative control: the display repair rule of pnp.c moved'}
     $pnp=$pnp.Replace($live,') {')
+}
+if($NoProfilePowerGuard){
+    $live='        !Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)) {'
+    if(!$pnp.Contains($live)){throw 'negative control: the profile power guard of pnp.c moved'}
+    $pnp=$pnp.Replace($live,'        FALSE) {')
+}
+if($NoDisplayBackendPowerGuard){
+    $live='            if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&'
+    if(!$pnp.Contains($live)){throw 'negative control: the D0 ModesetPowerUp display backend guard of pnp.c moved'}
+    $pnp=$pnp.Replace($live,'            if (TRUE &&')
 }
 function Body([string]$text,[string]$signature){
     $at=$text.IndexOf($signature)
@@ -82,6 +94,30 @@ if(!$body){Fail 'Bc250SetPowerState is not in pnp.c'}
 $rule=$body.IndexOf('Bc250PowerDownRepairsDisplay(InterlockedCompareExchange(&device->RetainedPowerPhase,0,0))')
 $repair=$body.IndexOf('ModesetPowerUp(device);')
 if($rule -lt 0 -or $repair -lt $rule){Fail 'Bc250SetPowerState repairs the display without Bc250PowerDownRepairsDisplay (pnp.c)'}
+# 6. pnp.c fails closed for non-GC10.1.3 full-WDDM adapters before pausing HangDetector/Interop,
+#    gates each DCN 2.01 power-transition call in order behind Bc250DisplayBackendAllowsDcn201, and
+#    gates Bc250GetChildContainerId behind DisplayBackend helpers.
+$pos=0
+foreach($s in @(
+    '!Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile))',
+    'return STATUS_NOT_SUPPORTED;',
+    'InteropAdapterPower(device,DevicePowerState,ActionType);',
+    'HangDetectorPause(device);',
+    "if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend))`n                DpAudioStop(device);",
+    'Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&',
+    'ModesetPowerUp(device);',
+    'if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend) &&',
+    'ModesetPowerUp(device);',
+    "if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {`n                if (!ConnectorIsEnabled(device)) HdmiLinkStartAudio(device,TRUE);",
+    "if (Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)) {`n            DpAudioStop(device);"
+)){
+    $i=$body.IndexOf($s,$pos)
+    if($i -lt 0){Fail "Bc250SetPowerState lacks '$s' in expected order (pnp.c)"}
+    $pos=$i+$s.Length
+}
+$childBody=Body $pnp 'NTSTATUS Bc250GetChildContainerId('
+if(!$childBody){Fail 'Bc250GetChildContainerId is not in pnp.c'}
+if(!$childBody.Contains('Bc250DisplayBackendHasDisplay(device->DisplayBackend)') -or !$childBody.Contains('Bc250DisplayBackendAllowsDcn201(device->DisplayBackend)')){Fail 'Bc250GetChildContainerId lacks DisplayBackend guards (pnp.c)'}
 Write-Output 'test-end: source checks exit 0'
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1

@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\power-coordinator",[string]$Source='',[switch]$OldDisplayGate,[switch]$OldPostGate,[switch]$ForcedD1,[switch]$WitnessIgnored,[switch]$FailedRestoreActive,[switch]$LostBeforeWitness,[switch]$NoFirmwareHold,[switch]$NoResumeOutput)
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\m9\power-coordinator",[string]$Source='',[switch]$OldDisplayGate,[switch]$OldPostGate,[switch]$ForcedD1,[switch]$WitnessIgnored,[switch]$FailedRestoreActive,[switch]$LostBeforeWitness,[switch]$NoFirmwareHold,[switch]$NoResumeOutput,[switch]$NoProfileGuard,[switch]$NoDownProfileGuard,[switch]$NoDownDisplayGuard,[switch]$NoRestoreDisplayGuard,[switch]$NoResumeNotifyGuard,[switch]$NoThermalBoardGuard)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(-not $Source){$Source="$repo\driver\kmd\power.c"}
@@ -18,7 +18,7 @@ if($NoResumeOutput){
   $Source=Join-Path $Out 'power_no_resume_output.c';[IO.File]::WriteAllText($Source,$cut)
 }
 $env:TEMP="$Root\scratch\tmp"; $env:TMP=$env:TEMP
-& python "$PSScriptRoot\generate_power_coordinator_test.py" --source $Source --out "$Out\power_coordinator_actual.c" @(if($OldDisplayGate){'--old-display-gate'}) @(if($OldPostGate){'--old-post-gate'}) @(if($ForcedD1){'--forced-d1'}) @(if($WitnessIgnored){'--witness-ignored'}) @(if($FailedRestoreActive){'--failed-restore-active'}) @(if($LostBeforeWitness){'--lost-before-witness'}) @(if($NoFirmwareHold){'--no-firmware-hold'})
+& python "$PSScriptRoot\generate_power_coordinator_test.py" --source $Source --out "$Out\power_coordinator_actual.c" @(if($OldDisplayGate){'--old-display-gate'}) @(if($OldPostGate){'--old-post-gate'}) @(if($ForcedD1){'--forced-d1'}) @(if($WitnessIgnored){'--witness-ignored'}) @(if($FailedRestoreActive){'--failed-restore-active'}) @(if($LostBeforeWitness){'--lost-before-witness'}) @(if($NoFirmwareHold){'--no-firmware-hold'}) @(if($NoProfileGuard){'--no-profile-guard'}) @(if($NoDownProfileGuard){'--no-down-profile-guard'}) @(if($NoDownDisplayGuard){'--no-down-display-guard'}) @(if($NoRestoreDisplayGuard){'--no-restore-display-guard'}) @(if($NoResumeNotifyGuard){'--no-resume-notify-guard'}) @(if($NoThermalBoardGuard){'--no-thermal-board-guard'})
 if($LASTEXITCODE -ne 0){throw 'Source extraction failed'}
 & $cl /nologo /TC /W4 /WX /O2 /MT "/I$repo\driver\kmd" "/I$repo\third_party\linux-amdgpu" "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/Fo$Out\" "/Fe$Out\power_coordinator_test.exe" "$Out\power_coordinator_actual.c" /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
 if($LASTEXITCODE -ne 0){throw 'Host build failed'}
