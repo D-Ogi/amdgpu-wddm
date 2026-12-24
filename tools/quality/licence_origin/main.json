@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "e4851d02e631847ed05dc4be35fe5ec3e4e89b07",
+ "head": "7eaf1ff160b838073d2681c093e1fc3585a6b3a4",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5742,
+  "ours": 5745,
   "mixed": 79,
   "foreign": 120
  },
@@ -3385,6 +3385,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/hang_lifecycle.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/hang_recovery.h": {
    "state": "tracked",
    "class": "ours",
@@ -4912,6 +4917,11 @@
    "reason": "a comment names the source of a block and its terms: PROVENANCE: Linux amdgpu DC, MIT. The extracted function is unchanged.",
    "licence": "MIT"
   },
+  "driver/kmd/test/multigpu_lifecycle_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/native_bound_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5503,6 +5513,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_mpo3_track.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_multigpu_lifecycle.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
