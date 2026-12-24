@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "00d2bdc37d930d2afaf018b352ffa1c352c6dae2",
+ "head": "025519fcdb17a1cf3d015ebeb8f066b54327ed45",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5730,
+  "ours": 5736,
   "mixed": 79,
   "foreign": 120
  },
@@ -6558,6 +6558,31 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/patches/0003-mes-v11-0-passive-submit-and-wb-quarantine.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/patches/0004-gfx-v11-0-defer-spm-and-safety.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/patches/0005-gmc-v11-0-dispatch-safe-fault.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/patches/0006-psp-v13-0-4-quarantine-on-stop-fail.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/patches/0007-nbio-v7-7-pcie-smn-init-registers.patch": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/svc/nagi_phx_adapter.c": {
    "state": "tracked",
    "class": "ours",
@@ -6614,6 +6639,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/phoenix/tests/test_phoenix_m2.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/tests/test_phoenix_m5.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

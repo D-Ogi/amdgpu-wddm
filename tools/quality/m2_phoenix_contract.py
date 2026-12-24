@@ -21,6 +21,9 @@ NEGATIVE_CASES = (
     ("NAGI_PHX_MSI_COUNT_LINE_OR_INVALID", " 1", "MSI evidence"),
     ("NAGI_PHX_STEP_GFXHUB", " 32", "journal step ID"),
     ("NAGI_PHX_STEP_SDMA", " 9", "journal step ID"),
+    ("NAGI_PHX_IH_CLIENTID_GRBM_CP", " 0x15u", "IH client IDs"),
+    ("NAGI_PHX_IRQSRC_CP_EOP", " 180u", "IH IRQ source IDs"),
+    ("NAGI_PHX_MAX_SUBMIT_IBS", " 8u", "queue and submit limits"),
 )
 # Compile modified declarations from memory. Each pattern must identify exactly one site.
 FIELD_CASES = (
@@ -36,6 +39,11 @@ FIELD_CASES = (
     (rb"uint32_t\s+unwind_count\s*;", b"bool unwind_count;", "journal count types"),
     (rb"acquire_order\s*\[\s*NAGI_PHX_MAX_JOURNAL_STEPS\s*\]", b"acquire_order[1]", "acquire order capacity"),
     (rb"unwind_order\s*\[\s*NAGI_PHX_MAX_JOURNAL_STEPS\s*\]", b"unwind_order[1]", "unwind order capacity"),
+    (rb"bool\s+enable_m5_runtime\s*;", b"uint32_t enable_m5_runtime;", "runtime enable flags"),
+    (rb"uint32_t\s+gb_addr_config\s*;", b"uint64_t gb_addr_config;", "GFX config fields"),
+    (rb"uint64_t\s+gpu_mc_addr\s*;\s*\n\s*uint32_t\s+length_dw\s*;",
+     b"uint32_t gpu_mc_addr;\n    uint32_t length_dw;", "IB descriptor fields"),
+    (rb"uint32_t\s+cp_eop_count\s*;", b"uint64_t cp_eop_count;", "IRQ drain stats fields"),
 )
 
 
