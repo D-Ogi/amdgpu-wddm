@@ -29,6 +29,7 @@
 #define PAGE_SIZE 0x1000        // wdm.h; table_budget.h takes it when it is there
 #include "bc250_gmc.h"
 #include "bc250_pte.h"
+#include "device_profile.h"
 #include "memory_limits.h"
 #include "display_start.h"
 #include "dcn_translate.h"
@@ -90,6 +91,7 @@ typedef struct {
 typedef struct _BC250_VIDMM BC250_VIDMM;
 // The members of BC250_DEVICE (bc250kmd.h) that the extracted text reads, with its names and types.
 typedef struct {
+    const BC250_DEVICE_PROFILE* Profile;
     BOOLEAN FullWddm, VramEnabled, VramWriteEnabled, DmaRemappingActive;
     PHYSICAL_ADDRESS VramPhysical, Bar0Physical;
     ULONGLONG VramLength, VramMcBase, Bar0Length, DisplayReservationEnd;
@@ -816,6 +818,7 @@ static BOOLEAN GpuOnDevice(BC250_DEVICE* d, ULONGLONG tableBase, ULONGLONG table
 static void TwoAdapterIsolation(void)
 {
     BC250_DEVICE devA, devB;
+    BC250_DEVICE_PROFILE phxProfile;
     ULONGLONG segOffA, segLenA, tblOffA, tblLenA, tblBaseA;
     ULONGLONG segOffB, segLenB, tblOffB, tblLenB, tblBaseB;
     DXGK_PTE pte;
@@ -826,6 +829,9 @@ static void TwoAdapterIsolation(void)
 
     memset(&devA, 0, sizeof(devA));
     memset(&devB, 0, sizeof(devB));
+    memset(&phxProfile, 0, sizeof(phxProfile));
+    phxProfile.DmaAddressBits = 44u;
+    phxProfile.DmaRemappingCapable = 1u;
     devA.VidMmPteGen = 1;
     devB.VidMmPteGen = 1;
 
@@ -843,7 +849,8 @@ static void TwoAdapterIsolation(void)
     CHECK(VidMmStartLayout(&devA, segOffA, segLenA, BC250_WDDM_SEGMENT_VRAM,
                            tblOffA, tblLenA, BC250_WDDM_SEGMENT_TABLES) == STATUS_SUCCESS);
 
-    // Adapter B: different VRAM base, plain 4 KiB layout, DMA remapping active (system_limit == 0).
+    // Adapter B: different VRAM base, plain 4 KiB layout, 44-bit DMA remapping active (system_limit == 0).
+    devB.Profile = &phxProfile;
     devB.FullWddm = TRUE; devB.VramEnabled = TRUE; devB.VramWriteEnabled = TRUE;
     devB.DmaRemappingActive = TRUE;
     devB.VramPhysical.QuadPart = 0x0000000500000000ll; devB.VramLength = UNIT_BYTES; devB.VramMcBase = UNIT_MC_BASE;
@@ -858,6 +865,8 @@ static void TwoAdapterIsolation(void)
     CHECK(devA.VidMm != NULL && devB.VidMm != NULL && devA.VidMm != devB.VidMm);
     CHECK(devA.VidMm->SegmentMapping != NULL && devB.VidMm->SegmentMapping != NULL && devA.VidMm->SegmentMapping != devB.VidMm->SegmentMapping);
     CHECK(devA.VidMm->Pte.system_limit == HOST_LIMIT && devB.VidMm->Pte.system_limit == 0ull);
+    CHECK(devA.VidMm->Pte.dma_remapped == 0u && devA.VidMm->Pte.dma_addr_bits == 0u);
+    CHECK(devB.VidMm->Pte.dma_remapped == 1u && devB.VidMm->Pte.dma_addr_bits == 44u);
     CHECK(devA.VidMm->Pte.system_64k == 1 && devB.VidMm->Pte.system_64k == 0);
     CHECK(devA.VidMm->SegmentPhysical == tblBaseA && devB.VidMm->SegmentPhysical == tblBaseB && tblBaseA != tblBaseB);
 

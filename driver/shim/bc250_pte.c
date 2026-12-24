@@ -109,11 +109,18 @@ static int bc250_pte_address(const struct bc250_pte_context *ctx, u64 dxgk_addre
 		return BC250_EINVAL;
 
 	if (segment == ctx->system_segment) {
-		/* A system-memory entry carries a host physical address directly. There is no DMA
-		 * remapping on this device to turn it into something else: fact M47, the firmware
-		 * publishes no IVRS table, which is also why bc250_gart.c writes CPU physical
-		 * addresses into the GART and the CP fetched from them. */
-		if (ctx->system_limit != 0 && offset >= ctx->system_limit)
+		/* A system-memory entry carries either a host physical address (dma_remapped == 0)
+		 * or a device logical IOVA from the IOMMU domain (dma_remapped != 0). Enforce the
+		 * device's DMA width (default 48-bit, e.g. 44-bit on Phoenix GMC) in both modes,
+		 * and keep the CPU physical RAM ceiling when DMA remapping is not active. */
+		u32 addr_bits = ctx->dma_addr_bits ? ctx->dma_addr_bits : 48u;
+		u64 dma_limit;
+		if (addr_bits < 16u || addr_bits > 48u)
+			return BC250_EINVAL;
+		dma_limit = 1ULL << addr_bits;
+		if (offset >= dma_limit)
+			return BC250_EINVAL;
+		if (!ctx->dma_remapped && ctx->system_limit != 0 && offset >= ctx->system_limit)
 			return BC250_EINVAL;
 		*phys = offset;
 		*system = 1;

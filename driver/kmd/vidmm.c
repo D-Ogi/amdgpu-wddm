@@ -234,6 +234,8 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
         NTSTATUS large = VidMmLargePageContext(Device, SegmentOffset, &vm->Pte);
         if (!NT_SUCCESS(large)) { VidMmStop(Device); return large; }
     }
+    vm->Pte.dma_remapped = Device->DmaRemappingActive ? 1u : 0u;
+    vm->Pte.dma_addr_bits = Device->Profile != NULL ? Device->Profile->DmaAddressBits : 0u;
     vm->Pte.system_limit = Device->DmaRemappingActive
         ? Bc250VidMmSystemLimit(1, 0ull)
         : Bc250VidMmSystemLimit(0, VidMmSystemLimit());
@@ -288,8 +290,9 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
     }
     vm->Ready = TRUE;
     if (Device->DmaRemappingActive) {
-        GuardLog("vidmm: table seg %u at 0x%llX + 0x%llX, host DMA-remapped, updates %s",
+        GuardLog("vidmm: table seg %u at 0x%llX + 0x%llX, host DMA-remapped (%u-bit), updates %s",
                  TableSegmentId, vm->SegmentPhysical, TableLength,
+                 vm->Pte.dma_addr_bits ? vm->Pte.dma_addr_bits : 48u,
                  vm->Write ? "WRITTEN" : "plan only");
     } else {
         GuardLog("vidmm: table segment %u at physical 0x%llX + 0x%llX, host memory below 0x%llX, updates are %s", TableSegmentId,

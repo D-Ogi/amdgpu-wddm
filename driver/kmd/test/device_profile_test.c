@@ -216,6 +216,19 @@ static void test_aperture_budget_policy(void)
     CHECK(Bc250ApertureNonLocalBudgetGroup(viola, 0, 0u) == 0u);
     CHECK(Bc250ApertureNonLocalBudgetGroup(viola, 1, 0u) == 1u);
     CHECK(Bc250ApertureNonLocalBudgetGroup(viola, 1, 1u) == 0u);
+
+    /* Legacy profiles keep 48-bit DMA width default and opt out of WDDM 2.9 IOMMU remapping,
+     * and every row in the profile table must specify either 0 (default 48) or [16..48]. */
+    CHECK(Bc250DeviceProfileDmaAddressBits(bc250) == 48u && Bc250DeviceProfileDmaRemappingCapable(bc250) == 0);
+    CHECK(Bc250DeviceProfileDmaAddressBits(oberon) == 48u && Bc250DeviceProfileDmaRemappingCapable(oberon) == 0);
+    CHECK(Bc250DeviceProfileDmaAddressBits(viola) == 48u && Bc250DeviceProfileDmaRemappingCapable(viola) == 0);
+    {
+        unsigned i;
+        for (i = 0u; i < (unsigned)(sizeof(g_Bc250DeviceProfiles) / sizeof(g_Bc250DeviceProfiles[0])); i++) {
+            unsigned bits = g_Bc250DeviceProfiles[i].DmaAddressBits;
+            CHECK(bits == 0u || (bits >= 16u && bits <= 48u));
+        }
+    }
 }
 
 int main(void)

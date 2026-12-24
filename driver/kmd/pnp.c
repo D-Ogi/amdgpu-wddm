@@ -47,6 +47,7 @@ NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_
     BoardMemoryIdentityClear(device);
     device->PhysicalDeviceObject = PhysicalDeviceObject;
     device->Profile = profile;
+    device->DmaRemappingCapable = Bc250DeviceProfileDmaRemappingCapable(profile) ? TRUE : FALSE;
     device->VidMmPteGen = 1;
     device->StopDone = TRUE; // No hardware start has been attempted yet.
     device->Rotation = D3DKMDT_VPPR_IDENTITY;

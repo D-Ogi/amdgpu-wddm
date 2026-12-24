@@ -19,6 +19,7 @@
 #include "bc250_psp.h"
 #include "bc250_pte.h"
 #include "bc250kmd_escape.h"
+#include "device_profile.h"
 #include "memory_limits.h"
 #include "umd_submit_guard.h"
 #include "umd_caps_dispatch.h"
@@ -41,6 +42,8 @@ typedef LARGE_INTEGER PHYSICAL_ADDRESS;
 #define STATUS_DEVICE_DATA_ERROR ((NTSTATUS)0xC000009CL)
 #define STATUS_INVALID_IMAGE_FORMAT ((NTSTATUS)0xC000007BL)
 #define STATUS_DEVICE_CONFIGURATION_ERROR ((NTSTATUS)0xC0000182L)
+#define STATUS_NOT_SUPPORTED ((NTSTATUS)0xC00000BBL)
+#define STATUS_BUFFER_TOO_SMALL ((NTSTATUS)0xC0000023L)
 #define DXGK_WHICHSPACE_CONFIG 0u
 #define PCI_BAR0_OFFSET 0x10
 #define PAGE_SIZE 4096u
@@ -62,6 +65,8 @@ typedef struct { ULONG Count; CM_FULL_RESOURCE_DESCRIPTOR List[1]; } CM_RESOURCE
 
 typedef struct _BC250_MOCK_PROFILE {
     unsigned GcVersion;
+    unsigned DmaAddressBits;
+    unsigned DmaRemappingCapable;
 } BC250_MOCK_PROFILE;
 
 typedef struct _BC250_DEVICE {
@@ -498,28 +503,247 @@ static void TestVramAndIommuLimits(void)
     CHECK(Bc250VramRangeValid(0x270ul, 0x81FFul, 0x8000ul, &len, &phys, &mc) == 0);
     CHECK(Bc250VramRangeValid(0x270ul, 0x0ul, 0x00FFFFFFul, &len, &phys, &mc) == 0);
 
-    /* IOMMU system_limit switch (direct + spliced vidmm.c expression). */
+    /* IOMMU system_limit + dma_remapped + dma_addr_bits switch (direct + spliced vidmm.c lines). */
     CHECK(Bc250VidMmSystemLimit(0, 16ull << 30) == (16ull << 30));
     CHECK(Bc250VidMmSystemLimit(1, 16ull << 30) == 0ull);
-    CHECK(ProductionVidMmSystemLimit(0, 16ull << 30) == (16ull << 30));
-    CHECK(ProductionVidMmSystemLimit(1, 16ull << 30) == 0ull);
+    CHECK(Bc250DmaAddressMask(44u) == 0x00000FFFFFFFFFFFull);
+    CHECK(Bc250DmaAddressMask(48u) == 0x0000FFFFFFFFFFFFull);
+    CHECK(Bc250DmaAddressMask(0u) == 0x0000FFFFFFFFFFFFull);
+    CHECK(Bc250DmaAddressMask(64u) == 0x0000FFFFFFFFFFFFull);
+    /* Fail narrow for invalid small nonzero widths (1..15) matching Bc250DeviceProfileDmaAddressBits. */
+    CHECK(Bc250DmaAddressMask(1u) == 0xFFFFull);
+    CHECK(Bc250DmaAddressMask(8u) == 0xFFFFull);
+    CHECK(Bc250DmaAddressMask(15u) == 0xFFFFull);
+    CHECK(Bc250DmaAddressMask(16u) == 0xFFFFull);
+    CHECK(Bc250NativeVirtualAllowed(0) == 1 && Bc250NativeVirtualAllowed(1) == 0);
+    CHECK(Bc250PhysicalTransferAllowed(0, 0u, 1u) == 1 && Bc250PhysicalTransferAllowed(0, 1u, 0u) == 1);
+    CHECK(Bc250PhysicalTransferAllowed(1, 0u, 1u) == 0 && Bc250PhysicalTransferAllowed(1, 1u, 0u) == 0);
+    CHECK(Bc250PhysicalTransferAllowed(1, 0u, 0u) == 0 && Bc250PhysicalTransferAllowed(1, 1u, 1u) == 1);
+    {
+        unsigned idx0 = 0u, idx1 = 1u;
+        CHECK(Bc250AdapterIndexInputValid(NULL, 0u) == 1);
+        CHECK(Bc250AdapterIndexInputValid(&idx0, sizeof(idx0)) == 1);
+        CHECK(Bc250AdapterIndexInputValid(&idx1, sizeof(idx1)) == 0);
+        CHECK(Bc250AdapterIndexInputValid(NULL, sizeof(idx0)) == 0);
+        CHECK(Bc250AdapterIndexInputValid(&idx0, 2u) == 0);
+    }
+    {
+        BC250_IOMMU_CAPS_POLICY pol;
+        /* Unimplemented ExclusiveAccess or lower WDDM level (< 2.4) keeps all IOMMU bits 0. */
+        Bc250ResolveIommuCapsPolicy(1, 0x2900u, 0, 0, &pol);
+        CHECK(pol.IommuIsolationSupported == 0u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+        Bc250ResolveIommuCapsPolicy(1, 0x2900u, 0, 1, &pol);
+        CHECK(pol.IommuIsolationSupported == 0u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+        Bc250ResolveIommuCapsPolicy(1, 0x2100u, 1, 1, &pol);
+        CHECK(pol.IommuIsolationSupported == 0u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+        /* WDDM 2.4 with ExclusiveAccess: isolation only, never MapAperture2 (WDDM 2.9+). */
+        Bc250ResolveIommuCapsPolicy(1, 0x2400u, 1, 1, &pol);
+        CHECK(pol.IommuIsolationSupported == 1u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+        /* WDDM 2.9 with ExclusiveAccess but without MapAperture2: isolation only. */
+        Bc250ResolveIommuCapsPolicy(1, 0x2900u, 1, 0, &pol);
+        CHECK(pol.IommuIsolationSupported == 1u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+        /* WDDM 2.9 with both DDIs ready: full IOMMU DMA remapping + MapAperture2. */
+        Bc250ResolveIommuCapsPolicy(1, 0x2900u, 1, 1, &pol);
+        CHECK(pol.IommuIsolationSupported == 1u && pol.DmaRemappingSupported == 1u && pol.MapAperture2Supported == 1u);
+        /* Non-capable adapter (BC-250): always 0 even when DDIs are ready. */
+        Bc250ResolveIommuCapsPolicy(0, 0x2900u, 1, 1, &pol);
+        CHECK(pol.IommuIsolationSupported == 0u && pol.DmaRemappingSupported == 0u && pol.MapAperture2Supported == 0u);
+    }
+    {
+        BC250_DEVICE_PROFILE p44, pDefault, pLow, pHigh;
+        memset(&p44, 0, sizeof(p44)); p44.DmaAddressBits = 44u; p44.DmaRemappingCapable = 1u;
+        memset(&pDefault, 0, sizeof(pDefault));
+        memset(&pLow, 0, sizeof(pLow)); pLow.DmaAddressBits = 8u;
+        memset(&pHigh, 0, sizeof(pHigh)); pHigh.DmaAddressBits = 52u;
+        CHECK(Bc250DeviceProfileDmaAddressBits(NULL) == 48u);
+        CHECK(Bc250DeviceProfileDmaAddressBits(&pDefault) == 48u);
+        CHECK(Bc250DeviceProfileDmaAddressBits(&p44) == 44u);
+        CHECK(Bc250DeviceProfileDmaAddressBits(&pLow) == 16u);
+        CHECK(Bc250DeviceProfileDmaAddressBits(&pHigh) == 48u);
+        CHECK(Bc250DeviceProfileDmaRemappingCapable(NULL) == 0);
+        CHECK(Bc250DeviceProfileDmaRemappingCapable(&pDefault) == 0);
+        CHECK(Bc250DeviceProfileDmaRemappingCapable(&p44) == 1);
 
-    /* Real bc250_pte.c round-trip: a remapped IOMMU address at 512 GiB (>16 GiB CPU RAM) is refused
-     * under physical mode and accepted under DMA-remapping mode, while >48-bit addresses stay refused. */
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.units = BC250_PTE_ADDR_PAGES;
-    ctx.aperture = BC250_PTE_VM;
-    ctx.system_segment = 0u;
-    ctx.vram_segment = 1u;
-    ctx.vram_base = 0x270000000ull;
-    ctx.vram_size = 8ull << 30;
-    ctx.system_limit = ProductionVidMmSystemLimit(0, 16ull << 30);
-    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) != 0);
-    ctx.system_limit = ProductionVidMmSystemLimit(1, 16ull << 30);
-    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) == 0);
-    CHECK((pte & AMDGPU_PTE_ADDR_MASK) == (512ull << 30));
-    /* Above 48-bit PTE physical address format: still refused even with system_limit == 0. */
-    CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 48) >> 12, &pte) != 0);
+        CHECK(ProductionVidMmSystemLimit(0, 16ull << 30) == (16ull << 30));
+        CHECK(ProductionVidMmSystemLimit(1, 16ull << 30) == 0ull);
+        memset(&ctx, 0, sizeof(ctx));
+        ProductionVidMmConfigurePte(0, &pDefault, 16ull << 30, &ctx);
+        CHECK(ctx.dma_remapped == 0u && ctx.dma_addr_bits == 0u && ctx.system_limit == (16ull << 30));
+        ProductionVidMmConfigurePte(1, &p44, 16ull << 30, &ctx);
+        CHECK(ctx.dma_remapped == 1u && ctx.dma_addr_bits == 44u && ctx.system_limit == 0ull);
+        /* Raw invalid profile width passes straight into dma_addr_bits so bc250_pte_address fails closed. */
+        ProductionVidMmConfigurePte(0, &pHigh, 16ull << 30, &ctx);
+        CHECK(ctx.dma_addr_bits == 52u);
+
+        /* Real bc250_pte.c round-trip: physical legacy (48-bit, 16 GiB RAM limit),
+         * direct dma_remapped=1 with nonzero system_limit (proving !ctx->dma_remapped skips CPU RAM cap),
+         * remapped 44-bit IOVA (> 16 GiB RAM accepted up to 16 TiB, >= 16 TiB refused),
+         * non-remapped 44-bit GMC width, 64 KiB boundary straddle, and out-of-range bits. */
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.units = BC250_PTE_ADDR_PAGES;
+        ctx.aperture = BC250_PTE_VM;
+        ctx.system_segment = 0u;
+        ctx.vram_segment = 1u;
+        ctx.vram_base = 0x270000000ull;
+        ctx.vram_size = 8ull << 30;
+        ctx.system_64k = 1u;
+
+        /* BC-250 legacy physical mode: 512 GiB refused, < 16 GiB accepted. */
+        ProductionVidMmConfigurePte(0, &pDefault, 16ull << 30, &ctx);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) != 0);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (4ull << 30) >> 12, &pte) == 0);
+        CHECK((pte & AMDGPU_PTE_ADDR_MASK) == (4ull << 30));
+
+        /* Direct bc250_pte.c check: dma_remapped == 1 skips nonzero system_limit while keeping 44-bit ceiling. */
+        ctx.dma_remapped = 1u;
+        ctx.dma_addr_bits = 44u;
+        ctx.system_limit = 16ull << 30;
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) == 0);
+        CHECK((pte & AMDGPU_PTE_ADDR_MASK) == (512ull << 30));
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 44) >> 12, &pte) != 0);
+
+        /* Phoenix 44-bit DMA-remapped mode: 512 GiB and top 44-bit page accepted, 1ULL<<44 refused. */
+        ProductionVidMmConfigurePte(1, &p44, 16ull << 30, &ctx);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (512ull << 30) >> 12, &pte) == 0);
+        CHECK((pte & AMDGPU_PTE_ADDR_MASK) == (512ull << 30));
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, ((1ull << 44) - 4096ull) >> 12, &pte) == 0);
+        CHECK((pte & AMDGPU_PTE_ADDR_MASK) == ((1ull << 44) - 4096ull));
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 44) >> 12, &pte) != 0 && pte == 0ull);
+        /* System-memory directory PDE obeys 44-bit limit too. */
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 1u, BC250_DXGK_PTE_VALID, ((1ull << 44) - 4096ull) >> 12, &pte) == 0);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 1u, BC250_DXGK_PTE_VALID, (1ull << 44) >> 12, &pte) != 0 && pte == 0ull);
+        /* 64 KiB host page fits at (1<<44)-65536 and fails cleanly if straddling (1<<44). */
+        {
+            u64 out64[BC250_PTE_64K_SLOTS];
+            u32 frag = 0u;
+            CHECK(bc250_pte_from_dxgk_64k(&ctx, BC250_DXGK_PTE_VALID, ((1ull << 44) - 65536ull) >> 12, out64, &frag) == 0);
+            CHECK(frag == BC250_PTE_LARGE_PAGE_FRAG);
+            CHECK(bc250_pte_from_dxgk_64k(&ctx, BC250_DXGK_PTE_VALID, ((1ull << 44) - 4096ull) >> 12, out64, &frag) != 0);
+            CHECK(out64[0] == 0ull && out64[BC250_PTE_64K_SLOTS - 1u] == 0ull);
+        }
+        /* VRAM segment entries remain unaffected by 44-bit remapped system mode. */
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID | (1ull << BC250_DXGK_PTE_SEGMENT_SHIFT), 0x10ull, &pte) == 0);
+        CHECK((pte & AMDGPU_PTE_ADDR_MASK) == 0x270010000ull);
+
+        /* Non-remapped 44-bit GMC width still caps host addresses at < 1ULL<<44 even if system_limit == 0. */
+        ProductionVidMmConfigurePte(0, &p44, 0ull, &ctx);
+        CHECK(ctx.dma_remapped == 0u && ctx.dma_addr_bits == 44u && ctx.system_limit == 0ull);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, ((1ull << 44) - 4096ull) >> 12, &pte) == 0);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 44) >> 12, &pte) != 0);
+
+        /* Invalid dma_addr_bits (<16 or >48, including raw misconfigured profile) fail closed. */
+        ctx.dma_remapped = 1u;
+        ctx.dma_addr_bits = 15u;
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, 1ull, &pte) != 0);
+        ctx.dma_addr_bits = 49u;
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, 1ull, &pte) != 0);
+        ctx.dma_addr_bits = 64u;
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, 1ull, &pte) != 0);
+        ProductionVidMmConfigurePte(1, &pLow, 16ull << 30, &ctx);
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, 1ull, &pte) != 0);
+        /* 48-bit default still rejects >= 1ULL<<48. */
+        ctx.dma_addr_bits = 0u;
+        CHECK(bc250_pte_from_dxgk_level(&ctx, 0u, BC250_DXGK_PTE_VALID, (1ull << 48) >> 12, &pte) != 0);
+    }
+
+    /* Spliced production WDDM IOMMU guards: WddmBuildNativeVirtual, WddmPreparePhysicalTransfer,
+     * WddmBuildPagingBufferImpl MAP_APERTURE_SEGMENT2 refusal, WddmDriverCaps IOMMU bits,
+     * and pre-StartDevice QueryAdapterInfo (Wddm == NULL). */
+    CHECK(ProductionNativeVirtualGuard(0, 0) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionNativeVirtualGuard(1, 0) == STATUS_SUCCESS);
+    CHECK(ProductionNativeVirtualGuard(1, 1) == STATUS_NOT_SUPPORTED);
+
+    CHECK(ProductionPhysicalTransferGuard(0, 0u, 1u) == 1);
+    CHECK(ProductionPhysicalTransferGuard(0, 1u, 0u) == 1);
+    CHECK(ProductionPhysicalTransferGuard(1, 0u, 1u) == 0);
+    CHECK(ProductionPhysicalTransferGuard(1, 1u, 0u) == 0);
+    CHECK(ProductionPhysicalTransferGuard(1, 0u, 0u) == 0);
+    CHECK(ProductionPhysicalTransferGuard(1, 1u, 1u) == 1);
+
+    /* Unimplemented MAP_APERTURE_SEGMENT2 must fail closed with STATUS_NOT_SUPPORTED (never silent SUCCESS). */
+    CHECK(ProductionMapAperture2Guard(17) == STATUS_NOT_SUPPORTED);
+    CHECK(ProductionMapAperture2Guard(5) == STATUS_SUCCESS);
+
+    {
+        unsigned sec = 99u, map2 = 99u, iommuBit = 99u, gpummuBit = 99u;
+        /* Production compile-time flags (0/0): even a capable WDDM 2.9 device keeps both bits 0 until DDIs exist. */
+        ProductionDriverCapsIommuBits(0, 0x2900u, 0, 0, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 0u && map2 == 0u && iommuBit == 0u && gpummuBit == 1u);
+        ProductionDriverCapsIommuBits(1, 0x2900u, 0, 0, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 0u && map2 == 0u && iommuBit == 0u && gpummuBit == 1u);
+        /* When backing DDIs are ready (1/1): respects WddmLevel (2.1 -> 0/0, 2.4 -> 1/0, 2.9 -> 1/1) and non-capable -> 0/0. */
+        ProductionDriverCapsIommuBits(0, 0x2900u, 1, 1, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 0u && map2 == 0u && iommuBit == 0u && gpummuBit == 1u);
+        ProductionDriverCapsIommuBits(1, 0x2100u, 1, 1, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 0u && map2 == 0u && iommuBit == 0u && gpummuBit == 1u);
+        ProductionDriverCapsIommuBits(1, 0x2400u, 1, 1, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 1u && map2 == 0u && iommuBit == 0u && gpummuBit == 1u);
+        ProductionDriverCapsIommuBits(1, 0x2900u, 1, 1, &sec, &map2, &iommuBit, &gpummuBit);
+        CHECK(sec == 1u && map2 == 1u && iommuBit == 0u && gpummuBit == 1u);
+    }
+    {
+        BC250_DEVICE_PROFILE p44, pLegacy;
+        MOCK_PHYSICAL_MEMORY_CAPS pmc;
+        MOCK_IOMMU_CAPS ic;
+        MOCK_FRAMEBUFFERSAVEAREA fb;
+        MOCK_HARDWARERESERVEDRANGES hr;
+        UINT idx0 = 0u, idx1 = 1u;
+        void* const sentinelPtr = (void*)(uintptr_t)0x12345678u;
+
+        memset(&p44, 0, sizeof(p44)); p44.DmaAddressBits = 44u; p44.DmaRemappingCapable = 1u;
+        memset(&pLegacy, 0, sizeof(pLegacy));
+
+        /* BC-250 legacy (DmaRemappingCapable == FALSE): all 4 IOMMU query types fail closed even with ready DDIs. */
+        memset(&pmc, 0x5A, sizeof(pmc));
+        CHECK(ProductionPreStartIommuQuery(0, &pLegacy, 0u, 1, 1, MOCK_QAI_PHYSICAL_MEMORY_CAPS, NULL, 0u, &pmc, sizeof(pmc)) == STATUS_NOT_SUPPORTED);
+        CHECK(pmc.HighestVisibleAddress.QuadPart == 0x5A5A5A5A5A5A5A5All);
+        CHECK(ProductionPreStartIommuQuery(0, &pLegacy, 0u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic)) == STATUS_NOT_SUPPORTED);
+        CHECK(ProductionPreStartIommuQuery(0, &pLegacy, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, NULL, 0u, &fb, sizeof(fb)) == STATUS_NOT_SUPPORTED);
+        CHECK(ProductionPreStartIommuQuery(0, &pLegacy, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, NULL, 0u, &hr, sizeof(hr)) == STATUS_NOT_SUPPORTED);
+
+        /* Production 0/0 DDI readiness on capable adapter: PHYSICAL_MEMORY_CAPS succeeds (hardware address width),
+         * while IOMMU_CAPS / FRAMEBUFFERSAVESIZE / HARDWARERESERVEDRANGES stay refused (matching DriverCaps 0/0). */
+        memset(&pmc, 0xA5, sizeof(pmc));
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 0, 0, MOCK_QAI_PHYSICAL_MEMORY_CAPS, NULL, 0u, &pmc, sizeof(pmc)) == STATUS_SUCCESS);
+        CHECK(pmc.HighestVisibleAddress.QuadPart == 0x00000FFFFFFFFFFFll);
+        CHECK(ProductionPreStartIommuQuery(1, NULL, 0u, 0, 0, MOCK_QAI_PHYSICAL_MEMORY_CAPS, NULL, 0u, &pmc, sizeof(pmc)) == STATUS_SUCCESS);
+        CHECK(pmc.HighestVisibleAddress.QuadPart == 0x0000FFFFFFFFFFFFll);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 0, 0, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic)) == STATUS_NOT_SUPPORTED);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 0, 0, MOCK_QAI_FRAMEBUFFERSAVESIZE, NULL, 0u, &fb, sizeof(fb)) == STATUS_NOT_SUPPORTED);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 0, 0, MOCK_QAI_HARDWARERESERVEDRANGES, NULL, 0u, &hr, sizeof(hr)) == STATUS_NOT_SUPPORTED);
+
+        /* Simulated 1/1 DDI readiness (Wddm == NULL pre-StartDevice, WddmLevel 0 -> default 2.9): */
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_PHYSICAL_MEMORY_CAPS, NULL, 0u, &pmc, sizeof(pmc) - 1u) == STATUS_BUFFER_TOO_SMALL);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_PHYSICAL_MEMORY_CAPS, NULL, 0u, NULL, sizeof(pmc)) == STATUS_BUFFER_TOO_SMALL);
+
+        memset(&ic, 0xA5, sizeof(ic));
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic)) == STATUS_SUCCESS);
+        CHECK(ic.IommuIsolationSupported == 1u && ic.DmaRemappingSupported == 1u &&
+              ic.IommuIsolationRequired == 0u && ic.GpuVaIommuRequired == 0u && ic.GpuVaIommuGlobalRequired == 0u);
+        /* WDDM 2.1 capped device refuses IOMMU_CAPS even when DDIs are ready; WDDM 2.4 advertises isolation only. */
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0x2100u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic)) == STATUS_NOT_SUPPORTED);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0x2400u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic)) == STATUS_SUCCESS);
+        CHECK(ic.IommuIsolationSupported == 1u && ic.DmaRemappingSupported == 0u);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, &ic, sizeof(ic) - 1u) == STATUS_BUFFER_TOO_SMALL);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_IOMMU_CAPS, NULL, 0u, NULL, sizeof(ic)) == STATUS_BUFFER_TOO_SMALL);
+
+        memset(&fb, 0xA5, sizeof(fb));
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, &idx0, sizeof(idx0), &fb, sizeof(fb)) == STATUS_SUCCESS);
+        CHECK(fb.MaximumSize == 0u);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, &idx1, sizeof(idx1), &fb, sizeof(fb)) == STATUS_INVALID_PARAMETER);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, NULL, sizeof(idx0), &fb, sizeof(fb)) == STATUS_INVALID_PARAMETER);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, NULL, 0u, &fb, sizeof(fb) - 1u) == STATUS_BUFFER_TOO_SMALL);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_FRAMEBUFFERSAVESIZE, NULL, 0u, NULL, sizeof(fb)) == STATUS_BUFFER_TOO_SMALL);
+
+        hr.NumRanges = 77u;
+        hr.pPhysicalRanges = sentinelPtr;
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, &idx0, sizeof(idx0), &hr, sizeof(hr)) == STATUS_SUCCESS);
+        CHECK(hr.NumRanges == 0u && hr.pPhysicalRanges == sentinelPtr);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, &idx1, sizeof(idx1), &hr, sizeof(hr)) == STATUS_INVALID_PARAMETER);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, NULL, sizeof(idx0), &hr, sizeof(hr)) == STATUS_INVALID_PARAMETER);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, NULL, 0u, &hr, sizeof(hr) - 1u) == STATUS_BUFFER_TOO_SMALL);
+        CHECK(ProductionPreStartIommuQuery(1, &p44, 0u, 1, 1, MOCK_QAI_HARDWARERESERVEDRANGES, NULL, 0u, NULL, sizeof(hr)) == STATUS_BUFFER_TOO_SMALL);
+    }
 }
 
 /* ---- 8. UMD capability dispatch & GPU counter frequency tests ------------------------------------------------- */

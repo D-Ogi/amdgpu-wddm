@@ -74,4 +74,78 @@ BC250_MEM_LIMITS_INLINE unsigned long long Bc250VidMmSystemLimit(
     return dmaRemappingActive != 0 ? 0ull : osPhysicalLimit;
 }
 
+/* Inclusive highest device-visible DMA address for DXGK_PHYSICAL_MEMORY_CAPS.HighestVisibleAddress:
+ * 0 or >48 defaults to 48-bit; 1..15 fails narrow to 16-bit (matching Bc250DeviceProfileDmaAddressBits);
+ * [16..48] returns (1ULL << bits) - 1. */
+BC250_MEM_LIMITS_INLINE unsigned long long Bc250DmaAddressMask(unsigned dmaAddressBits)
+{
+    unsigned bits;
+    if (dmaAddressBits == 0u || dmaAddressBits > 48u) bits = 48u;
+    else if (dmaAddressBits < 16u) bits = 16u;
+    else bits = dmaAddressBits;
+    return (1ull << bits) - 1ull;
+}
+
+/* Resolved WDDM 2.4/2.9 IOMMU capability bits, shared by WddmDriverCaps and QueryAdapterInfo
+ * so pre-StartDevice DXGK_IOMMU_CAPS and post-StartDevice DXGK_VIDMMCAPS never disagree and
+ * never advertise IOMMU isolation or MAP_APERTURE_SEGMENT2 before the backing DDIs exist or
+ * below their minimum WDDM versions (2.4 for IoMmuSecureModeSupported, 2.9 for MapAperture2). */
+typedef struct _BC250_IOMMU_CAPS_POLICY {
+    unsigned IommuIsolationSupported;
+    unsigned DmaRemappingSupported;
+    unsigned MapAperture2Supported;
+} BC250_IOMMU_CAPS_POLICY;
+
+BC250_MEM_LIMITS_INLINE void Bc250ResolveIommuCapsPolicy(
+    int dmaRemappingCapable,
+    unsigned wddmLevel,
+    int exclusiveAccessImplemented,
+    int mapAperture2Implemented,
+    BC250_IOMMU_CAPS_POLICY* out)
+{
+    unsigned iso = 0u, remap = 0u;
+    if (out == 0) return;
+    if (dmaRemappingCapable != 0 && exclusiveAccessImplemented != 0 && wddmLevel >= 0x2400u) {
+        iso = 1u;
+        if (mapAperture2Implemented != 0 && wddmLevel >= 0x2900u) {
+            remap = 1u;
+        }
+    }
+    out->IommuIsolationSupported = iso;
+    out->DmaRemappingSupported = remap;
+    out->MapAperture2Supported = remap;
+}
+
+/* Validate optional UINT PhysicalAdapterIndex input on single-adapter QueryAdapterInfo queries.
+ * InputDataSize == 0 is accepted; nonzero size must carry a non-NULL UINT equal to 0. */
+BC250_MEM_LIMITS_INLINE int Bc250AdapterIndexInputValid(const void* inputData, unsigned inputDataSize)
+{
+    if (inputDataSize == 0u) return 1;
+    if (inputData == 0 || inputDataSize < (unsigned)sizeof(unsigned)) return 0;
+    return (*(const unsigned*)inputData == 0u) ? 1 : 0;
+}
+
+/* Native virtual paging (WddmBuildNativeVirtual) proves DMA buffer identity by comparing
+ * translated page-table entries against CPU physical addresses and checks system addresses
+ * against CPU physical VRAM ranges. Fail closed to the safe per-page fallback while IOMMU
+ * DMA remapping is active until canonical backing-object identity is wired. */
+BC250_MEM_LIMITS_INLINE int Bc250NativeVirtualAllowed(int dmaRemappingActive)
+{
+    return dmaRemappingActive == 0 ? 1 : 0;
+}
+
+/* Physical paging transfers (WddmPreparePhysicalTransfer) read raw CPU PFNs from an MDL
+ * whenever SegmentId == 0. Fail closed while IOMMU DMA remapping is active so CPU PFNs are
+ * never fed to SDMA as device logical addresses; local VRAM-to-VRAM transfers stay allowed. */
+BC250_MEM_LIMITS_INLINE int Bc250PhysicalTransferAllowed(
+    int dmaRemappingActive,
+    unsigned srcSegmentId,
+    unsigned dstSegmentId)
+{
+    if (dmaRemappingActive != 0 && (srcSegmentId == 0u || dstSegmentId == 0u)) {
+        return 0;
+    }
+    return 1;
+}
+
 #endif /* BC250_MEMORY_LIMITS_H */

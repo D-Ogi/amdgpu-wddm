@@ -97,6 +97,9 @@ typedef struct _BC250_DEVICE_PROFILE {
     unsigned Subsystem;                /* as BC250_PCI_IDENTITY.Subsystem, with BC250_MATCH_SUBSYSTEM */
     unsigned Revision;                 /* with BC250_MATCH_REVISION */
     BC250_INVENTORY_SOURCE Inventory;
+    /* DMA / IOMMU edge policy (zero-default keeps legacy 48-bit non-remapped rows unchanged). */
+    unsigned DmaAddressBits;           /* 0 -> 48-bit hardware PTE ceiling; 44 for Phoenix GMC DMA mask */
+    unsigned DmaRemappingCapable;      /* 0 -> legacy identity DMA; 1 -> WDDM 2.9 IOMMU/ADL caps */
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     unsigned InventoryOnly;            /* 1 saves the table and ends the start before any programming */
 #endif
@@ -231,6 +234,21 @@ static __inline unsigned Bc250ApertureNonLocalBudgetGroup(
     if (umaOverridePresent != 0)
         return umaOverrideValue == 0u ? 1u : 0u;
     return profile->BudgetPolicy == BC250_BUDGET_UMA_UNIFIED ? 0u : 1u;
+}
+
+/* Effective GPU/IOMMU system-memory DMA address width in bits (zero defaults to 48-bit). */
+static __inline unsigned Bc250DeviceProfileDmaAddressBits(const BC250_DEVICE_PROFILE* row)
+{
+    if (!row || row->DmaAddressBits == 0u) return 48u;
+    if (row->DmaAddressBits < 16u) return 16u;
+    if (row->DmaAddressBits > 48u) return 48u;
+    return row->DmaAddressBits;
+}
+
+/* Nonzero when the admitted profile row opts into WDDM 2.9 IOMMU / DMA-remapping caps. */
+static __inline int Bc250DeviceProfileDmaRemappingCapable(const BC250_DEVICE_PROFILE* row)
+{
+    return (row != 0 && row->DmaRemappingCapable != 0u) ? 1 : 0;
 }
 
 #endif

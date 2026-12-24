@@ -11,7 +11,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$Root,
     [Parameter(Mandatory = $true)][string]$Out,
-    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family')]
+    [ValidateSet('none', 'bar2', 'rlc-v24', 'staging-overflow', 'submit-family', 'wddm-guard', 'vram-cap', 'iommu-limit', 'caps-family', 'dma-bits-44', 'remapped-skip-syslimit', 'native-virtual-iommu', 'phys-transfer-iommu', 'iommu-caps-gate', 'map-aperture2-refuse')]
     [string]$Mutation = 'none'
 )
 
@@ -102,22 +102,145 @@ static int ProductionStageCFamilyGate(const BC250_DEVICE* device)
 "@
 
 $pspShim = (Get-Content -Raw "$repo/driver/shim/bc250_psp.c").Replace("`r`n", "`n")
+$pteShim = (Get-Content -Raw "$repo/driver/shim/bc250_pte.c").Replace("`r`n", "`n")
 $guardHdr = (Get-Content -Raw "$repo/driver/kmd/umd_submit_guard.h").Replace("`r`n", "`n")
 $memLimitsHdr = (Get-Content -Raw "$repo/driver/kmd/memory_limits.h").Replace("`r`n", "`n")
 $capsDispatchHdr = (Get-Content -Raw "$repo/driver/kmd/umd_caps_dispatch.h").Replace("`r`n", "`n")
 
-# Splice the actual VidMm system_limit selection from driver/kmd/vidmm.c.
+# Splice the actual VidMm IOMMU PTE setup from driver/kmd/vidmm.c, and WDDM IOMMU guards/caps from driver/kmd/wddm.c.
 $vidmmFn = @(Body "$repo/driver/kmd/vidmm.c" 'VidMmStartLayout')[0]
-$vidmmSysLimitLine = SliceBetween $vidmmFn '    vm->Pte.system_limit = Device->DmaRemappingActive' '    // 64 KiB host pages'
+$vidmmSysLimitLine = SliceBetween $vidmmFn '    vm->Pte.dma_remapped = Device->DmaRemappingActive' '    // 64 KiB host pages'
+$nativeVirtFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmBuildNativeVirtual')[0]
+$nativeVirtGuard = SliceBetween $nativeVirtFn '    if(!Device || !Bc250NativeVirtualAllowed(' '    if(!Root || !Build->DmaBufferGpuVirtualAddress'
+$physXferFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmPreparePhysicalTransfer')[0]
+$physXferGuard = SliceBetween $physXferFn '    if (!Bc250PhysicalTransferAllowed(' '    bytes=Build->Transfer.TransferSize;'
+$driverCapsFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmDriverCaps')[0]
+$driverCapsIommuBlock = SliceBetween $driverCapsFn '    caps->MemoryManagementCaps.VirtualAddressingSupported = 1;' '    // Tier 1 of the cross-adapter resources'
+$queryInfoFn = @(Body "$repo/driver/kmd/wddm.c" 'Bc250WddmQueryAdapterInfo')[0]
+$queryInfoIommuCases = SliceBetween $queryInfoFn '    case DXGKQAITYPE_PHYSICAL_MEMORY_CAPS:' '    case DXGKQAITYPE_QUERYSEGMENT4:'
+$pagingImplFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmBuildPagingBufferImpl')[0]
+$mapAperture2Guard = SliceBetween $pagingImplFn '    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {' '    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_FILL) {'
+
 $vidmmSysLimitFn = @"
-static unsigned long long ProductionVidMmSystemLimit(int dmaRemappingActive, unsigned long long osLimit)
+static void ProductionVidMmConfigurePte(int dmaRemappingActive, const BC250_DEVICE_PROFILE* profile,
+                                        unsigned long long osLimit, struct bc250_pte_context* outPte)
 {
-    struct { struct { unsigned long long system_limit; } Pte; } vmBox = { { 0ull } }, *vm = &vmBox;
-    struct { int DmaRemappingActive; } devBox = { dmaRemappingActive }, *Device = &devBox;
+    struct { struct bc250_pte_context Pte; } vmBox, *vm = &vmBox;
+    struct { int DmaRemappingActive; const BC250_DEVICE_PROFILE* Profile; } devBox = { dmaRemappingActive, profile }, *Device = &devBox;
+    vmBox.Pte = *outPte;
     #define VidMmSystemLimit() (osLimit)
 $vidmmSysLimitLine
     #undef VidMmSystemLimit
-    return vm->Pte.system_limit;
+    *outPte = vm->Pte;
+}
+
+static unsigned long long ProductionVidMmSystemLimit(int dmaRemappingActive, unsigned long long osLimit)
+{
+    struct bc250_pte_context pte;
+    memset(&pte, 0, sizeof(pte));
+    ProductionVidMmConfigurePte(dmaRemappingActive, NULL, osLimit, &pte);
+    return pte.system_limit;
+}
+
+static NTSTATUS ProductionNativeVirtualGuard(int hasDevice, int dmaRemappingActive)
+{
+    struct { int DmaRemappingActive; } devBox = { dmaRemappingActive }, *Device = hasDevice ? &devBox : NULL;
+$nativeVirtGuard
+    return STATUS_SUCCESS;
+}
+
+static int ProductionPhysicalTransferGuard(int dmaRemappingActive, unsigned srcSeg, unsigned dstSeg)
+{
+    struct { int DmaRemappingActive; } devBox = { dmaRemappingActive }, *Device = &devBox;
+    struct { struct { struct { unsigned SegmentId; } Source, Destination; } Transfer; } buildBox = { { { srcSeg }, { dstSeg } } }, *Build = &buildBox;
+$physXferGuard
+    return 1;
+}
+
+static NTSTATUS ProductionMapAperture2Guard(int operation)
+{
+    struct { LONG PagingInnerFailures; } wddmBox = { 0 }, *wddm = &wddmBox;
+    struct { int Operation; } pbBox = { operation }, *pBuildPagingBuffer = &pbBox;
+    #define DXGK_OPERATION_MAP_APERTURE_SEGMENT2 17
+$mapAperture2Guard
+    #undef DXGK_OPERATION_MAP_APERTURE_SEGMENT2
+    return STATUS_SUCCESS;
+}
+
+static void ProductionDriverCapsIommuBits(int dmaRemappingCapable, unsigned wddmLevel,
+                                          int exclusiveAccessImpl, int mapAperture2Impl,
+                                          unsigned* outSecureMode, unsigned* outMapAperture2,
+                                          unsigned* outIoMmu, unsigned* outGpuMmu)
+{
+    struct { int DmaRemappingCapable; unsigned WddmLevel; } devBox = { dmaRemappingCapable, wddmLevel }, *Device = &devBox;
+    struct { struct { unsigned VirtualAddressingSupported, GpuMmuSupported, IoMmuSupported, IoMmuSecureModeSupported, MapAperture2Supported; } MemoryManagementCaps; } capsBox, *caps = &capsBox;
+    memset(&capsBox, 0, sizeof(capsBox));
+    #define BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED exclusiveAccessImpl
+    #define BC250_WDDM_MAP_APERTURE2_IMPLEMENTED    mapAperture2Impl
+$driverCapsIommuBlock
+    #undef BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED
+    #undef BC250_WDDM_MAP_APERTURE2_IMPLEMENTED
+    *outSecureMode = caps->MemoryManagementCaps.IoMmuSecureModeSupported;
+    *outMapAperture2 = caps->MemoryManagementCaps.MapAperture2Supported;
+    *outIoMmu = caps->MemoryManagementCaps.IoMmuSupported;
+    *outGpuMmu = caps->MemoryManagementCaps.GpuMmuSupported;
+}
+
+typedef struct _MOCK_PHYSICAL_MEMORY_CAPS { PHYSICAL_ADDRESS HighestVisibleAddress; } MOCK_PHYSICAL_MEMORY_CAPS;
+typedef struct _MOCK_IOMMU_CAPS {
+    UINT32 IommuIsolationSupported : 1;
+    UINT32 IommuIsolationRequired : 1;
+    UINT32 DmaRemappingSupported : 1;
+    UINT32 GpuVaIommuRequired : 1;
+    UINT32 GpuVaIommuGlobalRequired : 1;
+    UINT32 Reserved : 27;
+} MOCK_IOMMU_CAPS;
+typedef struct _MOCK_FRAMEBUFFERSAVEAREA { SIZE_T MaximumSize; } MOCK_FRAMEBUFFERSAVEAREA;
+typedef struct _MOCK_HARDWARERESERVEDRANGES { UINT32 NumRanges; void* pPhysicalRanges; } MOCK_HARDWARERESERVEDRANGES;
+
+enum {
+    MOCK_QAI_FRAMEBUFFERSAVESIZE = 21,
+    MOCK_QAI_HARDWARERESERVEDRANGES = 22,
+    MOCK_QAI_PHYSICAL_MEMORY_CAPS = 34,
+    MOCK_QAI_IOMMU_CAPS = 35
+};
+
+static NTSTATUS ProductionPreStartIommuQuery(int dmaRemappingCapable, const BC250_DEVICE_PROFILE* profile,
+                                             unsigned wddmLevel, int exclusiveAccessImpl, int mapAperture2Impl,
+                                             int type, const void* inData, unsigned inSize,
+                                             void* outData, unsigned outSize)
+{
+    struct { int DmaRemappingCapable; const BC250_DEVICE_PROFILE* Profile; void* Wddm; ULONG WddmLevel; } devBox = { dmaRemappingCapable, profile, NULL, wddmLevel }, *device = &devBox;
+    struct { int Type; const void* pInputData; unsigned InputDataSize; void* pOutputData; unsigned OutputDataSize; } qBox = { type, inData, inSize, outData, outSize }, *QueryAdapterInfo = &qBox;
+    NTSTATUS status = STATUS_NOT_SUPPORTED;
+    (void)device->Wddm;
+    #define BC250_WDDM_LEVEL_DEFAULT 0x2900u
+    #define BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED exclusiveAccessImpl
+    #define BC250_WDDM_MAP_APERTURE2_IMPLEMENTED    mapAperture2Impl
+    #define DXGKQAITYPE_PHYSICAL_MEMORY_CAPS MOCK_QAI_PHYSICAL_MEMORY_CAPS
+    #define DXGKQAITYPE_IOMMU_CAPS MOCK_QAI_IOMMU_CAPS
+    #define DXGKQAITYPE_FRAMEBUFFERSAVESIZE MOCK_QAI_FRAMEBUFFERSAVESIZE
+    #define DXGKQAITYPE_HARDWARERESERVEDRANGES MOCK_QAI_HARDWARERESERVEDRANGES
+    #define DXGK_PHYSICAL_MEMORY_CAPS MOCK_PHYSICAL_MEMORY_CAPS
+    #define DXGK_IOMMU_CAPS MOCK_IOMMU_CAPS
+    #define DXGK_FRAMEBUFFERSAVEAREA MOCK_FRAMEBUFFERSAVEAREA
+    #define DXGK_HARDWARERESERVEDRANGES MOCK_HARDWARERESERVEDRANGES
+    switch (QueryAdapterInfo->Type) {
+$queryInfoIommuCases
+    default: status = STATUS_NOT_SUPPORTED; break;
+    }
+    #undef BC250_WDDM_LEVEL_DEFAULT
+    #undef BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED
+    #undef BC250_WDDM_MAP_APERTURE2_IMPLEMENTED
+    #undef DXGKQAITYPE_PHYSICAL_MEMORY_CAPS
+    #undef DXGKQAITYPE_IOMMU_CAPS
+    #undef DXGKQAITYPE_FRAMEBUFFERSAVESIZE
+    #undef DXGKQAITYPE_HARDWARERESERVEDRANGES
+    #undef DXGK_PHYSICAL_MEMORY_CAPS
+    #undef DXGK_IOMMU_CAPS
+    #undef DXGK_FRAMEBUFFERSAVEAREA
+    #undef DXGK_HARDWARERESERVEDRANGES
+    return status;
 }
 "@
 
@@ -137,9 +260,20 @@ switch ($Mutation) {
     'vram-cap' { $memLimitsHdr = Edit $memLimitsHdr '#define BC250_VRAM_HW_ADDR_LIMIT  (1ull << 44)' '#define BC250_VRAM_HW_ADDR_LIMIT  (16ull << 30)' }
     'iommu-limit' {
         $memLimitsHdr = Edit $memLimitsHdr 'return dmaRemappingActive != 0 ? 0ull : osPhysicalLimit;' '(void)dmaRemappingActive; return osPhysicalLimit;'
-        $vidmmSysLimitFn = Edit $vidmmSysLimitFn 'Device->DmaRemappingActive' '0'
+        $vidmmSysLimitFn = Edit $vidmmSysLimitFn 'vm->Pte.system_limit = Device->DmaRemappingActive' 'vm->Pte.system_limit = 0'
     }
     'caps-family' { $capsDispatchHdr = Edit $capsDispatchHdr 'return BC250_UMD_CAPS_FAMILY_NONE;' 'return BC250_UMD_CAPS_FAMILY_GC_10_1_3;' }
+    'dma-bits-44' { $pteShim = Edit $pteShim 'u32 addr_bits = ctx->dma_addr_bits ? ctx->dma_addr_bits : 48u;' 'u32 addr_bits = 48u;' }
+    'remapped-skip-syslimit' { $pteShim = Edit $pteShim 'if (!ctx->dma_remapped && ctx->system_limit != 0 && offset >= ctx->system_limit)' 'if (ctx->system_limit != 0 && offset >= ctx->system_limit)' }
+    'native-virtual-iommu' { $vidmmSysLimitFn = Edit $vidmmSysLimitFn '!Bc250NativeVirtualAllowed(Device->DmaRemappingActive ? 1 : 0)' '0' }
+    'phys-transfer-iommu' { $vidmmSysLimitFn = Edit $vidmmSysLimitFn '!Bc250PhysicalTransferAllowed(Device->DmaRemappingActive ? 1 : 0,' '!Bc250PhysicalTransferAllowed(0,' }
+    'iommu-caps-gate' {
+        $memLimitsHdr = Edit $memLimitsHdr 'if (dmaRemappingCapable != 0 && exclusiveAccessImplemented != 0 && wddmLevel >= 0x2400u)' 'if (dmaRemappingCapable != 0 || exclusiveAccessImplemented != 0 || wddmLevel >= 0x2400u)'
+        $vidmmSysLimitFn = Edit $vidmmSysLimitFn 'if (!device->DmaRemappingCapable) { status = STATUS_NOT_SUPPORTED; break; }' 'if (device == NULL) { status = STATUS_NOT_SUPPORTED; break; }'
+    }
+    'map-aperture2-refuse' {
+        $vidmmSysLimitFn = Edit $vidmmSysLimitFn "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_NOT_SUPPORTED;" "        InterlockedIncrement(&wddm->PagingInnerFailures);`n        return STATUS_SUCCESS;"
+    }
 }
 
 $template = (Get-Content -Raw "$PSScriptRoot/hw_limits_test.c").Replace("`r`n", "`n")
@@ -151,6 +285,7 @@ $template = Edit $template '/* ACTUAL_VIDMM_SYSTEM_LIMIT */' $vidmmSysLimitFn
 
 [IO.File]::WriteAllText("$Out/actual.c", $template)
 [IO.File]::WriteAllText("$Out/bc250_psp.c", $pspShim)
+[IO.File]::WriteAllText("$Out/bc250_pte.c", $pteShim)
 [IO.File]::WriteAllText("$Out/umd_submit_guard.h", $guardHdr)
 [IO.File]::WriteAllText("$Out/memory_limits.h", $memLimitsHdr)
 [IO.File]::WriteAllText("$Out/umd_caps_dispatch.h", $capsDispatchHdr)
@@ -167,7 +302,7 @@ if ($Mutation -ne 'none') { $flags += '/wd4189', '/wd4702', '/wd4101', '/wd4505'
     "/I$Out" "/I$repo\driver\kmd" "/I$repo\driver\contract" "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" "/I$repo\driver\shim\include" "/I$repo\driver\amdgpu-import" "/I$repo\third_party\linux-amdgpu" `
     "/I$($msvc.FullName)\include" "/I$sdk\Include\10.0.26100.0\ucrt" "/I$sdk\Include\10.0.26100.0\um" "/I$sdk\Include\10.0.26100.0\shared" `
     "/Fo$Out\" "/Fe$Out\hw_limits_test.exe" `
-    "$Out\actual.c" "$Out\bc250_psp.c" "$repo\driver\shim\bc250_pte.c" "$repo\driver\shim\bc250_gart.c" "$repo\driver\kmd\umd_caps.c" `
+    "$Out\actual.c" "$Out\bc250_psp.c" "$Out\bc250_pte.c" "$repo\driver\shim\bc250_gart.c" "$repo\driver\kmd\umd_caps.c" `
     /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" kernel32.lib
 if ($LASTEXITCODE -ne 0) { throw 'hw_limits_test compile failed' }
 

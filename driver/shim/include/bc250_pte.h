@@ -257,6 +257,16 @@ struct bc250_pte_context {
 	 * PageTablePageSize = 64 KB on a level 1 entry. It needs no layout: a host page arrives as its
 	 * own physical address, and the alignment is checked on that address. */
 	u32 system_64k;
+
+	/* Maximum width in bits of a system-memory DMA/IOVA address (0 -> 48-bit hardware PTE ceiling;
+	 * e.g. 44 on Phoenix GMC). Valid nonzero values are [16..48]; out-of-range values fail closed
+	 * with BC250_EINVAL. Applied to system-segment entries in both physical and remapped modes. */
+	u32 dma_addr_bits;
+
+	/* Nonzero when an IOMMU DMA-remapping domain supplies device logical addresses (IOVAs) for
+	 * system-segment entries. Then system_limit (CPU RAM ceiling) is skipped and dma_addr_bits
+	 * bounds system offsets; zero preserves system_limit checks unchanged. */
+	u32 dma_remapped;
 };
 
 /* Every field of an AMD entry, for the inverse direction. */

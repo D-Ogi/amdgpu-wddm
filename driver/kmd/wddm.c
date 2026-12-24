@@ -51,6 +51,12 @@ C_ASSERT(sizeof(DXGKARG_HISTORYBUFFERPRECISION) == 4u);
 #include "amd_identity.h"        // the 608-byte AMD identity answer per process (FSR 4)
 #include "umd_submit_guard.h"    // ADR 0022: KMD graphics-family admission guard for UMD contexts and submits
 #include "umd_caps_dispatch.h"   // ADR 0022: GC-family UMDRIVERPRIVATE capability dispatch
+#include "memory_limits.h"       // ADR 0022: hardware-format DMA/IOMMU bounds and paging guards
+
+// WDDM 2.4/2.9 IOMMU DDI readiness flags: stay 0 until DxgkDdiBegin/EndExclusiveAccess
+// (hardware quiesce) and DXGK_OPERATION_MAP_APERTURE_SEGMENT2 (ADL GART writer) are wired.
+#define BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED 0
+#define BC250_WDDM_MAP_APERTURE2_IMPLEMENTED    0
 #include <limits.h>               // UINT_MAX, ULLONG_MAX: the UNKNOWN values of shared/d3dkmdt.h (BD-170 E5)
 // shared/d3dkmdt.h writes DXGK_PRIMITIVE_API_SEQUENCE_NUMBER_UNKNOWN as ULONGLONG_MAX, a name of ntintsafe.h. That
 // header redefines stdint.h's UINT32_MAX in this file, so the name gets limits.h's value of the same type instead.
@@ -5915,6 +5921,10 @@ BOOLEAN WddmPreparePhysicalTransfer(const BC250_DEVICE* Device,
     if (!Device || !Build || Source==Destination || !Build->Transfer.TransferSize ||
         Build->Transfer.Flags.Swizzle || Build->Transfer.Flags.Unswizzle || Build->Transfer.Flags.Reserved)
         return FALSE;
+    if (!Bc250PhysicalTransferAllowed(Device->DmaRemappingActive ? 1 : 0,
+                                      Build->Transfer.Source.SegmentId,
+                                      Build->Transfer.Destination.SegmentId))
+        return FALSE;
     bytes=Build->Transfer.TransferSize;
     RtlZeroMemory(&source,sizeof(source));RtlZeroMemory(&destination,sizeof(destination));
     if (Build->Transfer.Source.SegmentId==0) {
@@ -6246,6 +6256,17 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     // part has 8 GB of local memory to reach (facts M31). Unit A has no IOMMU either (facts M47).
     caps->MemoryManagementCaps.VirtualAddressingSupported = 1;
     caps->MemoryManagementCaps.GpuMmuSupported = 1;
+    // WDDM 2.4/2.9 IOMMU DMA remapping sits beside GpuMmu (never IoMmuSupported). Gate both bits on
+    // DmaRemappingCapable, the resolved WDDM level (2.4 / 2.9), and backing DDI readiness so reserved bits
+    // are never set on lower WDDM versions and caps never advertise unimplemented IOMMU DDIs.
+    {
+        BC250_IOMMU_CAPS_POLICY iommuPolicy;
+        Bc250ResolveIommuCapsPolicy(Device->DmaRemappingCapable ? 1 : 0, Device->WddmLevel,
+                                    BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                    &iommuPolicy);
+        caps->MemoryManagementCaps.IoMmuSecureModeSupported = iommuPolicy.IommuIsolationSupported;
+        caps->MemoryManagementCaps.MapAperture2Supported = iommuPolicy.MapAperture2Supported;
+    }
     // Tier 1 of the cross-adapter resources, copy to and from (cross_adapter.h has the contract and its sources). The
     // HLK job "WDDM2.4 Mandatory Caps" requires it from 2.4. dxgkrnl then admits D3DKMT_CREATEALLOCATION.Flags.
     // CrossAdapter and describes each such allocation (Bc250WddmDescribeAllocation). Tiers 2 and 3 (texture, scan-out)
@@ -6456,10 +6477,94 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     BC250_WDDM* wddm = WddmOf(hAdapter);
     NTSTATUS status;
 
-    switch (QueryAdapterInfo->Type)
+    if (device == NULL || QueryAdapterInfo == NULL) return STATUS_INVALID_PARAMETER;
+
+    switch ((ULONG)QueryAdapterInfo->Type)
     {
     case DXGKQAITYPE_DRIVERCAPS:
         status = WddmDriverCaps(device, QueryAdapterInfo);
+        break;
+    case DXGKQAITYPE_PHYSICAL_MEMORY_CAPS:
+        // Pre-StartDevice safe (device->Wddm may be NULL): latched from Device->Profile in Bc250AddDevice.
+        if (!device->DmaRemappingCapable) { status = STATUS_NOT_SUPPORTED; break; }
+        if (QueryAdapterInfo->pOutputData == NULL ||
+            QueryAdapterInfo->OutputDataSize < sizeof(DXGK_PHYSICAL_MEMORY_CAPS)) { status = STATUS_BUFFER_TOO_SMALL; break; }
+        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+        ((DXGK_PHYSICAL_MEMORY_CAPS*)QueryAdapterInfo->pOutputData)->HighestVisibleAddress.QuadPart =
+            (LONGLONG)Bc250DmaAddressMask(Bc250DeviceProfileDmaAddressBits(device->Profile));
+        status = STATUS_SUCCESS;
+        break;
+    case DXGKQAITYPE_IOMMU_CAPS:
+        // Pre-StartDevice safe (device->Wddm may be NULL): uses the exact same policy as WddmDriverCaps
+        // so IommuIsolationSupported always matches IoMmuSecureModeSupported and stays refused until
+        // DxgkDdiBegin/EndExclusiveAccess is implemented.
+        {
+            BC250_IOMMU_CAPS_POLICY iommuPolicy;
+#ifdef BC250_WDDM_LEVEL
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
+#else
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
+#endif
+            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
+                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                        &iommuPolicy);
+            if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
+            if (QueryAdapterInfo->pOutputData == NULL ||
+                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_IOMMU_CAPS)) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+            {
+                DXGK_IOMMU_CAPS* iommu = (DXGK_IOMMU_CAPS*)QueryAdapterInfo->pOutputData;
+                iommu->IommuIsolationSupported = iommuPolicy.IommuIsolationSupported;
+                iommu->DmaRemappingSupported = iommuPolicy.DmaRemappingSupported;
+                iommu->IommuIsolationRequired = 0;
+            }
+            status = STATUS_SUCCESS;
+        }
+        break;
+    case DXGKQAITYPE_FRAMEBUFFERSAVESIZE:
+        {
+            BC250_IOMMU_CAPS_POLICY iommuPolicy;
+#ifdef BC250_WDDM_LEVEL
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
+#else
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
+#endif
+            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
+                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                        &iommuPolicy);
+            if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
+            if (!Bc250AdapterIndexInputValid(QueryAdapterInfo->pInputData, QueryAdapterInfo->InputDataSize)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (QueryAdapterInfo->pOutputData == NULL ||
+                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_FRAMEBUFFERSAVEAREA)) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+            ((DXGK_FRAMEBUFFERSAVEAREA*)QueryAdapterInfo->pOutputData)->MaximumSize = 0;
+            status = STATUS_SUCCESS;
+        }
+        break;
+    case DXGKQAITYPE_HARDWARERESERVEDRANGES:
+        {
+            BC250_IOMMU_CAPS_POLICY iommuPolicy;
+#ifdef BC250_WDDM_LEVEL
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
+#else
+            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
+#endif
+            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
+                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                        &iommuPolicy);
+            if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
+            if (!Bc250AdapterIndexInputValid(QueryAdapterInfo->pInputData, QueryAdapterInfo->InputDataSize)) {
+                status = STATUS_INVALID_PARAMETER;
+                break;
+            }
+            if (QueryAdapterInfo->pOutputData == NULL ||
+                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_HARDWARERESERVEDRANGES)) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            ((DXGK_HARDWARERESERVEDRANGES*)QueryAdapterInfo->pOutputData)->NumRanges = 0;
+            status = STATUS_SUCCESS;
+        }
         break;
     case DXGKQAITYPE_QUERYSEGMENT4:
         status = WddmQuerySegment4(device, QueryAdapterInfo);
@@ -8300,6 +8405,7 @@ static NTSTATUS WddmBuildNativeVirtual(BC250_DEVICE* Device, ULONGLONG Root,
     ULONG gapProofs;
     NTSTATUS status;
     *Moved=0;
+    if(!Device || !Bc250NativeVirtualAllowed(Device->DmaRemappingActive ? 1 : 0))return STATUS_NOT_SUPPORTED;
     if(!Root || !Build->DmaBufferGpuVirtualAddress ||
        !WddmNativeDataBounds(Device,Root,destination,total,TRUE,&dstLow,&dstHigh) ||
        (!Fill && (!WddmNativeDataBounds(Device,Root,source,total,FALSE,&srcLow,&srcHigh) ||
@@ -8811,6 +8917,12 @@ static NTSTATUS WddmBuildPagingBufferImpl(_In_ const HANDLE hAdapter, _In_ DXGKA
         if (status==STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER)
             InterlockedIncrement(&wddm->PagingInsufficientBuffer);
         return status;
+    }
+    if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT2) {
+        // ADL aperture mapping is not wired yet (MapAperture2Supported stays 0); fail closed rather
+        // than falling through to silent STATUS_SUCCESS with zero GART writes.
+        InterlockedIncrement(&wddm->PagingInnerFailures);
+        return STATUS_NOT_SUPPORTED;
     }
     if (wddm != NULL && pBuildPagingBuffer->Operation == DXGK_OPERATION_FILL) {
         ULONGLONG moved=0;

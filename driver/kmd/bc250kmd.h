@@ -490,6 +490,7 @@ typedef struct _BC250_DEVICE {
     // The VRAM carve-out, all zero unless the EnableVram gate was open at start (vram.c).
     BOOLEAN VramEnabled;
     BOOLEAN VramWriteEnabled;
+    BOOLEAN DmaRemappingCapable;        // latched in Bc250AddDevice from Device->Profile for pre-start IOMMU queries
     BOOLEAN DmaRemappingActive;         // TRUE only when an IOMMU DMA-remapping domain is active
     PHYSICAL_ADDRESS VramPhysical;      // system physical address of VRAM byte 0
     ULONGLONG VramLength;

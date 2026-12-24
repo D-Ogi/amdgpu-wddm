@@ -22,6 +22,7 @@ typedef void* PDEVICE_OBJECT;
 #define StageAddDevice 0
 #define StageStopEnter 1
 #define StageStopDone 2
+#define BC250_DISPLAY_BACKEND_NONE 0
 static LONG touches, allocations, frees, failAllocation, retained, checks, failures, stopCalls, bootMarks;
 static HANDLE releaseGate, enteredGate;
 static LONG connectorStopResult;
@@ -29,7 +30,8 @@ struct _BC250_DEVICE;
 typedef struct _BC250_DISPLAY_BRIDGE_OPS {
  void (*Stop)(struct _BC250_DEVICE* Device, void* Context);
 } BC250_DISPLAY_BRIDGE_OPS;
-typedef struct { int unused; } BC250_DEVICE_PROFILE;
+typedef struct { unsigned DmaRemappingCapable; } BC250_DEVICE_PROFILE;
+static int Bc250DeviceProfileDmaRemappingCapable(const BC250_DEVICE_PROFILE* row) { return (row && row->DmaRemappingCapable) ? 1 : 0; }
 typedef const wchar_t* PCWSTR;
 typedef struct _BC250_DEVICE {
  const BC250_DEVICE_PROFILE* Profile;
@@ -37,7 +39,10 @@ typedef struct _BC250_DEVICE {
  const BC250_DISPLAY_BRIDGE_OPS* DisplayBridgeOps;
  void* DisplayBridgeContext;
  int Rotation,Smu,Hwmon,GartLock,GfxPagingLock,GfxAccessLock,GfxAccessDrained,GfxRetireEvent,GfxAccessClosed,PspSessionLock,DcnScanoutLock;
- BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingActive;
+ BOOLEAN StopDone,GpuStopUnconfirmed,Started,InheritedSignalValid,SystemDisplayReady,PostDisplayStopAttempted,DmaRemappingCapable,DmaRemappingActive;
+ volatile LONG64 VidMmPteGen;
+ int DisplayBackend;
+ const void* DcnCaps;
  ULONG GpuCounterFreqKhz;
  void* PhoenixCaps;
  LONG PostDisplayStopStatus;
@@ -54,7 +59,7 @@ static NTSTATUS validateStatus;
 static LONG validateCalls;
 static NTSTATUS DriverStateValidateDevice(PDEVICE_OBJECT device) { (void)device; InterlockedIncrement(&validateCalls); return validateStatus; }
 /* device_admission.c has its own test (device_admission_test.c). Here its answer decides what AddDevice does next. */
-static const BC250_DEVICE_PROFILE admittedRow = {0};
+static BC250_DEVICE_PROFILE admittedRow = {0};
 static NTSTATUS admitStatus;
 static LONG admitCalls;
 static NTSTATUS DeviceAdmit(PDEVICE_OBJECT device, const BC250_DEVICE_PROFILE** row, PCWSTR* refusal)
@@ -210,6 +215,15 @@ int main(void) {
  CHECK(((BC250_DEVICE*)b)->StopDone && ((BC250_DEVICE*)b)->ConnectorBufferFreed);
  CHECK(AdapterOwnerIs(&pdoB));connectorStopResult=STATUS_SUCCESS;
  CHECK(Bc250RemoveDevice(b)==0);
+ // DmaRemappingCapable latches in Bc250AddDevice and persists across Bc250StopDevice while DmaRemappingActive clears.
+ admittedRow.DmaRemappingCapable=1u;
+ CHECK(Bc250AddDevice(&pdoB,&b)==0);
+ CHECK(((BC250_DEVICE*)b)->DmaRemappingCapable==TRUE && ((BC250_DEVICE*)b)->DmaRemappingActive==FALSE);
+ ((BC250_DEVICE*)b)->StopDone=FALSE; ((BC250_DEVICE*)b)->DmaRemappingActive=TRUE;
+ CHECK(Bc250StopDevice(b)==STATUS_SUCCESS);
+ CHECK(((BC250_DEVICE*)b)->DmaRemappingActive==FALSE && ((BC250_DEVICE*)b)->DmaRemappingCapable==TRUE);
+ CHECK(Bc250RemoveDevice(b)==0);
+ admittedRow.DmaRemappingCapable=0u;
  // Concurrent AddDevice: exactly one can initialize global state.
  start=CreateEventW(NULL,TRUE,FALSE,NULL); CHECK(start!=NULL);
  memset(racers,0,sizeof(racers)); racers[0].pdo=&pdoA;racers[1].pdo=&pdoB;
