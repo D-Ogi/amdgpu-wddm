@@ -123,6 +123,9 @@ HRESULT APIENTRY surface_map(HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) {
     m->VirtualAddress=BC250_HOSTED_VA_MIN; m->PagingFenceValue=5; return E_PENDING;
 }
 HRESULT APIENTRY surface_resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
+    check(r->hPagingQueue==7 && r->NumAllocations==1 && *r->AllocationList==31 &&
+          r->Flags.CantTrimFurther==1 && !r->Flags.MustSucceed && !r->Flags.Reserved &&
+          r->Flags.Value==1 && !r->PriorityList);
     if (failSurfaceResident) return E_OUTOFMEMORY;
     r->PagingFenceValue=9; return E_PENDING;
 }

@@ -39,7 +39,9 @@ HRESULT APIENTRY mapVa(HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) {
     m->VirtualAddress=mapVaAnswer; m->PagingFenceValue=5; return E_PENDING;
 }
 HRESULT APIENTRY resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
-    check(r->hPagingQueue==7 && r->NumAllocations==1 && *r->AllocationList==41);
+    check(r->hPagingQueue==7 && r->NumAllocations==1 && *r->AllocationList==41 &&
+          r->Flags.CantTrimFurther==1 && !r->Flags.MustSucceed && !r->Flags.Reserved &&
+          r->Flags.Value==1 && !r->PriorityList);
     if (rejectResident) return E_OUTOFMEMORY;
     if (immediateResident) { r->PagingFenceValue=UINT64_MAX; return S_OK; }
     r->PagingFenceValue=9; return E_PENDING;

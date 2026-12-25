@@ -175,8 +175,13 @@ HRESULT map_runtime_surface(RuntimeDevice &device,const SurfacePagingQueue &queu
     out.address=map.VirtualAddress; out.bytes=rounded; out.fence=map.PagingFenceValue;
     if (!bc250_hosted_va_in_window(out.address,rounded,BC250_HOSTED_VA_MIN,BC250_HOSTED_VA_MAX) ||
         (hr==E_PENDING && !out.fence)) return E_FAIL;
+    // CantTrimFurther: match the D3D12 shell (paging.h) and radv_wddm2 default ALLOW policy so
+    // MakeResident succeeds over the current dynamic budget instead of returning E_OUTOFMEMORY
+    // immediately (for example dwm.exe OpenResource on a 0.5 GiB carve-out). MustSucceed stays 0
+    // so exceeding the maximum budget still refuses cleanly with E_OUTOFMEMORY.
     D3DDDI_MAKERESIDENT resident{}; resident.hPagingQueue=queue.queue;
     resident.NumAllocations=1; resident.AllocationList=&allocation;
+    resident.Flags.CantTrimFurther=1;
     hr=device.KTCallbacks.pfnMakeResidentCb(device.hDevice,&resident);
     if (FAILED(hr) && hr!=E_PENDING) return hr; // Mapping retained for cleanup.
     // The output fence is defined only for E_PENDING. S_OK needs no new wait.
