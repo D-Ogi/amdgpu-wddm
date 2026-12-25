@@ -20,6 +20,9 @@
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 #include "inventory_report.h"
 #include "state_kernel.h"
+#ifdef AMDGPU_WDDM_PHOENIX_KMD
+#include "phoenix_kmd.h"
+#endif
 #endif
 #include "soc15_hw_ip.h"
 #define __maybe_unused                  // an attribute of GCC in the next header
@@ -346,6 +349,11 @@ NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device)
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
         if (capture) {
             status = Capture(Device, &Device->PciIdentity, table, size, attempt);
+#ifdef AMDGPU_WDDM_PHOENIX_KMD
+            if (status == STATUS_REQUEST_ABORTED && PhoenixKmdIsTargetProfile(Device)) {
+                status = PhoenixKmdCaptureInventory(Device, table, size);
+            }
+#endif
             break;
         }
 #endif

@@ -100,6 +100,16 @@ typedef struct FakeHost {
     bool      exact_clock_ns;
     bool      doorbell64_fault;
     bool      fault_on_sleep;
+    /* Round 3 H1 probe: capture IH ring & WB BOs to exercise real-IV DPC -> sdma_record_trap_irq. */
+    uint32_t *h1_ih_ring;
+    uint32_t  h1_ih_ring_mask;
+    uint32_t *h1_wb_bo;
+    bool      h1_sdma_trap_probe;
+    bool      h1_probe_ran;
+    bool      h1_ptrs_ok;
+    bool      h1_delayed_ok;
+    bool      h1_fresh_ok;
+    bool      h1_dup_ok;
 } FakeHost;
 
 static uint64_t g_test_tid = 1001ULL;
@@ -449,15 +459,108 @@ static void host_wreg32_m4(void *ctx, uint32_t dword_off, uint32_t val, uint32_t
     host_wreg32(ctx, dword_off, val, acc_flags);
 }
 
+static void h1_push_sdma_trap_iv(FakeHost *h, uint64_t ts48)
+{
+    uint32_t w = h->h1_wb_bo[0] & h->h1_ih_ring_mask;
+    uint32_t idx = w / 4u;
+    h->h1_ih_ring[idx + 0u] = NAGI_PHX_IH_CLIENTID_GFX | (NAGI_PHX_IRQSRC_SDMA_TRAP << 8);
+    h->h1_ih_ring[idx + 1u] = (uint32_t)(ts48 & 0xFFFFFFFFULL);
+    h->h1_ih_ring[idx + 2u] = (uint32_t)((ts48 >> 32) & 0xFFFFULL);
+    h->h1_ih_ring[idx + 3u] = 0u;
+    h->h1_ih_ring[idx + 4u] = 0u;
+    h->h1_ih_ring[idx + 5u] = 0u;
+    h->h1_ih_ring[idx + 6u] = 0u;
+    h->h1_ih_ring[idx + 7u] = 0u;
+    h->h1_wb_bo[0] = (w + 32u) & h->h1_ih_ring_mask;
+}
+
 static void host_wdoorbell64(void *ctx, uint32_t index, uint64_t val)
 {
     FakeHost *h = (FakeHost *)ctx;
-    (void)val;
     if (h) {
         h->doorbell64_writes++;
         h->last_doorbell64_index = index;
         if (h->doorbell64_fault && h->self_adapter) {
             (void)nagi_phx_report_host_fault(h->self_adapter, "host_wdoorbell64_fault", NAGI_PHX_ERR_IO);
+        }
+        if (h->h1_sdma_trap_probe && !h->h1_probe_ran && index == 0x200u &&
+            h->self_adapter && h->h1_ih_ring && h->h1_wb_bo) {
+            NagiPhxAdapter *a = h->self_adapter;
+            uint64_t r0 = 99ULL, w0 = 0ULL, r1 = 0ULL, w1 = 0ULL;
+            uint64_t wb_wptr_bytes = 0ULL;
+            NagiPhxSdmaCopyBoundary bnd;
+            NagiPhxIrqDrainStats dst;
+            int rc;
+
+            h->h1_probe_ran = true;
+
+            /* (a) DIRQL-safe readback before and after simulated SDMA hardware rptr advance. */
+            h->irql = NAGI_PHX_IRQL_DIRQL;
+            rc = nagi_phx_sdma_read_ring_ptrs(a, &r0, &w0);
+            h->irql = NAGI_PHX_IRQL_PASSIVE;
+            /* WB slot 4 (dw 32) = sring->rptr_cpu_addr; WB slot 5 (dw 40) = sring->wptr_cpu_addr. */
+            memcpy(&wb_wptr_bytes, &h->h1_wb_bo[40], sizeof(wb_wptr_bytes));
+            memcpy(&h->h1_wb_bo[32], &val, sizeof(val));
+            h->irql = NAGI_PHX_IRQL_DIRQL;
+            int rc1 = nagi_phx_sdma_read_ring_ptrs(a, &r1, &w1);
+            h->irql = NAGI_PHX_IRQL_PASSIVE;
+            h->h1_ptrs_ok = (rc == NAGI_PHX_OK && r0 == 0ULL && w0 == (val >> 2) && w0 > 0ULL &&
+                             wb_wptr_bytes == val &&
+                             rc1 == NAGI_PHX_OK && r1 == w0 && w1 == w0);
+
+            /* (b1) Delayed 48-bit IV timestamp (== min_iv_ts) -> sdma_trap_rejected++ & verify fails. */
+            memset(&bnd, 0, sizeof(bnd));
+            bnd.rptr = 0ULL;
+            bnd.wptr = 0ULL;
+            bnd.wb_val = 41u;
+            bnd.expected_wb_val = 42u;
+            bnd.min_iv_timestamp = 0x0000123400000100ULL;
+            if (nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK) {
+                h1_push_sdma_trap_iv(h, 0x0000123400000100ULL);
+                h->irql = NAGI_PHX_IRQL_DISPATCH;
+                rc = nagi_phx_irq_drain_dpc(a, 16u, &dst);
+                h->irql = NAGI_PHX_IRQL_PASSIVE;
+                h->h1_delayed_ok = (rc == NAGI_PHX_OK &&
+                                    dst.sdma_trap_count == 1u &&
+                                    dst.sdma_trap_recorded == 0u &&
+                                    dst.sdma_trap_rejected == 1u &&
+                                    nagi_phx_sdma_verify_copy_proof(a, 42u, r1, w1, dst.last_sdma_trap_gen + 1ULL) == NAGI_PHX_ERR_IO);
+            }
+
+            /* (b2) Fresh 48-bit IV timestamp (> min_iv_ts) -> sdma_trap_recorded++ & verify passes. */
+            (void)nagi_phx_sdma_reset_copy_boundary(a);
+            if (nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK) {
+                h1_push_sdma_trap_iv(h, 0x0000123400000200ULL);
+                h->irql = NAGI_PHX_IRQL_DISPATCH;
+                rc = nagi_phx_irq_drain_dpc(a, 16u, &dst);
+                h->irql = NAGI_PHX_IRQL_PASSIVE;
+                h->h1_fresh_ok = (rc == NAGI_PHX_OK &&
+                                  dst.sdma_trap_count == 1u &&
+                                  dst.sdma_trap_recorded == 1u &&
+                                  dst.sdma_trap_rejected == 0u &&
+                                  dst.last_sdma_trap_ts == 0x0000123400000200ULL &&
+                                  dst.last_sdma_trap_gen == (bnd.out_armed_gen + 1ULL) &&
+                                  nagi_phx_sdma_verify_copy_proof(a, 42u, r1, w1, dst.last_sdma_trap_gen) == NAGI_PHX_OK);
+            }
+
+            /* (b3) Two SDMA_TRAP IVs in one drain batch -> ambiguous_provenance (recorded==1, rejected==1). */
+            bnd.wb_val = 42u;
+            bnd.expected_wb_val = 43u;
+            bnd.min_iv_timestamp = 0x0000123400000200ULL;
+            if (nagi_phx_sdma_arm_copy_boundary(a, &bnd) == NAGI_PHX_OK) {
+                h1_push_sdma_trap_iv(h, 0x0000123400000300ULL);
+                h1_push_sdma_trap_iv(h, 0x0000123400000301ULL);
+                h->irql = NAGI_PHX_IRQL_DISPATCH;
+                rc = nagi_phx_irq_drain_dpc(a, 16u, &dst);
+                h->irql = NAGI_PHX_IRQL_PASSIVE;
+                h->h1_dup_ok = (rc == NAGI_PHX_OK &&
+                                dst.sdma_trap_count == 2u &&
+                                dst.sdma_trap_recorded == 1u &&
+                                dst.sdma_trap_rejected == 1u &&
+                                dst.last_sdma_trap_ts == 0x0000123400000300ULL &&
+                                nagi_phx_sdma_verify_copy_proof(a, 43u, r1, w1, dst.last_sdma_trap_gen) == NAGI_PHX_ERR_IO);
+                (void)nagi_phx_sdma_reset_copy_boundary(a);
+            }
         }
     }
 }
@@ -526,6 +629,12 @@ static int host_m4_alloc_dma_bo(void *ctx, uint64_t size, uint32_t align, uint32
     out_bo->in_system = true;
     h->dma_next_mc += sz + 4096ULL;
     h->dma_next_pa += sz + 4096ULL;
+    if (h->dma_alloc_count == 0u) {
+        h->h1_ih_ring = (uint32_t *)buf;
+        h->h1_ih_ring_mask = (uint32_t)(sz - 1ULL);
+    } else if (h->dma_alloc_count == 1u) {
+        h->h1_wb_bo = (uint32_t *)buf;
+    }
     h->dma_alloc_count++;
     return NAGI_PHX_OK;
 }
@@ -1969,6 +2078,42 @@ int main(void)
                "M4_NEG_COPY_ARM_REFUSED_ON_UNKNOWN_MSI");
         nagi_phx_adapter_destroy(a);
         a = NULL;
+
+        /* Round 3 H1: nagi_phx_sdma_read_ring_ptrs + real decoded 48-bit IH IV DPC -> sdma_record_trap_irq */
+        {
+            uint64_t rptr_uninit = 0ULL, wptr_uninit = 0ULL;
+            uint32_t out_wb_h1 = 0u;
+            make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+            init_host_ops(hostA, &opsA);
+            opsA.alloc_dma_bo = host_m4_alloc_dma_bo;
+            opsA.free_dma_bo = host_m4_free_dma_bo;
+            opsA.wdoorbell64 = host_wdoorbell64;
+            opsA.load_firmware = host_m4_load_firmware;
+            opsA.release_firmware = host_m4_release_firmware;
+            EXPECT(nagi_phx_sdma_read_ring_ptrs(NULL, &rptr_uninit, &wptr_uninit) == NAGI_PHX_ERR_INVALID,
+                   "M4_H1_NEG_READ_RING_PTRS_NULL_ADAPTER");
+            EXPECT(nagi_phx_adapter_create(&inv, &opsA, &a) == NAGI_PHX_OK &&
+                   nagi_phx_sdma_read_ring_ptrs(a, &rptr_uninit, &wptr_uninit) == NAGI_PHX_ERR_NOT_READY,
+                   "M4_H1_NEG_READ_RING_PTRS_UNINITIALIZED");
+            EXPECT(nagi_phx_ih_sw_init(a) == NAGI_PHX_OK, "M4_H1_IH_SW_INIT");
+            hostA->self_adapter = a;
+            hostA->h1_sdma_trap_probe = true;
+            EXPECT(nagi_phx_sdma_exercise_ib(a, 50u, true, false, &out_wb_h1) == NAGI_PHX_OK &&
+                   out_wb_h1 == 0xDEADBEEFu &&
+                   hostA->h1_probe_ran,
+                   "M4_H1_SDMA_EXERCISE_RAN_DPC_PROBE");
+            EXPECT(hostA->h1_ptrs_ok, "M4_H1_POS_READ_RING_PTRS_DIRQL_RPTR_WPTR");
+            EXPECT(hostA->h1_delayed_ok, "M4_H1_NEG_DPC_DELAYED_48BIT_IV_TS_REJECTED");
+            EXPECT(hostA->h1_fresh_ok, "M4_H1_POS_DPC_FRESH_48BIT_IV_TS_RECORDED_AND_VERIFIED");
+            EXPECT(hostA->h1_dup_ok, "M4_H1_NEG_DPC_TWO_SDMA_TRAPS_AMBIGUOUS_PROVENANCE");
+            EXPECT(nagi_phx_ih_sw_fini(a) == NAGI_PHX_OK, "M4_H1_IH_SW_FINI");
+            nagi_phx_adapter_destroy(a);
+            a = NULL;
+            EXPECT(hostA->dma_alloc_count == hostA->dma_free_count &&
+                   hostA->fw_load_count == hostA->fw_release_count &&
+                   hostA->alloc_count == hostA->free_count,
+                   "M4_H1_ZERO_LEAKS");
+        }
     }
 
     /* 9.3 Pre-create M4 memory proof (non-identity IOMMU DMA, distinct VRAM/MC base, overlaps, SDMA hole, DMU/VCN) */

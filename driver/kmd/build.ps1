@@ -39,7 +39,9 @@ param(
     [switch]$Lab,                   # Compatibility alias for -Flavour lab (-Lab:$false means release).
                                     # When both are explicit they must agree. Flavour alone controls the build.
     [string]$QualityWorkspace = '',
-    [string]$WddmLevel = ''         # lab flavour only: /DBC250_WDDM_LEVEL for a fixed bisection image, e.g. 0x2400
+    [string]$WddmLevel = '',        # lab flavour only: /DBC250_WDDM_LEVEL for a fixed bisection image, e.g. 0x2400
+    [string]$PhoenixLib = '',       # lab flavour only: path to nagi_phoenix.lib for M4/M5 Phoenix KMD integration
+    [switch]$PhoenixPackage         # lab flavour only: build sibling <Out>\package-phoenix with Phoenix INF + 11 blobs
 )
 
 $ErrorActionPreference = 'Stop'
@@ -124,6 +126,9 @@ function Write-UmdInf([string]$Source, [string]$Target) {
 $env:INCLUDE = ''; $env:LIB = ''
 . (Join-Path $here '..\..\tools\quality\kmd-build-context.ps1')
 $sources = @(Get-OrdinalBuildFiles (Join-Path $here '*.c'))
+if (-not $PhoenixLib) {
+    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c') })
+}
 # M4, M5: AMD's imported code and the shim it compiles against (ADR 0002). Same flags; the imports get the warning
 # disables documented in driver\amdgpu-import\PROVENANCE.md, from the build line, never by editing them.
 $repo = Split-Path (Split-Path $here)
@@ -171,6 +176,16 @@ if ($WddmLevel) {
     if ($Flavour -ne 'lab') { throw '-WddmLevel builds a lab bisection image; use -Flavour lab' }
     $clFlags += "/DBC250_WDDM_LEVEL=$WddmLevel"
     Write-Host "wddm level: $WddmLevel (lab bisection image)"
+}
+if ($PhoenixLib) {
+    if ($Flavour -ne 'lab') { throw '-PhoenixLib requires -Flavour lab (never linked into release builds)' }
+    if (-not (Test-Path -LiteralPath $PhoenixLib)) { throw "-PhoenixLib not found: $PhoenixLib" }
+    $clFlags += "/I$repo\driver\phoenix\include"
+    $clFlags += '/DAMDGPU_WDDM_PHOENIX_KMD=1'
+    Write-Host "phoenix kmd: linked with $PhoenixLib (lab flavour only)"
+}
+if ($PhoenixPackage -and $Flavour -ne 'lab') {
+    throw '-PhoenixPackage requires -Flavour lab'
 }
 Write-Host ("flavour: {0}" -f ($(if ($Flavour -eq 'lab') { 'LAB (raw diagnostic escapes compiled in, gated by test signing + LabDiagnostics)' } else { 'RELEASE (no raw diagnostic escapes)' })))
 # Emit the exact per-file commands for targeted static analysis and build auditing.
@@ -240,6 +255,7 @@ Invoke-Tool (Join-Path $bin 'link.exe') (@('/nologo', '/DRIVER', '/SUBSYSTEM:NAT
     'aux_klib.lib', 'displib.lib', 'ntoskrnl.lib', 'hal.lib', 'bufferoverflowfastfailk.lib', 'libcntpr.lib', 'ntstrsafe.lib', 'cng.lib',
     "/OUT:$pkg\bc250kmd.sys", "/PDB:$Out\bc250kmd.pdb", "/MAP:$Out\bc250kmd.map") +
     (Get-OrdinalBuildFiles "$obj\*.obj") +                  # fixed order: /OPT:ICF folds by input order
+    @($PhoenixLib | Where-Object { $_ }) +                  # optional lab-only isolated nagi_phoenix.lib
     @($res | Where-Object { $_ }))                          # the version resource, named here and never globbed
 Copy-Item "$pkg\bc250kmd.sys" (Join-Path $Out 'bc250kmd.unsigned.sys') -Force
 
@@ -316,6 +332,52 @@ if ($UmdStub) {
     Copy-Item "$pkg\bc250-lab-test.cer" $pkgUmd -Force
     Write-Host "umd package: $pkgUmd"
     Get-ChildItem $pkgUmd -File | ForEach-Object { '{0,9}  {1}' -f $_.Length, $_.Name }
+}
+
+if ($PhoenixPackage) {
+    $pkgPhx = Join-Path $Out 'package-phoenix'
+    if (Test-Path -LiteralPath $pkgPhx) { Remove-Item -LiteralPath $pkgPhx -Recurse -Force }
+    New-Item -ItemType Directory -Force $pkgPhx | Out-Null
+    Write-Host 'phoenix lab package'
+    Copy-Item "$pkg\bc250kmd.sys" $pkgPhx -Force
+    Copy-Item "$pkg\amdgpu-state.bin" $pkgPhx -Force
+    $phxPin = Get-Content (Join-Path $repo 'tools\firmware\phoenix.json') -Raw | ConvertFrom-Json
+    if ($phxPin.commit -cne $fwSource.commit) { throw 'Phoenix firmware pin and release pin differ' }
+    $phxFwPkg = [ordered]@{ delivery = 'driver-store-v1'; commit = $phxPin.commit; install_dir = '%13%'
+        files = @($phxPin.files) + @($fwSource.licence) }
+    Copy-DriverStoreFirmware -Firmware $phxFwPkg -FromDir $FirmwareDir -Destination $pkgPhx
+
+    # Build lab Phoenix INF from driver\phoenix\inf\bc250kmd_phoenix.inf matching the verified M3
+    # Service-key layout: AmdgpuStateCatalog on [Phoenix_PackageIdentity], and
+    # AddReg = AmdgpuStateDefaults, Phoenix_LabAccessRecord on [Phoenix_Service] (Services\bc250kmd)
+    # so DriverStateInit() and GuardLabReadAccessRecord() initialize cleanly on first DriverEntry.
+    # ApplyBoardGate() masks all BC-250 board defaults to 0 on Phoenix; EnableFullWddm = 2 stays
+    # active so Windows provides the WDDM 2.9 DXGKRNL_INTERFACE (DxgkCbAllocateAdl), while M4
+    # executes a bounded bring-up proof and returns planned-stop STATUS_REQUEST_ABORTED.
+    $phxInfSrc = Get-Content -LiteralPath (Join-Path $repo 'driver\phoenix\inf\bc250kmd_phoenix.inf') -Raw
+    $baseInf = Get-Content -LiteralPath (Join-Path $here 'bc250kmd.inf') -Raw
+    $defaultsMatch = [regex]::Match($baseInf, '(?ms)^\[AmdgpuStateDefaults\]\r?\n.*?(?=\r?\n\[|\z)')
+    if (-not $defaultsMatch.Success) { throw 'Could not extract [AmdgpuStateDefaults] from bc250kmd.inf' }
+    $defaultsBlock = $defaultsMatch.Value.TrimEnd()
+    $verStamp = if ($PackageVersion) { $PackageVersion -replace '-.*$', '' } else { '0.7.216.125' }
+    $labVer = if ($verStamp -match '^(\d+)\.(\d+\.\d+\.\d+)$') { "40.$($Matches[2])" } else { '40.7.216.125' }
+    $dateStr = (Get-Date).ToString('MM/dd/yyyy')
+    $phxInf = $phxInfSrc
+    $phxInf = [regex]::Replace($phxInf, '(?m)^DriverVer\s*=.*$', "DriverVer   = $dateStr,$labVer")
+    $phxInf = [regex]::Replace($phxInf, '(?m)^PackageProductVersion\s*=.*$', "PackageProductVersion = `"$verStamp`"")
+    $phxInf = $phxInf -replace '(?m)^(bc250kmd\.sys\s*=\s*1\r?\n)', "`$1amdgpu-state.bin = 1`r`n"
+    $phxInf = $phxInf -replace '(?m)^(bc250kmd\.sys\r?\n)', "`$1amdgpu-state.bin`r`n"
+    $phxInf = $phxInf -replace '(?m)^(HKR,,\s*NagiFamily,.*\r?\n)', "`$1HKR,, AmdgpuStateCatalog, 0x00000000, `"%13%\amdgpu-state.bin`"`r`n"
+    $phxInf = $phxInf -replace '(?m)^(ServiceBinary\s*=.*\r?\n)', "`$1AddReg         = AmdgpuStateDefaults, Phoenix_LabAccessRecord`r`n"
+    $labRecBlock = "[Phoenix_LabAccessRecord]`r`nHKR,Parameters\DefaultsV2,LabAccessRecord,0x00010001,1"
+    $phxInf = $phxInf.TrimEnd() + "`r`n`r`n" + $labRecBlock + "`r`n`r`n" + $defaultsBlock + "`r`n"
+    Set-Content -LiteralPath (Join-Path $pkgPhx 'bc250kmd_phoenix.inf') -Value $phxInf -Encoding utf8NoBOM -NoNewline
+
+    Invoke-Tool "$wdk\bin\$KitVersion\x86\Inf2Cat.exe" @("/driver:$pkgPhx", '/os:10_X64')
+    Invoke-Tool $signtool @('sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint, "$pkgPhx\bc250kmd_phoenix.cat")
+    Copy-Item "$pkg\bc250-lab-test.cer" $pkgPhx -Force
+    Write-Host "phoenix lab package: $pkgPhx"
+    Get-ChildItem $pkgPhx -File | ForEach-Object { '{0,9}  {1}' -f $_.Length, $_.Name }
 }
 
 # The driver both packages install, so that "same binary" is a hash and not a claim.

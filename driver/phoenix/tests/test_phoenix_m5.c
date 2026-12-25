@@ -55,7 +55,10 @@
 #define REG_NBIO_RCC_STRAP0             0x0015u /* NBIO base 2 (0xD20) */
 #define REG_NBIO_SELFRING_CNTL          0x00F5u /* NBIO base 2 (0xD20) */
 #define REG_NBIO_GPU_HDP_FLUSH_REQ      0x0106u /* NBIO base 2 (0xD20) */
-#define REG_NBIO_PCIE_MST_CTRL_3        0x4201C6u /* NBIO base 5 (0x28000) -> PCIe indirect */
+#define REG_NBIO_BIF_BX1_INTERRUPT_CNTL  0x008E11u /* NBIO base 5 (0x4040000 on real Legion Go) */
+#define REG_NBIO_BIF_BX1_INTERRUPT_CNTL2 0x008E12u /* NBIO base 5 (0x4040000 on real Legion Go) */
+#define REG_NBIO_BIF_BX1_BIF_FB_EN       0x008E20u /* NBIO base 5 (0x4040000 on real Legion Go) */
+#define REG_NBIO_PCIE_MST_CTRL_3        0x4201C6u /* NBIO base 5 -> PCIe indirect */
 
 /* SMU 13.0.4 PPSMC message IDs. */
 #define PPSMC_MSG_PREPARE_MP1_UNLOAD    0x0Cu
@@ -174,6 +177,15 @@ typedef struct M5Host {
     uint32_t  pcie_reads;
     uint32_t  pcie_writes;
     bool      saw_pcie_mst_ctrl3_write;
+    uint32_t  pcie_fb_en_writes;
+    uint32_t  pcie_fb_en_last_val;
+    bool      saw_pcie_fb_en_enable;
+    bool      saw_pcie_fb_en_disable;
+    uint32_t  pcie_ih_cntl_reads;
+    uint32_t  pcie_ih_cntl_writes;
+    uint32_t  pcie_ih_cntl_val;
+    uint32_t  pcie_ih_cntl2_writes;
+    uint32_t  pcie_ih_cntl2_val;
     bool      saw_selfring_enable;
     bool      saw_selfring_disable;
     uint32_t  doorbell64_writes;
@@ -848,19 +860,35 @@ static uint32_t m5_pcie_rreg32(void *ctx, uint32_t reg_addr)
     M5Host *h = (M5Host *)ctx;
     if (h) {
         h->pcie_reads++;
+        if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_INTERRUPT_CNTL) << 2)) {
+            h->pcie_ih_cntl_reads++;
+            return h->pcie_ih_cntl_val;
+        }
     }
-    (void)reg_addr;
     return 0u;
 }
 
 static void m5_pcie_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
 {
     M5Host *h = (M5Host *)ctx;
-    (void)val;
     if (h) {
         h->pcie_writes++;
         if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_MST_CTRL_3) << 2)) {
             h->saw_pcie_mst_ctrl3_write = true;
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_BIF_FB_EN) << 2)) {
+            h->pcie_fb_en_writes++;
+            h->pcie_fb_en_last_val = val;
+            if (val != 0u) {
+                h->saw_pcie_fb_en_enable = true;
+            } else {
+                h->saw_pcie_fb_en_disable = true;
+            }
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_INTERRUPT_CNTL) << 2)) {
+            h->pcie_ih_cntl_writes++;
+            h->pcie_ih_cntl_val = val;
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_INTERRUPT_CNTL2) << 2)) {
+            h->pcie_ih_cntl2_writes++;
+            h->pcie_ih_cntl2_val = val;
         }
     }
 }
@@ -2519,6 +2547,112 @@ static void test_m5_two_concurrent_adapters(void)
     }
 }
 
+/* ---- Test 7: Real Legion Go 512 KiB BAR5 & Real Silicon IP Discovery Bases (NBIF.bases[5] == 0x4040000) ---- */
+static void test_m5_real_legion_go_512k_bar5_nbio_smn(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxAcquireJournal j;
+    int rc;
+
+    /* Exact Lenovo Legion Go (1002:15BF rev 04) measured IP discovery bases. */
+    static const uint32_t gc_b[3]     = { 0x00001260u, 0x0000A000u, 0x02402C00u };
+    static const uint32_t mm_b[3]     = { 0x00013200u, 0x0001A000u, 0x02408800u };
+    static const uint32_t hdp_b[2]    = { 0x00000F20u, 0x0240A400u };
+    static const uint32_t nbio_b[6]   = { 0x00000000u, 0x00000014u, 0x00000D20u,
+                                          0x00010400u, 0x0241B000u, 0x04040000u };
+    static const uint32_t oss_b[2]    = { 0x000010A0u, 0x0240A000u };
+    static const uint32_t sdma_b[3]   = { 0x00001260u, 0x0000A000u, 0x02402C00u };
+    static const uint32_t mp0_b[6]    = { 0x00004000u, 0x00016000u, 0x00DC0000u,
+                                          0x00E00000u, 0x00E40000u, 0x0243FC00u };
+    static const uint32_t mp1_b[6]    = { 0x00004000u, 0x00016000u, 0x00DC0000u,
+                                          0x00E00000u, 0x00E40000u, 0x0243FC00u };
+    static const uint32_t smuio_b[4]  = { 0x00016800u, 0x00016A00u, 0x00440000u, 0x02401000u };
+    static const uint32_t athub_b[3]  = { 0x00000C00u, 0x00013300u, 0x02408C00u };
+    static const uint32_t dmu_b[5]    = { 0x00000012u, 0x000000C0u, 0x000034C0u,
+                                          0x00009000u, 0x02403C00u };
+    static const uint32_t vcn_b[2]    = { 0x00007800u, 0x00007E00u };
+
+    init_m5_host(h, &ops, 95u, 0u);
+    /* Override M5Host block base shortcuts to match real Legion Go silicon. */
+    h->gc_base0    = gc_b[0];
+    h->gc_base1    = gc_b[1];
+    h->mmhub_base1 = mm_b[1];
+    h->nbio_base2  = nbio_b[2];
+    h->nbio_base5  = nbio_b[5];
+    h->mp0_base0   = mp0_b[1]; /* MP0 base 1 (0x16000) */
+    h->mp1_base1   = mp1_b[1]; /* MP1 base 1 (0x16000) */
+
+    /* Re-seed live hardware register state at the real Legion Go offsets. */
+    h->regs[h->gc_base0 + REG_GC_GB_ADDR_CONFIG] = 0x00000242u;
+    h->regs[h->gc_base1 + REG_GC_RLC_CNTL] = 0x00000001u;
+    h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u;
+    h->regs[h->nbio_base2 + REG_NBIO_RCC_STRAP0] = (2u << 24);
+    h->regs[h->gc_base0 + REG_GC_VM_FAULT_STATUS] = 0x0000A5A5u;
+    h->regs[h->mmhub_base1 + REG_MMHUB_VM_FAULT_STATUS] = 0x00005A5Au;
+    /* Seed INTERRUPT_CNTL with IH_DUMMY_RD_OVERRIDE(bit0) | IH_REQ_NONSNOOP_EN(bit3) set
+     * so we prove nbio_v7_7_ih_control() read-modify-writes it via SMN PCIE indirect. */
+    h->pcie_ih_cntl_val = 0x0000A509u;
+
+    make_m5_inventory(&inv, 0u);
+    inv.ip_row_count = 0u;
+    memset(inv.ip_rows, 0, sizeof(inv.ip_rows));
+    add_ip_row(&inv, NAGI_PHX_HWID_GC,     NAGI_PHX_IP_VER(11, 0, 1), 3u, gc_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_MMHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, mm_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_HDP,    NAGI_PHX_IP_VER(5, 2, 1),  2u, hdp_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_NBIF,   NAGI_PHX_IP_VER(7, 7, 0),  6u, nbio_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_OSSSYS, NAGI_PHX_IP_VER(6, 0, 1),  2u, oss_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_SDMA0,  NAGI_PHX_IP_VER(6, 0, 1),  3u, sdma_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_MP0,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp0_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_MP1,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp1_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_SMUIO,  NAGI_PHX_IP_VER(13, 0, 7), 4u, smuio_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_ATHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, athub_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_DMU,    NAGI_PHX_IP_VER(3, 1, 4),  5u, dmu_b);
+    add_ip_row(&inv, NAGI_PHX_HWID_VCN,    NAGI_PHX_IP_VER(4, 0, 2),  2u, vcn_b);
+
+    /* Real Legion Go 512 KiB BAR5 (0x80000 bytes = 0x20000 dwords). */
+    inv.bar5_mmio_len = 0x00080000ULL;
+
+    rc = nagi_phx_adapter_create(&inv, &ops, &a);
+    EXPECT(rc == NAGI_PHX_OK && a != NULL, "M5_LEGION512K_CREATE");
+
+    h->self_adapter = a;
+    rc = nagi_phx_order_start(a);
+    EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M5_LEGION512K_ORDER_START_ZERO_TRAPS");
+    EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+           j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+           j.failed_step == -1,
+           "M5_LEGION512K_ALL_11_STEPS_ACQUIRED");
+
+    /* Prove NBIF.bases[5] == 0x4040000 registers routed cleanly through pcie_rreg32/pcie_wreg32! */
+    EXPECT(h->saw_pcie_fb_en_enable && h->pcie_fb_en_writes >= 1u && h->pcie_fb_en_last_val == 0x3u,
+           "M5_LEGION512K_BIF_FB_EN_ENABLED_VIA_SMN_PCIE");
+    EXPECT(h->pcie_ih_cntl2_writes >= 1u &&
+           h->pcie_ih_cntl2_val == (uint32_t)(inv.dummy_page_pa >> 8),
+           "M5_LEGION512K_IH_CNTL2_WRITTEN_VIA_SMN_PCIE");
+    EXPECT(h->pcie_ih_cntl_reads >= 1u &&
+           h->pcie_ih_cntl_writes >= 1u &&
+           h->pcie_ih_cntl_val == 0x0000A500u,
+           "M5_LEGION512K_IH_CNTL_RMW_VIA_SMN_PCIE");
+    EXPECT(h->saw_pcie_mst_ctrl3_write, "M5_LEGION512K_MST_CTRL3_VIA_SMN_PCIE");
+
+    /* Order stop must disable BIF_FB_EN via SMN PCIE with 0 traps & clean reverse unwind. */
+    rc = nagi_phx_order_stop(a);
+    EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M5_LEGION512K_ORDER_STOP_ZERO_TRAPS");
+    EXPECT(h->saw_pcie_fb_en_disable && h->pcie_fb_en_last_val == 0u,
+           "M5_LEGION512K_BIF_FB_EN_DISABLED_VIA_SMN_PCIE");
+    EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+           check_reverse_disjoint_journal(&j) &&
+           j.unwind_failed_mask == 0u,
+           "M5_LEGION512K_CLEAN_REVERSE_UNWIND");
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "M5_LEGION512K_ZERO_HOST_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -2527,6 +2661,7 @@ int main(void)
     test_m5_d3_zero_mmio_and_idempotent();
     test_m5_two_concurrent_adapters();
     test_m5_safety_hardening_suite();
+    test_m5_real_legion_go_512k_bar5_nbio_smn();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

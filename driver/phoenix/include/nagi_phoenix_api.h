@@ -575,6 +575,10 @@ typedef struct NagiPhxIrqDrainStats {
     uint32_t mmhub_vm_fault_count;
     uint32_t df_fault_count;
     uint32_t unhandled_count;
+    uint32_t sdma_trap_recorded;
+    uint32_t sdma_trap_rejected;
+    uint64_t last_sdma_trap_gen;
+    uint64_t last_sdma_trap_ts;
 } NagiPhxIrqDrainStats;
 
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
@@ -633,6 +637,9 @@ int    nagi_phx_sdma_verify_copy_proof(NagiPhxAdapter *adapter,
                                        uint64_t observed_rptr,
                                        uint64_t expected_wptr,
                                        uint64_t observed_irq_gen);
+int    nagi_phx_sdma_read_ring_ptrs(const NagiPhxAdapter *adapter,
+                                    uint64_t *out_rptr,
+                                    uint64_t *out_wptr);
 int    nagi_phx_sdma_reset_copy_boundary(NagiPhxAdapter *adapter);
 
 /* ---- 5b. M4 Dual-IH, SDMA IB Quarantine & Microcode Bring-Up Helpers (PASSIVE_LEVEL) ---- */

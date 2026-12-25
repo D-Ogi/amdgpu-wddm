@@ -1137,6 +1137,7 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
         }
     }
 
+    adev->rmmio_size = (resource_size_t)inv->bar5_mmio_len;
     adev->rmmio_remap.reg_offset = (u32)inv->rmmio_remap_offset;
     /* Linux v7.3 amdgpu_gmc_noretry_set(): GC >= 10.1.0 disables XNACK retry fault storms (noretry = 1). */
     adev->gmc.noretry = 1;

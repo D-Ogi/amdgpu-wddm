@@ -1,11 +1,33 @@
 # Reason: ADR 0022: NBIO 7.7 registers at SMN apertures beyond Phoenix's
 # 512 KiB BAR5 (regGDC0_BIF_IH_DOORBELL_RANGE = 0x4f0af2 at base 3, regBIF0_PCIE_MST_CTRL_3
-# = 0x4201c6 at base 5, and regRCC_DEV0_EPF5_STRAP4 = 0xd284 at base 5) must NOT rely on
-# DIRQL-callable amdgpu_device_rreg/wreg silently redirecting OOB offsets to PCIE indirect.
-# Route them explicitly through DISPATCH/PASSIVE-gated RREG32_PCIE / WREG32_PCIE helpers!
+# = 0x4201c6 at base 5, regRCC_DEV0_EPF5_STRAP4 = 0xd284 at base 5, and on real 512 KiB BAR5
+# Phoenix APUs where NBIF.bases[5] == 0x4040000: regBIF_BX1_BIF_FB_EN = 0x8e20,
+# regBIF_BX1_INTERRUPT_CNTL = 0x8e11, and regBIF_BX1_INTERRUPT_CNTL2 = 0x8e12 at base 5)
+# must NOT rely on DIRQL-callable amdgpu_device_rreg/wreg silently redirecting OOB offsets
+# to PCIE indirect. Route them explicitly through DISPATCH/PASSIVE-gated RREG32_PCIE /
+# WREG32_PCIE helpers (checking ((u64)reg << 2) < adev->rmmio_size for BASE_IDX=5 init/fini)!
 --- a/drivers/gpu/drm/amd/amdgpu/nbio_v7_7.c
 +++ b/drivers/gpu/drm/amd/amdgpu/nbio_v7_7.c
-@@ -145,8 +145,8 @@
+@@ -49,9 +49,12 @@
+ static void nbio_v7_7_mc_access_enable(struct amdgpu_device *adev, bool enable)
+ {
+-	if (enable)
+-		WREG32_SOC15(NBIO, 0, regBIF_BX1_BIF_FB_EN,
+-			BIF_BX1_BIF_FB_EN__FB_READ_EN_MASK |
+-			BIF_BX1_BIF_FB_EN__FB_WRITE_EN_MASK);
+-	else
+-		WREG32_SOC15(NBIO, 0, regBIF_BX1_BIF_FB_EN, 0);
++	u32 reg = SOC15_REG_OFFSET(NBIO, 0, regBIF_BX1_BIF_FB_EN);
++	u32 val = enable ? (BIF_BX1_BIF_FB_EN__FB_READ_EN_MASK |
++			    BIF_BX1_BIF_FB_EN__FB_WRITE_EN_MASK) : 0;
++
++	/* Nagi ADR 0022 patch: route BASE_IDX=5 above BAR5 via SMN PCIE indirect. */
++	if (((u64)reg << 2) < adev->rmmio_size)
++		WREG32(reg, val);
++	else
++		WREG32_PCIE(reg << 2, val);
+ }
+@@ -145,8 +148,8 @@
  static void nbio_v7_7_ih_doorbell_range(struct amdgpu_device *adev,
  					bool use_doorbell, int doorbell_index)
  {
@@ -16,7 +38,7 @@
  
  	if (use_doorbell) {
  		ih_doorbell_range = REG_SET_FIELD(ih_doorbell_range,
-@@ -161,8 +161,8 @@
+@@ -161,29 +164,39 @@
  						  0);
  	}
  
@@ -27,7 +49,42 @@
  }
  
  static void nbio_v7_7_ih_control(struct amdgpu_device *adev)
-@@ -237,19 +237,20 @@
+ {
+ 	u32 interrupt_cntl;
++	u32 reg_cntl2 = SOC15_REG_OFFSET(NBIO, 0, regBIF_BX1_INTERRUPT_CNTL2);
++	u32 reg_cntl = SOC15_REG_OFFSET(NBIO, 0, regBIF_BX1_INTERRUPT_CNTL);
+ 
+ 	/* setup interrupt control */
+-	WREG32_SOC15(NBIO, 0, regBIF_BX1_INTERRUPT_CNTL2,
+-		     adev->dummy_page_addr >> 8);
++	if (((u64)reg_cntl2 << 2) < adev->rmmio_size)
++		WREG32(reg_cntl2, adev->dummy_page_addr >> 8);
++	else
++		WREG32_PCIE(reg_cntl2 << 2, adev->dummy_page_addr >> 8);
+ 
+-	interrupt_cntl = RREG32_SOC15(NBIO, 0, regBIF_BX1_INTERRUPT_CNTL);
++	if (((u64)reg_cntl << 2) < adev->rmmio_size)
++		interrupt_cntl = RREG32(reg_cntl);
++	else
++		interrupt_cntl = RREG32_PCIE(reg_cntl << 2);
+ 	/*
+ 	 * INTERRUPT_CNTL__IH_DUMMY_RD_OVERRIDE_MASK=0 - dummy read disabled with msi, enabled without msi
+ 	 * INTERRUPT_CNTL__IH_DUMMY_RD_OVERRIDE_MASK=1 - dummy read controlled by IH_DUMMY_RD_EN
+ 	 */
+ 	interrupt_cntl = REG_SET_FIELD(interrupt_cntl, BIF_BX1_INTERRUPT_CNTL,
+ 				       IH_DUMMY_RD_OVERRIDE, 0);
+ 
+ 	/* INTERRUPT_CNTL__IH_REQ_NONSNOOP_EN_MASK=1 if ring is in non-cacheable memory, e.g., vram */
+ 	interrupt_cntl = REG_SET_FIELD(interrupt_cntl, BIF_BX1_INTERRUPT_CNTL,
+ 				       IH_REQ_NONSNOOP_EN, 0);
+ 
+-	WREG32_SOC15(NBIO, 0, regBIF_BX1_INTERRUPT_CNTL, interrupt_cntl);
++	if (((u64)reg_cntl << 2) < adev->rmmio_size)
++		WREG32(reg_cntl, interrupt_cntl);
++	else
++		WREG32_PCIE(reg_cntl << 2, interrupt_cntl);
+ }
+@@ -237,19 +250,20 @@
  {
  	uint32_t def, data;
  

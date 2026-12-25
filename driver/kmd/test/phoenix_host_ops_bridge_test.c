@@ -668,6 +668,177 @@ static void test_dma_bo_validate_and_quarantine_ledger(void)
     CHECK(Bc250PhxHostBoLedgerReleaseAll(&ledger, batch, 1u, &freedCnt, &freedCnt, &remLive) == BC250_PHX_HOST_ERR_INVALID);
 }
 
+static void test_bar5_and_smn_allowlists(void)
+{
+    NagiPhxInventory mockInv;
+    NagiPhxInventory legionInv;
+    NagiPhxInventory zeroB5Inv;
+    const uint64_t bar5Mock = 0x100000ULL;    /* 1 MiB (0x40000 dwords) */
+    const uint64_t bar5Legion = 0x80000ULL;   /* 512 KiB (0x20000 dwords) */
+
+    /* 1. Mock inventory with NBIF.bases[5] = 0x28000 inside 1 MiB BAR5. */
+    memset(&mockInv, 0, sizeof(mockInv));
+    mockInv.rmmio_remap_offset = 0x4000ULL; /* dword 0x1000 */
+    mockInv.ip_row_count = 5u;
+
+    mockInv.ip_rows[0].hw_id = NAGI_PHX_HWID_NBIF;
+    mockInv.ip_rows[0].harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    mockInv.ip_rows[0].base_count = 6u;
+    mockInv.ip_rows[0].bases[0] = 0x00000000u;
+    mockInv.ip_rows[0].bases[1] = 0x00000014u;
+    mockInv.ip_rows[0].bases[2] = 0x00000D20u;
+    mockInv.ip_rows[0].bases[3] = 0x00010400u;
+    mockInv.ip_rows[0].bases[4] = 0x00024180u;
+    mockInv.ip_rows[0].bases[5] = 0x00028000u;
+
+    mockInv.ip_rows[1].hw_id = NAGI_PHX_HWID_DMU;
+    mockInv.ip_rows[1].harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    mockInv.ip_rows[1].base_count = 5u;
+    mockInv.ip_rows[1].bases[0] = 0x00000012u;
+    mockInv.ip_rows[1].bases[1] = 0x000000C0u;
+    mockInv.ip_rows[1].bases[2] = 0x000034C0u;
+    mockInv.ip_rows[1].bases[3] = 0x00009000u;
+    mockInv.ip_rows[1].bases[4] = 0x0002403Cu;
+
+    mockInv.ip_rows[2].hw_id = NAGI_PHX_HWID_VCN;
+    mockInv.ip_rows[2].harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    mockInv.ip_rows[2].base_count = 2u;
+    mockInv.ip_rows[2].bases[0] = 0x00007800u;
+    mockInv.ip_rows[2].bases[1] = 0x00007E00u;
+
+    mockInv.ip_rows[3].hw_id = NAGI_PHX_HWID_GC;
+    mockInv.ip_rows[3].harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    mockInv.ip_rows[3].base_count = 2u;
+    mockInv.ip_rows[3].bases[0] = 0x00001260u;
+    mockInv.ip_rows[3].bases[1] = 0x0000A000u;
+
+    mockInv.ip_rows[4].hw_id = NAGI_PHX_HWID_MP0;
+    mockInv.ip_rows[4].harvest = (uint8_t)NAGI_PHX_HARVEST_PRESENT;
+    mockInv.ip_rows[4].base_count = 2u;
+    mockInv.ip_rows[4].bases[0] = 0x00015000u;
+    mockInv.ip_rows[4].bases[1] = 0x00E00000u; /* High-SMN segment */
+
+    /* NULL / OOB fail closed. */
+    CHECK(Bc250PhxHostAllowBar5Offset(0, bar5Mock, 0x34C0u, 0x14u, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, 0ULL, 0x34C0u, 0x14u, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x40000u, 0) == 0);
+
+    /* H1: NBIF seg1 span is 0x80u: +0x7F accepted (read & write), +0x80 rejected. */
+    CHECK(Bc250PhxHostBar5SegmentSpan(NAGI_PHX_HWID_NBIF, 1u, 0) == 0x80u);
+    CHECK(Bc250PhxHostBar5SegmentSpan(NAGI_PHX_HWID_NBIF, 1u, 1) == 0x80u);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x14u + 0x7Fu, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x14u + 0x7Fu, 1) == 1);
+    /* Offset 0x14 + 0x80 = 0x94 is outside NBIF seg1 (0x14..0x93) and outside DMU seg1 (0xC0..).
+     * Verify write is rejected (and read is rejected because DMU seg0 is 0x12..0x2011; check on
+     * an inventory without DMU seg0 to prove NBIF seg1 strictly ends at +0x7F for reads too). */
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x14u + 0x80u, 1) == 0);
+    {
+        NagiPhxInventory nbifOnly;
+        memset(&nbifOnly, 0, sizeof(nbifOnly));
+        nbifOnly.ip_row_count = 1u;
+        nbifOnly.ip_rows[0] = mockInv.ip_rows[0];
+        CHECK(Bc250PhxHostAllowBar5Offset(&nbifOnly, bar5Mock, 0u, 0x14u + 0x7Fu, 0) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&nbifOnly, bar5Mock, 0u, 0x14u + 0x80u, 0) == 0);
+        CHECK(Bc250PhxHostAllowBar5Offset(&nbifOnly, bar5Mock, 0u, 0x14u + 0x80u, 1) == 0);
+    }
+
+    /* C1: NBIF seg5 BIF_BX1 sub-window [base5 + 0x8E00, base5 + 0x8F00) accepted while
+     * gap [base5 + 0x1000, base5 + 0x8DFF] and [base5 + 0x8F00..] are rejected! */
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x0FFFu, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x1000u, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x1000u, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8DFFu, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8DFFu, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E00u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E11u, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E11u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E12u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E20u, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8E20u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8EFFu, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8F00u, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x28000u + 0x8F00u, 1) == 0);
+
+    /* Remapped HDP flush window [0x1000, 0x1002) allowed for read & write; +2 denied. */
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x1000u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x1001u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x1002u, 1) == 0);
+
+    /* DMU seg2/seg3 and VCN writes rejected while reads allowed. */
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x34C0u + 0x0AFFu, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x9000u, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x9000u, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7800u, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7800u, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7E00u + 0x5FFu, 0) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7E00u + 0x5FFu, 1) == 0);
+
+    /* Unowned BAR5 space rejected for both read and write. */
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x38000u, 0) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x38000u, 1) == 0);
+
+    /* SMN allowlist on mockInv: NBIF seg3 doorbell ranges (byte-addressed <<2 and RSMU dword). */
+    CHECK(Bc250PhxHostAllowSmnAddr(0, (0x10400u + 0x4F0AF2u) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0u, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0u, 1) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, ((0x10400u + 0x4F0AF2u) << 2) + 1u, 0) == 0); /* unaligned */
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, (0x10400u + 0x4F0AF2u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, (0x10400u + 0x4F0AF3u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, (0x10400u + 0x4F0AFBu) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x10400u + 0x4F0AF2u, 1) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x10400u + 0x4F0AF3u, 1) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x10400u + 0x4F0AFBu, 1) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x10400u + 0x4F09FFu, 1) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x10400u + 0x4F0C00u, 1) == 0);
+
+    /* High-SMN segment (>= 0x100000) admitted within +0x40000, rejected past +0x40000. */
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, 0x00E00010u << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, (0x00E00000u + 0x3FFFFu) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&mockInv, (0x00E00000u + 0x40000u) << 2, 0) == 0);
+
+    /* 2. Real Legion Go 512 KiB BAR5 layout with NBIF.bases[5] = 0x4040000 (SMN-only). */
+    legionInv = mockInv;
+    legionInv.ip_rows[0].bases[5] = 0x04040000u;
+
+    /* BAR5 skips bases[5] = 0x4040000 (>= 512 KiB), while SMN admits BIF_BX1, STRAP4, BIF0_PCIE. */
+    CHECK(Bc250PhxHostAllowBar5Offset(&legionInv, bar5Legion, 0x34C0u, 0x14u + 0x7Fu, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&legionInv, bar5Legion, 0x34C0u, 0x04040000u + 0x8E20u, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x8E11u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x8E12u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x8E20u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0xD284u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x4201C6u) << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x1000u) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x8DFFu) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x8F00u) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0xD1FFu) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0xD300u) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, (0x04040000u + 0x420300u) << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&legionInv, 0x09000000u << 2, 0) == 0);
+
+    /* 3. NBIF.bases[5] == 0: SMN 0x8E20, 0xD284, 0x4201C6 accepted while 0x1000 rejected;
+     * BAR5 BIF_BX1 [0x8E00, 0x8F00) accepted while 0x8DFF rejected. */
+    zeroB5Inv = mockInv;
+    zeroB5Inv.ip_rows[0].bases[5] = 0u;
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x8E11u << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x8E20u << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0xD284u << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x4201C6u << 2, 0) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x1000u << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x8E20u, 1) == 1);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x1000u, 1) == 0);
+    CHECK(Bc250PhxHostAllowBar5Offset(&zeroB5Inv, bar5Legion, 0x34C0u, 0x8E20u, 1) == 1);
+    CHECK(Bc250PhxHostAllowBar5Offset(&zeroB5Inv, bar5Legion, 0x34C0u, 0x8DFFu, 1) == 0);
+
+    /* Harvested NBIF row must NOT admit BAR5 or SMN. */
+    zeroB5Inv.ip_rows[0].harvest = (uint8_t)NAGI_PHX_HARVEST_HARVESTED;
+    CHECK(Bc250PhxHostAllowBar5Offset(&zeroB5Inv, bar5Legion, 0x34C0u, 0x8E20u, 1) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x8E20u << 2, 0) == 0);
+    CHECK(Bc250PhxHostAllowSmnAddr(&zeroB5Inv, 0x10400u + 0x4F0AFBu, 1) == 0);
+}
+
 int main(void)
 {
     test_error_mapping();
@@ -675,6 +846,7 @@ int main(void)
     test_adapter_health();
     test_host_ops_validate();
     test_mmio_and_doorbell_bounds();
+    test_bar5_and_smn_allowlists();
     test_fw_allowlist();
     test_dma_bo_validate_and_quarantine_ledger();
 

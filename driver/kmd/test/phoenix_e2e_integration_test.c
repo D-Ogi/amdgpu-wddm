@@ -152,6 +152,7 @@ typedef struct _E2E_HOST {
     uint32_t                NbioBase2;
     uint32_t                Mp0Base1;
     uint32_t                Mp1Base1;
+    uint32_t                DmuSeg2Dw;
 
     NagiPhxInventory        Inv;
     BC250_PHX_HOST_BO_LEDGER BoLedger;
@@ -170,11 +171,13 @@ typedef struct _E2E_HOST {
     uint32_t                MmioReads;
     uint32_t                MmioWrites;
     uint32_t                GcMmioAccesses;
+    uint32_t                SmnAccesses;
     uint32_t                Doorbell64Writes;
     uint32_t                TrapCalls;
     int                     LastTrapErr;
 
     uint32_t                Bar5Violations;
+    uint32_t                SmnViolations;
     uint32_t                DoorbellViolations;
     uint32_t                FwAllowlistViolations;
     uint32_t                BoLedgerViolations;
@@ -659,11 +662,19 @@ static bool
 E2eAllowMmio(void *ctx, uint32_t dwordOff, bool isWrite)
 {
     E2E_HOST *h = (E2E_HOST *)ctx;
-    (void)isWrite;
     if (!h) {
         return false;
     }
-    return Bc250PhxHostMmioBoundsValid(h->Inv.bar5_mmio_len, dwordOff) ? true : false;
+    if (!Bc250PhxHostAllowBar5Offset(&h->Inv,
+                                     h->Inv.bar5_mmio_len,
+                                     h->DmuSeg2Dw,
+                                     dwordOff,
+                                     isWrite ? 1 : 0))
+    {
+        h->Bar5Violations++;
+        return false;
+    }
+    return true;
 }
 
 static int
@@ -687,7 +698,7 @@ E2eRreg32(void *ctx, uint32_t dwordOff, uint32_t accFlags)
     if (!h) {
         return 0xFFFFFFFFu;
     }
-    if (!Bc250PhxHostMmioBoundsValid(h->Inv.bar5_mmio_len, dwordOff)) {
+    if (!Bc250PhxHostAllowBar5Offset(&h->Inv, h->Inv.bar5_mmio_len, h->DmuSeg2Dw, dwordOff, 0)) {
         h->Bar5Violations++;
         return 0xFFFFFFFFu;
     }
@@ -738,7 +749,7 @@ E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
     if (!h) {
         return;
     }
-    if (!Bc250PhxHostMmioBoundsValid(h->Inv.bar5_mmio_len, dwordOff)) {
+    if (!Bc250PhxHostAllowBar5Offset(&h->Inv, h->Inv.bar5_mmio_len, h->DmuSeg2Dw, dwordOff, 1)) {
         h->Bar5Violations++;
         return;
     }
@@ -774,17 +785,61 @@ E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
 static uint32_t
 E2ePcieRreg32(void *ctx, uint32_t regAddr)
 {
-    (void)ctx;
-    (void)regAddr;
+    E2E_HOST *h = (E2E_HOST *)ctx;
+    if (!h) {
+        return 0xFFFFFFFFu;
+    }
+    if (!Bc250PhxHostAllowSmnAddr(&h->Inv, regAddr, 0)) {
+        h->SmnViolations++;
+        return 0xFFFFFFFFu;
+    }
+    h->SmnAccesses++;
     return 0u;
 }
 
 static void
 E2ePcieWreg32(void *ctx, uint32_t regAddr, uint32_t val)
 {
-    (void)ctx;
-    (void)regAddr;
+    E2E_HOST *h = (E2E_HOST *)ctx;
     (void)val;
+    if (!h) {
+        return;
+    }
+    if (!Bc250PhxHostAllowSmnAddr(&h->Inv, regAddr, 0)) {
+        h->SmnViolations++;
+        return;
+    }
+    h->SmnAccesses++;
+}
+
+static uint32_t
+E2ePciepRreg32(void *ctx, uint32_t regAddr)
+{
+    E2E_HOST *h = (E2E_HOST *)ctx;
+    if (!h) {
+        return 0xFFFFFFFFu;
+    }
+    if (regAddr > 0x3FFFFFFFu || !Bc250PhxHostAllowSmnAddr(&h->Inv, regAddr, 1)) {
+        h->SmnViolations++;
+        return 0xFFFFFFFFu;
+    }
+    h->SmnAccesses++;
+    return 0u;
+}
+
+static void
+E2ePciepWreg32(void *ctx, uint32_t regAddr, uint32_t val)
+{
+    E2E_HOST *h = (E2E_HOST *)ctx;
+    (void)val;
+    if (!h) {
+        return;
+    }
+    if (regAddr > 0x3FFFFFFFu || !Bc250PhxHostAllowSmnAddr(&h->Inv, regAddr, 1)) {
+        h->SmnViolations++;
+        return;
+    }
+    h->SmnAccesses++;
 }
 
 static void
@@ -1024,7 +1079,7 @@ BuildPhoenixV4IpTable(BC250_IP_TABLE *table, uint32_t baseDelta)
         { NAGI_PHX_HWID_SMUIO,  0u, 13u, 0u, 6u, 2u, { 0x00016800u + baseDelta, 0x00016A00u + baseDelta } },
         { NAGI_PHX_HWID_ATHUB,  0u,  3u, 0u, 1u, 2u, { 0x00000C20u + baseDelta, 0x00000C40u + baseDelta } },
         { NAGI_PHX_HWID_LSDMA,  0u,  6u, 0u, 1u, 2u, { 0x00001000u + baseDelta, 0x00002000u + baseDelta } },
-        { NAGI_PHX_HWID_VCN,    0u,  4u, 0u, 2u, 2u, { 0x00001000u + baseDelta, 0x00002000u + baseDelta } },
+        { NAGI_PHX_HWID_VCN,    0u,  4u, 0u, 2u, 2u, { 0x00007800u + baseDelta, 0x00007E00u + baseDelta } },
     };
     const unsigned phxCount = 13u;
     const unsigned totalIps = phxCount + 30u; /* 43 blocks > NAGI_PHX_MAX_IP_ROWS (32) */
@@ -1131,6 +1186,7 @@ InitE2eHost(E2E_HOST *h,
     h->NbioBase2  = 0x00000D20u + baseDelta;
     h->Mp0Base1   = 0x00015400u + baseDelta;
     h->Mp1Base1   = 0x00016400u + baseDelta;
+    h->DmuSeg2Dw  = 0x00006000u + baseDelta;
 
     h->NextVramMc = inv->vram_start + 0x04000000ULL; /* Safely past GOP FB & mem_scratch, below TMR */
     h->NextGartMc = inv->gart_start + 0x00100000ULL;
@@ -1148,8 +1204,8 @@ InitE2eHost(E2E_HOST *h,
     ops->wreg32 = E2eWreg32;
     ops->pcie_rreg32 = E2ePcieRreg32;
     ops->pcie_wreg32 = E2ePcieWreg32;
-    ops->pciep_rreg32 = E2ePcieRreg32;
-    ops->pciep_wreg32 = E2ePcieWreg32;
+    ops->pciep_rreg32 = E2ePciepRreg32;
+    ops->pciep_wreg32 = E2ePciepWreg32;
     ops->wdoorbell32 = E2eWdoorbell32;
     ops->wdoorbell64 = E2eWdoorbell64;
     ops->allow_mmio = E2eAllowMmio;
@@ -1434,9 +1490,9 @@ TestFullLegionGoLifecycle(void)
     CHECK(pwr.Phase == BC250_PHX_POWER_PHASE_ACTIVE_ON);
     CHECK(Bc250PhxPowerAllowSubmit(&pwr) == 1 && Bc250PhxPowerAllowGcMmio(&pwr) == 1);
     CHECK(Bc250PhxPowerExpectedGfxState(&pwr) == NAGI_PHX_GFX_POWER_ON);
-    CHECK(h->Bar5Violations == 0u && h->DoorbellViolations == 0u &&
+    CHECK(h->Bar5Violations == 0u && h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
           h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u &&
-          h->BoLedger.LiveCount > 0u && h->Doorbell64Writes > 0u);
+          h->BoLedger.LiveCount > 0u && h->Doorbell64Writes > 0u && h->SmnAccesses > 0u);
 
     /* Verify real PSP 25-section load trace + autoload, SMU IMU -> DisallowGfxOff ordering,
      * and MES SET_HW_RSRC + ADD_QUEUE packets observed during real nagi_phx_order_start(). */
@@ -1878,7 +1934,7 @@ TestFullLegionGoLifecycle(void)
     CHECK(h->DmaAllocCount == h->DmaFreeCount);
     CHECK(h->FwLoadCount == h->FwReleaseCount);
     CHECK(h->BoLedger.LiveCount == 0u && h->BoLedger.QuarantinedCount == 0u);
-    CHECK(h->Bar5Violations == 0u && h->DoorbellViolations == 0u &&
+    CHECK(h->Bar5Violations == 0u && h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
           h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
     free(h);
 }
@@ -1996,7 +2052,8 @@ TestLostAccessQuarantineAndPoisonRebind(void)
     nagi_phx_adapter_destroy(adapter);
     CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
           h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
-          h->BoLedger.QuarantinedCount == 0u && h->BoLedgerViolations == 0u);
+          h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
+          h->SmnViolations == 0u && h->BoLedgerViolations == 0u);
     free(h);
 }
 
@@ -2248,10 +2305,12 @@ TestTwoConcurrentPhoenixAdapters(void)
 
     CHECK(hA->AllocCount == hA->FreeCount && hA->DmaAllocCount == hA->DmaFreeCount &&
           hA->FwLoadCount == hA->FwReleaseCount && hA->BoLedger.LiveCount == 0u &&
-          hA->Bar5Violations == 0u && hA->DoorbellViolations == 0u && hA->BoLedgerViolations == 0u);
+          hA->Bar5Violations == 0u && hA->SmnViolations == 0u &&
+          hA->DoorbellViolations == 0u && hA->BoLedgerViolations == 0u);
     CHECK(hB->AllocCount == hB->FreeCount && hB->DmaAllocCount == hB->DmaFreeCount &&
           hB->FwLoadCount == hB->FwReleaseCount && hB->BoLedger.LiveCount == 0u &&
-          hB->Bar5Violations == 0u && hB->DoorbellViolations == 0u && hB->BoLedgerViolations == 0u);
+          hB->Bar5Violations == 0u && hB->SmnViolations == 0u &&
+          hB->DoorbellViolations == 0u && hB->BoLedgerViolations == 0u);
     free(hA);
     free(hB);
 }
@@ -2330,8 +2389,8 @@ TestHibernateS4ZeroMmioFence(void)
     CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
           h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
           h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
-          h->DoorbellViolations == 0u && h->FwAllowlistViolations == 0u &&
-          h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
+          h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
+          h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
     free(h);
 }
 

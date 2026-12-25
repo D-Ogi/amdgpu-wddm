@@ -1312,6 +1312,18 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-uma-probe-bridge-admit-bad-alias';s='driver\kmd\test\run_phoenix_uma_probe_bridge.ps1';a=@('-Root',$Workspace,'-AdmitOnAliasMismatch');Fails=$true}
   @{n='phoenix-uma-probe-bridge-admit-bad-above';s='driver\kmd\test\run_phoenix_uma_probe_bridge.ps1';a=@('-Root',$Workspace,'-AdmitOnAboveBar0Fail');Fails=$true}
   @{n='phoenix-uma-probe-bridge-ignore-top-res';s='driver\kmd\test\run_phoenix_uma_probe_bridge.ps1';a=@('-Root',$Workspace,'-IgnoreTopReservedHighRange');Fails=$true}
+  @{n='phoenix-dcn314-scanout';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-dcn314-scanout-skip-dmu-ver';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipDmuVersionCheck');Fails=$true}
+  @{n='phoenix-dcn314-scanout-allow-harvest';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-AllowHarvestedBlock');Fails=$true}
+  @{n='phoenix-dcn314-scanout-ignore-die';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-IgnoreNonZeroDie');Fails=$true}
+  @{n='phoenix-dcn314-scanout-wrap-pipe';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-WrapPipeOffset32');Fails=$true}
+  @{n='phoenix-dcn314-scanout-ignore-blank';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-IgnorePartialBlank');Fails=$true}
+  @{n='phoenix-dcn314-scanout-allow-vmid';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-AllowNonZeroVmid');Fails=$true}
+  @{n='phoenix-dcn314-scanout-skip-pri-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipPrimaryVramBounds');Fails=$true}
+  @{n='phoenix-dcn314-scanout-skip-inuse-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipEarliestInuseBounds');Fails=$true}
+  @{n='phoenix-dcn314-scanout-allow-flip-pend';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-AllowFlipPending');Fails=$true}
+  @{n='phoenix-dcn314-scanout-ignore-pitch-mask';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-IgnorePitchMaskBeforeZero');Fails=$true}
+  @{n='phoenix-dcn314-scanout-skip-dcc-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipDccMetaBounds');Fails=$true}
   @{n='phoenix-e2e-integration';s='driver\kmd\test\run_phoenix_e2e_integration.ps1';a=@('-Root',$Workspace)}
   @{n='wddm29-iommu-wiring';s='driver\kmd\test\run_wddm29_iommu_wiring.ps1';a=@('-Root',$Workspace)}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}

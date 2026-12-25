@@ -1869,6 +1869,33 @@ int nagi_phx_sdma_verify_copy_proof(NagiPhxAdapter *adapter,
     return rc;
 }
 
+int nagi_phx_sdma_read_ring_ptrs(const NagiPhxAdapter *adapter,
+                                 uint64_t *out_rptr,
+                                 uint64_t *out_wptr)
+{
+    const struct amdgpu_ring *sring;
+    uint64_t rptr, wptr;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    sring = &adapter->adev.sdma.instance[0].ring;
+    if (!sring->ring || !sring->rptr_cpu_addr || sring->idx >= AMDGPU_MAX_RINGS) {
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rptr = (sring->funcs && sring->funcs->get_rptr)
+               ? sring->funcs->get_rptr((struct amdgpu_ring *)(uintptr_t)sring)
+               : 0ULL;
+    wptr = __atomic_load_n(&adapter->ring_committed_wptr[sring->idx], __ATOMIC_ACQUIRE);
+    if (out_rptr) {
+        *out_rptr = rptr;
+    }
+    if (out_wptr) {
+        *out_wptr = wptr;
+    }
+    return NAGI_PHX_OK;
+}
+
 int nagi_phx_sdma_reset_copy_boundary(NagiPhxAdapter *adapter)
 {
     uint64_t tok;
@@ -2365,6 +2392,10 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                     st.unhandled_count++;
                 } else {
                     struct amdgpu_ring *sring = &adapter->adev.sdma.instance[0].ring;
+                    uint64_t obs_rptr;
+                    NagiPhxSdmaTrapEvent trap_ev;
+                    uint64_t trap_gen = 0ULL;
+                    int trc;
                     st.sdma_trap_count++;
                     if (sring->fence_drv.cpu_addr) {
                         if (sring->idx < AMDGPU_MAX_RINGS) {
@@ -2380,6 +2411,24 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                         }
                         (void)amdgpu_fence_process(sring);
                         __atomic_store_n(&adapter->in_irq_dispatch_ring, 0u, __ATOMIC_RELEASE);
+                    }
+                    obs_rptr = (sring->funcs && sring->funcs->get_rptr && sring->rptr_cpu_addr)
+                                   ? sring->funcs->get_rptr(sring) : 0ULL;
+                    memset(&trap_ev, 0, sizeof(trap_ev));
+                    trap_ev.msi_msg_num = 0u;
+                    trap_ev.client_id = entry.client_id;
+                    trap_ev.src_id = entry.src_id;
+                    trap_ev.ring_id = entry.ring_id;
+                    trap_ev.iv_timestamp = entry.timestamp & 0xFFFFFFFFFFFFULL;
+                    trap_ev.observed_rptr = obs_rptr;
+                    trc = nagi_phx_sdma_record_trap_irq(adapter, &trap_ev, &trap_gen);
+                    if (trc == NAGI_PHX_OK) {
+                        st.sdma_trap_recorded++;
+                        st.last_sdma_trap_gen = trap_gen;
+                        st.last_sdma_trap_ts = trap_ev.iv_timestamp;
+                    } else {
+                        st.sdma_trap_rejected++;
+                        st.last_sdma_trap_gen = trap_gen;
                     }
                 }
             } else if (entry.src_id == GFX_11_0_0__SRCID__SDMA_FENCE) {

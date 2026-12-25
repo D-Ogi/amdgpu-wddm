@@ -606,6 +606,7 @@ def main() -> int:
         "nagi_phx_sdma_arm_copy_boundary",
         "nagi_phx_sdma_record_trap_irq",
         "nagi_phx_sdma_verify_copy_proof",
+        "nagi_phx_sdma_read_ring_ptrs",
         "nagi_phx_sdma_reset_copy_boundary",
         "nagi_phx_check_doorbell_bounds",
         # DIRQL AMD block functions & ring/IH vtable callbacks

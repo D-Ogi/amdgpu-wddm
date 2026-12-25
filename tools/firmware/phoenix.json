@@ -1,0 +1,26 @@
+{
+  "source_repository": "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git",
+  "commit": "2b8daaf611fbade74f26a5b58ec1defe6a02f5e0",
+  "url_templates": [
+    "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/amdgpu/{name}?id={commit}",
+    "https://gitlab.com/kernel-firmware/linux-firmware/-/raw/{commit}/amdgpu/{name}"
+  ],
+  "remote_dir": "C:\\BC250\\firmware-phoenix",
+  "provenance": "PROVENANCE: linux-firmware, amdgpu/{psp_13_0_4,gc_11_0_1,sdma_6_0_1,dcn_3_1_4,vcn_4_0_2}_*.bin, redistributable per LICENSE.amdgpu (WHENCE)",
+  "files": [
+    { "name": "psp_13_0_4_toc.bin",    "size": 2560,   "sha256": "11e3529d748e2b6b204681183360a6ead80665b8deda996dfcf35973f789fc3d" },
+    { "name": "psp_13_0_4_ta.bin",     "size": 254976, "sha256": "d54846f099aaa5f4f93c024cc64ce476ff569a2eacc033bee022f25391f9b19c" },
+    { "name": "gc_11_0_1_imu.bin",     "size": 132352, "sha256": "ac71f4eec713fc35b4a1fe27531e3eb04edd81eeac2cef64df01ac50d8510805" },
+    { "name": "gc_11_0_1_rlc.bin",     "size": 157040, "sha256": "5f07dc1f0a75ecd9cb56d805ea869184a50ed9e43d811ebf833b8906534650ef" },
+    { "name": "gc_11_0_1_pfp.bin",     "size": 263424, "sha256": "fb1ee527c05c55679c80a8bcf60fbb533724891baeb0eabc2917fc44e63a45dc" },
+    { "name": "gc_11_0_1_me.bin",      "size": 263424, "sha256": "476db2ec7e33d1e126b1736649208443e3ccc68aa60e4978574cdbced2b26543" },
+    { "name": "gc_11_0_1_mec.bin",     "size": 268160, "sha256": "505ae64eccb2e4b4751fe18ec1b584e1f6b4c81d0f5ec089afbcf378cad59711" },
+    { "name": "gc_11_0_1_mes_2.bin",   "size": 263696, "sha256": "061f8820d6a06e80fe0def43cafb5d0a201810463ec86f38b99b6f63ad7b5cbb" },
+    { "name": "gc_11_0_1_mes1.bin",    "size": 235600, "sha256": "3a8b60ea88b7adbbc71da0ddee0370d5d65c1d66186fd4f4ba9d16a854b24db8" },
+    { "name": "sdma_6_0_1.bin",        "size": 34560,  "sha256": "708c2c2c45262c98ebe8e34e32c3f1ce8eb5b007bab560c9ea9b576a8e4d6768" },
+    { "name": "dcn_3_1_4_dmcub.bin",   "size": 350496, "sha256": "41b8891cf59ee8f8d2fbb81d406308b3432c19d6e05c827e3439d615a79dbf32" }
+  ],
+  "optional_vcn_files": [
+    { "name": "vcn_4_0_2.bin",         "size": 395664, "sha256": "0312642f73717256299524f9ace75320ceb098b43609c07ce90ba24b47e7c6a5" }
+  ]
+}

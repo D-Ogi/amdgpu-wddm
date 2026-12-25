@@ -152,6 +152,7 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_sdma_arm_copy_boundary,
     (const void *)nagi_phx_sdma_record_trap_irq,
     (const void *)nagi_phx_sdma_verify_copy_proof,
+    (const void *)nagi_phx_sdma_read_ring_ptrs,
     (const void *)nagi_phx_sdma_reset_copy_boundary,
     (const void *)nagi_phx_ih_sw_init,
     (const void *)nagi_phx_ih_sw_fini,

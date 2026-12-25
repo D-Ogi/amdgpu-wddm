@@ -657,6 +657,9 @@ typedef struct _BC250_DEVICE {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     ULONGLONG LabSdmaRingStart;         // per-adapter lab paging ring start seed, consumed at SDMA0 bring-up
 #endif
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    PVOID PhoenixKmd;                   // PHOENIX_KMD_STATE* (phoenix_kmd.h), NULL on all non-Phoenix adapters
+#endif
 } BC250_DEVICE;
 
 // The committed source size (modeset.c): the size of the surface the plane reads. Post's until a commit changes it;
@@ -1443,6 +1446,9 @@ NTSTATUS GartCaptureAperture(BC250_DEVICE* Device, PAGING_APERTURE* Aperture);
 struct _BC250_ESCAPE_PSP;
 NTSTATUS PspDriverInit(_In_ PDRIVER_OBJECT DriverObject);
 void PspDriverCleanup(void);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+HANDLE PspFirmwareDirectory(void);
+#endif
 NTSTATUS PspStart(_Inout_ BC250_DEVICE* Device);
 void PspStop(_Inout_ BC250_DEVICE* Device);
 // PASSIVE session excludes display clock firmware from PSP commands and teardown.

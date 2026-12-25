@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5776,
+  "ours": 5783,
   "mixed": 79,
   "foreign": 120
  },
@@ -3705,6 +3705,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_dcn314_scanout.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_host.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_host_ops_bridge.h": {
    "state": "tracked",
    "class": "ours",
@@ -3716,6 +3726,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_irq_bridge.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_kmd.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_kmd.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5067,6 +5087,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_dcn314_scanout_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_e2e_integration_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5683,6 +5708,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_caps_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dcn314_scanout.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -21548,6 +21578,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/firmware/fetch_firmware.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/firmware/phoenix.json": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
