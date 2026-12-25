@@ -343,9 +343,20 @@ if ($PhoenixPackage) {
     Copy-Item "$pkg\amdgpu-state.bin" $pkgPhx -Force
     $phxPin = Get-Content (Join-Path $repo 'tools\firmware\phoenix.json') -Raw | ConvertFrom-Json
     if ($phxPin.commit -cne $fwSource.commit) { throw 'Phoenix firmware pin and release pin differ' }
-    $phxFwPkg = [ordered]@{ delivery = 'driver-store-v1'; commit = $phxPin.commit; install_dir = '%13%'
-        files = @($phxPin.files) + @($fwSource.licence) }
-    Copy-DriverStoreFirmware -Firmware $phxFwPkg -FromDir $FirmwareDir -Destination $pkgPhx
+    if (@($phxPin.files).Count -ne 11) { throw 'Phoenix baseline firmware pin must contain 11 binaries' }
+    foreach ($f in @($phxPin.files)) {
+        $srcFw = Join-Path $FirmwareDir $f.name
+        if (-not [IO.File]::Exists($srcFw) -or (Get-Item -LiteralPath $srcFw).Length -ne $f.size -or
+            (Get-FileHash -LiteralPath $srcFw -Algorithm SHA256).Hash -ine $f.sha256) {
+            throw "Phoenix firmware input differs from pin: $($f.name)"
+        }
+        $dstFw = Join-Path $pkgPhx $f.name
+        [IO.File]::Copy($srcFw, $dstFw, $true)
+        if ((Get-Item -LiteralPath $dstFw).Length -ne $f.size -or
+            (Get-FileHash -LiteralPath $dstFw -Algorithm SHA256).Hash -ine $f.sha256) {
+            throw "Copied Phoenix firmware differs from pin: $($f.name)"
+        }
+    }
 
     # Build lab Phoenix INF from driver\phoenix\inf\bc250kmd_phoenix.inf matching the verified M3
     # Service-key layout: AmdgpuStateCatalog on [Phoenix_PackageIdentity], and
