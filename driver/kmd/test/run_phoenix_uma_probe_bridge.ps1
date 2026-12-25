@@ -30,9 +30,12 @@ $env:LIB = ''
 New-Item -ItemType Directory -Force $Out, $env:TEMP | Out-Null
 
 function Edit-Count([string]$text, [string]$old, [string]$new, [int]$expected, [string]$label) {
-    $hits = ([regex]::Matches($text, [regex]::Escape($old))).Count
+    $normText = $text.Replace("`r`n", "`n")
+    $normOld = $old.Replace("`r`n", "`n")
+    $normNew = $new.Replace("`r`n", "`n")
+    $hits = ([regex]::Matches($normText, [regex]::Escape($normOld))).Count
     if ($hits -ne $expected) { throw "negative control ($label): expected $expected match(es), got $hits" }
-    return $text.Replace($old, $new)
+    return $normText.Replace($normOld, $normNew)
 }
 
 $h = Get-Content "$repo\driver\kmd\phoenix_uma_probe_bridge.h" -Raw
