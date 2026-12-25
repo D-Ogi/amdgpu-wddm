@@ -1327,6 +1327,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-dcn314-m6a';s='driver\kmd\test\run_phoenix_dcn314_m6a.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-e2e-integration';s='driver\kmd\test\run_phoenix_e2e_integration.ps1';a=@('-Root',$Workspace)}
   @{n='wddm29-iommu-wiring';s='driver\kmd\test\run_wddm29_iommu_wiring.ps1';a=@('-Root',$Workspace)}
+  @{n='phoenix-preempt-atomicity';s='driver\kmd\test\run_phoenix_preempt_atomicity.ps1';a=@('-Root',$Workspace)}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}
   @{n='hang-recovery-count-refused';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-CountRefusedKills');Fails=$true}
   @{n='hang-recovery-no-backend-switch';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-NoBackendSwitch');Fails=$true;Step='source checks'}

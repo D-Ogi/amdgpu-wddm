@@ -2284,6 +2284,9 @@
     },
     "wddm29-iommu-wiring": {
       "inputs": ["host", "clang-host"]
+    },
+    "phoenix-preempt-atomicity": {
+      "inputs": ["host", "clang-host"]
     }
   },
   "toolchain_environment": [

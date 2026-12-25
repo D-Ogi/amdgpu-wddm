@@ -126,6 +126,15 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONGLONG MaxKernelVramEnd;
     KSPIN_LOCK BridgeLock;
     BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
+    /* Count of completions popped from NodeBridges[n] (or accepted as immediate software fences)
+     * that have not yet been recorded into WDDM's CompletionPending[n]. Protected by BridgeLock;
+     * PhoenixKmdNodeBusy() treats nonzero as busy so WddmPublishReports() can never emit
+     * DMA_PREEMPTED(N-1) before a retired fence N lands in CompletionPending[n] (prevents 0x119). */
+    ULONG UnreportedCompletions[3];
+    /* Per-node freeze flag set while PhoenixWddmResetEngine owns the node between
+     * WddmPhoenixResetBegin and Bc250PhxBridgeResetEpoch/Abort. Protected by BridgeLock;
+     * PhoenixKmdDpc skips frozen nodes so late completions cannot be popped and silently dropped. */
+    BOOLEAN BridgeResetFrozen[3];
     KMUTEX GfxSubmitMutex;
     KMUTEX ComputeSubmitMutex;
     KMUTEX SdmaSubmitMutex;
@@ -199,6 +208,23 @@ BOOLEAN PhoenixKmdIsResponsive(_In_ const BC250_DEVICE *Device);
 void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled);
 void PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask);
 BOOLEAN PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State);
+BOOLEAN PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
+BOOLEAN PhoenixKmdTryFreezeForReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
+void PhoenixKmdUnfreezeReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);
+void PhoenixBridgeHoldCompletionsLocked(_Inout_ PHOENIX_KMD_STATE *State,
+                                        _In_reads_(Count) const BC250_PHX_COMPLETION_EVENT *Events,
+                                        ULONG Count);
+void PhoenixBridgeHoldNodeCompletionLocked(_Inout_ PHOENIX_KMD_STATE *State,
+                                           UINT NodeOrdinal,
+                                           ULONG Count);
+void PhoenixBridgeReleaseCompletions(_Inout_ BC250_DEVICE *Device,
+                                     _Inout_ PHOENIX_KMD_STATE *State,
+                                     _In_reads_(Count) const BC250_PHX_COMPLETION_EVENT *Events,
+                                     ULONG Count);
+void PhoenixBridgeReleaseNodeCompletion(_Inout_ BC250_DEVICE *Device,
+                                        _Inout_ PHOENIX_KMD_STATE *State,
+                                        UINT NodeOrdinal,
+                                        ULONG Count);
 void PhoenixKmdDeferPagingBo(_Inout_ PHOENIX_KMD_STATE *State,
                              _In_ const NagiPhxDmaBo *Bo);
 void PhoenixKmdDrainDeferredPagingBos(_Inout_ PHOENIX_KMD_STATE *State);

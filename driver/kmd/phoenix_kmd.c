@@ -2066,6 +2066,8 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
                 GuardLog("phx: live wddm bridge init failed node=%u sub=%u", node, subSeq);
                 return STATUS_INTERNAL_ERROR;
             }
+            State->UnreportedCompletions[node] = 0u;
+            State->BridgeResetFrozen[node] = FALSE;
         }
     }
 
@@ -2799,13 +2801,13 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         ULONG drainIter;
         int procRc;
 
-        bridges[0] = &state->NodeBridges[0];
-        bridges[1] = &state->NodeBridges[1];
-        bridges[2] = &state->NodeBridges[2];
         RtlZeroMemory(&snap, sizeof(snap));
         RtlZeroMemory(&dpcRes, sizeof(dpcRes));
 
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+        bridges[0] = state->BridgeResetFrozen[0] ? NULL : &state->NodeBridges[0];
+        bridges[1] = state->BridgeResetFrozen[1] ? NULL : &state->NodeBridges[1];
+        bridges[2] = state->BridgeResetFrozen[2] ? NULL : &state->NodeBridges[2];
         epochs[0] = state->NodeBridges[0].ResetEpoch;
         epochs[1] = state->NodeBridges[1].ResetEpoch;
         epochs[2] = state->NodeBridges[2].ResetEpoch;
@@ -2828,8 +2830,12 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                                        &dpcRes);
         if (procRc == BC250_PHX_IRQ_OK) {
             uint32_t nodeIdx;
+            if (dpcRes.EventCount > 0u) {
+                PhoenixBridgeHoldCompletionsLocked(state, evBuf, dpcRes.EventCount);
+            }
             for (nodeIdx = 0u; nodeIdx < 3u; nodeIdx++) {
-                if (state->NodeBridges[nodeIdx].DeferredValid != 0 &&
+                if (!state->BridgeResetFrozen[nodeIdx] &&
+                    state->NodeBridges[nodeIdx].DeferredValid != 0 &&
                     state->NodeBridges[nodeIdx].Pending.Count == 0u &&
                     state->NodeBridges[nodeIdx].ReservedCount == 0u)
                 {
@@ -2891,6 +2897,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                     retireMask |= PHOENIX_RETIRE_COMPUTE;
                 }
             }
+            if (dpcRes.EventCount > 0u) {
+                PhoenixBridgeReleaseCompletions(Device, state, evBuf, dpcRes.EventCount);
+            }
 
             moreMask = dpcRes.MoreDataQueueMask;
             for (drainIter = 0u; moreMask != 0u && drainIter < 16u; drainIter++) {
@@ -2899,11 +2908,17 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                 int drainRc;
 
                 KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+                bridges[0] = state->BridgeResetFrozen[0] ? NULL : &state->NodeBridges[0];
+                bridges[1] = state->BridgeResetFrozen[1] ? NULL : &state->NodeBridges[1];
+                bridges[2] = state->BridgeResetFrozen[2] ? NULL : &state->NodeBridges[2];
                 drainRc = Bc250PhxIrqDrainPending(bridges,
                                                   evBuf,
                                                   (uint32_t)RTL_NUMBER_OF(evBuf),
                                                   &moreCount,
                                                   &nextMoreMask);
+                if (drainRc == BC250_PHX_IRQ_OK && moreCount > 0u) {
+                    PhoenixBridgeHoldCompletionsLocked(state, evBuf, moreCount);
+                }
                 KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
                 if (drainRc != BC250_PHX_IRQ_OK) {
@@ -2922,6 +2937,9 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                     } else if (evBuf[i].NodeId == BC250_PHX_NODE_COMPUTE) {
                         retireMask |= PHOENIX_RETIRE_COMPUTE;
                     }
+                }
+                if (moreCount > 0u) {
+                    PhoenixBridgeReleaseCompletions(Device, state, evBuf, moreCount);
                 }
                 moreMask = nextMoreMask;
             }
@@ -2964,6 +2982,8 @@ PhoenixResetNodeBridge(_Inout_ PHOENIX_KMD_STATE *State, UINT NodeOrdinal)
                                        resubBatch,
                                        (unsigned int)RTL_NUMBER_OF(resubBatch),
                                        &resubCount);
+        State->UnreportedCompletions[NodeOrdinal] = 0u;
+        State->BridgeResetFrozen[NodeOrdinal] = FALSE;
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
 
         if (bst != BC250_PHX_BRIDGE_MORE_DATA) {
@@ -3128,6 +3148,8 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         }
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
         bst = Bc250PhxBridgeSyncIdleSeq(&state->NodeBridges[node], subSeq);
+        state->UnreportedCompletions[node] = 0u;
+        state->BridgeResetFrozen[node] = FALSE;
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         if (bst != BC250_PHX_BRIDGE_OK) {
             rc = NAGI_PHX_ERR_IO;

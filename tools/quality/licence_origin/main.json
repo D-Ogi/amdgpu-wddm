@@ -5147,6 +5147,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_preempt_atomicity_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_submit_bridge_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5773,6 +5778,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_power_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_preempt_atomicity.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

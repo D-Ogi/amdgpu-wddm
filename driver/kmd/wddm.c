@@ -1997,6 +1997,35 @@ void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal,
     KeReleaseSpinLock(&wddm->Lock, irql);
     if (queue) WddmQueueReport(wddm);
 }
+
+void WddmKickPhoenixPendingReports(_Inout_ BC250_DEVICE *Device, ULONG NodeMask)
+{
+    BC250_WDDM* wddm;
+    KIRQL irql;
+    UINT node;
+    BOOLEAN kick = FALSE;
+
+    if (Device == NULL || NodeMask == 0u) return;
+    wddm = (BC250_WDDM*)Device->Wddm;
+    if (wddm == NULL) return;
+    KeAcquireSpinLock(&wddm->Lock, &irql);
+    if (!wddm->Stopping) {
+        for (node = 0; node < BC250_WDDM_NODE_COUNT_MAX; node++) {
+            if ((NodeMask & (1u << node)) == 0u) continue;
+            if (wddm->PreemptionPending[node] != 0 || wddm->RejectedPending[node]) {
+                kick = TRUE;
+                break;
+            }
+        }
+        if (kick) {
+            if (wddm->ReportActive) {
+                wddm->ReportAgain = TRUE;
+            }
+            KeInsertQueueDpc(&wddm->ReportDpc, NULL, NULL);
+        }
+    }
+    KeReleaseSpinLock(&wddm->Lock, irql);
+}
 #endif
 
 // Caller holds Lock. Is a job of this IB node (0 or 2) on its ring?
@@ -10792,18 +10821,24 @@ BOOLEAN WddmPhoenixResetBegin(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
 
     deadline = KeQueryInterruptTime() + 10000ull * BC250_HANG_ADMISSION_WAIT_MS;
     for (;;) {
+        BOOLEAN compPending = FALSE;
         KeAcquireSpinLock(&wddm->Lock, &irql);
+        compPending = (wddm->CompletionPending[NodeOrdinal] != 0) ? TRUE : FALSE;
         reasons = Bc250HangAdmissionReasons(&wddm->Recovery[NodeOrdinal], wddm->Stopping,
                                             wddm->CompletionPending[NodeOrdinal],
                                             wddm->ActiveSubmissions[NodeOrdinal]);
         if (reasons == 0) {
-            if (Bc250HangResetBegin(&wddm->Recovery[NodeOrdinal], 0) != 0) {
+            if (!PhoenixKmdTryFreezeForReset(Device, (ULONG)NodeOrdinal)) {
+                reasons |= BC250_HANG_ADMISSION_COMPLETION_PENDING;
+            } else if (Bc250HangResetBegin(&wddm->Recovery[NodeOrdinal], 0) != 0) {
                 wddm->WatchdogFaulted[NodeOrdinal] = TRUE;
                 KeReleaseSpinLock(&wddm->Lock, irql);
                 return TRUE;
+            } else {
+                PhoenixKmdUnfreezeReset(Device, (ULONG)NodeOrdinal);
+                KeReleaseSpinLock(&wddm->Lock, irql);
+                return FALSE;
             }
-            KeReleaseSpinLock(&wddm->Lock, irql);
-            return FALSE;
         }
         KeReleaseSpinLock(&wddm->Lock, irql);
         if ((reasons & ~(BC250_HANG_ADMISSION_ACTIVE_SUBMISSIONS |
@@ -10818,7 +10853,7 @@ BOOLEAN WddmPhoenixResetBegin(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
             GfxRetireSignal(Device);
             signalled = TRUE;
         }
-        if ((reasons & BC250_HANG_ADMISSION_COMPLETION_PENDING) != 0 && !queuedReport) {
+        if (compPending && !queuedReport) {
             WddmQueueReport(wddm);
             queuedReport = TRUE;
         }
@@ -10849,6 +10884,7 @@ BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, U
         return FALSE;
     }
     if (wddm->Stopping) {
+        wddm->RefusalPending[NodeOrdinal] = TRUE;
         Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], FALSE, 0);
         KeReleaseSpinLock(&wddm->Lock, irql);
         return FALSE;
@@ -10894,6 +10930,7 @@ BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, U
 
     if (!valid) {
         BOOLEAN requeue = (!wddm->Stopping && wddm->CompletionPending[NodeOrdinal] != 0) ? TRUE : FALSE;
+        wddm->RefusalPending[NodeOrdinal] = TRUE;
         Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], FALSE, 0);
         KeReleaseSpinLock(&wddm->Lock, irql);
         if (requeue) WddmQueueReport(wddm);
@@ -10930,7 +10967,9 @@ void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal)
     if (wddm == NULL) return;
     KeAcquireSpinLock(&wddm->Lock, &irql);
     wddm->WatchdogFaulted[NodeOrdinal] = TRUE;
+    wddm->RefusalPending[NodeOrdinal] = TRUE;
     Bc250HangResetEnd(&wddm->Recovery[NodeOrdinal], FALSE, 0);
+    PhoenixKmdUnfreezeReset(Device, (ULONG)NodeOrdinal);
     requeue = (!wddm->Stopping && wddm->CompletionPending[NodeOrdinal] != 0) ? TRUE : FALSE;
     KeReleaseSpinLock(&wddm->Lock, irql);
     if (requeue) WddmQueueReport(wddm);

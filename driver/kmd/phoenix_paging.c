@@ -291,8 +291,93 @@ PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State)
     return pg->Stopping ? TRUE : FALSE;
 }
 
+void
+PhoenixBridgeHoldCompletionsLocked(_Inout_ PHOENIX_KMD_STATE *State,
+                                   _In_reads_(Count) const BC250_PHX_COMPLETION_EVENT *Events,
+                                   ULONG Count)
+{
+    ULONG i;
+
+    if (State == NULL || Events == NULL) {
+        return;
+    }
+    for (i = 0u; i < Count; i++) {
+        if (Events[i].NodeId < 3u) {
+            State->UnreportedCompletions[Events[i].NodeId]++;
+        }
+    }
+}
+
+void
+PhoenixBridgeHoldNodeCompletionLocked(_Inout_ PHOENIX_KMD_STATE *State,
+                                      UINT NodeOrdinal,
+                                      ULONG Count)
+{
+    if (State == NULL || NodeOrdinal >= 3u || Count == 0u) {
+        return;
+    }
+    State->UnreportedCompletions[NodeOrdinal] += Count;
+}
+
+void
+PhoenixBridgeReleaseCompletions(_Inout_ BC250_DEVICE *Device,
+                                _Inout_ PHOENIX_KMD_STATE *State,
+                                _In_reads_(Count) const BC250_PHX_COMPLETION_EVENT *Events,
+                                ULONG Count)
+{
+    KIRQL oldIrql;
+    ULONG zeroMask = 0u;
+    ULONG i;
+
+    if (State == NULL || Events == NULL || Count == 0u) {
+        return;
+    }
+    KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
+    for (i = 0u; i < Count; i++) {
+        uint32_t node = Events[i].NodeId;
+        if (node < 3u && State->UnreportedCompletions[node] > 0u) {
+            State->UnreportedCompletions[node]--;
+            if (State->UnreportedCompletions[node] == 0u) {
+                zeroMask |= (1u << node);
+            }
+        }
+    }
+    KeReleaseSpinLock(&State->BridgeLock, oldIrql);
+
+    if (zeroMask != 0u && Device != NULL) {
+        WddmKickPhoenixPendingReports(Device, zeroMask);
+    }
+}
+
+void
+PhoenixBridgeReleaseNodeCompletion(_Inout_ BC250_DEVICE *Device,
+                                   _Inout_ PHOENIX_KMD_STATE *State,
+                                   UINT NodeOrdinal,
+                                   ULONG Count)
+{
+    KIRQL oldIrql;
+    ULONG zeroMask = 0u;
+
+    if (State == NULL || NodeOrdinal >= 3u || Count == 0u) {
+        return;
+    }
+    KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
+    if (State->UnreportedCompletions[NodeOrdinal] > Count) {
+        State->UnreportedCompletions[NodeOrdinal] -= Count;
+    } else if (State->UnreportedCompletions[NodeOrdinal] > 0u) {
+        State->UnreportedCompletions[NodeOrdinal] = 0u;
+        zeroMask = (1u << NodeOrdinal);
+    }
+    KeReleaseSpinLock(&State->BridgeLock, oldIrql);
+
+    if (zeroMask != 0u && Device != NULL) {
+        WddmKickPhoenixPendingReports(Device, zeroMask);
+    }
+}
+
 static void
 PhoenixPagingReportBatch(_Inout_ BC250_DEVICE *Device,
+                         _Inout_ PHOENIX_KMD_STATE *State,
                          _In_reads_(Count) const BC250_PHX_COMPLETION_EVENT *Events,
                          ULONG Count)
 {
@@ -303,6 +388,7 @@ PhoenixPagingReportBatch(_Inout_ BC250_DEVICE *Device,
                                     Events[i].SubmissionFenceId,
                                     TRUE);
     }
+    PhoenixBridgeReleaseCompletions(Device, State, Events, Count);
 }
 
 /* Drain ready completions from NodeBridges[NodeOrdinal] in small 8-event stack batches.
@@ -330,6 +416,10 @@ PhoenixPagingDrainBridge(_Inout_ BC250_DEVICE *Device,
         BC250_PHX_BRIDGE_STATUS st;
 
         KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
+        if (State->BridgeResetFrozen[NodeOrdinal]) {
+            KeReleaseSpinLock(&State->BridgeLock, oldIrql);
+            break;
+        }
         if (obsComp != 0u) {
             st = Bc250PhxBridgeObserveIrq(&State->NodeBridges[NodeOrdinal],
                                           State->NodeBridges[NodeOrdinal].AdapterId,
@@ -352,10 +442,13 @@ PhoenixPagingDrainBridge(_Inout_ BC250_DEVICE *Device,
                                      PHOENIX_EARLY_BATCH_MAX,
                                      &count);
         }
+        if (count > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(State, batch, count);
+        }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
 
         if (count > 0u) {
-            PhoenixPagingReportBatch(Device, batch, count);
+            PhoenixPagingReportBatch(Device, State, batch, count);
             totalReported += count;
         }
         if (st != BC250_PHX_BRIDGE_MORE_DATA || count == 0u) {
@@ -460,7 +553,10 @@ PhoenixPagingLogHangDiag(_In_ BC250_DEVICE *Device,
 }
 
 /* DISPATCH_LEVEL-safe node busy query for WddmPublishReports preemption gate.
- * Lock order: caller may hold wddm->Lock; acquires only BridgeLock and QueueLock (never reversed). */
+ * Lock order: caller may hold wddm->Lock; acquires only QueueLock and BridgeLock (never reversed).
+ * Check QueueLock BEFORE BridgeLock so a paging job handing off from WorkerBusy to NodeBridges[1]
+ * can never slip between the two checks, and include UnreportedCompletions[NodeOrdinal] so a
+ * retired job popped from NodeBridges[n] cannot allow DMA_PREEMPTED(N-1) before DMA_COMPLETED(N). */
 BOOLEAN
 PhoenixKmdNodeBusy(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
 {
@@ -477,27 +573,93 @@ PhoenixKmdNodeBusy(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
         return FALSE;
     }
     pg = (PHOENIX_PAGING_STATE *)InterlockedCompareExchangePointer(&state->PagingState, NULL, NULL);
-    if (pg == NULL) {
-        return FALSE;
-    }
 
-    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-    if (state->NodeBridges[NodeOrdinal].Pending.Count != 0u ||
-        state->NodeBridges[NodeOrdinal].ReservedCount != 0u ||
-        state->NodeBridges[NodeOrdinal].DeferredValid != 0)
-    {
-        busy = TRUE;
-    }
-    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
-
-    if (!busy && NodeOrdinal == BC250_PHX_NODE_PAGING) {
+    if (NodeOrdinal == BC250_PHX_NODE_PAGING && pg != NULL) {
         KeAcquireSpinLock(&pg->QueueLock, &oldIrql);
         if (pg->QueueCount != 0u || pg->WorkerBusy) {
             busy = TRUE;
         }
         KeReleaseSpinLock(&pg->QueueLock, oldIrql);
     }
+
+    if (!busy) {
+        KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+        if (state->NodeBridges[NodeOrdinal].Pending.Count != 0u ||
+            state->NodeBridges[NodeOrdinal].ReservedCount != 0u ||
+            state->NodeBridges[NodeOrdinal].DeferredValid != 0 ||
+            state->UnreportedCompletions[NodeOrdinal] != 0u ||
+            state->BridgeResetFrozen[NodeOrdinal])
+        {
+            busy = TRUE;
+        }
+        KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+    }
     return busy;
+}
+
+BOOLEAN
+PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
+{
+    PHOENIX_KMD_STATE *state;
+    KIRQL oldIrql;
+    BOOLEAN pending = FALSE;
+
+    if (Device == NULL || NodeOrdinal >= 3u) {
+        return FALSE;
+    }
+    state = PhoenixPagingKmdState(Device);
+    if (state == NULL) {
+        return FALSE;
+    }
+    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    pending = (state->UnreportedCompletions[NodeOrdinal] != 0u) ? TRUE : FALSE;
+    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+    return pending;
+}
+
+/* Atomically verify UnreportedCompletions[NodeOrdinal] == 0 and latch BridgeResetFrozen[NodeOrdinal]
+ * under BridgeLock while caller holds wddm->Lock (acyclic lock order: wddm->Lock -> BridgeLock).
+ * Closes the window where PhoenixKmdDpc could drain & silently drop late completions between
+ * WddmPhoenixResetBegin (ResetActive = 1) and Bc250PhxBridgeResetEpoch. */
+BOOLEAN
+PhoenixKmdTryFreezeForReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
+{
+    PHOENIX_KMD_STATE *state;
+    KIRQL oldIrql;
+    BOOLEAN frozen = FALSE;
+
+    if (Device == NULL || NodeOrdinal >= 3u) {
+        return FALSE;
+    }
+    state = PhoenixPagingKmdState(Device);
+    if (state == NULL) {
+        return TRUE;
+    }
+    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    if (state->UnreportedCompletions[NodeOrdinal] == 0u) {
+        state->BridgeResetFrozen[NodeOrdinal] = TRUE;
+        frozen = TRUE;
+    }
+    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+    return frozen;
+}
+
+void
+PhoenixKmdUnfreezeReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
+{
+    PHOENIX_KMD_STATE *state;
+    KIRQL oldIrql;
+
+    if (Device == NULL || NodeOrdinal >= 3u) {
+        return;
+    }
+    state = PhoenixPagingKmdState(Device);
+    if (state == NULL) {
+        return;
+    }
+    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    state->BridgeResetFrozen[NodeOrdinal] = FALSE;
+    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 }
 
 /* ---- VMID Pool Management (0x00FAu = VMIDs 1, 3..7) -------------------------------------------------------- */
@@ -840,6 +1002,9 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                                (space > 0u) ? &OutEarly[*InOutEarlyCount] : NULL,
                                                space,
                                                &drained);
+                if (drained > 0u && space > 0u) {
+                    PhoenixBridgeHoldCompletionsLocked(State, &OutEarly[*InOutEarlyCount], drained);
+                }
                 KeReleaseSpinLock(&State->BridgeLock, oldIrql);
                 *InOutEarlyCount += drained;
                 if (drained > 0u) {
@@ -886,6 +1051,9 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                   (space > 0u) ? &OutEarly[*InOutEarlyCount] : NULL,
                                   space,
                                   &abortCount);
+        if (abortCount > 0u && space > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(State, &OutEarly[*InOutEarlyCount], abortCount);
+        }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
         *InOutEarlyCount += abortCount;
         GuardLog("phx: paging sdma submit fail rc=%d fence=%u", rc, OsFenceId);
@@ -914,6 +1082,9 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                     (space > 0u) ? &OutEarly[*InOutEarlyCount] : NULL,
                                     space,
                                     &pubCount);
+        if (pubCount > 0u && space > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(State, &OutEarly[*InOutEarlyCount], pubCount);
+        }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
         *InOutEarlyCount += pubCount;
     }
@@ -1245,11 +1416,17 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                                            early,
                                            PHOENIX_EARLY_BATCH_MAX,
                                            &drained);
+            if (drained > 0u) {
+                PhoenixBridgeHoldCompletionsLocked(state, early, drained);
+            }
             earlyCount = drained;
         }
         bst = Bc250PhxBridgeDeferSoftwareFence(&state->NodeBridges[BC250_PHX_NODE_PAGING],
                                                fenceId,
                                                &immediate);
+        if (bst == BC250_PHX_BRIDGE_OK && immediate != 0) {
+            PhoenixBridgeHoldNodeCompletionLocked(state, BC250_PHX_NODE_PAGING, 1u);
+        }
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         if (bst != BC250_PHX_BRIDGE_OK) {
             jobStatus = STATUS_INVALID_DEVICE_STATE;
@@ -1473,6 +1650,9 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
             bst = Bc250PhxBridgeDeferSoftwareFence(&state->NodeBridges[BC250_PHX_NODE_PAGING],
                                                    fenceId,
                                                    &immediate);
+            if (bst == BC250_PHX_BRIDGE_OK && immediate != 0) {
+                PhoenixBridgeHoldNodeCompletionLocked(state, BC250_PHX_NODE_PAGING, 1u);
+            }
             KeReleaseSpinLock(&state->BridgeLock, oldIrql);
             if (bst != BC250_PHX_BRIDGE_OK) {
                 jobStatus = STATUS_INVALID_DEVICE_STATE;
@@ -1485,15 +1665,19 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
     (void)KeReleaseMutex(&state->SdmaSubmitMutex, FALSE);
 
     if (earlyCount > 0u) {
-        PhoenixPagingReportBatch(device, early, earlyCount);
+        PhoenixPagingReportBatch(device, state, early, earlyCount);
     }
     if (!NT_SUCCESS(jobStatus)) {
+        if (immediateComplete) {
+            PhoenixBridgeReleaseNodeCompletion(device, state, BC250_PHX_NODE_PAGING, 1u);
+        }
         GuardLog("phx: paging worker job failed fence=%u st=0x%08X", fenceId, (ULONG)jobStatus);
         WddmPhoenixFailSubmission(device, fenceId, BC250_PHX_NODE_PAGING);
         return;
     }
     if (immediateComplete) {
         WddmRecordPhoenixCompletion(device, BC250_PHX_NODE_PAGING, fenceId, TRUE);
+        PhoenixBridgeReleaseNodeCompletion(device, state, BC250_PHX_NODE_PAGING, 1u);
     }
     (void)PhoenixPagingDrainBridge(device, state, BC250_PHX_NODE_PAGING);
 }
@@ -1535,12 +1719,21 @@ PhoenixPagingWorkerThread(_In_ PVOID Context)
 
         PhoenixPagingProcessWorkerJob(pg);
 
-        KeAcquireSpinLock(&pg->QueueLock, &oldIrql);
-        pg->WorkerBusy = FALSE;
-        if (pg->QueueCount == 0u) {
-            KeSetEvent(&pg->DrainEvent, IO_NO_INCREMENT, FALSE);
+        {
+            BOOLEAN kickPending = FALSE;
+            KeAcquireSpinLock(&pg->QueueLock, &oldIrql);
+            pg->WorkerBusy = FALSE;
+            if (pg->QueueCount == 0u) {
+                KeSetEvent(&pg->DrainEvent, IO_NO_INCREMENT, FALSE);
+                if (!pg->Stopping) {
+                    kickPending = TRUE;
+                }
+            }
+            KeReleaseSpinLock(&pg->QueueLock, oldIrql);
+            if (kickPending && pg->Device != NULL) {
+                WddmKickPhoenixPendingReports(pg->Device, 1u << BC250_PHX_NODE_PAGING);
+            }
         }
-        KeReleaseSpinLock(&pg->QueueLock, oldIrql);
     }
 
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -3346,6 +3539,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         if (pg->Stopping) {
             (void)KeReleaseMutex(submitMutex, FALSE);
             PhoenixPagingVmidReleaseAbort(pg, vmid);
+            if (earlyCount > 0u) {
+                PhoenixPagingReportBatch(Device, state, early, earlyCount);
+            }
             return STATUS_DEVICE_NOT_READY;
         }
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
@@ -3359,7 +3555,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
             (void)KeReleaseMutex(submitMutex, FALSE);
             PhoenixPagingVmidReleaseAbort(pg, vmid);
             if (earlyCount > 0u) {
-                PhoenixPagingReportBatch(Device, early, earlyCount);
+                PhoenixPagingReportBatch(Device, state, early, earlyCount);
             }
             (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
             return STATUS_DEVICE_BUSY;
@@ -3382,6 +3578,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                                (space > 0u) ? &early[earlyCount] : NULL,
                                                space,
                                                &drained);
+                if (drained > 0u && space > 0u) {
+                    PhoenixBridgeHoldCompletionsLocked(state, &early[earlyCount], drained);
+                }
                 KeReleaseSpinLock(&state->BridgeLock, oldIrql);
                 earlyCount += drained;
                 if (drained > 0u) {
@@ -3401,7 +3600,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
             (void)KeReleaseMutex(submitMutex, FALSE);
             PhoenixPagingVmidReleaseAbort(pg, vmid);
             if (earlyCount > 0u) {
-                PhoenixPagingReportBatch(Device, early, earlyCount);
+                PhoenixPagingReportBatch(Device, state, early, earlyCount);
             }
             (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
             return STATUS_DEVICE_BUSY;
@@ -3436,13 +3635,16 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                   (space > 0u) ? &early[earlyCount] : NULL,
                                   space,
                                   &abortCount);
+        if (abortCount > 0u && space > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(state, &early[earlyCount], abortCount);
+        }
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         earlyCount += abortCount;
 
         (void)KeReleaseMutex(submitMutex, FALSE);
         PhoenixPagingVmidReleaseAbort(pg, vmid);
         if (earlyCount > 0u) {
-            PhoenixPagingReportBatch(Device, early, earlyCount);
+            PhoenixPagingReportBatch(Device, state, early, earlyCount);
         }
         if (PhoenixPagingDrainBridge(Device, state, NodeOrdinal) > 0u || earlyCount > 0u) {
             KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
@@ -3461,7 +3663,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         PhoenixPagingVmidRecordSubmitted(pg, NodeOrdinal, vmid, hwSeq);
         (void)KeReleaseMutex(submitMutex, FALSE);
         if (earlyCount > 0u) {
-            PhoenixPagingReportBatch(Device, early, earlyCount);
+            PhoenixPagingReportBatch(Device, state, early, earlyCount);
         }
         (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
         GuardLog("phx: umd seq mismatch node=%u exp=%u got=%u",
@@ -3484,6 +3686,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                     (space > 0u) ? &early[earlyCount] : NULL,
                                     space,
                                     &pubCount);
+        if (pubCount > 0u && space > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(state, &early[earlyCount], pubCount);
+        }
         KeReleaseSpinLock(&state->BridgeLock, oldIrql);
         earlyCount += pubCount;
     }
@@ -3492,7 +3697,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
 
     /* Report early completions strictly outside locks via ReportDpc (never synchronous NotifyInterrupt). */
     if (earlyCount > 0u) {
-        PhoenixPagingReportBatch(Device, early, earlyCount);
+        PhoenixPagingReportBatch(Device, state, early, earlyCount);
         KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
     }
@@ -3520,7 +3725,7 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     uint32_t obsCompute = 0u;
     BC250_PHX_COMPLETION_EVENT compBatch[PHOENIX_EARLY_BATCH_MAX];
     BC250_PHX_RESUBMIT_ITEM resubBatch[PHOENIX_EARLY_BATCH_MAX];
-    UINT compFences[BC250_GFX_PENDING_MAX];
+    UINT compFences[BC250_GFX_PENDING_MAX + 1u];
     ULONG compTotal = 0u;
     UINT firstResubFence = 0u;
     BOOLEAN hasResub = FALSE;
@@ -3626,87 +3831,106 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     (void)nagi_phx_queue_read_fence(state->Adapter, queueType, &postComp, &postSub);
 
     /* Drain already-completed jobs and capture head uncompleted job across MORE_DATA loops.
-     * Never call WDDM completion reporting (which acquires wddm->Lock) while holding submitMutex. */
-    for (;;) {
-        unsigned int compCount = 0u;
-        unsigned int resubCount = 0u;
-        unsigned int i;
-        BC250_PHX_BRIDGE_STATUS bst;
-
-        KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-        bst = Bc250PhxBridgeResetEpoch(&state->NodeBridges[nodeOrdinal],
-                                       preResetComp,
-                                       compBatch,
-                                       PHOENIX_EARLY_BATCH_MAX,
-                                       &compCount,
-                                       resubBatch,
-                                       PHOENIX_EARLY_BATCH_MAX,
-                                       &resubCount);
-        KeReleaseSpinLock(&state->BridgeLock, oldIrql);
-
-        for (i = 0u; i < compCount && compTotal < BC250_GFX_PENDING_MAX; i++) {
-            compFences[compTotal++] = compBatch[i].SubmissionFenceId;
-        }
-        if (!hasResub && resubCount > 0u) {
-            firstResubFence = resubBatch[0].OldSubmissionFenceId;
-            hasResub = TRUE;
-        }
-        if (bst != BC250_PHX_BRIDGE_MORE_DATA) {
-            break;
-        }
-    }
-
-    KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
-    (void)Bc250PhxBridgeSyncIdleSeq(&state->NodeBridges[nodeOrdinal], postSub);
-    KeReleaseSpinLock(&state->BridgeLock, oldIrql);
-
+     * Never call WDDM completion reporting (which acquires wddm->Lock) while holding submitMutex.
+     * Hold UnreportedCompletions[nodeOrdinal] if any completed fences were drained so a refused
+     * ResetCommit cannot open a preemption window before those fences are re-recorded. */
     {
-        uint32_t v;
-        (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_GFX, &obsGfx, NULL);
-        (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_COMPUTE, &obsCompute, NULL);
-        KeAcquireSpinLock(&pg->VmidLock, &oldIrql);
-        for (v = 1u; v <= 7u; v++) {
-            if ((pg->VmidMembers & (1u << v)) != 0u) {
-                (void)Bc250VmidForgetRing(&pg->VmidTable,
-                                          &pg->VmidHistory,
-                                          v,
-                                          (nodeOrdinal == BC250_PHX_NODE_COMPUTE) ? 1 : 0,
-                                          obsGfx,
-                                          obsCompute);
+        BOOLEAN heldResetComp = FALSE;
+        for (;;) {
+            unsigned int compCount = 0u;
+            unsigned int resubCount = 0u;
+            unsigned int i;
+            BC250_PHX_BRIDGE_STATUS bst;
+
+            KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+            bst = Bc250PhxBridgeResetEpoch(&state->NodeBridges[nodeOrdinal],
+                                           preResetComp,
+                                           compBatch,
+                                           PHOENIX_EARLY_BATCH_MAX,
+                                           &compCount,
+                                           resubBatch,
+                                           PHOENIX_EARLY_BATCH_MAX,
+                                           &resubCount);
+            if (compCount > 0u && !heldResetComp) {
+                PhoenixBridgeHoldNodeCompletionLocked(state, nodeOrdinal, 1u);
+                heldResetComp = TRUE;
+            }
+            KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+
+            for (i = 0u; i < compCount && compTotal < (ULONG)RTL_NUMBER_OF(compFences); i++) {
+                compFences[compTotal++] = compBatch[i].SubmissionFenceId;
+            }
+            if (!hasResub && resubCount > 0u) {
+                firstResubFence = resubBatch[0].OldSubmissionFenceId;
+                hasResub = TRUE;
+            }
+            if (bst != BC250_PHX_BRIDGE_MORE_DATA) {
+                break;
             }
         }
-        KeReleaseSpinLock(&pg->VmidLock, oldIrql);
-    }
 
-    /* Release submitMutex BEFORE touching wddm->Lock (WddmPhoenixResetCommit / completions). */
-    (void)KeReleaseMutex(submitMutex, FALSE);
+        KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+        (void)Bc250PhxBridgeSyncIdleSeq(&state->NodeBridges[nodeOrdinal], postSub);
+        state->BridgeResetFrozen[nodeOrdinal] = FALSE;
+        KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
-    if (hasResub) {
-        candidateFence = firstResubFence;
-        hasCandidate = TRUE;
-    } else if (compTotal > 0u) {
-        candidateFence = compFences[compTotal - 1u];
-        hasCandidate = TRUE;
-    }
-
-    committed = WddmPhoenixResetCommit(Device,
-                                       nodeOrdinal,
-                                       candidateFence,
-                                       hasCandidate,
-                                       &abortedFence);
-    KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
-               IO_NO_INCREMENT, FALSE);
-    PhoenixPagingSignalVmid(pg);
-    KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
-
-    if (!committed) {
-        ULONG i;
-        for (i = 0u; i < compTotal; i++) {
-            WddmRecordPhoenixCompletion(Device, nodeOrdinal, compFences[i], TRUE);
+        {
+            uint32_t v;
+            (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_GFX, &obsGfx, NULL);
+            (void)nagi_phx_queue_read_fence(state->Adapter, NAGI_PHX_QUEUE_COMPUTE, &obsCompute, NULL);
+            KeAcquireSpinLock(&pg->VmidLock, &oldIrql);
+            for (v = 1u; v <= 7u; v++) {
+                if ((pg->VmidMembers & (1u << v)) != 0u) {
+                    (void)Bc250VmidForgetRing(&pg->VmidTable,
+                                              &pg->VmidHistory,
+                                              v,
+                                              (nodeOrdinal == BC250_PHX_NODE_COMPUTE) ? 1 : 0,
+                                              obsGfx,
+                                              obsCompute);
+                }
+            }
+            KeReleaseSpinLock(&pg->VmidLock, oldIrql);
         }
-        GuardLog("phx: reset node=%u fence guard refused cand=%u has=%u",
-                 nodeOrdinal, candidateFence, hasCandidate ? 1u : 0u);
-        return STATUS_NOT_SUPPORTED;
+
+        /* Release submitMutex BEFORE touching wddm->Lock (WddmPhoenixResetCommit / completions). */
+        (void)KeReleaseMutex(submitMutex, FALSE);
+
+        if (hasResub) {
+            candidateFence = firstResubFence;
+            hasCandidate = TRUE;
+        } else if (compTotal > 0u) {
+            candidateFence = compFences[compTotal - 1u];
+            hasCandidate = TRUE;
+        }
+
+        committed = WddmPhoenixResetCommit(Device,
+                                           nodeOrdinal,
+                                           candidateFence,
+                                           hasCandidate,
+                                           &abortedFence);
+        if (!committed) {
+            ULONG i;
+            for (i = 0u; i < compTotal; i++) {
+                WddmRecordPhoenixCompletion(Device, nodeOrdinal, compFences[i], TRUE);
+            }
+            if (heldResetComp) {
+                PhoenixBridgeReleaseNodeCompletion(Device, state, nodeOrdinal, 1u);
+            }
+            KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
+                       IO_NO_INCREMENT, FALSE);
+            PhoenixPagingSignalVmid(pg);
+            KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
+            GuardLog("phx: reset node=%u fence guard refused cand=%u has=%u",
+                     nodeOrdinal, candidateFence, hasCandidate ? 1u : 0u);
+            return STATUS_NOT_SUPPORTED;
+        }
+        if (heldResetComp) {
+            PhoenixBridgeReleaseNodeCompletion(Device, state, nodeOrdinal, 1u);
+        }
+        KeSetEvent((nodeOrdinal == BC250_PHX_NODE_GFX) ? &pg->GfxRetireEvent : &pg->ComputeRetireEvent,
+                   IO_NO_INCREMENT, FALSE);
+        PhoenixPagingSignalVmid(pg);
+        KeSetEvent(&Device->GfxRetireEvent, IO_NO_INCREMENT, FALSE);
     }
 
     ResetEngine->LastAbortedFenceId = abortedFence;
@@ -3754,6 +3978,10 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
     }
 
     KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
+    if (state->BridgeResetFrozen[NodeOrdinal]) {
+        KeReleaseSpinLock(&state->BridgeLock, oldIrql);
+        return FALSE;
+    }
     if (obsComp != 0u) {
         (void)Bc250PhxBridgeObserveIrq(&state->NodeBridges[NodeOrdinal],
                                        state->NodeBridges[NodeOrdinal].AdapterId,
@@ -3763,14 +3991,20 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
                                        early,
                                        PHOENIX_EARLY_BATCH_MAX,
                                        &earlyCount);
+        if (earlyCount > 0u) {
+            PhoenixBridgeHoldCompletionsLocked(state, early, earlyCount);
+        }
     }
     bst = Bc250PhxBridgeDeferSoftwareFence(&state->NodeBridges[NodeOrdinal],
                                            FenceId,
                                            &immediate);
+    if (bst == BC250_PHX_BRIDGE_OK && immediate != 0) {
+        PhoenixBridgeHoldNodeCompletionLocked(state, NodeOrdinal, 1u);
+    }
     KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 
     if (earlyCount > 0u) {
-        PhoenixPagingReportBatch(Device, early, earlyCount);
+        PhoenixPagingReportBatch(Device, state, early, earlyCount);
         if (earlyCount == PHOENIX_EARLY_BATCH_MAX) {
             (void)PhoenixPagingDrainBridge(Device, state, NodeOrdinal);
         }
@@ -3787,6 +4021,7 @@ PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
     }
     if (immediate != 0) {
         WddmRecordPhoenixCompletion(Device, NodeOrdinal, FenceId, TRUE);
+        PhoenixBridgeReleaseNodeCompletion(Device, state, NodeOrdinal, 1u);
     }
     return TRUE;
 }
