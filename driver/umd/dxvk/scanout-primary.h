@@ -34,6 +34,7 @@
 // Every answer except Admitted keeps the composed primary this shell has always made: same record without
 // the SCANOUT bit, same aperture placement. A stand-down is never a failure of CreateResource.
 #include "adapter-identity.h"
+#include "../app-settings/app-settings-core.h"
 #include "../../contract/bc250_scanout_primary.h"
 #include "../../contract/bc250_desktop_route.h"
 #include "../../kmd/surface_resource_private.h"
@@ -126,6 +127,7 @@ struct ScanoutSource {
                                                                  ScanoutPrimarySwitch::Off;
     unsigned long force_cpu=0;
     bool force_cpu_denied=false;
+    bool compositor=false;
     unsigned (*desktop_route)(bc250_desktop_route *) noexcept=&scanout_primary_desktop_route_read;
 };
 inline ScanoutSource read_scanout_source(HANDLE adapter,PFND3DDDI_QUERYADAPTERINFOCB query) noexcept {
@@ -147,6 +149,7 @@ inline ScanoutSource read_scanout_source(HANDLE adapter,PFND3DDDI_QUERYADAPTERIN
     value=scanout_primary_registry_dword(L"SOFTWARE\\amdgpu-wddm\\DesktopRouter",L"DwmForceCpu",status,type,bytes);
     source.force_cpu=scanout_primary_force_cpu_setting(status,type,bytes,value);
     source.force_cpu_denied=scanout_primary_force_cpu_denied(status);
+    source.compositor=amdgpu_wddm::app_settings::is_compositor_process();
     return source;
 }
 struct ScanoutPrimaryDecision {
@@ -176,7 +179,7 @@ inline unsigned long scanout_primary_record_access(const ScanoutPrimaryDecision 
 // with the request off makes no query at all. A buffer that is neither a primary nor displayable makes none either.
 inline ScanoutPrimaryDecision scanout_primary_decide(const ScanoutSource *source,bool primary,UINT vidpn_source,
     unsigned dxgi,unsigned width,unsigned height,unsigned pitch,unsigned mode_width=0,
-    unsigned mode_height=0,bool displayable=false) noexcept {
+    unsigned mode_height=0,bool displayable=false,bool compositor=false) noexcept {
     ScanoutPrimaryDecision out{};
     if (!source) return out;
     out.switch_state=source->switch_state;
@@ -210,8 +213,9 @@ inline ScanoutPrimaryDecision scanout_primary_decide(const ScanoutSource *source
         ? bc250_scanout_desktop_gpu_effective(out.desktop_status==BC250_DESKTOP_ROUTE_READ_OK ? 1 : 0,
                                               bc250_desktop_route_gpu(out.desktop_status,&out.desktop),&out.caps)
         : 0;
-    switch (bc250_scanout_primary_rule(&out.caps,effective_force_cpu,desktop_gpu,
-                                       dxgi,width,height,pitch,offered_mode)) {
+    const int compositor_primary=(primary && (compositor || source->compositor)) ? 1 : 0;
+    switch (bc250_scanout_primary_rule_ex(&out.caps,effective_force_cpu,desktop_gpu,
+                                          dxgi,width,height,pitch,offered_mode,compositor_primary)) {
     case BC250_SCANOUT_PRIMARY_ADMITTED: out.reason=ScanoutPrimaryReason::Admitted; out.admitted=true; break;
     case BC250_SCANOUT_PRIMARY_FORCE_CPU: out.reason=ScanoutPrimaryReason::ForceCpu; break;
     case BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE: out.reason=ScanoutPrimaryReason::DesktopRoute; break;

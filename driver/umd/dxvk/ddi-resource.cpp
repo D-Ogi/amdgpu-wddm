@@ -611,8 +611,11 @@ HRESULT convert_runtime_resource(const D3D11DDIARG_CREATERESOURCE &input,HANDLE 
         const UINT mode_height=input.pPrimaryDesc ? input.pPrimaryDesc->ModeDesc.Height : 0;
         // BD-223 step R3: a displayable buffer with no descriptor is decided too, while the trailer opens it; an
         // admitted one gets SCANOUT | DISPLAYABLE and keeps Access without PRIMARY.
+        // On rotated display paths where KMD clears DIRECT_FLIP (BD-247), dwm.exe's own primary still needs
+        // local-VRAM scan-out placement so KMD MPO3 flips do not fail with BC250_SCANOUT_SEGMENT.
+        const bool compositor=amdgpu_wddm::app_settings::is_compositor_process();
         const ScanoutPrimaryDecision decision=scanout_primary_decide(scanout,r.primary,r.vidpn_source,
-            UINT(d.Format),d.Width,d.Height,pitch,mode_width,mode_height,r.displayable);
+            UINT(d.Format),d.Width,d.Height,pitch,mode_width,mode_height,r.displayable,compositor);
         if (decision.admitted) { r.scanout=true; access|=UINT(scanout_primary_record_access(decision)); }
         scanout_primary_note(decision,scanout,r.displayable,r.vidpn_source,UINT(d.Format),d.Width,d.Height,pitch,
                              mode_width,mode_height);

@@ -113,15 +113,23 @@ static __inline unsigned long bc250_scanout_force_cpu_effective(unsigned long fo
 // source now (the D3D12 shell asks D3DKMTGetDisplayModeList, and only for a chain that is not the committed
 // mode; the D3D11 shell compares the primary descriptor's ModeDesc, the mode the runtime sets with this
 // primary; 0 keeps the committed mode as the only geometry).
-static __inline unsigned int bc250_scanout_primary_rule(const struct bc250_scanout_caps* caps,
+// compositor_primary is non-zero only when the desktop compositor (dwm.exe) itself creates its primary
+// swapchain for the display source. On rotated display paths (for example 270 deg landscape on a portrait
+// panel), KMD clears BC250_SCANOUT_CAPS_DIRECT_FLIP (BD-247) to prevent unrotated client apps from
+// DirectFlipping sideways, while dwm.exe's own rotated primary still requires local-VRAM scan-out placement
+// (BC250_SURFACE_RESOURCE_SCANOUT) so KMD's MPO3 flips do not fail with BC250_SCANOUT_SEGMENT. When
+// compositor_primary is non-zero, the rule still requires a valid KMD trailer (magic + version), !force_cpu,
+// desktop_gpu, and matching SOURCE_GEOMETRY, FORMAT, and PITCH, without requiring BC250_SCANOUT_CAPS_DIRECT_FLIP.
+// All non-compositor apps pass compositor_primary == 0 (bc250_scanout_primary_rule) and stay gated by DIRECT_FLIP.
+static __inline unsigned int bc250_scanout_primary_rule_ex(const struct bc250_scanout_caps* caps,
     unsigned long force_cpu, int desktop_gpu, unsigned int dxgi, unsigned int width, unsigned int height,
-    unsigned int pitch, int offered_mode)
+    unsigned int pitch, int offered_mode, int compositor_primary)
 {
     const AMDGPU_WDDM_SURFACE_FORMAT* row;
     if (force_cpu) return BC250_SCANOUT_PRIMARY_FORCE_CPU;
     if (!desktop_gpu) return BC250_SCANOUT_PRIMARY_DESKTOP_ROUTE;
     if (!caps || caps->magic != BC250_SCANOUT_CAPS_MAGIC || caps->version != BC250_SCANOUT_CAPS_VERSION ||
-        !(caps->flags & BC250_SCANOUT_CAPS_DIRECT_FLIP))
+        (!compositor_primary && !(caps->flags & BC250_SCANOUT_CAPS_DIRECT_FLIP)))
         return BC250_SCANOUT_PRIMARY_CAPS_CLOSED;
     if (!width || !height ||
         ((width != caps->post_width || height != caps->post_height) && !offered_mode &&
@@ -133,6 +141,14 @@ static __inline unsigned int bc250_scanout_primary_rule(const struct bc250_scano
     if (!pitch || pitch != bc250_scanout_primary_pitch(width, row->bytes_per_pixel))
         return BC250_SCANOUT_PRIMARY_PITCH;
     return BC250_SCANOUT_PRIMARY_ADMITTED;
+}
+
+static __inline unsigned int bc250_scanout_primary_rule(const struct bc250_scanout_caps* caps,
+    unsigned long force_cpu, int desktop_gpu, unsigned int dxgi, unsigned int width, unsigned int height,
+    unsigned int pitch, int offered_mode)
+{
+    return bc250_scanout_primary_rule_ex(caps, force_cpu, desktop_gpu, dxgi, width, height, pitch,
+        offered_mode, 0);
 }
 
 static __inline const char* bc250_scanout_primary_text(unsigned int reason)

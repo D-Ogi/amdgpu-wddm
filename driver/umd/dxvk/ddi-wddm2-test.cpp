@@ -888,6 +888,54 @@ void scanout_primary() {
         desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
         trailerFlags=savedFlags; trailerWidth=savedW; trailerHeight=savedH;
     }
+    // Rotated display path (270 deg landscape on portrait 1600x2560 panel): KMD clears DIRECT_FLIP (BD-247) so
+    // unrotated client apps do not DirectFlip sideways, while dwm.exe's own composited rotated primary must still
+    // receive PRIMARY | SCANOUT so KMD MPO3 flips do not fail with BC250_SCANOUT_SEGMENT.
+    {
+        const UINT savedFlags=trailerFlags;
+        const UINT savedW=trailerWidth,savedH=trailerHeight;
+        const UINT savedMipW=mip.TexelWidth,savedMipH=mip.TexelHeight;
+        trailerWidth=1600; trailerHeight=2560;
+        mip.TexelWidth=1600; mip.TexelHeight=2560;
+        trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU; // DIRECT_FLIP == 0
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        ScanoutSource dwm=on; dwm.compositor=true;
+        // (a) Non-compositor primary with DIRECT_FLIP == 0 -> CapsClosed (BD-247 untouched).
+        CHECK(composed(&on) && !WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        CHECK(scanout_primary_decide(&on,true,0,87,1600,2560,6400).reason==R::CapsClosed);
+        // (b) Compositor primary with DIRECT_FLIP == 0, valid trailer, desktop_gpu -> Admitted (PRIMARY | SCANOUT).
+        CHECK(convert(&dwm)==S_OK && request.scanout && request.primary && request.vidpn_source==0 &&
+              request.texture.Access==(BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT) &&
+              request.surface.Pitch==6400 && WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        CHECK(scanout_primary_decide(&dwm,true,0,87,1600,2560,6400).reason==R::Admitted);
+        // Also admitted when desktop-route section is absent/unreadable but KMD trailer carries DESKTOP_GPU.
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_ABSENT;
+        CHECK(convert(&dwm)==S_OK && request.scanout &&
+              request.texture.Access==(BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT) &&
+              WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        desktopStatus=BC250_DESKTOP_ROUTE_READ_OK; desktopRoute=BC250_DESKTOP_ROUTE_GPU;
+        // Direct compositor argument also admits; non-primary displayable never bypasses DIRECT_FLIP.
+        CHECK(scanout_primary_decide(&on,true,0,87,1600,2560,6400,0,0,false,true).reason==R::Admitted);
+        CHECK(scanout_primary_decide(&dwm,false,0,87,1600,2560,6400,0,0,true).reason==R::NotPrimary);
+        // Geometry mismatch on compositor primary still stands down with SourceGeometry.
+        CHECK(scanout_primary_decide(&dwm,true,0,87,1280,720,5120).reason==R::SourceGeometry);
+        // Trailer flags == 0 (valid magic/version, desktop_route OK = GPU) also admits BGRA8 compositor primary.
+        trailerFlags=0;
+        CHECK(convert(&dwm)==S_OK && request.scanout &&
+              request.texture.Access==(BC250_SURFACE_RESOURCE_PRIMARY|BC250_SURFACE_RESOURCE_SCANOUT) &&
+              WddmGdiRecordScannable(&request.texture,sizeof(request.texture)));
+        trailerFlags=BC250_SCANOUT_CAPS_DESKTOP_GPU;
+        // (c) Compositor primary with DwmForceCpu = 1 -> ForceCpu.
+        ScanoutSource dwmCpu=dwm; dwmCpu.force_cpu=1;
+        CHECK(composed(&dwmCpu) && scanout_primary_decide(&dwmCpu,true,0,87,1600,2560,6400).reason==R::ForceCpu);
+        // (d) Compositor primary with invalid/failed KMD trailer -> CapsClosed.
+        trailerFail=true;
+        CHECK(composed(&dwm) && scanout_primary_decide(&dwm,true,0,87,1600,2560,6400).reason==R::CapsClosed);
+        trailerFail=false;
+        // Restore test fixture state.
+        mip.TexelWidth=savedMipW; mip.TexelHeight=savedMipH;
+        trailerFlags=savedFlags; trailerWidth=savedW; trailerHeight=savedH;
+    }
     CHECK(trailerWidth==1920 && trailerHeight==1200 && trailerFlags==BC250_SCANOUT_CAPS_DIRECT_FLIP && !trailerFail);
 }
 // The split of convert_runtime_resource (record_may_be_opened): a create whose record an opener can reach is
