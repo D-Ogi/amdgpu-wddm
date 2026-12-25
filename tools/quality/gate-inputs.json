@@ -2255,9 +2255,13 @@
       ]
     },
     "hw-limits-controls": {
+      "timeout": 600,
       "inputs": [
         "host"
       ]
+    },
+    "inventory-controls": {
+      "timeout": 600
     },
     "adapter-reset-no-profile-guard": {
       "inputs": [
