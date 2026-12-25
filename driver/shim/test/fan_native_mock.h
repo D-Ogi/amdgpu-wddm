@@ -230,6 +230,45 @@ static NTSTATUS KeDelayExecutionThread(int Mode, BOOLEAN Alertable, PLARGE_INTEG
     return STATUS_SUCCESS;
 }
 
+/* ---- WDM doubly-linked list helpers (used by fan.c's per-adapter unload list) ------------------------------ */
+
+static __inline VOID InitializeListHead(PLIST_ENTRY ListHead)
+{
+    ListHead->Flink = ListHead->Blink = ListHead;
+}
+
+static __inline BOOLEAN IsListEmpty(const LIST_ENTRY *ListHead)
+{
+    return (BOOLEAN)(ListHead->Flink == ListHead);
+}
+
+static __inline VOID InsertTailList(PLIST_ENTRY ListHead, PLIST_ENTRY Entry)
+{
+    PLIST_ENTRY blink = ListHead->Blink;
+    Entry->Flink = ListHead;
+    Entry->Blink = blink;
+    blink->Flink = Entry;
+    ListHead->Blink = Entry;
+}
+
+static __inline BOOLEAN RemoveEntryList(PLIST_ENTRY Entry)
+{
+    PLIST_ENTRY blink = Entry->Blink;
+    PLIST_ENTRY flink = Entry->Flink;
+    blink->Flink = flink;
+    flink->Blink = blink;
+    return (BOOLEAN)(flink == blink);
+}
+
+static __inline PLIST_ENTRY RemoveHeadList(PLIST_ENTRY ListHead)
+{
+    PLIST_ENTRY entry = ListHead->Flink;
+    PLIST_ENTRY flink = entry->Flink;
+    ListHead->Flink = flink;
+    flink->Blink = ListHead;
+    return entry;
+}
+
 /* ---- the registry writes ---------------------------------------------------------------------------------- */
 
 static NTSTATUS GuardStoreSetting(const WCHAR *Name, ULONG Value)
@@ -261,6 +300,7 @@ void HwmonStop(BC250_HWMON_OWNER *Owner);
 void HwmonSample(BC250_DEVICE *Device);
 void HwmonLogLine(BC250_DEVICE *Device, _In_z_ const char *What);
 void HwmonRequest(BC250_DEVICE *Device, BC250_ESCAPE_HWMON *Data, ULONG EscapeFlags);
+void FanDriverInit(void);
 void FanInitialize(BC250_DEVICE *Device);
 void FanStart(BC250_DEVICE *Device);
 void FanStop(BC250_DEVICE *Device, ULONG Reason);

@@ -99,6 +99,7 @@ static void Fresh(int enable)
     HwmonInitialize(&device.Hwmon);
     device.Hwmon.BoardAllowed = TRUE; // Fixture represents the qualified BC-250.
     native_port_lock = &device.Hwmon.PortLock;
+    FanDriverInit();
     FanInitialize(&device);
     native_busy = &device.Fan.Busy;
     NativeSetSetting(L"EnableHwmon", 1);
