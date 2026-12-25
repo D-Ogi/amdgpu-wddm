@@ -159,18 +159,18 @@ namespace AmdgpuWddmControl
                 card.Add(Ui.Label(v.ErrorText, Theme.Bold, Theme.Warn, card.Inner));
 
             var row = Ui.WrapRow(card.Inner);
-            var apply = Ui.Button(Strings.T("graphics.tuning.apply"), (s, e) => RunAction("tune-trial", TunerView.CurveRequest(v), null, null, false, ok => ClearCurveEdit(), "curve"), true);
+            var apply = Ui.Button(Strings.T("graphics.tuning.apply"), (s, e) => RunAction("tune-trial", TunerView.CurveRequest(v), null, null, false, ok => { if (ok) ClearCurveEdit(); }, "curve"), true);
             apply.Enabled = v.ApplyEnabled;
             row.Controls.Add(apply);
             // Keeping a curve nobody has run is how a bad curve reaches every later start: the driver stores what
             // the governor applied, so the button waits for the governor to apply it (it does so on its next tick).
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("tune-keep", null, null, null, false, ok => ClearCurveEdit(), "curve"));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("tune-keep", null, null, null, false, ok => { if (ok) ClearCurveEdit(); }, "curve"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("tune-stop", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Stopped); ClearCurveEdit(); }, "curve"));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("tune-stop", null, null, null, false, ok => { if (ok) { _trials.Did(false, TrialEnd.Stopped); ClearCurveEdit(); } }, "curve"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
-            var reset = Ui.Button(Strings.T("graphics.tuning.reset"), (s, e) => RunAction("tune-reset", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Reset); ClearCurveEdit(); }, "curve"));
+            var reset = Ui.Button(Strings.T("graphics.tuning.reset"), (s, e) => RunAction("tune-reset", null, null, null, false, ok => { if (ok) { _trials.Did(false, TrialEnd.Reset); ClearCurveEdit(); } }, "curve"));
             reset.Enabled = v.ResetEnabled;
             row.Controls.Add(reset);
             card.Add(row);
@@ -252,7 +252,7 @@ namespace AmdgpuWddmControl
 
             // Step 3: the three numbers, each inside the driver's own list, so a step can never leave the admitted band.
             var row = Ui.WrapRow(card.Inner);
-            var apply = Ui.Button(Strings.T("graphics.cpu.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(_cpuClockEdit, _cpuUvEdit, _cpuTempEdit), null, null, false, ok => ClearCpuEdit(), "cpu"), true);
+            var apply = Ui.Button(Strings.T("graphics.cpu.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(_cpuClockEdit, _cpuUvEdit, _cpuTempEdit), null, null, false, ok => { if (ok) ClearCpuEdit(); }, "cpu"), true);
             apply.Enabled = v.ApplyEnabled;
             var error = Ui.Label(v.ErrorText ?? "", Theme.Bold, Theme.Warn, card.Inner);
             error.Visible = v.ErrorText != null;
@@ -290,13 +290,13 @@ namespace AmdgpuWddmControl
             card.Add(error);
 
             row.Controls.Add(apply);
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit(), "cpu"));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => { if (ok) ClearCpuEdit(); }, "cpu"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }, "cpu"));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) { _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); } }, "cpu"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
-            var reset = Ui.Button(Strings.T("graphics.cpu.reset"), (s, e) => RunAction("cpu-reset", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Reset); ClearCpuEdit(); }, "cpu"));
+            var reset = Ui.Button(Strings.T("graphics.cpu.reset"), (s, e) => RunAction("cpu-reset", null, null, null, false, ok => { if (ok) { _trials.Did(true, TrialEnd.Reset); ClearCpuEdit(); } }, "cpu"));
             reset.Enabled = v.ResetEnabled;
             row.Controls.Add(reset);
             card.Add(row);
@@ -341,7 +341,7 @@ namespace AmdgpuWddmControl
             card.Pair(Strings.T("graphics.cpu.cap.label"), v.Limit, null);
             card.Add(Ui.Dim(v.Default, card.Inner));
 
-            var apply = Ui.Button(Strings.T("graphics.limit.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(null, null, _cpuTempEdit), null, null, false, ok => ClearCpuEdit(), "cpu-limit"), true);
+            var apply = Ui.Button(Strings.T("graphics.limit.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(null, null, _cpuTempEdit), null, null, false, ok => { if (ok) ClearCpuEdit(); }, "cpu-limit"), true);
             apply.Enabled = v.ApplyEnabled;
             var error = Ui.Label(v.ErrorText ?? "", Theme.Bold, Theme.Warn, card.Inner);
             error.Visible = v.ErrorText != null;
@@ -372,10 +372,10 @@ namespace AmdgpuWddmControl
                 row.Controls.Add(read);
             }
             row.Controls.Add(apply);
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit(), "cpu-limit"));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => { if (ok) ClearCpuEdit(); }, "cpu-limit"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }, "cpu-limit"));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) { _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); } }, "cpu-limit"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
             row.Controls.Add(discard);

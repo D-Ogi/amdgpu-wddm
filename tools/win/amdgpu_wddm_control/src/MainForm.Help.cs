@@ -172,6 +172,7 @@ namespace AmdgpuWddmControl
             }
             var now = DateTime.UtcNow;
             bool recording = GameLog.Recording(_snap.GameLogUntil, now);
+            Button start = null;
             if (!recording)
             {
                 var items = GameLog.Items();
@@ -181,6 +182,12 @@ namespace AmdgpuWddmControl
                 {
                     if (combo.SelectedIndex < 0) return;
                     _gameLogMinutes = GameLog.Choices[combo.SelectedIndex];
+                    if (start != null)
+                    {
+                        string label = Strings.T("gamelog.start", GameLog.Number(_gameLogMinutes));
+                        start.Text = label;
+                        start.AccessibleName = label.TrimEnd('.', '…');
+                    }
                 };
                 Mark("help.gamelog.choice", combo);
                 c.Add(Ui.WrapRow(c.Inner, RowLabel(Strings.T("gamelog.label"), c.Inner), combo, Explain("gamelog", Strings.T("gamelog.title"))));
@@ -197,7 +204,7 @@ namespace AmdgpuWddmControl
             }
             else
             {
-                var start = Ui.Button(Strings.T("gamelog.start", GameLog.Number(_gameLogMinutes)),
+                start = Ui.Button(Strings.T("gamelog.start", GameLog.Number(_gameLogMinutes)),
                     (s, e) => RunAction("game-log-on", new Recovery.PlanArgs { Minutes = _gameLogMinutes }), true);
                 start.Enabled = _work == null;
                 buttons.Add(start);

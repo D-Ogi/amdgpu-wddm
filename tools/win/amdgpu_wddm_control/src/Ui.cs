@@ -369,6 +369,13 @@ namespace AmdgpuWddmControl
             }
         }
 
+        internal void SelectForTest(int index)
+        {
+            if (index < 0 || index >= _items.Count || index == _index) return;
+            SelectedIndex = index;
+            if (SelectionChangeCommitted != null) SelectionChangeCommitted(this, EventArgs.Empty);
+        }
+
         void Open()
         {
             var menu = new ContextMenuStrip { ShowImageMargin = false, ShowCheckMargin = false, BackColor = Theme.Nav, ForeColor = Theme.Text, Font = Theme.Body, Renderer = new DarkMenu() };

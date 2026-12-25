@@ -77,7 +77,7 @@ sealed class FakeTunerDriver
         if (Governing) flags |= CurveState.FlagGoverning;
         if (_curveTrial) flags |= CurveState.FlagOnTrial;
         if (_curveTrial && _curveApplied) flags |= CurveState.FlagApplied;
-        if (_stored != null) flags |= CurveState.FlagStored;
+        if (_stored != null && !Tuner.IsDefault(_stored, Tuner.Table())) flags |= CurveState.FlagStored;
         if (Tuner.IsDefault(_active, Tuner.Table())) flags |= CurveState.FlagDefault;
         int level = TunerView.IndexOf(LevelMHz);
         return new CurveState
@@ -241,6 +241,7 @@ static partial class UnitTests
     {
         Strings.Language = "en";
         CurveKept();
+        CurveKeepDefaultAndVerifyResult();
         CurveExpiredStoppedReset();
         CurveLimits();
         CpuOffToReady();
@@ -913,5 +914,62 @@ static partial class UnitTests
         {
             BoardCapabilities.Replace(savedCaps);
         }
+    }
+
+    static void CurveKeepDefaultAndVerifyResult()
+    {
+        // Reproduces the field control-actions.log case: a stored -25 mV curve is replaced by keeping a trial of
+        // the default table curve. driver/kmd/dpm.c clears FlagStored and sets FlagDefault while incrementing Keeps.
+        var d = new FakeTunerDriver(true);
+        var w = new TrialWatch();
+        var deep = Tuner.Preset("deep", Tuner.Table(), Tuner.Floors());
+        Check(d.Run(TunePlan("tune-trial", d.Read(), new Recovery.PlanArgs { Curve = TunerPlan.CurveText(deep), Window = 120000 })), "curve keep default: start deep trial");
+        d.Tick(25);
+        var beforeDeepKeep = d.Read().Curve;
+        Check(d.Run(TunePlan("tune-keep", d.Read())), "curve keep default: keep deep curve");
+        var afterDeepKeep = d.Read().Curve;
+        Check(afterDeepKeep.Has(CurveState.FlagStored) && !afterDeepKeep.Has(CurveState.FlagDefault), "curve keep default: custom curve sets FlagStored");
+        Equal(null, TunerPlan.VerifyCurveResult("curve-keep", null, beforeDeepKeep, afterDeepKeep), "curve keep default: verify custom curve keep");
+
+        // Now trial the default curve over the stored deep curve and keep it.
+        var def = Tuner.Table();
+        var trialPlan = TunePlan("tune-trial", d.Read(), new Recovery.PlanArgs { Curve = TunerPlan.CurveText(def), Window = 120000 });
+        Check(!trialPlan.Refused && d.Run(trialPlan), "curve keep default: start default curve trial over stored deep curve");
+        d.Tick(25);
+        var beforeDefKeep = d.Read().Curve;
+        Check(beforeDefKeep.Has(CurveState.FlagOnTrial | CurveState.FlagStored | CurveState.FlagDefault | CurveState.FlagApplied), "curve keep default: before flags match field log");
+        w.Observe(beforeDefKeep, d.Read().Cpu);
+        Check(d.Run(TunePlan("tune-keep", d.Read())), "curve keep default: keep default curve");
+        var afterDefKeep = d.Read().Curve;
+        Check(!afterDefKeep.Has(CurveState.FlagOnTrial) && !afterDefKeep.Has(CurveState.FlagStored) && afterDefKeep.Has(CurveState.FlagDefault),
+            "curve keep default: KMD clears FlagStored and keeps FlagDefault");
+        Equal(null, TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, afterDefKeep),
+            "curve keep default: VerifyCurveResult accepts default curve keep when Keeps incremented");
+        var keptView = CurveOf(d, w);
+        Equal(Strings.T("tuner.end.kept"), keptView.Outcome, "curve keep default: TrialWatch reports Kept when default curve is kept");
+        Check(keptView.OutcomeGood, "curve keep default: Kept outcome is positive");
+
+        // Negative controls: Keeps not incremented (e.g., trial expired back to default), still on trial, or neither flag set.
+        var notIncremented = new CurveState
+        {
+            Flags = CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagDefault,
+            Keeps = beforeDefKeep.Keeps,
+        };
+        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, notIncremented) != null,
+            "curve keep default: refuses when Keeps did not increment");
+        var stillOnTrial = new CurveState
+        {
+            Flags = CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagDefault | CurveState.FlagOnTrial,
+            Keeps = beforeDefKeep.Keeps + 1,
+        };
+        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, stillOnTrial) != null,
+            "curve keep default: refuses when FlagOnTrial is still set");
+        var neitherFlag = new CurveState
+        {
+            Flags = CurveState.FlagValid | CurveState.FlagGoverning,
+            Keeps = beforeDefKeep.Keeps + 1,
+        };
+        Check(TunerPlan.VerifyCurveResult("curve-keep", null, beforeDefKeep, neitherFlag) != null,
+            "curve keep default: refuses when neither FlagStored nor FlagDefault is set");
     }
 }

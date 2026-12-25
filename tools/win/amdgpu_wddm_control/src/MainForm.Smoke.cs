@@ -830,5 +830,288 @@ namespace AmdgpuWddmControl
             int content = _content.Controls.Count > 0 ? _content.Controls[0].Height + _content.Padding.Vertical : 0;
             return Math.Max(0, content - _content.ClientSize.Height);
         }
+
+        // ---- --smoke-tuner: interactive click-through of the Graphics tuning cards on the real MainForm ------------
+        //
+        // Drives the real WinForms buttons, ValuePickers, RadioButtons, Discard flows, inline OC undervolt warnings,
+        // post-expiry second trials, active-trial Keep/Stop states, and card-scoped ResultLine isolation in both
+        // Polish and English under the active BoardCapabilities OC tier. Nothing is written to the registry or KMD.
+        public string TunerClickThrough()
+        {
+            var w = new StringBuilder();
+            CreateTree();
+            foreach (var lang in new[] { "pl", "en" })
+            {
+                SwitchLanguageForTest(lang);
+                _tuningOpen = false;
+                _curveEdit = null; _curveLevel = 0;
+                _cpuClockEdit = _cpuUvEdit = _cpuTempEdit = _coresEdit = null;
+                _lastResult = null; _lastResultPage = null; _lastResultCard = null;
+                _trials.Forget(true, true);
+                var baseCpu = _snap.Cpu;
+                var baseCurve = _snap.Curve;
+                if (baseCpu == null || baseCurve == null)
+                {
+                    w.AppendLine(lang + ": fixture lacks Curve or Cpu state");
+                    continue;
+                }
+                baseCpu.Flags |= CpuState.FlagValid | CpuState.FlagTuneOn | CpuState.FlagQueue3Proven | CpuState.FlagTempValid;
+                baseCpu.Flags &= ~(CpuState.FlagOnTrial | CpuState.FlagBusy | CpuState.FlagRevertOwed);
+                baseCpu.AppliedMaxMHz = 0; baseCpu.AppliedUvSteps = 0; baseCpu.AppliedTempC = CpuTuning.DefaultTempC;
+                baseCpu.BaselineMaxMHz = 3500; baseCpu.BaselineTempC = CpuTuning.DefaultTempC;
+                baseCpu.CapC = CpuTuning.DefaultTempC; baseCpu.VoltageMv = 1199; baseCpu.TemperatureMc = 45000;
+                baseCpu.Reverts = 0; baseCpu.TrialRemainingMs = 0;
+                baseCurve.Flags |= CurveState.FlagValid | CurveState.FlagGoverning | CurveState.FlagDefault;
+                baseCurve.Flags &= ~(CurveState.FlagOnTrial | CurveState.FlagStored | CurveState.FlagApplied);
+                baseCurve.Active = Tuner.Table(); baseCurve.Default = Tuner.Table(); baseCurve.Floor = Tuner.Floors();
+
+                ShowPage("graphics", null, false);
+
+                // 1. Open "Advanced tuning" via its real toggle button.
+                Control tuningHead;
+                if (!_anchors.TryGetValue("graphics.tuning", out tuningHead)) { w.AppendLine(lang + ": missing graphics.tuning card"); continue; }
+                var openBtn = FindButton(tuningHead, Strings.T("graphics.tuning.show"));
+                if (openBtn == null) { w.AppendLine(lang + ": missing show-tuning toggle button"); continue; }
+                ClickButton(openBtn);
+                if (!_anchors.ContainsKey("graphics.cpu-tuning") || !_anchors.ContainsKey("graphics.tuning.curve"))
+                {
+                    w.AppendLine(lang + ": clicking show-tuning did not mount curve and cpu cards");
+                    continue;
+                }
+
+                // 2. Click through every 50 MHz CPU clock step up to the active OC ceiling (3500 -> 4100 under AIO).
+                Func<Control> cpuCard = () => _anchors["graphics.cpu-tuning"];
+                Func<ValuePicker[]> cpuPickers = () => All(cpuCard()).OfType<ValuePicker>().ToArray();
+                var initialPickers = cpuPickers();
+                if (initialPickers.Length != 3) { w.AppendLine(lang + ": expected 3 CPU ValuePickers, got " + initialPickers.Length); continue; }
+                Func<ValuePicker> clockPicker = () => cpuPickers()[0];
+                Func<ValuePicker> uvPicker = () => cpuPickers()[1];
+                var cp = initialPickers[0]; var up = initialPickers[1];
+                var cpuApply = FindButton(cpuCard(), Strings.T("graphics.cpu.apply"));
+                var cpuDiscard = FindButton(cpuCard(), Strings.T("tuner.discard"));
+                if (cpuApply == null || cpuDiscard == null) { w.AppendLine(lang + ": missing CPU Apply or Discard button"); continue; }
+                if (cpuApply.Enabled) w.AppendLine(lang + ": CPU Apply must start disabled before edits");
+                if (Ui.HasVisibleFlag(cpuDiscard)) w.AppendLine(lang + ": CPU Discard must start hidden before edits");
+
+                uint maxClock = CpuTuning.MaxMHz;
+                if (maxClock > 3500u)
+                {
+                    var clockPlus = FindButton(cp, "+");
+                    var clockMinus = FindButton(cp, "-");
+                    var uvPlus = FindButton(up, "+");
+                    var uvMinus = FindButton(up, "-");
+                    if (clockPlus == null || clockMinus == null || uvPlus == null || uvMinus == null)
+                    {
+                        w.AppendLine(lang + ": missing ValuePicker +/- buttons");
+                        continue;
+                    }
+                    // Step up 50 MHz at a time from 3500 to maxClock; every step must require the exact KMD UV bucket.
+                    for (uint want = 3550u; want <= maxClock; want += 50u)
+                    {
+                        ClickButton(clockPlus);
+                        if (cp.Value != want) w.AppendLine(lang + ": clock '+' gave " + cp.Value + ", expected " + want);
+                        uint needUv = OcUnlock.CpuMinUvSteps(want);
+                        string expectWarn = Strings.T("tuner.refuse.cpu-needs-uv", want, needUv);
+                        if (cpuApply.Enabled) w.AppendLine(lang + ": Apply must stay disabled at " + want + " MHz with 0 UV");
+                        if (!Ui.HasVisibleFlag(cpuDiscard)) w.AppendLine(lang + ": Discard must be visible at " + want + " MHz");
+                        if (!HasVisibleLabel(cpuCard(), expectWarn))
+                            w.AppendLine(lang + ": missing inline warning at " + want + " MHz: " + expectWarn);
+                    }
+                    // Step back down to 3800 MHz, then step UV up to 19 (still blocked) and 20 (enabled, warning gone).
+                    int downGuard = 32;
+                    while (cp.Value > 3800u && downGuard-- > 0) ClickButton(clockMinus);
+                    if (cp.Value != 3800u) w.AppendLine(lang + ": stepping down to 3800 gave " + cp.Value);
+                    for (int i = 0; i < 19; i++) ClickButton(uvPlus);
+                    if (up.Value != 19u || cpuApply.Enabled)
+                        w.AppendLine(lang + ": 3800 MHz with 19 UV must stay disabled (uv=" + up.Value + ", enabled=" + cpuApply.Enabled + ")");
+                    ClickButton(uvPlus);
+                    if (up.Value != 20u || !cpuApply.Enabled)
+                        w.AppendLine(lang + ": 3800 MHz with 20 UV must enable Apply (uv=" + up.Value + ", enabled=" + cpuApply.Enabled + ")");
+                    if (HasVisibleLabel(cpuCard(), Strings.T("tuner.refuse.cpu-needs-uv", 3800u, 20u)))
+                        w.AppendLine(lang + ": inline warning did not clear at 3800 MHz + 20 UV");
+                    // Step clock +50 to 3850 MHz: warning must return requiring 24 UV steps.
+                    ClickButton(clockPlus);
+                    if (cp.Value != 3850u || cpuApply.Enabled || !HasVisibleLabel(cpuCard(), Strings.T("tuner.refuse.cpu-needs-uv", 3850u, 24u)))
+                        w.AppendLine(lang + ": 3850 MHz with 20 UV did not warn for 24 UV steps");
+                    for (int i = 0; i < 4; i++) ClickButton(uvPlus);
+                    if (up.Value != 24u || !cpuApply.Enabled)
+                        w.AppendLine(lang + ": 3850 MHz with 24 UV did not re-enable Apply");
+                    // Click Discard: clears edits, rebuilds card back to 3500 / 0.
+                    ClickButton(cpuDiscard);
+                    cp = clockPicker(); up = uvPicker();
+                    cpuApply = FindButton(cpuCard(), Strings.T("graphics.cpu.apply"));
+                    cpuDiscard = FindButton(cpuCard(), Strings.T("tuner.discard"));
+                    if (cp.Value != 3500u || up.Value != 0u || cpuApply.Enabled || Ui.HasVisibleFlag(cpuDiscard))
+                        w.AppendLine(lang + ": Discard did not reset CPU pickers cleanly");
+
+                    // 3. Post-120s-expiry state (AppliedMaxMHz = 3500, AppliedUvSteps = 0, Reverts = 1):
+                    // second trial of 3800 + 20 enables Apply; stepping back to 3500 / 0 normalizes edits to null.
+                    baseCpu.AppliedMaxMHz = 3500; baseCpu.AppliedUvSteps = 0; baseCpu.Reverts = 1;
+                    ShowPage("graphics", null, false);
+                    cp = clockPicker(); up = uvPicker();
+                    cpuApply = FindButton(cpuCard(), Strings.T("graphics.cpu.apply"));
+                    cpuDiscard = FindButton(cpuCard(), Strings.T("tuner.discard"));
+                    clockPlus = FindButton(cp, "+"); clockMinus = FindButton(cp, "-");
+                    uvPlus = FindButton(up, "+"); uvMinus = FindButton(up, "-");
+                    for (int i = 0; i < 6; i++) ClickButton(clockPlus);
+                    for (int i = 0; i < 20; i++) ClickButton(uvPlus);
+                    if (cp.Value != 3800u || up.Value != 20u || !cpuApply.Enabled)
+                        w.AppendLine(lang + ": post-revert second trial 3800 + 20 did not enable Apply");
+                    for (int i = 0; i < 6; i++) ClickButton(clockMinus);
+                    for (int i = 0; i < 20; i++) ClickButton(uvMinus);
+                    if (cpuApply.Enabled || Ui.HasVisibleFlag(cpuDiscard))
+                        w.AppendLine(lang + ": stepping back to applied 3500 / 0 did not normalize edits to clean state");
+
+                    // 4. Active trial state (3800 + 20 running): Keep and Stop are enabled; stepping clock to 3850
+                    // disables Apply with 24-step warning while Keep/Stop stay enabled.
+                    baseCpu.Flags |= CpuState.FlagOnTrial;
+                    baseCpu.AppliedMaxMHz = 3800; baseCpu.AppliedUvSteps = 20; baseCpu.TrialRemainingMs = 95000;
+                    ShowPage("graphics", null, false);
+                    cp = clockPicker();
+                    cpuApply = FindButton(cpuCard(), Strings.T("graphics.cpu.apply"));
+                    var cpuKeep = FindButton(cpuCard(), Strings.T("graphics.tuning.keep"));
+                    var cpuStop = FindButton(cpuCard(), Strings.T("graphics.tuning.stop"));
+                    if (cpuKeep == null || !cpuKeep.Enabled || cpuStop == null || !cpuStop.Enabled)
+                        w.AppendLine(lang + ": active CPU trial did not enable Keep and Stop");
+                    ClickButton(FindButton(cp, "+"));
+                    if (cp.Value != 3850u || cpuApply.Enabled || !cpuKeep.Enabled || !cpuStop.Enabled)
+                        w.AppendLine(lang + ": stepping to 3850 during active 3800/20 trial broke Apply/Keep/Stop state");
+                    baseCpu.Flags &= ~CpuState.FlagOnTrial;
+                    baseCpu.AppliedMaxMHz = 0; baseCpu.AppliedUvSteps = 0;
+                    ClearCpuEdit();
+                }
+                else
+                {
+                    // Stock board (no OC unlock): stepping clock down by 50 MHz (3500 -> 3450) and UV +1 enables
+                    // Apply with no OC warning, and Discard resets both pickers cleanly.
+                    var clockMinus = FindButton(cp, "-");
+                    var uvPlus = FindButton(up, "+");
+                    ClickButton(clockMinus);
+                    if (cp.Value != 3450u || !cpuApply.Enabled || !Ui.HasVisibleFlag(cpuDiscard))
+                        w.AppendLine(lang + ": stock clock '-' to 3450 MHz did not enable Apply/Discard");
+                    ClickButton(uvPlus);
+                    if (up.Value != 1u || !cpuApply.Enabled)
+                        w.AppendLine(lang + ": stock UV '+' to 1 did not keep Apply enabled");
+                    ClickButton(cpuDiscard);
+                    cp = clockPicker(); up = uvPicker();
+                    cpuApply = FindButton(cpuCard(), Strings.T("graphics.cpu.apply"));
+                    cpuDiscard = FindButton(cpuCard(), Strings.T("tuner.discard"));
+                    if (cp.Value != 3500u || up.Value != 0u || cpuApply.Enabled || Ui.HasVisibleFlag(cpuDiscard))
+                        w.AppendLine(lang + ": stock Discard did not reset CPU pickers cleanly");
+                }
+
+                // 5. CPU temperature limit card click-through (step +1 C then back -1 C).
+                Control limitCard;
+                if (!_anchors.TryGetValue("graphics.cpu-limit", out limitCard))
+                    w.AppendLine(lang + ": missing graphics.cpu-limit card");
+                else
+                {
+                    var lp = All(limitCard).OfType<ValuePicker>().FirstOrDefault();
+                    var limitApply = FindButton(limitCard, Strings.T("graphics.limit.apply"));
+                    var limitDiscard = FindButton(limitCard, Strings.T("tuner.discard"));
+                    if (lp == null || limitApply == null || limitDiscard == null)
+                        w.AppendLine(lang + ": missing controls on cpu-limit card");
+                    else
+                    {
+                        ClickButton(FindButton(lp, "+"));
+                        if (!limitApply.Enabled || !Ui.HasVisibleFlag(limitDiscard))
+                            w.AppendLine(lang + ": cpu-limit '+' did not enable Apply and show Discard");
+                        ClickButton(FindButton(lp, "-"));
+                        if (limitApply.Enabled || Ui.HasVisibleFlag(limitDiscard))
+                            w.AppendLine(lang + ": cpu-limit '-' back to applied value did not clear edit");
+                    }
+                }
+
+                // 6. GPU voltage curve card click-through (preset radio, -5 mV nudge, Discard).
+                Control curveCard = _anchors["graphics.tuning.curve"];
+                var mildRadio = All(curveCard).OfType<RadioButton>().FirstOrDefault(r => r.Text == Strings.T("graphics.tuning.preset.mild"));
+                if (mildRadio == null) w.AppendLine(lang + ": missing mild curve preset radio");
+                else
+                {
+                    mildRadio.Checked = true;
+                    curveCard = _anchors["graphics.tuning.curve"];
+                    var curveApply = FindButton(curveCard, Strings.T("graphics.tuning.apply"));
+                    var curveLower = FindButton(curveCard, Strings.T("graphics.tuning.lower"));
+                    var curveDiscard = FindButton(curveCard, Strings.T("tuner.discard"));
+                    if (curveApply == null || !curveApply.Enabled || curveLower == null || curveDiscard == null)
+                        w.AppendLine(lang + ": selecting mild curve preset did not enable Apply/Discard");
+                    else
+                    {
+                        _curveLevel = 5;        // 1500 MHz: above FloorMv so -5 mV steps 909 -> 904 cleanly
+                        uint beforeNudge = _curveEdit != null ? _curveEdit[_curveLevel] : 0u;
+                        ClickButton(curveLower);
+                        uint afterNudge = _curveEdit != null ? _curveEdit[_curveLevel] : 0u;
+                        curveCard = _anchors["graphics.tuning.curve"];
+                        if (afterNudge >= beforeNudge || !FindButton(curveCard, Strings.T("graphics.tuning.apply")).Enabled)
+                            w.AppendLine(lang + ": curve '-5 mV' did not lower selected point (" + beforeNudge + " -> " + afterNudge + ")");
+                        ClickButton(FindButton(curveCard, Strings.T("tuner.discard")));
+                        curveCard = _anchors["graphics.tuning.curve"];
+                        if (FindButton(curveCard, Strings.T("graphics.tuning.apply")).Enabled)
+                            w.AppendLine(lang + ": curve Discard did not disable Apply");
+                    }
+                }
+
+                // 7. Card-scoped ResultLine isolation: a result for one card must appear ONLY in that card, never
+                // leaking into ROCm, Apply, GPU curve, or CPU limit (regression check for the field report).
+                foreach (var pair in new[] {
+                    new[] { "cpu", "graphics.cpu-tuning", "CPU-ONLY-MARKER" },
+                    new[] { "curve", "graphics.tuning.curve", "CURVE-ONLY-MARKER" },
+                    new[] { "cpu-limit", "graphics.cpu-limit", "LIMIT-ONLY-MARKER" },
+                })
+                {
+                    Result(pair[2], false, pair[0]);
+                    int total = All(_content).OfType<Label>().Count(l => l.Text == pair[2]);
+                    Control owner;
+                    int inside = _anchors.TryGetValue(pair[1], out owner) ? All(owner).OfType<Label>().Count(l => l.Text == pair[2]) : 0;
+                    if (total != 1 || inside != 1)
+                        w.AppendLine(lang + ": result card isolation failed for " + pair[0] + " (total=" + total + ", inside=" + inside + ")");
+                }
+                _lastResult = null; _lastResultPage = null; _lastResultCard = null;
+
+                // 8. Help page "Record game logs": changing the duration dropdown must update the start button's
+                // text and AccessibleName immediately (e.g. 10 min -> 5 min -> 30 min).
+                _gameLogMinutes = GameLog.DefaultMinutes;
+                ShowPage("help", null, false);
+                Control gameLogCard, gameLogChoice;
+                if (!_anchors.TryGetValue("help.gamelog", out gameLogCard) || !_anchors.TryGetValue("help.gamelog.choice", out gameLogChoice) || !(gameLogChoice is DropChoice))
+                    w.AppendLine(lang + ": missing help.gamelog card or DropChoice");
+                else
+                {
+                    var drop = (DropChoice)gameLogChoice;
+                    var startBtn = FindButton(gameLogCard, Strings.T("gamelog.start", GameLog.Number(GameLog.DefaultMinutes)));
+                    if (startBtn == null)
+                        w.AppendLine(lang + ": missing default game-log start button");
+                    else
+                    {
+                        for (int ci = 0; ci < GameLog.Choices.Length; ci++)
+                        {
+                            uint mins = GameLog.Choices[ci];
+                            if (drop.SelectedIndex != ci) drop.SelectForTest(ci);
+                            string expect = Strings.T("gamelog.start", GameLog.Number(mins));
+                            if (startBtn.Text != expect || startBtn.AccessibleName != expect.TrimEnd('.', '…'))
+                                w.AppendLine(lang + ": game-log duration " + mins + " gave button '" + startBtn.Text + "', expected '" + expect + "'");
+                        }
+                    }
+                }
+            }
+            return w.ToString();
+        }
+
+        // Fires Click on an enabled button inside an unshown smoke form (where Button.PerformClick returns early
+        // because Control.CanSelect requires Form.Visible == true).
+        void ClickButton(Button b)
+        {
+            if (b != null && b.Enabled) InvokeOnClick(b, EventArgs.Empty);
+        }
+
+        static Button FindButton(Control root, string text)
+        {
+            return All(root).OfType<Button>().FirstOrDefault(b => b.Text == text);
+        }
+
+        static bool HasVisibleLabel(Control root, string text)
+        {
+            return All(root).OfType<Label>().Any(l => Ui.HasVisibleFlag(l) && l.Text == text);
+        }
     }
 }

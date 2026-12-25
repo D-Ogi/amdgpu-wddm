@@ -1408,23 +1408,7 @@ namespace AmdgpuWddmControl
             if (sent.Value == null) { Log("result: failed: the driver did not take the voltage change: " + sent.Error); return Failed; }
             Log("curve after: " + CurveLine(sent.Value));
             var c = sent.Value;
-            string wrong = null;
-            switch (t.Kind)
-            {
-                case "curve-trial":
-                    if (!c.Has(CurveState.FlagOnTrial)) wrong = "no trial is running after the request";
-                    else if (TunerPlan.CurveText(c.Candidate) != TunerPlan.CurveText(t.Mv)) wrong = "the driver put another curve on trial: " + TunerPlan.CurveText(c.Candidate);
-                    break;
-                case "curve-keep":
-                    if (c.Has(CurveState.FlagOnTrial) || !c.Has(CurveState.FlagStored)) wrong = "the curve was not stored";
-                    break;
-                case "curve-stop":
-                    if (c.Has(CurveState.FlagOnTrial)) wrong = "the trial is still running";
-                    break;
-                default:
-                    if (c.Has(CurveState.FlagStored) || c.Has(CurveState.FlagOnTrial)) wrong = "a stored curve is still there";
-                    break;
-            }
+            string wrong = TunerPlan.VerifyCurveResult(t.Kind, t, before.Value, c);
             if (wrong != null) { Log("result: failed: " + wrong + " (last reason " + c.Error + ")"); return Failed; }
             Log("result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
             return Done;

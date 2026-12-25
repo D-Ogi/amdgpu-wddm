@@ -69,6 +69,33 @@ namespace AmdgpuWddmControl
             return mv == null ? null : string.Join(",", mv.Select(v => v.ToString(CultureInfo.InvariantCulture)));
         }
 
+        // Checks the driver's post-op curve reply against what the action asked for (RecoveryActions.RunCurve).
+        // driver/kmd/dpm.c clears FlagStored whenever the kept curve equals the default table line (FlagDefault),
+        // so curve-keep accepts FlagDefault as well as FlagStored provided Keeps actually advanced.
+        public static string VerifyCurveResult(string kind, TuneRequest t, CurveState before, CurveState c)
+        {
+            if (c == null) return "no voltage-curve reply";
+            switch (kind)
+            {
+                case "curve-trial":
+                    if (!c.Has(CurveState.FlagOnTrial)) return "no trial is running after the request";
+                    if (t != null && CurveText(c.Candidate) != CurveText(t.Mv)) return "the driver put another curve on trial: " + CurveText(c.Candidate);
+                    return null;
+                case "curve-keep":
+                    if (c.Has(CurveState.FlagOnTrial) ||
+                        (!c.Has(CurveState.FlagStored) && !c.Has(CurveState.FlagDefault)) ||
+                        (before != null && c.Keeps <= before.Keeps))
+                        return "the curve was not stored";
+                    return null;
+                case "curve-stop":
+                    if (c.Has(CurveState.FlagOnTrial)) return "the trial is still running";
+                    return null;
+                default:
+                    if (c.Has(CurveState.FlagStored) || c.Has(CurveState.FlagOnTrial)) return "a stored curve is still there";
+                    return null;
+            }
+        }
+
         // One refusal in both languages at once: the English sentence is the return value (log, support report), the
         // translated one goes into the plan for the dialog.
         static string No(ActionPlan p, string english, string plainId, params object[] a)

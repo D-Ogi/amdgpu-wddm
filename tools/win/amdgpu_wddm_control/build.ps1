@@ -834,6 +834,18 @@ if (-not $NoSmoke) {
     if ($p.ExitCode -ne 0) { throw "scroll smoke (exit $($p.ExitCode)): $(Get-Content $file -Raw -ErrorAction SilentlyContinue)" }
     Write-Host '  rebuilt page: the place is kept, and the buttons of a run stay where they are'
 
+    # Interactive click-through of the Graphics tuning cards (50 MHz CPU steps, live OC undervolt warnings,
+    # Discard, post-expiry second trial, active-trial Keep/Stop, CPU limit, GPU curve presets/nudge, and
+    # card-scoped ResultLine isolation) in both Polish and English.
+    $tunerSmokeFixture = Join-Path $here 'test\snapshot-tuner.json'
+    foreach ($pair in @(@('stock', $env:AMDGPU_WDDM_BOARD_FIXTURE), @('oc-liquid', $ocBoardFixture))) {
+        $file = Join-Path $obj "smoke-tuner-$($pair[0]).txt"
+        $p = Start-Process -FilePath $app -ArgumentList '--smoke-tuner', "`"$file`"", '--fixture', "`"$tunerSmokeFixture`"", '--board-fixture', "`"$($pair[1])`"" -PassThru -WindowStyle Hidden
+        if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "tuner smoke ($($pair[0])) did not exit within 60 s" }
+        if ($p.ExitCode -ne 0) { throw "tuner smoke ($($pair[0])) (exit $($p.ExitCode)): $(Get-Content $file -Raw -ErrorAction SilentlyContinue)" }
+    }
+    Write-Host '  tuner click-through: stock and OC liquid, pl and en, all buttons/pickers/result isolation verified'
+
     # G-RENDER matrix: this PC's state and the recorded fixture (warnings, games, the CU section).
     $fixture = Join-Path $here 'test\snapshot-bd059.json'
     $runs = @()

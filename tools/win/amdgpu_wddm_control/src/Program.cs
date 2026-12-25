@@ -36,6 +36,11 @@
 //                                                    no window: a rebuilt page keeps the place the person scrolled
 //                                                    to, and the buttons of a benchmark run stay where they are in
 //                                                    every state of the run; findings go to <file>
+//   amdgpu_wddm_control.exe --smoke-tuner <file> --fixture <snapshot.json> [--board-fixture <file>]
+//                                                    no window: interactive click-through of the Graphics tuning
+//                                                    cards (50 MHz CPU steps, live OC undervolt warnings, Discard,
+//                                                    GPU curve presets/nudge, card-scoped ResultLine) and Help
+//                                                    game-log duration button sync; findings go to <file>
 //   amdgpu_wddm_control.exe --action <name> [--ceiling MHz] --dry-run [--snapshot <json>] [--out <file>]
 //                                                    no window: the Recovery states and the plan of one action, nothing
 //                                                    written (RecoveryActions.cs)
@@ -93,6 +98,19 @@ namespace AmdgpuWddmControl
             if (args.Length == 2 && args[0] == "--smoke-perf") return SmokePerf(args[1]);
             if (args.Length == 2 && args[0] == "--smoke-notice") return SmokeNotice(args[1]);
             if (args.Length == 1 && args[0] == "--start-notice") return StartNoticeRun();
+            if (args.Length >= 4 && args[0] == "--smoke-tuner" && args[2] == "--fixture")
+            {
+                string bf = null; var wa = default(System.Drawing.Size);
+                int si = 4;
+                while (si + 1 < args.Length)
+                {
+                    if (args[si] == "--board-fixture") bf = args[++si];
+                    else if (args[si] == "--work-area") wa = ParseSize(args[++si]);
+                    else break;
+                    si++;
+                }
+                if (si == args.Length) return SmokeTuner(args[1], args[3], bf, wa);
+            }
             if (args.Length >= 4 && args[0] == "--smoke-scroll" && args[2] == "--fixture")
             {
                 string bf = null; var wa = default(System.Drawing.Size);
@@ -396,6 +414,30 @@ namespace AmdgpuWddmControl
             catch (Exception e)
             {
                 try { File.WriteAllText(path, "smoke perf failed: " + e); } catch (Exception) { }
+                return 1;
+            }
+        }
+
+        // Interactive click-through of the Graphics tuning cards on the real MainForm control tree without showing
+        // a window. Findings go to <file>; an empty file is a pass.
+        static int SmokeTuner(string path, string fixture, string boardFixture, System.Drawing.Size workArea)
+        {
+            try
+            {
+                if (boardFixture != null) BoardCapabilities.Replace(BoardCapabilities.Parse(File.ReadAllBytes(boardFixture)));
+                string findings;
+                using (var form = new MainForm(true, new AppPrefs(new MemoryPrefStore()), workArea))
+                {
+                    form.CreateControlTree();
+                    form.UseFixture(new System.Web.Script.Serialization.JavaScriptSerializer().Deserialize<RecoverySnapshot>(File.ReadAllText(fixture)));
+                    findings = form.TunerClickThrough();
+                }
+                File.WriteAllText(path, findings.Length == 0 ? "no findings" + Environment.NewLine : findings);
+                return findings.Length == 0 ? 0 : 1;
+            }
+            catch (Exception e)
+            {
+                try { File.WriteAllText(path, "smoke tuner failed: " + e); } catch (Exception) { }
                 return 1;
             }
         }
