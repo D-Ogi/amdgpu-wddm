@@ -5079,8 +5079,11 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     // What is read here is the request. A carve-out that holds no 1 GiB boundary cannot have the layout of 1 and 2:
     // WddmSettleLargePageLayout decides below, with LargePagesSmallCarveout, what such a start gets.
     {
-        const ULONG asked = phoenixLive ? 0u : GuardReadSetting(L"LargePages", 0);
-        Device->LargePageLayout = (asked == 1 || asked == 2) ? BC250_LARGE_PAGE_LAYOUT_GIANT : BC250_LARGE_PAGE_LAYOUT_NONE;
+        const ULONG asked = GuardReadSetting(L"LargePages", phoenixLive ? 1u : 0u);
+        const BOOLEAN phoenixSubGib = (BOOLEAN)(phoenixLive && Device->VramLength < BC250_VIDMM_GIANT_PAGE_BYTES);
+        Device->LargePageLayout = (asked == 1 || asked == 2)
+                                      ? (phoenixSubGib ? BC250_LARGE_PAGE_LAYOUT_HUGE : BC250_LARGE_PAGE_LAYOUT_GIANT)
+                                      : BC250_LARGE_PAGE_LAYOUT_NONE;
         Device->LargePages = (asked == 1);
         GuardLog("wddm: LargePages %lu: %s", asked, Device->LargePages ? "large VRAM pages on the aligned layout" :
                  (Device->LargePageLayout ? "aligned layout, 4 KB mappings" : "off"));
@@ -5438,7 +5441,11 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     GuardStartSubStep(Device, L"gpu-va-layout");
     // A carve-out with no room above its first 1 GiB physical boundary gets the 2 MiB layout when
     // LargePagesSmallCarveout asks for it, else no large pages. It does not get a failed start.
-    WddmSettleLargePageLayout(Device, GuardLargePagesSmallCarveout());
+    // On Phoenix live WDDM (256/512 MiB window aligned on 2 MiB), default to the 2 MiB HUGE layout
+    // while keeping LargePages=0 and LargePagesSmallCarveout=0 overrides intact.
+    WddmSettleLargePageLayout(Device,
+                              phoenixLive ? GuardReadSetting(L"LargePagesSmallCarveout", 1u)
+                                          : GuardLargePagesSmallCarveout());
     if ((!phoenixLive && GuardReadSetting(L"EnableGpuVa",0)!=1) ||
         !WddmMemoryLayout(Device,&segmentOffset,&segmentLength,&tableOffset,&tableLength)) {
         status=STATUS_DEVICE_NOT_READY;
@@ -5476,8 +5483,15 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         // Two Parameters DWORD switches (guard.c, only value 1 enables): SystemPages64K enables the caps and
         // translation without changing allocation sizes; SystemSizes64K (honoured only when SystemPages64K == 1)
         // also sizes and aligns eligible aperture allocations to 64 KiB (WddmCreateAdmit).
-        const ULONG pages64k = phoenixLive ? 0u : GuardSystemPages64K();
-        const ULONG sizes64k = phoenixLive ? 0u : GuardSystemSizes64K();
+        // Keep SystemPages64K defaulted to 0 on Phoenix live WDDM for Wave 1 because
+        // VidMmCopyTablesBytesCpu and VidMmWriteTablesFromSysCpu clear Table64K bits on
+        // Segment 3 relocations and restores.
+        const ULONG pages64k = phoenixLive
+            ? ((GuardReadSetting(L"SystemPages64K", 0u) == 1u) ? 1u : 0u)
+            : GuardSystemPages64K();
+        const ULONG sizes64k = phoenixLive
+            ? ((GuardReadSetting(L"SystemSizes64K", 0u) == 1u) ? 1u : 0u)
+            : GuardSystemSizes64K();
         Device->SystemPages64K=(BOOLEAN)(pages64k!=0);
         Device->SystemSizes64K=(BOOLEAN)(pages64k!=0 && sizes64k!=0);
         if (pages64k) {
@@ -6059,18 +6073,23 @@ static void WddmSettleLargePageLayout(_Inout_ BC250_DEVICE* Device, ULONG SmallC
     }
     // An aligned layout that fits starts at or above the plain one, so the plain one fits too, and is not smaller.
     // The two differences are for the log only, and are 0 instead of a wrapped number if that ever does not hold.
-    Device->LargePageLayout=BC250_LARGE_PAGE_LAYOUT_GIANT;
-    if (WddmMemoryLayout(Device,&offset,&length,&tableOffset,&tableLength)) {
-        const ULONGLONG below=(plain && offset>=plainOffset) ? offset-plainOffset : 0;
-        const ULONGLONG unused=(tableOffset<offset && below>=tableLength) ? below-tableLength : below;
-        GuardLog("wddm: VRAM layout 1 GiB base: segment 0x%llX + 0x%llX, 0x%llX below the boundary not offered",
-                 base+offset,length,unused);
-        return;
+    // A caller that asked directly for HUGE (e.g. a sub-1 GiB Phoenix carve-out) skips GIANT so a 1 GiB-straddling
+    // 512 MiB window can never pick GIANT and discard most of VRAM.
+    if (asked==BC250_LARGE_PAGE_LAYOUT_GIANT) {
+        Device->LargePageLayout=BC250_LARGE_PAGE_LAYOUT_GIANT;
+        if (WddmMemoryLayout(Device,&offset,&length,&tableOffset,&tableLength)) {
+            const ULONGLONG below=(plain && offset>=plainOffset) ? offset-plainOffset : 0;
+            const ULONGLONG unused=(tableOffset<offset && below>=tableLength) ? below-tableLength : below;
+            GuardLog("wddm: VRAM layout 1 GiB base: segment 0x%llX + 0x%llX, 0x%llX below the boundary not offered",
+                     base+offset,length,unused);
+            return;
+        }
     }
     if (SmallCarveout==1) {
         Device->LargePageLayout=BC250_LARGE_PAGE_LAYOUT_HUGE;
         if (WddmMemoryLayout(Device,&offset,&length,&tableOffset,&tableLength)) {
-            GuardLog("wddm: VRAM layout 2 MiB base (no 1 GiB boundary, LargePagesSmallCarveout 1): segment 0x%llX + 0x%llX",
+            GuardLog("wddm: VRAM layout 2 MiB base (%s, LargePagesSmallCarveout 1): segment 0x%llX + 0x%llX",
+                     (asked==BC250_LARGE_PAGE_LAYOUT_HUGE) ? "sub-1 GiB carve-out" : "no 1 GiB boundary",
                      base+offset,length);
             GuardLog("wddm: 2 MiB base: 0x%llX below it not offered, segment 0x%llX smaller, %s",
                      (plain && offset>=plainOffset) ? offset-plainOffset : 0,
@@ -9671,8 +9690,8 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
                 return STATUS_SUCCESS;
             }
         }
-        phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, bytes, umdLen,
-                                         Submit->SubmissionFenceId);
+        phxStatus = PhoenixWddmSubmitUmd(Device, Node, Context->RootPhysical, Context->Serial,
+                                         bytes, umdLen, Submit->SubmissionFenceId);
         if (phxStatus == STATUS_INVALID_PARAMETER)
             return STATUS_INVALID_PARAMETER;
         if (!NT_SUCCESS(phxStatus)) {

@@ -79,6 +79,7 @@ typedef struct _PHOENIX_START_SCRATCH {
     NagiPhxStatus               Status;
     NagiPhxAcquireJournal       Journal;
     NagiPhxGfxConfig            GfxCfg;
+    NagiPhxSmuClocks            SmuClocks;
     BC250_PHX_CAPS_HOST_INFO    CapsHost;
 } PHOENIX_START_SCRATCH;
 
@@ -2366,6 +2367,18 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
+    /* Read-only SMU 13.0.4 live clock & DPM telemetry (fail-soft: never fails boot). */
+    RtlZeroMemory(&scratch->SmuClocks, sizeof(scratch->SmuClocks));
+    {
+        int smuClkRc = nagi_phx_smu_read_clocks(state->Adapter, &scratch->SmuClocks);
+        GuardLog("phx: smu clocks gfxclk=%u MHz fclk=%u MHz dpm=0x%llX valid=0x%X rc=%d",
+                 scratch->SmuClocks.gfxclk_mhz,
+                 scratch->SmuClocks.fclk_mhz,
+                 (ULONGLONG)scratch->SmuClocks.dpm_enabled_mask,
+                 scratch->SmuClocks.valid_mask,
+                 smuClkRc);
+    }
+
     /* Step I: Real single-job SDMA 6.0.1 4 KiB GTT->GTT copy + WB fence + MSI SDMA_TRAP proof. */
     status = PhoenixRunSdma4kProof(state);
     if (!NT_SUCCESS(status)) {
@@ -2831,6 +2844,12 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
         if (procRc == BC250_PHX_IRQ_OK) {
             uint32_t nodeIdx;
             if (dpcRes.EventCount > 0u) {
+                for (i = 0u; i < dpcRes.EventCount; i++) {
+                    if (evBuf[i].NodeId == BC250_PHX_NODE_PAGING) {
+                        (void)VidMmBumpPteGen(Device);
+                        break;
+                    }
+                }
                 PhoenixBridgeHoldCompletionsLocked(state, evBuf, dpcRes.EventCount);
             }
             for (nodeIdx = 0u; nodeIdx < 3u; nodeIdx++) {
@@ -2917,6 +2936,12 @@ void PhoenixKmdDpc(_Inout_ BC250_DEVICE *Device)
                                                   &moreCount,
                                                   &nextMoreMask);
                 if (drainRc == BC250_PHX_IRQ_OK && moreCount > 0u) {
+                    for (i = 0u; i < moreCount; i++) {
+                        if (evBuf[i].NodeId == BC250_PHX_NODE_PAGING) {
+                            (void)VidMmBumpPteGen(Device);
+                            break;
+                        }
+                    }
                     PhoenixBridgeHoldCompletionsLocked(state, evBuf, moreCount);
                 }
                 KeReleaseSpinLock(&state->BridgeLock, oldIrql);

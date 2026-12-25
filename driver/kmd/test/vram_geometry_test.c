@@ -415,6 +415,25 @@ static void small_carveout_cases(void)
   }
   CHECK(huge>=6 && giant>=6 && none==0);
  }
+ /* Sub-1 GiB carve-out straddling a 1 GiB boundary (e.g. Phoenix 512 MiB at 0x3E8000000..0x408000000):
+  * when WddmStart asks directly for HUGE, WddmSettleLargePageLayout skips GIANT so it never discards
+  * the 384 MiB below 0x400000000; SmallCarveout=0 override still falls back cleanly to NONE. */
+ {
+  unit(&d);
+  d.VramPhysical.QuadPart=0x3E8000000ll;d.VramMcBase=0xF400000000ull;d.Post.PhysicAddress=d.VramPhysical;
+  d.VramLength=512ull<<20;d.DisplayReservationEnd=16ull<<20;
+  log_reset();
+  d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_HUGE;d.LargePages=TRUE;
+  WddmSettleLargePageLayout(&d,1);
+  CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_HUGE && d.LargePages);
+  CHECK(logged("sub-1 GiB carve-out") && !logged("1 GiB base"));
+  CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+  CHECK((((ULONGLONG)d.VramPhysical.QuadPart+off)&HUGE_MASK)==0 && len>(400ull<<20));
+  log_reset();
+  d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_HUGE;d.LargePages=TRUE;
+  WddmSettleLargePageLayout(&d,0);
+  CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_NONE && !d.LargePages);
+ }
 }
 int main(void){
  ULONG gib;

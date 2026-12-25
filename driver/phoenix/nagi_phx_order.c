@@ -1541,3 +1541,77 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     }
     return rc;
 }
+
+/* Read-only SMU 13.0.4 live clock & DPM telemetry (PASSIVE_LEVEL, fail-soft per query). */
+int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
+{
+    uint32_t before_traps;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || !out) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_smu_read_clocks", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    gfxoff_lock(adapter);
+    if (!adapter->started || nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter)) {
+        gfxoff_unlock(adapter);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        gfxoff_unlock(adapter);
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+
+    {
+        uint32_t val = 0u;
+        if (smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_GetGfxclkFrequency, &val) == 0 &&
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+            !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            out->gfxclk_mhz = val;
+            out->valid_mask |= NAGI_PHX_SMU_CLK_GFXCLK_VALID;
+        }
+    }
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+        !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        uint32_t val = 0u;
+        if (smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_GetFclkFrequency, &val) == 0 &&
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+            !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            out->fclk_mhz = val;
+            out->valid_mask |= NAGI_PHX_SMU_CLK_FCLK_VALID;
+        }
+    }
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+        !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        uint32_t feat_lo = 0u;
+        uint32_t feat_hi = 0u;
+        if (smu_cmn_send_smc_msg_with_param(&adapter->smu, SMU_MSG_GetEnabledSmuFeatures, 0u, &feat_lo) == 0 &&
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+            !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) &&
+            smu_cmn_send_smc_msg_with_param(&adapter->smu, SMU_MSG_GetEnabledSmuFeatures, 1u, &feat_hi) == 0 &&
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+            !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            out->dpm_enabled_mask = ((uint64_t)feat_hi << 32) | (uint64_t)feat_lo;
+            out->valid_mask |= NAGI_PHX_SMU_CLK_DPM_VALID;
+        }
+    }
+
+    nagi_phx_scope_leave(adapter);
+    gfxoff_unlock(adapter);
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    return NAGI_PHX_OK;
+}

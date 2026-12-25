@@ -122,6 +122,18 @@ int main(void)
         Bc250RingCtxRecord(&gfx, ctxA, 3, rootA, 1);
         Bc250VmFlushRingReset(&gfx);
         check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "ctx: ring reset invalidates ctxA");
+
+        /* Compute ring context tracking (independent from GFX, triggers PIPELINE_SYNC on cross-context in same VMID). */
+        Bc250VmFlushRingReset(&gfx);
+        Bc250VmFlushRingReset(&compute);
+        Bc250RingCtxRecord(&gfx, ctxA, 3, rootA, 1);
+        check(Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "compute ctx: initial submit needs pipeline sync");
+        Bc250RingCtxRecord(&compute, ctxA, 3, rootA, 1);
+        check(Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1) == FALSE, "compute ctx: same ctx/vmid/root elides pipeline sync");
+        check(Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxB, 3, rootA, 1) == TRUE, "compute ctx: different ctx in same VMID forces pipeline sync");
+        Bc250RingCtxClear(&compute);
+        check(Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "compute ctx: clear forces pipeline sync");
+        check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == FALSE, "compute ctx: clear does not touch gfx ctx state");
     }
 
     printf("vm_flush_elide_test: %u checks, %u failures\n", g_checks, g_failures);

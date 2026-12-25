@@ -2155,14 +2155,19 @@ static struct amdgpu_ring *select_queue_ring(struct amdgpu_device *adev, uint32_
     }
 }
 
-int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
-                              uint32_t queue_type,
-                              uint32_t vmid,
-                              uint64_t vm_pd_addr,
-                              const NagiPhxIbDesc *ibs,
-                              uint32_t ib_count,
-                              uint32_t *out_fence_seq)
+int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
+                                 uint32_t queue_type,
+                                 uint32_t vmid,
+                                 uint64_t vm_pd_addr,
+                                 const NagiPhxIbDesc *ibs,
+                                 uint32_t ib_count,
+                                 uint32_t submit_flags,
+                                 uint32_t *out_fence_seq)
 {
+    static const uint32_t k_valid_submit_flags =
+        NAGI_PHX_SUBMIT_PIPELINE_SYNC |
+        NAGI_PHX_SUBMIT_MEM_SYNC |
+        NAGI_PHX_SUBMIT_CTX_SWITCH;
     struct amdgpu_ring *ring;
     uint32_t seq;
     uint32_t before_traps;
@@ -2170,14 +2175,15 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
     int rc;
 
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||
-        !ibs || ib_count == 0u || ib_count > NAGI_PHX_MAX_SUBMIT_IBS) {
+        !ibs || ib_count == 0u || ib_count > NAGI_PHX_MAX_SUBMIT_IBS ||
+        (submit_flags & ~k_valid_submit_flags) != 0u) {
         return NAGI_PHX_ERR_INVALID;
     }
     /* VMIDs 8..15 are reserved exclusively for MES! Refuse any driver submission on VMID >= 8. */
     if (vmid > 7u) {
         return NAGI_PHX_ERR_INVALID;
     }
-    rc = nagi_phx_require_irql(adapter, "nagi_phx_queue_submit_ibs", NAGI_PHX_IRQL_PASSIVE);
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_queue_submit_ibs_ex", NAGI_PHX_IRQL_PASSIVE);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
@@ -2212,15 +2218,45 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
      * Exact required order:
      * 1. Snapshot prev_seq = ring->fence_drv.sync_seq (last_committed_seq).
      * 2. Call amdgpu_ring_alloc(ring, ndw) FIRST (0-dword drift on alloc failure!).
-     * 3. ONLY AFTER alloc succeeds: emit PIPELINE_SYNC (waiting on prev_seq) -> VM flush
+     * 3. ONLY AFTER alloc succeeds: emit PIPELINE_SYNC (when requested or VM flush)
+     *    -> VM flush (when vm_pd_addr != 0) -> MEM_SYNC (when requested or VM flush)
      *    -> (non-native only HDP flush) -> (GFX-only CNTX_CNTL) -> 1..16 IBs.
      * 4. Increment & emit new_seq = prev_seq + 1 -> commit (rolling back sync_seq + undo on pre-commit error). */
     mutex_lock(&adapter->queue_submit_mutex[queue_type]);
     {
         uint32_t prev_seq = __atomic_load_n(&ring->fence_drv.sync_seq, __ATOMIC_ACQUIRE);
         bool native_apu = (adapter->inv.is_apu && !adapter->inv.is_passthrough);
+        bool need_pipeline_sync = ((submit_flags & NAGI_PHX_SUBMIT_PIPELINE_SYNC) != 0u) || (vm_pd_addr != 0ULL);
+        bool need_mem_sync = ((submit_flags & NAGI_PHX_SUBMIT_MEM_SYNC) != 0u) || (vm_pd_addr != 0ULL);
+        uint32_t ctx_cntl_flags = ((submit_flags & NAGI_PHX_SUBMIT_CTX_SWITCH) != 0u)
+                                      ? AMDGPU_HAVE_CTX_SWITCH
+                                      : 0u;
 
-        ndw = ring->funcs->emit_frame_size + (unsigned)ib_count * ring->funcs->emit_ib_size + 96u;
+        /* Tight per-submit ring dword budget matching emitted packets (Linux v7.3 gfx_v11_0/sdma_v6_0):
+         * emit_ib_size*ib_count + emit_fence (<=12) + 16 DW margin, plus only the optional
+         * barriers actually emitted for this submit. */
+        ndw = (unsigned)ib_count * ring->funcs->emit_ib_size + 12u + 16u;
+        if (need_pipeline_sync && ring->funcs->emit_pipeline_sync) {
+            ndw += 8u;
+        }
+        if (vm_pd_addr != 0ULL && ring->funcs->emit_vm_flush) {
+            ndw += 64u;
+        }
+        if (need_mem_sync && ring->funcs->emit_mem_sync) {
+            ndw += 8u;
+        }
+        if (!native_apu && ring->funcs->emit_hdp_flush) {
+            ndw += 8u;
+        }
+        if (queue_type == NAGI_PHX_QUEUE_GFX && ring->funcs->emit_cntxcntl) {
+            ndw += 4u;
+        }
+        if (queue_type == NAGI_PHX_QUEUE_GFX && ring->funcs->emit_frame_cntl) {
+            ndw += 4u;
+        }
+        if (queue_type == NAGI_PHX_QUEUE_SDMA && ring->funcs->emit_mem_sync) {
+            ndw += 8u;
+        }
         rc = amdgpu_ring_alloc(ring, ndw);
         if (rc != 0) {
             mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
@@ -2230,23 +2266,23 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
 
         before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
 
-        if (ring->funcs->emit_pipeline_sync) {
+        if (need_pipeline_sync && ring->funcs->emit_pipeline_sync) {
             ring->funcs->emit_pipeline_sync(ring);
         }
         if (vm_pd_addr != 0ULL && ring->funcs->emit_vm_flush) {
             ring->funcs->emit_vm_flush(ring, vmid, vm_pd_addr);
         }
         /* Flush L0/L1/L2 caches right after VM flush & before HDP flush / CNTX_CNTL (exact Linux amdgpu_ib.c:219-276). */
-        if (ring->funcs->emit_mem_sync) {
+        if (need_mem_sync && ring->funcs->emit_mem_sync) {
             ring->funcs->emit_mem_sync(ring);
         }
         /* Native bare-metal x86-64 APU must NOT emit ring HDP flush; non-native emits AFTER mem_sync & BEFORE CNTX_CNTL. */
         if (!native_apu && ring->funcs->emit_hdp_flush) {
             ring->funcs->emit_hdp_flush(ring);
         }
-        /* CNTX_CNTL is emitted ONLY on GFX (KGQ), NEVER on Compute (KCQ). */
+        /* CNTX_CNTL is emitted ONLY on GFX (KGQ), NEVER on Compute (KCQ); flags=0 emits load_enable only (Linux amdgpu_ib.c:267). */
         if (queue_type == NAGI_PHX_QUEUE_GFX && ring->funcs->emit_cntxcntl) {
-            ring->funcs->emit_cntxcntl(ring, AMDGPU_HAVE_CTX_SWITCH);
+            ring->funcs->emit_cntxcntl(ring, ctx_cntl_flags);
         }
         /* Populate off-stack per-queue amdgpu_job (protected by queue_submit_mutex[queue_type])
          * so emit_ib encodes exact job->vmid into every IB control word (NEVER NULL / VMID 0!). */
@@ -2328,6 +2364,26 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
     }
     nagi_phx_scope_leave(adapter);
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
+                              uint32_t queue_type,
+                              uint32_t vmid,
+                              uint64_t vm_pd_addr,
+                              const NagiPhxIbDesc *ibs,
+                              uint32_t ib_count,
+                              uint32_t *out_fence_seq)
+{
+    return nagi_phx_queue_submit_ibs_ex(adapter,
+                                        queue_type,
+                                        vmid,
+                                        vm_pd_addr,
+                                        ibs,
+                                        ib_count,
+                                        NAGI_PHX_SUBMIT_PIPELINE_SYNC |
+                                            NAGI_PHX_SUBMIT_MEM_SYNC |
+                                            NAGI_PHX_SUBMIT_CTX_SWITCH,
+                                        out_fence_seq);
 }
 
 /* DIRQL-safe fence readback (zero MMIO, zero thread-scope refs). */

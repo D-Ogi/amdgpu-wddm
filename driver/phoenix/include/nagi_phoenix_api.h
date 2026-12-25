@@ -124,6 +124,11 @@ extern "C" {
 #define NAGI_PHX_QUEUE_SDMA    2u
 #define NAGI_PHX_MAX_SUBMIT_IBS 16u
 
+/* Optional per-submit barrier and context-reload flags for nagi_phx_queue_submit_ibs_ex. */
+#define NAGI_PHX_SUBMIT_PIPELINE_SYNC (1u << 0)
+#define NAGI_PHX_SUBMIT_MEM_SYNC      (1u << 1)
+#define NAGI_PHX_SUBMIT_CTX_SWITCH    (1u << 2)
+
 /* Limits. */
 #define NAGI_PHX_MAX_BASES         8u
 #define NAGI_PHX_MAX_IP_ROWS       32u
@@ -602,15 +607,38 @@ typedef struct NagiPhxQueueDiag {
     uint32_t reserved;
 } NagiPhxQueueDiag;
 
+/* Read-only SMU 13.0.4 live clock & DPM telemetry snapshot (PASSIVE_LEVEL). */
+#define NAGI_PHX_SMU_CLK_GFXCLK_VALID (1u << 0)
+#define NAGI_PHX_SMU_CLK_FCLK_VALID   (1u << 1)
+#define NAGI_PHX_SMU_CLK_SOCCLK_VALID (1u << 2)
+#define NAGI_PHX_SMU_CLK_DPM_VALID    (1u << 3)
+
+typedef struct NagiPhxSmuClocks {
+    uint32_t gfxclk_mhz;
+    uint32_t fclk_mhz;
+    uint32_t socclk_mhz;
+    uint32_t valid_mask;
+    uint64_t dpm_enabled_mask;
+} NagiPhxSmuClocks;
+
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
 int    nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg);
 int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
                                     uint32_t *out_pfp_feat,
                                     uint32_t *out_me_feat,
                                     uint32_t *out_mec_feat);
+int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
 int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);
+int    nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
+                                    uint32_t queue_type,
+                                    uint32_t vmid,
+                                    uint64_t vm_pd_addr,
+                                    const NagiPhxIbDesc *ibs,
+                                    uint32_t ib_count,
+                                    uint32_t submit_flags,
+                                    uint32_t *out_fence_seq);
 int    nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
                                  uint32_t queue_type,
                                  uint32_t vmid,

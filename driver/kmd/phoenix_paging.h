@@ -29,6 +29,7 @@ NTSTATUS PhoenixWddmSubmitPaging(_Inout_ BC250_DEVICE *Device,
 NTSTATUS PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                               UINT NodeOrdinal,
                               ULONGLONG RootPhysical,
+                              ULONGLONG ContextId,
                               _In_ const VOID *PrivateData,
                               UINT PrivateDataSize,
                               UINT SubmissionFenceId);

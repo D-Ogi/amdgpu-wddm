@@ -29,6 +29,7 @@
 #include "phoenix_paging.h"
 #include "phoenix_submit_ib_bridge.h"
 #include "vmid_pool.h"
+#include "vm_flush_elide.h"
 #include "umd_blob.h"
 
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
@@ -213,6 +214,15 @@ typedef struct _PHOENIX_PAGING_STATE {
     PHOENIX_UMD_NODE_SCRATCH  UmdScratch[2];
     /* Last submitted UMD job per node (0=GFX, 1=COMPUTE; protected by VmidLock). */
     PHOENIX_LAST_SUBMIT       LastSubmit[2];
+
+    /* Per-ring VM-flush & context-control elision state (GfxFlushState under GfxSubmitMutex,
+     * ComputeFlushState under ComputeSubmitMutex). EnableVmFlushElide default 1, 0 = force sync. */
+    BOOLEAN                   RingVmFlushElideGate;
+    BC250_VM_FLUSH_RING_STATE GfxFlushState;
+    BC250_VM_FLUSH_RING_STATE ComputeFlushState;
+    volatile LONG             RingVmFlushes;
+    volatile LONG             RingVmFlushesElided;
+    volatile LONG             RingCtxSwitchesElided;
 } PHOENIX_PAGING_STATE;
 
 /* ---- Helpers ----------------------------------------------------------------------------------------------- */
@@ -443,6 +453,9 @@ PhoenixPagingDrainBridge(_Inout_ BC250_DEVICE *Device,
                                      &count);
         }
         if (count > 0u) {
+            if (NodeOrdinal == BC250_PHX_NODE_PAGING) {
+                (void)VidMmBumpPteGen(Device);
+            }
             PhoenixBridgeHoldCompletionsLocked(State, batch, count);
         }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
@@ -662,18 +675,58 @@ PhoenixKmdUnfreezeReset(_Inout_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal)
     KeReleaseSpinLock(&state->BridgeLock, oldIrql);
 }
 
+/* Check whether any Phoenix SDMA paging job is queued, executing in the worker, or in flight on SDMA HW.
+ * Lock order: QueueLock -> BridgeLock (identical to PhoenixKmdNodeBusy; acyclic under Gfx/ComputeSubmitMutex). */
+static BOOLEAN
+PhoenixPagingIsInFlight(_In_ PHOENIX_KMD_STATE *State,
+                        _In_ PHOENIX_PAGING_STATE *Pg)
+{
+    KIRQL oldIrql;
+    BOOLEAN inFlight = FALSE;
+
+    KeAcquireSpinLock(&Pg->QueueLock, &oldIrql);
+    if (Pg->QueueCount != 0u || Pg->WorkerBusy) {
+        inFlight = TRUE;
+    }
+    KeReleaseSpinLock(&Pg->QueueLock, oldIrql);
+
+    if (!inFlight) {
+        KeAcquireSpinLock(&State->BridgeLock, &oldIrql);
+        if (State->NodeBridges[BC250_PHX_NODE_PAGING].Pending.Count != 0u ||
+            State->NodeBridges[BC250_PHX_NODE_PAGING].ReservedCount != 0u)
+        {
+            inFlight = TRUE;
+        }
+        KeReleaseSpinLock(&State->BridgeLock, oldIrql);
+    }
+    if (!inFlight && State->Adapter != NULL) {
+        uint32_t sdmaComp = 0u;
+        uint32_t sdmaSub = 0u;
+        if (nagi_phx_queue_read_fence(State->Adapter, NAGI_PHX_QUEUE_SDMA, &sdmaComp, &sdmaSub) != NAGI_PHX_OK ||
+            sdmaComp != sdmaSub)
+        {
+            inFlight = TRUE;
+        }
+    }
+    return inFlight;
+}
+
 /* ---- VMID Pool Management (0x00FAu = VMIDs 1, 3..7) -------------------------------------------------------- */
 
 static NTSTATUS
 PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
                          _Inout_ PHOENIX_PAGING_STATE *Pg,
                          ULONGLONG RootPhysical,
-                         _Out_ uint32_t *OutVmid)
+                         _Out_ uint32_t *OutVmid,
+                         _Out_ BOOLEAN *OutClaimed,
+                         _Out_ ULONGLONG *OutClaimGen)
 {
     ULONGLONG startTicks;
     ULONGLONG budgetTicks = (ULONGLONG)PHOENIX_VMID_WAIT_BUDGET_MS * 10000ULL;
 
     *OutVmid = 0u;
+    *OutClaimed = TRUE;
+    *OutClaimGen = 0ULL;
     if (RootPhysical == 0ULL || State->Adapter == NULL) {
         return STATUS_INVALID_PARAMETER;
     }
@@ -700,12 +753,16 @@ PhoenixPagingVmidAcquire(_Inout_ PHOENIX_KMD_STATE *State,
             Bc250PhxVmidAllowedForUmd(vmid, Pg->VmidMembers) &&
             Bc250VmidMayProgram(&Pg->VmidTable, vmid, RootPhysical, obsGfx, obsCompute))
         {
+            ULONGLONG claimGen;
             if (claim) {
                 Bc250VmidClaim(&Pg->VmidTable, &Pg->VmidHistory, vmid, RootPhysical);
             }
+            claimGen = Pg->VmidTable.ClaimGen[vmid];
             Bc250VmidBeginSubmit(&Pg->VmidTable, vmid);
             KeReleaseSpinLock(&Pg->VmidLock, oldIrql);
             *OutVmid = (uint32_t)vmid;
+            *OutClaimed = claim ? TRUE : FALSE;
+            *OutClaimGen = claimGen;
             return STATUS_SUCCESS;
         }
         KeClearEvent(&Pg->VmidRetireEvent);
@@ -1034,6 +1091,7 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
         }
     }
 
+    (void)VidMmBumpPteGen(Pg->Device);
     rc = nagi_phx_queue_submit_ibs(State->Adapter,
                                    Pg->WorkerPlan.QueueType,
                                    Pg->WorkerPlan.Vmid,
@@ -1041,6 +1099,7 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                    Pg->WorkerPlan.Ibs,
                                    Pg->WorkerPlan.IbCount,
                                    &hwSeq);
+    (void)VidMmBumpPteGen(Pg->Device);
     if (rc != NAGI_PHX_OK) {
         unsigned int abortCount = 0u;
         ULONG space = (*InOutEarlyCount < MaxEarly) ? (MaxEarly - *InOutEarlyCount) : 0u;
@@ -1052,6 +1111,7 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                   space,
                                   &abortCount);
         if (abortCount > 0u && space > 0u) {
+            (void)VidMmBumpPteGen(Pg->Device);
             PhoenixBridgeHoldCompletionsLocked(State, &OutEarly[*InOutEarlyCount], abortCount);
         }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
@@ -1083,6 +1143,7 @@ PhoenixSdmaSubmitWorkerIbLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                     space,
                                     &pubCount);
         if (pubCount > 0u && space > 0u) {
+            (void)VidMmBumpPteGen(Pg->Device);
             PhoenixBridgeHoldCompletionsLocked(State, &OutEarly[*InOutEarlyCount], pubCount);
         }
         KeReleaseSpinLock(&State->BridgeLock, oldIrql);
@@ -1392,6 +1453,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
     ULONG earlyCount = 0u;
     BOOLEAN immediateComplete = FALSE;
     BOOLEAN osFenceAttached = FALSE;
+    BOOLEAN submittedSelfTest = FALSE;
     NTSTATUS jobStatus = STATUS_SUCCESS;
 
     (void)KeWaitForSingleObject(&state->SdmaSubmitMutex, Executive, KernelMode, FALSE, NULL);
@@ -1468,6 +1530,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                     if (!NT_SUCCESS(jobStatus)) {
                         break;
                     }
+                    submittedSelfTest = TRUE;
                     ibDw = 0u;
                 }
                 RtlCopyMemory(&Pg->WorkerIbDwords[ibDw],
@@ -1488,6 +1551,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                     if (!NT_SUCCESS(jobStatus)) {
                         break;
                     }
+                    submittedSelfTest = TRUE;
                     ibDw = 0u;
                 }
 
@@ -1557,6 +1621,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                     if (!NT_SUCCESS(jobStatus)) {
                         break;
                     }
+                    submittedSelfTest = TRUE;
                     ibDw = 0u;
                 }
                 /* Ensure ALL prior SDMA transfers (both earlier jobs and earlier records in
@@ -1565,6 +1630,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                 if (!NT_SUCCESS(jobStatus)) {
                     break;
                 }
+                submittedSelfTest = FALSE;
                 RtlCopyMemory(&mapHdr, &Pg->WorkerJob.Payload[off + sizeof(hdr)], sizeof(mapHdr));
                 if (mapHdr.PageCount == 0u ||
                     mapHdr.PageCount > PHOENIX_PAGING_MAP_APERTURE_MAX_PAGES)
@@ -1580,6 +1646,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                 RtlCopyMemory(Pg->WorkerAperturePas,
                               &Pg->WorkerJob.Payload[off + sizeof(hdr) + sizeof(mapHdr)],
                               paBytes);
+                (void)VidMmBumpPteGen(device);
                 jobStatus = PhoenixHostProgramOsAperturePages(state,
                                                               (SIZE_T)mapHdr.OffsetInPages,
                                                               (SIZE_T)mapHdr.PageCount,
@@ -1587,6 +1654,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                                                               0ULL,
                                                               (mapHdr.CacheCoherent != 0u) ? TRUE : FALSE,
                                                               FALSE);
+                (void)VidMmBumpPteGen(device);
                 if (!NT_SUCCESS(jobStatus)) {
                     break;
                 }
@@ -1601,6 +1669,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                     if (!NT_SUCCESS(jobStatus)) {
                         break;
                     }
+                    submittedSelfTest = TRUE;
                     ibDw = 0u;
                 }
                 /* Ensure ALL prior SDMA transfers (both earlier jobs and earlier records in
@@ -1609,11 +1678,13 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                 if (!NT_SUCCESS(jobStatus)) {
                     break;
                 }
+                submittedSelfTest = FALSE;
                 RtlCopyMemory(&unmapOp, &Pg->WorkerJob.Payload[off + sizeof(hdr)], sizeof(unmapOp));
                 if (unmapOp.NumberOfPages == 0u) {
                     jobStatus = STATUS_INVALID_PARAMETER;
                     break;
                 }
+                (void)VidMmBumpPteGen(device);
                 jobStatus = PhoenixHostProgramOsAperturePages(state,
                                                               (SIZE_T)unmapOp.OffsetInPages,
                                                               (SIZE_T)unmapOp.NumberOfPages,
@@ -1621,6 +1692,7 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                                                               unmapOp.DummyPagePa,
                                                               FALSE,
                                                               TRUE);
+                (void)VidMmBumpPteGen(device);
                 if (!NT_SUCCESS(jobStatus)) {
                     break;
                 }
@@ -1660,6 +1732,12 @@ PhoenixPagingProcessWorkerJob(_Inout_ PHOENIX_PAGING_STATE *Pg)
                 immediateComplete = (immediate != 0) ? TRUE : FALSE;
             }
         }
+    }
+
+    if (!NT_SUCCESS(jobStatus) && submittedSelfTest) {
+        /* Drain any previously submitted overflow self-test SDMA IB before WorkerBusy clears. */
+        (void)PhoenixSdmaWaitIdleLocked(state, Pg);
+        (void)VidMmBumpPteGen(device);
     }
 
     (void)KeReleaseMutex(&state->SdmaSubmitMutex, FALSE);
@@ -1719,6 +1797,8 @@ PhoenixPagingWorkerThread(_In_ PVOID Context)
 
         PhoenixPagingProcessWorkerJob(pg);
 
+        /* Bump PTE generation BEFORE clearing WorkerBusy (Dekker ordering with PhoenixWddmSubmitUmd). */
+        (void)VidMmBumpPteGen(pg->Device);
         {
             BOOLEAN kickPending = FALSE;
             KeAcquireSpinLock(&pg->QueueLock, &oldIrql);
@@ -2661,6 +2741,10 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
     pg->Device = Device;
     pg->State = state;
     pg->VmidMembers = BC250_PHX_DRIVER_VMID_MASK_DEFAULT; /* 0x00FAu: VMIDs 1, 3..7 only */
+    pg->RingVmFlushElideGate = (GuardReadSetting(L"EnableVmFlushElide", 1) != 0) ? TRUE : FALSE;
+    Bc250VmFlushRingReset(&pg->GfxFlushState);
+    Bc250VmFlushRingReset(&pg->ComputeFlushState);
+    (void)VidMmBumpPteGen(Device);
     KeInitializeSpinLock(&pg->VmidLock);
     KeInitializeEvent(&pg->VmidRetireEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&pg->SdmaRetireEvent, SynchronizationEvent, FALSE);
@@ -2762,8 +2846,9 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
     }
 
     (void)InterlockedExchangePointer(&state->PagingState, pg);
-    GuardLog("phx: paging start ok ibs=%u syswin=%lu vmid_mask=0x%04X",
-             PHOENIX_SDMA_IB_POOL_SLOTS, pg->SysWindowPages, pg->VmidMembers);
+    GuardLog("phx: paging start ok ibs=%u syswin=%lu vmid_mask=0x%04X vm_flush_elide=%u",
+             PHOENIX_SDMA_IB_POOL_SLOTS, pg->SysWindowPages, pg->VmidMembers,
+             pg->RingVmFlushElideGate ? 1u : 0u);
     return STATUS_SUCCESS;
 
 Fail:
@@ -2884,8 +2969,12 @@ PhoenixPagingStop(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx: paging stop sdma not confirmed idle; deferred BO release until GPU halt");
     }
 
+    Bc250VmFlushRingReset(&pg->GfxFlushState);
+    Bc250VmFlushRingReset(&pg->ComputeFlushState);
+    (void)VidMmBumpPteGen(Device);
+    GuardLog("phx: paging stop ok flushes=%ld elided=%ld ctx_elided=%ld",
+             pg->RingVmFlushes, pg->RingVmFlushesElided, pg->RingCtxSwitchesElided);
     ExFreePoolWithTag(pg, PHOENIX_PAGING_TAG);
-    GuardLog("phx: paging stop ok");
 }
 
 static NTSTATUS
@@ -2950,14 +3039,17 @@ PhoenixPagingBuildApertureOp(_Inout_ BC250_DEVICE *Device,
             if (!NT_SUCCESS(st)) {
                 return st;
             }
+            (void)VidMmBumpPteGen(Device);
+            st = PhoenixHostProgramOsAperturePages(State,
+                                                   offsetInPages,
+                                                   numPages,
+                                                   NULL,
+                                                   dummyPa,
+                                                   FALSE,
+                                                   TRUE);
+            (void)VidMmBumpPteGen(Device);
+            return st;
         }
-        return PhoenixHostProgramOsAperturePages(State,
-                                                 offsetInPages,
-                                                 numPages,
-                                                 NULL,
-                                                 dummyPa,
-                                                 FALSE,
-                                                 TRUE);
     }
 
     /* MAP_APERTURE_SEGMENT: extract and validate 64-bit page PAs directly here while pMdl
@@ -3126,6 +3218,7 @@ PhoenixPagingBuildApertureOp(_Inout_ BC250_DEVICE *Device,
                 for (i = 0u; i < batch; i++) {
                     pageBatch[i] = ((uint64_t)pfns[mdlOffset + done + i]) << PAGE_SHIFT;
                 }
+                (void)VidMmBumpPteGen(Device);
                 st = PhoenixHostProgramOsAperturePages(State,
                                                        offsetInPages + done,
                                                        batch,
@@ -3133,6 +3226,7 @@ PhoenixPagingBuildApertureOp(_Inout_ BC250_DEVICE *Device,
                                                        0ULL,
                                                        cacheCoherent,
                                                        FALSE);
+                (void)VidMmBumpPteGen(Device);
                 if (!NT_SUCCESS(st)) {
                     return st;
                 }
@@ -3417,6 +3511,9 @@ PhoenixWddmSubmitPaging(_Inout_ BC250_DEVICE *Device,
             }
             pg->QueueTail = (pg->QueueTail + 1u) % PHOENIX_PAGING_QUEUE_CAPACITY;
             pg->QueueCount++;
+            if (validBytes > 0u) {
+                (void)VidMmBumpPteGen(Device);
+            }
             KeClearEvent(&pg->DrainEvent);
             if (pg->QueueCount >= PHOENIX_PAGING_QUEUE_CAPACITY) {
                 KeClearEvent(&pg->SpaceEvent);
@@ -3448,6 +3545,7 @@ NTSTATUS
 PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                      UINT NodeOrdinal,
                      ULONGLONG RootPhysical,
+                     ULONGLONG ContextId,
                      _In_ const VOID *PrivateData,
                      UINT PrivateDataSize,
                      UINT SubmissionFenceId)
@@ -3457,10 +3555,19 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     PKMUTEX submitMutex;
     PKEVENT nodeRetireEvent;
     PHOENIX_UMD_NODE_SCRATCH *scratch;
+    BC250_VM_FLUSH_RING_STATE *flushState;
     BC250_PHX_COMPLETION_EVENT early[PHOENIX_EARLY_BATCH_MAX];
     ULONG earlyCount = 0u;
     BC250_PHX_SUBMIT_TICKET ticket;
     uint32_t vmid = 0u;
+    BOOLEAN claimed = TRUE;
+    ULONGLONG claimGen = 0ULL;
+    BOOLEAN pagingBefore = FALSE;
+    LONG64 pteGenBefore = 0LL;
+    BOOLEAN vmFlushNeeded = TRUE;
+    BOOLEAN ctxSwitchNeeded = TRUE;
+    uint64_t submitPdAddr = 0ULL;
+    uint32_t submitFlags = 0u;
     uint32_t hwSeq = 0u;
     int blobSt;
     int rc;
@@ -3498,9 +3605,12 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     scratch = (NodeOrdinal == BC250_PHX_NODE_GFX)
                   ? &pg->UmdScratch[0]
                   : &pg->UmdScratch[1];
+    flushState = (NodeOrdinal == BC250_PHX_NODE_GFX)
+                     ? &pg->GfxFlushState
+                     : &pg->ComputeFlushState;
 
     /* Acquire a non-MES driver VMID (subset of 0x00FAu) before taking the node submit mutex. */
-    status = PhoenixPagingVmidAcquire(state, pg, RootPhysical, &vmid);
+    status = PhoenixPagingVmidAcquire(state, pg, RootPhysical, &vmid, &claimed, &claimGen);
     if (!NT_SUCCESS(status)) {
         return status;
     }
@@ -3616,18 +3726,64 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         }
     }
 
-    rc = nagi_phx_queue_submit_ibs(state->Adapter,
-                                   scratch->Plan.QueueType,
-                                   scratch->Plan.Vmid,
-                                   scratch->Plan.VmPdAddr,
-                                   scratch->Plan.Ibs,
-                                   scratch->Plan.IbCount,
-                                   &hwSeq);
+    /* Dekker reader ordering (vm_flush_elide.h): read PagingInFlight BEFORE VidMmReadPteGen. */
+    pagingBefore = PhoenixPagingIsInFlight(state, pg);
+    pteGenBefore = VidMmReadPteGen(Device);
+    vmFlushNeeded = Bc250VmFlushNeeded(flushState,
+                                       pg->RingVmFlushElideGate,
+                                       claimed,
+                                       pagingBefore,
+                                       vmid,
+                                       RootPhysical,
+                                       claimGen,
+                                       pteGenBefore);
+    ctxSwitchNeeded = Bc250RingCtxSwitchNeeded(flushState,
+                                               pg->RingVmFlushElideGate,
+                                               claimed,
+                                               ContextId,
+                                               vmid,
+                                               RootPhysical,
+                                               claimGen);
+
+    /* Keep NAGI_PHX_SUBMIT_MEM_SYNC set on every UMD submit until Wave 2 adds MTYPE_UC
+     * for IB/coherent BOs: bc250_pte_vm_flags() maps VMID 1..15 pages as MTYPE_NC
+     * (GL2-cached) and gfx_v11_0_ring_emit_fence emits GL2_WB without GL2_INV, so CP
+     * IB1 fetches on reused gather ring BOs require GL2/L1/L0 invalidation beforehand.
+     * Compute cross-context submits in the same VMID emit PIPELINE_SYNC | MEM_SYNC
+     * (never CTX_SWITCH), matching Linux v7.3 amdgpu_ib.c:208-213. */
+    if (vmFlushNeeded) {
+        submitPdAddr = scratch->Plan.VmPdAddr;
+        submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
+                      ((NodeOrdinal == BC250_PHX_NODE_GFX && ctxSwitchNeeded)
+                           ? NAGI_PHX_SUBMIT_CTX_SWITCH
+                           : 0u);
+    } else if (ctxSwitchNeeded) {
+        submitPdAddr = 0ULL;
+        submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
+                      ((NodeOrdinal == BC250_PHX_NODE_GFX)
+                           ? NAGI_PHX_SUBMIT_CTX_SWITCH
+                           : 0u);
+    } else {
+        submitPdAddr = 0ULL;
+        submitFlags = NAGI_PHX_SUBMIT_MEM_SYNC;
+    }
+
+    rc = nagi_phx_queue_submit_ibs_ex(state->Adapter,
+                                      scratch->Plan.QueueType,
+                                      scratch->Plan.Vmid,
+                                      submitPdAddr,
+                                      scratch->Plan.Ibs,
+                                      scratch->Plan.IbCount,
+                                      submitFlags,
+                                      &hwSeq);
     if (rc != NAGI_PHX_OK) {
         unsigned int abortCount = 0u;
         ULONG space = (earlyCount < PHOENIX_EARLY_BATCH_MAX)
                           ? (PHOENIX_EARLY_BATCH_MAX - earlyCount)
                           : 0u;
+
+        Bc250VmFlushClearVmid(flushState, vmid);
+        Bc250RingCtxClear(flushState);
 
         KeAcquireSpinLock(&state->BridgeLock, &oldIrql);
         (void)Bc250PhxBridgeAbort(&state->NodeBridges[NodeOrdinal],
@@ -3653,6 +3809,26 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         GuardLog("phx: umd submit fail node=%u rc=%d fence=%u",
                  NodeOrdinal, rc, SubmissionFenceId);
         return (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
+    }
+
+    if (vmFlushNeeded) {
+        BOOLEAN pagingAfter = PhoenixPagingIsInFlight(state, pg);
+        LONG64 pteGenAfter = VidMmReadPteGen(Device);
+        Bc250VmFlushRecord(flushState,
+                           pagingBefore,
+                           pagingAfter,
+                           vmid,
+                           RootPhysical,
+                           claimGen,
+                           pteGenBefore,
+                           pteGenAfter);
+        (void)InterlockedIncrement(&pg->RingVmFlushes);
+    } else {
+        (void)InterlockedIncrement(&pg->RingVmFlushesElided);
+    }
+    Bc250RingCtxRecord(flushState, ContextId, vmid, RootPhysical, claimGen);
+    if (!ctxSwitchNeeded) {
+        (void)InterlockedIncrement(&pg->RingCtxSwitchesElided);
     }
 
     PhoenixPagingRecordLastSubmit(pg, NodeOrdinal, &scratch->Plan, SubmissionFenceId, hwSeq);
@@ -3817,6 +3993,10 @@ PhoenixWddmResetEngine(_In_ BC250_DEVICE *Device,
     }
 
     rc = nagi_phx_queue_reset_legacy(state->Adapter, queueType, resetVmid);
+    Bc250VmFlushRingReset((nodeOrdinal == BC250_PHX_NODE_GFX)
+                              ? &pg->GfxFlushState
+                              : &pg->ComputeFlushState);
+    (void)VidMmBumpPteGen(Device);
     GuardLog("phx: reset node=%u q=%u vmid=%u rc=%d", nodeOrdinal, queueType, resetVmid, rc);
     if (rc != NAGI_PHX_OK) {
         (void)KeReleaseMutex(submitMutex, FALSE);

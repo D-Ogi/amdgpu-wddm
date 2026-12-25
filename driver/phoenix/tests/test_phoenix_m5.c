@@ -55,6 +55,7 @@
 #define REG_MP0_C2PMSG_81               0x0091u /* MP0 base 0 */
 
 #define REG_MP1_C2PMSG_66               0x0282u /* MP1 base 1 (0x16400) */
+#define REG_MP1_C2PMSG_82               0x0292u /* MP1 base 1 (0x16400) */
 #define REG_MP1_C2PMSG_90               0x029Au /* MP1 base 1 (0x16400) */
 
 #define REG_NBIO_RCC_STRAP0             0x0015u /* NBIO base 2 (0xD20) */
@@ -67,7 +68,10 @@
 
 /* SMU 13.0.4 PPSMC message IDs. */
 #define PPSMC_MSG_PREPARE_MP1_UNLOAD    0x0Cu
+#define PPSMC_MSG_GET_ENABLED_FEATURES  0x12u
 #define PPSMC_MSG_ENABLE_GFX_IMU        0x16u
+#define PPSMC_MSG_GET_GFXCLK_FREQ       0x17u
+#define PPSMC_MSG_GET_FCLK_FREQ         0x18u
 #define PPSMC_MSG_ALLOW_GFXOFF          0x19u
 #define PPSMC_MSG_DISALLOW_GFXOFF       0x1Au
 
@@ -223,6 +227,9 @@ typedef struct M5Host {
     uint32_t  smu_msgs[M5_MAX_SMU_LOG];
     uint32_t  smu_msg_count;
     uint32_t  smu_reject_msg;       /* 0 = accept all, else reject this PPSMC_MSG_* */
+    uint32_t  smu_mock_gfxclk_mhz;
+    uint32_t  smu_mock_fclk_mhz;
+    uint64_t  smu_mock_dpm_mask;
 
     /* PSP KM ring mock state. */
     uint64_t  psp_ring_mc;
@@ -945,14 +952,24 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
     } else if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_67)) {
         m5_process_psp_ring(h, val);
     }
-    /* SMU 13.0.4 MP1 mailbox (C2PMSG_66 msg -> C2PMSG_90 resp). */
+    /* SMU 13.0.4 MP1 mailbox (C2PMSG_66 msg -> C2PMSG_90 resp, C2PMSG_82 arg/out). */
     if (dword_off == (h->mp1_base1 + REG_MP1_C2PMSG_66)) {
+        uint32_t arg0 = h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82];
         if (h->smu_msg_count < M5_MAX_SMU_LOG) {
             h->smu_msgs[h->smu_msg_count++] = val;
         }
         if (h->smu_reject_msg != 0u && val == h->smu_reject_msg) {
             h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 0xFEu; /* SMU_RESP_Failed */
         } else {
+            if (val == PPSMC_MSG_GET_GFXCLK_FREQ) {
+                h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] = h->smu_mock_gfxclk_mhz;
+            } else if (val == PPSMC_MSG_GET_FCLK_FREQ) {
+                h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] = h->smu_mock_fclk_mhz;
+            } else if (val == PPSMC_MSG_GET_ENABLED_FEATURES) {
+                h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] =
+                    (arg0 == 0u) ? (uint32_t)(h->smu_mock_dpm_mask & 0xFFFFFFFFULL)
+                                 : (uint32_t)(h->smu_mock_dpm_mask >> 32);
+            }
             h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u;    /* SMU_RESP_OK */
         }
     }
@@ -3691,6 +3708,354 @@ static void test_m5r7_silicon_fixes(void)
     }
 }
 
+static void test_m5_wave1_submit_elision_and_smu_clocks(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxIbDesc ib = { 0x000000F40C000000ULL, 32u, 0u };
+    uint32_t seq = 0u;
+    int rc;
+
+    init_m5_host(h, &ops, 130u, 0u);
+    h->smu_mock_gfxclk_mhz = 2200u;
+    h->smu_mock_fclk_mhz = 1800u;
+    h->smu_mock_dpm_mask = 0x00000015A5A500FFULL;
+    make_m5_inventory(&inv, 0u);
+
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+           "W1_CREATE_OK");
+    h->self_adapter = a;
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+           "W1_START_OK");
+
+    /* 1. GFX submit_ibs_ex with flags = 0 and vm_pd_addr = 0:
+     *    0 WAIT_REG_MEM, 0 ACQUIRE_MEM, 0 PFP_SYNC_ME (no VM flush),
+     *    CONTEXT_CONTROL dw2 == 0x80000000 (load_enable only, NO AMDGPU_HAVE_CTX_SWITCH),
+     *    FRAME_CONTROL start+end, 1 IB, 1 RELEASE_MEM. */
+    {
+        uint32_t w0 = 0u, w1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_sync_cnt = 0u, cntx_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
+        uint32_t cntx_dw2 = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0ULL, &ib, 1u, 0u, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 1u, "W1_GFX_ELIDED_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        for (uint32_t d = w0; d < w1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_sync_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) {
+                    cntx_cnt++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &cntx_dw2);
+                } else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_RELEASE_MEM) rel_cnt++;
+            }
+        }
+        EXPECT(wait_cnt == 0u && acq_cnt == 0u && pfp_sync_cnt == 0u &&
+               cntx_cnt == 1u && cntx_dw2 == 0x80000000u &&
+               ib_cnt == 1u && rel_cnt == 1u && (w1 - w0) == 256u,
+               "W1_GFX_ELIDED_ZERO_STALL_PACKETS_AND_LOAD_ENABLE_ONLY_CNTX");
+    }
+
+    /* 1b. GFX same-context MEM_SYNC-only submit (Wave 1 C1 MTYPE_NC IB1 coherence invariant):
+     *     0 WAIT_REG_MEM, 0 PFP_SYNC_ME, 1 ACQUIRE_MEM, CONTEXT_CONTROL dw2 == 0x80000000, tight 256-DW frame. */
+    {
+        uint32_t w0 = 0u, w1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_sync_cnt = 0u, cntx_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
+        uint32_t cntx_dw2 = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0ULL, &ib, 1u,
+                                          NAGI_PHX_SUBMIT_MEM_SYNC, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 2u, "W1_GFX_MEM_SYNC_ONLY_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        for (uint32_t d = w0; d < w1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_sync_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) {
+                    cntx_cnt++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &cntx_dw2);
+                } else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_RELEASE_MEM) rel_cnt++;
+            }
+        }
+        EXPECT(wait_cnt == 0u && acq_cnt == 1u && pfp_sync_cnt == 0u &&
+               cntx_cnt == 1u && cntx_dw2 == 0x80000000u &&
+               ib_cnt == 1u && rel_cnt == 1u && (w1 - w0) == 256u,
+               "W1_GFX_MEM_SYNC_ONLY_ACQUIRE_AND_TIGHT_256DW_FRAME");
+    }
+
+    /* 2. GFX submit_ibs_ex with PIPELINE_SYNC | CTX_SWITCH and vm_pd_addr = 0 (context switch only):
+     *    WAIT_REG_MEM >= 1, 0 ACQUIRE_MEM, 0 PFP_SYNC_ME, CONTEXT_CONTROL dw2 == 0x81018003. */
+    {
+        uint32_t w0 = 0u, w1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_sync_cnt = 0u, cntx_cnt = 0u;
+        uint32_t cntx_dw2 = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0ULL, &ib, 1u,
+                                          NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_CTX_SWITCH, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 3u, "W1_GFX_CTX_ONLY_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        for (uint32_t d = w0; d < w1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_sync_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) {
+                    cntx_cnt++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &cntx_dw2);
+                }
+            }
+        }
+        EXPECT(wait_cnt >= 1u && acq_cnt == 0u && pfp_sync_cnt == 0u &&
+               cntx_cnt == 1u && cntx_dw2 == 0x81018003u,
+               "W1_GFX_CTX_ONLY_WAIT_AND_FULL_CNTX_NO_VM_OR_MEM_SYNC");
+    }
+
+    /* 3. GFX submit_ibs_ex with full flags + vm_pd_addr != 0 (16 IBs -> tight ndw fits in 256 DW):
+     *    WAIT_REG_MEM >= 1, PFP_SYNC_ME >= 1 (VM flush), ACQUIRE_MEM == 1, CONTEXT_CONTROL dw2 == 0x81018003. */
+    {
+        NagiPhxIbDesc ibs16[16];
+        uint32_t w0 = 0u, w1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_sync_cnt = 0u, cntx_cnt = 0u, ib_cnt = 0u;
+        uint32_t cntx_dw2 = 0u;
+
+        for (uint32_t k = 0u; k < 16u; k++) {
+            ibs16[k] = ib;
+            ibs16[k].gpu_mc_addr += (uint64_t)k * 0x1000ULL;
+        }
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, ibs16, 16u,
+                                          NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
+                                              NAGI_PHX_SUBMIT_CTX_SWITCH,
+                                          &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 4u, "W1_GFX_FULL_FLAGS_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        for (uint32_t d = w0; d < w1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_sync_cnt++;
+                else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) {
+                    cntx_cnt++;
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &cntx_dw2);
+                }
+            }
+        }
+        EXPECT(wait_cnt >= 1u && acq_cnt == 1u && pfp_sync_cnt >= 1u &&
+               cntx_cnt == 1u && cntx_dw2 == 0x81018003u &&
+               ib_cnt == 16u && (w1 - w0) == 256u,
+               "W1_GFX_FULL_FLAGS_EMITS_ALL_BARRIERS");
+    }
+
+    /* 4. GFX submit_ibs_ex with flags = 0 but vm_pd_addr != 0:
+     *    vm_pd_addr != 0 forces pipeline_sync + vm_flush + mem_sync, while CTX_SWITCH stays off (0x80000000). */
+    {
+        uint32_t w0 = 0u, w1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_sync_cnt = 0u, cntx_dw2 = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0x800400000ULL, &ib, 1u, 0u, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 5u, "W1_GFX_VMPD_FORCES_SYNC_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        for (uint32_t d = w0; d < w1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_sync_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) {
+                    (void)nagi_phx_check_m5_runtime(a, "inspect_gfx_ring_dwords", d + 1u, 0u, &cntx_dw2);
+                }
+            }
+        }
+        EXPECT(wait_cnt >= 1u && acq_cnt == 1u && pfp_sync_cnt >= 1u && cntx_dw2 == 0x80000000u,
+               "W1_GFX_VMPD_FORCES_SYNC_WITHOUT_CTX_RELOAD");
+    }
+
+    /* 5. COMPUTE submit_ibs_ex with flags = 0 and vm_pd_addr = 0:
+     *    0 WAIT_REG_MEM, 0 ACQUIRE_MEM, 0 CONTEXT_CONTROL, 0 FRAME_CONTROL, 1 IB, 1 RELEASE_MEM. */
+    {
+        uint32_t cw0 = 0u, cw1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, cntx_cnt = 0u, fc_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, &ib, 1u, 0u, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 1u, "W1_COMPUTE_ELIDED_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw1);
+        for (uint32_t d = cw0; d < cw1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) cntx_cnt++;
+                else if (op == PM4_FRAME_CONTROL) fc_cnt++;
+                else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_RELEASE_MEM) rel_cnt++;
+            }
+        }
+        EXPECT(wait_cnt == 0u && acq_cnt == 0u && cntx_cnt == 0u && fc_cnt == 0u &&
+               ib_cnt == 1u && rel_cnt == 1u && (cw1 - cw0) == 256u,
+               "W1_COMPUTE_ELIDED_ZERO_STALL_PACKETS");
+    }
+
+    /* 5b. COMPUTE cross-context submit in same VMID (H1 + C1): PIPELINE_SYNC | MEM_SYNC, vm_pd_addr = 0.
+     *     WAIT_REG_MEM >= 1, ACQUIRE_MEM == 1, 0 PFP_SYNC_ME, 0 CONTEXT_CONTROL, 0 FRAME_CONTROL. */
+    {
+        uint32_t cw0 = 0u, cw1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, pfp_cnt = 0u, cntx_cnt = 0u, fc_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, &ib, 1u,
+                                          NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 2u, "W1_COMPUTE_CROSS_CTX_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw1);
+        for (uint32_t d = cw0; d < cw1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_PFP_SYNC_ME) pfp_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) cntx_cnt++;
+                else if (op == PM4_FRAME_CONTROL) fc_cnt++;
+                else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_RELEASE_MEM) rel_cnt++;
+            }
+        }
+        EXPECT(wait_cnt >= 1u && acq_cnt == 1u && pfp_cnt == 0u && cntx_cnt == 0u && fc_cnt == 0u &&
+               ib_cnt == 1u && rel_cnt == 1u && (cw1 - cw0) == 256u,
+               "W1_COMPUTE_CROSS_CTX_PIPELINE_AND_MEM_SYNC_NO_CNTX");
+    }
+
+    /* 5c. COMPUTE same-context submit in same VMID (C1): MEM_SYNC only, vm_pd_addr = 0.
+     *     0 WAIT_REG_MEM, 1 ACQUIRE_MEM, 0 CONTEXT_CONTROL, 0 FRAME_CONTROL. */
+    {
+        uint32_t cw0 = 0u, cw1 = 0u;
+        uint32_t wait_cnt = 0u, acq_cnt = 0u, cntx_cnt = 0u, fc_cnt = 0u, ib_cnt = 0u, rel_cnt = 0u;
+
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw0);
+        rc = nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_COMPUTE, 3u, 0ULL, &ib, 1u,
+                                          NAGI_PHX_SUBMIT_MEM_SYNC, &seq);
+        EXPECT(rc == NAGI_PHX_OK && seq == 3u, "W1_COMPUTE_SAME_CTX_MEM_SYNC_SUBMIT_OK");
+        (void)nagi_phx_check_m5_runtime(a, "get_compute_ring_wptr", 0u, 0u, &cw1);
+        for (uint32_t d = cw0; d < cw1; d++) {
+            uint32_t dw = 0u;
+            (void)nagi_phx_check_m5_runtime(a, "inspect_compute_ring_dwords", d, 0u, &dw);
+            if ((dw >> 30) == 3u) {
+                uint32_t op = (dw >> 8) & 0xFFu;
+                if (op == PM4_WAIT_REG_MEM) wait_cnt++;
+                else if (op == PM4_ACQUIRE_MEM) acq_cnt++;
+                else if (op == PM4_CONTEXT_CONTROL) cntx_cnt++;
+                else if (op == PM4_FRAME_CONTROL) fc_cnt++;
+                else if (op == PM4_INDIRECT_BUFFER) ib_cnt++;
+                else if (op == PM4_RELEASE_MEM) rel_cnt++;
+            }
+        }
+        EXPECT(wait_cnt == 0u && acq_cnt == 1u && cntx_cnt == 0u && fc_cnt == 0u &&
+               ib_cnt == 1u && rel_cnt == 1u && (cw1 - cw0) == 256u,
+               "W1_COMPUTE_SAME_CTX_MEM_SYNC_ONLY_NO_PIPELINE_SYNC");
+    }
+
+    /* 6. Invalid submit_flags rejected fail-closed with zero wptr drift. */
+    {
+        uint32_t w0 = 0u, w1 = 0u;
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w0);
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0ULL, &ib, 1u, 0x80u, &seq) ==
+                   NAGI_PHX_ERR_INVALID,
+               "W1_INVALID_SUBMIT_FLAGS_REJECTED");
+        (void)nagi_phx_check_m5_runtime(a, "get_gfx_ring_wptr", 0u, 0u, &w1);
+        EXPECT(w0 == w1, "W1_INVALID_SUBMIT_FLAGS_ZERO_WPTR_DRIFT");
+    }
+
+    /* 7. Read-only SMU 13.0.4 live clock & DPM telemetry (full success, partial fail-soft, IRQL/NULL/stopped). */
+    {
+        NagiPhxSmuClocks clk;
+        const uint32_t expect_all =
+            NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID | NAGI_PHX_SMU_CLK_DPM_VALID;
+
+        EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_OK &&
+               clk.gfxclk_mhz == 2200u &&
+               clk.fclk_mhz == 1800u &&
+               clk.socclk_mhz == 0u &&
+               clk.dpm_enabled_mask == 0x00000015A5A500FFULL &&
+               clk.valid_mask == expect_all &&
+               h->trap_calls == 0u,
+               "W1_SMU_READ_CLOCKS_EXACT");
+
+        /* Partial mailbox rejection: FCLK rejected -> gfxclk & dpm still succeed, valid_mask omits FCLK. */
+        h->smu_reject_msg = PPSMC_MSG_GET_FCLK_FREQ;
+        EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_OK &&
+               clk.gfxclk_mhz == 2200u &&
+               clk.fclk_mhz == 0u &&
+               clk.dpm_enabled_mask == 0x00000015A5A500FFULL &&
+               clk.valid_mask == (NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_DPM_VALID) &&
+               h->trap_calls == 0u,
+               "W1_SMU_READ_CLOCKS_PARTIAL_FCLK_FAIL_SOFT");
+
+        /* Partial mailbox rejection: DPM features rejected -> gfxclk & fclk still succeed. */
+        h->smu_reject_msg = PPSMC_MSG_GET_ENABLED_FEATURES;
+        EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_OK &&
+               clk.gfxclk_mhz == 2200u &&
+               clk.fclk_mhz == 1800u &&
+               clk.dpm_enabled_mask == 0ULL &&
+               clk.valid_mask == (NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID) &&
+               h->trap_calls == 0u,
+               "W1_SMU_READ_CLOCKS_PARTIAL_DPM_FAIL_SOFT");
+        h->smu_reject_msg = 0u;
+
+        /* Invalid parameter & IRQL guard. */
+        EXPECT(nagi_phx_smu_read_clocks(a, NULL) == NAGI_PHX_ERR_INVALID &&
+               nagi_phx_smu_read_clocks(NULL, &clk) == NAGI_PHX_ERR_INVALID,
+               "W1_SMU_READ_CLOCKS_NULL_REJECTED");
+        h->irql = NAGI_PHX_IRQL_DISPATCH;
+        EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_ERR_IRQL,
+               "W1_SMU_READ_CLOCKS_DISPATCH_REJECTED");
+        h->irql = NAGI_PHX_IRQL_PASSIVE;
+        h->trap_calls = 0u; /* Clear intentional IRQL trap */
+    }
+
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "W1_STOP_OK");
+
+    /* Stopped adapter rejects SMU clock reads with zero MMIO. */
+    {
+        NagiPhxSmuClocks clk;
+        uint32_t r0 = h->mmio_reads, w0 = h->mmio_writes;
+        EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_ERR_NOT_READY &&
+               h->mmio_reads == r0 && h->mmio_writes == w0 && clk.valid_mask == 0u,
+               "W1_SMU_READ_CLOCKS_STOPPED_ZERO_MMIO");
+    }
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "W1_ZERO_HOST_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -3702,6 +4067,7 @@ int main(void)
     test_m5_real_legion_go_512k_bar5_nbio_smn();
     test_m5_m4_live_silicon_regressions();
     test_m5r7_silicon_fixes();
+    test_m5_wave1_submit_elision_and_smu_clocks();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;
