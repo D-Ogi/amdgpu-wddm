@@ -1,0 +1,217 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/*
+ * driver/kmd/phoenix_dcn314.h - internal KMD header for the M6a Phoenix
+ * DCN 3.1.4 native display path (internal eDP panel, GOP-inherited mode).
+ *
+ * Active only in lab builds with AMDGPU_WDDM_PHOENIX_KMD enabled.
+ * Zero file-scope mutable globals: all per-adapter state lives in
+ * PHOENIX_DCN314_STATE embedded inside PHOENIX_KMD_STATE.
+ */
+#ifndef BC250_PHOENIX_DCN314_H
+#define BC250_PHOENIX_DCN314_H
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+
+#include "bc250kmd.h"
+#include "phoenix_dcn314_regs.h"
+
+#if defined(__cplusplus)
+extern "C" {
+#endif
+
+#define PHOENIX_DCN314_EDID_MAX_BYTES    384u
+#define PHOENIX_DCN314_MAX_REFRESH_MODES 4u
+
+typedef struct _PHOENIX_DCN314_REFRESH_MODE {
+    ULONG HActive;
+    ULONG VActive;
+    ULONG HTotal;
+    ULONG VTotal;
+    ULONG HBlank;
+    ULONG VBlank;
+    ULONG HSyncOffset;
+    ULONG HSyncWidth;
+    ULONG VSyncOffset;
+    ULONG VSyncWidth;
+    ULONG PixelClockKhz;
+    ULONGLONG PixelRateHz;
+} PHOENIX_DCN314_REFRESH_MODE;
+
+typedef struct _PHOENIX_DCN314_STATE {
+    BOOLEAN Initialized;
+    BOOLEAN Admitted;
+    BOOLEAN HwAccessLost;
+    BOOLEAN Blanked;
+    BOOLEAN Unwound;
+    BOOLEAN MonitorPoweredOff;
+    BOOLEAN MonitorSavedVsyncArmed;
+
+    volatile LONG Generation;
+    volatile LONG VsyncArmed;
+    volatile LONG VsyncGen;
+
+    ULONG DmuSeg1Dw;
+    ULONG DmuSeg2Dw;
+    ULONG Mp1Seg0Dw;
+
+    /* Saved GOP handoff state (GPU MC addresses in 0x80_xxxx_xxxx space). */
+    ULONGLONG GopPrimaryAddr;
+    ULONG GopPitchBytes;
+    ULONG GopWidth;
+    ULONG GopHeight;
+    ULONG GopSurfaceConfig;
+    ULONG GopSwMode;
+    ULONG GopDpgControl;
+    ULONG GopDpgDimensions;
+    ULONG GopDpgR;
+    ULONG GopDpgG;
+    ULONG GopDpgB;
+    ULONG GopOtgVTotal;
+    ULONG GopOtgVTotalMin;
+    ULONG GopOtgVTotalMax;
+    ULONG GopOtgVTotalControl;
+    ULONG GopOtgVBlankStartEnd;
+    ULONG GopOtgVSyncA;
+    BOOLEAN OtgTimingModified;
+    BC250_PHX_DCN314_OTG_TIMING OtgTiming;
+
+    /* DMUB hardware state telemetry captured at start. */
+    ULONG DmubCntl;
+    ULONG DmubScratch0;
+    ULONG DmubState;
+
+    /* eDP PWRSEQ0 backlight PWM state (DXGK_BRIGHTNESS_INTERFACE_2). */
+    FAST_MUTEX BacklightLock;
+    ULONG GopBlPwmCntl;
+    ULONG GopBlPwmCntl2;
+    ULONG GopBlPwmPeriodCntl;
+    ULONG BacklightOptimization;
+    UCHAR CurrentBrightness;
+    UCHAR SavedBrightness;
+    BOOLEAN BacklightSupported;
+    BOOLEAN BacklightModified;
+    BOOLEAN SmoothBrightness;
+
+    /* Admitted VTotal-only refresh timings (index 0 = inherited GOP timing). */
+    PHOENIX_DCN314_REFRESH_MODE RefreshTimings[PHOENIX_DCN314_MAX_REFRESH_MODES];
+    ULONG RefreshModeCount;
+    ULONG ActiveRefreshIndex;
+    ULONG SavedRefreshIndex;
+
+    /* Captured DMU seg1 clock registers for pixel-rate computation. */
+    ULONG ClockDispclkCntl;
+    ULONG ClockPixelRateCntl;
+    ULONG ClockDpDtoPhase;
+    ULONG ClockDpDtoModulo;
+    ULONG DprefclkKhz;
+
+    /* Active scanout state. */
+    ULONGLONG CurrentAddr;
+    ULONG CurrentPitchBytes;
+    ULONG CurrentFormat;
+    volatile LONG FlipCount;
+    volatile LONG VsyncCount;
+    ULONG SmuZstateResult;
+    ULONG SmuZstateParam;
+    ULONG PreflightReason;
+
+    /* Optional cached EDID buffer (populated by AUX0 read). */
+    UCHAR Edid[PHOENIX_DCN314_EDID_MAX_BYTES];
+    ULONG EdidBytes;
+    BOOLEAN EdidValid;
+} PHOENIX_DCN314_STATE;
+
+NTSTATUS PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314PrepareInheritedTiming(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixDcn314IsActive(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314QueryEdid(_In_ const BC250_DEVICE *Device,
+                                ULONG Offset,
+                                _Out_writes_bytes_(Length) PUCHAR Buffer,
+                                ULONG Length);
+
+NTSTATUS PhoenixDcn314BeginStartVisibility(_Inout_ BC250_DEVICE *Device,
+                                           _Out_ BOOLEAN *Touched);
+NTSTATUS PhoenixDcn314SetVisibility(_Inout_ BC250_DEVICE *Device,
+                                    BOOLEAN Visible);
+NTSTATUS PhoenixDcn314SetSourceVisibility(_Inout_ BC250_DEVICE *Device,
+                                          BOOLEAN Visible);
+
+BOOLEAN PhoenixDcn314FlipIsAddressOnly(_In_ const BC250_DEVICE *Device,
+                                       _In_opt_ const BC250_SCALER_PLAN *Shape,
+                                       ULONG Pitch,
+                                       ULONG PlaneFormat);
+NTSTATUS PhoenixDcn314FlipSourceAddressShaped(_Inout_ BC250_DEVICE *Device,
+                                              ULONGLONG CardAddress,
+                                              ULONG Pitch,
+                                              ULONG PlaneFormat,
+                                              ULONGLONG AllocationBytes,
+                                              BOOLEAN Immediate,
+                                              _In_opt_ const BC250_SCALER_PLAN *Shape,
+                                              _Out_opt_ ULONGLONG *PhysicalOut,
+                                              _Out_ BOOLEAN *Wrote);
+
+NTSTATUS PhoenixDcn314ReadScanoutAddress(_In_ const BC250_DEVICE *Device,
+                                         _Out_ ULONGLONG *CardAddress);
+BOOLEAN PhoenixDcn314FlipPending(_In_ const BC250_DEVICE *Device,
+                                 ULONGLONG RequestedAddress);
+ULONG PhoenixDcn314ImmediateObserve(_Inout_ BC250_DEVICE *Device,
+                                    ULONGLONG CardAddress,
+                                    ULONGLONG Physical,
+                                    LONGLONG ProgramStartQpc,
+                                    LONGLONG ProgramEndQpc,
+                                    _In_ volatile LONG *Generation,
+                                    ULONG ExpectedGeneration,
+                                    ULONG Flags);
+
+int PhoenixDcn314PlaneBlanked(_In_ const BC250_DEVICE *Device);
+int PhoenixDcn314HubpDrained(_In_ const BC250_DEVICE *Device);
+int PhoenixDcn314OtgRunning(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314FaultBlank(_Inout_ BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314WriterBridge(_Inout_ BC250_DEVICE *Device,
+                                   _In_ volatile LONG *Generation,
+                                   ULONG ExpectedGeneration,
+                                   _Out_ BOOLEAN *Wrote,
+                                   _Out_ BC250_DCN_WRITER_BRIDGE *Bridge);
+NTSTATUS PhoenixDcn314WriterBridgeRetire(_Inout_ BC250_DEVICE *Device,
+                                         _In_ volatile LONG *Generation,
+                                         ULONG ExpectedGeneration,
+                                         _In_ const BC250_DCN_WRITER_BRIDGE *Bridge);
+NTSTATUS PhoenixDcn314ReadScanLine(_In_ const BC250_DEVICE *Device,
+                                   _Out_ BOOLEAN *InBlank,
+                                   _Out_ UINT *ScanLine);
+
+NTSTATUS PhoenixDcn314VsyncEnable(_Inout_ BC250_DEVICE *Device,
+                                  BOOLEAN On);
+BOOLEAN PhoenixDcn314VsyncInterrupt(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixDcn314ConsumeVsync(_Inout_ BC250_DEVICE *Device);
+void PhoenixDcn314CommitBlankLift(_Inout_ BC250_DEVICE *Device);
+
+NTSTATUS PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314RestorePostDisplaySerialized(_Inout_ BC250_DEVICE *Device);
+void PhoenixDcn314MarkAccessLost(_Inout_ BC250_DEVICE *Device);
+
+/* M6b: eDP backlight (DXGK_BRIGHTNESS_INTERFACE_2), multi-refresh VTotal modeset,
+ * and S0ix/D3/Hibernate power lifecycle. */
+NTSTATUS PhoenixDcn314QueryBrightnessInterface(_Inout_ BC250_DEVICE *Device,
+                                               _Inout_ PQUERY_INTERFACE QueryInterface);
+ULONG PhoenixDcn314RefreshModeCount(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixDcn314GetRefreshSignal(_In_ const BC250_DEVICE *Device,
+                                       ULONG Index,
+                                       _Out_ D3DKMDT_VIDEO_SIGNAL_INFO *Signal);
+BOOLEAN PhoenixDcn314MatchRefreshSignal(_In_ const BC250_DEVICE *Device,
+                                        _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *Signal);
+NTSTATUS PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
+                                        _In_ const D3DKMDT_VIDEO_SIGNAL_INFO *TargetSignal);
+NTSTATUS PhoenixDcn314SetPowerState(_Inout_ BC250_DEVICE *Device,
+                                    ULONG DeviceUid,
+                                    DEVICE_POWER_STATE DevicePowerState,
+                                    POWER_ACTION ActionType);
+
+#if defined(__cplusplus)
+}
+#endif
+
+#endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
+
+#endif /* BC250_PHOENIX_DCN314_H */

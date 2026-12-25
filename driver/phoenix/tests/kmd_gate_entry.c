@@ -11,6 +11,7 @@
  */
 #include <ntddk.h>
 #include "nagi_phoenix_api.h"
+#include "nagi_phx_dcn314_api.h"
 
 static void *kmd_alloc_zero(void *ctx, size_t bytes)
 {
@@ -171,7 +172,11 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_check_sleep_irql,
     (const void *)nagi_phx_check_doorbell_bounds,
     (const void *)nagi_phx_check_unimplemented_trap,
-    (const void *)nagi_phx_check_workitem_reclaim
+    (const void *)nagi_phx_check_workitem_reclaim,
+    (const void *)nagi_phx_dmub_calc_window,
+    (const void *)nagi_phx_dmub_classify_hw_state,
+    (const void *)nagi_phx_dml314_workspace_size,
+    (const void *)nagi_phx_dml314_validate_mode
 };
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)

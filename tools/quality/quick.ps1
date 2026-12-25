@@ -1324,6 +1324,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='phoenix-dcn314-scanout-allow-flip-pend';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-AllowFlipPending');Fails=$true}
   @{n='phoenix-dcn314-scanout-ignore-pitch-mask';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-IgnorePitchMaskBeforeZero');Fails=$true}
   @{n='phoenix-dcn314-scanout-skip-dcc-bounds';s='driver\kmd\test\run_phoenix_dcn314_scanout.ps1';a=@('-Root',$Workspace,'-SkipDccMetaBounds');Fails=$true}
+  @{n='phoenix-dcn314-m6a';s='driver\kmd\test\run_phoenix_dcn314_m6a.ps1';a=@('-Root',$Workspace)}
   @{n='phoenix-e2e-integration';s='driver\kmd\test\run_phoenix_e2e_integration.ps1';a=@('-Root',$Workspace)}
   @{n='wddm29-iommu-wiring';s='driver\kmd\test\run_wddm29_iommu_wiring.ps1';a=@('-Root',$Workspace)}
   @{n='hang-recovery-gart-backend';s='driver\kmd\test\run_hang_recovery.ps1';a=@('-Root',$Workspace,'-GartBackend');Fails=$true}

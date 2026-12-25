@@ -50,6 +50,19 @@ PHOENIX_BLOCK_SOURCES = [
     "drivers/gpu/drm/amd/pm/swsmu/smu_cmn.c",
 ]
 
+PHOENIX_DISPLAY_SOURCES = [
+    "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn31.c",
+    "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn314.c",
+    "drivers/gpu/drm/amd/display/dmub/src/dmub_reg.c",
+    "drivers/gpu/drm/amd/display/dmub/src/dmub_srv.c",
+    "drivers/gpu/drm/amd/display/dmub/src/dmub_srv_stat.c",
+    "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_mode_vba_314.c",
+    "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_rq_dlg_calc_314.c",
+    "drivers/gpu/drm/amd/display/dc/dml/display_mode_vba.c",
+    "drivers/gpu/drm/amd/display/dc/dml/display_rq_dlg_helpers.c",
+    "drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calc_math.c",
+]
+
 
 def normalize_rel_path(path: str) -> str:
     if "\\" in path or path.startswith("/"):
@@ -182,11 +195,11 @@ def main() -> int:
     if not files:
         raise RuntimeError("Manifest contains 0 files (fail-closed)")
 
-    # Verify all 18 required Phoenix block sources are present.
+    # Verify all 18 required Phoenix block sources and 10 required DCN 3.1.4 display sources are present.
     manifest_paths = {normalize_rel_path(f["path"]) for f in files}
-    missing_blocks = [b for b in PHOENIX_BLOCK_SOURCES if b not in manifest_paths]
+    missing_blocks = [b for b in PHOENIX_BLOCK_SOURCES + PHOENIX_DISPLAY_SOURCES if b not in manifest_paths]
     if missing_blocks:
-        raise RuntimeError(f"Missing Phoenix blocks in manifest: {missing_blocks}")
+        raise RuntimeError(f"Missing Phoenix blocks/display sources in manifest: {missing_blocks}")
 
     # Purge any stale / unmanifested files already present in out_dir so old files never linger.
     out_dir = Path(args.out) if args.out else None

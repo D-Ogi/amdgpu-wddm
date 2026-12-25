@@ -25,6 +25,9 @@
 #include "dcn_caps.h"               // per-IP display promotion gates (Hdr10, Vrr)
 #include "hdr10_policy.h"           // 10-bit RGB / HDR10 wire format admission
 #include "wddm_level.h"             // BC250_WDDM_LEVEL_2_9 for V2 VidPN VRR target modes
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "phoenix_dcn314.h"
+#endif
 
 // display_rotation.h names the path rotation values as plain numbers for its host test; these are the WDK's.
 C_ASSERT(BC250_VPPR_UNINITIALIZED == D3DKMDT_VPPR_UNINITIALIZED && BC250_VPPR_IDENTITY == D3DKMDT_VPPR_IDENTITY);
@@ -1119,6 +1122,11 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
     if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (PhoenixDcn314IsActive(Device)) {
+            return PhoenixDcn314PrepareInheritedTiming(Device);
+        }
+#endif
         // Phase 1 DCN 3.1.4 inherited SDR: derive nominal 60 Hz timing from GOP POST geometry
         // with zero DCN 2.01 MMIO and lock to the exact inherited identity mode.
         ULONGLONG hsync;
@@ -1285,6 +1293,27 @@ static NTSTATUS OfferTargetMode(_In_ const BC250_DEVICE* Device, _In_ const DXGK
     status = VidPn->pfnCreateNewTargetModeSet(hVidPn, TargetId, &hSet, &set);
     if (!NT_SUCCESS(status)) return status;
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixDcn314RefreshModeCount(Device) > 1u) {
+        ULONG refreshCount = PhoenixDcn314RefreshModeCount(Device);
+        ULONG idx;
+        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
+            mode = NULL;
+            status = set->pfnCreateNewModeInfo(hSet, &mode);
+            if (!NT_SUCCESS(status)) break;
+            status = PhoenixDcn314GetRefreshSignal(Device, idx, &mode->VideoSignalInfo);
+            mode->WireFormatAndPreference.Value = 0;
+            mode->WireFormatAndPreference.Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+            mode->WireFormatAndPreference.Rgb = D3DKMDT_BITS_PER_COMPONENT_08;
+            if (NT_SUCCESS(status)) status = set->pfnAddMode(hSet, mode);
+            if (!NT_SUCCESS(status)) set->pfnReleaseModeInfo(hSet, mode);
+        }
+        if (NT_SUCCESS(status)) status = VidPn->pfnAssignTargetModeSet(hVidPn, TargetId, hSet);
+        if (!NT_SUCCESS(status)) VidPn->pfnReleaseTargetModeSet(hVidPn, hSet);
+        return status;
+    }
+#endif
+
     status = set->pfnCreateNewModeInfo(hSet, &mode);
     if (NT_SUCCESS(status))
     {
@@ -1387,6 +1416,10 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
         Mode->Format.Graphics.VisibleRegionSize.cy != Device->Post.Height) return "source-visible";
     if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(Device),(ULONG)Mode->Format.Graphics.PixelFormat)) return "source-format";
     if (Mode->Format.Graphics.Stride != Bc250SourceModeStride((ULONG)Mode->Format.Graphics.PixelFormat,Device->Post.Pitch)) return "source-stride";
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixDcn314RefreshModeCount(Device) > 1u && PhoenixDcn314MatchRefreshSignal(Device, Target))
+        return NULL;
+#endif
     if (Target->ActiveSize.cx != actual->ActiveSize.cx || Target->ActiveSize.cy != actual->ActiveSize.cy) return "target-active";
     if (Target->TotalSize.cx != actual->TotalSize.cx || Target->TotalSize.cy != actual->TotalSize.cy) return "target-total";
     if (Target->PixelRate != actual->PixelRate) return "target-clock";
@@ -2059,9 +2092,18 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) || Visibility->VidPnSourceId != 0)
         status=STATUS_INVALID_PARAMETER;
     else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (PhoenixDcn314IsActive(device)) {
+            status = DcnSetSourceVisibility(device, Visibility->Visible);
+        } else {
+            InterlockedExchange(&device->StartVisibilityPending, 0);
+            status = STATUS_SUCCESS;
+        }
+#else
         // Phase 1 DCN 3.1.4 inherited SDR: accept visibility without touching DCN 2.01 MMIO.
         InterlockedExchange(&device->StartVisibilityPending, 0);
         status = STATUS_SUCCESS;
+#endif
     }
     else if (device->DcnWriteEnabled || device->VidPnFlipEnabled ||
              InterlockedCompareExchange(&device->StartVisibilityPending,0,0)) {
@@ -2529,6 +2571,36 @@ NTSTATUS Bc250RecommendMonitorModes(_In_ const HANDLE hAdapter, _In_ const DXGKA
         ConnectorSnapshotRelease(snapshot);
         return status;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixDcn314RefreshModeCount(device) > 1u) {
+        ULONG refreshCount = PhoenixDcn314RefreshModeCount(device);
+        ULONG idx;
+        status = STATUS_SUCCESS;
+        for (idx = 0u; idx < refreshCount && NT_SUCCESS(status); ++idx) {
+            mode = NULL;
+            status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
+            if (!NT_SUCCESS(status)) break;
+            status = PhoenixDcn314GetRefreshSignal(device, idx, &mode->VideoSignalInfo);
+            if (!NT_SUCCESS(status)) {
+                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
+                break;
+            }
+            mode->ColorBasis = D3DKMDT_CB_SRGB;
+            mode->ColorCoeffDynamicRanges.FirstChannel = 8;
+            mode->ColorCoeffDynamicRanges.SecondChannel = 8;
+            mode->ColorCoeffDynamicRanges.ThirdChannel = 8;
+            mode->ColorCoeffDynamicRanges.FourthChannel = 8;
+            mode->Origin = D3DKMDT_MCO_DRIVER;
+            mode->Preference = (idx == 0u) ? D3DKMDT_MP_PREFERRED : D3DKMDT_MP_NOTPREFERRED;
+            status = Recommend->pMonitorSourceModeSetInterface->pfnAddMode(Recommend->hMonitorSourceModeSet, mode);
+            if (!NT_SUCCESS(status)) {
+                Recommend->pMonitorSourceModeSetInterface->pfnReleaseModeInfo(Recommend->hMonitorSourceModeSet, mode);
+                if (status == STATUS_GRAPHICS_MODE_ALREADY_IN_MODESET) status = STATUS_SUCCESS;
+            }
+        }
+        return status;
+    }
+#endif
     status = Recommend->pMonitorSourceModeSetInterface->pfnCreateNewModeInfo(Recommend->hMonitorSourceModeSet, &mode);
     if (!NT_SUCCESS(status)) return status;
 
@@ -2654,7 +2726,17 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
     // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
     if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (PhoenixDcn314IsActive(device)) {
+            if (runtime) return STATUS_NOT_SUPPORTED;
+            status = PhoenixDcn314RestorePostDisplaySerialized(device);
+            if (!NT_SUCCESS(status)) return status;
+        } else if (runtime || device->VidPnFlipEnabled) {
+            return STATUS_NOT_SUPPORTED;
+        }
+#else
         if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+#endif
     } else {
         status=DcnRestorePostDisplaySerialized(device);
         if (!NT_SUCCESS(status)) return status;

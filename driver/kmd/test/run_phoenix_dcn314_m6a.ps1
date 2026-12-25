@@ -1,0 +1,236 @@
+# Copyright (c) 2026 D-Ogi
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+param(
+    [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
+    [string]$Out = "$Root\scratch\build\phoenix-dcn314-m6a",
+    [string]$Kits = "$Root\toolchain\nuget",
+    [string]$KitVersion = '10.0.26100.0',
+    [string]$LinuxAsicReg = ''
+)
+# Host test suite for M6a Phoenix DCN 3.1.4 eDP bring-up (driver/kmd/phoenix_dcn314_regs.h):
+#   - Compiles and runs phoenix_dcn314_m6a_test.c + ip_discovery.c under BOTH
+#     MSVC cl.exe (/TC /std:c11 /W4 /WX) and clang-cl (/TC /std:c11 /W4 /WX
+#     /clang:-Wall /clang:-Wextra), with -DPHX_CHECK_LINUX_HEADERS asserting
+#     every offset, BASE_IDX, shift, and mask against Linux v7.3 asic_reg headers
+#     and DP_AUX0_* parity with driver/kmd/regs.generated.h.
+#   - Also compile-checks phoenix_dcn314_regs.h under isolated WDK /kernel /Zp8
+#     flags (both MSVC cl.exe and clang-cl) in both include orders with bc250_gfx.h
+#     and <stdbool.h>-first without /I driver\phoenix\include.
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+$env:TEMP = Join-Path $Root 'scratch\tmp'
+$env:TMP = $env:TEMP
+$env:INCLUDE = ''
+$env:LIB = ''
+New-Item -ItemType Directory -Force $Out, $env:TEMP | Out-Null
+
+if (-not $LinuxAsicReg) {
+    $LinuxAsicReg = Join-Path $Root 'ref\linux-src\drivers\gpu\drm\amd\include\asic_reg'
+}
+$dcnOff = Join-Path $LinuxAsicReg 'dcn\dcn_3_1_4_offset.h'
+$dcnSh  = Join-Path $LinuxAsicReg 'dcn\dcn_3_1_4_sh_mask.h'
+$mpOff  = Join-Path $LinuxAsicReg 'mp\mp_13_0_5_offset.h'
+foreach ($hdr in @($dcnOff, $dcnSh, $mpOff)) {
+    if (-not (Test-Path $hdr)) {
+        throw "Required Linux v7.3 header not found: $hdr"
+    }
+}
+
+$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+$msvc = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
+$bin = Join-Path $msvc.FullName 'bin\Hostx64\x64'
+$wdk = Join-Path $Kits 'microsoft.windows.wdk.x64\c'
+$sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
+$libs = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
+
+$llvmDir = Get-ChildItem (Join-Path $Root 'toolchain') -Directory -Filter 'llvm-*-win64' -ErrorAction SilentlyContinue |
+    Sort-Object Name | Select-Object -Last 1
+if (-not $llvmDir) { throw 'clang-cl toolchain directory (llvm-*-win64) not found' }
+$clang = Join-Path $llvmDir.FullName 'bin\clang-cl.exe'
+if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
+
+# 1. Build MSVC host test binary with Linux v7.3 _Static_assert parity enabled.
+$incMsvc = @(
+    "/I$repo\driver\kmd",
+    "/I$repo\driver\phoenix\include",
+    "/I$repo\third_party\linux-amdgpu",
+    "/I$LinuxAsicReg",
+    "/I$($msvc.FullName)\include",
+    "/I$sdk\Include\$KitVersion\ucrt",
+    "/I$sdk\Include\$KitVersion\um",
+    "/I$sdk\Include\$KitVersion\shared"
+)
+& (Join-Path $bin 'cl.exe') /nologo /TC /std:c11 /W4 /WX /wd4201 /wd4127 /O2 /MT `
+    /DPHX_CHECK_LINUX_HEADERS @incMsvc `
+    "/Fo$Out\" "/Fe$Out\phoenix_dcn314_m6a_test.exe" `
+    "$PSScriptRoot\phoenix_dcn314_m6a_test.c" "$repo\driver\kmd\ip_discovery.c" `
+    /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a MSVC host build failed' }
+
+# 2. Build clang-cl host test binary with Linux v7.3 _Static_assert parity enabled.
+$incClang = @(
+    "/I$repo\driver\kmd",
+    "/I$repo\driver\phoenix\include",
+    "/I$repo\third_party\linux-amdgpu",
+    "/I$LinuxAsicReg",
+    "/imsvc$($msvc.FullName)\include",
+    "/imsvc$sdk\Include\$KitVersion\ucrt",
+    "/imsvc$sdk\Include\$KitVersion\um",
+    "/imsvc$sdk\Include\$KitVersion\shared"
+)
+& $clang /nologo /TC /std:c11 /W4 /WX /clang:-Wall /clang:-Wextra /clang:-Wno-unused-function /O2 /MT `
+    /DPHX_CHECK_LINUX_HEADERS @incClang `
+    "/Fo$Out\phoenix_dcn314_m6a_test_clang.obj" /c "$PSScriptRoot\phoenix_dcn314_m6a_test.c"
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl host test compile failed' }
+& $clang /nologo /TC /std:c11 /W4 /WX /clang:-Wall /clang:-Wextra /clang:-Wno-unused-function /O2 /MT `
+    @incClang `
+    "/Fo$Out\ip_discovery_clang.obj" /c "$repo\driver\kmd\ip_discovery.c"
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl ip_discovery compile failed' }
+& (Join-Path $bin 'link.exe') /nologo "/OUT:$Out\phoenix_dcn314_m6a_test_clang.exe" `
+    "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" `
+    "$Out\phoenix_dcn314_m6a_test_clang.obj" "$Out\ip_discovery_clang.obj"
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl host link failed' }
+
+# 3. Isolated WDK /kernel /Zp8 dual-order and <stdbool.h>-first header probes (MSVC + clang-cl).
+$probeDir = Join-Path $Out 'kprobes'
+New-Item -ItemType Directory -Force $probeDir | Out-Null
+
+$incKern = @(
+    "/I$repo\driver\kmd",
+    "/I$repo\driver\shim\include",
+    "/I$repo\driver\amdgpu-import",
+    "/I$repo\third_party\linux-amdgpu",
+    "/I$repo\driver\contract",
+    "/I$repo\driver\contract\third_party",
+    "/I$repo\driver\contract\uapi-shim",
+    "/I$wdk\Include\$KitVersion\km",
+    "/I$wdk\Include\$KitVersion\km\crt",
+    "/I$wdk\Include\$KitVersion\shared",
+    "/I$sdk\Include\$KitVersion\shared",
+    "/I$sdk\Include\$KitVersion\um"
+)
+$kernFlags = @(
+    '/nologo', '/c', '/TC', '/kernel', '/GS-', '/W4', '/WX', '/O2', '/Zp8', '/GF', '/Gy',
+    '/wd4201', '/wd4214', '/we4013', '/we4020', '/we4024',
+    '/DBC250_SHIM_KERNEL', '/DBC250_CONTRACT_KERNEL',
+    '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C',
+    '/D_WIN32_WINNT=0x0A00', '/DNDEBUG'
+)
+
+$kernAfter = Join-Path $probeDir 'phoenix_dcn314_m6a_kernel_after_gfx.c'
+@'
+#include <ntddk.h>
+#include "bc250_gfx.h"
+#include "phoenix_dcn314_regs.h"
+
+C_ASSERT(sizeof(bool) == 1 && sizeof(((NagiPhxInventory *)0)->is_apu) == 1);
+
+int bc250_phx_m6a_probe_after(const BC250_IP_TABLE *tbl,
+                              const BC250_PHX_DCN314_PREFLIGHT_IN *in,
+                              uint64_t vramBase,
+                              uint64_t vramLen,
+                              BC250_PHX_DCN314_PREFLIGHT_OUT *out);
+int bc250_phx_m6a_probe_after(const BC250_IP_TABLE *tbl,
+                              const BC250_PHX_DCN314_PREFLIGHT_IN *in,
+                              uint64_t vramBase,
+                              uint64_t vramLen,
+                              BC250_PHX_DCN314_PREFLIGHT_OUT *out)
+{
+    uint32_t dmu1 = 0u;
+    uint32_t mp1 = 0u;
+    if (!Bc250PhxDcn314ExtractDmuSeg1(tbl, &dmu1) ||
+        !Bc250PhxDcn314ExtractMp1Seg0(tbl, &mp1)) {
+        return 0;
+    }
+    return Bc250PhxDcn314DecodePreflight(in, vramBase, vramLen,
+                                         BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR, out);
+}
+'@ | Set-Content -Encoding ascii $kernAfter
+& (Join-Path $bin 'cl.exe') @kernFlags @incKern "/Fo$Out\phoenix_dcn314_m6a_kernel_after_gfx.obj" $kernAfter
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a MSVC kernel compile-check (after bc250_gfx.h) failed' }
+
+$kernBefore = Join-Path $probeDir 'phoenix_dcn314_m6a_kernel_before_gfx.c'
+@'
+#include "phoenix_dcn314_regs.h"
+#include "bc250_gfx.h"
+
+typedef char phx_m6a_before_bool_ok[(sizeof(bool) == 1 && ((bool)2 == 1) && sizeof(((NagiPhxInventory *)0)->is_apu) == 1) ? 1 : -1];
+
+int bc250_phx_m6a_probe_before(const BC250_PHX_DCN314_OTG_REGS *regs,
+                               BC250_PHX_DCN314_OTG_TIMING *out);
+int bc250_phx_m6a_probe_before(const BC250_PHX_DCN314_OTG_REGS *regs,
+                               BC250_PHX_DCN314_OTG_TIMING *out)
+{
+    return Bc250PhxDcn314DecodeOtgTiming(regs, out);
+}
+'@ | Set-Content -Encoding ascii $kernBefore
+& (Join-Path $bin 'cl.exe') @kernFlags @incKern "/Fo$Out\phoenix_dcn314_m6a_kernel_before_gfx.obj" $kernBefore
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a MSVC kernel compile-check (before bc250_gfx.h) failed' }
+
+$stdboolProbe = Join-Path $probeDir 'phoenix_dcn314_m6a_stdbool_first.c'
+@'
+#include <stdbool.h>
+#include "phoenix_dcn314_regs.h"
+
+typedef char phx_m6a_stdbool_ok[(sizeof(bool) == 1 && ((bool)2 == 1) && sizeof(((NagiPhxInventory *)0)->is_apu) == 1) ? 1 : -1];
+
+bool bc250_phx_m6a_stdbool_probe(uint32_t c91, uint32_t c83);
+bool bc250_phx_m6a_stdbool_probe(uint32_t c91, uint32_t c83)
+{
+    return Bc250PhxDcn314EvalSmuResponse(c91, c83) != 0;
+}
+'@ | Set-Content -Encoding ascii $stdboolProbe
+$incUserProbe = @(
+    "/I$repo\driver\kmd",
+    "/I$($msvc.FullName)\include",
+    "/I$sdk\Include\$KitVersion\ucrt",
+    "/I$sdk\Include\$KitVersion\um",
+    "/I$sdk\Include\$KitVersion\shared"
+)
+& (Join-Path $bin 'cl.exe') /nologo /c /TC /W4 /WX /wd4201 /wd4127 /O2 @incUserProbe `
+    "/Fo$Out\phoenix_dcn314_m6a_stdbool_first_msvc.obj" $stdboolProbe
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a <stdbool.h>-first MSVC compile-check failed' }
+
+$clangKernFlags = @(
+    '/nologo', '/c', '/TC', '/kernel', '/GS-', '/W4', '/WX', '/O2', '/Zp8',
+    '-Wno-unused-function', '-Wno-microsoft-anon-tag', '-Wno-pragma-pack',
+    '/DBC250_SHIM_KERNEL', '/DBC250_CONTRACT_KERNEL',
+    '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C',
+    '/D_WIN32_WINNT=0x0A00', '/DNDEBUG'
+)
+$incClangKern = @(
+    "/I$repo\driver\kmd",
+    "/I$repo\driver\shim\include",
+    "/I$repo\driver\amdgpu-import",
+    "/I$repo\third_party\linux-amdgpu",
+    "/I$repo\driver\contract",
+    "/I$repo\driver\contract\third_party",
+    "/I$repo\driver\contract\uapi-shim",
+    "/imsvc$wdk\Include\$KitVersion\km",
+    "/imsvc$wdk\Include\$KitVersion\km\crt",
+    "/imsvc$wdk\Include\$KitVersion\shared",
+    "/imsvc$sdk\Include\$KitVersion\shared",
+    "/imsvc$sdk\Include\$KitVersion\um"
+)
+& $clang @clangKernFlags @incClangKern "/Fo$Out\phoenix_dcn314_m6a_clang_after_gfx.obj" $kernAfter
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl kernel compile-check (after bc250_gfx.h) failed' }
+& $clang @clangKernFlags @incClangKern "/Fo$Out\phoenix_dcn314_m6a_clang_before_gfx.obj" $kernBefore
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl kernel compile-check (before bc250_gfx.h) failed' }
+
+$incClangUserProbe = @(
+    "/I$repo\driver\kmd",
+    "/imsvc$($msvc.FullName)\include",
+    "/imsvc$sdk\Include\$KitVersion\ucrt",
+    "/imsvc$sdk\Include\$KitVersion\um",
+    "/imsvc$sdk\Include\$KitVersion\shared"
+)
+& $clang /nologo /c /TC /W4 /WX /clang:-Wall /clang:-Wextra /clang:-Wno-unused-function /O2 @incClangUserProbe `
+    "/Fo$Out\phoenix_dcn314_m6a_stdbool_first_clang.obj" $stdboolProbe
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a <stdbool.h>-first clang-cl compile-check failed' }
+
+# 4. Run both clang-cl and MSVC native test binaries via host_native.ps1.
+. "$PSScriptRoot\host_native.ps1"
+Invoke-NativeStep "$Out\phoenix_dcn314_m6a_test_clang.exe"
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+Exit-NativeTest "$Out\phoenix_dcn314_m6a_test.exe"

@@ -48,6 +48,19 @@ PHOENIX_BLOCKS = [
     "pm/swsmu/smu_cmn.c",
 ]
 
+PHOENIX_DISPLAY_BLOCKS = [
+    "display/dmub/src/dmub_dcn31.c",
+    "display/dmub/src/dmub_dcn314.c",
+    "display/dmub/src/dmub_reg.c",
+    "display/dmub/src/dmub_srv.c",
+    "display/dmub/src/dmub_srv_stat.c",
+    "display/dc/dml/dcn314/display_mode_vba_314.c",
+    "display/dc/dml/dcn314/display_rq_dlg_calc_314.c",
+    "display/dc/dml/display_mode_vba.c",
+    "display/dc/dml/display_rq_dlg_helpers.c",
+    "display/dc/dml/calcs/dcn_calc_math.c",
+]
+
 SVC_CLANG_SOURCES = [
     "svc/nagi_phx_adapter.c",
     "svc/nagi_phx_svc_os.c",
@@ -58,6 +71,8 @@ SVC_CLANG_SOURCES = [
     "svc/nagi_phx_svc_gfx_mes_sdma.c",
     "svc/nagi_phx_svc_config.c",
     "svc/nagi_phx_svc_traps.c",
+    "svc/nagi_phx_svc_dmub.c",
+    "svc/nagi_phx_svc_dml314.c",
     "nagi_phx_order.c",
 ]
 
@@ -65,6 +80,9 @@ AMD_INC_SUBDIRS = [
     "include/asic_reg", "include", "amdgpu", "pm/inc", "pm/swsmu", "pm/swsmu/inc",
     "pm/swsmu/inc/pmfw_if", "pm/swsmu/smu13", "pm/swsmu/smu14", "acp/include",
     "display", "display/include", "display/modules/inc", "display/dc",
+    "display/dc/inc", "display/dc/inc/hw", "display/dc/dml", "display/dc/dml/dcn314",
+    "display/dc/dml/calcs", "display/dc/dsc", "display/dc/hwss", "display/dc/sspl",
+    "display/dc/dml2_0", "display/dmub", "display/dmub/inc",
     "display/amdgpu_dm", "amdkfd", "ras/ras_mgr", "ras/rascore", "ras/core",
     "pm/powerplay/inc", "pm/powerplay/smumgr", "pm/powerplay/hwmgr", "pm/legacy-dpm",
 ]
@@ -87,6 +105,10 @@ APPROVED_AMD_WRITABLE_GLOBALS = {
     "smu_v13_0_4_feature_mask_map",
     "smu_v13_0_4_message_map",
     "smu_v13_0_4_table_map",
+    # Unmodified upstream dmub_srv.c non-314 register structs (never touched on DMUB_ASIC_DCN314).
+    "dmub_srv_dcn32_regs",
+    "dmub_srv_dcn35_regs",
+    "dmub_srv_dcn42_regs",
 }
 
 # Approved svc globals: Linux non-const extern module params (constant after start) + lock-free per-thread scope table.
@@ -148,12 +170,15 @@ def collect_bc250_side_symbols(repo_dir: Path) -> set[str]:
     return syms
 
 
-def parse_public_api_symbols(api_header: Path) -> set[str]:
-    """Extract the exact set of public nagi_phx_* functions declared in include/nagi_phoenix_api.h."""
-    txt = api_header.read_text(encoding="utf-8")
-    syms = set(re.findall(r"\b(nagi_phx_[a-z0-9_]+)\s*\(", txt))
-    if not syms:
-        raise RuntimeError(f"Failed to parse public nagi_phx_* declarations from {api_header}")
+def parse_public_api_symbols(api_headers: list[Path]) -> set[str]:
+    """Extract the exact set of public nagi_phx_* functions declared in public API headers."""
+    syms: set[str] = set()
+    for api_header in api_headers:
+        txt = api_header.read_text(encoding="utf-8")
+        found = set(re.findall(r"\b(nagi_phx_[a-z0-9_]+)\s*\(", txt))
+        if not found:
+            raise RuntimeError(f"Failed to parse public nagi_phx_* declarations from {api_header}")
+        syms.update(found)
     return syms
 
 
@@ -225,6 +250,9 @@ def audit_data_target_branches(nm_exe: Path, objdump_exe: Path, objs: list[Path]
 def audit_simd_objdump(objdump_exe: Path, sys_path: Path) -> dict:
     p = run([str(objdump_exe), "-d", "--no-show-raw-insn", str(sys_path)])
     ymm = zmm = x87 = xmm = sse_fp = 0
+    xmm_re = re.compile(r"\b%?xmm\d+\b")
+    ymm_re = re.compile(r"\b%?ymm\d+\b")
+    zmm_re = re.compile(r"\b%?zmm\d+\b")
     x87_ops = re.compile(r"\b(fld|fst|fstp|fadd|fsub|fmul|fdiv|fild|fist|fxch|fcom|fucom|fnst|finit|fninit)\b")
     sse_fp_ops = re.compile(
         r"\b(addss|subss|mulss|divss|sqrtss|rcpss|rsqrtss|minss|maxss|comiss|ucomiss|"
@@ -236,16 +264,17 @@ def audit_simd_objdump(objdump_exe: Path, sys_path: Path) -> dict:
     for line in p.stdout.splitlines():
         if "\t" not in line:
             continue
-        low = line.lower()
-        if "ymm" in low:
+        # Strip trailing symbol/address comments after '#' so symbol names never false-match.
+        code_part = line.split("#", 1)[0].lower()
+        if ymm_re.search(code_part):
             ymm += 1
-        if "zmm" in low:
+        if zmm_re.search(code_part):
             zmm += 1
-        if "xmm" in low:
+        if xmm_re.search(code_part):
             xmm += 1
-        if x87_ops.search(low):
+        if x87_ops.search(code_part):
             x87 += 1
-        if sse_fp_ops.search(low):
+        if sse_fp_ops.search(code_part):
             sse_fp += 1
     return {"xmm": xmm, "sse_fp": sse_fp, "ymm": ymm, "zmm": zmm, "x87": x87}
 
@@ -355,7 +384,8 @@ def build_obj_callgraph(objdump_exe: Path, readobj_exe: Path, objs: list[Path]) 
 
 
 def audit_call_chain_stack(repo_dir: Path, objdump_exe: Path, readobj_exe: Path, prefixed_objs: list[Path],
-                           sys_path: Path, map_path: Path, limit_bytes: int = 4096) -> tuple[int, str]:
+                           sys_path: Path, map_path: Path, limit_bytes: int = 4096,
+                           dml_limit_bytes: int = 8192) -> tuple[int, str, int, str]:
     """Compute worst-case static call-chain stack depth from every public nagi_phx_* entry point."""
     import struct
     sys.path.insert(0, str(repo_dir / "tools" / "win"))
@@ -397,16 +427,42 @@ def audit_call_chain_stack(repo_dir: Path, objdump_exe: Path, readobj_exe: Path,
         memo[fn] = total
         return total
 
+    # Identify all functions reachable from DML314 validation (PASSIVE_LEVEL-only floating-point solver).
+    dml_entries = [e for e in public_entries if e.startswith("nagi_phx_dml314_")]
+    dml_reachable: set[str] = set()
+    dq = list(dml_entries)
+    while dq:
+        cur = dq.pop()
+        if cur in dml_reachable:
+            continue
+        dml_reachable.add(cur)
+        for nxt in callees.get(cur, ()):
+            if nxt not in dml_reachable:
+                dq.append(nxt)
+    # Also include uncalled DML314 helper functions (e.g. dml314_rq_dlg_calc_314) in the DML set.
+    for fn in set(callees.keys()) | set(frames.keys()):
+        if (fn.startswith("nagi_phx_int_dml") or fn.startswith("nagi_phx_int_UseMinimumDCFCLK") or
+                fn.startswith("nagi_phx_int_DISPCLK") or fn.startswith("nagi_phx_int_Calculate")):
+            dml_reachable.add(fn)
+
     worst_pub = 0
     worst_pub_entry = "<none>"
+    worst_dml = 0
+    worst_dml_entry = "<none>"
     for ent in public_entries:
         depth = max_chain(ent, set())
-        if depth > worst_pub:
-            worst_pub = depth
-            worst_pub_entry = ent
+        if ent in dml_entries:
+            if depth > worst_dml:
+                worst_dml = depth
+                worst_dml_entry = ent
+        else:
+            if depth > worst_pub:
+                worst_pub = depth
+                worst_pub_entry = ent
+
     worst_all = 0
     worst_all_entry = "<none>"
-    for fn in sorted(set(callees.keys()) | set(frames.keys())):
+    for fn in sorted((set(callees.keys()) | set(frames.keys())) - dml_reachable):
         depth = max_chain(fn, set())
         if depth > worst_all:
             worst_all = depth
@@ -417,7 +473,16 @@ def audit_call_chain_stack(repo_dir: Path, objdump_exe: Path, readobj_exe: Path,
             f"Call-chain stack budget FAILED: public({worst_pub_entry}={worst_pub} B) + "
             f"vtable_bound({worst_all_entry}={worst_all} B) = {combined_bound} B > {limit_bytes} B"
         )
-    return combined_bound, f"{worst_pub_entry}({worst_pub}B)+{worst_all_entry}({worst_all}B)"
+    if worst_dml > dml_limit_bytes:
+        raise RuntimeError(
+            f"DML314 PASSIVE call-chain stack budget FAILED: {worst_dml_entry}={worst_dml} B > {dml_limit_bytes} B"
+        )
+    return (
+        combined_bound,
+        f"{worst_pub_entry}({worst_pub}B)+{worst_all_entry}({worst_all}B)",
+        worst_dml,
+        f"{worst_dml_entry}({worst_dml}B)",
+    )
 
 
 def main() -> int:
@@ -470,8 +535,9 @@ def main() -> int:
     ]
     inc_flags = [f"/I{i}" for i in own_incs] + [f"/imsvc{i}" for i in sys_incs]
 
-    print("=== 2. Compile 18 AMD Phoenix blocks + closed services (clang-cl /kernel -mno-avx -mno-x87) ===")
+    print("=== 2. Compile 18 AMD Phoenix blocks + 10 DCN 3.1.4 MIT display blocks + closed services (clang-cl /kernel -mno-avx -mno-x87) ===")
     amd_objs: list[Path] = []
+    disp_objs: list[Path] = []
     compat_mtime = max(p.stat().st_mtime for p in compat.rglob("*.h"))
     patch_mtime = max((p.stat().st_mtime for p in (phx_dir / "patches").glob("*.patch")), default=0.0)
     meta_mtime = max(Path(__file__).stat().st_mtime, (phx_dir / "vendor_manifest.json").stat().st_mtime)
@@ -488,6 +554,20 @@ def main() -> int:
             ] + inc_flags + [str(src)])
         amd_objs.append(obj)
 
+    for rel in PHOENIX_DISPLAY_BLOCKS:
+        src = amd_root.joinpath(*rel.split("/"))
+        obj = obj_raw / ("disp_" + rel.replace("/", "_")[:-2] + ".obj")
+        if not (obj.is_file() and obj.stat().st_mtime > max(src.stat().st_mtime, compat_mtime, patch_mtime, meta_mtime)):
+            run([
+                str(clang_cl), "/nologo", "/c", "/TC", "/kernel", "/GS-", "/O2", "/Zp8",
+                "/GF", "/Gy", "/Brepro",
+                "-mno-avx", "-mno-avx2", "-mno-avx512f", "-mno-x87",
+                "-Wno-everything", "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
+                "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
+                f"/Fo{obj}",
+            ] + inc_flags + [str(src)])
+        disp_objs.append(obj)
+
     svc_objs: list[Path] = []
     for rel in SVC_CLANG_SOURCES:
         src = phx_dir.joinpath(*rel.split("/"))
@@ -500,6 +580,7 @@ def main() -> int:
             "-Wno-visibility", "-Wno-gnu-zero-variadic-macro-arguments",
             "-Wno-sign-compare", "-Wno-missing-field-initializers",
             "/D__KERNEL__", "/DLITTLEENDIAN_CPU",
+            "/DCONFIG_DRM_AMD_DC", "/DCONFIG_DRM_AMD_DC_FP", "/DBUILD_FEATURE_TIMING_SYNC=0",
             f"/Fo{obj}",
         ] + inc_flags + [str(src)])
         svc_objs.append(obj)
@@ -519,9 +600,9 @@ def main() -> int:
         str(phx_dir / "nagi_phx_firmware.c"),
     ])
 
-    print("=== 4. Audit writable globals in ALL 18 AMD blocks, ALL svc objects, AND firmware module (ADR 0022) ===")
+    print("=== 4. Audit writable globals in ALL 18 AMD + 10 display blocks, ALL svc objects, AND firmware module (ADR 0022) ===")
     unapproved_globals: list[str] = []
-    for o in amd_objs:
+    for o in amd_objs + disp_objs:
         p = run([str(nm_exe), "--defined-only", str(o)])
         for line in p.stdout.splitlines():
             m = re.match(r"^[0-9a-fA-F]+\s+[BbDdCc]\s+(\S+)$", line.strip())
@@ -535,7 +616,7 @@ def main() -> int:
                 unapproved_globals.append(f"{o.name}:{m.group(1)}")
     if unapproved_globals:
         raise RuntimeError(f"Mutable-global gate FAILED: {unapproved_globals}")
-    print("  GLOBALS GATE PASS: 0 unapproved mutable globals across all 18 AMD + 10 svc + firmware objects")
+    print(f"  GLOBALS GATE PASS: 0 unapproved mutable globals across all {len(amd_objs)} AMD + {len(disp_objs)} display + {len(svc_objs)} svc + firmware objects")
 
     # Verify 100% of non-CRT external symbols imported by the 18 AMD blocks are documented in g_service_catalog.
     amd_defined: set[str] = set()
@@ -611,6 +692,8 @@ def main() -> int:
         "nagi_phx_sdma_read_ring_ptrs",
         "nagi_phx_sdma_reset_copy_boundary",
         "nagi_phx_check_doorbell_bounds",
+        "nagi_phx_dmub_classify_hw_state",
+        "nagi_phx_dml314_workspace_size",
         # DIRQL AMD block functions & ring/IH vtable callbacks
         "hdp_v5_2_flush_hdp",
         "nbio_v7_7_get_memsize",
@@ -696,7 +779,7 @@ def main() -> int:
         "nagi_phx_scope_spinlock_enter", "nagi_phx_scope_spinlock_leave", "nagi_phx_scope_spinlock_depth",
         "nagi_phx_scope_account_dispatch_stall", "scope_slot_current",
     }
-    all_raw_objs = svc_objs + amd_objs + [fw_obj]
+    all_raw_objs = svc_objs + amd_objs + disp_objs + [fw_obj]
     data_only_syms: set[str] = set()
     for o in all_raw_objs:
         for line in run([str(nm_exe), "--defined-only", str(o)]).stdout.splitlines():
@@ -739,8 +822,11 @@ def main() -> int:
     print(f"  SERVICE CATALOG GATE PASS: {len(amd_imports)}/{len(amd_imports)} exact 1:1 match, 0 transitive DIRQL/DISPATCH scope refs & 0 IRQL inversions ({len(dirql_roots)} DIRQL + {len(dispatch_roots)} DISPATCH roots checked)")
 
     print("=== 5. Prefix internal symbols via llvm-objcopy --redefine-syms -> nagi_phoenix.lib ===")
-    public_api_syms = parse_public_api_symbols(phx_dir / "include" / "nagi_phoenix_api.h")
-    internal_objs = amd_objs + svc_objs
+    public_api_syms = parse_public_api_symbols([
+        phx_dir / "include" / "nagi_phoenix_api.h",
+        phx_dir / "include" / "nagi_phx_dcn314_api.h",
+    ])
+    internal_objs = amd_objs + disp_objs + svc_objs
     to_rename: dict[str, str] = {}
     for o in internal_objs:
         p = run([str(nm_exe), "--defined-only", "--extern-only", str(o)])
@@ -818,15 +904,15 @@ def main() -> int:
     ])
     print(f"  LINKED {sys_out.name} ({sys_out.stat().st_size:,} B)")
 
-    # Prove ALL 18 AMD block .obj files actually exist inside nagi_phoenix_gate.map!
+    # Prove ALL 18 core AMD + 10 DCN 3.1.4 display .obj files actually exist inside nagi_phoenix_gate.map!
     map_txt = map_out.read_text(encoding="latin1")
     missing_from_map = []
-    for o in amd_objs:
+    for o in amd_objs + disp_objs:
         if o.name not in map_txt:
             missing_from_map.append(o.name)
     if missing_from_map:
-        raise RuntimeError(f"WHOLEARCHIVE map gate FAILED: AMD blocks missing from .sys map: {missing_from_map}")
-    print(f"  ALL 18/18 AMD BLOCKS VERIFIED IN {map_out.name}")
+        raise RuntimeError(f"WHOLEARCHIVE map gate FAILED: AMD/display blocks missing from .sys map: {missing_from_map}")
+    print(f"  ALL {len(amd_objs)}/{len(amd_objs)} AMD + {len(disp_objs)}/{len(disp_objs)} DISPLAY BLOCKS VERIFIED IN {map_out.name}")
 
     sb = run([sys.executable, "-B", str(repo_dir / "tools" / "win" / "stackbudget.py"), str(sys_out), "--map", str(map_out)], check=False)
     (out / "stackbudget.txt").write_text(sb.stdout, encoding="utf-8")
@@ -834,8 +920,10 @@ def main() -> int:
         print(sb.stdout)
         raise RuntimeError(f"stackbudget.py FAILED rc={sb.returncode}")
     print("  STACKBUDGET PASS:", sb.stdout.splitlines()[0] if sb.stdout.splitlines() else "OK")
-    chain_bytes, chain_entry = audit_call_chain_stack(repo_dir, objdump, readobj, prefixed_objs, sys_out, map_out, 4096)
-    print(f"  CALL-CHAIN STACK PASS: worst public entry {chain_entry} = {chain_bytes} B (<= 4096 B)")
+    chain_bytes, chain_entry, dml_bytes, dml_entry = audit_call_chain_stack(
+        repo_dir, objdump, readobj, prefixed_objs, sys_out, map_out, 4096, 8192
+    )
+    print(f"  CALL-CHAIN STACK PASS: non-DML {chain_entry} = {chain_bytes} B (<= 4096 B), DML314 PASSIVE {dml_entry} = {dml_bytes} B (<= 8192 B)")
 
     kpe = run([sys.executable, "-B", str(repo_dir / "tools" / "quality" / "kmd_pe.py"), str(sys_out), "--out", str(out / "kmd-pe.json")], check=False)
     if kpe.returncode != 0:
@@ -843,10 +931,34 @@ def main() -> int:
         raise RuntimeError(f"kmd_pe.py FAILED rc={kpe.returncode}")
     print("  KMD_PE PASS:", kpe.stdout.strip())
 
+    # Audit SIMD/FPU:
+    #   - Linked .sys and ALL new display/svc .obj files: strictly ymm=0, zmm=0, x87=0.
+    #   - All 18 core AMD blocks, non-DML svc, firmware, and 5 dmub/ objects: strictly sse_fp=0, ymm=0, zmm=0, x87=0.
     simd = audit_simd_objdump(objdump, sys_out)
-    if simd["sse_fp"] != 0 or simd["ymm"] != 0 or simd["zmm"] != 0 or simd["x87"] != 0:
-        raise RuntimeError(f"SIMD/FPU gate FAILED: {simd}")
-    print(f"  SIMD/FPU PASS: {simd}")
+    if simd["ymm"] != 0 or simd["zmm"] != 0 or simd["x87"] != 0:
+        raise RuntimeError(f"SIMD/FPU gate FAILED on {sys_out.name}: {simd}")
+    dml_allowed_fp = {
+        "disp_display_dc_dml_dcn314_display_mode_vba_314.obj",
+        "disp_display_dc_dml_dcn314_display_rq_dlg_calc_314.obj",
+        "disp_display_dc_dml_display_mode_vba.obj",
+        "disp_display_dc_dml_display_rq_dlg_helpers.obj",
+        "disp_display_dc_dml_calcs_dcn_calc_math.obj",
+        "svc_svc_nagi_phx_svc_dml314.obj",
+    }
+    disp_obj_simd: dict[str, dict] = {}
+    for o in prefixed_objs:
+        osimd = audit_simd_objdump(objdump, o)
+        if osimd["ymm"] != 0 or osimd["zmm"] != 0 or osimd["x87"] != 0:
+            raise RuntimeError(f"SIMD/FPU gate FAILED on {o.name}: {osimd}")
+        if o.name not in dml_allowed_fp and osimd["sse_fp"] != 0:
+            raise RuntimeError(f"Non-DML SSE FP gate FAILED on {o.name}: {osimd}")
+        if o.name.startswith("disp_") or o.name in (
+            "svc_svc_nagi_phx_svc_dmub.obj",
+            "svc_svc_nagi_phx_svc_dml314.obj",
+        ):
+            disp_obj_simd[o.name] = osimd
+    print(f"  SIMD/FPU PASS: .sys={simd} (0 ymm, 0 zmm, 0 x87; 0 sse_fp on all non-DML objects)")
+    print(f"  DMUB SVC SIMD: svc_svc_nagi_phx_svc_dmub.obj={disp_obj_simd.get('svc_svc_nagi_phx_svc_dmub.obj')}")
 
     print("=== 8. Build & run host test suite (test_phoenix_m2.exe linked to SAME nagi_phoenix.lib) ===")
     test_obj = out / "test_phoenix_m2.obj"
@@ -897,20 +1009,47 @@ def main() -> int:
     m5res = run([str(m5_exe)])
     print(m5res.stdout.strip())
 
+    print("=== 10. Build & run M6b Pillar 1 DMUB+DML314 host test suite (test_phoenix_m6_dmub_dml.exe linked to SAME nagi_phoenix.lib) ===")
+    m6_obj = out / "test_phoenix_m6_dmub_dml.obj"
+    m6_exe = out / "test_phoenix_m6_dmub_dml.exe"
+    run([
+        str(cl_exe), "/nologo", "/c", "/TC", "/W4", "/WX", "/O2", "/Zp8",
+        "/D_CRT_SECURE_NO_WARNINGS",
+        f"/I{phx_dir / 'include'}",
+        f"/I{sdk}\\Include\\{kit_ver}\\ucrt",
+        f"/I{sdk}\\Include\\{kit_ver}\\shared",
+        f"/I{sdk}\\Include\\{kit_ver}\\um",
+        f"/I{msvc_bin.parent.parent.parent}\\include",
+        f"/Fo{m6_obj}",
+        str(phx_dir / "tests" / "test_phoenix_m6_dmub_dml.c"),
+    ])
+    run([
+        str(link_exe), "/nologo", "/SUBSYSTEM:CONSOLE", "/MACHINE:X64",
+        f"/LIBPATH:{vc_lib}", f"/LIBPATH:{ucrt_lib}", f"/LIBPATH:{um_lib}",
+        f"/OUT:{m6_exe}",
+        str(m6_obj), str(lib_path),
+    ])
+    m6res = run([str(m6_exe)])
+    print(m6res.stdout.strip())
+
     report = {
         "lib_bytes": lib_path.stat().st_size,
         "sys_bytes": sys_out.stat().st_size,
         "amd_blocks_in_map": len(amd_objs),
+        "display_blocks_in_map": len(disp_objs),
         "prefixed_internal_symbols": len(to_rename),
         "exported_symbols": iso_info["defined_ext_count"],
+        "public_api_count": iso_info["public_api_count"],
         "bc250_checked_symbols": len(bc250_side_syms),
         "external_undef": iso_info["external_undef"],
         "simd": simd,
+        "disp_obj_simd": disp_obj_simd,
         "test_rc": tres.returncode,
         "m5_test_rc": m5res.returncode,
+        "m6_test_rc": m6res.returncode,
     }
     (out / "m2_gate_report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print("\nALL M2 + M5 PHOENIX LIBRARY GATES PASSED!")
+    print("\nALL M2 + M5 + M6b PHOENIX LIBRARY GATES PASSED!")
     return 0
 
 

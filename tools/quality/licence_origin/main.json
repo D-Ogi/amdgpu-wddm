@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5785,
+  "ours": 5795,
   "mixed": 79,
   "foreign": 120
  },
@@ -3705,6 +3705,21 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/phoenix_dcn314.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_dcn314_regs.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/phoenix_dcn314_scanout.h": {
    "state": "tracked",
    "class": "ours",
@@ -5097,6 +5112,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/phoenix_dcn314_m6a_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/phoenix_dcn314_scanout_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -5718,6 +5738,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_phoenix_caps_bridge.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_phoenix_dcn314_m6a.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -6688,6 +6713,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/compat/fwd/linux/string.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/compat/fwd/linux/stringify.h": {
    "state": "tracked",
    "class": "ours",
@@ -6763,6 +6793,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/include/nagi_phx_dcn314_api.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/inf/bc250kmd_phoenix.inf": {
    "state": "tracked",
    "class": "ours",
@@ -6828,6 +6863,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/phoenix/svc/nagi_phx_svc_dml314.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/svc/nagi_phx_svc_dmub.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/phoenix/svc/nagi_phx_svc_fw_psp.c": {
    "state": "tracked",
    "class": "ours",
@@ -6874,6 +6919,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/phoenix/tests/test_phoenix_m5.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/phoenix/tests/test_phoenix_m6_dmub_dml.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

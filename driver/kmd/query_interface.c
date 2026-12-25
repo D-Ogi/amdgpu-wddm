@@ -7,6 +7,9 @@
 // (nc-dispmprt-dxgkddi_query_interface.md:59). A new interface gets its own module and one line here.
 // The display-only table has no QueryInterface member set: it has no OPM, and nothing else is offered.
 #include "bc250kmd.h"
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+#include "phoenix_dcn314.h"
+#endif
 
 void QueryInterfaceInitialize(BC250_DEVICE* Device)
 {
@@ -45,6 +48,11 @@ NTSTATUS Bc250QueryInterface(IN_CONST_PVOID MiniportDeviceContext, IN_PQUERY_INT
 
     if (device == NULL || QueryInterface == NULL) return STATUS_NOT_SUPPORTED;
     status = OpmQueryInterface(device, QueryInterface);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (status == STATUS_NOT_SUPPORTED && PhoenixDcn314IsActive(device)) {
+        status = PhoenixDcn314QueryBrightnessInterface(device, QueryInterface);
+    }
+#endif
     QueryInterfaceLog(device, QueryInterface, status);
     return status;
 }

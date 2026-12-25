@@ -194,7 +194,7 @@ HKR,Parameters\DefaultsV2,NotifyDpcInReport,0x00010001,1
 
 [Phoenix_LabDefaults]
 HKR,Parameters\DefaultsV2,LabPhoenixWddm,0x00010001,1
-HKR,Parameters\DefaultsV2,DwmForceCpu,0x00010001,1
+HKR,Parameters\DefaultsV2,DwmForceCpu,0x00010001,0
 
 [Strings]
 PackageProductVersion = "0.7.216.124"

@@ -553,11 +553,14 @@ static NTSTATUS PhoenixMapBars(_In_ const BC250_DEVICE *Device,
     return STATUS_SUCCESS;
 }
 
-static void PhoenixUnmapBars(_In_ const BC250_DEVICE *Device,
+static void PhoenixUnmapBars(_Inout_ BC250_DEVICE *Device,
                              _Inout_ PHOENIX_KMD_STATE *State)
 {
     NTSTATUS status;
 
+    if (State->Bar5Regs != NULL) {
+        PhoenixDcn314MarkAccessLost(Device);
+    }
     if (State->Bar2Doorbell != NULL) {
         status = Device->Dxgk.DxgkCbUnmapMemory(
             Device->Dxgk.DeviceHandle,
@@ -2533,6 +2536,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
 
         if (!gpuHaltOk) {
             Device->GpuStopUnconfirmed = TRUE;
+            PhoenixDcn314MarkAccessLost(Device);
         }
     }
 
@@ -2639,8 +2643,10 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     if (Device == NULL || Device->PhoenixKmd == NULL) {
         return;
     }
-    /* Defense-in-depth: stop paging worker/VMID state if RemoveDevice runs without StopDevice. */
+    /* Defense-in-depth: stop paging worker/VMID state and unwind DCN 3.1.4
+     * before PhoenixKmdStop unmaps BAR5. */
     PhoenixPagingStop(Device);
+    (void)PhoenixDcn314Stop(Device);
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
     Device->PhoenixKmd = NULL;
@@ -2650,6 +2656,7 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
 BOOLEAN PhoenixKmdInterrupt(_Inout_ BC250_DEVICE *Device, ULONG MessageNumber)
 {
     PHOENIX_KMD_STATE *state;
+    BOOLEAN vsync;
 
     UNREFERENCED_PARAMETER(MessageNumber);
     if (Device == NULL || Device->PhoenixKmd == NULL) {
@@ -2659,8 +2666,13 @@ BOOLEAN PhoenixKmdInterrupt(_Inout_ BC250_DEVICE *Device, ULONG MessageNumber)
     if (PhoenixGetPhase(state) != PHOENIX_PHASE_STARTED || state->Adapter == NULL) {
         return FALSE;
     }
+    /* M6a: single-owner DIRQL VSync ack on OTG0_OTG_GLOBAL_SYNC_STATUS (0x1B89).
+     * Never double-acked from IH 6.0 DCN client 0x04 / src 0x57. */
+    vsync = PhoenixDcn314VsyncInterrupt(Device);
     (void)InterlockedIncrement(&state->IrqSeenCount);
-    (void)Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+    if (!vsync) {
+        (void)Device->Dxgk.DxgkCbQueueDpc(Device->Dxgk.DeviceHandle);
+    }
     return TRUE;
 }
 
@@ -3037,6 +3049,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     }
 
     Device->GpuStopUnconfirmed = TRUE;
+    PhoenixDcn314MarkAccessLost(Device);
     state->HwProgrammed = FALSE;
     PhoenixSetPhase(state, PHOENIX_PHASE_FAILED);
     GuardLog("phx: ResetFromTimeout could NOT confirm GPU halt (mode2=%d stop=%d confirm=%d trap=%u rebind=%u unwf=0x%X)",
@@ -3164,6 +3177,7 @@ fail:
             nagi_phx_confirm_gpu_halt(state->Adapter) != NAGI_PHX_OK)
         {
             Device->GpuStopUnconfirmed = TRUE;
+            PhoenixDcn314MarkAccessLost(Device);
         } else {
             PhoenixKmdDrainDeferredPagingBos(state);
         }

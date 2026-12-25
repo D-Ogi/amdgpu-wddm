@@ -13,6 +13,7 @@
 
 #include "bc250kmd.h"
 #include "phoenix_dcn314_scanout.h"
+#include "phoenix_dcn314.h"
 #include "phoenix_host_ops_bridge.h"
 #include "phoenix_inventory_bridge.h"
 #include "phoenix_uma_probe_bridge.h"
@@ -131,6 +132,9 @@ typedef struct _PHOENIX_KMD_STATE {
     void *PagingState;
     NagiPhxDmaBo DeferredPagingBos[17];
     ULONG DeferredPagingBoCount;
+
+    /* M6a native DCN 3.1.4 eDP display state (zero file-scope globals). */
+    PHOENIX_DCN314_STATE Dcn314;
 } PHOENIX_KMD_STATE;
 
 BOOLEAN PhoenixKmdIsTargetProfile(_In_ const BC250_DEVICE *Device);

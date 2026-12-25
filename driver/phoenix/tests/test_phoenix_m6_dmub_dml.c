@@ -1,0 +1,501 @@
+/* Copyright (c) 2026 D-Ogi */
+/* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
+/*
+ * M6b Pillar 1 host test suite for Phoenix DCN 3.1.4 hybrid MIT dmub/ + dml314/.
+ *
+ * Linked directly against the exact same nagi_phoenix.lib used by bc250kmd.sys.
+ * Optional real firmware path: pass as argv[1] or set NAGI_PHX_DMCUB_BIN;
+ * defaults to the built-in 350,496 B synthetic fixture.
+ *
+ * Tests:
+ *   1. Real dcn_3_1_4_dmcub.bin (optional via argv[1]/env) or exact 350,496 B
+ *      synthetic fixture window calculation + negative controls:
+ *      - 1-byte-short, corrupt header, zero inst_const, overflow, bad offset, NULL args
+ *      - C1 underflow regression (inst_const_bytes = 1, 256, 511, 575 with bss = 0)
+ *      - C1 crafted huge fw_region_size (0xF0000000u) footer rejection (+ valid footer control)
+ *   2. All 4 NagiPhxDmubState transitions + all-ones bus-fault fail-closed control.
+ *   3. Real dml314 validation of all 3 real Legion Go timings (OTG blank convention)
+ *      + OTG fallback convention test (zero blank_start / blank_end).
+ *   4. Negative DML314 controls:
+ *        - Undersized pitch (< h_active)
+ *        - Linear 90 deg and 270 deg rotation (dm_vert + dm_sw_linear must fail)
+ *        - M3 sync-width overflow / invalid sync-width (v_sync_width = 0xFFFFFFFFu, 0, >= vblank)
+ *        - NULL / undersized / misaligned workspace, NULL mode/out, invalid bpp/rotation
+ *   5. 2-adapter isolation proof (4 channels vs 2 channels) proving 0 cross-adapter mutation.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nagi_phx_dcn314_api.h"
+
+#define TEST_DMUB_FW_META_MAGIC 0x444D5542u
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, name) do { \
+    if (cond) { \
+        g_pass++; \
+        printf("  PASS: %s\n", (name)); \
+    } else { \
+        g_fail++; \
+        printf("  FAIL: %s (line %d)\n", (name), __LINE__); \
+    } \
+} while (0)
+
+static void wr32_le(uint8_t *buf, size_t off, uint32_t v)
+{
+    buf[off + 0u] = (uint8_t)(v & 0xFFu);
+    buf[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+    buf[off + 2u] = (uint8_t)((v >> 16) & 0xFFu);
+    buf[off + 3u] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void wr16_le(uint8_t *buf, size_t off, uint16_t v)
+{
+    buf[off + 0u] = (uint8_t)(v & 0xFFu);
+    buf[off + 1u] = (uint8_t)((v >> 8) & 0xFFu);
+}
+
+static uint8_t *build_synthetic_dmcub(uint32_t inst_bytes, uint32_t bss_bytes, uint32_t *out_total)
+{
+    uint32_t total = 256u + inst_bytes + bss_bytes;
+    uint8_t *buf = (uint8_t *)calloc(1u, total);
+
+    *out_total = 0u;
+    if (!buf) {
+        return NULL;
+    }
+    wr32_le(buf, 0u, total);            /* size_bytes */
+    wr32_le(buf, 4u, 40u);              /* header_size_bytes */
+    wr16_le(buf, 8u, 1u);               /* header_version_major */
+    wr16_le(buf, 10u, 0u);              /* header_version_minor */
+    wr16_le(buf, 12u, 3u);              /* ip_version_major */
+    wr16_le(buf, 14u, 1u);              /* ip_version_minor */
+    wr32_le(buf, 16u, 0x08006200u);     /* ucode_version */
+    wr32_le(buf, 20u, inst_bytes);      /* ucode_size_bytes */
+    wr32_le(buf, 24u, 256u);            /* ucode_array_offset_bytes */
+    wr32_le(buf, 28u, 0u);              /* crc32 */
+    wr32_le(buf, 32u, inst_bytes);      /* inst_const_bytes */
+    wr32_le(buf, 36u, bss_bytes);       /* bss_data_bytes */
+    *out_total = total;
+    return buf;
+}
+
+static uint8_t *load_real_or_fixture_dmcub(const char *opt_path, uint32_t *out_bytes, int *out_from_disk)
+{
+    uint8_t *buf;
+
+    *out_bytes = 0u;
+    *out_from_disk = 0;
+
+    if (opt_path && opt_path[0] != '\0') {
+        FILE *fp = fopen(opt_path, "rb");
+        if (fp) {
+            long sz;
+            if (fseek(fp, 0, SEEK_END) == 0) {
+                sz = ftell(fp);
+                if (sz > 256L && sz < 16L * 1024L * 1024L && fseek(fp, 0, SEEK_SET) == 0) {
+                    buf = (uint8_t *)malloc((size_t)sz);
+                    if (buf && fread(buf, 1u, (size_t)sz, fp) == (size_t)sz) {
+                        fclose(fp);
+                        *out_bytes = (uint32_t)sz;
+                        *out_from_disk = 1;
+                        printf("  INFO: loaded real firmware (%u B)\n", *out_bytes);
+                        return buf;
+                    }
+                    free(buf);
+                }
+            }
+            fclose(fp);
+        }
+    }
+
+    /* Exact 350,496 B synthetic fixture matching real dcn_3_1_4_dmcub.bin header layout. */
+    buf = build_synthetic_dmcub(350240u, 0u, out_bytes);
+    if (buf) {
+        printf("  INFO: using built-in 350496 B dcn_3_1_4_dmcub.bin synthetic fixture\n");
+    }
+    return buf;
+}
+
+static NagiPhxDmlModeIn make_legion_mode(uint32_t h_total, uint32_t v_total, uint32_t pclk_khz)
+{
+    NagiPhxDmlModeIn m;
+    uint32_t h_blank = h_total - 1600u;
+    uint32_t v_blank = v_total - 2560u;
+    uint32_t h_front_porch = 48u;
+    uint32_t v_front_porch = 16u;
+
+    memset(&m, 0, sizeof(m));
+    m.h_active = 1600u;
+    m.v_active = 2560u;
+    m.h_total = h_total;
+    m.v_total = v_total;
+    /* OTG register convention: blank_end = blank - front_porch < blank_start = blank_end + active. */
+    m.h_blank_end = h_blank - h_front_porch;
+    m.h_blank_start = m.h_blank_end + m.h_active;
+    m.v_blank_end = v_blank - v_front_porch;
+    m.v_blank_start = m.v_blank_end + m.v_active;
+    m.h_sync_width = 32u;
+    m.v_sync_width = 8u;
+    m.pixel_clock_khz = pclk_khz;
+    m.pitch_pixels = 1600u;
+    m.bpp = 32u;
+    m.rotation_deg = 0u;
+    m.dram_channels = 4u;
+    m.dram_width_bits = 32u;
+    return m;
+}
+
+static void write_dmub_meta_footer(uint8_t *blob, uint32_t total_bytes, uint32_t fw_region_size,
+                                   uint32_t trace_buf_size, uint32_t shared_state_size)
+{
+    /* Combined inst_const metadata sits 64 B before the 256 B PSP footer at end of inst_const. */
+    size_t meta_off = (size_t)total_bytes - 256u - 64u;
+    memset(blob + meta_off, 0, 64u);
+    wr32_le(blob, meta_off + 0u, TEST_DMUB_FW_META_MAGIC);
+    wr32_le(blob, meta_off + 4u, fw_region_size);
+    wr32_le(blob, meta_off + 8u, trace_buf_size);
+    wr32_le(blob, meta_off + 12u, 0x08006200u);
+    blob[meta_off + 16u] = 1u;
+    wr32_le(blob, meta_off + 20u, shared_state_size);
+}
+
+static void test_dmub_window(const char *opt_fw_path)
+{
+    uint32_t fw_bytes = 0u;
+    int from_disk = 0;
+    uint8_t *fw_buf = load_real_or_fixture_dmcub(opt_fw_path, &fw_bytes, &from_disk);
+    NagiPhxDmubWindowInfo info;
+    NagiPhxDmubWindowInfo bad_info;
+    uint8_t *corrupt;
+    uint8_t *tiny;
+    uint32_t tiny_bytes;
+    int rc;
+
+    CHECK(fw_buf != NULL && (from_disk ? (fw_bytes > 256u) : (fw_bytes == 350496u)),
+          "DMUB_BLOB_READY_350496B");
+    if (!fw_buf) {
+        return;
+    }
+
+    /* Positive: full real blob (or exact 350,496 B synthetic fixture). */
+    memset(&info, 0xA5, sizeof(info));
+    rc = nagi_phx_dmub_calc_window(fw_buf, fw_bytes, &info);
+    CHECK(rc == 0 &&
+          info.fb_size > 0u &&
+          info.fb_alignment == (1024u * 1024u) &&
+          info.region_count >= 12u &&
+          (from_disk ? (info.inst_const_size >= 576u) : (info.inst_const_size == 350240u)) &&
+          info.bss_data_size == 0u &&
+          info.inbox1_offset > 0u &&
+          info.inbox1_size == 8192u,
+          "DMUB_CALC_WINDOW_REAL_BLOB_PASS");
+    printf("  INFO: dmub window fb_size=%u B align=%u regions=%u inst=%u bss=%u inbox1=(off=%u, sz=%u) disk=%d\n",
+           info.fb_size, info.fb_alignment, info.region_count,
+           info.inst_const_size, info.bss_data_size,
+           info.inbox1_offset, info.inbox1_size, from_disk);
+
+    /* Negative: 1-byte-short truncation must fail and zero out_info. */
+    memset(&bad_info, 0xCC, sizeof(bad_info));
+    rc = nagi_phx_dmub_calc_window(fw_buf, fw_bytes - 1u, &bad_info);
+    CHECK(rc < 0 && bad_info.fb_size == 0u && bad_info.region_count == 0u,
+          "DMUB_CALC_WINDOW_1BYTE_SHORT_REJECTED");
+
+    /* Negative: corrupt header_version_major. */
+    corrupt = (uint8_t *)malloc(fw_bytes);
+    CHECK(corrupt != NULL, "DMUB_CORRUPT_ALLOC");
+    if (corrupt) {
+        memcpy(corrupt, fw_buf, fw_bytes);
+        wr16_le(corrupt, 8u, 99u);
+        memset(&bad_info, 0xCC, sizeof(bad_info));
+        rc = nagi_phx_dmub_calc_window(corrupt, fw_bytes, &bad_info);
+        CHECK(rc < 0 && bad_info.fb_size == 0u, "DMUB_CALC_WINDOW_CORRUPT_HDR_VER_REJECTED");
+
+        /* Negative: zero inst_const_bytes. */
+        memcpy(corrupt, fw_buf, fw_bytes);
+        wr32_le(corrupt, 32u, 0u);
+        memset(&bad_info, 0xCC, sizeof(bad_info));
+        rc = nagi_phx_dmub_calc_window(corrupt, fw_bytes, &bad_info);
+        CHECK(rc < 0 && bad_info.fb_size == 0u, "DMUB_CALC_WINDOW_ZERO_INST_REJECTED");
+
+        /* Negative: inst_const + bss overflow past 32-bit / fw_bytes. */
+        memcpy(corrupt, fw_buf, fw_bytes);
+        wr32_le(corrupt, 32u, 0xFFFFFF00u);
+        wr32_le(corrupt, 36u, 0x00001000u);
+        memset(&bad_info, 0xCC, sizeof(bad_info));
+        rc = nagi_phx_dmub_calc_window(corrupt, fw_bytes, &bad_info);
+        CHECK(rc < 0 && bad_info.fb_size == 0u, "DMUB_CALC_WINDOW_OVERFLOW_REJECTED");
+
+        /* Negative: bad ucode_array_offset_bytes. */
+        memcpy(corrupt, fw_buf, fw_bytes);
+        wr32_le(corrupt, 24u, 128u);
+        memset(&bad_info, 0xCC, sizeof(bad_info));
+        rc = nagi_phx_dmub_calc_window(corrupt, fw_bytes, &bad_info);
+        CHECK(rc < 0 && bad_info.fb_size == 0u, "DMUB_CALC_WINDOW_BAD_OFFSET_REJECTED");
+        free(corrupt);
+    }
+
+    /* C1 Regression: inst_const_bytes = 1, 256, 511, 575 with bss_data_bytes = 0 must reject without underflow. */
+    {
+        static const uint32_t k_underflow_sizes[4] = { 1u, 256u, 511u, 575u };
+        static const char *const k_underflow_names[4] = {
+            "DMUB_CALC_WINDOW_C1_UNDERFLOW_INST_1_REJECTED",
+            "DMUB_CALC_WINDOW_C1_UNDERFLOW_INST_256_REJECTED",
+            "DMUB_CALC_WINDOW_C1_UNDERFLOW_INST_511_REJECTED",
+            "DMUB_CALC_WINDOW_C1_UNDERFLOW_INST_575_REJECTED"
+        };
+        size_t i;
+        for (i = 0u; i < 4u; i++) {
+            tiny = build_synthetic_dmcub(k_underflow_sizes[i], 0u, &tiny_bytes);
+            memset(&bad_info, 0xCC, sizeof(bad_info));
+            rc = tiny ? nagi_phx_dmub_calc_window(tiny, tiny_bytes, &bad_info) : 1;
+            CHECK(tiny != NULL && rc < 0 && bad_info.fb_size == 0u && bad_info.region_count == 0u,
+                  k_underflow_names[i]);
+            free(tiny);
+        }
+    }
+
+    /* C1 Regression: crafted huge fw_region_size (0xF0000000u) footer must be rejected,
+     * while an identical blob with a bounded footer succeeds. */
+    tiny = build_synthetic_dmcub(4096u, 0u, &tiny_bytes);
+    CHECK(tiny != NULL, "DMUB_C1_FOOTER_BLOB_ALLOC");
+    if (tiny) {
+        NagiPhxDmubWindowInfo valid_footer_info;
+
+        write_dmub_meta_footer(tiny, tiny_bytes, 0x40000u, 0x10000u, 0x10000u);
+        memset(&valid_footer_info, 0, sizeof(valid_footer_info));
+        rc = nagi_phx_dmub_calc_window(tiny, tiny_bytes, &valid_footer_info);
+        CHECK(rc == 0 && valid_footer_info.fb_size > 0u,
+              "DMUB_CALC_WINDOW_C1_BOUNDED_FOOTER_PASS");
+
+        write_dmub_meta_footer(tiny, tiny_bytes, 0xF0000000u, 0x10000u, 0x10000u);
+        memset(&bad_info, 0xCC, sizeof(bad_info));
+        rc = nagi_phx_dmub_calc_window(tiny, tiny_bytes, &bad_info);
+        CHECK(rc < 0 && bad_info.fb_size == 0u && bad_info.region_count == 0u,
+              "DMUB_CALC_WINDOW_C1_HUGE_FW_REGION_FOOTER_REJECTED");
+        free(tiny);
+    }
+
+    /* Negative: NULL args & <= 256 B size. */
+    memset(&bad_info, 0xCC, sizeof(bad_info));
+    CHECK(nagi_phx_dmub_calc_window(NULL, fw_bytes, &bad_info) < 0 && bad_info.fb_size == 0u,
+          "DMUB_CALC_WINDOW_NULL_BLOB_REJECTED");
+    CHECK(nagi_phx_dmub_calc_window(fw_buf, fw_bytes, NULL) < 0,
+          "DMUB_CALC_WINDOW_NULL_OUT_REJECTED");
+    CHECK(nagi_phx_dmub_calc_window(fw_buf, 256u, &bad_info) < 0 && bad_info.fb_size == 0u,
+          "DMUB_CALC_WINDOW_256B_ONLY_REJECTED");
+
+    free(fw_buf);
+}
+
+static void test_dmub_state_classifier(void)
+{
+    const uint32_t en = NAGI_PHX_DMCUB_CNTL_ENABLE_MASK;
+    const uint32_t dal = NAGI_PHX_DMCUB_SCRATCH0_DAL_FW_MASK;
+    const uint32_t mbx = NAGI_PHX_DMCUB_SCRATCH0_MAILBOX_MASK;
+
+    CHECK(nagi_phx_dmub_classify_hw_state(0u, 0u) == NAGI_PHX_DMUB_UNINIT,
+          "DMUB_STATE_UNINIT_ZERO");
+    CHECK(nagi_phx_dmub_classify_hw_state(0u, dal | mbx) == NAGI_PHX_DMUB_UNINIT,
+          "DMUB_STATE_UNINIT_WHEN_DISABLED");
+    CHECK(nagi_phx_dmub_classify_hw_state(en, 0u) == NAGI_PHX_DMUB_RESET_DONE,
+          "DMUB_STATE_RESET_DONE");
+    CHECK(nagi_phx_dmub_classify_hw_state(en, mbx) == NAGI_PHX_DMUB_RESET_DONE,
+          "DMUB_STATE_RESET_DONE_WITHOUT_DAL_FW");
+    CHECK(nagi_phx_dmub_classify_hw_state(en, dal) == NAGI_PHX_DMUB_HW_INIT_DONE,
+          "DMUB_STATE_HW_INIT_DONE");
+    CHECK(nagi_phx_dmub_classify_hw_state(en, dal | mbx) == NAGI_PHX_DMUB_FW_AND_MAILBOX_READY,
+          "DMUB_STATE_FW_AND_MAILBOX_READY");
+    CHECK(nagi_phx_dmub_classify_hw_state(0xFFFFFFFFu, 0xFFFFFFFFu) == NAGI_PHX_DMUB_UNINIT,
+          "DMUB_STATE_BUS_FAULT_ALL_ONES_UNINIT");
+}
+
+static void test_dml314_modes_and_isolation(void)
+{
+    size_t ws_size = nagi_phx_dml314_workspace_size();
+    void *ws_a;
+    void *ws_b;
+    NagiPhxDmlModeIn m_144;
+    NagiPhxDmlModeIn m_144_fallback;
+    NagiPhxDmlModeIn m_60_vrr;
+    NagiPhxDmlModeIn m_60_edid;
+    NagiPhxDmlModeIn m_bad;
+    NagiPhxDmlModeOut out_144;
+    NagiPhxDmlModeOut out_144_fallback;
+    NagiPhxDmlModeOut out_60_vrr;
+    NagiPhxDmlModeOut out_60_edid;
+    NagiPhxDmlModeOut out_bad;
+    NagiPhxDmlModeOut out_4ch_1;
+    NagiPhxDmlModeOut out_2ch;
+    NagiPhxDmlModeOut out_4ch_2;
+    int rc;
+
+    CHECK(ws_size >= 4096u && ws_size < (4u * 1024u * 1024u), "DML314_WORKSPACE_SIZE_SANE");
+    printf("  INFO: dml314 workspace_size=%zu B\n", ws_size);
+
+    ws_a = malloc(ws_size);
+    ws_b = malloc(ws_size);
+    CHECK(ws_a != NULL && ws_b != NULL, "DML314_WORKSPACE_ALLOC");
+    if (!ws_a || !ws_b) {
+        free(ws_a);
+        free(ws_b);
+        return;
+    }
+
+    /* 1. Legion Go 1600x2560 @ 144 Hz (1820x2690 @ 704990 kHz). */
+    m_144 = make_legion_mode(1820u, 2690u, 704990u);
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_144, &out_144);
+    CHECK(rc == 0 && out_144.supported == 1u && out_144.voltage_level <= 3u &&
+          out_144.dispclk_khz > 0u && out_144.dcfclk_khz > 0u && out_144.dppclk_khz > 0u,
+          "DML314_LEGION_144HZ_1820x2690_704990KHZ_PASS");
+    printf("  INFO: 144Hz (1820x2690@704990kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
+           out_144.supported, out_144.voltage_level, out_144.dispclk_khz,
+           out_144.dcfclk_khz, out_144.dppclk_khz, out_144.vactive_margin_us);
+
+    /* L1 Regression: zero blank_start/blank_end triggers OTG fallback and matches explicit OTG mode. */
+    m_144_fallback = m_144;
+    m_144_fallback.h_blank_start = 0u;
+    m_144_fallback.h_blank_end = 0u;
+    m_144_fallback.v_blank_start = 0u;
+    m_144_fallback.v_blank_end = 0u;
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_144_fallback, &out_144_fallback);
+    CHECK(rc == 0 && out_144_fallback.supported == 1u &&
+          memcmp(&out_144, &out_144_fallback, sizeof(out_144)) == 0,
+          "DML314_L1_OTG_BLANK_FALLBACK_EXACT_MATCH");
+
+    /* 2. Legion Go 1600x2560 @ 60 Hz long-vblank (1820x6456 @ 704990 kHz). */
+    m_60_vrr = make_legion_mode(1820u, 6456u, 704990u);
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_60_vrr, &out_60_vrr);
+    CHECK(rc == 0 && out_60_vrr.supported == 1u && out_60_vrr.voltage_level <= 3u &&
+          out_60_vrr.dispclk_khz > 0u && out_60_vrr.dcfclk_khz > 0u && out_60_vrr.dppclk_khz > 0u,
+          "DML314_LEGION_60HZ_1820x6456_704990KHZ_PASS");
+    printf("  INFO:  60Hz (1820x6456@704990kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
+           out_60_vrr.supported, out_60_vrr.voltage_level, out_60_vrr.dispclk_khz,
+           out_60_vrr.dcfclk_khz, out_60_vrr.dppclk_khz, out_60_vrr.vactive_margin_us);
+
+    /* 3. Legion Go 1600x2560 @ 60 Hz EDID native (1968x2850 @ 336530 kHz). */
+    m_60_edid = make_legion_mode(1968u, 2850u, 336530u);
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_60_edid, &out_60_edid);
+    CHECK(rc == 0 && out_60_edid.supported == 1u && out_60_edid.voltage_level <= 3u &&
+          out_60_edid.dispclk_khz > 0u && out_60_edid.dcfclk_khz > 0u && out_60_edid.dppclk_khz > 0u,
+          "DML314_LEGION_60HZ_1968x2850_336530KHZ_PASS");
+    printf("  INFO:  60Hz (1968x2850@336530kHz): sup=%u vl=%u disp=%u dcf=%u dpp=%u margin=%uus\n",
+           out_60_edid.supported, out_60_edid.voltage_level, out_60_edid.dispclk_khz,
+           out_60_edid.dcfclk_khz, out_60_edid.dppclk_khz, out_60_edid.vactive_margin_us);
+
+    /* Negative: undersized pitch (< h_active). */
+    m_bad = m_144;
+    m_bad.pitch_pixels = 1599u;
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad);
+    CHECK(rc == 0 && out_bad.supported == 0u, "DML314_UNDERSIZED_PITCH_REJECTED");
+
+    /* Negative: linear 90 deg rotation (dm_vert + dm_sw_linear must fail in DML314). */
+    m_bad = m_144;
+    m_bad.rotation_deg = 90u;
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad);
+    CHECK(rc == 0 && out_bad.supported == 0u, "DML314_LINEAR_ROT90_REJECTED");
+
+    /* Negative: linear 270 deg rotation (dm_vert + dm_sw_linear must fail in DML314). */
+    m_bad = m_144;
+    m_bad.rotation_deg = 270u;
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad);
+    CHECK(rc == 0 && out_bad.supported == 0u, "DML314_LINEAR_ROT270_REJECTED");
+
+    /* M3 Regression: v_sync_width = 0xFFFFFFFFu and out-of-range sync widths cleanly rejected. */
+    m_bad = m_144;
+    m_bad.v_sync_width = 0xFFFFFFFFu;
+    memset(&out_bad, 0xCC, sizeof(out_bad));
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad);
+    CHECK(rc < 0 && out_bad.supported == 0u && out_bad.dispclk_khz == 0u,
+          "DML314_M3_VSYNC_0XFFFFFFFF_REJECTED");
+
+    m_bad = m_144;
+    m_bad.h_sync_width = 0xFFFFFFFFu;
+    memset(&out_bad, 0xCC, sizeof(out_bad));
+    rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad);
+    CHECK(rc < 0 && out_bad.supported == 0u, "DML314_M3_HSYNC_0XFFFFFFFF_REJECTED");
+
+    m_bad = m_144;
+    m_bad.v_sync_width = 0u;
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad) < 0,
+          "DML314_M3_VSYNC_ZERO_REJECTED");
+
+    m_bad = m_144;
+    m_bad.h_sync_width = 0u;
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad) < 0,
+          "DML314_M3_HSYNC_ZERO_REJECTED");
+
+    /* Negative: invalid args (NULL workspace, small workspace, NULL mode, NULL out, bad bpp/rot). */
+    CHECK(nagi_phx_dml314_validate_mode(NULL, ws_size, &m_144, &out_bad) < 0,
+          "DML314_NULL_WORKSPACE_REJECTED");
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size - 1u, &m_144, &out_bad) < 0,
+          "DML314_SMALL_WORKSPACE_REJECTED");
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, NULL, &out_bad) < 0,
+          "DML314_NULL_IN_MODE_REJECTED");
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_144, NULL) < 0,
+          "DML314_NULL_OUT_RESULT_REJECTED");
+    m_bad = m_144;
+    m_bad.bpp = 16u;
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad) < 0,
+          "DML314_UNSUPPORTED_BPP_REJECTED");
+    m_bad = m_144;
+    m_bad.rotation_deg = 45u;
+    CHECK(nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_bad, &out_bad) < 0,
+          "DML314_INVALID_ROTATION_REJECTED");
+
+    /* 2-adapter isolation proof: 4ch (Adapter A) vs 2ch (Adapter B) then re-run 4ch on A,
+     * plus a constrained 1ch x 8-bit adapter C proving DRAM geometry truly feeds DML314
+     * with 0 cross-adapter mutation and bit-exact repeatability. */
+    {
+        NagiPhxDmlModeIn m_4ch = m_144;
+        NagiPhxDmlModeIn m_2ch = m_144;
+        NagiPhxDmlModeIn m_1ch_narrow = m_144;
+        NagiPhxDmlModeOut out_1ch;
+
+        m_4ch.dram_channels = 4u;
+        m_2ch.dram_channels = 2u;
+        m_1ch_narrow.dram_channels = 1u;
+        m_1ch_narrow.dram_width_bits = 8u;
+
+        rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_4ch, &out_4ch_1);
+        CHECK(rc == 0 && out_4ch_1.supported == 1u, "DML314_ADAPTER_A_4CH_FIRST");
+
+        rc = nagi_phx_dml314_validate_mode(ws_b, ws_size, &m_2ch, &out_2ch);
+        CHECK(rc == 0 && out_2ch.supported == 1u, "DML314_ADAPTER_B_2CH_RUN");
+
+        rc = nagi_phx_dml314_validate_mode(ws_b, ws_size, &m_1ch_narrow, &out_1ch);
+        CHECK(rc == 0 && (out_1ch.supported == 0u || out_1ch.voltage_level > out_4ch_1.voltage_level),
+              "DML314_DRAM_GEOM_AFFECTS_RESULT");
+
+        rc = nagi_phx_dml314_validate_mode(ws_a, ws_size, &m_4ch, &out_4ch_2);
+        CHECK(rc == 0 && memcmp(&out_4ch_1, &out_4ch_2, sizeof(out_4ch_1)) == 0,
+              "DML314_2ADAPTER_ZERO_CROSS_MUTATION");
+        printf("  INFO: 2-adapter check: 4ch(sup=%u, vl=%u, dcf=%u) vs 2ch(sup=%u, vl=%u, dcf=%u) vs 1chx8b(sup=%u, vl=%u) -> 4ch repeat exact match\n",
+               out_4ch_1.supported, out_4ch_1.voltage_level, out_4ch_1.dcfclk_khz,
+               out_2ch.supported, out_2ch.voltage_level, out_2ch.dcfclk_khz,
+               out_1ch.supported, out_1ch.voltage_level);
+    }
+
+    free(ws_a);
+    free(ws_b);
+}
+
+int main(int argc, char **argv)
+{
+    const char *opt_fw_path = NULL;
+
+    if (argc > 1 && argv[1] && argv[1][0] != '\0') {
+        opt_fw_path = argv[1];
+    } else {
+        opt_fw_path = getenv("NAGI_PHX_DMCUB_BIN");
+    }
+
+    printf("=== Phoenix M6b Pillar 1 DMUB + DML314 Host Test Suite ===\n");
+    test_dmub_window(opt_fw_path);
+    test_dmub_state_classifier();
+    test_dml314_modes_and_isolation();
+    printf("M6_DMUB_DML_SUMMARY: pass=%d fail=%d\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

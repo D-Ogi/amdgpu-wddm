@@ -3923,6 +3923,11 @@ void WddmDcnVsync(_Inout_ BC250_DEVICE* Device)
     BOOLEAN software = FALSE;
 
     if (wddm == NULL || !Device->VidPnFlipEnabled) return;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        if (!PhoenixDcn314ConsumeVsync(Device)) return;
+    } else
+#endif
     if (InterlockedExchange(&Device->DcnVsyncAcked, 0) == 0) return;
     WddmRingGapVsync(wddm);             // C48: the vblank happened, whatever this function decides to report
     if (WddmStopping(wddm)) return;
@@ -5181,8 +5186,13 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     {
         const BOOLEAN aligned =
             ((Device->VramMcBase | (ULONGLONG)Device->VramPhysical.QuadPart) & 0xFFFull) == 0;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL || PhoenixDcn314IsActive(Device));
+#else
+        const BOOLEAN mmioReady = (BOOLEAN)(Device->Mmio != NULL);
+#endif
         const BOOLEAN pathOpen = (BOOLEAN)(wddm->ScanoutAdmitGate && Device->VidPnFlipEnabled &&
-            Device->VramEnabled && Device->Mmio != NULL && aligned &&
+            Device->VramEnabled && mmioReady && aligned &&
             Device->Post.Width != 0 && Device->Post.Height != 0);
         const BOOLEAN asked = (BOOLEAN)(GuardReadSetting(L"EnableDirectFlipHandshake", 1) != 0);
         wddm->DirectFlipHandshake = (BOOLEAN)(asked && pathOpen);
@@ -5193,7 +5203,7 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         GuardLog("wddm: DirectFlip handshake inputs: asked %u gate %u flip %u vram %u mmio %u aligned %u post %u",
                  (ULONG)(asked ? 1 : 0), (ULONG)(wddm->ScanoutAdmitGate ? 1 : 0),
                  (ULONG)(Device->VidPnFlipEnabled ? 1 : 0), (ULONG)(Device->VramEnabled ? 1 : 0),
-                 (ULONG)(Device->Mmio != NULL ? 1 : 0), (ULONG)(aligned ? 1 : 0),
+                 (ULONG)(mmioReady ? 1 : 0), (ULONG)(aligned ? 1 : 0),
                  (ULONG)(Device->Post.Width != 0 && Device->Post.Height != 0 ? 1 : 0));
         // M15.14 (0.7.216.20): the plane's pixel format per flip. The firmware's format registers are read here,
         // before the first flip of this start, and only a plane that decodes to ARGB8888 lets a flip program

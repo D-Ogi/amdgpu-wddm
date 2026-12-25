@@ -174,6 +174,7 @@ PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device,
         hi1 = hi2;
     }
     if (hi1 == 0xFFFFFFFFu && lo == 0xFFFFFFFFu) {
+        PhoenixDcn314MarkAccessLost(Device);
         return STATUS_IO_DEVICE_ERROR;
     }
     *OutTsc = (((ULONGLONG)hi1) << 32) | (ULONGLONG)lo;
@@ -2527,6 +2528,12 @@ PhxOpOnTrap(void *ctx, const char *symbol_name, uint32_t irql, int error_code)
     state = (PHOENIX_KMD_STATE *)ctx;
     if (state != NULL) {
         InterlockedCompareExchange(&state->HostFaultCode, (LONG)error_code, 0L);
+        if (state->Device != NULL &&
+            (error_code == NAGI_PHX_ERR_NODEV ||
+             error_code == NAGI_PHX_ERR_IO ||
+             error_code == NAGI_PHX_ERR_GART_LOSS)) {
+            PhoenixDcn314MarkAccessLost(state->Device);
+        }
     }
     if (KeGetCurrentIrql() <= DISPATCH_LEVEL) {
         GuardLog("phx: trap %s irql %u err %d",

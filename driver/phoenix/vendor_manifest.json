@@ -2,7 +2,7 @@
   "upstream_repo": "torvalds/linux",
   "upstream_tag": "v7.3",
   "upstream_commit": "c03c1a14507dfaf8b856c2608f9ac216021fc222",
-  "file_count": 237,
+  "file_count": 316,
   "files": [
     {
       "path": "drivers/gpu/drm/amd/amdgpu/ObjectID.h",
@@ -1020,6 +1020,20 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/display/dc/dc.h",
+      "sha256": "84d957fa4d49b1decbd79074ba54b24a81ce5aacde37004d502c245f0ad4866a",
+      "bytes": 151388,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_bios_types.h",
+      "sha256": "01a2b2b3a81db298937fc2afec535239ffce61bf473af9e4a1537c98547c5ea9",
+      "bytes": 6564,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/display/dc/dc_ddc_types.h",
       "sha256": "4fbfe303430d9d2a08873c474efec99770c8185f9c4b6a7570029e18ce9f894d",
       "bytes": 5014,
@@ -1034,6 +1048,13 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_dsc.h",
+      "sha256": "e6d9bff0c67f6b903efa1afcf51da136632b329414b5f397f1aacb68545124a8",
+      "bytes": 4745,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/display/dc/dc_hdmi_types.h",
       "sha256": "0bab1eb048ad28c26641b1a4502d5449c625419ee19ff6fb1b4eb0ad3ca11a67",
       "bytes": 6744,
@@ -1044,6 +1065,34 @@
       "path": "drivers/gpu/drm/amd/display/dc/dc_hw_types.h",
       "sha256": "b3dce150852433fc03bf927f2f0747bf278b27ae2a05ca7f819388851578507b",
       "bytes": 33617,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_plane.h",
+      "sha256": "6fa3377278ff53d59eddf4a2ffb29c8a5dfafbde154ccee3532cb97b22e3339d",
+      "bytes": 1913,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_probe.h",
+      "sha256": "8b3a0fa9dfc6be52d15d7cdf4c9998a000f7bb0f45ad880cb2ca325ce7978657",
+      "bytes": 2985,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_state.h",
+      "sha256": "75c55d9954b8f8360486486202d4c7a6faf003d735af54c10b96d3e726287e14",
+      "bytes": 2986,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dc_stream.h",
+      "sha256": "5d62e95f09c3d75dd3736cc06175fd5d5cedc5fb3f54413dbd7ba97d0e0e3fd6",
+      "bytes": 18855,
       "license": "MIT",
       "kind": "header"
     },
@@ -1083,6 +1132,223 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/calcs/dcn_calc_math.c",
+      "sha256": "c0b12593a7df24e1550388ae8864a2ea929b8627b42121fdda3e0dc35dcb3a27",
+      "bytes": 3662,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dc_features.h",
+      "sha256": "b260a3372550dabc84827b5d0b4fd041ac8a86a46cca37caceba2714ce304e41",
+      "bytes": 19614,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_mode_vba_314.c",
+      "sha256": "cca2e91c4e4250eda8b36b83303d511cf668c7522a82175383025a5a787f8903",
+      "bytes": 296149,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_mode_vba_314.h",
+      "sha256": "45ea43c30a735491a59fbf2fa588c352fe8bec02c3a47ed23e2849e49bef3be1",
+      "bytes": 1815,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_rq_dlg_calc_314.c",
+      "sha256": "daafe5e15a19f64ce70f707c11622e96a8f2137bd85c1a058ae65bf4b8d3a7b5",
+      "bytes": 72703,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dcn314/display_rq_dlg_calc_314.h",
+      "sha256": "c007ae117a3859ade6b694a6d6795773b2186d6edb054617c40c265b8e21397e",
+      "bytes": 3082,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_mode_enums.h",
+      "sha256": "df834baa143e1fb829f414d7db543d9b0fc1727c9865cf0b379781a5622bf546",
+      "bytes": 7755,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_mode_lib.h",
+      "sha256": "8ed6ea62183b272c5d438fa7e554e6a287ec9f5a064222483df302348d8e6b77",
+      "bytes": 3657,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_mode_structs.h",
+      "sha256": "ca9502b61904f9ac7595ba9d737ed6c3dc9b1bbb5eb7793e5cef51d2e2a2ac19",
+      "bytes": 24039,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_mode_vba.c",
+      "sha256": "928bd03b20cf79e2068655a7008ed06a6b2ac7cc332c9b6bf6ef1645a8851ca2",
+      "bytes": 56970,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_mode_vba.h",
+      "sha256": "039150b43937233c993c2ae42fe675bd3be64d42075416345c6415bd5679d0a4",
+      "bytes": 53993,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_rq_dlg_helpers.c",
+      "sha256": "c1f1db623024499c771aa49e06dbaa37a72d135693dcc9f9789af8c80b6810c0",
+      "bytes": 17220,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/display_rq_dlg_helpers.h",
+      "sha256": "99c1bb40283de770f4e7633f1dbc3670eb87b15434ca32bb47ee1ed69f2ef449",
+      "bytes": 2450,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dml1_frl_cap_chk.h",
+      "sha256": "8573be4484688c2d5a7168bd950734fb157fe158349c4ee3a3e939ba4b1fc751",
+      "bytes": 5141,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dml_inline_defs.h",
+      "sha256": "ece04970c29877356f005619fca2cb2d40615d8ed35ae1d3b867d2eae058968b",
+      "bytes": 3832,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml/dml_logger.h",
+      "sha256": "39388a48a95b6245a241c54ff39bcbb19059a26c7bc722931f0c855a2d5597cd",
+      "bytes": 1379,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dml2_0/dml2_wrapper.h",
+      "sha256": "c1f6ef448c0fb386ac343ea7f23c019f5c35551df18a8dda228df97d16a00ded",
+      "bytes": 12315,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/dsc/dsc.h",
+      "sha256": "628d25d2ff68f059153d0ec32e82fcf8a293f5e03aed111bcfac50a5036f1c1d",
+      "bytes": 4709,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/hwss/hw_sequencer.h",
+      "sha256": "a251fcbcef9646555e5e4a7e7fc3f716d8e8f9ad7e6859e5d21d73d5c33c0bee",
+      "bytes": 89089,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/clock_source.h",
+      "sha256": "df084481f122e352541b9a11e11d97b3ea077c92cf0905169b826b9d448a9994",
+      "bytes": 5960,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/compressor.h",
+      "sha256": "48ad025d1237477ca12ae22e3adea189736306d760993edc5b404f64bddddf55",
+      "bytes": 3861,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/core_status.h",
+      "sha256": "9e49626668be54a8bce5855325fa0b6ecfb0308007422a9a81bf0edae324a327",
+      "bytes": 2935,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/dcn_calc_math.h",
+      "sha256": "197baec4d0046cd7d9989d59aca71f78eb44e805c8a76ff8e1a50a7ff3a2fd69",
+      "bytes": 1903,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/dchubbub.h",
+      "sha256": "40d0624f002917d23a2b89edb64279220b762b2e05ac097e1c007dacde2ab9f8",
+      "bytes": 9788,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/dmcu.h",
+      "sha256": "92d387e9aa7d5bd69e67744a4693b5ec45f1b419bbd2663123deb528344f9973",
+      "bytes": 3125,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/hw_shared.h",
+      "sha256": "8ead91f074b705907ab32e95ce6eeb89d62553b0d613bb3b1489a1c6a9a72c7c",
+      "bytes": 11373,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/link_encoder.h",
+      "sha256": "be8fb61de62f2e64a845490cb2ce24cf31c7b325c314d4d0131219e73d2030fc",
+      "bytes": 13476,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/mpc.h",
+      "sha256": "00224b9bfece6a4be112b499912e3a4ef89d5db42734c8d4b0e469a89f83069b",
+      "bytes": 26273,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/opp.h",
+      "sha256": "bb53c1f168706c0c47c8b2a929456343f12cc74fa43c2073c2bd453f714954b0",
+      "bytes": 10053,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/timing_generator.h",
+      "sha256": "f3eb812e400365565ea5f9175a00abc45f0b9273d7dd9cdd5095c8af509f1928",
+      "bytes": 17577,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/inc/hw/transform.h",
+      "sha256": "4fa2ea31615f807dd32f5fb9a5a4caf3d0d686d58963ce65b5574eeb52fd418b",
+      "bytes": 8046,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/display/dc/irq_types.h",
       "sha256": "10dd7afa49e6d5a697c0728c5bb835ac2abd1eb947c212c9b7450d725b483c7d",
       "bytes": 6592,
@@ -1097,6 +1363,244 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/display/dc/sspl/dc_spl_types.h",
+      "sha256": "d12494849ecd6028427e3ca36b10e3692300c886ad22b581e78f53bbeebdf501",
+      "bytes": 18051,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/sspl/spl_custom_float.h",
+      "sha256": "82b6865223430e75a68e7e03985fcfc2a669176860543b3d91b60eeeb0222442",
+      "bytes": 592,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/sspl/spl_debug.h",
+      "sha256": "c0b830e4c9c366269c4ccd7c1eeee5ee51225a28eb8802c290814718c02617c2",
+      "bytes": 620,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/sspl/spl_fixpt31_32.h",
+      "sha256": "83686a92154d8393be0c70d83931e01e2ab1df34bb6b457383b588c512a1d2de",
+      "bytes": 11383,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dc/sspl/spl_os_types.h",
+      "sha256": "a15937bdc3643371a0c25a387639c60157e8128e2e8aa718bf71edb71842c5c2",
+      "bytes": 1468,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/dmub_srv.h",
+      "sha256": "b53b03327932c06809f503a72f132aef699283a0da02ace0a76eaedb930af665",
+      "bytes": 35522,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/dmub_srv_stat.h",
+      "sha256": "340accc6049e2b677edd342ecb6a1ca47756860c7b6bd2428832493327029940",
+      "bytes": 1626,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/inc/dmub_cmd.h",
+      "sha256": "49e149cb2f349037fa269bac7c287c4b2f97d0feb51572841f38f1e29ba236cc",
+      "bytes": 209294,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn20.h",
+      "sha256": "3e00d0698249cb96ab8938cf7f05f37422c723b8c45f4d7d83636d357a4ca0ed",
+      "bytes": 9159,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn21.h",
+      "sha256": "43433e50be96f2c568391b5586f8d66132fb530c9893149a9fbf34ee355658b9",
+      "bytes": 1338,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn30.h",
+      "sha256": "f330862c86dac1bbbbc4b7a7dc08bb54c18f458c5b6ae61c398dfe395461e30e",
+      "bytes": 1800,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn301.h",
+      "sha256": "c08ff7d7c31e7ed9d51a525e9e8eaa69357640f00e9dfb000d96f71897d3ea7f",
+      "bytes": 1369,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn302.h",
+      "sha256": "8814e03a5f71ef811e345816d4d7456460ff5cea177974f2da85fefc4a62c29b",
+      "bytes": 1369,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn303.h",
+      "sha256": "0d08bdb560a49028075d70b1e1fd25de134210483313955081c1e38c0eb526d8",
+      "bytes": 1405,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn31.c",
+      "sha256": "18fcb91f1a9a1955d6cc6a1bae60ffc1de01eb8112ed33e1314f19aaa000bebf",
+      "bytes": 15757,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn31.h",
+      "sha256": "cb15ad2f4e02a1f276e78e8a786338139412875f67fe3f638217709333313401",
+      "bytes": 9364,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn314.c",
+      "sha256": "65df687e77c042ce7a91731ff77b89b424ca544394563ea286cbf8edab6f65b0",
+      "bytes": 2332,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn314.h",
+      "sha256": "7724cef77a8231f5d0e2d174fd3b399a77d201a9f6c16e93386d2254c6624091",
+      "bytes": 1384,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn315.h",
+      "sha256": "2ac45c7e0c2bf67383967414c79e0f7e65542a73609233fb35e6264d581b1265",
+      "bytes": 3332,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn316.h",
+      "sha256": "3c90414a077862ecf4d691bc1d4219a05bbd2615488f6f2b633a2a6dd08e3443",
+      "bytes": 1323,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn32.h",
+      "sha256": "b30e56ff4658851b481beea10047478b58760ecbc1639a454c3f0df7006f4fc4",
+      "bytes": 10248,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn35.h",
+      "sha256": "8068da20bf96547d9a98596275c75eb4776e7b63dcb4e389e0c7234968db852a",
+      "bytes": 10597,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn351.h",
+      "sha256": "23faf84a5399bf2436f9f5f7164984648102139392e9f4a512a44d33791ad622",
+      "bytes": 287,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn36.h",
+      "sha256": "25f2ff139d92f217b5ed792f5b37d1a1250c060a54c915b550c38374f2f340af",
+      "bytes": 283,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn401.h",
+      "sha256": "9fcd2e3fb8c8f180a39751c4a9150ae764abe99872aea84b7657612faac56c52",
+      "bytes": 11063,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn42.h",
+      "sha256": "c27f97e14c5bb81693e7d6c6de1b971b42534b14c3a814f52112f6a405210fb2",
+      "bytes": 12847,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn42b.h",
+      "sha256": "8a69b1a304e8f01e8e8d8c03d1ba1697cffbe4ca0d6f0efaeef8dade8e8b1398",
+      "bytes": 287,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_dcn60.h",
+      "sha256": "2b4dfbe3558a45f435cba74737f99195f4700b6f5d7353981f6739264f9297f6",
+      "bytes": 11384,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_reg.c",
+      "sha256": "eb00110a2753b4cf0cecb6d3f12f92ed00b6c3d35853818fd9920f887b549cb0",
+      "bytes": 3617,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_reg.h",
+      "sha256": "8d06d2d6117c3107a80724b537b552b73ed21d71db282c53a9ee2b867385ef1f",
+      "bytes": 3860,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_srv.c",
+      "sha256": "147dafa31989525eb3ee477ea370d295dcb23ece7e9304a14bfa3d28e527b24f",
+      "bytes": 51438,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/dmub/src/dmub_srv_stat.c",
+      "sha256": "1dc3397f540b472f7117486704dc785bcdfbbc29d4814ddfc0bfc046c2a549bd",
+      "bytes": 4661,
+      "license": "MIT",
+      "kind": "display-source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/include/bios_parser_interface.h",
+      "sha256": "02b92d4e99832dfba8f44f393388ef34afd21b3a5d9673b1b907baaef7645a5d",
+      "bytes": 1556,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/include/bios_parser_types.h",
+      "sha256": "59226b85edd0b772e6fb6af5fa69b4eca5c30c90ac5ce36939757a204dc9545b",
+      "bytes": 10844,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/display/include/dal_types.h",
       "sha256": "5e0c2aea418e68541bc6de0a30536289b1248aa853cd78a82fbfdf1882f648a5",
       "bytes": 2019,
@@ -1107,6 +1611,13 @@
       "path": "drivers/gpu/drm/amd/display/include/fixed31_32.h",
       "sha256": "dc33f8df7929cc8efad6e625700f12829a1be870d2ad50977e9d48fa9c5f24a0",
       "bytes": 11663,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/include/gpio_types.h",
+      "sha256": "d5eb48254e59267d45ea0a924916e0f9ab859b087abcc1ab418919cb96a38576",
+      "bytes": 8515,
       "license": "MIT",
       "kind": "header"
     },
@@ -1128,6 +1639,13 @@
       "path": "drivers/gpu/drm/amd/display/include/grph_object_id.h",
       "sha256": "4b02583978ce86eb4022aa02c88ace41ce753bfe8a3456a77a9e8df7aab354ca",
       "bytes": 8358,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/display/include/hdcp_msg_types.h",
+      "sha256": "db84990ee700c6528d1950e79183b11ea1b9e1276c0d9db577c5796710569111",
+      "bytes": 3069,
       "license": "MIT",
       "kind": "header"
     },
@@ -1233,6 +1751,34 @@
       "path": "drivers/gpu/drm/amd/include/asic_reg/athub/athub_3_0_0_sh_mask.h",
       "sha256": "24b0d172b79b0fa41ac4fcf4b3904fe41109545eeda5c0db55cdb49ad71ce52e",
       "bytes": 133669,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_2_offset.h",
+      "sha256": "21fb6ec8c2613854e89d106c663e0ca32814eb22237ebe66cfd071b51cd651d7",
+      "bytes": 1540955,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_2_sh_mask.h",
+      "sha256": "bb820738319f87cc0460f95e36aea61292e88c07e6145dba0ff30011a6e9d6b5",
+      "bytes": 6535015,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_4_offset.h",
+      "sha256": "f885c9a23c919daa909b7c5ffcc427cb61d77fe486a0b9b33970e438947c6075",
+      "bytes": 1555245,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/dcn/dcn_3_1_4_sh_mask.h",
+      "sha256": "670abe60d9b5e16e4909552ae4f9bf3e5db31dcec38cd5a4e4d4cb058556da37",
+      "bytes": 6645232,
       "license": "MIT",
       "kind": "header"
     },
@@ -1541,6 +2087,13 @@
       "path": "drivers/gpu/drm/amd/include/v11_structs.h",
       "sha256": "03ea40b254f02f054166b028b500c8b9e618daad24bb19ea85eaa8956ba2a38d",
       "bytes": 60428,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/yellow_carp_offset.h",
+      "sha256": "834b118791b2a696b53a3d4df2c6a1eb9c125403906ed267da8f6da22d7225d2",
+      "bytes": 67229,
       "license": "MIT",
       "kind": "header"
     },

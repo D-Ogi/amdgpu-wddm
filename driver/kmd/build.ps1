@@ -211,7 +211,7 @@ $env:INCLUDE = ''; $env:LIB = ''
 . (Join-Path $here '..\..\tools\quality\kmd-build-context.ps1')
 $sources = @(Get-OrdinalBuildFiles (Join-Path $here '*.c'))
 if (-not $PhoenixLib) {
-    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c', 'phoenix_paging.c') })
+    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c', 'phoenix_paging.c', 'phoenix_dcn314.c') })
 }
 # M4, M5: AMD's imported code and the shim it compiles against (ADR 0002). Same flags; the imports get the warning
 # disables documented in driver\amdgpu-import\PROVENANCE.md, from the build line, never by editing them.

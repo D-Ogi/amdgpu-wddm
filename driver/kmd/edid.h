@@ -3,11 +3,11 @@
 // The monitor's EDID: the parser, and the list of desktop source modes that display.c offers from it. Plain C and
 // plain integers with no WDK header, so that driver\kmd\test\edid_test.c compiles this file as the miniport does.
 //
-// The layout is VESA E-EDID 1.4 (base block) and CTA-861 (extension tag 0x02). The parser takes only what the
-// driver uses: the identity (manufacturer, product, monitor name), the preferred detailed timing, the sizes of the
-// detailed, standard and established timings and of the CTA video data block, the range limits, and the audio data
-// (short audio descriptors and the speaker allocation) that DP audio step 4 programs into the Azalia endpoint.
-// modeset.c is the owner in the miniport.
+// The layout is VESA E-EDID 1.4 (base block), CTA-861 (extension tag 0x02), and VESA DisplayID 1.2 (extension tag
+// 0x70, Type I detailed timings). The parser takes only what the driver uses: the identity (manufacturer, product,
+// monitor name), the preferred detailed timing, the sizes of the detailed, standard and established timings and of
+// the CTA video data block, the range limits, and the audio data (short audio descriptors and the speaker allocation)
+// that DP audio step 4 programs into the Azalia endpoint. modeset.c is the owner in the miniport.
 #pragma once
 
 #define BC250_EDID_BLOCK 128ul
@@ -61,7 +61,7 @@ enum bc250_edid_reason {
 
 // Where a mode came from: a bit each, because the same size can come from several places.
 #define BC250_MODE_SRC_NATIVE 0x01u     // the timing the firmware lit (always the first entry of a mode list)
-#define BC250_MODE_SRC_DTD 0x02u        // a detailed timing descriptor (base block or CTA extension)
+#define BC250_MODE_SRC_DTD 0x02u        // a detailed timing descriptor (base block, CTA extension, or DisplayID Type I)
 #define BC250_MODE_SRC_STD 0x04u        // a standard timing
 #define BC250_MODE_SRC_EST 0x08u        // an established timing
 #define BC250_MODE_SRC_VIC 0x10u        // a CTA short video descriptor
@@ -130,6 +130,7 @@ typedef struct _BC250_EDID_INFO {
     unsigned long TargetCount;
     BC250_TARGET_TIMING Targets[BC250_EDID_MAX_MODES];
     unsigned long CtaBlocks;
+    unsigned long DisplayIdBlocks;      // valid DisplayID 1.2/1.3 extension blocks (extension tag 0x70)
     int Hdmi;                          // HDMI Licensing VSDB (OUI 000C03), not merely a CTA block
     int HasCecPhysAddr;                // HDMI VSDB bytes 4-5 carry a valid CEC physical address (!= 0xFFFF)
     unsigned short CecPhysAddr;        // packed A.B.C.D (nibbles [15:12].[11:8].[7:4].[3:0]), 0xFFFF when absent

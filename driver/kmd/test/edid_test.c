@@ -558,6 +558,235 @@ static void TestExtendedCapabilities(void)
     CHECK(info.Hdmi == 0 && info.HasCecPhysAddr == 0 && info.CecPhysAddr == 0xFFFFu);
 }
 
+static void EncodeDtd14(unsigned char* d, unsigned long pclk10Khz, unsigned long hActive, unsigned long hBlank,
+                        unsigned long hSyncOff, unsigned long hSyncWidth, unsigned long vActive, unsigned long vBlank,
+                        unsigned long vSyncOff, unsigned long vSyncWidth, unsigned char flags)
+{
+    memset(d, 0, 18);
+    d[0] = (unsigned char)(pclk10Khz & 0xFFu);
+    d[1] = (unsigned char)((pclk10Khz >> 8) & 0xFFu);
+    d[2] = (unsigned char)(hActive & 0xFFu);
+    d[3] = (unsigned char)(hBlank & 0xFFu);
+    d[4] = (unsigned char)(((hActive >> 4) & 0xF0u) | ((hBlank >> 8) & 0x0Fu));
+    d[5] = (unsigned char)(vActive & 0xFFu);
+    d[6] = (unsigned char)(vBlank & 0xFFu);
+    d[7] = (unsigned char)(((vActive >> 4) & 0xF0u) | ((vBlank >> 8) & 0x0Fu));
+    d[8] = (unsigned char)(hSyncOff & 0xFFu);
+    d[9] = (unsigned char)(hSyncWidth & 0xFFu);
+    d[10] = (unsigned char)(((vSyncOff & 0x0Fu) << 4) | (vSyncWidth & 0x0Fu));
+    d[11] = (unsigned char)(((hSyncOff >> 2) & 0xC0u) | ((hSyncWidth >> 4) & 0x30u) |
+                            ((vSyncOff >> 2) & 0x0Cu) | ((vSyncWidth >> 4) & 0x03u));
+    d[17] = flags;
+}
+
+static void EncodeDisplayIdType1(unsigned char* d, unsigned long pclk10Khz, unsigned char flags,
+                                 unsigned long hActive, unsigned long hBlank,
+                                 unsigned long hSyncOff, int hSyncPos, unsigned long hSyncWidth,
+                                 unsigned long vActive, unsigned long vBlank,
+                                 unsigned long vSyncOff, int vSyncPos, unsigned long vSyncWidth)
+{
+    unsigned long p = pclk10Khz - 1ul;
+    unsigned long ha = hActive - 1ul, hb = hBlank - 1ul;
+    unsigned long hso = hSyncOff - 1ul, hsw = hSyncWidth - 1ul;
+    unsigned long va = vActive - 1ul, vb = vBlank - 1ul;
+    unsigned long vso = vSyncOff - 1ul, vsw = vSyncWidth - 1ul;
+
+    d[0] = (unsigned char)(p & 0xFFu);
+    d[1] = (unsigned char)((p >> 8) & 0xFFu);
+    d[2] = (unsigned char)((p >> 16) & 0xFFu);
+    d[3] = flags;
+    d[4] = (unsigned char)(ha & 0xFFu);
+    d[5] = (unsigned char)((ha >> 8) & 0xFFu);
+    d[6] = (unsigned char)(hb & 0xFFu);
+    d[7] = (unsigned char)((hb >> 8) & 0xFFu);
+    d[8] = (unsigned char)(hso & 0xFFu);
+    d[9] = (unsigned char)(((hso >> 8) & 0x7Fu) | (hSyncPos ? 0x80u : 0u));
+    d[10] = (unsigned char)(hsw & 0xFFu);
+    d[11] = (unsigned char)((hsw >> 8) & 0xFFu);
+    d[12] = (unsigned char)(va & 0xFFu);
+    d[13] = (unsigned char)((va >> 8) & 0xFFu);
+    d[14] = (unsigned char)(vb & 0xFFu);
+    d[15] = (unsigned char)((vb >> 8) & 0xFFu);
+    d[16] = (unsigned char)(vso & 0xFFu);
+    d[17] = (unsigned char)(((vso >> 8) & 0x7Fu) | (vSyncPos ? 0x80u : 0u));
+    d[18] = (unsigned char)(vsw & 0xFFu);
+    d[19] = (unsigned char)((vsw >> 8) & 0xFFu);
+}
+
+static void FixDisplayIdChecksum(unsigned char* ext)
+{
+    unsigned long i, end = 5ul + (unsigned long)ext[2];
+    unsigned char sum = 0;
+
+    if (end <= 126ul) {
+        for (i = 1ul; i < end; i++) sum = (unsigned char)(sum + ext[i]);
+        ext[end] = (unsigned char)(0x100u - sum);
+    }
+    FixChecksum(ext);
+}
+
+// Synthetic VESA E-EDID 1.4 portrait panel + VESA DisplayID 1.2 Type I timing block (1600x2560 @ 60/144 Hz).
+static void BuildSyntheticPortraitDisplayId(unsigned char* e)
+{
+    static const unsigned char header[8] = { 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00 };
+    unsigned char* d;
+    unsigned char* ext = e + 128;
+
+    memset(e, 0, 256);
+    memcpy(e, header, 8);
+    e[8] = 0x52; e[9] = 0x74;                       // "TST"
+    e[10] = 0x01; e[11] = 0x00;
+    e[18] = 1; e[19] = 4;                           // EDID 1.4
+    e[20] = 0xA5;                                   // digital, 8 bpc, DisplayPort
+    e[21] = 12; e[22] = 19;                         // portrait physical size
+    for (d = e + 38; d < e + 54; d++) *d = 0x01;
+    // Base DTD: 1600x2560 @ 60.00 Hz, 336530 kHz, htotal=1968 (hblank=368), vtotal=2850 (vblank=290), +H +V.
+    EncodeDtd14(e + 54, 33653ul, 1600ul, 368ul, 222ul, 30ul, 2560ul, 290ul, 30ul, 4ul, 0x1Eu);
+    d = e + 72; d[3] = 0xFC; memcpy(d + 5, "PORTRAIT TEST", 13);
+    d = e + 90; d[3] = 0xFD; d[5] = 50; d[6] = 150; d[7] = 30; d[8] = 250; d[9] = 70; d[10] = 0x01;
+    d = e + 108; d[3] = 0x10;
+    e[126] = 1;
+    FixChecksum(e);
+
+    // DisplayID 1.2 extension (tag 0x70): 1 Type I Detailed Timing block (tag 0x03, rev 1, 2 x 20B descriptors).
+    ext[0] = 0x70u;
+    ext[1] = 0x12u;                                 // DisplayID 1.2
+    ext[2] = 43u;                                   // 3-byte block header + 40-byte payload
+    ext[3] = 0x00u;                                 // primary use case
+    ext[4] = 0x00u;                                 // extension count
+    ext[5] = 0x03u;                                 // Type I Detailed Timing Data Block
+    ext[6] = 0x01u;                                 // revision
+    ext[7] = 40u;                                   // 2 descriptors * 20 bytes
+    // 1600x2560 @ 144.00 Hz: 704990 kHz, htotal=1820 (hblank=220), vtotal=2690 (vblank=130), +H +V.
+    EncodeDisplayIdType1(ext + 8, 70499ul, 0x84u, 1600ul, 220ul, 60ul, 1, 30ul, 2560ul, 130ul, 30ul, 1, 4ul);
+    // 1600x2560 @ 60.00 Hz: 704990 kHz, htotal=1820 (hblank=220), vtotal=6456 (vblank=3896), +H +V.
+    EncodeDisplayIdType1(ext + 28, 70499ul, 0x84u, 1600ul, 220ul, 60ul, 1, 30ul, 2560ul, 3896ul, 3799ul, 1, 4ul);
+    FixDisplayIdChecksum(ext);
+}
+
+static void TestPortraitDisplayId(void)
+{
+    static unsigned char edid[256];
+    static BC250_EDID_INFO info;
+    static BC250_TARGET_TIMING targets[BC250_EDID_MAX_MODES];
+    BC250_TARGET_TIMING a, b;
+    const BC250_EDID_MODE* m;
+    unsigned char* ext = edid + 128;
+
+    // Positive control: synthetic portrait EDID 1.4 + DisplayID 1.2 with all 3 timings.
+    BuildSyntheticPortraitDisplayId(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Blocks == 2 && info.CtaBlocks == 0 && info.DisplayIdBlocks == 1);
+    CHECK(info.HasPreferred && info.Preferred.HActive == 1600ul && info.Preferred.VActive == 2560ul);
+    CHECK(info.Preferred.PixelClock10Khz == 33653ul && info.PreferredRefreshMilliHz == 60000ul);
+    CHECK(info.TargetCount == 3ul);
+    // Target 0: Base DTD 1600x2560 @ 60.00 Hz (336530 kHz, 1968x2850).
+    CHECK(info.Targets[0].PixelClockKhz == 336530ul && info.Targets[0].HActive == 1600ul &&
+          info.Targets[0].HBlank == 368ul && info.Targets[0].HSyncOffset == 222ul &&
+          info.Targets[0].HSyncWidth == 30ul && info.Targets[0].VActive == 2560ul &&
+          info.Targets[0].VBlank == 290ul && info.Targets[0].VSyncOffset == 30ul &&
+          info.Targets[0].VSyncWidth == 4ul && info.Targets[0].Flags == 0x1Eu);
+    CHECK(Bc250TargetRefreshMilliHz(&info.Targets[0]) == 60000ul);
+    // Target 1: DisplayID Type I 1600x2560 @ 144.00 Hz (704990 kHz, 1820x2690).
+    CHECK(info.Targets[1].PixelClockKhz == 704990ul && info.Targets[1].HActive == 1600ul &&
+          info.Targets[1].HBlank == 220ul && info.Targets[1].HSyncOffset == 60ul &&
+          info.Targets[1].HSyncWidth == 30ul && info.Targets[1].VActive == 2560ul &&
+          info.Targets[1].VBlank == 130ul && info.Targets[1].VSyncOffset == 30ul &&
+          info.Targets[1].VSyncWidth == 4ul && info.Targets[1].Flags == 0x1Eu);
+    CHECK(Bc250TargetRefreshMilliHz(&info.Targets[1]) == 143999ul);
+    // Target 2: DisplayID Type I 1600x2560 @ 60.00 Hz (704990 kHz, 1820x6456, vblank=3896).
+    CHECK(info.Targets[2].PixelClockKhz == 704990ul && info.Targets[2].HActive == 1600ul &&
+          info.Targets[2].HBlank == 220ul && info.Targets[2].HSyncOffset == 60ul &&
+          info.Targets[2].HSyncWidth == 30ul && info.Targets[2].VActive == 2560ul &&
+          info.Targets[2].VBlank == 3896ul && info.Targets[2].VSyncOffset == 3799ul &&
+          info.Targets[2].VSyncWidth == 4ul && info.Targets[2].Flags == 0x1Eu);
+    CHECK(Bc250TargetRefreshMilliHz(&info.Targets[2]) == 60000ul);
+    m = FindMode(&info, 1600ul, 2560ul, 60ul);
+    CHECK(m != 0 && (m->Source & BC250_MODE_SRC_DTD));
+    m = FindMode(&info, 1600ul, 2560ul, 144ul);
+    CHECK(m != 0 && (m->Source & BC250_MODE_SRC_DTD));
+    // Portrait caller gets all 3 targets; landscape 4096x2160 caller (BC-250) stays bounded and gets 0.
+    CHECK(Bc250EdidTargetList(&info, BC250_TARGET_MAX_PIXEL_KHZ, 4096ul, 4096ul, targets, 48ul) == 3ul);
+    CHECK(Bc250EdidTargetList(&info, BC250_TARGET_MAX_PIXEL_KHZ, 4096ul, 2160ul, targets, 48ul) == 0ul);
+
+    // Sync polarity mapping (+H/-V -> 0x1A, -H/+V -> 0x1C, -H/-V -> 0x18) and skipping a preceding non-timing block.
+    BuildSyntheticPortraitDisplayId(edid);
+    memset(ext, 0, 128);
+    ext[0] = 0x70u; ext[1] = 0x13u; ext[2] = 70u; // DisplayID 1.3: 7B Product ID block + 63B Type I block (3x20B)
+    ext[5] = 0x00u; ext[6] = 0x00u; ext[7] = 4u;  // tag 0x00 with len>0 is Product ID, not zero padding
+    ext[12] = 0x03u; ext[13] = 0x00u; ext[14] = 60u;
+    EncodeDisplayIdType1(ext + 15, 70499ul, 0x00u, 1600ul, 220ul, 60ul, 1, 30ul, 2560ul, 130ul, 30ul, 0, 4ul);
+    EncodeDisplayIdType1(ext + 35, 70499ul, 0x00u, 1600ul, 220ul, 60ul, 0, 30ul, 2560ul, 200ul, 30ul, 1, 4ul);
+    EncodeDisplayIdType1(ext + 55, 70499ul, 0x00u, 1600ul, 220ul, 60ul, 0, 30ul, 2560ul, 260ul, 30ul, 0, 4ul);
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 4ul);
+    CHECK(info.Targets[1].Flags == 0x1Au && info.Targets[2].Flags == 0x1Cu && info.Targets[3].Flags == 0x18u);
+
+    // Negative control 1: corrupted DisplayID section checksum (valid EDID 128-byte checksum).
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[5 + ext[2]] ^= 0x01u;
+    FixChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Blocks == 2 && info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+    CHECK(FindMode(&info, 1600ul, 2560ul, 144ul) == 0);
+
+    // Negative control 2: DisplayID section byte count > 121 (would reach into EDID checksum byte 127).
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[2] = 122u;
+    FixChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Blocks == 2 && info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+
+    // Negative control 3: unsupported DisplayID version (2.0 = 0x20, 1.1 = 0x11).
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[1] = 0x20u;
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+
+    // Negative control 4: truncated DisplayID block (declared payload runs past section end).
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[2] = 22u;                                   // block at offset 5 needs 3 + 40 = 43 > 22
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
+
+    // Negative control 5: Type I block with non-multiple-of-20 length (19 bytes).
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[2] = 22u;
+    ext[7] = 19u;
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
+
+    // Negative control 6: interlaced Type I timing (bit 4 of flags byte set) is skipped; progressive sibling stays.
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[8 + 3] |= 0x10u;                            // mark 144 Hz descriptor interlaced
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 2ul);
+    CHECK(info.Targets[1].VBlank == 3896ul && FindMode(&info, 1600ul, 2560ul, 144ul) == 0);
+
+    // Negative control 7: Bc250TargetTimingEqual rejects mutated sync width, offset, or polarity with identical totals
+    // and pixel clock; Bc250TargetTimingValid enforces 4096 portrait height/vblank ceilings.
+    BuildSyntheticPortraitDisplayId(edid);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    a = info.Targets[1];
+    b = a;
+    CHECK(Bc250TargetTimingEqual(&a, &b));
+    b = a; b.HSyncWidth += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
+    b = a; b.VSyncWidth += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
+    b = a; b.HSyncOffset += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
+    b = a; b.VSyncOffset += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
+    b = a; b.Flags ^= 0x02u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // HSync polarity flipped
+    b = a; b.Flags ^= 0x04u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // VSync polarity flipped
+    b = a; b.VActive = 4096ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.VActive = 4097ul; CHECK(!Bc250TargetTimingValid(&b));
+    b = a; b.VBlank = 4096ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.VBlank = 4097ul; CHECK(!Bc250TargetTimingValid(&b));
+}
+
 int main(void)
 {
     TestLabMonitor();
@@ -566,6 +795,7 @@ int main(void)
     TestListOverflow();
     TestTargetTimings();
     TestExtendedCapabilities();
+    TestPortraitDisplayId();
     printf("edid_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }
