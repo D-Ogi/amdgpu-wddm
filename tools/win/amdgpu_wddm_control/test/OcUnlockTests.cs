@@ -40,8 +40,21 @@ static partial class UnitTests
         Equal(1050u, OcUnlock.GpuMaxMv(1), "air: 1050 mV"); Equal(1075u, OcUnlock.GpuMaxMv(2), "liquid: 1075 mV");
         Equal(40u, OcUnlock.CpuUvMaxSteps(2), "a tier: 40 steps"); Equal(16u, OcUnlock.CpuUvMaxSteps(0), "no tier: 16 steps");
         Equal(0u, OcUnlock.CpuMinUvSteps(3500), "the standard limit needs no undervolt");
+        Equal(8u, OcUnlock.CpuMinUvSteps(3501), "3501 MHz opens the 3600 MHz undervolt bucket (8 steps)");
+        Equal(8u, OcUnlock.CpuMinUvSteps(3550), "3550 MHz uses the 3600 MHz undervolt bucket (8 steps)");
+        Equal(8u, OcUnlock.CpuMinUvSteps(3600), "3600 MHz stays in the 3600 MHz undervolt bucket (8 steps)");
+        Equal(16u, OcUnlock.CpuMinUvSteps(3601), "3601 MHz opens the 3700 MHz undervolt bucket (16 steps)");
+        Equal(16u, OcUnlock.CpuMinUvSteps(3650), "3650 MHz uses the 3700 MHz undervolt bucket (16 steps)");
+        Equal(20u, OcUnlock.CpuMinUvSteps(3750), "3750 MHz uses the 3800 MHz undervolt bucket (20 steps)");
+        Equal(24u, OcUnlock.CpuMinUvSteps(3850), "3850 MHz uses the 3900 MHz undervolt bucket (24 steps)");
         Equal(24u, OcUnlock.CpuMinUvSteps(3900), "3900 MHz needs 24 steps");
+        Equal(36u, OcUnlock.CpuMinUvSteps(3950), "3950 MHz uses the 4000 MHz undervolt bucket (36 steps)");
+        Equal(36u, OcUnlock.CpuMinUvSteps(4000), "4000 MHz stays in the 4000 MHz undervolt bucket (36 steps)");
+        Equal(40u, OcUnlock.CpuMinUvSteps(4001), "4001 MHz opens the 4100 MHz undervolt bucket (40 steps)");
+        Equal(40u, OcUnlock.CpuMinUvSteps(4050), "4050 MHz uses the 4100 MHz undervolt bucket (40 steps)");
         Equal(40u, OcUnlock.CpuMinUvSteps(4100), "4100 MHz needs 40 steps");
+        Equal(uint.MaxValue, OcUnlock.CpuMinUvSteps(4101), "no tier admits 4101 MHz");
+        Equal(uint.MaxValue, OcUnlock.CpuMinUvSteps(4150), "no tier admits 4150 MHz");
         Equal(uint.MaxValue, OcUnlock.CpuMinUvSteps(4200), "no tier admits 4200 MHz");
         // The fixture has no board fingerprint (the provider test runs on a mock without a board identity).
         Check(!OcUnlock.Available, "no board fingerprint: no unlock");
@@ -66,7 +79,8 @@ static partial class UnitTests
         var liquidClocks = CpuTuning.ClockChoices();
         Equal(CpuTuning.MinMHz, liquidClocks[0], "liquid: the processor list starts at the lowest admitted clock");
         Equal(4100u, liquidClocks[liquidClocks.Length - 1], "liquid: the processor list ends at 4100 MHz");
-        Check(Enumerable.Range(1, liquidClocks.Length - 1).All(i => liquidClocks[i] > liquidClocks[i - 1]), "liquid: the processor list is strictly ascending");
+        Check(Enumerable.Range(1, liquidClocks.Length - 1).All(i => liquidClocks[i] - liquidClocks[i - 1] == 50u), "liquid: the processor list steps by 50 MHz");
+        Check(liquidClocks.Contains(3550u) && liquidClocks.Contains(3850u) && liquidClocks.Contains(4050u), "liquid: 50 MHz midpoints are present");
         Equal(2000u, DpmSettings.DefaultMaxMHz, "liquid: the default ceiling stays 2000 MHz");
         var cpu = new CpuState { Flags = CpuState.FlagValid | CpuState.FlagQueue3Proven | CpuState.FlagTuneOn, CoreMHz = new uint[8], PstateMHz = new uint[8], Cores = 6, Threads = 12, CoreMask = 0x77 };
         var cv = TunerView.Cpu(cpu, true, 1, null, null, null, null, TrialEnd.None);
@@ -94,6 +108,9 @@ static partial class UnitTests
         for (int i = 139; i < 192; i++) Array.Copy(BitConverter.GetBytes(0u), 0, abi1, i * 4, 4);
         BoardCapabilities.Replace(BoardCapabilities.Parse(abi1));
         Check(!OcUnlock.Available && DpmSettings.HardMaxMHz == 2000u && CpuTuning.MaxMHz == 3500u, "ABI 1: no unlock, the plain ranges");
+        var abi1Clocks = CpuTuning.ClockChoices();
+        Check(abi1Clocks.Contains(3450u) && Enumerable.Range(1, abi1Clocks.Length - 1).All(i => abi1Clocks[i] - abi1Clocks[i - 1] == 50u), "ABI 1: processor clocks still step by 50 MHz");
+        Equal(uint.MaxValue, OcUnlock.CpuMinUvSteps(3550), "ABI 1: clocks above the release bound have no tier undervolt");
         Check(ParseRefuses(OcCaps(abi1, 0, 0, 0, 0x1234)), "ABI 1 with overclock words is refused");
         // Malformed overclock words.
         Check(ParseRefuses(OcCaps(raw, 3, 0, 0, 0x1234)), "tier 3 is refused");

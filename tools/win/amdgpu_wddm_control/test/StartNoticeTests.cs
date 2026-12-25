@@ -176,7 +176,7 @@ static partial class UnitTests
         var windowActions = File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Actions.cs"));
         Check(windowActions.Contains("code == RecoveryRunner.RestartNeeded") && windowActions.Contains("Strings.T(\"notice.restart-needed\")"),
             "the window says that only a restart of Windows is left, instead of reporting a failure");
-        Check(windowActions.Contains("Result(text, ok || restartNeeded)"), "a change that needs a restart is not drawn as a failure");
+        Check(windowActions.Contains("Result(text, ok || restartNeeded"), "a change that needs a restart is not drawn as a failure");
         Check(windowActions.Contains("if (restartNeeded || ok && plan.OfferRestart) OfferRestart()"), "the window offers that restart itself");
         // The state line of the support view recommends the action; the same card has to carry its button, which
         // is also what INSTALL.md sends a person to after they closed the notice.

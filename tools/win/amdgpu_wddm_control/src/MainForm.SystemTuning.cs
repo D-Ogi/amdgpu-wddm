@@ -150,7 +150,7 @@ namespace AmdgpuWddmControl
                 int code = task.Status == TaskStatus.RanToCompletion ? task.Result : SystemTuningProcess.Failed;
                 _lastResult = Strings.T(code == 0 ? "system.done" : code == Program.NotElevated ? "system.cancelled" :
                     code == SystemTuningProcess.Timeout ? "system.timeout" : "system.failed");
-                _lastResultPage = "system"; _lastResultOk = code == 0;
+                _lastResultPage = "system"; _lastResultCard = null; _lastResultOk = code == 0;
                 _systemTuning = null;
                 ReadSystemTuning();
             }, TaskScheduler.FromCurrentSynchronizationContext());

@@ -222,7 +222,23 @@ namespace AmdgpuWddmControl
         public static uint FullCores { get { return BoardCapabilities.Current[27]; } }
         public static uint RefuseMv { get { return BoardCapabilities.Current[24]; } }
 
-        public static bool ValidClock(uint mhz) { return BoardCapabilities.Current.Allows(BoardCapabilities.Cpu) && mhz >= MinMHz && mhz <= MaxMHz && mhz % 100 == 0; }
+        // The driver accepts 1 MHz steps (BoardCapabilities.Current[20]); the window steps on a uniform 50 MHz grid
+        // matching the GPU clock ceiling, or the driver's own step if a future board advertises one coarser than 50 MHz.
+        public static uint ClockStepMHz
+        {
+            get
+            {
+                uint driverStep = BoardCapabilities.Current[20];
+                if (driverStep == 0 || (driverStep <= 50u && 50u % driverStep == 0)) return 50u;
+                return driverStep;
+            }
+        }
+
+        public static bool ValidClock(uint mhz)
+        {
+            uint step = ClockStepMHz;
+            return BoardCapabilities.Current.Allows(BoardCapabilities.Cpu) && mhz >= MinMHz && mhz <= MaxMHz && (mhz - MinMHz) % step == 0;
+        }
         public static bool ValidSteps(uint steps) { return BoardCapabilities.Current.Allows(BoardCapabilities.Cpu) && steps <= MaxSteps; }
         public static bool ValidTemp(uint c) { return BoardCapabilities.Current.Allows(BoardCapabilities.Cpu) && c >= MinTempC && c <= MaxTempC; }
         public static bool ValidMask(uint mask) { return BoardCapabilities.Current.Allows(BoardCapabilities.Cpu) && (mask == MaskStock || mask == MaskFull); }
@@ -241,13 +257,14 @@ namespace AmdgpuWddmControl
             return null;
         }
 
-        // The clock choices the window offers: the whole admitted band on the 100 MHz grid, lowest first.
+        // The clock choices the window offers: the whole admitted band on the 50 MHz grid, lowest first.
         public static uint[] ClockChoices()
         {
             if (!BoardCapabilities.Current.Allows(BoardCapabilities.Cpu)) return new uint[0];
-            int count = (int)((MaxMHz - MinMHz) / 100) + 1;
+            uint step = ClockStepMHz;
+            int count = (int)((MaxMHz - MinMHz) / step) + 1;
             var v = new uint[count];
-            for (int i = 0; i < count; i++) v[i] = MinMHz + (uint)i * 100;
+            for (int i = 0; i < count; i++) v[i] = MinMHz + (uint)i * step;
             return v;
         }
 

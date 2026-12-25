@@ -76,9 +76,11 @@ namespace AmdgpuWddmControl
             card.Add(Ui.Dim(Strings.T("oc.lock.short"), card.Inner));
             var unlock = Ui.Button(Strings.T("oc.unlock"), (s, e) => RunOcUnlock());
             unlock.Enabled = !ReadOnlyProbe && installed;
-            var off = Ui.Button(Strings.T("oc.off"), (s, e) => RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = OcUnlock.None }));
+            var off = Ui.Button(Strings.T("oc.off"), (s, e) => RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = OcUnlock.None }, resultCard: "oc"));
             off.Enabled = !ReadOnlyProbe && installed && (stored != null || OcUnlock.Effective != OcUnlock.None);
             card.Add(Ui.WrapRow(card.Inner, unlock, off));
+            var result = ResultLine(card.Inner, "oc");
+            if (result != null) card.Add(result);
             return card;
         }
 
@@ -96,10 +98,10 @@ namespace AmdgpuWddmControl
             }
             if (q.Step != OcUnlock.Step.Done)
             {
-                Result(Strings.T("oc.stopped"), true);
+                Result(Strings.T("oc.stopped"), true, "oc");
                 return;
             }
-            RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = q.Tier });
+            RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = q.Tier }, resultCard: "oc");
         }
     }
 }

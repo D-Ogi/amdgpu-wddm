@@ -29,7 +29,7 @@ namespace AmdgpuWddmControl
                 box.CheckedChanged += (s, e) =>
                 {
                     if (box.Checked == on) return;
-                    RunAction(box.Checked ? feature.ActionOn : feature.ActionOff);
+                    RunAction(box.Checked ? feature.ActionOn : feature.ActionOff, resultCard: "features");
                 };
                 Mark("graphics." + f.Id, box);
                 card.Add(Ui.Row(box, Explain(f.Id, box.Text)));
@@ -37,6 +37,8 @@ namespace AmdgpuWddmControl
                 if (DriverFeatures.Pending(_snap, f)) card.Add(Ui.Label(Strings.T("graphics.feature.pending"), null, Theme.Warn, card.Inner));
             }
             if (pointer) AddHardwarePointer(card);
+            var result = ResultLine(card.Inner, "features");
+            if (result != null) card.Add(result);
             return card;
         }
 
@@ -51,7 +53,7 @@ namespace AmdgpuWddmControl
             box.CheckedChanged += (s, e) =>
             {
                 if (box.Checked == on) return;
-                RunAction(box.Checked ? HardwarePointerSetting.ActionOn : HardwarePointerSetting.ActionOff);
+                RunAction(box.Checked ? HardwarePointerSetting.ActionOn : HardwarePointerSetting.ActionOff, resultCard: "features");
             };
             Mark("graphics." + id, box);
             card.Add(Ui.Row(box, Explain(id, box.Text)));

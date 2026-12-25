@@ -52,12 +52,13 @@ namespace AmdgpuWddmControl
         }
 
         // The least CPU undervolt, in steps, that a clock limit needs under a tier. 0 up to the release bound;
-        // uint.MaxValue for a clock no tier admits.
+        // uint.MaxValue for a clock no tier admits. Matches bc250_oc_cpu_min_uv_steps (100 MHz ceiling buckets
+        // above 3500 MHz, so 3550..3600 MHz map to the 3600 MHz bucket, 3650..3700 MHz to 3700 MHz, and so on).
         public static uint CpuMinUvSteps(uint mhz)
         {
             if (mhz <= C[18]) return 0;
-            if (!Abi2 || mhz < 3600 || mhz > 4100 || mhz % 100 != 0) return uint.MaxValue;
-            return C[165 + (int)((mhz - 3600) / 100)];
+            if (!Abi2 || mhz <= 3500 || mhz > 4100) return uint.MaxValue;
+            return C[165 + (int)((mhz - 3501) / 100)];
         }
 
         // ---- the questions ------------------------------------------------------------------------------------

@@ -158,6 +158,18 @@ sealed class FakeTunerDriver
                 return true;
             case "cpu-trial":
                 if (!_tuneOn || !_proven || Busy) return false;
+                // Mirror driver/kmd/cpu.c:1839 (raw bc250_cpu_settings_check_ex) and bc250_cpu_plan_ex (merged check).
+                if (t.MaxMHz != null && t.MaxMHz.Value > OcUnlock.CpuMaxMHz(OcUnlock.None))
+                {
+                    uint need = OcUnlock.CpuMinUvSteps(t.MaxMHz.Value);
+                    if (t.UvSteps == null || t.UvSteps.Value < need) return false;
+                }
+                {
+                    uint mergedMax = t.MaxMHz ?? _aMax;
+                    uint mergedUv = t.UvSteps ?? _aUv;
+                    if (mergedMax > OcUnlock.CpuMaxMHz(OcUnlock.None) && mergedUv < OcUnlock.CpuMinUvSteps(mergedMax))
+                        return false;
+                }
                 if (!_cpuTrial) { _tbMax = _aMax; _tbUv = _aUv; _tbTemp = _aTemp; }
                 if (t.MaxMHz != null) _aMax = t.MaxMHz.Value;
                 if (t.UvSteps != null) _aUv = t.UvSteps.Value;
@@ -184,6 +196,13 @@ sealed class FakeTunerDriver
             default:
                 return false;
         }
+    }
+
+    public void ForceAppliedForTest(uint maxMHz, uint uvSteps)
+    {
+        _aMax = maxMHz;
+        _aUv = uvSteps;
+        _cpuSerial++;
     }
 
     void CurveRevert()
@@ -227,6 +246,7 @@ static partial class UnitTests
         CpuOffToReady();
         CpuTrials();
         CpuLimitsAndStates();
+        CpuOcUndervoltAnd50MHz();
         CpuLimitCard();
         ValuePickerButtons();
         TuningSummaryAndPoll();
@@ -484,7 +504,7 @@ static partial class UnitTests
 
         // The pickers offer the driver's lists and nothing else; a baseline above the release's highest limit
         // shows as the nearest allowed value, never as a choice of its own.
-        Check(v.ClockChoices.All(CpuTuning.ValidClock) && v.ClockChoices.Length == (CpuTuning.MaxMHz - CpuTuning.MinMHz) / 100 + 1, "cpu: every clock choice is one the driver takes, and all of them");
+        Check(v.ClockChoices.All(CpuTuning.ValidClock) && v.ClockChoices.Length == (CpuTuning.MaxMHz - CpuTuning.MinMHz) / CpuTuning.ClockStepMHz + 1, "cpu: every clock choice is one the driver takes, and all of them");
         Check(v.StepChoices.All(CpuTuning.ValidSteps) && v.StepChoices.Length == CpuTuning.MaxSteps + 1, "cpu: every undervolt choice is one the driver takes");
         Check(v.TempChoices.All(CpuTuning.ValidTemp) && v.TempChoices.Length == CpuTuning.MaxTempC - CpuTuning.MinTempC + 1, "cpu: every temperature choice is one the driver takes");
         Check(v.ClockChoices.Contains(v.Clock) && v.StepChoices.Contains(v.Steps) && v.TempChoices.Contains(v.Temp), "cpu: the pickers start inside their lists");
@@ -793,5 +813,105 @@ static partial class UnitTests
         Check(!Sensors.PollWanted(true, true, "graphics", true), "G-PERF: a minimised window polls nothing");
         Check(!Sensors.PollWanted(false, false, "graphics", true), "G-PERF: a hidden window polls nothing");
         Check(!Sensors.PollWanted(true, false, "games", true), "G-PERF: the switch is the graphics page's alone");
+    }
+
+    static void CpuOcUndervoltAnd50MHz()
+    {
+        var savedCaps = BoardCapabilities.Current;
+        try
+        {
+            var raw = System.IO.File.ReadAllBytes(Environment.GetEnvironmentVariable("AMDGPU_WDDM_BOARD_FIXTURE"));
+            BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 1, 1, 1, 0x1234)));
+
+            var d = new FakeTunerDriver(true);
+            var w = new TrialWatch();
+            Check(d.Run(TunePlan("cpu-readback", d.Read())), "cpu oc: readback runs");
+
+            // 3900 MHz with 0 UV steps: Apply is disabled and the inline warning explains the required undervolt.
+            var v = CpuOf(d, w, 3900u, null, null);
+            Check(v.ClockChoices.Contains(3550u) && v.ClockChoices.Contains(3850u) && v.ClockChoices.Contains(3900u), "cpu oc: 50 MHz steps offered up to 3900 MHz");
+            Check(!v.ApplyEnabled && v.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 3900u, 24u), "cpu oc: 3900 MHz without undervolt disables Apply and warns inline");
+            CpuAgree(d, v, 3900u, null, null, "cpu oc: 3900 without uv");
+
+            // 50 MHz midpoint (3850 MHz) uses the 3900 MHz bucket (24 steps).
+            v = CpuOf(d, w, 3850u, 20u, null);
+            Check(!v.ApplyEnabled && v.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 3850u, 24u), "cpu oc: 3850 MHz with 20 steps refuses with 24-step bucket");
+            CpuAgree(d, v, 3850u, 20u, null, "cpu oc: 3850 with 20 steps");
+
+            // 3850 MHz with 24 steps stands and runs.
+            v = CpuOf(d, w, 3850u, 24u, null);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: 3850 MHz with 24 steps can be tested");
+            CpuAgree(d, v, 3850u, 24u, null, "cpu oc: 3850 with 24 steps");
+            var plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(3850u, 24u, null));
+            Check(!plan.Refused && plan.Tune.MaxMHz == 3850u && plan.Tune.UvSteps == 24u, "cpu oc: 3850 MHz + 24 steps plan stands");
+            Check(d.Run(plan), "cpu oc: 3850 MHz + 24 steps trial runs");
+
+            // Stepping ONLY the clock (+50 MHz to 3900 or -50 MHz to 3800) while 24 UV steps are already applied:
+            // the plan forwards UvSteps = 24 so cpu.c's raw request check passes, while Preview lists only the clock.
+            foreach (uint nextMHz in new[] { 3900u, 3800u })
+            {
+                v = CpuOf(d, w, nextMHz, null, null);
+                Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: clock-only step to " + nextMHz + " MHz with 24 applied UV stands");
+                CpuAgree(d, v, nextMHz, null, null, "cpu oc: clock-only step " + nextMHz);
+                plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(nextMHz, null, null));
+                Check(!plan.Refused && plan.Tune.MaxMHz == nextMHz && plan.Tune.UvSteps == 24u, "cpu oc: clock-only plan forwards applied UV for KMD raw check");
+                Check(!plan.Preview.Any(line => line.Contains("24")), "cpu oc: clock-only dialog preview does not claim UV changed");
+                Check(d.Run(plan), "cpu oc: clock-only trial to " + nextMHz + " MHz passes raw+merged KMD check");
+            }
+
+            // Lowering UV alone below the applied OC clock bucket is refused in both view and plan.
+            d.ForceAppliedForTest(3850u, 24u);
+            v = CpuOf(d, w, null, 20u, null);
+            Check(!v.ApplyEnabled && v.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 3850u, 24u), "cpu oc: lowering UV below applied OC clock bucket disables Apply and warns");
+            CpuAgree(d, v, null, 20u, null, "cpu oc: lower uv under applied 3850");
+
+            // Non-50-MHz applied OC clock (e.g. 3825 MHz from CLI) uses the 3900 MHz bucket (24 steps).
+            d.ForceAppliedForTest(3825u, 24u);
+            v = CpuOf(d, w, null, 20u, null);
+            Check(!v.ApplyEnabled && v.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 3825u, 24u), "cpu oc: non-50-MHz applied 3825 MHz enforces 24-step bucket");
+            CpuAgree(d, v, null, 20u, null, "cpu oc: lower uv under applied 3825");
+
+            // Stepping back down to <= 3500 MHz with 0 UV from an applied OC state stands cleanly.
+            d.ForceAppliedForTest(3850u, 24u);
+            v = CpuOf(d, w, 3500u, 0u, null);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: stepping back down to 3500 MHz + 0 UV stands");
+            CpuAgree(d, v, 3500u, 0u, null, "cpu oc: back to 3500 + 0 uv");
+
+            // Changing only temperature while applied 3850 MHz + 24 steps is valid stays allowed on both CPU and CpuLimit cards.
+            v = CpuOf(d, w, null, null, 90u);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: temperature-only edit under valid OC state stays enabled");
+            CpuAgree(d, v, null, null, 90u, "cpu oc: temp edit under applied 3850/24");
+            var lv = LimitOf(d, w, 90u);
+            Check(lv.ApplyEnabled && lv.ErrorText == null, "cpu limit oc: valid OC state allows temperature trial");
+            LimitAgree(d, lv, 90u, "cpu limit oc: valid 3850/24");
+
+            // Under-volted OC state surfaces ErrorText on CpuLimitCard and keeps Apply disabled in agreement with plan.
+            d.ForceAppliedForTest(3850u, 16u);
+            lv = LimitOf(d, w, 90u);
+            Check(!lv.ApplyEnabled && lv.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 3850u, 24u), "cpu limit oc: under-volted OC state disables Apply and exposes ErrorText");
+            LimitAgree(d, lv, 90u, "cpu limit oc: under-volted 3850/16");
+
+            // 3550 MHz midpoint uses the 3600 MHz bucket (8 steps).
+            d.ForceAppliedForTest(0u, 0u);
+            v = CpuOf(d, w, 3550u, 8u, null);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc: 3550 MHz with 8 steps stands");
+            CpuAgree(d, v, 3550u, 8u, null, "cpu oc: 3550 with 8 steps");
+
+            // Liquid tier: 4050 MHz and 4100 MHz both require 40 steps.
+            BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 2, 2, 1, 0x1234)));
+            v = CpuOf(d, w, 4050u, 36u, null);
+            Check(!v.ApplyEnabled && v.ErrorText == Strings.T("tuner.refuse.cpu-needs-uv", 4050u, 40u), "cpu oc liquid: 4050 MHz with 36 steps refuses with 40-step bucket");
+            CpuAgree(d, v, 4050u, 36u, null, "cpu oc liquid: 4050 with 36");
+            v = CpuOf(d, w, 4050u, 40u, null);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc liquid: 4050 MHz with 40 steps stands");
+            CpuAgree(d, v, 4050u, 40u, null, "cpu oc liquid: 4050 with 40");
+            v = CpuOf(d, w, 4100u, 40u, null);
+            Check(v.ApplyEnabled && v.ErrorText == null, "cpu oc liquid: 4100 MHz with 40 steps stands");
+            CpuAgree(d, v, 4100u, 40u, null, "cpu oc liquid: 4100 with 40");
+        }
+        finally
+        {
+            BoardCapabilities.Replace(savedCaps);
+        }
     }
 }

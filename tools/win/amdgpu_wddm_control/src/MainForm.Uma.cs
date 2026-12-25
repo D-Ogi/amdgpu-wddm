@@ -40,6 +40,8 @@ namespace AmdgpuWddmControl
             var restore = Ui.Button(Strings.T("uma.restore"), (s, e) => RunUma(0, true));
             restore.Enabled = !ReadOnlyProbe && UmaSetting.CanRestore(_uma);
             row.Controls.Add(restore); c.Add(row);
+            var result = ResultLine(c.Inner, "uma");
+            if (result != null) c.Add(result);
             return c;
         }
         void RunUma(uint target, bool restore)
@@ -57,7 +59,7 @@ namespace AmdgpuWddmControl
                 Enabled = true;
                 int code = t.Status == TaskStatus.RanToCompletion ? t.Result : 1;
                 RefreshAll();
-                Result(Strings.T(code == Program.NotElevated ? "action.not-elevated" : code == 0 ? "uma.restart" : "action.failed"), code == 0);
+                Result(Strings.T(code == Program.NotElevated ? "action.not-elevated" : code == 0 ? "uma.restart" : "action.failed"), code == 0, "uma");
                 if (code == 0) OfferRestart();
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }

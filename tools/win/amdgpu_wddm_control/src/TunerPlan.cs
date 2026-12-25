@@ -189,6 +189,21 @@ namespace AmdgpuWddmControl
             return null;
         }
 
+        // Above the standard limit the driver enforces bc250_oc_cpu_min_uv_steps at two stages: driver/kmd/cpu.c checks
+        // the raw escape request with bc250_cpu_settings_check_ex before bc250_cpu_plan_ex merges unedited fields from
+        // what is applied and checks the merged state again. Both TunerPlan.Cpu and TunerView.Cpu call this so the
+        // button state and refusal rule cannot drift; TunerPlan.Cpu also forwards u.AppliedUvSteps when only the clock
+        // is edited above the standard limit so the first-stage raw-request check passes without a redundant UV write.
+        public static bool CpuNeedsUndervolt(CpuState u, uint? clockEdit, uint? uvEdit, out uint clock, out uint need)
+        {
+            clock = clockEdit ?? (u != null ? u.AppliedMaxMHz : 0u);
+            need = 0;
+            if (OcUnlock.Effective == OcUnlock.None || clock <= OcUnlock.CpuMaxMHz(OcUnlock.None)) return false;
+            need = OcUnlock.CpuMinUvSteps(clock);
+            uint effectiveUv = uvEdit ?? (u != null ? u.AppliedUvSteps : 0u);
+            return effectiveUv < need;
+        }
+
         static string Cpu(string action, RecoverySnapshot s, Recovery.PlanArgs more, ActionPlan p)
         {
             var u = s.Cpu;
@@ -217,21 +232,27 @@ namespace AmdgpuWddmControl
                         return No(p, "The request carries no processor value.", "tuner.refuse.cpu-nothing");
                     if (more.CpuClock != null && !CpuTuning.ValidClock(more.CpuClock.Value))
                         return No(p, "The processor clock must be " + CpuTuning.MinMHz + " to " + CpuTuning.MaxMHz
-                            + " MHz on the 100 MHz grid.", "tuner.refuse.cpu-bad-clock", CpuTuning.MinMHz, CpuTuning.MaxMHz);
+                            + " MHz on the " + CpuTuning.ClockStepMHz + " MHz grid.", "tuner.refuse.cpu-bad-clock", CpuTuning.MinMHz, CpuTuning.MaxMHz);
                     if (more.CpuUv != null && !CpuTuning.ValidSteps(more.CpuUv.Value))
                         return No(p, "The undervolt must be " + CpuTuning.MaxSteps + " steps or fewer.",
                             "tuner.refuse.cpu-bad-uv", CpuTuning.MaxSteps);
-                    // Above the standard limit the driver takes a clock only with its least undervolt in the same
-                    // request (bc250_cpu_settings_check_tier): the window says so before it asks.
-                    if (more.CpuClock != null && OcUnlock.Effective != OcUnlock.None && more.CpuClock.Value > OcUnlock.CpuMaxMHz(OcUnlock.None) &&
-                        (more.CpuUv ?? u.AppliedUvSteps) < OcUnlock.CpuMinUvSteps(more.CpuClock.Value))
-                        return No(p, "A processor clock of " + more.CpuClock.Value + " MHz needs an undervolt of at least "
-                            + OcUnlock.CpuMinUvSteps(more.CpuClock.Value) + " steps.", "tuner.refuse.cpu-needs-uv",
-                            more.CpuClock.Value, OcUnlock.CpuMinUvSteps(more.CpuClock.Value));
+                    // Above the standard limit both the raw escape check (driver/kmd/cpu.c) and the merged plan check
+                    // (bc250_cpu_plan_ex) require at least bc250_oc_cpu_min_uv_steps for the effective clock.
+                    uint needClock, needUv;
+                    if (CpuNeedsUndervolt(u, more.CpuClock, more.CpuUv, out needClock, out needUv))
+                        return No(p, "A processor clock of " + needClock + " MHz needs an undervolt of at least "
+                            + needUv + " steps.", "tuner.refuse.cpu-needs-uv", needClock, needUv);
                     if (more.CpuTemp != null && !CpuTuning.ValidTemp(more.CpuTemp.Value))
                         return No(p, "The processor temperature cap must be " + CpuTuning.MinTempC + " to "
                             + CpuTuning.MaxTempC + " C.", "tuner.refuse.cpu-bad-temp", CpuTuning.MinTempC, CpuTuning.MaxTempC);
-                    request.MaxMHz = more.CpuClock; request.UvSteps = more.CpuUv; request.TempC = more.CpuTemp;
+                    // When only an OC clock is edited while an adequate undervolt is already applied, carry that
+                    // undervolt in the escape so cpu.c's raw bc250_cpu_settings_check_ex passes; bc250_cpu_plan_ex
+                    // sees from->uv_steps == want.uv_steps and emits no redundant mailbox write.
+                    uint? sendUv = more.CpuUv;
+                    if (sendUv == null && more.CpuClock != null && OcUnlock.Effective != OcUnlock.None &&
+                        more.CpuClock.Value > OcUnlock.CpuMaxMHz(OcUnlock.None))
+                        sendUv = u.AppliedUvSteps;
+                    request.MaxMHz = more.CpuClock; request.UvSteps = sendUv; request.TempC = more.CpuTemp;
                     request.WindowMs = more.Window ?? DefaultWindowMs;
                     if (request.WindowMs < MinWindowMs || request.WindowMs > MaxWindowMs)
                         return No(p, "The trial window must be " + MinWindowMs + " to " + MaxWindowMs + " ms.", "tuner.refuse.bad-window");

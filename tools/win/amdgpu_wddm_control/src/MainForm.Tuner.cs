@@ -159,24 +159,24 @@ namespace AmdgpuWddmControl
                 card.Add(Ui.Label(v.ErrorText, Theme.Bold, Theme.Warn, card.Inner));
 
             var row = Ui.WrapRow(card.Inner);
-            var apply = Ui.Button(Strings.T("graphics.tuning.apply"), (s, e) => RunAction("tune-trial", TunerView.CurveRequest(v), null, null, false, ok => ClearCurveEdit()), true);
+            var apply = Ui.Button(Strings.T("graphics.tuning.apply"), (s, e) => RunAction("tune-trial", TunerView.CurveRequest(v), null, null, false, ok => ClearCurveEdit(), "curve"), true);
             apply.Enabled = v.ApplyEnabled;
             row.Controls.Add(apply);
             // Keeping a curve nobody has run is how a bad curve reaches every later start: the driver stores what
             // the governor applied, so the button waits for the governor to apply it (it does so on its next tick).
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("tune-keep", null, null, null, false, ok => ClearCurveEdit()));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("tune-keep", null, null, null, false, ok => ClearCurveEdit(), "curve"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("tune-stop", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Stopped); ClearCurveEdit(); }));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("tune-stop", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Stopped); ClearCurveEdit(); }, "curve"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
-            var reset = Ui.Button(Strings.T("graphics.tuning.reset"), (s, e) => RunAction("tune-reset", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Reset); ClearCurveEdit(); }));
+            var reset = Ui.Button(Strings.T("graphics.tuning.reset"), (s, e) => RunAction("tune-reset", null, null, null, false, ok => { if (ok) _trials.Did(false, TrialEnd.Reset); ClearCurveEdit(); }, "curve"));
             reset.Enabled = v.ResetEnabled;
             row.Controls.Add(reset);
             card.Add(row);
             if (_curveEdit != null)
                 card.Add(Ui.WrapRow(card.Inner, Ui.Button(Strings.T("tuner.discard"), (s, e) => ClearCurveEdit())));
-            var result = ResultLine(card.Inner);
+            var result = ResultLine(card.Inner, "curve");
             if (result != null) card.Add(result);
             return card;
         }
@@ -216,12 +216,14 @@ namespace AmdgpuWddmControl
                     // The one setting of this page that needs a restart: the driver reads it at its start.
                     card.Add(Ui.Label(v.Status, Theme.Bold, v.Card == TuneCard.OnAfterRestart ? Theme.Warn : Theme.Dim, card.Inner));
                     var offer = Ui.WrapRow(card.Inner);
-                    if (v.EnableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable"), true));
+                    if (v.EnableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable", resultCard: "cpu"), true));
                     if (v.Card == TuneCard.OnAfterRestart)
                         offer.Controls.Add(Ui.Button(Strings.T("status.action.restart"), (s, e) => { if (RestartDialog.Ask(this, Hints.Decide(Hints.Read(_recent)))) RestartWindows(); }, true));
-                    if (v.DisableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.disable"), (s, e) => RunAction("cpu-disable")));
+                    if (v.DisableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.disable"), (s, e) => RunAction("cpu-disable", resultCard: "cpu")));
                     offer.Controls.Add(Explain("cpu-tuning", Strings.T("graphics.cpu.title")));
                     card.Add(offer);
+                    var offResult = ResultLine(card.Inner, "cpu");
+                    if (offResult != null) card.Add(offResult);
                     return card;
             }
 
@@ -239,7 +241,7 @@ namespace AmdgpuWddmControl
             // Step 1 of the read-first order: what the processor says now.
             card.Add(Ui.Label(Strings.T("tuner.cpu.readings"), Theme.Bold, null, card.Inner));
             foreach (var r in v.Readings) card.Pair(r.Key, r.Value, r.Warn ? Theme.Warn : (Color?)null);
-            var read = Ui.Button(Strings.T("graphics.cpu.readback"), (s, e) => RunAction("cpu-readback"), !v.Proven);
+            var read = Ui.Button(Strings.T("graphics.cpu.readback"), (s, e) => RunAction("cpu-readback", resultCard: "cpu"), !v.Proven);
             read.Enabled = v.ReadEnabled;
             card.Add(Ui.WrapRow(card.Inner, read, Explain("cpu-tuning", Strings.T("graphics.cpu.title"))));
             if (!v.Proven) card.Add(Ui.Label(Strings.T("graphics.cpu.need-readback"), null, Theme.Warn, card.Inner));
@@ -250,44 +252,57 @@ namespace AmdgpuWddmControl
 
             // Step 3: the three numbers, each inside the driver's own list, so a step can never leave the admitted band.
             var row = Ui.WrapRow(card.Inner);
-            var apply = Ui.Button(Strings.T("graphics.cpu.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(_cpuClockEdit, _cpuUvEdit, _cpuTempEdit), null, null, false, ok => ClearCpuEdit()), true);
+            var apply = Ui.Button(Strings.T("graphics.cpu.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(_cpuClockEdit, _cpuUvEdit, _cpuTempEdit), null, null, false, ok => ClearCpuEdit(), "cpu"), true);
             apply.Enabled = v.ApplyEnabled;
+            var error = Ui.Label(v.ErrorText ?? "", Theme.Bold, Theme.Warn, card.Inner);
+            error.Visible = v.ErrorText != null;
+            var more = Ui.WrapRow(card.Inner);
+            var discard = Ui.Button(Strings.T("tuner.discard"), (s, e) => ClearCpuEdit());
+            discard.Visible = v.Edited;
+            more.Controls.Add(discard);
+            if (v.DisableOffered) more.Controls.Add(Ui.Button(Strings.T("graphics.cpu.disable"), (s, e) => RunAction("cpu-disable", resultCard: "cpu")));
+            if (v.EnableOffered) more.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable", resultCard: "cpu")));
+            more.Visible = more.Controls.Cast<Control>().Any(Ui.HasVisibleFlag);
             Action edited = () =>
             {
                 _trials.Forget(false, true);
-                apply.Enabled = TunerView.Cpu(CpuNow, installed, _snap.P("CpuTune"), _snap.P("CpuLastReason"), _cpuClockEdit, _cpuUvEdit, _cpuTempEdit, TrialEnd.None).ApplyEnabled;
+                var next = TunerView.Cpu(CpuNow, installed, _snap.P("CpuTune"), _snap.P("CpuLastReason"), _cpuClockEdit, _cpuUvEdit, _cpuTempEdit, TrialEnd.None);
+                apply.Enabled = next.ApplyEnabled;
+                error.Text = next.ErrorText ?? "";
+                error.Visible = next.ErrorText != null;
+                discard.Visible = next.Edited;
+                more.Visible = more.Controls.Cast<Control>().Any(Ui.HasVisibleFlag);
             };
             card.Add(Ui.Label(Strings.T("tuner.cpu.choose"), Theme.Bold, null, card.Inner));
             var clock = new ValuePicker(v.ClockChoices, " MHz", Strings.T("graphics.cpu.clock.label"));
             clock.Value = v.Clock;
-            clock.Stepped += (s, e) => { _cpuClockEdit = clock.Value; edited(); };
+            clock.Stepped += (s, e) => { var uNow = CpuNow; _cpuClockEdit = uNow != null && uNow.AppliedMaxMHz != 0 && clock.Value == uNow.AppliedMaxMHz ? (uint?)null : clock.Value; edited(); };
             card.Add(Ui.WrapRow(card.Inner, PickerName(Strings.T("graphics.cpu.clock.label"), card.Inner), clock));
             var steps = new ValuePicker(v.StepChoices, "", Strings.T("graphics.cpu.uv.label"));
             steps.Value = v.Steps;
-            steps.Stepped += (s, e) => { _cpuUvEdit = steps.Value; edited(); };
+            steps.Stepped += (s, e) => { var uNow = CpuNow; _cpuUvEdit = uNow != null && steps.Value == uNow.AppliedUvSteps ? (uint?)null : steps.Value; edited(); };
             card.Add(Ui.WrapRow(card.Inner, PickerName(Strings.T("graphics.cpu.uv.label"), card.Inner), steps));
             var temp = new ValuePicker(v.TempChoices, " °C", Strings.T("graphics.cpu.temp.label"));
             temp.Value = v.Temp;
-            temp.Stepped += (s, e) => { _cpuTempEdit = temp.Value; edited(); };
+            temp.Stepped += (s, e) => { var uNow = CpuNow; _cpuTempEdit = uNow != null && uNow.AppliedTempC != 0 && temp.Value == uNow.AppliedTempC ? (uint?)null : temp.Value; edited(); };
             card.Add(Ui.WrapRow(card.Inner, PickerName(Strings.T("graphics.cpu.temp.label"), card.Inner), temp));
             card.Add(Ui.Dim(Strings.T("tuner.cpu.choose.help"), card.Inner));
+            card.Add(error);
 
             row.Controls.Add(apply);
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit()));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit(), "cpu"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }, "cpu"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
-            var reset = Ui.Button(Strings.T("graphics.cpu.reset"), (s, e) => RunAction("cpu-reset", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Reset); ClearCpuEdit(); }));
+            var reset = Ui.Button(Strings.T("graphics.cpu.reset"), (s, e) => RunAction("cpu-reset", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Reset); ClearCpuEdit(); }, "cpu"));
             reset.Enabled = v.ResetEnabled;
             row.Controls.Add(reset);
             card.Add(row);
-            var more = Ui.WrapRow(card.Inner);
-            if (v.Edited) more.Controls.Add(Ui.Button(Strings.T("tuner.discard"), (s, e) => ClearCpuEdit()));
-            if (v.DisableOffered) more.Controls.Add(Ui.Button(Strings.T("graphics.cpu.disable"), (s, e) => RunAction("cpu-disable")));
-            if (v.EnableOffered) more.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable")));
-            if (more.Controls.Count > 0) card.Add(more);
+            card.Add(more);
+            var result = ResultLine(card.Inner, "cpu");
+            if (result != null) card.Add(result);
             return card;
         }
 
@@ -307,9 +322,11 @@ namespace AmdgpuWddmControl
                 case TuneCard.OnAfterRestart:
                     card.Add(Ui.Label(v.Status, null, v.StatusWarn ? Theme.Warn : Theme.Dim, card.Inner));
                     var offer = Ui.WrapRow(card.Inner);
-                    if (v.EnableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable"), true));
+                    if (v.EnableOffered) offer.Controls.Add(Ui.Button(Strings.T("graphics.cpu.enable"), (s, e) => RunAction("cpu-enable", resultCard: "cpu-limit"), true));
                     offer.Controls.Add(Explain("cpu-limit", Strings.T("graphics.limit.title")));
                     card.Add(offer);
+                    var offResult = ResultLine(card.Inner, "cpu-limit");
+                    if (offResult != null) card.Add(offResult);
                     return card;
             }
             if (v.Status != null)
@@ -324,37 +341,49 @@ namespace AmdgpuWddmControl
             card.Pair(Strings.T("graphics.cpu.cap.label"), v.Limit, null);
             card.Add(Ui.Dim(v.Default, card.Inner));
 
-            var apply = Ui.Button(Strings.T("graphics.limit.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(null, null, _cpuTempEdit), null, null, false, ok => ClearCpuEdit()), true);
+            var apply = Ui.Button(Strings.T("graphics.limit.apply"), (s, e) => RunAction("cpu-trial", TunerView.CpuRequest(null, null, _cpuTempEdit), null, null, false, ok => ClearCpuEdit(), "cpu-limit"), true);
             apply.Enabled = v.ApplyEnabled;
+            var error = Ui.Label(v.ErrorText ?? "", Theme.Bold, Theme.Warn, card.Inner);
+            error.Visible = v.ErrorText != null;
+            var discard = Ui.Button(Strings.T("tuner.discard"), (s, e) => ClearCpuEdit());
+            discard.Visible = v.Edited;
             var temp = new ValuePicker(v.TempChoices, " °C", Strings.T("graphics.cpu.temp.label"));
             temp.Value = v.Temp;
             temp.Stepped += (s, e) =>
             {
-                _cpuTempEdit = temp.Value;
+                var uNow = CpuNow;
+                _cpuTempEdit = uNow != null && uNow.AppliedTempC != 0 && temp.Value == uNow.AppliedTempC ? (uint?)null : temp.Value;
                 _trials.Forget(false, true);
-                apply.Enabled = TunerView.CpuLimit(CpuNow, installed, _snap.P("CpuTune"), _snap.P("CpuLastReason"), _cpuTempEdit, TrialEnd.None).ApplyEnabled;
+                var next = TunerView.CpuLimit(CpuNow, installed, _snap.P("CpuTune"), _snap.P("CpuLastReason"), _cpuTempEdit, TrialEnd.None);
+                apply.Enabled = next.ApplyEnabled;
+                error.Text = next.ErrorText ?? "";
+                error.Visible = next.ErrorText != null;
+                discard.Visible = next.Edited;
             };
             card.Add(Ui.WrapRow(card.Inner, PickerName(Strings.T("graphics.cpu.temp.label"), card.Inner), temp));
+            card.Add(error);
 
             var row = Ui.WrapRow(card.Inner);
             if (!v.Proven)
             {
                 // Read first (docs/design/tuner.md): nothing goes to the processor before one readback answered.
-                var read = Ui.Button(Strings.T("graphics.cpu.readback"), (s, e) => RunAction("cpu-readback"), true);
+                var read = Ui.Button(Strings.T("graphics.cpu.readback"), (s, e) => RunAction("cpu-readback", resultCard: "cpu-limit"), true);
                 read.Enabled = v.ReadEnabled;
                 row.Controls.Add(read);
             }
             row.Controls.Add(apply);
-            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit()));
+            var keep = Ui.Button(Strings.T("graphics.tuning.keep"), (s, e) => RunAction("cpu-keep", null, null, null, false, ok => ClearCpuEdit(), "cpu-limit"));
             keep.Enabled = v.KeepEnabled;
             row.Controls.Add(keep);
-            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }));
+            var stop = Ui.Button(Strings.T("graphics.tuning.stop"), (s, e) => RunAction("cpu-stop", null, null, null, false, ok => { if (ok) _trials.Did(true, TrialEnd.Stopped); ClearCpuEdit(); }, "cpu-limit"));
             stop.Enabled = v.StopEnabled;
             row.Controls.Add(stop);
-            if (v.Edited) row.Controls.Add(Ui.Button(Strings.T("tuner.discard"), (s, e) => ClearCpuEdit()));
+            row.Controls.Add(discard);
             row.Controls.Add(Explain("cpu-limit", Strings.T("graphics.limit.title")));
             card.Add(row);
             if (!v.Proven) card.Add(Ui.Label(Strings.T("graphics.cpu.need-readback"), null, Theme.Warn, card.Inner));
+            var result = ResultLine(card.Inner, "cpu-limit");
+            if (result != null) card.Add(result);
             return card;
         }
 
@@ -398,9 +427,11 @@ namespace AmdgpuWddmControl
             // starts from its own six.
             string wait = CpuTuning.CoresWaitKey(u.CoreMask, u.CoreMaskStored);
             if (wait != null) card.Add(Ui.Label(Strings.T(wait), null, Theme.Warn, card.Inner));
-            var use = Ui.Button(Strings.T("graphics.cpu.cores.apply"), (s, e) => RunAction("core-mask", new Recovery.PlanArgs { Cores = chosen }));
+            var use = Ui.Button(Strings.T("graphics.cpu.cores.apply"), (s, e) => RunAction("core-mask", new Recovery.PlanArgs { Cores = chosen }, resultCard: "cores"));
             use.Enabled = chosen != CpuTuning.CoresFor(stored);
             card.Add(Ui.WrapRow(card.Inner, use));
+            var result = ResultLine(card.Inner, "cores");
+            if (result != null) card.Add(result);
             return card;
         }
 

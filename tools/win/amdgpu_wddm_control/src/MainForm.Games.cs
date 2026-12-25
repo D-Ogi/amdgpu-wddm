@@ -510,13 +510,15 @@ namespace AmdgpuWddmControl
             keep.Checked = _keepGames;
             keep.CheckedChanged += (s, e) => _keepGames = keep.Checked;
             reset.Add(keep);
-            var resetButton = Ui.Button(Strings.T("graphics.reset.button"), (s, e) => RunAction("reset-defaults", new Recovery.PlanArgs { Games = _keepGames ? "keep" : "reset" }));
+            var resetButton = Ui.Button(Strings.T("graphics.reset.button"), (s, e) => RunAction("reset-defaults", new Recovery.PlanArgs { Games = _keepGames ? "keep" : "reset" }, resultCard: "reset"));
             resetButton.Enabled = installed;
             var undoTarget = Recovery.UndoTarget(RecoveryProbe.Backups());
-            var undoButton = Ui.Button(Strings.T("graphics.undo"), (s, e) => RunAction("undo"));
+            var undoButton = Ui.Button(Strings.T("graphics.undo"), (s, e) => RunAction("undo", resultCard: "reset"));
             undoButton.Enabled = undoTarget != null;
             reset.Add(Ui.WrapRow(reset.Inner, resetButton, undoButton, Explain("reset", Strings.T("search.graphics.reset"))));
             reset.Add(Ui.Dim(undoTarget == null ? Strings.T("graphics.undo.none") : Strings.T("graphics.undo.when", UndoWhen(undoTarget.Utc)), reset.Inner));
+            var resetResult = ResultLine(reset.Inner, "reset");
+            if (resetResult != null) reset.Add(resetResult);
             p.Controls.Add(reset);
 
             p.Controls.Add(LaterCard(width, "later.sharpen", "later.aa"));

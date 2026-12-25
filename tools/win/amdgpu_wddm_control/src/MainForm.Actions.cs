@@ -16,13 +16,13 @@ namespace AmdgpuWddmControl
     public sealed partial class MainForm
     {
         // Runs one action. done(ok) runs on the UI thread after the helper finished (not after a refusal or a cancel).
-        void RunAction(string action, Recovery.PlanArgs more = null, uint? mode = null, uint? ceiling = null, bool setClocks = false, Action<bool> done = null)
+        void RunAction(string action, Recovery.PlanArgs more = null, uint? mode = null, uint? ceiling = null, bool setClocks = false, Action<bool> done = null, string resultCard = null)
         {
             RecoverySnapshot snapshot;
             try { snapshot = RecoveryProbe.Read("window"); }
-            catch (Exception) { Result(Strings.T("action.cannot-read"), false); return; }
+            catch (Exception) { Result(Strings.T("action.cannot-read"), false, resultCard); return; }
             var plan = Recovery.Plan(action, snapshot, mode, ceiling, RecoveryProbe.Backups(), false, more);
-            if (plan.Refused) { Result(PlainPlan.Refusal(plan), false); return; }
+            if (plan.Refused) { Result(PlainPlan.Refusal(plan), false, resultCard); return; }
             var dialog = PlainPlan.Describe(plan);
             var hints = dialog.Restart ? Hints.Decide(Hints.Read(_recent)) : null;
             // A cancelled dialog changes nothing, so the page is drawn again from the machine's own state: a check
@@ -55,7 +55,7 @@ namespace AmdgpuWddmControl
             }
             _work = GuideCause.Repairing;       // a change by the recovery helper: rank 4's repair (section 6)
             ComputeStatus();
-            Result(Strings.T("action.working"), true);
+            Result(Strings.T("action.working"), true, resultCard);
             Enabled = false;
             Task.Run(() => Crash.Watched("recovery helper", () => Program.RunElevatedCode(verb.ToArray()))).ContinueWith(t =>
             {
@@ -80,22 +80,22 @@ namespace AmdgpuWddmControl
                     if (view.Class == CuClass.Waiting) { _cuConfirmFailed = true; text = Strings.T("cu.run.confirm-failed"); ok = false; ComputeStatus(); }
                 }
                 if (ok && plan.OfferRestart) text += " " + Strings.T("plan.when.restart");
-                Result(text, ok || restartNeeded);
+                Result(text, ok || restartNeeded, resultCard);
                 if (done != null) done(ok);
                 if (restartNeeded || ok && plan.OfferRestart) OfferRestart();
             }, TaskScheduler.FromCurrentSynchronizationContext());
         }
 
-        void Result(string text, bool ok)
+        void Result(string text, bool ok, string card = null)
         {
-            _lastResult = text; _lastResultOk = ok; _lastResultPage = _page;
+            _lastResult = text; _lastResultOk = ok; _lastResultPage = _page; _lastResultCard = card;
             ShowPage(_page, null, false);
         }
 
-        // The result line of the page that ran the last action (WU-061: result and next step).
-        Label ResultLine(int width)
+        // The result line of the page or card that ran the last action (WU-061: result and next step).
+        Label ResultLine(int width, string card = null)
         {
-            if (_lastResult == null || _lastResultPage != _page) return null;
+            if (_lastResult == null || _lastResultPage != _page || _lastResultCard != card) return null;
             var l = Ui.Label(_lastResult, Theme.Bold, _lastResultOk ? Theme.Good : Theme.Warn, width);
             l.AccessibleRole = AccessibleRole.StaticText;
             return l;

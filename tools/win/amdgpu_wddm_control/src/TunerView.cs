@@ -118,7 +118,7 @@ namespace AmdgpuWddmControl
     public sealed class CpuView
     {
         public TuneCard Card;
-        public string Status, GuardNote, Outcome, RevertOwed, AfterRestart;
+        public string Status, GuardNote, Outcome, RevertOwed, AfterRestart, ErrorText;
         public bool StatusWarn, OutcomeGood, OnTrial, Proven, Busy, Edited;
         public bool ReadEnabled, ApplyEnabled, KeepEnabled, StopEnabled, ResetEnabled, EnableOffered, DisableOffered;
         public uint Clock, Steps, Temp;                         // what the three pickers show
@@ -133,7 +133,7 @@ namespace AmdgpuWddmControl
     public sealed class CpuLimitView
     {
         public TuneCard Card;
-        public string Status, Now, Limit, Default, Outcome;
+        public string Status, Now, Limit, Default, Outcome, ErrorText;
         public bool StatusWarn, OutcomeGood, OnTrial, Proven, Edited;
         public bool ReadEnabled, ApplyEnabled, KeepEnabled, StopEnabled, EnableOffered;
         public uint Temp;
@@ -350,12 +350,15 @@ namespace AmdgpuWddmControl
             v.Steps = uvEdit ?? Nearest(v.StepChoices, u.AppliedUvSteps);
             v.Temp = tempEdit ?? Nearest(v.TempChoices, u.AppliedTempC != 0 ? u.AppliedTempC : u.CapC != 0 ? u.CapC : CpuTuning.DefaultTempC);
             v.Edited = clockEdit != null || uvEdit != null || tempEdit != null;
+            uint needClock, needUv;
+            if (v.Edited && TunerPlan.CpuNeedsUndervolt(u, clockEdit, uvEdit, out needClock, out needUv))
+                v.ErrorText = Strings.T("tuner.refuse.cpu-needs-uv", needClock, needUv);
 
             if (!v.OnTrial && !v.Edited) { v.Outcome = EndText(end, true); v.OutcomeGood = end == TrialEnd.Kept; }
 
             // Read first (docs/design/tuner.md): no change before one readback of this start has answered.
             v.ReadEnabled = !v.Busy;
-            v.ApplyEnabled = v.Proven && !v.Busy && v.Edited;
+            v.ApplyEnabled = v.Proven && !v.Busy && v.Edited && v.ErrorText == null;
             v.KeepEnabled = v.OnTrial && v.Proven && !v.Busy;
             v.StopEnabled = v.OnTrial && v.Proven && !v.Busy;
             // The default cap in force is standard: a start applies it with nothing stored (docs/design/tuner.md).
@@ -374,6 +377,7 @@ namespace AmdgpuWddmControl
                 Card = c.Card, TempChoices = c.TempChoices, Temp = c.Temp, OnTrial = c.OnTrial, Proven = c.Proven,
                 Edited = tempEdit != null, EnableOffered = c.Card == TuneCard.Off && c.EnableOffered,
                 Default = Strings.T("tuner.limit.default", CpuTuning.DefaultTempC, CpuTuning.MaxTempC),
+                ErrorText = c.ErrorText,
             };
             if (c.Card == TuneCard.Off) { v.Status = Strings.T("tuner.limit.off", CpuTuning.MaxTempC); return v; }
             if (c.Card != TuneCard.Ready) { v.Status = c.Status; v.StatusWarn = c.Card == TuneCard.OnAfterRestart; return v; }
@@ -385,7 +389,7 @@ namespace AmdgpuWddmControl
             uint limit = u.AppliedTempC != 0 ? u.AppliedTempC : u.CapC;
             v.Limit = limit == 0 ? none : Strings.T(limit == CpuTuning.DefaultTempC ? "tuner.limit.in-force.default" : "tuner.temp", limit);
             v.ReadEnabled = c.ReadEnabled && !c.Proven;
-            v.ApplyEnabled = c.Proven && !c.Busy && tempEdit != null;
+            v.ApplyEnabled = c.Proven && !c.Busy && tempEdit != null && c.ErrorText == null;
             v.KeepEnabled = c.KeepEnabled;
             v.StopEnabled = c.StopEnabled;
             return v;

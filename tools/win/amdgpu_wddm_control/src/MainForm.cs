@@ -39,6 +39,7 @@ namespace AmdgpuWddmControl
         string _upgradeDone;        // the release of the upgrade-done verdict while it still holds (936 A1)
         string _lastResult;                 // the plain result of the last action, shown on the page that ran it
         string _lastResultPage;
+        string _lastResultCard;             // optional card id on multi-card pages so each card shows its own result
         bool _lastResultOk;
 
         // ---- navigation ----

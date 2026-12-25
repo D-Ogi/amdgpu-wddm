@@ -111,7 +111,7 @@ namespace AmdgpuWddmControl
             browseRow.Controls.Add(refresh);
             card.Add(browseRow);
 
-            var result = ResultLine(card.Inner);
+            var result = ResultLine(card.Inner, "rocm");
             if (result != null) card.Add(result);
             return card;
         }
@@ -131,9 +131,9 @@ namespace AmdgpuWddmControl
                     string msg = r.ExitCode == 0
                         ? RocmAttach.ParseActionResult(r.Output)
                         : Strings.T("rocm.failed", r.ExitCode);
-                    Result(msg, r.ExitCode == 0);
+                    Result(msg, r.ExitCode == 0, "rocm");
                 }
-                else Result(Strings.T("rocm.failed", -1), false);
+                else Result(Strings.T("rocm.failed", -1), false, "rocm");
                 _rocmVenvs = RocmAttach.DiscoverVenvs();
                 RefreshRocmStates();
             }, TaskScheduler.FromCurrentSynchronizationContext());
@@ -154,9 +154,9 @@ namespace AmdgpuWddmControl
                     string msg = r.ExitCode == 0
                         ? RocmAttach.ParseActionResult(r.Output)
                         : Strings.T("rocm.failed", r.ExitCode);
-                    Result(msg, r.ExitCode == 0);
+                    Result(msg, r.ExitCode == 0, "rocm");
                 }
-                else Result(Strings.T("rocm.failed", -1), false);
+                else Result(Strings.T("rocm.failed", -1), false, "rocm");
                 _rocmVenvs = RocmAttach.DiscoverVenvs();
                 RefreshRocmStates();
             }, TaskScheduler.FromCurrentSynchronizationContext());

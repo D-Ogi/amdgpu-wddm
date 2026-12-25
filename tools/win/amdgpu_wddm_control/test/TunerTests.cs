@@ -254,8 +254,9 @@ static partial class UnitTests
     static void TunerCpuModel()
     {
         Check(CpuTuning.ValidClock(CpuTuning.MaxMHz) && CpuTuning.ValidClock(CpuTuning.MinMHz), "the admitted processor clocks");
-        Check(!CpuTuning.ValidClock(CpuTuning.MaxMHz + 100), "over the highest admitted clock is refused: this application only lowers");
-        Check(!CpuTuning.ValidClock(CpuTuning.MinMHz - 100) && !CpuTuning.ValidClock(3650), "under the band and off the grid are refused");
+        Check(CpuTuning.ValidClock(CpuTuning.MinMHz + 50u) && CpuTuning.ValidClock(CpuTuning.MaxMHz - 50u), "50 MHz processor steps are admitted");
+        Check(!CpuTuning.ValidClock(CpuTuning.MaxMHz + 50), "over the highest admitted clock is refused: this application only lowers");
+        Check(!CpuTuning.ValidClock(CpuTuning.MinMHz - 50) && !CpuTuning.ValidClock(3425), "under the band and off the 50 MHz grid are refused");
         Check(CpuTuning.ValidSteps(0) && CpuTuning.ValidSteps(CpuTuning.MaxSteps) && !CpuTuning.ValidSteps(CpuTuning.MaxSteps + 1), "the undervolt steps");
         Check(CpuTuning.ValidTemp(CpuTuning.MinTempC) && CpuTuning.ValidTemp(CpuTuning.MaxTempC) && !CpuTuning.ValidTemp(84) && !CpuTuning.ValidTemp(101), "the temperature cap band");
         Check(CpuTuning.ValidCores(6) && CpuTuning.ValidCores(8) && !CpuTuning.ValidCores(7), "the two core counts");
@@ -268,7 +269,7 @@ static partial class UnitTests
         var choices = CpuTuning.ClockChoices();
         Equal(CpuTuning.MinMHz, choices[0], "the clock list starts at the lowest admitted clock");
         Equal(CpuTuning.MaxMHz, choices[choices.Length - 1], "the clock list ends at the highest admitted clock");
-        Check(Enumerable.Range(1, choices.Length - 1).All(i => choices[i] > choices[i - 1]), "the clock list is strictly ascending");
+        Check(Enumerable.Range(1, choices.Length - 1).All(i => choices[i] - choices[i - 1] == 50u), "the clock list steps by 50 MHz");
         Check(choices.All(CpuTuning.ValidClock), "every clock the window offers is one the driver takes");
         Equal("standard", CpuTuning.StepsText(0), "no undervolt reads as standard");
         Check(CpuTuning.StepsText(8).Contains("8"), "an undervolt says how deep");
