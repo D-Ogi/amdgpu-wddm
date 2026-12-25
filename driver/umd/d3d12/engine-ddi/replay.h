@@ -23,9 +23,9 @@
 // waits as long as it takes (a line every second names what it waits for), and gives up only when the worker thread no
 // longer exists.
 //
-// Priority: a worker runs at its owner thread's level. A drain that waits past its spin lifts the worker one level
-// above the waiting thread until the last such wait ends: the waiter is blocked on the worker's calls, which would
-// otherwise compete at the waiter's own level (or below) with every other thread of the process.
+// Priority: a worker runs at its owner thread's level. A drain that waits past its spin and boost delay lifts the
+// worker one level above the waiting thread until the last such wait ends: the waiter is blocked on the worker's
+// calls, which would otherwise compete at the waiter's own level (or below) with every other thread of the process.
 //
 // Ownership, the rules the code keeps:
 //   R1 Published entries are immutable; the producer writes only free space.
@@ -571,14 +571,17 @@ inline uint8_t* reserve(ReplayRing* r, size_t size) noexcept {
 }
 
 inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t size) noexcept {
-    // Fast path: cached_done is producer-owned and monotonically <= done, so end - cached_done < wake_bytes
-    // guarantees end - done < wake_bytes without an expensive locked RMW (seq_cst store) or cross-core read of
-    // done/sleeping. When end - cached_done reaches wake_bytes, refresh cached_done once; if the worker has kept up,
-    // stay on the plain release store. Only when at least wake_bytes are genuinely pending beyond done do we emit
-    // the full Dekker seq_cst store + sleeping load so a worker going to sleep cannot miss the burst.
+    // Fast path: cached_done is producer-owned and monotonically <= done, so after the first entry of a list,
+    // end - cached_done < wake_bytes guarantees end - done < wake_bytes without an expensive locked RMW (seq_cst
+    // store) or cross-core read of done/sleeping. On a list's first entry (replay_tail == 0), wake a sleeping worker
+    // immediately so lightweight command lists (< wake_bytes) overlap worker replay with recording instead of waiting
+    // until CloseCommandList. Once end - cached_done reaches wake_bytes, refresh cached_done once; if the worker has
+    // kept up, stay on the plain release store. Only on a list's first entry or when at least wake_bytes are genuinely
+    // pending beyond done do we emit the full Dekker seq_cst store + sleeping load so a worker going to sleep cannot
+    // miss the burst.
     const uint64_t wake_bytes = r->replay->wake_bytes;
-    bool check_wake = false;
-    if (end - r->cached_done >= wake_bytes) {
+    bool check_wake = (l->replay_tail.load(std::memory_order_relaxed) == 0);
+    if (!check_wake && end - r->cached_done >= wake_bytes) {
         r->cached_done = r->done.load(std::memory_order_acquire);
         check_wake = (end - r->cached_done >= wake_bytes);
     }

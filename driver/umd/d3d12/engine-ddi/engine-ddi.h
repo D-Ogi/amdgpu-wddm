@@ -545,8 +545,9 @@ HRESULT set_submission_timeline_hooks(DeviceContext* context, VkDevice vk_device
 //     stalls), one call per line without its newline, on whichever thread writes it, with no engine-ddi lock held;
 //     the same lines also go where engine-ddi's other lines go. For a process whose stderr nobody reads.
 // A worker starts at the priority of the thread whose ring it serves (and of a thread that takes the ring over); while
-// a drain waits for it past its spin, the worker runs one level above the waiting thread (at most HIGHEST, unless
-// the waiter is above that), and returns to its own level when the last such wait ends.
+// a drain stalls waiting for it past the boost delay (1 ms, rounded up to the active OS timer tick, up to 15.6 ms at
+// default resolution), the worker runs one level above the waiting thread (at most HIGHEST, unless the waiter is above
+// that), and returns to its own level when the last such wait ends.
 // enabled 0 on a context with the policy on drains every ring, stops and joins the workers and frees the rings;
 // destroy_device_context does the same before it frees the context. Call it with enabled 1 like set_retire_policy:
 // after create_device_context, before the context is used on another thread. E_INVALIDARG, with the policy held

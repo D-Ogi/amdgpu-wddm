@@ -4505,11 +4505,13 @@ int main() {
             const HANDLE worker = f.replay()->rings[0]->thread;
             created = GetThreadPriority(worker);
             parked = held(f.replay(), gate, [&] { f.close(l); }, [&] {
-                lifted = GetThreadPriority(worker);
+                // Priority lift is deferred until a drain stalls past kBoostDelayMilliseconds (1 ms).
                 Sleep(30);
+                lifted = GetThreadPriority(worker);
             });
             after = GetThreadPriority(worker);
-            // 64 ecl drains: the summary at ecl drain 64.
+            const uint64_t boosts_after_stall = f.replay()->boosts.load();
+            // 64 ecl drains: the summary at ecl drain 64. Short uncontended drains must not lift priority.
             m.engine.caller = GetCurrentThreadId();
             for (int k = 0; k < 64; ++k) {
                 f.reset(m);
@@ -4517,6 +4519,9 @@ int main() {
                 g_list.pfnCloseCommandList(m.h);
                 drain_list(const_cast<CommandListRecord*>(&m.record), Drain::Ecl);
             }
+            check(f.replay()->boosts.load() == boosts_after_stall,
+                  "priority: 64 short ecl drains added 0 priority lifts (before=%llu after=%llu)",
+                  ull(boosts_after_stall), ull(f.replay()->boosts.load()));
         }).join();
         // The second Present, at least 100 ms after the first (the 30 ms hold and the 64 drains took part of it): one
         // frame-stall line with the held drain's wait as a teardown wait and the long wait's entry. A third Present
@@ -8856,6 +8861,144 @@ int main() {
             df.off();
 #endif
         }
+    }
+
+    // 29. Wave 1 shared UMD perf: early worker wake on first list entry, zero priority-boost storm on lightweight
+    //     single-threaded lists (< 8 KiB), deferred boost still active on genuine >= 1 ms stalls, and multi-threaded
+    //     recording correctness.
+    {
+        Fixture f;
+        check(f.on(2, 256u << 10), "Wave 1 replay: policy on (2 rings, 256 KiB)");
+        ListBox& l = f.list();
+        l.engine.quiet = true;
+        l.engine.ordered = true;
+        // Prime the ring so ring 0 exists and let the worker enter WaitOnAddress (sleeping == 1).
+        f.reset(l);
+        f.draws(l, 1, 1);
+        f.close(l);
+        ReplayRing* r0 = f.replay()->rings[0];
+        const uint64_t sleep_deadline = qpc() + 2 * qpf();
+        while (!r0->sleeping.load(std::memory_order_acquire) && qpc() < sleep_deadline) Sleep(1);
+        check(r0->sleeping.load(std::memory_order_acquire) != 0 && r0->sleeps.load() >= 1,
+              "Wave 1 replay: worker entered sleep while idle (sleeps=%llu)", ull(r0->sleeps.load()));
+
+        // A single small command list (< 2 KiB) must wake the sleeping worker on its FIRST entry, before Close.
+        const uint64_t wakes_before = r0->wakes.load();
+        const uint64_t entries_before = r0->worker_entries.load();
+        f.reset(l);
+        f.draws(l, 2, 1); // 1 entry (~48 bytes, far below 8 KiB)
+        const uint64_t wake_deadline = qpc() + 2 * qpf();
+        while (r0->worker_entries.load(std::memory_order_acquire) == entries_before && qpc() < wake_deadline)
+            YieldProcessor();
+        check(r0->wakes.load() > wakes_before && r0->worker_entries.load() > entries_before,
+              "Wave 1 replay: first entry of a list woke sleeping worker before Close (wakes=%llu->%llu entries=%llu->%llu)",
+              ull(wakes_before), ull(r0->wakes.load()), ull(entries_before), ull(r0->worker_entries.load()));
+        f.close(l);
+
+        // 32 lightweight single-threaded frames (~40 draws each, < 6 KiB/frame, matching nagi_bench scale) with
+        // realistic inter-frame idle gaps so the worker sleeps between frames: 0 priority lifts and 0 asleep waits.
+        const uint64_t boosts_before = f.replay()->boosts.load();
+        const uint64_t asleep_before = f.replay()->asleep_waits.load();
+        const uint64_t ecl_qpc_before = f.replay()->drains[static_cast<size_t>(Drain::Ecl)].qpc.load();
+        UINT next_v = 3;
+        for (int frame = 0; frame < 32; ++frame) {
+            f.reset(l);
+            f.draws(l, next_v, 40);
+            next_v += 40;
+            g_list.pfnCloseCommandList(l.h);
+            drain_list(&l.record, Drain::Ecl);
+            if ((frame & 3) == 3) Sleep(1); // let worker sleep periodically between frames
+        }
+        const uint64_t ecl_qpc = f.replay()->drains[static_cast<size_t>(Drain::Ecl)].qpc.load() - ecl_qpc_before;
+        const double ecl_avg_us = 1e6 * static_cast<double>(ecl_qpc) / static_cast<double>(qpf()) / 32.0;
+        check(f.replay()->boosts.load() == boosts_before && f.replay()->asleep_waits.load() == asleep_before &&
+                  l.engine.disorder.load() == 0 && l.engine.crossed.load() == 0 && l.engine.unexpected.load() == 0,
+              "Wave 1 replay: 32 lightweight frames had 0 boosts (%llu), 0 asleep waits (%llu), avg ECL wait %.1f us, "
+              "0 disorder/crossed",
+              ull(f.replay()->boosts.load() - boosts_before),
+              ull(f.replay()->asleep_waits.load() - asleep_before), ecl_avg_us);
+
+        // Multi-threaded recording across 2 threads remains exact and race-free with 0 priority boosts.
+        ListBox& l2 = f.list();
+        l2.engine.quiet = true;
+        l2.engine.ordered = true;
+        PoolBox pool2{};
+        f.make_pool(pool2);
+        const uint64_t mt_boosts_before = f.replay()->boosts.load();
+        std::thread t2([&] {
+            UINT v = 1;
+            for (int iter = 0; iter < 8; ++iter) {
+                f.reset(l2, &pool2);
+                f.draws(l2, v, 100);
+                v += 100;
+                g_list.pfnCloseCommandList(l2.h);
+                drain_list(&l2.record, Drain::Ecl);
+            }
+        });
+        for (int iter = 0; iter < 8; ++iter) {
+            f.reset(l);
+            f.draws(l, next_v, 100);
+            next_v += 100;
+            g_list.pfnCloseCommandList(l.h);
+            drain_list(&l.record, Drain::Ecl);
+        }
+        t2.join();
+        check(f.replay()->count.load() == 2 && f.replay()->boosts.load() == mt_boosts_before &&
+                  l.engine.disorder.load() == 0 && l2.engine.disorder.load() == 0 &&
+                  l.engine.crossed.load() == 0 && l2.engine.crossed.load() == 0 &&
+                  l2.engine.next_vertex == 801,
+              "Wave 1 replay: multi-threaded 2-ring recording intact (rings=%u boosts=%llu l2_next=%u)",
+              f.replay()->count.load(), ull(f.replay()->boosts.load() - mt_boosts_before), l2.engine.next_vertex);
+
+        // Adaptive yield_window decay + 64-sleep full-yield re-probe: drive ring 0 through > 64 sleep cycles
+        // cleanly, then verify a follow-up burst completes with 0 boosts, 0 disorder, and 0 crossed calls.
+        const uint64_t sleeps_start = r0->sleeps.load();
+        const uint64_t probe_boosts = f.replay()->boosts.load();
+        for (int s = 0; s < 66; ++s) {
+            const uint64_t target_sleeps = r0->sleeps.load() + 1;
+            f.reset(l);
+            f.draws(l, next_v++, 1);
+            g_list.pfnCloseCommandList(l.h);
+            drain_list(&l.record, Drain::Ecl);
+            const uint64_t deadline = qpc() + 2 * qpf();
+            while (r0->sleeps.load(std::memory_order_acquire) < target_sleeps && qpc() < deadline)
+                YieldProcessor();
+        }
+        const uint64_t sleeps_delta = r0->sleeps.load() - sleeps_start;
+        // Follow-up burst after the 64-sleep probe.
+        f.reset(l);
+        f.draws(l, next_v, 16);
+        next_v += 16;
+        g_list.pfnCloseCommandList(l.h);
+        drain_list(&l.record, Drain::Ecl);
+        check(sleeps_delta >= 66 && f.replay()->boosts.load() == probe_boosts &&
+                  l.engine.disorder.load() == 0 && l.engine.crossed.load() == 0,
+              "Wave 1 replay: adaptive yield decay + 64-sleep full re-probe clean (sleeps_delta=%llu boosts=%llu)",
+              ull(sleeps_delta), ull(f.replay()->boosts.load() - probe_boosts));
+        f.off();
+    }
+
+    // 30. Wave 1 audit M1: long-wait worker_cpu_ms captures cycles from slow-wait entry (including pre-boost window)
+    //     for CPU-bound worker entries, whether or not priority boost engaged.
+    {
+        Fixture f;
+        check(f.on(1, 256u << 10, true), "Wave 1 M1: policy on with log hook");
+        ListBox& l = f.list();
+        l.engine.quiet = true;
+        l.engine.delay_ns = 15000000; // 15 ms x 2 calls (Draw + Close) = 30 ms of worker CPU burn -> >= 20 ms long wait
+        f.reset(l);
+        f.draws(l, 1, 1);
+        g_list.pfnCloseCommandList(l.h);
+        drain_list(&l.record, Drain::Ecl);
+        l.engine.delay_ns = 0;
+        const std::string lw = f.line("replay long-wait: ", {"kind=ecl"});
+        double cpu_ms = -1.0;
+        const size_t at = lw.find(" worker_cpu_ms=");
+        if (at != std::string::npos) cpu_ms = std::atof(lw.c_str() + at + 15);
+        check(!lw.empty() && cpu_ms >= 10.0,
+              "Wave 1 M1: long-wait line reports pre-boost + post-boost worker_cpu_ms (%.1f ms): %s",
+              cpu_ms, lw.substr(0, 200).c_str());
+        f.off();
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

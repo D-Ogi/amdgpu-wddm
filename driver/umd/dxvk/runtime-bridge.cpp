@@ -32,6 +32,7 @@
 #include "runtime-bridge.h"
 #include "ddi-error-policy.h"
 #include "diagnostics.h"
+#include "thread-wait-event.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -768,14 +769,16 @@ HRESULT wait_present_value(HostBridge &bridge, UINT64 value)
    // BD-065: the Present shadow waits for a Present two frames back, normally retired already.
    if (s->present_cpu && *(const volatile UINT64 *)s->present_cpu>=value) return Bc250HostStatus(s);
    if (!device->domain.entered() || !device->KTCallbacks.pfnWaitForSynchronizationObjectFromCpuCb) return E_INVALIDARG;
-   HANDLE event=CreateEventW(NULL,FALSE,FALSE,NULL);
-   if (!event) return HRESULT_FROM_WIN32(GetLastError());
+   ScopedWaitEvent event;
+   if (!event.handle()) return HRESULT_FROM_WIN32(GetLastError());
    D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait={};
    wait.ObjectCount=1; wait.ObjectHandleArray=&s->present_sync; wait.FenceValueArray=&value;
-   wait.hAsyncEvent=event;
+   wait.hAsyncEvent=event.handle();
    HRESULT hr=device->KTCallbacks.pfnWaitForSynchronizationObjectFromCpuCb(device->hDevice,&wait);
-   if (SUCCEEDED(hr) && WaitForSingleObject(event,10000)!=WAIT_OBJECT_0) hr=DXGI_ERROR_DEVICE_HUNG;
-   CloseHandle(event);
+   if (SUCCEEDED(hr)) {
+      if (WaitForSingleObject(event.handle(),10000)==WAIT_OBJECT_0) event.mark_reusable();
+      else hr=DXGI_ERROR_DEVICE_HUNG;
+   }
    if (Bc250DeviceLostResult(hr)) return Bc250HostLost(s,"present fence wait",~0u,hr);
    return SUCCEEDED(hr) ? Bc250HostStatus(s) : hr;
 }

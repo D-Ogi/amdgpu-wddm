@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "runtime-surface-allocation.h"
 #include "runtime-surface-format.h"
+#include "thread-wait-event.h"
 #include "../../contract/bc250_hosted_va.h"
 #include "../../contract/bc250_shared_resource_alloc.h"
 #include <cstring>
@@ -197,22 +198,25 @@ HRESULT wait_paging_fence(RuntimeDevice &device,const SurfacePagingQueue &queue,
     HRESULT hr=paging_fence_status(queue,fence);
     if (hr!=S_FALSE) return hr;
     if (!queue.sync || !device.KTCallbacks.pfnWaitForSynchronizationObjectFromCpuCb) return E_NOTIMPL;
-    HANDLE event=CreateEventW(nullptr,FALSE,FALSE,nullptr);
-    if (!event) return HRESULT_FROM_WIN32(GetLastError());
+    ScopedWaitEvent event;
+    if (!event.handle()) return HRESULT_FROM_WIN32(GetLastError());
     D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU wait{};
-    wait.ObjectCount=1; wait.ObjectHandleArray=&queue.sync; wait.FenceValueArray=&fence; wait.hAsyncEvent=event;
+    wait.ObjectCount=1; wait.ObjectHandleArray=&queue.sync; wait.FenceValueArray=&fence; wait.hAsyncEvent=event.handle();
     hr=device.KTCallbacks.pfnWaitForSynchronizationObjectFromCpuCb(device.hDevice,&wait);
     if (SUCCEEDED(hr)) {
-        DWORD result=WaitForSingleObject(event,timeoutMs);
+        DWORD result=WaitForSingleObject(event.handle(),timeoutMs);
         if (result==WAIT_OBJECT_0 || result==WAIT_TIMEOUT) {
             // Completion can race the timeout. Conversely an event alone does
             // not establish completion. Recheck the monitored fence itself.
             hr=paging_fence_status(queue,fence);
             if (hr==S_FALSE) { MemoryBarrier(); hr=paging_fence_status(queue,fence); }
+            // Only cache the event when WAIT_OBJECT_0 coincided with confirmed fence progress or loss
+            // (no lingering kernel wait packet on a still-pending fence).
+            if (result==WAIT_OBJECT_0 && hr!=S_FALSE) event.mark_reusable();
             if (hr==S_FALSE) hr=D3DDDIERR_DEVICEREMOVED;
         } else hr=HRESULT_FROM_WIN32(GetLastError());
     }
-    CloseHandle(event); return hr;
+    return hr;
 }
 HRESULT wait_surface_paging(RuntimeDevice &device,const SurfacePagingQueue &queue,const SurfaceGpuMapping &mapping,DWORD timeoutMs) {
     if (!mapping.address) return E_INVALIDARG;

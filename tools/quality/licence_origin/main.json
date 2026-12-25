@@ -11277,6 +11277,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/dxvk/thread-wait-event.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/dxvk/umd-entry-test.cpp": {
    "state": "tracked",
    "class": "ours",

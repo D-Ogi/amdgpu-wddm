@@ -35,7 +35,10 @@ constexpr uint32_t kSpinMicroseconds = 20;      // the worker spins this long fo
 // the wake cost of a burst that follows within the window and gives back most of that processor time.
 constexpr uint32_t kYieldMicroseconds = 100;
 constexpr DWORD kSleepMilliseconds = 100;       // a sleeping worker looks again at least this often
-constexpr uint32_t kWakeKilobytes = 8;          // pending entries that wake a sleeping worker (about 80 calls)
+constexpr uint32_t kWakeKilobytes = 2;          // mid-list pending entries that wake a sleeping worker (about 20 calls)
+// Defer SetThreadPriority until a drain genuinely stalls past this threshold. The first CV wait slice is 1 ms, which
+// rounds up to the active Windows timer tick (up to ~15.6 ms when the process has not raised timer resolution).
+constexpr uint32_t kBoostDelayMilliseconds = 1;
 constexpr uint32_t kLongWaitMilliseconds = 20;  // a ring wait this long gets a line of its own
 constexpr uint64_t kLongWaitLines = 4096;       // that many lines, then one at every power of two
 constexpr uint32_t kFrameStallMilliseconds = 100;   // a frame this long since the device's previous Present gets a line
@@ -210,6 +213,10 @@ void APIENTRY worker_body(void* ring) {
     void* const tag_ctx = ctx ? ctx->alloc_tag_ctx : nullptr;
     const uint64_t spin = r->replay->spin_ticks;
     const uint64_t yield = r->replay->yield_ticks;
+    // Adaptive yield backoff: full yield window while inter-burst gaps actually land in (spin, spin + yield],
+    // decaying to zero on consecutive sleeps so single-list/VSync frames do not burn APU TDP yielding into sleep.
+    uint64_t yield_window = yield;
+    uint64_t consecutive_sleeps = 0;
     WorkerStats* const stats = r->stats;
     uint64_t mark = stats ? __rdtsc() : 0;
     uint64_t pos = r->done.load(std::memory_order_relaxed);
@@ -261,15 +268,24 @@ void APIENTRY worker_body(void* ring) {
         const bool spun = spin_for_work(r, pos, spin);
         account(stats, &WorkerStats::spin, mark);
         if (spun) continue;
-        const bool yielded = yield_for_work(r, pos, yield);
-        account(stats, &WorkerStats::yield, mark);
-        if (yielded) continue;
+        if (yield_window) {
+            const bool yielded = yield_for_work(r, pos, yield_window);
+            account(stats, &WorkerStats::yield, mark);
+            if (yielded) {
+                consecutive_sleeps = 0;
+                yield_window = yield;
+                continue;
+            }
+            yield_window >>= 1;
+        }
         // Sleep on the futex word. A waker exchanges it to 0 first, so a wake that comes before WaitOnAddress makes
         // it return at once; the read-modify-write of published orders this check after the store of sleeping.
         r->sleeping.store(1, std::memory_order_seq_cst);
         if (r->published.fetch_add(0, std::memory_order_seq_cst) == pos && !r->stop.load(std::memory_order_seq_cst)) {
             uint32_t asleep = 1;
             bump(r->sleeps);
+            ++consecutive_sleeps;
+            if (yield && (consecutive_sleeps & 63u) == 0) yield_window = yield;
             WaitOnAddress(&r->sleeping, &asleep, sizeof(asleep), kSleepMilliseconds);
         }
         r->sleeping.store(0, std::memory_order_relaxed);
@@ -360,28 +376,40 @@ bool wait_until(ReplayRing* r, uint64_t target, Drain kind, uint64_t* ticks) noe
         }
         if (!(n & 15) && qpc() - start > 2 * rp->spin_ticks) break;
     }
-    // Past the spin: the waiter is blocked on the worker, which runs above it until the wait ends (boost_begin).
+    // Past the spin: sleep on the ring's CV without lifting priority immediately. Sub-millisecond waits finish on
+    // notify() with zero SetThreadPriority / GetThreadPriority syscalls; only a drain that stays blocked past
+    // kBoostDelayMilliseconds lifts the worker above the waiter (boost_begin). Sample worker cycles once on entry to
+    // the slow path so long_wait_line reports accurate worker_cpu_ms across [start, end] whether boosted or not.
     WaitStart w{start, r->done.load(std::memory_order_relaxed), r->worker_entries.load(std::memory_order_relaxed),
-                r->wakes.load(std::memory_order_relaxed), 0, GetThreadPriority(GetCurrentThread()), asleep};
+                r->wakes.load(std::memory_order_relaxed), 0, THREAD_PRIORITY_ERROR_RETURN, asleep};
     QueryThreadCycleTime(r->thread, &w.cycles);
     if (asleep && w.done < target) rp->asleep_waits.fetch_add(1, std::memory_order_relaxed);
+    const uint64_t boost_at = start + rp->qpf * kBoostDelayMilliseconds / 1000;
     uint64_t line = start + rp->qpf;
     AcquireSRWLockExclusive(&r->lock);
-    boost_begin(r, w.waiter);
-    const int base = r->base_priority, lifted = r->applied_priority;
+    bool boosted = false;
+    int base = r->base_priority, lifted = r->applied_priority;
     WaitStuck stuck{0, nullptr};
     uint64_t seen = w.entries, since = start;   // the worker's finished entries, and since when that count stands
     for (;;) {
         if (target < r->next_wake.load(std::memory_order_relaxed)) r->next_wake.store(target, std::memory_order_seq_cst);
         if (r->done.load(std::memory_order_seq_cst) >= target) break;
         replay_wake(r);
-        SleepConditionVariableSRW(&r->cv, &r->lock, 2, 0);
+        SleepConditionVariableSRW(&r->cv, &r->lock, boosted ? 2 : 1, 0);
         const uint64_t now = qpc(), finished = r->worker_entries.load(std::memory_order_relaxed);
         if (finished != seen) {
             seen = finished;
             since = now;
         } else if (now - since > stuck.ticks) {
             stuck = {now - since, r->running.load(std::memory_order_relaxed)};
+        }
+        if (r->done.load(std::memory_order_seq_cst) >= target) break;
+        if (!boosted && now >= boost_at) {
+            w.waiter = GetThreadPriority(GetCurrentThread());
+            boost_begin(r, w.waiter);
+            boosted = true;
+            base = r->base_priority;
+            lifted = r->applied_priority;
         }
         if (now < line) continue;
         ReleaseSRWLockExclusive(&r->lock);          // never log with the lock held
@@ -391,14 +419,17 @@ bool wait_until(ReplayRing* r, uint64_t target, Drain kind, uint64_t* ticks) noe
         AcquireSRWLockExclusive(&r->lock);
         if (gone) break;
     }
-    boost_end(r);
+    if (boosted) boost_end(r);
     if (stuck.ticks > r->stuck_longest) {
         r->stuck_longest = stuck.ticks;
         r->stuck_run = stuck.run;
     }
     ReleaseSRWLockExclusive(&r->lock);
     *ticks = qpc() - start;
-    if (*ticks >= rp->qpf * kLongWaitMilliseconds / 1000) long_wait_line(r, target, kind, w, *ticks, base, lifted, stuck);
+    if (*ticks >= rp->qpf * kLongWaitMilliseconds / 1000) {
+        if (w.waiter == THREAD_PRIORITY_ERROR_RETURN) w.waiter = GetThreadPriority(GetCurrentThread());
+        long_wait_line(r, target, kind, w, *ticks, base, lifted, stuck);
+    }
     return true;
 }
 
@@ -983,10 +1014,11 @@ HRESULT set_replay_policy(DeviceContext* c, const ReplayPolicy* policy) noexcept
     rp->qpc0 = qpc();
     rp->tsc0 = __rdtsc();
     c->replay = rp;
-    replay_log(rp, "replay policy: on, up to %u rings of %u KiB, worker spin %u us, yield %u us (%s), wake at %u KiB "
-               "pending, workers at their owner's level and lifted above a waiting drain, long waits from %u ms, "
-               "summaries every %u s (qpc %llu, qpf %llu)", policy->rings, policy->ring_bytes >> 10, spin_us,
-               yield_us, windows, kWakeKilobytes, kLongWaitMilliseconds, kSummarySeconds,
+    replay_log(rp, "replay policy: on, up to %u rings of %u KiB, worker spin %u us, yield %u us (%s), wake on list "
+               "start or %u KiB pending, workers at their owner's level and lifted after >= %u ms stall (rounded up "
+               "to OS timer tick), long waits from %u ms, summaries every %u s (qpc %llu, qpf %llu)",
+               policy->rings, policy->ring_bytes >> 10, spin_us, yield_us, windows, kWakeKilobytes,
+               kBoostDelayMilliseconds, kLongWaitMilliseconds, kSummarySeconds,
                static_cast<unsigned long long>(rp->qpc0), static_cast<unsigned long long>(rp->qpf));
     return S_OK;
 }

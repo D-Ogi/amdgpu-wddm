@@ -1,6 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "runtime-surface-allocation.h"
+#include "thread-wait-event.h"
 #include "../../contract/bc250_hosted_va.h"
 #include "runtime-surface-format.h"
 #include "../../kmd/surface_resource_private.h"
@@ -51,9 +52,10 @@ HRESULT APIENTRY freeVa(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *f) {
 }
 }
 namespace {
-unsigned cpuWaits=0; int waitMode=0;
+unsigned cpuWaits=0; int waitMode=0; HANDLE lastWaitEvent=nullptr;
 HRESULT APIENTRY waitPaging(HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMCPU *w) {
     ++cpuWaits; check(w->ObjectCount==1 && *w->ObjectHandleArray==8 && *w->FenceValueArray==9 && w->hAsyncEvent);
+    lastWaitEvent=w->hAsyncEvent;
     if (waitMode==3) return E_OUTOFMEMORY;
     if (waitMode==0 || waitMode==4) pagingCpu=9;
     if (waitMode==5) pagingCpu=UINT64_MAX;
@@ -115,12 +117,36 @@ int main() {
     waitMode=2; check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED);
     waitMode=3; check(wait_surface_paging(device,queue,mapping,0)==E_OUTOFMEMORY);
     waitMode=0; check(wait_surface_paging(device,queue,mapping,0)==S_OK && pagingCpu==9 && cpuWaits==4);
-    check(wait_surface_paging(device,queue,mapping,0)==S_OK && cpuWaits==4);
-    check(wait_surface_paging(device,queue,mapping,10001)==E_INVALIDARG && cpuWaits==4);
+    const HANDLE cachedPagingEvent=lastWaitEvent;
+    check(cachedPagingEvent!=nullptr);
+    pagingCpu=5;
+    check(wait_surface_paging(device,queue,mapping,0)==S_OK && pagingCpu==9 && cpuWaits==5 &&
+          lastWaitEvent==cachedPagingEvent);
+    check(wait_surface_paging(device,queue,mapping,0)==S_OK && cpuWaits==5);
+    check(wait_surface_paging(device,queue,mapping,10001)==E_INVALIDARG && cpuWaits==5);
     pagingCpu=5; waitMode=4;
-    check(wait_surface_paging(device,queue,mapping,0)==S_OK && pagingCpu==9 && cpuWaits==5);
+    check(wait_surface_paging(device,queue,mapping,0)==S_OK && pagingCpu==9 && cpuWaits==6);
     pagingCpu=5; waitMode=5;
-    check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED && cpuWaits==6);
+    check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED && cpuWaits==7);
+    // L1/L3: waitMode=1 (WAIT_OBJECT_0 with pagingCpu still S_FALSE) and waitMode=2 (WAIT_TIMEOUT) must discard
+    // the event instead of caching it (no handle leak and no reuse of an unconfirmed wait handle).
+    {
+        DWORD hBefore=0, hAfter=0;
+        check(GetProcessHandleCount(GetCurrentProcess(),&hBefore)!=FALSE);
+        for (int i=0;i<8;++i) {
+            pagingCpu=5; waitMode=1;
+            check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED);
+            pagingCpu=5; waitMode=2;
+            check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED);
+        }
+        check(GetProcessHandleCount(GetCurrentProcess(),&hAfter)!=FALSE);
+        check(hAfter<=hBefore);
+        // Nested ScopedWaitEvent on the same thread allocates a distinct second handle without leaking.
+        ScopedWaitEvent outer;
+        ScopedWaitEvent inner;
+        check(outer.handle()!=nullptr && inner.handle()!=nullptr && outer.handle()!=inner.handle());
+        outer.mark_reusable();
+    }
     pagingCpu=9; rejectUnmap=true;
     check(unmap_runtime_surface(device,queue,mapping)==E_FAIL && mapping.address==BC250_HOSTED_VA_MIN);
     rejectUnmap=false; check(unmap_runtime_surface(device,queue,mapping)==S_OK && !mapping.address);
