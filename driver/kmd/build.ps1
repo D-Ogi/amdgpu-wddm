@@ -372,7 +372,7 @@ if ($PhoenixPackage) {
     $defaultsBlock = $defaultsMatch.Value.TrimEnd()
     $verStamp = if ($PackageVersion) { $PackageVersion -replace '-.*$', '' } else { '0.7.216.125' }
     $labVer = if ($verStamp -match '^(\d+)\.(\d+\.\d+\.\d+)$') { "40.$($Matches[2])" } else { '40.7.216.125' }
-    $dateStr = (Get-Date).ToString('MM/dd/yyyy')
+    $dateStr = (Get-Date).ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
     $phxInf = $phxInfSrc
     $phxInf = [regex]::Replace($phxInf, '(?m)^DriverVer\s*=.*$', "DriverVer   = $dateStr,$labVer")
     $phxInf = [regex]::Replace($phxInf, '(?m)^PackageProductVersion\s*=.*$', "PackageProductVersion = `"$verStamp`"")
