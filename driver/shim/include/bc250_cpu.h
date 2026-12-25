@@ -171,8 +171,8 @@ enum bc250_cpu_error bc250_cpu_settings_check_ex(const struct bc250_cpu_settings
 /* The predicted voltage must never transiently exceed the ceiling (REPORTED, and the reference implementation's
  * own rule), so every step that lowers the voltage goes before every step that raises it, and each of the two
  * controls is judged on its own:
- *   lowers the voltage   a deeper undervolt; a lower clock limit, the first limit of all included
- *   raises it            a shallower undervolt; a higher clock limit
+ *   lowers the voltage   a deeper undervolt; a lower clock limit, including a first limit at or below BC250_CPU_MAX_MHZ
+ *   raises it            a shallower undervolt; a higher clock limit, including a first limit above BC250_CPU_MAX_MHZ
  * A deeper undervolt with a higher limit therefore sends the undervolt first, and the usual way back - a lower
  * clock with less undervolt - sends the clock first. The temperature cap is its own step: a lowering (more
  * protection) goes first of all, a raise (less protection) last of all. Every step is one message,

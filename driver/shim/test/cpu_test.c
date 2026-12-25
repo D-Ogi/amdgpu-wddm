@@ -413,11 +413,28 @@ static void test_plan(void)
 	/* A tightened cap cools, a deeper undervolt cools, a higher clock does not. */
 	CHECK(p.step[0].cools == 1u && p.step[1].cools == 1u && p.step[2].cools == 0u);
 
-	/* From nothing applied at all: the first clock limit is a lowering of the firmware's own ceiling. */
+	/* From nothing applied at all: a first clock limit at or below stock lowers the firmware's own ceiling,
+	 * whereas a first clock limit above stock (OC tier or lab) raises it and must send the undervolt first with
+	 * cools=0 on the clock raise so the hot gate and intermediate voltage readback both protect the raise. */
 	from = set(0, 0, 0);
 	to = set(3200u, 0, 0);
 	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[0].cools == 1u);
+	to = set(BC250_CPU_MAX_MHZ, 0, 0);
+	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[0].cools == 1u);
+	to = set(3800u, 20u, 0);
+	CHECK(bc250_cpu_plan_tier(&from, &to, 0, BC250_OC_TIER_AIR, &p) == BC250_CPU_OK);
+	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
+	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == 3800u && p.step[1].cools == 0u);
+	to = set(4100u, 40u, 0);
+	CHECK(bc250_cpu_plan_tier(&from, &to, 0, BC250_OC_TIER_AIO, &p) == BC250_CPU_OK);
+	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
+	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == 4100u && p.step[1].cools == 0u);
+	to = set(BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS, 0);
+	CHECK(bc250_cpu_plan(&from, &to, 1, &p) == BC250_CPU_OK);
+	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
+	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == BC250_CPU_MAX_MHZ_LAB && p.step[1].cools == 0u);
 	/* A looser cap is less protection and does not cool. */
 	from = set(0, 0, 90u);
 	to = set(0, 0, 95u);

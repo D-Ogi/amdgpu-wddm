@@ -252,13 +252,15 @@ enum bc250_cpu_error bc250_cpu_plan_ex(const struct bc250_cpu_settings *from, co
 		add_step(plan, BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_CAP_C, want.temp_c, BC250_CPU_STEP_TEMP, 1u);
 	/* The direction rule: the predicted voltage must never transiently exceed the ceiling, so every step that
 	 * lowers the voltage goes before every step that raises it. A deeper undervolt lowers it; so does a lower
-	 * clock limit, including the first limit of all, which is a lowering of the firmware's own ceiling. A
-	 * shallower undervolt and a higher limit raise it. Each of the two controls is judged on its own, because one
-	 * request can lower one and raise the other (a lower clock with less undervolt is the usual way back), and a
-	 * single flag for both would then send the raising step first. Of the two raising steps the undervolt's
-	 * goes first: a higher clock over a deeper undervolt is the combination that stretches. */
+	 * clock limit, including a first limit at or below the stock ceiling BC250_CPU_MAX_MHZ (a first limit above
+	 * stock under an overclock tier or lab mode raises the clock above the firmware's own boost and must wait for
+	 * the undervolt first). A shallower undervolt and a higher limit raise it. Each of the two controls is judged
+	 * on its own, because one request can lower one and raise the other (a lower clock with less undervolt is the
+	 * usual way back), and a single flag for both would then send the raising step first. Of the two raising steps
+	 * the undervolt's goes first: a higher clock over a deeper undervolt is the combination that stretches. */
 	deeper = uvChange && want.uv_steps > (from->uv_given ? from->uv_steps : 0u);
-	lower = clockChange && (!from->max_given || want.max_mhz < from->max_mhz);
+	lower = clockChange && (from->max_given ? want.max_mhz < from->max_mhz
+						: want.max_mhz <= BC250_CPU_MAX_MHZ);
 	/* A clock limit that comes down goes first of the two: it lowers the voltage the firmware chooses, and
 	 * after it the undervolt may go either way. Otherwise the undervolt goes first, deeper or shallower, so
 	 * that a higher clock never goes out over an undervolt deeper than the one in force at the lower clock
