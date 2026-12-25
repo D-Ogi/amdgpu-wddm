@@ -952,6 +952,11 @@ ULONG GuardLabAllocLogMiB(void);
 // Lab flavour only (access_record.h): LabAccessRecord (REG_DWORD under Parameters, read only in DriverEntry), 1 = each
 // PnP entry leaves a file with its hardware accesses, or a line in the log that says why there is none.
 void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+// Lab Phoenix KMD non-catalog gate: LabPhoenixWddm (REG_DWORD under Parameters or Parameters\DefaultsV2).
+// 1 enables live WDDM 2.9 runtime start on Phoenix; 0 / absent keeps M4 planned-stop proof.
+void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject);
+#endif
 // Keep the final result of a recorded Start with its file status, including when KeepLog is off.
 void GuardLogKeepRecording(void);
 // Lab flavour only: one file <Kind>-<UTC>-<Entry>.bin in the Logs folder of the driver, the header and then the body.
@@ -996,6 +1001,8 @@ ULONG GuardLabQueueReset(void);
 // (cpu_view_policy.h Bc250CpuViewOnDemandAllowed). Always TRUE in the release flavour; in the lab flavour FALSE only with
 // LabCpuVisibleOnDemand 0. Any IRQL: a value fixed at DriverEntry.
 BOOLEAN GuardCpuVisibleOnDemand(void);
+// Non-catalog lab Phoenix WDDM 2.9 runtime gate (guard.c): TRUE only in lab Phoenix builds when LabPhoenixWddm == 1.
+BOOLEAN GuardLabPhoenixWddm(void);
 // BD-114: a REG_DWORD under Windows' own HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers, read only. The
 // one value this driver reads there is TdrDelay, the OS's own timeout budget, which our private submit watchdog
 // must never undercut (submit_watchdog.h). Read-only: nothing in this driver writes that key - the installer
@@ -1941,6 +1948,15 @@ NTSTATUS WddmResumeRetained(_Inout_ BC250_DEVICE* Device);
 // work, which only the adapter reset after D0 ends. PASSIVE_LEVEL.
 void WddmPauseForPowerLoss(_Inout_ BC250_DEVICE* Device);
 void WddmDpc(_Inout_ BC250_DEVICE* Device);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+void WddmRecordPhoenixCompletion(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT FenceId, BOOLEAN QueueReportDpc);
+void WddmPhoenixFailSubmission(_Inout_ BC250_DEVICE *Device, UINT FenceId, UINT Node);
+void WddmReportPhoenixNodeFault(_Inout_ BC250_DEVICE *Device, ULONG NodeMask, _In_z_ const char *Why);
+BOOLEAN WddmPhoenixResetBegin(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal);
+BOOLEAN WddmPhoenixResetCommit(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal, UINT CandidateAbortedFence,
+                               BOOLEAN HasCandidate, _Out_ UINT *OutLastAbortedFenceId);
+void WddmPhoenixResetAbort(_Inout_ BC250_DEVICE *Device, UINT NodeOrdinal);
+#endif
 void WddmGpuFencesFromDpc(_Inout_ BC250_DEVICE* Device); // Wave 7A: poll all 3 rings inside Bc250DpcRoutine without queueing ReportDpc
 // ADR 0011 point 3 step 3 (0.7.24): the hardware vsync's own DPC-side report - CRTC_VSYNC once per DPC run that
 // found at least one VUPDATE_NO_LOCK event acknowledged (Device->DcnVsyncAcked).
@@ -1987,6 +2003,11 @@ BOOLEAN VidMmTranslatePagingAccessSpan(_In_ const BC250_DEVICE* Device, ULONGLON
                                        _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System, _Out_ ULONGLONG* SpanBytes);
 BOOLEAN VidMmTranslatePaging(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);
 NTSTATUS VidMmUpdatePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE *Device, _In_ const DXGKARG_BUILDPAGINGBUFFER *Args);
+NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE *Device, _In_ ULONGLONG OffsetInBytes, _In_ ULONGLONG SizeInBytes, _In_ ULONG FillPattern);
+void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Context);
+#endif
 LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device);
 LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device);
 void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root);
@@ -2041,5 +2062,13 @@ DXGKDDI_STOP_DEVICE_AND_RELEASE_POST_DISPLAY_OWNERSHIP AccessStopDeviceAndReleas
      (void)((Table).DxgkDdiStopDeviceAndReleasePostDisplayOwnership = AccessStopDeviceAndReleasePostDisplayOwnership))
 #else
 #define ACCESS_HOOK_ENTRIES(Table) ((void)0)
+#endif
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
+NTSTATUS PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device, _Out_ ULONGLONG *OutTsc);
+BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixKmdIsResponsive(_In_ const BC250_DEVICE *Device);
+void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled);
 #endif
 #include "access_hook.h"        // the last include: behind it each access function goes through the recorder

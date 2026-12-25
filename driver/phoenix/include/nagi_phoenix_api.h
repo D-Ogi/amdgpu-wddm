@@ -483,6 +483,7 @@ int      nagi_phx_addr_gmc_sw_fini(NagiPhxAdapter *adapter);
 int      nagi_phx_addr_flush_hdp_device(NagiPhxAdapter *adapter);
 int      nagi_phx_addr_flush_hdp_direct(NagiPhxAdapter *adapter);
 int      nagi_phx_addr_alloc_vm_inv_eng(NagiPhxAdapter *adapter, uint32_t vmhub, uint32_t *out_eng);
+int      nagi_phx_addr_free_vm_inv_eng(NagiPhxAdapter *adapter, uint32_t vmhub, uint32_t eng);
 int      nagi_phx_addr_alloc_vmid(NagiPhxAdapter *adapter, uint32_t *out_vmid);
 int      nagi_phx_addr_free_vmid(NagiPhxAdapter *adapter, uint32_t vmid);
 int      nagi_phx_addr_flush_gpu_tlb(NagiPhxAdapter *adapter, uint32_t vmid, uint32_t vmhub, uint32_t eng);
@@ -555,6 +556,12 @@ typedef struct NagiPhxGfxConfig {
     uint32_t gfx_num_fences_mask;
     uint32_t compute_num_fences_mask;
     uint32_t mes_num_fences_mask;
+    /* Live GC 11.0.1 / SMU 13.0.4 hardware telemetry (populated after order_start). */
+    uint32_t cu_bitmap[4][4];
+    uint32_t enabled_rb_pipes_mask;
+    uint32_t tcc_disabled_mask;
+    uint32_t conformant_trunc_coord;
+    uint32_t smc_fw_version;
 } NagiPhxGfxConfig;
 
 /* M5 Indirect Buffer descriptor (plain C). */
@@ -581,8 +588,26 @@ typedef struct NagiPhxIrqDrainStats {
     uint64_t last_sdma_trap_ts;
 } NagiPhxIrqDrainStats;
 
+/* M5 queue & IH pure-memory diagnostic snapshot (plain C, DIRQL-safe, 0 GC MMIO). */
+typedef struct NagiPhxQueueDiag {
+    uint64_t rptr;
+    uint64_t wptr;
+    uint32_t completed_seq;
+    uint32_t submitted_seq;
+    uint32_t eop_irq_count;
+    uint32_t cp_fault_count;
+    uint32_t vm_fault_count;
+    uint32_t ih_rptr;
+    uint32_t ih_wptr;
+    uint32_t reserved;
+} NagiPhxQueueDiag;
+
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
 int    nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg);
+int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
+                                    uint32_t *out_pfp_feat,
+                                    uint32_t *out_me_feat,
+                                    uint32_t *out_mec_feat);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
 int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);
@@ -597,6 +622,9 @@ int    nagi_phx_queue_read_fence(const NagiPhxAdapter *adapter,
                                  uint32_t queue_type,
                                  uint32_t *out_completed_seq,
                                  uint32_t *out_submitted_seq);
+int    nagi_phx_queue_read_diag(const NagiPhxAdapter *adapter,
+                                uint32_t queue_type,
+                                NagiPhxQueueDiag *out_diag);
 int    nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
                                    uint32_t queue_type,
                                    uint32_t vmid);

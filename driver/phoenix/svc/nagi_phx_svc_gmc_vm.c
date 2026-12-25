@@ -946,7 +946,7 @@ void amdgpu_vm_update_fault_cache(struct amdgpu_device *adev, unsigned int pasid
         return;
     }
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
-    a->vm_fault_total++;
+    (void)__atomic_add_fetch(&a->vm_fault_total, 1u, __ATOMIC_ACQ_REL);
     used = a->vm_fault_head - a->vm_fault_tail;
     if (used < NAGI_PHX_MAX_VM_FAULTS) {
         NagiPhxVmFaultRecord *rec = &a->vm_faults[a->vm_fault_head % NAGI_PHX_MAX_VM_FAULTS];

@@ -243,6 +243,7 @@ struct NagiPhxAdapter {
     bool                    compute_eop_irq_enabled;
     bool                    vm_fault_irq_enabled;
     bool                    sdma_trap_irq_enabled;
+    bool                    mode2_reset_halted_gc;
     bool                    mes_cap_legacy_map;
     bool                    mes_cap_hw_rsrc_1;
     bool                    mes_cap_remove_after_reset;
@@ -253,6 +254,9 @@ struct NagiPhxAdapter {
     uint32_t                quarantined_bos;
     uint64_t                ring_committed_wptr[AMDGPU_MAX_RINGS];
     uint64_t                ring_drained_wptr[AMDGPU_MAX_RINGS];
+    uint64_t                ring_fenced_wptr[AMDGPU_MAX_RINGS];
+    uint32_t                ring_fence_wptr_seq[AMDGPU_MAX_RINGS][64];
+    uint64_t                ring_fence_wptr_val[AMDGPU_MAX_RINGS][64];
     NagiPhxRingIrqState     ring_irq[AMDGPU_MAX_RINGS];
     NagiPhxVmFaultRecord    vm_faults[NAGI_PHX_MAX_VM_FAULTS];
     uint32_t                vm_fault_head;

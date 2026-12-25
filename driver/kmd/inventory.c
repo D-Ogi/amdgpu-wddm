@@ -346,6 +346,12 @@ NTSTATUS InventoryAdmit(_Inout_ BC250_DEVICE* Device)
         status = Refuse(Device, reason, "the IP table was not read (0x%08X), video memory 0x%X MiB", status, size);
     } else switch (Bc250IpTableCheck(table)) {
     case BC250_IP_GOOD:
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (Bc250StartProcedureOf(Device->Profile) == BC250_PROCEDURE_GC_11_0_1) {
+            status = PhoenixKmdCaptureInventory(Device, table, size);
+            break;
+        }
+#endif
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
         if (capture) {
             status = Capture(Device, &Device->PciIdentity, table, size, attempt);

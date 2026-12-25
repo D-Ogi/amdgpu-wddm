@@ -284,7 +284,21 @@ NTSTATUS MmioRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Va
 NTSTATUS MmioReadClockTsc(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG* Value)
 {
     *Value = 0;
-    if (Device == NULL || Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
+    if (Device == NULL) return STATUS_DEVICE_NOT_READY;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (PhoenixKmdIsLiveWddm(Device)) {
+        ULONGLONG tsc = 0;
+        NTSTATUS status;
+        if (Device->ClockTsc.MmioValid == 0u) return STATUS_ACCESS_DENIED;
+        if (Offset != Device->ClockTsc.UpperByteOffset && Offset != Device->ClockTsc.LowerByteOffset)
+            return STATUS_ACCESS_DENIED;
+        status = PhoenixHostReadClockTsc((BC250_DEVICE*)Device, &tsc);
+        if (!NT_SUCCESS(status)) return status;
+        *Value = (Offset == Device->ClockTsc.UpperByteOffset) ? (ULONG)(tsc >> 32) : (ULONG)(tsc & 0xFFFFFFFFul);
+        return STATUS_SUCCESS;
+    }
+#endif
+    if (Device->Mmio == NULL) return STATUS_DEVICE_NOT_READY;
     if (Device->ClockTsc.MmioValid == 0u) return STATUS_ACCESS_DENIED;
     if (Offset != Device->ClockTsc.UpperByteOffset && Offset != Device->ClockTsc.LowerByteOffset)
         return STATUS_ACCESS_DENIED;

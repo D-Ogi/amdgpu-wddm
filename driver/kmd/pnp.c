@@ -11,6 +11,7 @@
 #include "state_kernel.h"
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
 #include "phoenix_kmd.h"
+#include "phoenix_paging.h"
 #endif
 
 NTSTATUS Bc250AddDevice(_In_ const PDEVICE_OBJECT PhysicalDeviceObject, _Outptr_ PVOID* MiniportDeviceContext)
@@ -307,6 +308,100 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
         status = STATUS_NOT_SUPPORTED;
         goto failed;
     }
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (Bc250StartProcedureOf(device->Profile) == BC250_PROCEDURE_GC_11_0_1) {
+        LARGE_INTEGER qpcFreq;
+        NoteInterruptResource(device);
+        GuardStartStep(device, L"PhoenixKmdStart");
+        status = PhoenixKmdStart(device);
+        if (!NT_SUCCESS(status)) goto failed;
+        if (!PhoenixKmdIsLiveWddm(device)) {
+            status = STATUS_REQUEST_ABORTED;
+            goto failed;
+        }
+        (void)KeQueryPerformanceCounter(&qpcFreq);
+        device->DcnQpcFrequency = qpcFreq.QuadPart;
+        device->DisplayBackend = Bc250DisplayBackendSelectForProfile(
+            (unsigned)device->Profile->DisplayRoute,
+            device->Profile->DcnVersion,
+            NULL);
+        device->DcnCaps = NULL;
+        GuardLog("display: phoenix backend %s (dcn_ver %u, route %u)",
+                 Bc250DisplayBackendName(device->DisplayBackend),
+                 device->Profile->DcnVersion,
+                 (unsigned)device->Profile->DisplayRoute);
+        WddmLevelStart(device);
+
+        GuardStartStep(device, L"AcquirePostDisplayOwnership");
+        status = device->Dxgk.DxgkCbAcquirePostDisplayOwnership(device->Dxgk.DeviceHandle, &device->Post);
+        GuardStartStep(device, L"PostDisplayGeometry");
+        GuardLog("post display acquired status 0x%08X %ux%u pitch %u format %u address %llX target %u", status,
+                 device->Post.Width, device->Post.Height, device->Post.Pitch, (ULONG)device->Post.ColorFormat,
+                 (ULONGLONG)device->Post.PhysicAddress.QuadPart, device->Post.TargetId);
+        device->DisplayStart = Bc250DisplayStartClassify(status, device->Post.Width, device->Post.Height,
+            device->Post.Pitch, (ULONGLONG)device->Post.PhysicAddress.QuadPart);
+        GuardStartDisplay(device, device->DisplayStart);
+        if (device->DisplayStart == BC250_DISPLAY_START_NO_POST) {
+            RtlZeroMemory(&device->Post, sizeof(device->Post));
+            GuardLog("post display: phoenix none (status 0x%08X)", status);
+        }
+        GuardStage(StageStartPostDisplayAcquired);
+
+        if (device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
+            GuardStartStep(device, L"DisplayMapFramebuffer");
+            status = DisplayMapFramebuffer(device);
+            if (!NT_SUCCESS(status)) goto failed;
+            GuardStage(StageStartFramebufferMapped);
+        }
+
+        GuardStartStep(device, L"WddmStart");
+        status = WddmStart(device);
+        if (!NT_SUCCESS(status)) {
+            GuardStartFailureMark(device);
+            goto failed;
+        }
+
+        GuardStartStep(device, L"PhoenixPagingStart");
+        status = PhoenixPagingStart(device);
+        if (!NT_SUCCESS(status)) {
+            GuardStartFailureMark(device);
+            goto failed;
+        }
+
+        if (device->DisplayStart == BC250_DISPLAY_START_INHERITED) {
+            GuardStartStep(device, L"DisplayPrepareInheritedTiming");
+            status = DisplayPrepareInheritedTiming(device);
+            if (!NT_SUCCESS(status)) {
+                GuardStartFailureMark(device);
+                goto failed;
+            }
+        }
+        GuardStage(StageStartMmioDone);
+
+        InterlockedExchange(&device->RetainedPowerPhase, BC250_POWER_ACTIVE);
+        {
+            int iommuRc;
+            ExAcquireFastMutex(&device->IommuLock);
+            iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 1u);
+            InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+            ExReleaseFastMutex(&device->IommuLock);
+            if (iommuRc != BC250_WDDM29_OK) {
+                GuardLog("start: phoenix refused while IOMMU exclusive access active (rc %d)", iommuRc);
+                status = STATUS_DEVICE_BUSY;
+                goto failed;
+            }
+        }
+        device->Started = TRUE;
+        *NumberOfVideoPresentSources = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
+        *NumberOfChildren = Bc250DisplayBackendHasDisplay(device->DisplayBackend) ? 1 : 0;
+        StartHealthOutput(device, device->DisplayStart, ConnectorChildConnected(device));
+        StartHealthReady(device, device->FullWddm);
+        (void)GuardConfirmStartDurable();
+        GuardStage(StageStartDone);
+        GuardRecordStartStarted(device);
+        return STATUS_SUCCESS;
+    }
+#endif
     {
         const BC250_DCN_CAPS* rawDcnCaps = Bc250DcnCapsForPciId(device->PciId);
         device->DisplayBackend = Bc250DisplayBackendSelect(
@@ -628,11 +723,52 @@ NTSTATUS Bc250StopDevice(_In_ const PVOID MiniportDeviceContext)
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsActive(device) || device->PhoenixKmd != NULL) {
         wasStarted = device->Started;
+        InterlockedExchange(&device->StartVisibilityPending, 0);
+        InterlockedExchange(&device->CommitBlankPending, 0);
         GuardRecordStopBegin(device);
         GuardStage(StageStopEnter);
         GuardLogKeepEpisode(L"stop");
-        (void)PhoenixKmdStop(device);
+        device->InheritedSignalValid = FALSE;
+        device->SystemDisplayReady = FALSE;
         device->Started = FALSE;
+        device->ModeActive = FALSE;
+        device->SourceVisible = FALSE;
+        device->CommitSeen = FALSE;
+        device->PresentSeen = FALSE;
+        if (PhoenixKmdIsLiveWddm(device) || device->Wddm != NULL) {
+            PhoenixPagingStop(device);
+            WddmStop(device);
+            PagingJournalDetachAdapter(device);
+            InteropStop(device);
+        }
+        DisplayUnmapFramebuffer(device);
+        RtlZeroMemory(&device->WddmAperture, sizeof(device->WddmAperture));
+        device->WddmApertureRequest = 0;
+        device->VramEnabled = FALSE;
+        device->VramWriteEnabled = FALSE;
+        device->VramTopReserved = 0;
+        device->GpuCounterFreqKhz = 0;
+        RtlZeroMemory(&device->ClockTsc, sizeof(device->ClockTsc));
+        device->DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+        device->DcnCaps = NULL;
+        device->DmaRemappingActive = FALSE;
+        {
+            int iommuRc;
+            ExAcquireFastMutex(&device->IommuLock);
+            iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
+            if (iommuRc != BC250_WDDM29_OK) {
+                (void)Bc250Wddm29ForceStopAdapter(&device->Iommu, Bc250DeviceProfileDmaAddressBits(device->Profile));
+            }
+            InterlockedExchange(&device->IommuExclusiveBlocking, Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+            ExReleaseFastMutex(&device->IommuLock);
+        }
+        if (device->PhoenixCaps != NULL) {
+            ExFreePoolWithTag(device->PhoenixCaps, BC250_TAG);
+            device->PhoenixCaps = NULL;
+        }
+        (void)PhoenixKmdStop(device);
+        device->PostDisplayStopAttempted = TRUE;
+        device->PostDisplayStopStatus = STATUS_SUCCESS;
         device->StopDone = TRUE;
         if (wasStarted) GuardReleaseStart(device);
         GuardStage(StageStopDone);
@@ -920,10 +1056,18 @@ void Bc250DpcRoutine(_In_ const PVOID MiniportDeviceContext)
 {
     ProgressEnter(ProgressSiteDeviceDpc);
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
-    if (PhoenixKmdIsActive((BC250_DEVICE*)MiniportDeviceContext)) {
-        PhoenixKmdDpc((BC250_DEVICE*)MiniportDeviceContext);
-        ProgressExit(ProgressSiteDeviceDpc, 0);
-        return;
+    {
+        BC250_DEVICE* phxDevice = (BC250_DEVICE*)MiniportDeviceContext;
+        if (phxDevice != NULL && (PhoenixKmdIsTargetProfile(phxDevice) || phxDevice->PhoenixKmd != NULL)) {
+            if (PhoenixKmdIsActive(phxDevice)) {
+                PhoenixKmdDpc(phxDevice);
+                if (PhoenixKmdIsLiveWddm(phxDevice)) {
+                    WddmDpc(phxDevice);
+                }
+            }
+            ProgressExit(ProgressSiteDeviceDpc, 0);
+            return;
+        }
     }
 #endif
     IhDpc((BC250_DEVICE*)MiniportDeviceContext);
@@ -1101,6 +1245,39 @@ NTSTATUS Bc250SetPowerState(_In_ const PVOID MiniportDeviceContext, _In_ ULONG D
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsTargetProfile(device) || device->PhoenixKmd != NULL) {
         if (DeviceUid == DISPLAY_ADAPTER_HW_ID && DevicePowerState != PowerDeviceD0) {
+            if (PhoenixKmdIsLiveWddm(device) && device->Started) {
+                const BOOLEAN isShutdown =
+                    (ActionType == PowerActionShutdown ||
+                     ActionType == PowerActionShutdownReset ||
+                     ActionType == PowerActionShutdownOff);
+                if (!isShutdown) {
+                    GuardLog("power: phoenix live WDDM refuses non-D0 state %u action %u",
+                             (ULONG)DevicePowerState, (ULONG)ActionType);
+                    return STATUS_DEVICE_BUSY;
+                }
+                GuardLog("power: phoenix live WDDM shutdown teardown state %u action %u",
+                         (ULONG)DevicePowerState, (ULONG)ActionType);
+                device->Started = FALSE;
+                PhoenixPagingStop(device);
+                WddmStop(device);
+                PagingJournalDetachAdapter(device);
+                InteropStop(device);
+                DisplayUnmapFramebuffer(device);
+                {
+                    int iommuRc;
+                    ExAcquireFastMutex(&device->IommuLock);
+                    iommuRc = Bc250Wddm29SetAdapterStarted(&device->Iommu, 0u);
+                    if (iommuRc != BC250_WDDM29_OK) {
+                        (void)Bc250Wddm29ForceStopAdapter(&device->Iommu,
+                                                          Bc250DeviceProfileDmaAddressBits(device->Profile));
+                    }
+                    InterlockedExchange(&device->IommuExclusiveBlocking,
+                                        Bc250Wddm29ExclusiveBlocking(&device->Iommu));
+                    ExReleaseFastMutex(&device->IommuLock);
+                }
+                (void)PhoenixKmdStop(device);
+                return STATUS_SUCCESS;
+            }
             (void)PhoenixKmdStop(device);
         }
         return STATUS_SUCCESS;

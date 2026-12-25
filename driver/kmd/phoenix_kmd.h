@@ -45,7 +45,8 @@ typedef enum PHOENIX_KMD_PHASE {
     PHOENIX_PHASE_CAPTURED = 1,
     PHOENIX_PHASE_STARTED  = 2,
     PHOENIX_PHASE_STOPPED  = 3,
-    PHOENIX_PHASE_FAILED   = 4
+    PHOENIX_PHASE_FAILED   = 4,
+    PHOENIX_PHASE_STOPPING = 5
 } PHOENIX_KMD_PHASE;
 
 typedef struct _PHOENIX_KMD_STATE {
@@ -92,6 +93,8 @@ typedef struct _PHOENIX_KMD_STATE {
     volatile LONG64 LastSdmaTrapGen;
     volatile LONG64 LastIvTimestamp;
     KEVENT SdmaTrapEvent;
+    volatile LONG CpEopCount;
+    KEVENT CpEopEvent;
 
     NagiPhxDmaBo DummyBo;
     NagiPhxDmaBo GartPdBo;
@@ -99,6 +102,7 @@ typedef struct _PHOENIX_KMD_STATE {
     NagiPhxDmaBo SdmaSrcBo;
     NagiPhxDmaBo SdmaDstBo;
     NagiPhxDmaBo SdmaIbBo;
+    NagiPhxDmaBo GfxTestIbBo;
 
     ULONG UmaVerdict;
     ULONGLONG UmaCpuVisibleBytes;
@@ -107,10 +111,31 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG ActivePlaneCount;
     BOOLEAN VcnPresent;
     BOOLEAN HwProgrammed;
+
+    /* M5 Live WDDM 2.9 runtime state (active only when LabPhoenixWddm == 1). */
+    BOOLEAN LiveWddmActive;
+    BOOLEAN TdrResetPendingRestart;
+    volatile LONG StablePowerActive;
+    ULONGLONG AdapterId;
+    ULONG SmuioSeg1Dw;
+    ULONG FlushInvEng;
+    BOOLEAN FlushInvEngAllocated;
+    ULONGLONG OsApertureGartOffset;
+    ULONGLONG OsApertureBytes;
+    ULONGLONG MaxKernelVramEnd;
+    KSPIN_LOCK BridgeLock;
+    BC250_PHX_QUEUE_BRIDGE NodeBridges[3];
+    KMUTEX GfxSubmitMutex;
+    KMUTEX ComputeSubmitMutex;
+    KMUTEX SdmaSubmitMutex;
+    void *PagingState;
+    NagiPhxDmaBo DeferredPagingBos[17];
+    ULONG DeferredPagingBoCount;
 } PHOENIX_KMD_STATE;
 
 BOOLEAN PhoenixKmdIsTargetProfile(_In_ const BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsActive(_In_ const BC250_DEVICE *Device);
+BOOLEAN PhoenixKmdIsLiveWddm(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
                                     _In_ const BC250_IP_TABLE *Table,
                                     ULONG MiB);
@@ -137,7 +162,42 @@ NTSTATUS PhoenixHostReadMmio32(_Inout_ PHOENIX_KMD_STATE *State,
 NTSTATUS PhoenixHostWriteMmio32(_Inout_ PHOENIX_KMD_STATE *State,
                                 ULONG DwordOffset,
                                 ULONG Val);
+void PhoenixHostFlushCacheLines(_In_reads_bytes_(Bytes) const void *Base,
+                                SIZE_T Bytes);
+NTSTATUS PhoenixHostMapOsAperture(_Inout_ PHOENIX_KMD_STATE *State,
+                                  SIZE_T OffsetInPages,
+                                  SIZE_T NumberOfPages,
+                                  _In_opt_ const MDL *Mdl,
+                                  SIZE_T MdlOffsetInPages,
+                                  BOOLEAN Unmap);
+NTSTATUS PhoenixHostProgramOsAperturePages(_Inout_ PHOENIX_KMD_STATE *State,
+                                           SIZE_T OffsetInPages,
+                                           SIZE_T NumberOfPages,
+                                           _In_reads_opt_(NumberOfPages) const uint64_t *PagePas,
+                                           ULONGLONG DummyPagePa,
+                                           BOOLEAN CacheCoherent,
+                                           BOOLEAN IsUnmap);
+NTSTATUS PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device,
+                                 _Out_ ULONGLONG *OutTsc);
 int PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State);
+
+#define PHOENIX_RETIRE_GFX     0x1u
+#define PHOENIX_RETIRE_SDMA    0x2u
+#define PHOENIX_RETIRE_COMPUTE 0x4u
+#define PHOENIX_RETIRE_ALL     (PHOENIX_RETIRE_GFX | PHOENIX_RETIRE_SDMA | PHOENIX_RETIRE_COMPUTE)
+
+BOOLEAN PhoenixWddmCompleteSoftware(_Inout_ BC250_DEVICE *Device,
+                                    UINT NodeOrdinal,
+                                    UINT FenceId);
+BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixKmdIsResponsive(_In_ const BC250_DEVICE *Device);
+void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled);
+void PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask);
+BOOLEAN PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixKmdDeferPagingBo(_Inout_ PHOENIX_KMD_STATE *State,
+                             _In_ const NagiPhxDmaBo *Bo);
+void PhoenixKmdDrainDeferredPagingBos(_Inout_ PHOENIX_KMD_STATE *State);
 
 #if defined(__cplusplus)
 }

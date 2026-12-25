@@ -1498,7 +1498,39 @@ int nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out
     out_cfg->gfx_num_fences_mask = adev->gfx.gfx_ring[0].fence_drv.num_fences_mask;
     out_cfg->compute_num_fences_mask = adev->gfx.compute_ring[0].fence_drv.num_fences_mask;
     out_cfg->mes_num_fences_mask = adev->mes.ring[0].fence_drv.num_fences_mask;
+    for (uint32_t se = 0u; se < 4u; se++) {
+        for (uint32_t sa = 0u; sa < 4u; sa++) {
+            out_cfg->cu_bitmap[se][sa] = adev->gfx.cu_info.bitmap[0][se][sa];
+        }
+    }
+    out_cfg->enabled_rb_pipes_mask = adev->gfx.config.backend_enable_mask;
+    out_cfg->tcc_disabled_mask = adev->gfx.config.tcc_disabled_mask;
+    out_cfg->conformant_trunc_coord = adev->gfx.config.ta_cntl2_truncate_coord_mode ? 1u : 0u;
+    out_cfg->smc_fw_version = adev->pm.fw_version ? adev->pm.fw_version : adapter->smu.smc_fw_version;
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_addr_free_vm_inv_eng(NagiPhxAdapter *adapter, uint32_t vmhub, uint32_t eng)
+{
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||
+        vmhub >= AMDGPU_MAX_VMHUBS || eng >= 18u) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (!bitmap_empty(adapter->adev.vmhubs_mask, AMDGPU_MAX_VMHUBS) &&
+        !test_bit((long)vmhub, adapter->adev.vmhubs_mask)) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    for (;;) {
+        uint32_t cur = __atomic_load_n(&adapter->vm_inv_eng_used[vmhub], __ATOMIC_ACQUIRE);
+        if ((cur & (1u << eng)) == 0u) {
+            return NAGI_PHX_ERR_INVALID;
+        }
+        uint32_t next = cur & ~(1u << eng);
+        if (__atomic_compare_exchange_n(&adapter->vm_inv_eng_used[vmhub], &cur, next,
+                                        false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return NAGI_PHX_OK;
+        }
+    }
 }
 
 int nagi_phx_get_journal(const NagiPhxAdapter *adapter, NagiPhxAcquireJournal *out_journal)

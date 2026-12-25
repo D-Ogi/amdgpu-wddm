@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5783,
+  "ours": 5785,
   "mixed": 79,
   "foreign": 120
  },
@@ -3736,6 +3736,16 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/phoenix_kmd.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_paging.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/phoenix_paging.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

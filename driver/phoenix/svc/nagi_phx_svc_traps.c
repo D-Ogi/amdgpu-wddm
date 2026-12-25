@@ -1175,6 +1175,27 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
             gring->rptr_offs = 4096u;
             int r5 = amdgpu_ring_alloc(gring, 1u);
 
+            /* 6. m5r8 first-wrap GFX11 live-silicon case: wptr = 2304, drained = 2304,
+             *    modular hw_rptr = 256 (delta64 == ring_dw == 2048, empty ring) -> MUST succeed! */
+            gring->wptr = 2304ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], 2304ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 256u;
+            int r6 = amdgpu_ring_alloc(gring, 512u);
+            if (r6 == 0) amdgpu_ring_undo(gring);
+
+            /* 7. m5r8 first-wrap in-flight case: wptr = 2304, drained = 2048, hw_rptr = 256 -> used=256 -> ok! */
+            gring->wptr = 2304ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], 2048ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 256u;
+            int r7 = amdgpu_ring_alloc(gring, 512u);
+            if (r7 == 0) amdgpu_ring_undo(gring);
+
+            /* 8. m5r8 first-wrap real-hung full ring: wptr = 2304, drained = 256, hw_rptr = 256 -> -ENOSPC! */
+            gring->wptr = 2304ULL;
+            __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], 256ULL, __ATOMIC_RELEASE);
+            gring->rptr_offs = 256u;
+            int r8 = amdgpu_ring_alloc(gring, 1u);
+
             gring->funcs = orig_gf;
             gring->wptr = s_wptr;
             gring->wptr_old = s_wptr_old;
@@ -1186,7 +1207,8 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
             gring->rptr_offs = s_rptr_offs;
             __atomic_store_n(&adapter->ring_drained_wptr[gring->idx], s_drained, __ATOMIC_RELEASE);
             rc = (r1 == 0 && r2 == -ENOSPC && r3_full == -ENOSPC && r3_ok == 0 &&
-                  r4 == 0 && r5 == -ENOSPC) ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
+                  r4 == 0 && r5 == -ENOSPC && r6 == 0 && r7 == 0 && r8 == -ENOSPC)
+                     ? NAGI_PHX_OK : NAGI_PHX_ERR_IO;
         }
     } else if (nagi_phx_strcmp(case_name, "test_vsnprintf_ext") == 0) {
         /* M7 + L2: verify %p, %zu, %hu, %.3s, AND distinct 8-bit %hhd/%hhu/%hhx in freestanding vsnprintf! */
@@ -1217,6 +1239,79 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         adapter->adev.gfx.config.max_shader_engines = arg0;
         rc = nagi_phx_gfx_validate_topology(&adapter->adev);
         adapter->adev.gfx.config.max_shader_engines = saved_se;
+    } else if (nagi_phx_strcmp(case_name, "test_ring_reset_zeros_wptr_wb") == 0) {
+        /* m5r7: verify amdgpu_ring_reset_helper_end zeroes 64-bit wptr_cpu_addr + rptr_cpu_addr + ring->wptr. */
+        struct amdgpu_ring *ring = (arg0 == NAGI_PHX_QUEUE_COMPUTE) ? &adapter->adev.gfx.compute_ring[0] :
+                                   (arg0 == NAGI_PHX_QUEUE_SDMA)    ? &adapter->adev.sdma.instance[0].ring :
+                                                                      &adapter->adev.gfx.gfx_ring[0];
+        if (!ring->ring || !ring->funcs || !ring->rptr_cpu_addr || !ring->wptr_cpu_addr ||
+            ring->idx >= AMDGPU_MAX_RINGS) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            const struct amdgpu_ring_funcs *orig_f = ring->funcs;
+            uint64_t s_wptr = ring->wptr;
+            uint64_t s_rptr = *(const volatile uint64_t *)(const void *)ring->rptr_cpu_addr;
+            uint64_t s_wptr_wb = *(const volatile uint64_t *)(const void *)ring->wptr_cpu_addr;
+            uint64_t s_comm = __atomic_load_n(&adapter->ring_committed_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint64_t s_drain = __atomic_load_n(&adapter->ring_drained_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint64_t s_fenced = __atomic_load_n(&adapter->ring_fenced_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint32_t s_fseq0 = __atomic_load_n(&adapter->ring_fence_wptr_seq[ring->idx][1], __ATOMIC_ACQUIRE);
+            uint64_t s_fval0 = __atomic_load_n(&adapter->ring_fence_wptr_val[ring->idx][1], __ATOMIC_ACQUIRE);
+            bool s_ready = ring->sched.ready;
+
+            ring->wptr = 0x123456789ABCDEF0ULL;
+            __atomic_store_n(&adapter->ring_fenced_wptr[ring->idx], 0x200ULL, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_fence_wptr_seq[ring->idx][1], 1u, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_fence_wptr_val[ring->idx][1], 0x200ULL, __ATOMIC_RELEASE);
+            *(volatile uint64_t *)(void *)ring->rptr_cpu_addr = 0xCAFEBABE55AA1234ULL;
+            *(volatile uint64_t *)(void *)ring->wptr_cpu_addr = 0xDEADBEEF12345678ULL;
+            adapter->c346_ring_funcs = *orig_f;
+            adapter->c346_ring_funcs.test_ring = NULL;
+            ring->funcs = &adapter->c346_ring_funcs;
+
+            int r_end = amdgpu_ring_reset_helper_end(ring, NULL);
+            uint64_t after_wb = *(const volatile uint64_t *)(const void *)ring->wptr_cpu_addr;
+            uint64_t after_rptr = *(const volatile uint64_t *)(const void *)ring->rptr_cpu_addr;
+            uint64_t after_wptr = ring->wptr;
+            uint64_t after_comm = __atomic_load_n(&adapter->ring_committed_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint64_t after_drain = __atomic_load_n(&adapter->ring_drained_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint64_t after_fenced = __atomic_load_n(&adapter->ring_fenced_wptr[ring->idx], __ATOMIC_ACQUIRE);
+            uint32_t after_fseq0 = __atomic_load_n(&adapter->ring_fence_wptr_seq[ring->idx][1], __ATOMIC_ACQUIRE);
+            bool after_ready = ring->sched.ready;
+
+            ring->funcs = orig_f;
+            ring->wptr = s_wptr;
+            *(volatile uint64_t *)(void *)ring->rptr_cpu_addr = s_rptr;
+            *(volatile uint64_t *)(void *)ring->wptr_cpu_addr = s_wptr_wb;
+            __atomic_store_n(&adapter->ring_committed_wptr[ring->idx], s_comm, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_drained_wptr[ring->idx], s_drain, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_fenced_wptr[ring->idx], s_fenced, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_fence_wptr_val[ring->idx][1], s_fval0, __ATOMIC_RELEASE);
+            __atomic_store_n(&adapter->ring_fence_wptr_seq[ring->idx][1], s_fseq0, __ATOMIC_RELEASE);
+            ring->sched.ready = s_ready;
+
+            rc = (r_end == 0 && after_wb == 0ULL && after_rptr == 0ULL && after_wptr == 0ULL &&
+                  after_comm == 0ULL && after_drain == 0ULL && after_fenced == 0ULL &&
+                  after_fseq0 == 0u && after_ready)
+                     ? NAGI_PHX_OK
+                     : NAGI_PHX_ERR_IO;
+        }
+    } else if (nagi_phx_strcmp(case_name, "set_ring_rptr_wb") == 0) {
+        /* m5r7: set ring rptr writeback for nagi_phx_queue_read_diag testing (arg0=queue_type, arg1=dword_val). */
+        struct amdgpu_ring *ring = (arg0 == NAGI_PHX_QUEUE_COMPUTE) ? &adapter->adev.gfx.compute_ring[0] :
+                                   (arg0 == NAGI_PHX_QUEUE_SDMA)    ? &adapter->adev.sdma.instance[0].ring :
+                                                                      &adapter->adev.gfx.gfx_ring[0];
+        if (!ring->rptr_cpu_addr) {
+            rc = NAGI_PHX_ERR_NOT_READY;
+        } else {
+            if (arg0 == NAGI_PHX_QUEUE_SDMA) {
+                uint64_t byte_off = ((uint64_t)arg1) << 2;
+                __atomic_store_n((uint64_t *)(void *)ring->rptr_cpu_addr, byte_off, __ATOMIC_RELEASE);
+            } else {
+                __atomic_store_n(ring->rptr_cpu_addr, arg1, __ATOMIC_RELEASE);
+            }
+            rc = NAGI_PHX_OK;
+        }
     } else if (nagi_phx_strcmp(case_name, "test_psp_bad_wptr") == 0) {
         /* C2: test psp_submit_cmd rejects unaligned (arg0=1), OOB (arg0=1024), and 32-bit wrap (arg0=0x40000001)! */
         if (!adapter->adev.psp.funcs || !adapter->adev.psp.funcs->ring_get_wptr ||

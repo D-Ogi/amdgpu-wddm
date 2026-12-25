@@ -302,6 +302,20 @@ void GuardReadDesktopKillSwitch(_In_ PDRIVER_OBJECT DriverObject)
     status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
     if (NT_SUCCESS(status)) {
         status = ParameterDword(key, L"DwmForceCpu", &value);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+            UNICODE_STRING name;
+            OBJECT_ATTRIBUTES attributes;
+            HANDLE defaults;
+
+            RtlInitUnicodeString(&name, L"DefaultsV2");
+            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+            if (NT_SUCCESS(ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes))) {
+                status = ParameterDword(defaults, L"DwmForceCpu", &value);
+                ZwClose(defaults);
+            }
+        }
+#endif
         ZwClose(key);
     }
     if (NT_SUCCESS(status)) read = BC250_KILL_SWITCH_READ_VALUE;
@@ -897,7 +911,49 @@ void GuardLabReadAccessRecord(_In_ PDRIVER_OBJECT DriverObject)
     AccessRecordEnable(NT_SUCCESS(status) ? value : 0);
     if (status != STATUS_OBJECT_NAME_NOT_FOUND)
         GuardLog("lab: access record selector from %s (read only, value %lu, 0x%08X)", source, value, status);
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+    GuardLabReadPhoenixWddm(DriverObject);
+#endif
 }
+
+#if defined(AMDGPU_WDDM_PHOENIX_KMD)
+// Non-catalog lab Phoenix live WDDM 2.9 gate: reads Parameters\LabPhoenixWddm first and falls back to
+// Parameters\DefaultsV2\LabPhoenixWddm when absent. 1 = live WDDM 2.9 start; any other result = M4 proof.
+static BOOLEAN g_LabPhoenixWddm = FALSE;
+
+void GuardLabReadPhoenixWddm(_In_ PDRIVER_OBJECT DriverObject)
+{
+    HANDLE key;
+    NTSTATUS status;
+    const char* source = "Parameters";
+    ULONG value = 0;
+
+    g_LabPhoenixWddm = FALSE;
+    status = IoOpenDriverRegistryKey(DriverObject, DriverRegKeyParameters, KEY_QUERY_VALUE, 0, &key);
+    if (NT_SUCCESS(status)) {
+        status = ParameterDword(key, L"LabPhoenixWddm", &value);
+        if (status == STATUS_OBJECT_NAME_NOT_FOUND) {
+            UNICODE_STRING name;
+            OBJECT_ATTRIBUTES attributes;
+            HANDLE defaults;
+
+            source = "DefaultsV2";
+            RtlInitUnicodeString(&name, L"DefaultsV2");
+            InitializeObjectAttributes(&attributes, &name, OBJ_KERNEL_HANDLE | OBJ_CASE_INSENSITIVE, key, NULL);
+            status = ZwOpenKey(&defaults, KEY_QUERY_VALUE, &attributes);
+            if (NT_SUCCESS(status)) {
+                status = ParameterDword(defaults, L"LabPhoenixWddm", &value);
+                ZwClose(defaults);
+            }
+        }
+        ZwClose(key);
+    }
+    g_LabPhoenixWddm = (BOOLEAN)(NT_SUCCESS(status) && value == 1);
+    if (status != STATUS_OBJECT_NAME_NOT_FOUND)
+        GuardLog("lab: phoenix wddm selector from %s (read only, value %lu, 0x%08X): %s",
+                 source, value, status, g_LabPhoenixWddm ? "live WDDM 2.9" : "off");
+}
+#endif
 #endif
 
 // BD-235: the ring boundary rule (bc250_ring.c, gfx.c). The lab flavour takes the arm's selector; the release flavour
@@ -959,6 +1015,15 @@ BOOLEAN GuardLabGdiEngineOnly(void)
 {
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR)
     return g_LabGdiEngineOnly;
+#else
+    return FALSE;
+#endif
+}
+
+BOOLEAN GuardLabPhoenixWddm(void)
+{
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    return g_LabPhoenixWddm;
 #else
     return FALSE;
 #endif

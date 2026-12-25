@@ -41,7 +41,8 @@ param(
     [string]$QualityWorkspace = '',
     [string]$WddmLevel = '',        # lab flavour only: /DBC250_WDDM_LEVEL for a fixed bisection image, e.g. 0x2400
     [string]$PhoenixLib = '',       # lab flavour only: path to nagi_phoenix.lib for M4/M5 Phoenix KMD integration
-    [switch]$PhoenixPackage         # lab flavour only: build sibling <Out>\package-phoenix with Phoenix INF + 11 blobs
+    [switch]$PhoenixPackage,        # lab flavour only: build sibling <Out>\package-phoenix with Phoenix INF + 11 blobs
+    [string]$PhoenixUmdDir = ''     # lab flavour only: directory with Phoenix UMD subdirs (desktop, d3d11, d3d12, vulkan)
 )
 
 $ErrorActionPreference = 'Stop'
@@ -123,11 +124,94 @@ function Write-UmdInf([string]$Source, [string]$Target) {
     Write-Host "  bc250kmd.inf generated: $enabled lines enabled, $disabled commented out, $($bumped -replace '\s+', ' ')"
 }
 
+function Get-InfSourceDisksFiles([string]$InfText) {
+    $m = [regex]::Match($InfText, '(?ims)^\[SourceDisksFiles\]\s*\r?\n(.*?)(?=\r?\n\[|\z)')
+    if (-not $m.Success) { throw 'Could not locate [SourceDisksFiles] section in INF' }
+    $entries = @()
+    foreach ($rawLine in ($m.Groups[1].Value -split '\r?\n')) {
+        $line = ($rawLine -replace ';.*$', '').Trim()
+        if (-not $line) { continue }
+        if ($line -match '^([^=\s]+)\s*=\s*(.+)$') {
+            $fileName = $Matches[1].Trim().Trim('"')
+            $parts = @($Matches[2] -split ',')
+            $subDir = if ($parts.Count -ge 2) { $parts[1].Trim().Trim('"').Trim('\', '/') } else { '' }
+            $relPath = if ($subDir) { Join-Path $subDir $fileName } else { $fileName }
+            $entries += [pscustomobject]@{ FileName = $fileName; SubDir = $subDir; RelativePath = $relPath }
+        }
+    }
+    return $entries
+}
+
+function Format-PhoenixLabInf([string]$SourceText, [string]$BaseInfPath, [string]$Version) {
+    $verStamp = if ($Version) { $Version -replace '-.*$', '' } else { '0.7.216.125' }
+    $labVer = if ($verStamp -match '^(\d+)\.(\d+\.\d+\.\d+)$') { "40.$($Matches[2])" } else { '40.7.216.125' }
+    $dateStr = (Get-Date).ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
+    $phxInf = $SourceText
+    $phxInf = [regex]::Replace($phxInf, '(?m)^DriverVer\s*=[^\r\n]*', "DriverVer   = $dateStr,$labVer")
+    $phxInf = [regex]::Replace($phxInf, '(?m)^PackageProductVersion\s*=[^\r\n]*', "PackageProductVersion = `"$verStamp`"")
+
+    # Idempotent state-catalog and defaults injection: M5 bc250kmd_phoenix.inf already carries
+    # these directives and [AmdgpuStateDefaults] statically, whereas M4 templates omitted them.
+    if ($phxInf -notmatch '(?mi)^\s*amdgpu-state\.bin\s*=\s*1\b') {
+        $phxInf = [regex]::Replace($phxInf, '(?mi)^(\s*bc250kmd\.sys\s*=\s*1[^\r\n]*\r?\n)', "`$1amdgpu-state.bin = 1`r`n", 1)
+    }
+    if ($phxInf -notmatch '(?mi)^\s*amdgpu-state\.bin\s*(?:;[^\r\n]*)?\r?$') {
+        $phxInf = [regex]::Replace($phxInf, '(?mi)^(\s*bc250kmd\.sys\s*(?:;[^\r\n]*)?\r?\n)', "`$1amdgpu-state.bin`r`n", 1)
+    }
+    if ($phxInf -notmatch '(?mi)^\s*HKR\s*,\s*,\s*AmdgpuStateCatalog\b') {
+        $phxInf = [regex]::Replace($phxInf, '(?mi)^(\s*HKR\s*,\s*,\s*NagiFamily\b[^\r\n]*\r?\n)', "`$1HKR,, AmdgpuStateCatalog, 0x00000000, `"%13%\amdgpu-state.bin`"`r`n", 1)
+    }
+
+    $svcMatch = [regex]::Match($phxInf, '(?ims)^\[Phoenix_Service\]\s*\r?\n.*?(?=\r?\n\[|\z)')
+    if (-not $svcMatch.Success) { throw 'Could not locate [Phoenix_Service] in Phoenix INF' }
+    $svcSection = $svcMatch.Value
+    $needsLabAccessRecord = $false
+    if ($svcSection -notmatch '(?mi)^\s*AddReg\s*=.*\bAmdgpuStateDefaults\b') {
+        if ($svcSection -match '(?mi)^\s*AddReg\s*=') {
+            $newSvcSection = [regex]::Replace($svcSection, '(?mi)^(\s*AddReg\s*=\s*[^\r\n]+)', '$1, AmdgpuStateDefaults', 1)
+        } else {
+            $newSvcSection = [regex]::Replace($svcSection, '(?mi)^(\s*ServiceBinary\s*=[^\r\n]*)', "`$1`r`nAddReg         = AmdgpuStateDefaults, Phoenix_LabAccessRecord", 1)
+            $needsLabAccessRecord = $true
+        }
+        $phxInf = $phxInf.Substring(0, $svcMatch.Index) + $newSvcSection + $phxInf.Substring($svcMatch.Index + $svcMatch.Length)
+    }
+
+    if ($needsLabAccessRecord -and ($phxInf -notmatch '(?mi)^\[Phoenix_LabAccessRecord\]\s*\r?$')) {
+        $labRecBlock = "[Phoenix_LabAccessRecord]`r`nHKR,Parameters\DefaultsV2,LabAccessRecord,0x00010001,1"
+        $phxInf = $phxInf.TrimEnd() + "`r`n`r`n" + $labRecBlock + "`r`n"
+    }
+    if ($phxInf -notmatch '(?mi)^\[AmdgpuStateDefaults\]\s*\r?$') {
+        $baseInf = Get-Content -LiteralPath $BaseInfPath -Raw
+        $defaultsMatch = [regex]::Match($baseInf, '(?ms)^\[AmdgpuStateDefaults\]\r?\n.*?(?=\r?\n\[|\z)')
+        if (-not $defaultsMatch.Success) { throw "Could not extract [AmdgpuStateDefaults] from $BaseInfPath" }
+        $defaultsBlock = $defaultsMatch.Value.TrimEnd()
+        $phxInf = $phxInf.TrimEnd() + "`r`n`r`n" + $defaultsBlock + "`r`n"
+    }
+
+    if ([regex]::Matches($phxInf, '(?mi)^\s*amdgpu-state\.bin\s*=\s*1\b').Count -ne 1) {
+        throw 'Generated Phoenix INF must contain exactly one amdgpu-state.bin = 1 entry in [SourceDisksFiles]'
+    }
+    if ([regex]::Matches($phxInf, '(?mi)^\s*amdgpu-state\.bin\s*(?:;[^\r\n]*)?\r?$').Count -ne 1) {
+        throw 'Generated Phoenix INF must contain exactly one amdgpu-state.bin copy entry'
+    }
+    if ([regex]::Matches($phxInf, '(?mi)^\s*HKR\s*,\s*,\s*AmdgpuStateCatalog\b').Count -ne 1) {
+        throw 'Generated Phoenix INF must contain exactly one AmdgpuStateCatalog registry directive'
+    }
+    if ([regex]::Matches($phxInf, '(?mi)^\[AmdgpuStateDefaults\]\s*\r?$').Count -ne 1) {
+        throw 'Generated Phoenix INF must contain exactly one [AmdgpuStateDefaults] section'
+    }
+    $svcCheck = [regex]::Match($phxInf, '(?ims)^\[Phoenix_Service\]\s*\r?\n.*?(?=\r?\n\[|\z)')
+    if (-not $svcCheck.Success -or [regex]::Matches($svcCheck.Value, '(?mi)^\s*AddReg\s*=.*\bAmdgpuStateDefaults\b').Count -ne 1) {
+        throw 'Generated Phoenix INF [Phoenix_Service] must reference AmdgpuStateDefaults in exactly one AddReg directive'
+    }
+    return $phxInf
+}
+
 $env:INCLUDE = ''; $env:LIB = ''
 . (Join-Path $here '..\..\tools\quality\kmd-build-context.ps1')
 $sources = @(Get-OrdinalBuildFiles (Join-Path $here '*.c'))
 if (-not $PhoenixLib) {
-    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c') })
+    $sources = @($sources | Where-Object { [IO.Path]::GetFileName($_) -notin @('phoenix_host.c', 'phoenix_kmd.c', 'phoenix_paging.c') })
 }
 # M4, M5: AMD's imported code and the shim it compiles against (ADR 0002). Same flags; the imports get the warning
 # disables documented in driver\amdgpu-import\PROVENANCE.md, from the build line, never by editing them.
@@ -186,6 +270,13 @@ if ($PhoenixLib) {
 }
 if ($PhoenixPackage -and $Flavour -ne 'lab') {
     throw '-PhoenixPackage requires -Flavour lab'
+}
+if ($PhoenixUmdDir) {
+    if ($Flavour -ne 'lab') { throw '-PhoenixUmdDir requires -Flavour lab' }
+    if (-not $PhoenixPackage) { throw '-PhoenixUmdDir requires -PhoenixPackage' }
+    if (-not (Test-Path -LiteralPath $PhoenixUmdDir -PathType Container)) {
+        throw "-PhoenixUmdDir directory not found: $PhoenixUmdDir"
+    }
 }
 Write-Host ("flavour: {0}" -f ($(if ($Flavour -eq 'lab') { 'LAB (raw diagnostic escapes compiled in, gated by test signing + LabDiagnostics)' } else { 'RELEASE (no raw diagnostic escapes)' })))
 # Emit the exact per-file commands for targeted static analysis and build auditing.
@@ -340,7 +431,11 @@ if ($PhoenixPackage) {
     New-Item -ItemType Directory -Force $pkgPhx | Out-Null
     Write-Host 'phoenix lab package'
     Copy-Item "$pkg\bc250kmd.sys" $pkgPhx -Force
-    Copy-Item "$pkg\amdgpu-state.bin" $pkgPhx -Force
+    $stateBin = Join-Path $repo 'driver\state\amdgpu-state.bin'
+    if (-not (Test-Path -LiteralPath $stateBin -PathType Leaf)) {
+        throw "Phoenix package requires state catalog: $stateBin"
+    }
+    Copy-Item -LiteralPath $stateBin -Destination (Join-Path $pkgPhx 'amdgpu-state.bin') -Force
     $phxPin = Get-Content (Join-Path $repo 'tools\firmware\phoenix.json') -Raw | ConvertFrom-Json
     if ($phxPin.commit -cne $fwSource.commit) { throw 'Phoenix firmware pin and release pin differ' }
     if (@($phxPin.files).Count -ne 11) { throw 'Phoenix baseline firmware pin must contain 11 binaries' }
@@ -358,37 +453,44 @@ if ($PhoenixPackage) {
         }
     }
 
-    # Build lab Phoenix INF from driver\phoenix\inf\bc250kmd_phoenix.inf matching the verified M3
-    # Service-key layout: AmdgpuStateCatalog on [Phoenix_PackageIdentity], and
-    # AddReg = AmdgpuStateDefaults, Phoenix_LabAccessRecord on [Phoenix_Service] (Services\bc250kmd)
-    # so DriverStateInit() and GuardLabReadAccessRecord() initialize cleanly on first DriverEntry.
-    # ApplyBoardGate() masks all BC-250 board defaults to 0 on Phoenix; EnableFullWddm = 2 stays
-    # active so Windows provides the WDDM 2.9 DXGKRNL_INTERFACE (DxgkCbAllocateAdl), while M4
-    # executes a bounded bring-up proof and returns planned-stop STATUS_REQUEST_ABORTED.
+    # Build lab Phoenix INF from driver\phoenix\inf\bc250kmd_phoenix.inf with idempotent
+    # state-catalog and defaults injection so both M4 and M5 INF templates produce a valid
+    # INF with zero duplicate directives or sections.
     $phxInfSrc = Get-Content -LiteralPath (Join-Path $repo 'driver\phoenix\inf\bc250kmd_phoenix.inf') -Raw
-    $baseInf = Get-Content -LiteralPath (Join-Path $here 'bc250kmd.inf') -Raw
-    $defaultsMatch = [regex]::Match($baseInf, '(?ms)^\[AmdgpuStateDefaults\]\r?\n.*?(?=\r?\n\[|\z)')
-    if (-not $defaultsMatch.Success) { throw 'Could not extract [AmdgpuStateDefaults] from bc250kmd.inf' }
-    $defaultsBlock = $defaultsMatch.Value.TrimEnd()
-    $verStamp = if ($PackageVersion) { $PackageVersion -replace '-.*$', '' } else { '0.7.216.125' }
-    $labVer = if ($verStamp -match '^(\d+)\.(\d+\.\d+\.\d+)$') { "40.$($Matches[2])" } else { '40.7.216.125' }
-    $dateStr = (Get-Date).ToString('MM/dd/yyyy', [Globalization.CultureInfo]::InvariantCulture)
-    $phxInf = $phxInfSrc
-    $phxInf = [regex]::Replace($phxInf, '(?m)^DriverVer\s*=.*$', "DriverVer   = $dateStr,$labVer")
-    $phxInf = [regex]::Replace($phxInf, '(?m)^PackageProductVersion\s*=.*$', "PackageProductVersion = `"$verStamp`"")
-    $phxInf = $phxInf -replace '(?m)^(bc250kmd\.sys\s*=\s*1\r?\n)', "`$1amdgpu-state.bin = 1`r`n"
-    $phxInf = $phxInf -replace '(?m)^(bc250kmd\.sys\r?\n)', "`$1amdgpu-state.bin`r`n"
-    $phxInf = $phxInf -replace '(?m)^(HKR,,\s*NagiFamily,.*\r?\n)', "`$1HKR,, AmdgpuStateCatalog, 0x00000000, `"%13%\amdgpu-state.bin`"`r`n"
-    $phxInf = $phxInf -replace '(?m)^(ServiceBinary\s*=.*\r?\n)', "`$1AddReg         = AmdgpuStateDefaults, Phoenix_LabAccessRecord`r`n"
-    $labRecBlock = "[Phoenix_LabAccessRecord]`r`nHKR,Parameters\DefaultsV2,LabAccessRecord,0x00010001,1"
-    $phxInf = $phxInf.TrimEnd() + "`r`n`r`n" + $labRecBlock + "`r`n`r`n" + $defaultsBlock + "`r`n"
+    $phxInf = Format-PhoenixLabInf -SourceText $phxInfSrc -BaseInfPath (Join-Path $here 'bc250kmd.inf') -Version $PackageVersion
     Set-Content -LiteralPath (Join-Path $pkgPhx 'bc250kmd_phoenix.inf') -Value $phxInf -Encoding utf8NoBOM -NoNewline
+
+    $phxUmdSubdirs = @('desktop', 'd3d11', 'd3d12', 'vulkan')
+    if ($PhoenixUmdDir) {
+        foreach ($sub in $phxUmdSubdirs) {
+            $srcSub = Join-Path $PhoenixUmdDir $sub
+            if (-not (Test-Path -LiteralPath $srcSub -PathType Container)) {
+                throw "-PhoenixUmdDir is missing required UMD subdirectory '$sub': $srcSub"
+            }
+            Copy-Item -LiteralPath $srcSub -Destination (Join-Path $pkgPhx $sub) -Recurse -Force
+        }
+    }
+
+    # Verify every file referenced in [SourceDisksFiles] is staged before running Inf2Cat.
+    $requiredFiles = @(Get-InfSourceDisksFiles $phxInf)
+    $missingFiles = @($requiredFiles | Where-Object { -not (Test-Path -LiteralPath (Join-Path $pkgPhx $_.RelativePath) -PathType Leaf) })
+    if ($missingFiles.Count -gt 0) {
+        $missingList = ($missingFiles | ForEach-Object { $_.RelativePath }) -join ', '
+        $missingUmd = @($missingFiles | Where-Object { $_.SubDir -in $phxUmdSubdirs })
+        if (-not $PhoenixUmdDir -and $missingUmd.Count -gt 0) {
+            throw "Phoenix INF references UMD files missing from ${pkgPhx}: $missingList. Pass -PhoenixUmdDir <path> containing desktop, d3d11, d3d12, and vulkan subdirectories."
+        }
+        throw "Phoenix package is missing files referenced in [SourceDisksFiles] before Inf2Cat: $missingList"
+    }
 
     Invoke-Tool "$wdk\bin\$KitVersion\x86\Inf2Cat.exe" @("/driver:$pkgPhx", '/os:10_X64')
     Invoke-Tool $signtool @('sign', '/fd', 'SHA256', '/sha1', $cert.Thumbprint, "$pkgPhx\bc250kmd_phoenix.cat")
     Copy-Item "$pkg\bc250-lab-test.cer" $pkgPhx -Force
     Write-Host "phoenix lab package: $pkgPhx"
-    Get-ChildItem $pkgPhx -File | ForEach-Object { '{0,9}  {1}' -f $_.Length, $_.Name }
+    Get-ChildItem $pkgPhx -File -Recurse | ForEach-Object {
+        $rel = $_.FullName.Substring($pkgPhx.Length).TrimStart('\')
+        '{0,9}  {1}' -f $_.Length, $rel
+    }
 }
 
 # The driver both packages install, so that "same binary" is a hash and not a claim.

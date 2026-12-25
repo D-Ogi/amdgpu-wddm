@@ -19,6 +19,7 @@
 enum BC250_DCN_VERSION {
     BC250_DCN_NONE = 0,
     BC250_DCN_2_01 = 201,      // DCN_VERSION_2_01 (Cyan Skillfish)
+    BC250_DCN_3_1_4 = 314,     // DCN_VERSION_3_1_4 (Phoenix / Hawk Point)
 };
 
 // NV12 as a scanout plane. Linux dcn201 plane_cap lists nv12 false; the DPP

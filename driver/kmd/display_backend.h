@@ -24,6 +24,23 @@ static inline BC250_DISPLAY_BACKEND Bc250DisplayBackendSelect(
         return BC250_DISPLAY_BACKEND_NONE;
     if (DcnCaps->Version == BC250_DCN_2_01)
         return BC250_DISPLAY_BACKEND_DCN_2_01;
+    if (DcnCaps->Version == BC250_DCN_3_1_4)
+        return BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    return BC250_DISPLAY_BACKEND_NONE;
+}
+
+/* Profile-aware backend selection that also admits inherited-SDR DCN 3.1.4 when DcnCaps is NULL
+ * (keeping Bc250DisplayBackendAllowsDcn201() == 0 and Bc250DisplayBackendShouldCapWddm21() == 0). */
+static inline BC250_DISPLAY_BACKEND Bc250DisplayBackendSelectForProfile(
+    unsigned DisplayRoute,
+    unsigned ProfileDcnVersion,
+    const BC250_DCN_CAPS* DcnCaps)
+{
+    BC250_DISPLAY_BACKEND selected = Bc250DisplayBackendSelect(DisplayRoute, DcnCaps);
+    if (selected != BC250_DISPLAY_BACKEND_NONE)
+        return selected;
+    if (DisplayRoute != 0u && ProfileDcnVersion == BC250_DCN_3_1_4)
+        return BC250_DISPLAY_BACKEND_DCN_3_1_4;
     return BC250_DISPLAY_BACKEND_NONE;
 }
 

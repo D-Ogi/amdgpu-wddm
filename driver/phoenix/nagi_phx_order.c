@@ -198,6 +198,8 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     }
     if (a->adev.ip_blocks[6].status.sw && mes_v11_0_ip_block.funcs && mes_v11_0_ip_block.funcs->sw_fini) {
         (void)mes_v11_0_ip_block.funcs->sw_fini(&blk);
+        a->adev.mes.mqd_backup[0] = NULL;
+        a->adev.mes.mqd_backup[1] = NULL;
         a->adev.ip_blocks[6].status.sw = false;
     }
     if (a->adev.ip_blocks[5].status.sw && gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->sw_fini) {
@@ -310,6 +312,12 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
 
     switch (step) {
     case NAGI_PHX_STEP_SDMA:
+        if (a->mode2_reset_halted_gc) {
+            a->sdma_trap_irq_enabled = false;
+            a->adev.ip_blocks[7].status.hw = false;
+            a->adev.gfx.is_poweron = false;
+            break;
+        }
         if (!lost && a->sdma_trap_irq_enabled &&
             a->adev.sdma.trap_irq.funcs && a->adev.sdma.trap_irq.funcs->set) {
             (void)amdgpu_irq_put(&a->adev, &a->adev.sdma.trap_irq, (unsigned)AMDGPU_SDMA_IRQ_INSTANCE0);
@@ -352,6 +360,11 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
         a->adev.ip_blocks[7].status.hw = false;
         break;
     case NAGI_PHX_STEP_MES:
+        if (a->mode2_reset_halted_gc) {
+            a->adev.ip_blocks[6].status.hw = false;
+            a->adev.gfx.is_poweron = false;
+            break;
+        }
         if (lost) {
             /* hw_access_lost while MES was active -> quarantine MES DMA BOs & WB slots,
              * forbid same-boot rebind, and record STEP_MES unwind failure! */
@@ -371,6 +384,17 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
         a->adev.ip_blocks[6].status.hw = false;
         break;
     case NAGI_PHX_STEP_GFX:
+        if (a->mode2_reset_halted_gc) {
+            a->gfx_eop_irq_enabled = false;
+            a->compute_eop_irq_enabled = false;
+            a->vm_fault_irq_enabled = false;
+            for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+                __atomic_store_n(&a->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+            }
+            a->adev.ip_blocks[5].status.hw = false;
+            a->adev.gfx.is_poweron = false;
+            break;
+        }
         a->adev.no_hw_access = lost;
         if (!lost) {
             /* cleanly disable GFX EOP (type 0), Compute KCQ EOP (type 2), and VM fault IRQs
@@ -411,6 +435,11 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
         a->adev.ip_blocks[5].status.hw = false;
         break;
     case NAGI_PHX_STEP_GFXHUB:
+        if (a->mode2_reset_halted_gc) {
+            a->pci_dev.gfxhub_gart_enabled = false;
+            a->adev.gfx.is_poweron = false;
+            break;
+        }
         if (!lost && a->pci_dev.gfxhub_gart_enabled &&
             nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON &&
             a->adev.gfxhub.funcs && a->adev.gfxhub.funcs->gart_disable) {
@@ -599,6 +628,7 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     a->adev.gfx.is_poweron = false;
+    a->mode2_reset_halted_gc = false;
     (void)nagi_phx_sdma_reset_copy_boundary(a);
     nagi_phx_sync_journal_quarantine(a);
     if (!already_locked) {
@@ -704,6 +734,7 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     nagi_phx_reopen_works(adapter);
     nagi_phx_clear_trap_state(adapter);
     adapter->gfxoff_refcount = 0u;
+    adapter->mode2_reset_halted_gc = false;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
@@ -926,10 +957,22 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) && adapter->inv.enable_m5_runtime) {
         rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
         if (rc == 0) {
+            uint32_t smc_ver = 0u;
+            int ver_rc;
             /* Unified GFXOFF mailbox ownership: tie gfxoff_refcount strictly to observed successful
              * DisallowGfxOff mailbox commands so nested false/true pairs cannot undo STEP_SMU's hold! */
             adapter->smu_gfxoff_disallowed = true;
             adapter->gfxoff_refcount = 1u;
+            /* Read live SMU firmware version; fail closed to 0 if unavailable. */
+            adapter->smu.smc_fw_version = 0u;
+            adapter->adev.pm.fw_version = 0u;
+            ver_rc = smu_cmn_get_smc_version(&adapter->smu, NULL, &smc_ver);
+            if (ver_rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                adapter->adev.pm.fw_version = smc_ver;
+            } else {
+                adapter->smu.smc_fw_version = 0u;
+                adapter->adev.pm.fw_version = 0u;
+            }
         }
     }
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
@@ -1047,6 +1090,15 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
             goto out;
         }
         rc = gfx_v11_0_ip_block.funcs->hw_init(&blk);
+        if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            /* Read live regTA_CNTL2.TRUNCATE_COORD_MODE while GC is powered and GFXOFF disallowed. */
+            struct amdgpu_device *adev = &adapter->adev;
+            uint32_t ta_cntl2 = RREG32_SOC15(GC, 0, regTA_CNTL2);
+            if (!__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                adev->gfx.config.ta_cntl2_truncate_coord_mode =
+                    REG_GET_FIELD(ta_cntl2, TA_CNTL2, TRUNCATE_COORD_MODE) ? 1u : 0u;
+            }
+        }
         if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             /* enable & verify BOTH GFX (type 0) AND Compute KCQ (type 2)
              * EOP IRQs plus VM fault IRQs right after GC hw_init, tracking per-ring state! */
@@ -1464,6 +1516,7 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     adapter->started = false;
     adapter->smu_gfxoff_disallowed = false;
     adapter->gfxoff_refcount = 0u;
+    adapter->sdma_trap_irq_enabled = false;
     adapter->gfx_eop_irq_enabled = false;
     adapter->compute_eop_irq_enabled = false;
     adapter->vm_fault_irq_enabled = false;
@@ -1471,6 +1524,9 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
         __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
     }
     adapter->pci_dev.gfxhub_gart_enabled = false;
+    if (rc == NAGI_PHX_OK && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        adapter->mode2_reset_halted_gc = true;
+    }
     if (!nagi_phx_hw_access_lost(adapter)) {
         nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_UNKNOWN);
     }

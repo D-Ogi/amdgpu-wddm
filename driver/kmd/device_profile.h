@@ -64,6 +64,9 @@ typedef struct _BC250_PCI_IDENTITY {
 typedef enum _BC250_START_PROCEDURE {
     BC250_PROCEDURE_NONE = 0,
     BC250_PROCEDURE_GC_10_1_3 = 1      /* pnp.c Bc250StartDevice: GC 10.1.3, SDMA 5.0.1, DCN 2.01 */
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    , BC250_PROCEDURE_GC_11_0_1 = 2    /* pnp.c Bc250StartDevice: GC 11.0.1, SDMA 6.0.1, DCN 3.1.4 (Phoenix) */
+#endif
 } BC250_START_PROCEDURE;
 
 typedef struct _BC250_DEVICE_PROFILE {
@@ -175,6 +178,24 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         0u, 0x8000ul
     },
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
+#ifdef AMDGPU_WDDM_PHOENIX_KMD
+    /* Lenovo Legion Go (Phoenix, 1002:15BF, SUBSYS 17AA:3812, REV 04): lab Phoenix KMD build.
+     * Uses GC 11.0.1 / SDMA 6.0.1 / DCN 3.1.4 start procedure (BC250_PROCEDURE_GC_11_0_1).
+     * Absent from release builds and unchanged in default lab builds without AMDGPU_WDDM_PHOENIX_KMD. */
+    {
+        BC250_PCI_VENDOR_AMD, 0x15BFu, "Phoenix", NULL,
+        BC250_IP_VERSION(11, 0, 1), BC250_IP_VERSION(6, 0, 1), BC250_DCN_3_1_4,
+        1u, 2u, 3u, 12u, 12u,
+        BC250_PLATFORM_GENERIC_AMD, BC250_DISPLAY_DIRECT_DCN,
+        BC250_BUDGET_DISCRETE_SPLIT, BC250_CU_UNLOCK_NONE,
+        0u, 0x8000ul,
+        BC250_MATCH_SUBSYSTEM | BC250_MATCH_REVISION,
+        0x381217AAu, 0x04u,
+        BC250_INVENTORY_TABLE,
+        44u, 1u,
+        0u
+    },
+#else
     /* Lenovo Legion Go (Phoenix, 1002:15BF, SUBSYS 17AA:3812, REV 04): lab-only inventory capture.
      * Reads the IP discovery table via the fixed pre-discovery registers, writes the binary report and
      * access recording, and ends StartDevice deliberately with STATUS_REQUEST_ABORTED before any GPU
@@ -192,6 +213,7 @@ static const BC250_DEVICE_PROFILE g_Bc250DeviceProfiles[] = {
         44u, 1u,
         1u
     },
+#endif
 #endif
 };
 
@@ -237,6 +259,10 @@ static __inline BC250_START_PROCEDURE Bc250StartProcedureOf(const BC250_DEVICE_P
     if (!row || row->ShaderEngines == 0u || row->ShPerSe == 0u || row->WgpsPerSa == 0u) return BC250_PROCEDURE_NONE;
     if (row->GcVersion == BC250_IP_VERSION(10, 1, 3) && row->SdmaVersion == BC250_IP_VERSION(5, 0, 1) &&
         row->DcnVersion == BC250_DCN_2_01) return BC250_PROCEDURE_GC_10_1_3;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    if (row->GcVersion == BC250_IP_VERSION(11, 0, 1) && row->SdmaVersion == BC250_IP_VERSION(6, 0, 1) &&
+        row->DcnVersion == BC250_DCN_3_1_4) return BC250_PROCEDURE_GC_11_0_1;
+#endif
     return BC250_PROCEDURE_NONE;
 }
 
@@ -252,6 +278,8 @@ static __inline unsigned Bc250ApertureNonLocalBudgetGroup(
 {
     if (umaOverridePresent != 0)
         return umaOverrideValue == 0u ? 1u : 0u;
+    if (profile == 0)
+        return 1u;
     return profile->BudgetPolicy == BC250_BUDGET_UMA_UNIFIED ? 0u : 1u;
 }
 

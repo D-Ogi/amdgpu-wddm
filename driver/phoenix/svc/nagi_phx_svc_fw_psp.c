@@ -425,8 +425,11 @@ int psp_wait_for(struct psp_context *psp, uint32_t reg_index, uint32_t reg_val, 
     }
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
     timeout = psp->adev->usec_timeout ? psp->adev->usec_timeout : 100000u;
-    for (uint32_t i = 0; i < timeout; i++) {
+    uint32_t last_val = 0u;
+    uint32_t elapsed_us = 0u;
+    while (elapsed_us < timeout) {
         uint32_t val = amdgpu_device_rreg(psp->adev, reg_index, 0u);
+        last_val = val;
         if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
             return __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
         }
@@ -439,10 +442,20 @@ int psp_wait_for(struct psp_context *psp, uint32_t reg_index, uint32_t reg_val, 
                 return 0;
             }
         }
-        a->ops.stall_us(a->ops.ctx, 1u);
+        if (elapsed_us < 100u || !a->ops.sleep_ms) {
+            a->ops.stall_us(a->ops.ctx, 1u);
+            elapsed_us += 1u;
+        } else {
+            a->ops.sleep_ms(a->ops.ctx, 1u);
+            elapsed_us += 1000u;
+        }
     }
     if (verbose) {
-        nagi_phx_log(a, 3u, "psp_wait_for timed out");
+        char msg[128];
+        snprintf(msg, sizeof(msg),
+                 "psp_wait_for timed out reg=0x%x val=0x%08x mask=0x%08x exp=0x%08x chg=%d",
+                 reg_index, last_val, mask, reg_val, check_changed ? 1 : 0);
+        nagi_phx_log(a, 3u, msg);
     }
     return -ETIME;
 }

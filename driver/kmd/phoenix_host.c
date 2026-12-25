@@ -120,6 +120,66 @@ PhoenixHostWriteMmio32(_Inout_ PHOENIX_KMD_STATE *State,
     return STATUS_SUCCESS;
 }
 
+NTSTATUS
+PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device,
+                        _Out_ ULONGLONG *OutTsc)
+{
+    PHOENIX_KMD_STATE *state;
+    ULONG upperDw;
+    ULONG lowerDw;
+    ULONG hi1;
+    ULONG lo;
+    ULONG hi2;
+    NTSTATUS status;
+
+    if (OutTsc != NULL) {
+        *OutTsc = 0ULL;
+    }
+    if (Device == NULL || OutTsc == NULL) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (Device->PhoenixKmd == NULL) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
+    if (state->Bar5Regs == NULL || state->SmuioSeg1Dw == 0u) {
+        return STATUS_DEVICE_NOT_READY;
+    }
+    if (state->SmuioSeg1Dw > (0xFFFFFFFFu - (ULONG)BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW)) {
+        return STATUS_INTEGER_OVERFLOW;
+    }
+    upperDw = state->SmuioSeg1Dw + (ULONG)BC250_SMUIO_13_0_6_GOLDEN_TSC_UPPER_DW;
+    lowerDw = state->SmuioSeg1Dw + (ULONG)BC250_SMUIO_13_0_6_GOLDEN_TSC_LOWER_DW;
+
+    hi1 = 0u;
+    lo = 0u;
+    hi2 = 0u;
+    status = PhoenixHostReadMmio32(state, upperDw, &hi1);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhoenixHostReadMmio32(state, lowerDw, &lo);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    status = PhoenixHostReadMmio32(state, upperDw, &hi2);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if (hi2 != hi1) {
+        status = PhoenixHostReadMmio32(state, lowerDw, &lo);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        hi1 = hi2;
+    }
+    if (hi1 == 0xFFFFFFFFu && lo == 0xFFFFFFFFu) {
+        return STATUS_IO_DEVICE_ERROR;
+    }
+    *OutTsc = (((ULONGLONG)hi1) << 32) | (ULONGLONG)lo;
+    return STATUS_SUCCESS;
+}
+
 /* ---- MMIO, Indirect, PCIe, and Doorbell Callbacks ---------------------------------------------------------- */
 
 static bool
@@ -761,7 +821,7 @@ PhoenixHostFindFreeRangeLocked(_In_ const PHOENIX_KMD_STATE *State,
     return FALSE;
 }
 
-static void
+void
 PhoenixHostFlushCacheLines(_In_reads_bytes_(Bytes) const void *Base, SIZE_T Bytes)
 {
     ULONG_PTR startLine;
@@ -809,6 +869,11 @@ PhoenixHostWriteGartPtesLocked(_Inout_ PHOENIX_KMD_STATE *State,
     totalPages = State->Inventory.gart_size >> 12;
     if (State->GartPdBo.size < (totalPages * sizeof(ULONGLONG))) {
         return;
+    }
+    if (State->OsApertureGartOffset != 0ULL &&
+        (State->OsApertureGartOffset >> 12) < totalPages)
+    {
+        totalPages = State->OsApertureGartOffset >> 12;
     }
     firstPage = (Bo->gpu_mc_addr - State->Inventory.gart_start) >> 12;
     pageCount = Bo->size >> 12;
@@ -865,6 +930,209 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
         return gfxRc;
     }
     return NAGI_PHX_OK;
+}
+
+NTSTATUS
+PhoenixHostMapOsAperture(_Inout_ PHOENIX_KMD_STATE *State,
+                         SIZE_T OffsetInPages,
+                         SIZE_T NumberOfPages,
+                         _In_opt_ const MDL *Mdl,
+                         SIZE_T MdlOffsetInPages,
+                         BOOLEAN Unmap)
+{
+    ULONGLONG totalGartPages;
+    SIZE_T aperturePages;
+    ULONGLONG basePage;
+    const PFN_NUMBER *pfns;
+    volatile ULONGLONG *ptes;
+    ULONGLONG dummyPa;
+    ULONGLONG dummyPte;
+    SIZE_T i;
+    KIRQL oldIrql;
+    int flushRc;
+
+    if (State == NULL || NumberOfPages == 0u) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (State->OsApertureGartOffset == 0ULL ||
+        State->OsApertureBytes == 0ULL ||
+        State->Inventory.gart_size == 0ULL)
+    {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    aperturePages = (SIZE_T)(State->OsApertureBytes >> 12);
+    if (OffsetInPages >= aperturePages || NumberOfPages > (aperturePages - OffsetInPages)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    totalGartPages = State->Inventory.gart_size >> 12;
+    basePage = (State->OsApertureGartOffset >> 12) + (ULONGLONG)OffsetInPages;
+    if (basePage >= totalGartPages || (ULONGLONG)NumberOfPages > (totalGartPages - basePage)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    pfns = NULL;
+    if (!Unmap) {
+        PMDL rawMdl;
+        SIZE_T mdlPages;
+
+        if (Mdl == NULL) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        rawMdl = (PMDL)(ULONG_PTR)Mdl;
+        mdlPages = (SIZE_T)ADDRESS_AND_SIZE_TO_SPAN_PAGES(MmGetMdlVirtualAddress(rawMdl),
+                                                          MmGetMdlByteCount(rawMdl));
+        if (MdlOffsetInPages >= mdlPages || NumberOfPages > (mdlPages - MdlOffsetInPages)) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        pfns = MmGetMdlPfnArray(rawMdl);
+        if (pfns == NULL) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        for (i = 0u; i < NumberOfPages; i++) {
+            ULONGLONG pfn = (ULONGLONG)pfns[MdlOffsetInPages + i];
+            if (pfn == 0ULL || pfn >= (BC250_PHX_DMA_PA_LIMIT >> 12)) {
+                return STATUS_ACCESS_DENIED;
+            }
+        }
+    }
+
+    KeAcquireSpinLock(&State->BoLock, &oldIrql);
+    if (State->GartPdBo.cpu_va == NULL ||
+        State->GartPdBo.size < (totalGartPages * sizeof(ULONGLONG)))
+    {
+        KeReleaseSpinLock(&State->BoLock, oldIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    ptes = (volatile ULONGLONG *)State->GartPdBo.cpu_va;
+
+    if (Unmap) {
+        dummyPa = (State->DummyBo.phys_addr != 0ULL)
+                      ? State->DummyBo.phys_addr
+                      : State->Inventory.dummy_page_pa;
+        if (dummyPa == 0ULL) {
+            KeReleaseSpinLock(&State->BoLock, oldIrql);
+            return STATUS_DEVICE_NOT_READY;
+        }
+        dummyPte = (dummyPa & ~0xFFFULL) | PHOENIX_GART_PTE_SYS_FLAGS;
+        for (i = 0u; i < NumberOfPages; i++) {
+            ptes[basePage + i] = dummyPte;
+        }
+    } else {
+        for (i = 0u; i < NumberOfPages; i++) {
+            ULONGLONG pagePa = ((ULONGLONG)pfns[MdlOffsetInPages + i]) << 12;
+            ptes[basePage + i] = (pagePa & ~0xFFFULL) | PHOENIX_GART_PTE_SYS_FLAGS;
+        }
+    }
+
+    PhoenixHostFlushCacheLines((const void *)&ptes[basePage],
+                               NumberOfPages * sizeof(ULONGLONG));
+    KeMemoryBarrier();
+    KeReleaseSpinLock(&State->BoLock, oldIrql);
+
+    flushRc = PhoenixHostFlushGartTlb(State);
+    if (flushRc != NAGI_PHX_OK) {
+        return (NTSTATUS)Bc250PhxErrorToNtStatus(flushRc);
+    }
+    return STATUS_SUCCESS;
+}
+
+NTSTATUS
+PhoenixHostProgramOsAperturePages(_Inout_ PHOENIX_KMD_STATE *State,
+                                  SIZE_T OffsetInPages,
+                                  SIZE_T NumberOfPages,
+                                  _In_reads_opt_(NumberOfPages) const uint64_t *PagePas,
+                                  ULONGLONG DummyPagePa,
+                                  BOOLEAN CacheCoherent,
+                                  BOOLEAN IsUnmap)
+{
+    ULONGLONG totalGartPages;
+    SIZE_T aperturePages;
+    ULONGLONG basePage;
+    volatile ULONGLONG *ptes;
+    ULONGLONG dummyPa;
+    ULONGLONG dummyPte;
+    SIZE_T i;
+    KIRQL oldIrql;
+    int flushRc;
+
+    UNREFERENCED_PARAMETER(CacheCoherent);
+
+    if (State == NULL || NumberOfPages == 0u) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    if (State->OsApertureGartOffset == 0ULL ||
+        State->OsApertureBytes == 0ULL ||
+        State->Inventory.gart_size == 0ULL)
+    {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    aperturePages = (SIZE_T)(State->OsApertureBytes >> 12);
+    if (OffsetInPages >= aperturePages || NumberOfPages > (aperturePages - OffsetInPages)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+    totalGartPages = State->Inventory.gart_size >> 12;
+    basePage = (State->OsApertureGartOffset >> 12) + (ULONGLONG)OffsetInPages;
+    if (basePage >= totalGartPages || (ULONGLONG)NumberOfPages > (totalGartPages - basePage)) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    if (IsUnmap) {
+        if (DummyPagePa != 0ULL &&
+            ((DummyPagePa & 0xFFFULL) != 0ULL || DummyPagePa >= BC250_PHX_DMA_PA_LIMIT))
+        {
+            return STATUS_ACCESS_DENIED;
+        }
+    } else {
+        if (PagePas == NULL) {
+            return STATUS_INVALID_PARAMETER;
+        }
+        for (i = 0u; i < NumberOfPages; i++) {
+            uint64_t pa = PagePas[i];
+            if (pa == 0ULL || (pa & 0xFFFULL) != 0ULL || pa >= BC250_PHX_DMA_PA_LIMIT) {
+                return STATUS_ACCESS_DENIED;
+            }
+        }
+    }
+
+    KeAcquireSpinLock(&State->BoLock, &oldIrql);
+    if (State->GartPdBo.cpu_va == NULL ||
+        State->GartPdBo.size < (totalGartPages * sizeof(ULONGLONG)))
+    {
+        KeReleaseSpinLock(&State->BoLock, oldIrql);
+        return STATUS_DEVICE_NOT_READY;
+    }
+    ptes = (volatile ULONGLONG *)State->GartPdBo.cpu_va;
+
+    if (IsUnmap) {
+        dummyPa = (State->DummyBo.phys_addr != 0ULL)
+                      ? State->DummyBo.phys_addr
+                      : ((State->Inventory.dummy_page_pa != 0ULL)
+                             ? State->Inventory.dummy_page_pa
+                             : DummyPagePa);
+        if (dummyPa == 0ULL) {
+            KeReleaseSpinLock(&State->BoLock, oldIrql);
+            return STATUS_DEVICE_NOT_READY;
+        }
+        dummyPte = (dummyPa & ~0xFFFULL) | PHOENIX_GART_PTE_SYS_FLAGS;
+        for (i = 0u; i < NumberOfPages; i++) {
+            ptes[basePage + i] = dummyPte;
+        }
+    } else {
+        for (i = 0u; i < NumberOfPages; i++) {
+            ptes[basePage + i] = (PagePas[i] & ~0xFFFULL) | PHOENIX_GART_PTE_SYS_FLAGS;
+        }
+    }
+
+    PhoenixHostFlushCacheLines((const void *)&ptes[basePage],
+                               NumberOfPages * sizeof(ULONGLONG));
+    KeMemoryBarrier();
+    KeReleaseSpinLock(&State->BoLock, oldIrql);
+
+    flushRc = PhoenixHostFlushGartTlb(State);
+    if (flushRc != NAGI_PHX_OK) {
+        return (NTSTATUS)Bc250PhxErrorToNtStatus(flushRc);
+    }
+    return STATUS_SUCCESS;
 }
 
 static BOOLEAN
@@ -1174,23 +1442,31 @@ PhoenixHostAllocSystemBo(_Inout_ PHOENIX_KMD_STATE *State,
     hdr->AdapterMemObj = adapterMemObj;
     hdr->Adl = adl;
 
-    KeAcquireSpinLock(&State->BoLock, &oldIrql);
-    if (!PhoenixHostFindFreeRangeLocked(State,
-                                        State->Inventory.gart_start,
-                                        State->Inventory.gart_size,
-                                        AllocBytes,
-                                        EffAlign,
-                                        &gpuMc))
     {
-        KeReleaseSpinLock(&State->BoLock, oldIrql);
-        PhoenixHostReleaseAdlBacking(State->Device,
-                                     physMemObj,
-                                     adapterMemObj,
-                                     adl,
-                                     cpuVa,
-                                     (SIZE_T)AllocBytes);
-        ExFreePoolWithTag(hdr, PHOENIX_KMD_TAG);
-        return NAGI_PHX_ERR_NOMEM;
+        ULONGLONG kernelGartSize;
+
+        kernelGartSize = State->Inventory.gart_size;
+        if (State->OsApertureGartOffset != 0ULL && State->OsApertureGartOffset < kernelGartSize) {
+            kernelGartSize = State->OsApertureGartOffset;
+        }
+        KeAcquireSpinLock(&State->BoLock, &oldIrql);
+        if (!PhoenixHostFindFreeRangeLocked(State,
+                                            State->Inventory.gart_start,
+                                            kernelGartSize,
+                                            AllocBytes,
+                                            EffAlign,
+                                            &gpuMc))
+        {
+            KeReleaseSpinLock(&State->BoLock, oldIrql);
+            PhoenixHostReleaseAdlBacking(State->Device,
+                                         physMemObj,
+                                         adapterMemObj,
+                                         adl,
+                                         cpuVa,
+                                         (SIZE_T)AllocBytes);
+            ExFreePoolWithTag(hdr, PHOENIX_KMD_TAG);
+            return NAGI_PHX_ERR_NOMEM;
+        }
     }
     hdr->GpuMcAddr = gpuMc;
 
@@ -1368,6 +1644,17 @@ PhoenixHostAllocVramBo(_Inout_ PHOENIX_KMD_STATE *State,
                                             Align,
                                             Domain,
                                             &bo);
+        if (rc == BC250_PHX_HOST_OK &&
+            bo.gpu_mc_addr >= State->Inventory.vram_start)
+        {
+            ULONGLONG relStart = bo.gpu_mc_addr - State->Inventory.vram_start;
+            if (bo.size <= (~0ULL - relStart)) {
+                ULONGLONG relEnd = relStart + bo.size;
+                if (relEnd > State->MaxKernelVramEnd) {
+                    State->MaxKernelVramEnd = relEnd;
+                }
+            }
+        }
         KeReleaseSpinLock(&State->BoLock, oldIrql);
 
         if (rc == BC250_PHX_HOST_OK) {
@@ -1609,6 +1896,8 @@ PhxOpRecoverGart(void *ctx, uint32_t *out_restored_count)
     PHOENIX_KMD_STATE *state;
     volatile ULONGLONG *ptes;
     ULONGLONG totalPtes;
+    ULONGLONG recoverPtes;
+    ULONGLONG recoverBytes;
     ULONGLONG dummyPte;
     ULONGLONG p;
     uint32_t restored;
@@ -1636,10 +1925,19 @@ PhxOpRecoverGart(void *ctx, uint32_t *out_restored_count)
         KeReleaseSpinLock(&state->BoLock, oldIrql);
         return NAGI_PHX_ERR_GART_LOSS;
     }
+    recoverBytes = state->Inventory.gart_size;
+    if (state->OsApertureGartOffset != 0ULL && state->OsApertureGartOffset < recoverBytes) {
+        recoverBytes = state->OsApertureGartOffset;
+    }
+    recoverPtes = recoverBytes >> 12;
+    if (recoverPtes == 0ULL) {
+        KeReleaseSpinLock(&state->BoLock, oldIrql);
+        return NAGI_PHX_ERR_GART_LOSS;
+    }
 
     ptes = (volatile ULONGLONG *)state->GartPdBo.cpu_va;
     dummyPte = (state->DummyBo.phys_addr & ~0xFFFULL) | PHOENIX_GART_PTE_SYS_FLAGS;
-    for (p = 0ULL; p < totalPtes; p++) {
+    for (p = 0ULL; p < recoverPtes; p++) {
         ptes[p] = dummyPte;
     }
 
@@ -1649,14 +1947,17 @@ PhxOpRecoverGart(void *ctx, uint32_t *out_restored_count)
         e = &state->BoLedger.Entries[i];
         if (e->State == BC250_PHX_BO_SLOT_LIVE &&
             e->Bo.in_system &&
-            e->Bo.handle != state->GartPdBo.handle)
+            e->Bo.handle != state->GartPdBo.handle &&
+            e->Bo.gpu_mc_addr >= state->Inventory.gart_start &&
+            (e->Bo.gpu_mc_addr - state->Inventory.gart_start) < recoverBytes &&
+            e->Bo.size <= (recoverBytes - (e->Bo.gpu_mc_addr - state->Inventory.gart_start)))
         {
             PhoenixHostWriteGartPtesLocked(state, &e->Bo, FALSE, FALSE);
             restored++;
         }
     }
     PhoenixHostFlushCacheLines((const void *)&ptes[0],
-                               (SIZE_T)(totalPtes * sizeof(ULONGLONG)));
+                               (SIZE_T)(recoverPtes * sizeof(ULONGLONG)));
     KeMemoryBarrier();
     KeReleaseSpinLock(&state->BoLock, oldIrql);
     if (out_restored_count != NULL) {

@@ -599,7 +599,10 @@ NTSTATUS AccessRemoveDevice(_In_ const PVOID MiniportDeviceContext)
     NTSTATUS status;
 
     status = Bc250RemoveDevice(MiniportDeviceContext);
-    if (opened) RecordingEnd("remove", status);
+    if (opened) {
+        RecordingEnd("remove", status);
+        GuardLogKeepRecording();
+    }
     return status;
 }
 

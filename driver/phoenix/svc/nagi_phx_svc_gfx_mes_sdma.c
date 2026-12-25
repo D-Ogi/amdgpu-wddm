@@ -2195,7 +2195,28 @@ int nagi_phx_queue_mes_build_reset_legacy(const NagiPhxMesLegacyQueue *q,
     return NAGI_PHX_OK;
 }
 
-/* ---- Public Graphics Core Power & GFXOFF Boundary API ---- */
+/* ---- Public Graphics Core Power, FW Features & GFXOFF Boundary API ---- */
+/* DIRQL-safe CP firmware feature version readback (zero GC MMIO, zero thread-scope). */
+int nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
+                                 uint32_t *out_pfp_feat,
+                                 uint32_t *out_me_feat,
+                                 uint32_t *out_mec_feat)
+{
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    if (out_pfp_feat) {
+        *out_pfp_feat = __atomic_load_n(&adapter->adev.gfx.pfp_feature_version, __ATOMIC_ACQUIRE);
+    }
+    if (out_me_feat) {
+        *out_me_feat = __atomic_load_n(&adapter->adev.gfx.me_feature_version, __ATOMIC_ACQUIRE);
+    }
+    if (out_mec_feat) {
+        *out_mec_feat = __atomic_load_n(&adapter->adev.gfx.mec_feature_version, __ATOMIC_ACQUIRE);
+    }
+    return NAGI_PHX_OK;
+}
+
 int nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state)
 {
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||

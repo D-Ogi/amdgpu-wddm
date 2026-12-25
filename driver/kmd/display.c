@@ -1118,6 +1118,35 @@ NTSTATUS DisplayPrepareInheritedTiming(_Inout_ BC250_DEVICE* Device)
     Signal->HSyncFreq.Denominator = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->PixelRate = D3DKMDT_FREQUENCY_NOTSPECIFIED;
     Signal->ScanLineOrdering = D3DDDI_VSSLO_PROGRESSIVE;
+    if (Device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        // Phase 1 DCN 3.1.4 inherited SDR: derive nominal 60 Hz timing from GOP POST geometry
+        // with zero DCN 2.01 MMIO and lock to the exact inherited identity mode.
+        ULONGLONG hsync;
+        ULONGLONG pixels;
+        ULONGLONG pclk;
+        if (Device->Post.Width == 0 || Device->Post.Height == 0)
+            return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+        hsync = (ULONGLONG)Device->Post.Height * 60ull;
+        if (hsync == 0ull || hsync > 0xFFFFFFFFull)
+            hsync = 115200ull;
+        pixels = (ULONGLONG)Device->Post.Width * (ULONGLONG)Device->Post.Height;
+        pclk = (pixels != 0ull && pixels <= (MAXULONGLONG / 60ull))
+                   ? (pixels * 60ull)
+                   : 148500000ull;
+        Signal->VSyncFreq.Numerator = 60u;
+        Signal->VSyncFreq.Denominator = 1u;
+        Signal->HSyncFreq.Numerator = (UINT)hsync;
+        Signal->HSyncFreq.Denominator = 1u;
+        Signal->PixelRate = (SIZE_T)pclk;
+        Device->InheritedSignal = *Signal;
+        Device->InheritedSignalValid = TRUE;
+        Device->Modeset.InheritedFixed = TRUE;
+        Device->Modeset.InheritedSupport = BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
+        GuardLog("display: dcn314 inherited timing %ux%u 60/1Hz hsync %u/1 pclk %llu",
+                 Device->Post.Width, Device->Post.Height,
+                 Signal->HSyncFreq.Numerator, (ULONGLONG)Signal->PixelRate);
+        return STATUS_SUCCESS;
+    }
     // Display-only retains its documented unspecified-timing path without MMIO.
     // Full WDDM must provide the actual inherited timing or refuse the mode;
     // nominal60Hz and zero blanking are not hardware measurements.
@@ -2029,6 +2058,11 @@ static NTSTATUS SetVisibilityCore(_In_ const HANDLE hAdapter, _In_ const DXGKARG
         call,Visibility->VidPnSourceId,Visibility->Visible,device->SourceVisible,device->VidPnFlipEnabled,device->DcnBlanked);
     if (!Bc250DisplayBackendHasDisplay(device->DisplayBackend) || Visibility->VidPnSourceId != 0)
         status=STATUS_INVALID_PARAMETER;
+    else if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        // Phase 1 DCN 3.1.4 inherited SDR: accept visibility without touching DCN 2.01 MMIO.
+        InterlockedExchange(&device->StartVisibilityPending, 0);
+        status = STATUS_SUCCESS;
+    }
     else if (device->DcnWriteEnabled || device->VidPnFlipEnabled ||
              InterlockedCompareExchange(&device->StartVisibilityPending,0,0)) {
         // BD-179: a confirmed OS TRUE is the only release of the startup hold, so the hardware request is
@@ -2617,9 +2651,15 @@ NTSTATUS Bc250SystemDisplayEnable(_In_ const PVOID MiniportDeviceContext, _In_ c
     DcnCursorOffQuiet(device);      // no pointer over the bugcheck screen
     // The serialized restore entry stays as on main: this callback is one of the OS's
     // serialized bugcheck/reset entries and must not take the normal writer protocol.
-    status=DcnRestorePostDisplaySerialized(device);
-    if (!NT_SUCCESS(status)) return status;
-    if (!runtime) ModesetRestoreQuiet(device);
+    // On DCN 3.1.4 Phase 1 (inherited GOP FB, VidPnFlipEnabled == FALSE), scanout never left
+    // Device->Post, so DCN 2.01 restore is skipped and the GOP framebuffer stays directly writable.
+    if (device->DisplayBackend == BC250_DISPLAY_BACKEND_DCN_3_1_4) {
+        if (runtime || device->VidPnFlipEnabled) return STATUS_NOT_SUPPORTED;
+    } else {
+        status=DcnRestorePostDisplaySerialized(device);
+        if (!NT_SUCCESS(status)) return status;
+        if (!runtime) ModesetRestoreQuiet(device);
+    }
     // BD-247: the OS draws the bugcheck screen in the desktop's orientation, so a rotated path reports its logical
     // size and SystemDisplayWrite turns each block onto the unrotated firmware surface.
     Bc250RotationLogicalSize(Bc250RotationAngle((ULONG)device->Rotation, TRUE), post->Width, post->Height, Width, Height);
