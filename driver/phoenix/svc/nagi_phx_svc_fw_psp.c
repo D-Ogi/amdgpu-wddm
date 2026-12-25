@@ -499,9 +499,10 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     if (nagi_phx_hw_access_lost(a)) {
         return NAGI_PHX_ERR_NOT_READY;
     }
+    /* Match Linux v7.3 amdgpu_psp.c:739-741 & 3954-3962: zero full cmd buffer, copy src_cmd,
+     * and leave buf_size/buf_version/frame->cmd_buf_size zeroed as upstream Linux does. */
+    memset(psp->cmd_buf_mem, 0, PSP_CMD_BUFFER_SIZE);
     memcpy(psp->cmd_buf_mem, src_cmd, sizeof(*src_cmd));
-    psp->cmd_buf_mem->buf_size = sizeof(*src_cmd);
-    psp->cmd_buf_mem->buf_version = PSP_GFX_CMD_BUF_VERSION;
     psp->cmd_buf_mem->resp.status = 0u;
 
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
@@ -524,7 +525,6 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
     }
     frame->cmd_buf_addr_lo = lower_32_bits(psp->cmd_buf_mc_addr);
     frame->cmd_buf_addr_hi = upper_32_bits(psp->cmd_buf_mc_addr);
-    frame->cmd_buf_size = sizeof(*src_cmd);
     frame->fence_addr_lo = lower_32_bits(psp->fence_buf_mc_addr);
     frame->fence_addr_hi = upper_32_bits(psp->fence_buf_mc_addr);
     frame->fence_value = fence_val;
@@ -542,7 +542,14 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
         if (__atomic_load_n((uint32_t *)psp->fence_buf, __ATOMIC_ACQUIRE) == fence_val) {
             rmb();
             uint32_t st = __atomic_load_n(&psp->cmd_buf_mem->resp.status, __ATOMIC_ACQUIRE);
-            return (st == 0u) ? 0 : -EIO;
+            if (st != 0u) {
+                dev_printk_("e", a, "psp cmd=0x%x resp=0x%x tmr=0x%x fw=%u",
+                            src_cmd->cmd_id, st,
+                            __atomic_load_n(&psp->cmd_buf_mem->resp.tmr_size, __ATOMIC_ACQUIRE),
+                            (src_cmd->cmd_id == GFX_CMD_ID_LOAD_IP_FW) ? (uint32_t)src_cmd->cmd.cmd_load_ip_fw.fw_type : 0u);
+                return -EIO;
+            }
+            return 0;
         }
         if (i < 50u && a->ops.stall_us) {
             a->ops.stall_us(a->ops.ctx, 1u);
@@ -556,6 +563,9 @@ static int psp_submit_cmd(NagiPhxAdapter *a, const struct psp_gfx_cmd_resp *src_
             break;
         }
     }
+    dev_printk_("e", a, "psp cmd=0x%x timeout fence=%u obs=%u",
+                src_cmd->cmd_id, fence_val,
+                __atomic_load_n((uint32_t *)psp->fence_buf, __ATOMIC_ACQUIRE));
     return -ETIME;
 }
 
@@ -610,6 +620,54 @@ static bool extract_ucode_slice(struct amdgpu_device *adev,
         *out_fw_type = GFX_FW_TYPE_IMU_D;
         *out_ptr = fw->data + off + i_sz;
         *out_size = d_sz;
+        return true;
+    }
+    case AMDGPU_UCODE_ID_CP_PFP:
+    case AMDGPU_UCODE_ID_CP_ME: {
+        uint32_t off = le32_to_cpu(hdr->ucode_array_offset_bytes);
+        uint32_t sz = le32_to_cpu(hdr->ucode_size_bytes);
+        if (sz == 0u || (uint64_t)off + sz > fw->size) return false;
+        *out_fw_type = (id == AMDGPU_UCODE_ID_CP_PFP) ? GFX_FW_TYPE_CP_PFP : GFX_FW_TYPE_CP_ME;
+        *out_ptr = fw->data + off;
+        *out_size = sz;
+        return true;
+    }
+    case AMDGPU_UCODE_ID_CP_MEC1: {
+        const struct gfx_firmware_header_v1_0 *g1;
+        uint32_t off;
+        uint32_t total_sz;
+        uint64_t jt_sz;
+        uint32_t sz;
+        if (fw->size < sizeof(*g1)) return false;
+        g1 = (const struct gfx_firmware_header_v1_0 *)fw->data;
+        off = le32_to_cpu(hdr->ucode_array_offset_bytes);
+        total_sz = le32_to_cpu(hdr->ucode_size_bytes);
+        jt_sz = (uint64_t)le32_to_cpu(g1->jt_size) * 4ULL;
+        if (jt_sz >= (uint64_t)total_sz) return false;
+        sz = total_sz - (uint32_t)jt_sz;
+        if (sz == 0u || (uint64_t)off + (uint64_t)sz > fw->size) return false;
+        *out_fw_type = GFX_FW_TYPE_CP_MEC;
+        *out_ptr = fw->data + off;
+        *out_size = sz;
+        return true;
+    }
+    case AMDGPU_UCODE_ID_CP_MEC1_JT: {
+        const struct gfx_firmware_header_v1_0 *g1;
+        uint64_t base_off;
+        uint64_t jt_off;
+        uint64_t jt_sz;
+        if (fw->size < sizeof(*g1)) return false;
+        g1 = (const struct gfx_firmware_header_v1_0 *)fw->data;
+        base_off = (uint64_t)le32_to_cpu(hdr->ucode_array_offset_bytes);
+        jt_off = (uint64_t)le32_to_cpu(g1->jt_offset) * 4ULL;
+        jt_sz = (uint64_t)le32_to_cpu(g1->jt_size) * 4ULL;
+        if (jt_sz == 0ULL || jt_sz > UINT32_MAX ||
+            jt_off > (uint64_t)fw->size ||
+            base_off > (uint64_t)fw->size - jt_off ||
+            jt_sz > (uint64_t)fw->size - (base_off + jt_off)) return false;
+        *out_fw_type = GFX_FW_TYPE_CP_MEC_ME1;
+        *out_ptr = fw->data + base_off + jt_off;
+        *out_size = (uint32_t)jt_sz;
         return true;
     }
     case AMDGPU_UCODE_ID_CP_RS64_PFP:
@@ -732,6 +790,10 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         AMDGPU_UCODE_ID_SDMA_UCODE_TH1,
         AMDGPU_UCODE_ID_IMU_I,
         AMDGPU_UCODE_ID_IMU_D,
+        AMDGPU_UCODE_ID_CP_PFP,
+        AMDGPU_UCODE_ID_CP_ME,
+        AMDGPU_UCODE_ID_CP_MEC1,
+        /* Linux v7.3 amdgpu_psp.c:3491 fw_load_skip_check(): skip CP_MEC1_JT when RLC autoload is enabled. */
         AMDGPU_UCODE_ID_CP_RS64_PFP,
         AMDGPU_UCODE_ID_CP_RS64_PFP_P0_STACK,
         AMDGPU_UCODE_ID_CP_RS64_PFP_P1_STACK,
@@ -873,26 +935,46 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
     /* scope psp_load_log strictly to GFX_CMD_ID_LOAD_IP_FW numeric fw_type values
      * (never record LOAD_TOC / SETUP_TMR / AUTOLOAD_RLC in the LOAD_IP_FW trace!). */
     tmr_size = __atomic_load_n(&psp->cmd_buf_mem->resp.tmr_size, __ATOMIC_ACQUIRE);
-    if (tmr_size < PAGE_SIZE || tmr_size > 0x400000u) {
+    if (tmr_size < PAGE_SIZE || tmr_size > 0x4000000u) {
+        dev_printk_("e", a, "psp load_toc bad tmr_size=0x%x", tmr_size);
         rc = -EIO;
         goto err_fail;
     }
+    dev_printk_("i", a, "psp load_toc ok tmr_size=0x%x", tmr_size);
 
-    /* 5. Allocate TMR BO and issue SETUP_TMR. */
-    rc = amdgpu_bo_create_kernel(adev, tmr_size, PAGE_SIZE,
+    /* 5. Allocate TMR BO (1 MiB PSP_TMR_ALIGNMENT) and issue SETUP_TMR with APU system_phy_addr
+     *    matching Linux v7.3 amdgpu_psp.c:838-848 & 913-916. */
+    rc = amdgpu_bo_create_kernel(adev, tmr_size, PSP_TMR_ALIGNMENT,
                                  AMDGPU_GEM_DOMAIN_VRAM,
                                  &psp->tmr_bo, &psp->tmr_mc_addr, NULL);
     if (rc != 0) {
+        dev_printk_("e", a, "psp tmr alloc fail sz=0x%x rc=%d", tmr_size, rc);
         goto err_fail;
     }
-    memset(cmd, 0, sizeof(*cmd));
-    cmd->cmd_id = GFX_CMD_ID_SETUP_TMR;
-    cmd->cmd.cmd_setup_tmr.buf_phy_addr_lo = lower_32_bits(psp->tmr_mc_addr);
-    cmd->cmd.cmd_setup_tmr.buf_phy_addr_hi = upper_32_bits(psp->tmr_mc_addr);
-    cmd->cmd.cmd_setup_tmr.buf_size = tmr_size;
-    rc = psp_submit_cmd(a, cmd);
-    if (rc != 0) {
-        goto err_fail;
+    {
+        uint64_t tmr_pa = 0ULL;
+        memset(cmd, 0, sizeof(*cmd));
+        cmd->cmd_id = GFX_CMD_ID_SETUP_TMR;
+        cmd->cmd.cmd_setup_tmr.buf_phy_addr_lo = lower_32_bits(psp->tmr_mc_addr);
+        cmd->cmd.cmd_setup_tmr.buf_phy_addr_hi = upper_32_bits(psp->tmr_mc_addr);
+        cmd->cmd.cmd_setup_tmr.buf_size = tmr_size;
+        if (a->inv.is_apu) {
+            if (psp->tmr_mc_addr < adev->gmc.vram_start ||
+                (psp->tmr_mc_addr - adev->gmc.vram_start) > (UINT64_MAX - adev->vm_manager.vram_base_offset)) {
+                rc = -EINVAL;
+                goto err_fail;
+            }
+            tmr_pa = (psp->tmr_mc_addr - adev->gmc.vram_start) + adev->vm_manager.vram_base_offset;
+            cmd->cmd.cmd_setup_tmr.bitfield.virt_phy_addr = 1u;
+            cmd->cmd.cmd_setup_tmr.system_phy_addr_lo = lower_32_bits(tmr_pa);
+            cmd->cmd.cmd_setup_tmr.system_phy_addr_hi = upper_32_bits(tmr_pa);
+        }
+        rc = psp_submit_cmd(a, cmd);
+        if (rc != 0) {
+            goto err_fail;
+        }
+        dev_printk_("i", a, "psp setup_tmr ok mc=0x%llx pa=0x%llx sz=0x%x",
+                    (unsigned long long)psp->tmr_mc_addr, (unsigned long long)tmr_pa, tmr_size);
     }
 
     /* 6. LOAD_IP_FW in exact Phoenix PSP 13.0.4 dependency order (fail closed on ANY
@@ -902,11 +984,31 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         enum psp_gfx_fw_type fw_type = GFX_FW_TYPE_NONE;
         const uint8_t *fw_ptr = NULL;
         uint32_t fw_sz = 0u;
-        bool is_optional = (uid == AMDGPU_UCODE_ID_RLC_P || uid == AMDGPU_UCODE_ID_RLC_V);
+        bool is_f32_cp = (uid == AMDGPU_UCODE_ID_CP_PFP || uid == AMDGPU_UCODE_ID_CP_ME ||
+                          uid == AMDGPU_UCODE_ID_CP_MEC1 || uid == AMDGPU_UCODE_ID_CP_MEC1_JT);
+        bool is_rs64_cp = (uid == AMDGPU_UCODE_ID_CP_RS64_PFP ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_PFP_P0_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_PFP_P1_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_ME ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_ME_P0_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_ME_P1_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_MEC ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_MEC_P0_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_MEC_P1_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_MEC_P2_STACK ||
+                           uid == AMDGPU_UCODE_ID_CP_RS64_MEC_P3_STACK);
+        if ((adev->gfx.rs64_enable && is_f32_cp) || (!adev->gfx.rs64_enable && is_rs64_cp)) {
+            continue;
+        }
+        bool is_optional = (uid == AMDGPU_UCODE_ID_RLC_RESTORE_LIST_CNTL ||
+                            uid == AMDGPU_UCODE_ID_RLC_P ||
+                            uid == AMDGPU_UCODE_ID_RLC_V);
         if (!extract_ucode_slice(adev, uid, &fw_type, &fw_ptr, &fw_sz)) {
             if (is_optional) {
                 continue;
             }
+            dev_printk_("e", a, "psp extract_ucode fail uid=%u rs64=%u",
+                        (uint32_t)uid, (uint32_t)(adev->gfx.rs64_enable ? 1u : 0u));
             rc = -EINVAL;
             goto err_fail;
         }
@@ -957,6 +1059,8 @@ int nagi_phx_psp_hw_init(NagiPhxAdapter *a)
         goto err_fail;
     }
     a->psp_autoload_issued = true;
+    dev_printk_("i", a, "psp hw_init ok loaded=%u rs64=%u",
+                a->psp_load_count, (uint32_t)(adev->gfx.rs64_enable ? 1u : 0u));
     return NAGI_PHX_OK;
 
 err_fail:

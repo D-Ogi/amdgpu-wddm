@@ -1056,13 +1056,21 @@ void dev_printk_(const char *lvl, const void *dev, const char *fmt, ...)
     /* adev->dev points directly to NagiPhxAdapter (set in adapter_create): zero global scope lookup! */
     NagiPhxAdapter *a = NULL;
     uint32_t level = (lvl && lvl[0] == 'e') ? 3u : (lvl && lvl[0] == 'w') ? 2u : 1u;
+    char buf[128];
+    va_list ap;
     if (dev) {
         const NagiPhxAdapter *cand = (const NagiPhxAdapter *)dev;
         if (cand->magic == NAGI_PHX_ADAPTER_MAGIC) {
             a = (NagiPhxAdapter *)(uintptr_t)dev;
         }
     }
-    nagi_phx_log(a, level, fmt);
+    if (!a || !fmt) {
+        return;
+    }
+    va_start(ap, fmt);
+    (void)vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    nagi_phx_log(a, level, buf);
 }
 
 void drm_printf(struct drm_printer *p, const char *fmt, ...)

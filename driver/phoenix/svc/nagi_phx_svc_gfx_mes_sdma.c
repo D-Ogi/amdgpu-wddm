@@ -941,6 +941,10 @@ void amdgpu_gfx_graphics_queue_acquire(struct amdgpu_device *adev)
     bitmap_zero(adev->gfx.me.queue_bitmap, AMDGPU_MAX_GFX_QUEUES);
     /* Enable 1 KGQ (me=0, pipe=0, queue=0) while leaving me.num_queue_per_pipe=2 intact! */
     set_bit(0, adev->gfx.me.queue_bitmap);
+    /* Keep num_gfx_rings in exact 1:1 parity with enabled queue_bitmap bits (F32 early_init sets GFX11_NUM_GFX_RINGS=2). */
+    if (adev->gfx.num_gfx_rings > 1) {
+        adev->gfx.num_gfx_rings = 1;
+    }
 }
 
 void amdgpu_gfx_compute_queue_acquire(struct amdgpu_device *adev)
@@ -951,6 +955,9 @@ void amdgpu_gfx_compute_queue_acquire(struct amdgpu_device *adev)
     bitmap_zero(adev->gfx.mec_bitmap[0].queue_bitmap, AMDGPU_MAX_COMPUTE_QUEUES);
     /* Enable 1 KCQ (mec=0, pipe=0, queue=0) while leaving mec 4x4 topology intact! */
     set_bit(0, adev->gfx.mec_bitmap[0].queue_bitmap);
+    if (adev->gfx.num_compute_rings > 1) {
+        adev->gfx.num_compute_rings = 1;
+    }
 }
 
 bool amdgpu_gfx_is_me_queue_enabled(struct amdgpu_device *adev, int me, int pipe, int queue)

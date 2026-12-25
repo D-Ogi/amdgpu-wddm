@@ -41,7 +41,7 @@
 #define PHX_MAX_OS_MEM_RANGES        4096u
 #define PHX_SDMA_PROOF_TIMEOUT_MS    1000u
 #define PHX_SDMA_OP_COPY_LINEAR      0x00000001u /* SDMA_OP_COPY | SDMA_SUBOP_COPY_LINEAR */
-#define PHX_SDMA_COPY_IB_DWORDS      7u
+#define PHX_SDMA_COPY_IB_DWORDS      8u /* 7-DW linear copy + 1-DW NOP pad (8-DW aligned) */
 #define PHX_IV_TS_48BIT_MASK         0xFFFFFFFFFFFFULL
 
 typedef struct _PHOENIX_START_SCRATCH {
@@ -201,6 +201,17 @@ static NTSTATUS PhoenixReadBar32(_In_ const BC250_DEVICE *Device,
 
 static BOOLEAN PhoenixMsiSyncProbe(_In_ PVOID Context)
 {
+    PHOENIX_KMD_STATE *state;
+
+    state = (PHOENIX_KMD_STATE *)Context;
+    if (state != NULL) {
+        state->DeviceDirql = KeGetCurrentIrql();
+    }
+    return TRUE;
+}
+
+static BOOLEAN PhoenixMsiSyncProbeNoop(_In_ PVOID Context)
+{
     UNREFERENCED_PARAMETER(Context);
     return TRUE;
 }
@@ -217,11 +228,17 @@ static NTSTATUS PhoenixVerifySingleMsiCap(_In_ const BC250_DEVICE *Device,
     BOOLEAN foundMsix;
     UCHAR msiCapOff;
     USHORT msiCtrl;
+    ULONG msiEn;
     ULONG msiMmc;
     ULONG msiMme;
     UCHAR msixCapOff;
     USHORT msixCtrl;
-    BOOLEAN syncResult;
+    ULONG msixEn;
+    ULONG msixMask;
+    BOOLEAN sync0;
+    BOOLEAN sync1;
+    NTSTATUS st0;
+    NTSTATUS st1;
     NTSTATUS status;
 
     pciStatus = 0u;
@@ -243,13 +260,16 @@ static NTSTATUS PhoenixVerifySingleMsiCap(_In_ const BC250_DEVICE *Device,
     foundMsix = FALSE;
     msiCapOff = 0u;
     msiCtrl = 0u;
+    msiEn = 0u;
     msiMmc = 0u;
     msiMme = 0u;
     msixCapOff = 0u;
     msixCtrl = 0u;
+    msixEn = 0u;
+    msixMask = 0u;
 
-    /* Walk the ENTIRE PCI capability list (up to 48 caps) so both MSI == single-message
-     * AND MSI-X (if present) == disabled are proven before any IRQ activation. */
+    /* Walk the ENTIRE PCI capability list (up to 48 caps) so both MSI and MSI-X states
+     * are recorded before evaluating single-message provenance. */
     for (steps = 0u; steps < PHX_PCI_CAP_WALK_LIMIT && capPtr >= 0x40u; steps++) {
         ULONG capDword;
         UCHAR capId;
@@ -274,37 +294,18 @@ static NTSTATUS PhoenixVerifySingleMsiCap(_In_ const BC250_DEVICE *Device,
         nextPtr = (UCHAR)((capDword >> 8) & 0xFCu);
 
         if (capId == PHX_PCI_CAP_ID_MSI) {
-            USHORT msgCtrl;
-            ULONG msiEn;
-            ULONG mmc;
-            ULONG mme;
-
-            msgCtrl = (USHORT)((capDword >> 16) & 0xFFFFu);
-            msiEn = ((msgCtrl & PHX_MSI_CTRL_ENABLE) != 0u) ? 1u : 0u;
-            mmc = ((ULONG)msgCtrl >> PHX_MSI_CTRL_MMC_SHIFT) & PHX_MSI_CTRL_MM_MASK;
-            mme = ((ULONG)msgCtrl >> PHX_MSI_CTRL_MME_SHIFT) & PHX_MSI_CTRL_MM_MASK;
-            if (msiEn == 0u || mme != 0u) {
-                GuardLog("phx: msi refused cap=0x%02X ctrl=0x%04X en=%u mme=%u",
-                         (ULONG)capPtr, (ULONG)msgCtrl, msiEn, mme);
-                return STATUS_DEVICE_CONFIGURATION_ERROR;
-            }
             foundMsi = TRUE;
             msiCapOff = capPtr;
-            msiCtrl = msgCtrl;
-            msiMmc = mmc;
-            msiMme = mme;
+            msiCtrl = (USHORT)((capDword >> 16) & 0xFFFFu);
+            msiEn = ((msiCtrl & PHX_MSI_CTRL_ENABLE) != 0u) ? 1u : 0u;
+            msiMmc = ((ULONG)msiCtrl >> PHX_MSI_CTRL_MMC_SHIFT) & PHX_MSI_CTRL_MM_MASK;
+            msiMme = ((ULONG)msiCtrl >> PHX_MSI_CTRL_MME_SHIFT) & PHX_MSI_CTRL_MM_MASK;
         } else if (capId == PHX_PCI_CAP_ID_MSIX) {
-            USHORT msgCtrl;
-
-            msgCtrl = (USHORT)((capDword >> 16) & 0xFFFFu);
-            if ((msgCtrl & PHX_MSIX_CTRL_ENABLE) != 0u) {
-                GuardLog("phx: msix enabled cap=0x%02X ctrl=0x%04X, refused",
-                         (ULONG)capPtr, (ULONG)msgCtrl);
-                return STATUS_DEVICE_CONFIGURATION_ERROR;
-            }
             foundMsix = TRUE;
             msixCapOff = capPtr;
-            msixCtrl = msgCtrl;
+            msixCtrl = (USHORT)((capDword >> 16) & 0xFFFFu);
+            msixEn = ((msixCtrl & PHX_MSIX_CTRL_ENABLE) != 0u) ? 1u : 0u;
+            msixMask = ((msixCtrl & 0x4000u) != 0u) ? 1u : 0u;
         }
 
         if (nextPtr == 0u) {
@@ -313,34 +314,65 @@ static NTSTATUS PhoenixVerifySingleMsiCap(_In_ const BC250_DEVICE *Device,
         capPtr = nextPtr;
     }
 
-    if (!foundMsi) {
-        GuardLog("phx: pci msi capability not found, refused");
-        return STATUS_DEVICE_CONFIGURATION_ERROR;
-    }
-
-    /* 3rd single-MSI proof point: verify DIRQL synchronization on message 0 succeeds. */
     if (Device->Dxgk.DxgkCbSynchronizeExecution == NULL) {
         GuardLog("phx: DxgkCbSynchronizeExecution missing, refused");
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
-    syncResult = FALSE;
-    status = Device->Dxgk.DxgkCbSynchronizeExecution(
+    sync0 = FALSE;
+    st0 = Device->Dxgk.DxgkCbSynchronizeExecution(
         Device->Dxgk.DeviceHandle,
         PhoenixMsiSyncProbe,
         State,
         0u,
-        &syncResult);
-    if (!NT_SUCCESS(status) || !syncResult) {
-        GuardLog("phx: msi sync probe failed st=0x%08X res=%u",
-                 status, (ULONG)(syncResult ? 1u : 0u));
+        &sync0);
+    sync1 = FALSE;
+    st1 = Device->Dxgk.DxgkCbSynchronizeExecution(
+        Device->Dxgk.DeviceHandle,
+        PhoenixMsiSyncProbeNoop,
+        State,
+        1u,
+        &sync1);
+
+    GuardLog("phx: irq msi=%u@0x%02X/0x%04X msix=%u@0x%02X/0x%04X vec=0x%X",
+             (ULONG)(foundMsi ? 1u : 0u), (ULONG)msiCapOff, (ULONG)msiCtrl,
+             (ULONG)(foundMsix ? 1u : 0u), (ULONG)msixCapOff, (ULONG)msixCtrl,
+             IrqVector);
+    GuardLog("phx: irq sync0=0x%08X(%u) sync1=0x%08X(%u) dirql=%u",
+             st0, (ULONG)(sync0 ? 1u : 0u),
+             st1, (ULONG)(sync1 ? 1u : 0u),
+             (ULONG)State->DeviceDirql);
+
+    /* Require message 0 connected at DIRQL and message 1 absent (strictly 1 OS message). */
+    if (!NT_SUCCESS(st0) || !sync0 ||
+        State->DeviceDirql <= DISPATCH_LEVEL || State->DeviceDirql >= HIGH_LEVEL)
+    {
+        GuardLog("phx: irq message 0 not connected at valid dirql=%u, refused",
+                 (ULONG)State->DeviceDirql);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (NT_SUCCESS(st1)) {
+        GuardLog("phx: irq message 1 connected (multi-message), refused");
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    GuardLog("phx: msi3 ok cap=0x%02X ctrl=0x%04X mmc=%u mme=%u vec=0x%X",
-             (ULONG)msiCapOff, (ULONG)msiCtrl, msiMmc, msiMme, IrqVector);
-    GuardLog("phx: msi3 msix=%u cap=0x%02X ctrl=0x%04X dirql=%u",
-             (ULONG)(foundMsix ? 1u : 0u), (ULONG)msixCapOff,
-             (ULONG)msixCtrl, (ULONG)State->DeviceDirql);
+    /* Require exactly one message-signaled capability enabled (single-MSI or single-MSI-X).
+     * Windows pci.sys prefers MSI-X (0x11) over MSI (0x05) when both exist even with
+     * MessageNumberLimit = 1, delivering a single unmasked MSI-X vector on message 0. */
+    if ((msiEn ^ msixEn) != 1u) {
+        GuardLog("phx: irq cap state invalid msi_en=%u msix_en=%u, refused", msiEn, msixEn);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (msiEn == 1u && msiMme != 0u) {
+        GuardLog("phx: msi multi-message mme=%u mmc=%u, refused", msiMme, msiMmc);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (msixEn == 1u && msixMask != 0u) {
+        GuardLog("phx: msix function masked ctrl=0x%04X, refused", (ULONG)msixCtrl);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    GuardLog("phx: irq single-message ok mode=%s dirql=%u",
+             (msixEn == 1u) ? "msi-x" : "msi", (ULONG)State->DeviceDirql);
     return STATUS_SUCCESS;
 }
 
@@ -1216,7 +1248,7 @@ static NTSTATUS PhoenixRunSdmaCopy(_Inout_ PHOENIX_KMD_STATE *State,
         return status;
     }
 
-    /* Emit exact Linux v7.3 sdma_v6_0_emit_copy_buffer 7-DWORD linear copy packet. */
+    /* Emit exact Linux v7.3 sdma_v6_0_emit_copy_buffer 7-DWORD linear copy packet + NOP pad. */
     ib = (uint32_t *)State->SdmaIbBo.cpu_va;
     ib[0] = PHX_SDMA_OP_COPY_LINEAR;
     ib[1] = ByteCount - 1u;
@@ -1225,6 +1257,7 @@ static NTSTATUS PhoenixRunSdmaCopy(_Inout_ PHOENIX_KMD_STATE *State,
     ib[4] = (uint32_t)(SrcMc >> 32);
     ib[5] = (uint32_t)(DstMc & 0xFFFFFFFFULL);
     ib[6] = (uint32_t)(DstMc >> 32);
+    ib[7] = 0u; /* SDMA_OP_NOP padding to 8-DW boundary matching sdma_v6_0_ring_pad_ib */
     KeMemoryBarrier();
 
     /* Drain any stale IH ring entries under IhDrainLock before arming the copy boundary. */
@@ -1324,6 +1357,21 @@ static NTSTATUS PhoenixRunSdmaCopy(_Inout_ PHOENIX_KMD_STATE *State,
     obsRptr = 0ULL;
     curWptr = 0ULL;
     (void)nagi_phx_sdma_read_ring_ptrs(State->Adapter, &obsRptr, &curWptr);
+    if (waitStatus == STATUS_SUCCESS && obsRptr != expectedWptr) {
+        ULONG rptrWait;
+        for (rptrWait = 0u; rptrWait < 5u && obsRptr != expectedWptr; rptrWait++) {
+            KeStallExecutionProcessor(10u);
+            if (nagi_phx_sdma_read_ring_ptrs(State->Adapter, &obsRptr, &curWptr) != NAGI_PHX_OK) {
+                break;
+            }
+        }
+        if (obsRptr != expectedWptr && KeGetCurrentIrql() == PASSIVE_LEVEL) {
+            LARGE_INTEGER delay1ms;
+            delay1ms.QuadPart = -10000LL;
+            (void)KeDelayExecutionThread(KernelMode, FALSE, &delay1ms);
+            (void)nagi_phx_sdma_read_ring_ptrs(State->Adapter, &obsRptr, &curWptr);
+        }
+    }
     observedGen = (uint64_t)InterlockedCompareExchange64(&State->LastSdmaTrapGen, 0LL, 0LL);
 
     /* Mandatory correlated writeback + MSI SDMA_TRAP proof: a 0-IRQ writeback MUST FAIL. */
@@ -1362,8 +1410,8 @@ static NTSTATUS PhoenixRunSdma4kProof(_Inout_ PHOENIX_KMD_STATE *State)
     src = (uint32_t *)State->SdmaSrcBo.cpu_va;
     for (i = 0u; i < (PAGE_SIZE / sizeof(uint32_t)); i++) {
         src[i] = 0xA55A0000u ^ (i * 0x01010101u);
+        ((uint32_t *)State->SdmaDstBo.cpu_va)[i] = 0u;
     }
-    RtlZeroMemory(State->SdmaDstBo.cpu_va, PAGE_SIZE);
     KeMemoryBarrier();
 
     status = PhoenixRunSdmaCopy(State,
@@ -1382,8 +1430,31 @@ static NTSTATUS PhoenixRunSdma4kProof(_Inout_ PHOENIX_KMD_STATE *State)
     KeMemoryBarrier();
     matched = RtlCompareMemory(State->SdmaSrcBo.cpu_va, State->SdmaDstBo.cpu_va, PAGE_SIZE);
     if (matched != PAGE_SIZE) {
-        GuardLog("phx: sdma 4k verify FAIL matched=%u/%u",
-                 (ULONG)matched, (ULONG)PAGE_SIZE);
+        const volatile uint32_t *dstDw = (const volatile uint32_t *)State->SdmaDstBo.cpu_va;
+        const volatile uint64_t *ptes = (const volatile uint64_t *)State->GartPdBo.cpu_va;
+        uint64_t maxPtes = State->GartPdBo.size / sizeof(uint64_t);
+        uint64_t pteIb = 0ULL;
+        uint64_t pteDst = 0ULL;
+        uint32_t dummy0 = (State->DummyBo.cpu_va != NULL) ? *(const volatile uint32_t *)State->DummyBo.cpu_va : 0u;
+        if (ptes != NULL) {
+            if (State->SdmaIbBo.gpu_mc_addr >= State->Inventory.gart_start) {
+                uint64_t ibIdx = (State->SdmaIbBo.gpu_mc_addr - State->Inventory.gart_start) >> 12;
+                if (ibIdx < maxPtes) {
+                    pteIb = ptes[ibIdx];
+                }
+            }
+            if (State->SdmaDstBo.gpu_mc_addr >= State->Inventory.gart_start) {
+                uint64_t dstIdx = (State->SdmaDstBo.gpu_mc_addr - State->Inventory.gart_start) >> 12;
+                if (dstIdx < maxPtes) {
+                    pteDst = ptes[dstIdx];
+                }
+            }
+        }
+        GuardLog("phx: sdma 4k verify FAIL matched=%u/%u dst0=0x%08X dst1=0x%08X dummy0=0x%08X",
+                 (ULONG)matched, (ULONG)PAGE_SIZE, dstDw[0], dstDw[1], dummy0);
+        GuardLog("phx: sdma 4k mc src=0x%llX dst=0x%llX ib=0x%llX",
+                 State->SdmaSrcBo.gpu_mc_addr, State->SdmaDstBo.gpu_mc_addr, State->SdmaIbBo.gpu_mc_addr);
+        GuardLog("phx: sdma 4k pte ib=0x%llX dst=0x%llX", pteIb, pteDst);
         return STATUS_DEVICE_DATA_ERROR;
     }
 
@@ -1537,12 +1608,19 @@ static NTSTATUS PhoenixRunUmaAboveBar0AndVerdict(_Inout_ PHOENIX_KMD_STATE *Stat
             &Scratch->Results.HiGpuToCpuOk,
             &Scratch->Results.HiGpuToCpuReadback);
 
-        GuardLog("phx: uma mid uc=%u wc=%u c2g=%u g2c=%u",
+        GuardLog("phx: uma mid off=0x%llX uc=%u wc=%u c2g=%u g2c=%u",
+                 Scratch->Plan.OffsetMid,
                  Scratch->Results.MidUcMapOk, Scratch->Results.MidWcMapOk,
                  Scratch->Results.MidCpuToGpuOk, Scratch->Results.MidGpuToCpuOk);
-        GuardLog("phx: uma hi  uc=%u wc=%u c2g=%u g2c=%u",
+        GuardLog("phx: uma hi  off=0x%llX uc=%u wc=%u c2g=%u g2c=%u",
+                 Scratch->Plan.OffsetHi,
                  Scratch->Results.HiUcMapOk, Scratch->Results.HiWcMapOk,
                  Scratch->Results.HiCpuToGpuOk, Scratch->Results.HiGpuToCpuOk);
+        if (Scratch->Results.HiCpuToGpuOk == 0u || Scratch->Results.HiGpuToCpuOk == 0u) {
+            GuardLog("phx: uma hi rb c2g=0x%llX g2c=0x%llX",
+                     Scratch->Results.HiCpuToGpuReadback,
+                     Scratch->Results.HiGpuToCpuReadback);
+        }
     }
 
     rc = Bc250PhxUmaEvaluateVerdict(&Scratch->Geo,
@@ -1779,7 +1857,16 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
 
     rc = nagi_phx_order_start(state->Adapter);
     if (rc != NAGI_PHX_OK) {
-        GuardLog("phx: order_start failed rc=%d", rc);
+        uint32_t pspCnt = 0u;
+        bool pspAuto = false;
+        RtlZeroMemory(&scratch->Status, sizeof(scratch->Status));
+        RtlZeroMemory(&scratch->Journal, sizeof(scratch->Journal));
+        (void)nagi_phx_get_status(state->Adapter, &scratch->Status);
+        (void)nagi_phx_get_journal(state->Adapter, &scratch->Journal);
+        (void)nagi_phx_psp_get_load_trace(state->Adapter, NULL, 0u, &pspCnt, &pspAuto);
+        GuardLog("phx: order_start failed rc=%d step=%d acq=0x%X trap=%u psp=%u/%u",
+                 rc, scratch->Journal.failed_step, scratch->Journal.acquired_mask,
+                 (ULONG)(scratch->Status.trapped ? 1u : 0u), pspCnt, (ULONG)(pspAuto ? 1u : 0u));
         status = (NTSTATUS)Bc250PhxErrorToNtStatus(rc);
         goto fail;
     }

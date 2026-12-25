@@ -2545,8 +2545,9 @@ int main(void)
     {
         NagiPhxAcquireJournal pj;
         /* (a) NBIO 3rd sub-step (enable_doorbell_aperture: NBIO base0 0x0 + regRCC_DEV0_EPF0_0_RCC_DOORBELL_APER_EN)
-         * fails after HDP_REMAPPED + MC_ENABLED -> MC access disabled during unwind! */
+         * fails after HDP_REMAPPED + MC_ENABLED -> on discrete (!is_apu), MC access disabled during unwind! */
         make_phoenix_inventory(&inv, 0u, 0x0000000800000000ULL);
+        inv.is_apu = false;
         init_host_ops(hostA, &opsA);
         /* regBIF_BX1_BIF_FB_EN is written in mc_access_enable (NBIO base2 0xD20 + ...),
          * regRCC_DEV0_EPF0_0_RCC_DOORBELL_APER_EN is written in enable_doorbell_aperture (3rd write after 2 HDP + 1 FB_EN). */

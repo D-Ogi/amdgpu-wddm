@@ -228,6 +228,7 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
         __atomic_store_n(&a->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
     }
     a->vm_fault_irq_enabled = false;
+    a->sdma_trap_irq_enabled = false;
     a->m5_sw_initialized = false;
 }
 
@@ -309,6 +310,11 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
 
     switch (step) {
     case NAGI_PHX_STEP_SDMA:
+        if (!lost && a->sdma_trap_irq_enabled &&
+            a->adev.sdma.trap_irq.funcs && a->adev.sdma.trap_irq.funcs->set) {
+            (void)amdgpu_irq_put(&a->adev, &a->adev.sdma.trap_irq, (unsigned)AMDGPU_SDMA_IRQ_INSTANCE0);
+        }
+        a->sdma_trap_irq_enabled = false;
         if (lost) {
             /* hw_access_lost while SDMA was active -> quarantine SDMA ring BO & WB slots,
              * forbid same-boot rebind, and record STEP_SDMA unwind failure! */
@@ -490,7 +496,7 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
                     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
                 }
             }
-            if (!nagi_phx_hw_access_lost(a) && a->adev.nbio.funcs->mc_access_enable) {
+            if (!nagi_phx_hw_access_lost(a) && !a->inv.is_apu && a->adev.nbio.funcs->mc_access_enable) {
                 a->adev.nbio.funcs->mc_access_enable(&a->adev, false);
                 if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                     rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
@@ -638,6 +644,7 @@ static int fail_start_at(NagiPhxAdapter *a, NagiPhxStepId step, int err)
             }
         }
         if (!nagi_phx_hw_access_lost(a) &&
+            !a->inv.is_apu &&
             (a->nbio_substage_mask & NAGI_PHX_SUBSTAGE_NBIO_MC_ENABLED) != 0u &&
             a->adev.nbio.funcs && a->adev.nbio.funcs->mc_access_enable) {
             a->adev.nbio.funcs->mc_access_enable(&a->adev, false);
@@ -1076,7 +1083,11 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
             int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
                           ? nagi_phx_first_or_last_error(adapter)
                           : rc;
-            if (!nagi_phx_hw_access_lost(adapter)) {
+            int sub_rc = NAGI_PHX_OK;
+            bool need_gfx_quarantine = nagi_phx_hw_access_lost(adapter);
+            if (!need_gfx_quarantine) {
+                uint32_t traps_before = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+                nagi_phx_unwind_enter(adapter);
                 if (adapter->compute_eop_irq_enabled && adapter->adev.gfx.eop_irq.funcs && adapter->adev.gfx.eop_irq.funcs->set) {
                     (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.gfx.eop_irq,
                                          (unsigned)AMDGPU_CP_IRQ_COMPUTE_MEC1_PIPE0_EOP);
@@ -1088,12 +1099,37 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
                 if (adapter->vm_fault_irq_enabled && adapter->adev.gmc.vm_fault.funcs && adapter->adev.gmc.vm_fault.funcs->set) {
                     (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.gmc.vm_fault, 0u);
                 }
+                if (gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->hw_fini) {
+                    int fini_rc = gfx_v11_0_ip_block.funcs->hw_fini(&blk);
+                    if (fini_rc != 0) {
+                        need_gfx_quarantine = true;
+                        sub_rc = fini_rc;
+                    }
+                }
+                if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != traps_before) {
+                    need_gfx_quarantine = true;
+                    if (sub_rc == NAGI_PHX_OK) {
+                        sub_rc = __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE);
+                    }
+                }
+                nagi_phx_unwind_leave(adapter);
+            } else {
+                sub_rc = NAGI_PHX_ERR_NOT_READY;
             }
             adapter->gfx_eop_irq_enabled = false;
             adapter->compute_eop_irq_enabled = false;
             adapter->vm_fault_irq_enabled = false;
             for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
                 __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+            }
+            if (need_gfx_quarantine) {
+                nagi_phx_quarantine_gfx_dma(adapter);
+                nagi_phx_quarantine_mes_dma(adapter);
+                adapter->journal.unwind_failed_mask |= (1u << (uint32_t)NAGI_PHX_STEP_GFX);
+                if (adapter->journal.first_cleanup_step < 0) {
+                    adapter->journal.first_cleanup_step = (int32_t)NAGI_PHX_STEP_GFX;
+                    adapter->journal.first_cleanup_error = (sub_rc != NAGI_PHX_OK) ? sub_rc : NAGI_PHX_ERR_IO;
+                }
             }
             rc = fail_start_at(adapter, NAGI_PHX_STEP_GFX, err);
             goto out;
@@ -1113,10 +1149,64 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_MES);
 
         rc = sdma_v6_0_ip_funcs.hw_init(&blk);
+        if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) &&
+            adapter->adev.sdma.trap_irq.funcs && adapter->adev.sdma.trap_irq.funcs->set) {
+            /* Enable SDMA0_CNTL.TRAP_ENABLE via sdma_v6_0_set_trap_irq_state (default is 0). */
+            rc = amdgpu_irq_get(&adapter->adev, &adapter->adev.sdma.trap_irq,
+                                (unsigned)AMDGPU_SDMA_IRQ_INSTANCE0);
+            if (rc == 0) {
+                adapter->sdma_trap_irq_enabled = true;
+            }
+        }
         if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
                           ? nagi_phx_first_or_last_error(adapter)
                           : rc;
+            int sub_rc = NAGI_PHX_OK;
+            bool need_sdma_quarantine = nagi_phx_hw_access_lost(adapter);
+            if (!need_sdma_quarantine) {
+                uint32_t traps_before = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+                nagi_phx_unwind_enter(adapter);
+                if (adapter->sdma_trap_irq_enabled &&
+                    adapter->adev.sdma.trap_irq.funcs && adapter->adev.sdma.trap_irq.funcs->set) {
+                    (void)amdgpu_irq_put(&adapter->adev, &adapter->adev.sdma.trap_irq,
+                                         (unsigned)AMDGPU_SDMA_IRQ_INSTANCE0);
+                }
+                if (sdma_v6_0_ip_funcs.hw_fini) {
+                    int fini_rc = sdma_v6_0_ip_funcs.hw_fini(&blk);
+                    if (fini_rc != 0) {
+                        need_sdma_quarantine = true;
+                        sub_rc = fini_rc;
+                    }
+                }
+                if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != traps_before) {
+                    need_sdma_quarantine = true;
+                    if (sub_rc == NAGI_PHX_OK) {
+                        sub_rc = __atomic_load_n(&adapter->last_error, __ATOMIC_ACQUIRE);
+                    }
+                }
+                nagi_phx_unwind_leave(adapter);
+            } else {
+                sub_rc = NAGI_PHX_ERR_NOT_READY;
+            }
+            adapter->sdma_trap_irq_enabled = false;
+            if (need_sdma_quarantine) {
+                if (adapter->adev.sdma.instance[0].ring.ring_obj) {
+                    nagi_phx_quarantine_tracked_bo(adapter, adapter->adev.sdma.instance[0].ring.ring_obj);
+                }
+                {
+                    uint64_t tok = adapter->ops.lock_acquire(adapter->ops.ctx, &adapter->pool_lock, true);
+                    adapter->wb_quarantined_mask |= adapter->wb_used_mask;
+                    __atomic_store_n(&adapter->same_boot_rebind_forbidden, true, __ATOMIC_RELEASE);
+                    adapter->ops.lock_release(adapter->ops.ctx, &adapter->pool_lock, tok, true);
+                }
+                nagi_phx_sync_journal_quarantine(adapter);
+                adapter->journal.unwind_failed_mask |= (1u << (uint32_t)NAGI_PHX_STEP_SDMA);
+                if (adapter->journal.first_cleanup_step < 0) {
+                    adapter->journal.first_cleanup_step = (int32_t)NAGI_PHX_STEP_SDMA;
+                    adapter->journal.first_cleanup_error = (sub_rc != NAGI_PHX_OK) ? sub_rc : NAGI_PHX_ERR_IO;
+                }
+            }
             rc = fail_start_at(adapter, NAGI_PHX_STEP_SDMA, err);
             goto out;
         }

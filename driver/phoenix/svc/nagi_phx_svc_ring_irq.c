@@ -2186,6 +2186,11 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
         sjob->vm_pd_addr = vm_pd_addr;
         sjob->vm_needs_flush = (vm_pd_addr != 0ULL);
 
+        /* Flush L0/L1/L2 caches before SDMA IB fetch (matches amdgpu_ib.c AMDGPU_IB_FLAG_EMIT_MEM_SYNC). */
+        if (queue_type == NAGI_PHX_QUEUE_SDMA && ring->funcs->emit_mem_sync) {
+            ring->funcs->emit_mem_sync(ring);
+        }
+
         for (uint32_t i = 0u; i < ib_count; i++) {
             struct amdgpu_ib ib;
             memset(&ib, 0, sizeof(ib));
@@ -2193,6 +2198,10 @@ int nagi_phx_queue_submit_ibs(NagiPhxAdapter *adapter,
             ib.length_dw = ibs[i].length_dw;
             ib.flags = ibs[i].flags;
             ring->funcs->emit_ib(ring, sjob, &ib, 0u);
+        }
+        /* Flush GL2 writeback/invalidate after SDMA IB before fence/trap so CPU sees copied bytes. */
+        if (queue_type == NAGI_PHX_QUEUE_SDMA && ring->funcs->emit_mem_sync) {
+            ring->funcs->emit_mem_sync(ring);
         }
         if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
@@ -2317,6 +2326,7 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
     NagiPhxIrqDrainStats st;
     uint32_t wptr;
     uint32_t limit;
+    uint32_t total_rptr_stall_us = 0u;
 
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
@@ -2414,6 +2424,31 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                     }
                     obs_rptr = (sring->funcs && sring->funcs->get_rptr && sring->rptr_cpu_addr)
                                    ? sring->funcs->get_rptr(sring) : 0ULL;
+                    /* SDMA6 RPTR writeback is timer-driven (separate DMA from FENCE+TRAP).
+                     * Snapshot armed boundary under lock_word, then wait within a single
+                     * per-DPC <= 50 us budget if FENCE WB landed before rptr_cpu_addr flushed. */
+                    if (sring->funcs && sring->funcs->get_rptr && sring->rptr_cpu_addr &&
+                        sring->fence_drv.cpu_addr && adapter->ops.stall_us &&
+                        total_rptr_stall_us < 50u) {
+                        bool is_armed = false;
+                        uint64_t snap_armed_rptr = 0ULL;
+                        uint32_t snap_expected_wb = 0u;
+                        uint64_t tok = adapter->ops.lock_acquire(
+                            adapter->ops.ctx, &adapter->sdma_copy_proof.lock_word, true);
+                        is_armed = adapter->sdma_copy_proof.armed;
+                        snap_armed_rptr = adapter->sdma_copy_proof.armed_rptr;
+                        snap_expected_wb = adapter->sdma_copy_proof.expected_wb_val;
+                        adapter->ops.lock_release(
+                            adapter->ops.ctx, &adapter->sdma_copy_proof.lock_word, tok, true);
+                        if (is_armed && obs_rptr <= snap_armed_rptr &&
+                            __atomic_load_n(sring->fence_drv.cpu_addr, __ATOMIC_ACQUIRE) == snap_expected_wb) {
+                            while (total_rptr_stall_us < 50u && obs_rptr <= snap_armed_rptr) {
+                                adapter->ops.stall_us(adapter->ops.ctx, 1u);
+                                total_rptr_stall_us++;
+                                obs_rptr = sring->funcs->get_rptr(sring);
+                            }
+                        }
+                    }
                     memset(&trap_ev, 0, sizeof(trap_ev));
                     trap_ev.msi_msg_num = 0u;
                     trap_ev.client_id = entry.client_id;

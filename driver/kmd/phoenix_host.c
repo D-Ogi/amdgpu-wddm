@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include "bc250kmd.h"
 #include <bcrypt.h>
+#include <intrin.h>
 #include <ntstrsafe.h>
 #include "phoenix_kmd.h"
 
@@ -761,9 +762,30 @@ PhoenixHostFindFreeRangeLocked(_In_ const PHOENIX_KMD_STATE *State,
 }
 
 static void
+PhoenixHostFlushCacheLines(_In_reads_bytes_(Bytes) const void *Base, SIZE_T Bytes)
+{
+    ULONG_PTR startLine;
+    ULONG_PTR endLine;
+    SIZE_T lineCount;
+    SIZE_T i;
+
+    if (Base == NULL || Bytes == 0u) {
+        return;
+    }
+    startLine = ((ULONG_PTR)Base) & ~(ULONG_PTR)63u;
+    endLine = (((ULONG_PTR)Base) + (Bytes - 1u)) & ~(ULONG_PTR)63u;
+    lineCount = ((SIZE_T)(endLine - startLine) >> 6) + 1u;
+    for (i = 0u; i < lineCount; i++) {
+        _mm_clflush((const void *)(startLine + (i << 6)));
+    }
+    _mm_mfence();
+}
+
+static void
 PhoenixHostWriteGartPtesLocked(_Inout_ PHOENIX_KMD_STATE *State,
                                _In_ const NagiPhxDmaBo *Bo,
-                               BOOLEAN UnmapToDummy)
+                               BOOLEAN UnmapToDummy,
+                               BOOLEAN FlushCache)
 {
     volatile ULONGLONG *ptes;
     ULONGLONG totalPages;
@@ -790,7 +812,7 @@ PhoenixHostWriteGartPtesLocked(_Inout_ PHOENIX_KMD_STATE *State,
     }
     firstPage = (Bo->gpu_mc_addr - State->Inventory.gart_start) >> 12;
     pageCount = Bo->size >> 12;
-    if (firstPage >= totalPages || pageCount > (totalPages - firstPage)) {
+    if (pageCount == 0ULL || firstPage >= totalPages || pageCount > (totalPages - firstPage)) {
         return;
     }
     ptes = (volatile ULONGLONG *)State->GartPdBo.cpu_va;
@@ -812,6 +834,12 @@ PhoenixHostWriteGartPtesLocked(_Inout_ PHOENIX_KMD_STATE *State,
             pagePa = (Bo->phys_addr & ~0xFFFULL) + (p << 12);
             ptes[firstPage + p] = pagePa | PHOENIX_GART_PTE_SYS_FLAGS;
         }
+    }
+    /* Evict modified GART PTE cache lines out of CPU cache to DRAM before TLB flush:
+     * GFXHUB 3.0 GART table walker may not snoop dirty CPU WB cache lines on Phoenix. */
+    if (FlushCache) {
+        PhoenixHostFlushCacheLines((const void *)&ptes[firstPage],
+                                   (SIZE_T)(pageCount * sizeof(ULONGLONG)));
     }
     KeMemoryBarrier();
 }
@@ -917,7 +945,7 @@ PhoenixHostFreeBoBacking(_Inout_opt_ PHOENIX_KMD_STATE *State,
             State->GartPdBo.cpu_va = NULL;
             State->GartPdBo.handle = NULL;
         } else if (Bo->in_system && !AlreadyFlushed) {
-            PhoenixHostWriteGartPtesLocked(State, Bo, TRUE);
+            PhoenixHostWriteGartPtesLocked(State, Bo, TRUE, TRUE);
             needTlbFlush = TRUE;
         }
         KeReleaseSpinLock(&State->BoLock, oldIrql);
@@ -1181,7 +1209,7 @@ PhoenixHostAllocSystemBo(_Inout_ PHOENIX_KMD_STATE *State,
                                         Domain,
                                         &bo);
     if (rc == BC250_PHX_HOST_OK) {
-        PhoenixHostWriteGartPtesLocked(State, &bo, FALSE);
+        PhoenixHostWriteGartPtesLocked(State, &bo, FALSE, TRUE);
     }
     KeReleaseSpinLock(&State->BoLock, oldIrql);
 
@@ -1207,7 +1235,7 @@ PhoenixHostAllocSystemBo(_Inout_ PHOENIX_KMD_STATE *State,
             RtlZeroMemory(&unusedBo, sizeof(unusedBo));
             action = BC250_PHX_BO_ACTION_NONE;
             KeAcquireSpinLock(&State->BoLock, &oldIrql);
-            PhoenixHostWriteGartPtesLocked(State, &bo, TRUE);
+            PhoenixHostWriteGartPtesLocked(State, &bo, TRUE, TRUE);
             (void)Bc250PhxHostBoLedgerSetQuarantine(&State->BoLedger, 1);
             (void)Bc250PhxHostBoLedgerRequestFree(&State->BoLedger, bo.handle, &unusedBo, &action);
             KeReleaseSpinLock(&State->BoLock, oldIrql);
@@ -1443,7 +1471,7 @@ PhoenixHostFreeDmaBo(_Inout_ PHOENIX_KMD_STATE *State,
 
                 e = &State->BoLedger.Entries[i];
                 if (e->State == BC250_PHX_BO_SLOT_LIVE && e->Bo.handle == Bo->handle) {
-                    PhoenixHostWriteGartPtesLocked(State, &e->Bo, TRUE);
+                    PhoenixHostWriteGartPtesLocked(State, &e->Bo, TRUE, TRUE);
                     needFlush = TRUE;
                     break;
                 }
@@ -1623,10 +1651,12 @@ PhxOpRecoverGart(void *ctx, uint32_t *out_restored_count)
             e->Bo.in_system &&
             e->Bo.handle != state->GartPdBo.handle)
         {
-            PhoenixHostWriteGartPtesLocked(state, &e->Bo, FALSE);
+            PhoenixHostWriteGartPtesLocked(state, &e->Bo, FALSE, FALSE);
             restored++;
         }
     }
+    PhoenixHostFlushCacheLines((const void *)&ptes[0],
+                               (SIZE_T)(totalPtes * sizeof(ULONGLONG)));
     KeMemoryBarrier();
     KeReleaseSpinLock(&state->BoLock, oldIrql);
     if (out_restored_count != NULL) {

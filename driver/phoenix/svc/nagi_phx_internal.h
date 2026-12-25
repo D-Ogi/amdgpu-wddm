@@ -242,6 +242,7 @@ struct NagiPhxAdapter {
     bool                    gfx_eop_irq_enabled;
     bool                    compute_eop_irq_enabled;
     bool                    vm_fault_irq_enabled;
+    bool                    sdma_trap_irq_enabled;
     bool                    mes_cap_legacy_map;
     bool                    mes_cap_hw_rsrc_1;
     bool                    mes_cap_remove_after_reset;
