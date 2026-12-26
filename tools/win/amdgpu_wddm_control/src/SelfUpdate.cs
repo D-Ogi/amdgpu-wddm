@@ -496,17 +496,21 @@ namespace AmdgpuWddmControl
             catch (Exception e) { return end("failed", null, e.GetType().Name + ": " + e.Message); }
         }
 
-        // The setup window of the kept repair set, as administrator, on the prepared folder. False when it is not there
-        // or the person declined the administrator prompt.
-        public static bool Launch(string dir)
+        public const string OtherDriver = "upd.self.refused-driver-owner";
+
+        // The setup window of the kept repair set, as administrator, on the prepared folder. Returns null when it runs, or
+        // the id of the line that says why not: it is not there, the person declined the administrator prompt, or another
+        // program installed its driver while the update was downloaded.
+        public static string Launch(string dir)
         {
+            if (!DriverOwner.ReadHere().AllowsChange) return OtherDriver;
             var setup = HelpGuides.RepairSetup();
-            if (setup == null) return false;
+            if (setup == null) return "upd.self.declined";
             int pid;
             using (var me = Process.GetCurrentProcess()) pid = me.Id;
             var args = "--apply \"" + dir.TrimEnd('\\') + "\" --wait-pid " + pid.ToString(CultureInfo.InvariantCulture);
-            try { using (Process.Start(new ProcessStartInfo(setup, args) { UseShellExecute = true, Verb = "runas" })) { } return true; }
-            catch (Exception) { return false; }
+            try { using (Process.Start(new ProcessStartInfo(setup, args) { UseShellExecute = true, Verb = "runas" })) { } return null; }
+            catch (Exception) { return "upd.self.declined"; }
         }
     }
 }

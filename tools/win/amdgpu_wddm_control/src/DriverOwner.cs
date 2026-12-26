@@ -8,7 +8,8 @@
 // tools/release/test-driver-owner-cases.json.
 //
 // The window offers no update and no repair while a card uses a foreign package, or while a reading fails: both would
-// replace the driver of the other program. Reads only, no administrator.
+// replace the driver of the other program. A page can be old when a person presses its button, so whatever starts Setup
+// reads the answer again right before (HelpGuides.StartRepair, SelfUpdate.Launch). Reads only, no administrator.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -81,12 +82,25 @@ namespace AmdgpuWddmControl
         // repairable: the person agreed to replace the other driver, and the setup window names it again.
         public string RepairNotice(bool installStopped) { return installStopped ? null : Notice; }
 
-        // A text that can come from another program: one short line without control and direction characters.
+        // A text that can come from another program: one line of at most 100 characters, without control characters, line
+        // breaks, characters that change the direction of a text, and halves of a character.
         static string Plain(string text)
         {
-            var kept = text.Where(c => !char.IsControl(c) && CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.Format).ToArray();
-            return kept.Length <= 100 ? new string(kept) : new string(kept, 0, 100) + "...";
+            var kept = new StringBuilder();
+            for (int i = 0; i < text.Length; i++)
+            {
+                bool pair = char.IsSurrogatePair(text, i);
+                var kind = CharUnicodeInfo.GetUnicodeCategory(text, i);
+                if (pair || !char.IsSurrogate(text[i]))
+                    if (!NotPlain.Contains(kind)) kept.Append(text, i, pair ? 2 : 1);
+                if (pair) i++;
+            }
+            if (kept.Length <= 100) return kept.ToString();
+            return kept.ToString(0, char.IsHighSurrogate(kept[96]) ? 96 : 97) + "...";
         }
+
+        static readonly UnicodeCategory[] NotPlain =
+            { UnicodeCategory.Control, UnicodeCategory.Format, UnicodeCategory.LineSeparator, UnicodeCategory.ParagraphSeparator };
 
         // ---- this computer --------------------------------------------------------------------------------------
 

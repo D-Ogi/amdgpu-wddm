@@ -13,6 +13,7 @@ namespace AmdgpuWddmControl
     {
         public RecoverySnapshot Snapshot;           // null: nothing could be read
         public DriverCardView Driver;               // null: not read
+        public DriverOwner Owner;                   // whose driver the card uses; null: not asked, as for our own
         public GuideCause? Work;                    // Installing, Repairing or CreatingReport while user-started work runs
         public string UpgradeDone;                  // the release that qualified (DriverCard.UpgradeLatch); null: none
         public bool UpdateAvailable, CuConfirmFailed;
@@ -93,8 +94,15 @@ namespace AmdgpuWddmControl
             else if (Recovery.GuardRefused(s)) Item(c, GuideCause.DriverNotRunning, "driver-refused", "problem", "enable-driver");
             else if (!s.DriverRunning) Item(c, GuideCause.DriverNotRunning, "driver-not-running", "problem", "restart");
             if (d != null && d.InstallStopped) Item(c, GuideCause.InstallStopped, "install-stopped", "problem", "repair");
-            if (d != null && d.Verification == VerifyKind.Failed) Item(c, GuideCause.VerificationFailed, "verification-failed", "problem", "repair");
-            if (d != null && d.Verification == VerifyKind.EarlierBootFailed) Item(c, null, "verification-earlier-boot", "attention");
+            // The verification checked our package. It says nothing about a card that uses the driver of another program, and
+            // it is no verdict while nobody knows whose driver runs, as with a report from an earlier start of Windows.
+            string noRepair = d == null || x.Owner == null ? null : x.Owner.RepairNotice(d.InstallStopped);
+            if (d != null && (noRepair == null || x.Owner.State != DriverOwnerState.Foreign))
+            {
+                if (d.Verification == VerifyKind.Failed && noRepair == null) Item(c, GuideCause.VerificationFailed, "verification-failed", "problem", "repair");
+                else if (d.Verification == VerifyKind.Failed) Item(c, null, "verification-failed", "attention").Next = noRepair;
+                if (d.Verification == VerifyKind.EarlierBootFailed) Item(c, null, "verification-earlier-boot", "attention");
+            }
 
             if (!c.StatusRead) s = null;      // the rest reads the snapshot only when it was read
             c.Notice = ClosureNotice.Card(s);

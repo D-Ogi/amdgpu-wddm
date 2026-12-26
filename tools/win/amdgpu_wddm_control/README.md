@@ -38,8 +38,9 @@ guides, Repair, Restart Windows and the support report.
 Another program can install its own build of this driver under the same service name. An update or a repair replaces
 that build. So the app reads the original INF name and the provider of the driver that each supported adapter uses
 (`src/DriverOwner.cs`). When the driver is of another program, or when a reading fails, the app offers no update and no
-repair, and it says why. The rule and its test cases are the ones of the installer
-(`tools/release/test-driver-owner-cases.json`).
+repair, and it says why. It reads the driver again right before it starts Setup, because a page can be old. One
+exception: when our own installation stopped before its end, the app offers the repair that ends it. The rule and its
+test cases are the ones of the installer (`tools/release/test-driver-owner-cases.json`).
 
 ## Start
 

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using AmdgpuWddmControl;
 
 static partial class UnitTests
@@ -26,7 +27,7 @@ static partial class UnitTests
             seen.Add(a.State);
             n++;
         }
-        Check(n >= 18 && seen.Count == 4, "driver owner: the shared cases (" + n + ") have every answer");
+        Check(n >= 20 && seen.Count == 4, "driver owner: the shared cases (" + n + ") have every answer");
 
         var ours = DriverOwner.Decide(null, "oem11.inf", "bc250kmd.inf", "amdgpu-wddm", "bc250kmd");
         var foreign = DriverOwner.Decide(null, "oem12.inf", "ps5gpu.inf", "Other Program", "bc250kmd");
@@ -44,14 +45,41 @@ static partial class UnitTests
         Check(foreign.RepairNotice(false) == foreign.Notice && foreign.RepairNotice(true) == null && ours.RepairNotice(false) == null, "driver owner: our installation that stopped in the middle stays repairable");
         var odd = DriverOwner.Decide(null, "oem12.inf", "x.inf", "A\u202Eb\r\nc" + new string('d', 200), "x");
         Check(odd.Notice.Contains("Abcddd") && odd.Notice.Contains("...") && odd.Notice.Length < 180, "driver owner: the provider is one short line: " + odd.Notice);
+        const string Cat = "\U0001F408";
+        foreach (var x in new[] {
+            new[] { "line breaks", "a\u2028b\u2029c\u0085d\r\n\te", "abcde" }, new[] { "direction", "a\u202Eb\u2066c\u200Fd", "abcd" },
+            new[] { "a hidden tag character", "a\U000E0041b", "ab" }, new[] { "halves of a character", "a\uD83Db\uDC08c", "abc" },
+            new[] { "a whole character", "a" + Cat + "b", "a" + Cat + "b" },
+            new[] { "100 characters", new string('d', 100), new string('d', 100) }, new[] { "101 characters", new string('d', 101), new string('d', 97) + "..." },
+            new[] { "a cut inside a character", new string('d', 96) + Cat + "eeee", new string('d', 96) + "..." },
+            new[] { "a cut after a character", new string('d', 95) + Cat + "eeee", new string('d', 95) + Cat + "..." } })
+            Equal(x[2], DriverOwner.Decide(null, "oem12.inf", "x.inf", x[1], "x").Provider, "driver owner: the name of the provider: " + x[0]);
         // The reading of this computer. A build PC can have any card, so only the form is fixed.
         var here = DriverOwner.ReadHere();
         Check(here.Detail.Length > 0 && here.Detail != "not read", "driver owner: this computer: " + here.State);
 
-        // Every place that offers an update or a repair asks first.
+        // Home: a verification that failed is about our package. It offers a repair only when Help offers one too.
+        foreach (var stopped in new[] { false, true })
+        foreach (var owner in new[] { null, ours, none, foreign, unknown })
+        {
+            string name = "driver owner: Home after a failed verification, " + (owner == null ? "not asked" : owner.State.ToString()) + (stopped ? ", installation stopped" : "");
+            var card = HomeStatus.Compute(new StatusInputs { Driver = new DriverCardView { Verification = VerifyKind.Failed, InstallStopped = stopped }, Owner = owner });
+            var line = card.Items.FirstOrDefault(i => i.Text == Strings.T("status.verification-failed"));
+            string refusal = owner == null ? null : owner.RepairNotice(stopped);
+            if (refusal == null) Check(line != null && line.Action == "repair" && card.Causes.Contains(GuideCause.VerificationFailed), name + ": a repair");
+            else if (owner == foreign) Check(line == null, name + ": nothing about our package");
+            else Check(line != null && line.Action == null && line.Next == refusal && line.Severity == "attention", name + ": the fact, no repair, and the reason");
+            Check(refusal == null || card.Items.All(i => i.Action != "repair") && !card.Causes.Contains(GuideCause.VerificationFailed), name + ": Nagi sends nobody to a repair that Help refuses");
+        }
+
+        // Every place that offers an update or a repair asks first, and what starts Setup asks again right before.
         var src = Path.Combine(root, @"tools\win\amdgpu_wddm_control\src");
+        Func<string, string, string> body = (file, start) => { var t = File.ReadAllText(Path.Combine(src, file)); int at = t.IndexOf(start, StringComparison.Ordinal); return at < 0 ? "" : t.Substring(at, t.IndexOf("Process.Start", at, StringComparison.Ordinal) - at); };
+        Check(body("HelpGuides.cs", "string StartRepair(").Contains("RepairRefusalHere()"), "driver owner: a repair reads the driver again before it starts Setup");
+        Check(body("SelfUpdate.cs", "string Launch(").Contains("DriverOwner.ReadHere().AllowsChange"), "driver owner: an update reads the driver again before it starts Setup");
+        Equal(SelfUpdate.OtherDriver, new SelfUpdateResult { Outcome = "refused", Reason = "driver-owner" }.MessageId, "driver owner: both refusals of an update refresh the window");
         foreach (var file in new[] { "MainForm.cs", "MainForm.Pages.cs", "MainForm.Help.cs", "RecoveryView.cs", "SelfUpdate.cs" })
-            Check(File.ReadAllText(Path.Combine(src, file)).Contains("Owner"), "driver owner: " + file + " asks");
+            Check(Regex.IsMatch(File.ReadAllText(Path.Combine(src, file)), "Owner|RepairRefusal"), "driver owner: " + file + " asks");
         foreach (var lang in Strings.Languages)
         {
             Strings.Language = lang;

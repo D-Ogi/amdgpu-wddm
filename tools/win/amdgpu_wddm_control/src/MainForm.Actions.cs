@@ -198,13 +198,12 @@ namespace AmdgpuWddmControl
                     {
                         if (IsDisposed) return;
                         _selfBusy = false;
-                        if (r.Outcome == "ready")
-                        {
-                            if (SelfUpdate.Launch(r.Dir)) { _selfLine = Strings.T("upd.self.ready"); Close(); return; }
-                            _selfLine = Strings.T("upd.self.declined");
-                        }
-                        else _selfLine = Strings.Has(r.MessageId) ? Strings.T(r.MessageId) : Strings.T("upd.self.failed");
-                        if (_page == "driver") ShowPage(_page, null, false);
+                        string line = r.Outcome == "ready" ? SelfUpdate.Launch(r.Dir) : r.MessageId;
+                        _selfLine = Strings.T(line == null ? "upd.self.ready" : Strings.Has(line) ? line : "upd.self.failed");
+                        if (line == null) { Close(); return; }
+                        // Another driver than the one that the window read: it reads everything again.
+                        if (line == SelfUpdate.OtherDriver) RefreshAll();
+                        else if (_page == "driver") ShowPage(_page, null, false);
                     }));
                 }
                 catch (InvalidOperationException) { }

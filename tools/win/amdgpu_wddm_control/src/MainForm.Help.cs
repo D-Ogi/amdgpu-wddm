@@ -63,13 +63,17 @@ namespace AmdgpuWddmControl
             var repair = new CardPanel(Strings.T("search.help.repair"), width);
             Mark("help.repair", repair);
             repair.Add(Ui.Dim(Strings.T("help.repair.text"), repair.Inner));
-            string owner = _inv.Owner.RepairNotice(_drv != null && _drv.InstallStopped);
+            string owner = RepairRefusal;
             bool canRepair = owner == null && HelpGuides.RepairSetup() != null;
             if (canRepair)
                 repair.Add(Ui.Button(Strings.T("status.action.repair"), (s, e) =>
                 {
                     if (!_smoke && MessageBox.Show(this, Strings.T("help.repair.confirm"), Strings.T("search.help.repair"), MessageBoxButtons.OKCancel, MessageBoxIcon.None) == DialogResult.OK)
-                        Result(Strings.T(HelpGuides.StartRepair() ? "help.repair.started" : "help.repair.failed"), true);
+                    {
+                        string refused = HelpGuides.StartRepair();
+                        if (refused != null) RefreshAll();
+                        Result(refused ?? Strings.T("help.repair.started"), refused == null);
+                    }
                 }, true));
             else repair.Add(Ui.Label(owner ?? Strings.T("help.repair.unavailable"), null, Theme.Warn, repair.Inner));
             p.Controls.Add(repair);

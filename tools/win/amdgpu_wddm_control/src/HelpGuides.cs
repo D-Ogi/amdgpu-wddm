@@ -41,12 +41,23 @@ namespace AmdgpuWddmControl
             catch (Exception) { return null; }
         }
 
-        public static bool StartRepair()
+        // Why there is no repair now, or null. It reads this computer.
+        public static string RepairRefusalHere()
         {
+            string package;
+            return DriverOwner.ReadHere().RepairNotice(DriverCardProbe.StoredPhase(out package) == DriverCard.PhaseStopped);
+        }
+
+        // Starts the kept setup. Returns null when it runs, or the line that says why not. The page with the button can be
+        // old, so the driver in use is read again here.
+        public static string StartRepair()
+        {
+            string refusal = RepairRefusalHere();
+            if (refusal != null) return refusal;
             var setup = RepairSetup();
-            if (setup == null) return false;
-            try { using (Process.Start(new ProcessStartInfo(setup, "--repair") { UseShellExecute = true })) { } return true; }
-            catch (Exception) { return false; }
+            if (setup == null) return Strings.T("help.repair.failed");
+            try { using (Process.Start(new ProcessStartInfo(setup, "--repair") { UseShellExecute = true })) { } return null; }
+            catch (Exception) { return Strings.T("help.repair.failed"); }
         }
     }
 }

@@ -738,11 +738,14 @@ namespace AmdgpuWddmControl
             t.Start();
         }
 
+        // Why the pages offer no repair, or null (DriverOwner.RepairNotice).
+        string RepairRefusal { get { return _inv.Owner.RepairNotice(_drv != null && _drv.InstallStopped); } }
+
         void ComputeStatus()
         {
             _status = HomeStatus.Compute(new StatusInputs
             {
-                Snapshot = _snap, Driver = _drv, Work = _work, UpgradeDone = _upgradeDone, UpdateAvailable = _inv.Owner.AllowsChange && UpdateCheck.IsCandidateNewer(_upd, UpdateInstalled),
+                Snapshot = _snap, Driver = _drv, Owner = _inv.Owner, Work = _work, UpgradeDone = _upgradeDone, UpdateAvailable = _inv.Owner.AllowsChange && UpdateCheck.IsCandidateNewer(_upd, UpdateInstalled),
                 CuConfirmFailed = _cuConfirmFailed, LaterRestart = _laterRestart, EfiStage = _efiStage ?? (_snap != null ? _snap.EfiStage : null),
             });
         }

@@ -141,7 +141,7 @@ static partial class UnitTests
         var ids = new[] { "upd.self.reading", "upd.self.downloading", "upd.self.checking-files", "upd.self.ready", "upd.self.declined", "upd.self.up-to-date",
             "upd.self.failed", "upd.self.no-manifest", "upd.self.no-setup", "upd.self.txn-pending", "upd.self.txn-rollback-pending", "upd.self.txn-rolled-back",
             "upd.self.txn-manual", "driver.updates.install" }
-            .Concat(new[] { "signature", "hash", "downgrade", "too-old", "incompatible", "unknown-installed" }.Select(r => "upd.self.refused-" + r)).ToList();
+            .Concat(new[] { "signature", "hash", "downgrade", "too-old", "incompatible", "unknown-installed", "driver-owner" }.Select(r => "upd.self.refused-" + r)).ToList();
         foreach (var o in new[] { "ready", "up-to-date", "failed", "no-manifest", "no-setup" })
             Check(ids.Contains(new SelfUpdateResult { Outcome = o }.MessageId), "self-update words: the outcome " + o + " has an id");
         var src = File.ReadAllText(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\SelfUpdate.cs"));
