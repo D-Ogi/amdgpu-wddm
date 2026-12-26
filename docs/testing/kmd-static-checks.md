@@ -2,14 +2,14 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # Static checks of the driver
 
-Seven gates of `tools/quality/quick.ps1` examine source code statically. Four of them read the compile
+Eight gates of `tools/quality/quick.ps1` examine source code statically. Four of them read the compile
 database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy`, `kmd-complexity`
 and `kmd-ism` read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of
 `driver/kmd/build.ps1` with clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands
 of `umd_blob.c` and `wddm.c` with MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what
-the linker dropped. `wddm-contract` reads `wddm.c`, the INF file and `build.ps1` as text and needs no build.
-One rule reads all driver code. `code-duplication` scans authored production sources across the repository
-without a compiler.
+the linker dropped. `d3d12-unreached` does the same check for the D3D12 shell. `wddm-contract` reads `wddm.c`, the
+INF file and `build.ps1` as text and needs no build. One rule reads all driver code. `code-duplication` scans
+authored production sources across the repository without a compiler.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
@@ -19,9 +19,10 @@ without a compiler.
 | `kmd-ism` | `tools/quality/kmd_ism.py` | candidates for an implicit state machine | `tools/quality/kmd_ism_baseline.txt` |
 | `kmd-analysis` | `tools/quality/msvc_analysis.py` | MSVC `/analyze` findings of `umd_blob.c` and `wddm.c` | `tools/quality/msvc_kmd_baseline.txt` |
 | `kmd-unreached` | `tools/quality/kmd_unreached.py` | functions that nothing in the driver reaches | `tools/quality/kmd_unreached_baseline.txt` |
+| `d3d12-unreached` | `tools/quality/d3d12_unreached.py` | functions that nothing in the D3D12 shell reaches | `tools/quality/d3d12_unreached_baseline.txt` |
 | `wddm-contract` | `tools/wddm_contract_check/check.py` | start-up answers that break a rule of `rules.json` | none |
 
-The first six gates are ratchets. The baseline records the findings of the day that each gate started. A
+All gates of the table except `wddm-contract` are ratchets. The baseline records the findings of the day that each gate started. A
 finding that is not in the baseline fails the gate. A finding in the baseline does not fail the gate. For
 `kmd-complexity`, each baseline line holds the maximum allowed metric for one function. For `code-duplication`,
 each line holds the maximum allowed covered duplicate tokens for one file pair. A lower value
@@ -131,9 +132,26 @@ calls.
 Accept a function into the baseline only when a planned change needs it, and give that plan as the reason. A function
 that only a build with `-PhoenixLib` calls also needs a line, because the gate does not make that build.
 
-The gate does not judge a function that comes from a header, for example from the DML code of Linux. It prints their
-number. It cannot see a `static __inline` function without a caller, because the compiler does not write one into an
-object file.
+The line tables in the object files name the source file of each function. The gate does not judge a function that
+comes from a header, for example from the DML code of Linux. It prints their number. It cannot see a
+`static __inline` function without a caller, because the compiler does not write one into an object file.
+
+## Read a d3d12-unreached finding
+
+This gate does the same for the D3D12 shell, from `OpenAdapter12`. Run it with
+`python tools/quality/d3d12_unreached.py --root <workspace> --out <build dir>`. It compiles the source files that
+`build-umd-d3d12.ps1` and `build-engine-ddi.ps1` list, with the headers of the pinned engine and Mesa commits. The
+build has no optimization, because an optimizer can remove a call whose result it knows.
+
+A function in a finding can show more than dead code. The check for an adapter that left the system had a function that
+set its adapter, and only a test called that function. The test passed, and the shell never did the check. So ask first
+who should call the function.
+
+A counter or a setting that only host tests read can stay. Its baseline line says so. The gate does not judge
+templates, operators and the functions that the compiler makes, and two overloads have one name.
+
+The build also adds a function that nothing calls. If the linker keeps it, the gate fails, because such a build cannot
+show an unreached function.
 
 ## Read a wddm-contract finding
 

@@ -948,6 +948,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # machine on 2026-12-26; the deadline is 600 s in gate-inputs.json. Its tests run first and need no
  # build. The gate runs in Full only (release_only), so a KMD package build does not wait for two more builds.
  Check 'kmd-unreached' { & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_kmd_unreached.py'; if($LASTEXITCODE -eq 0){ & python -B "$repo\tools\quality\kmd_unreached.py" --repo $repo --kits "$Kits" --out "$Out\kmd-unreached" } }
+ # d3d12-unreached does the same for the D3D12 shell, from OpenAdapter12 (d3d12_unreached_baseline.txt). It compiles the shell
+ # and the engine front end two times, without optimization, with the headers of the pinned engine and Mesa commits. 43 s with
+ # six compilers on 2026-12-26. Full only, as above.
+ Check 'd3d12-unreached' { & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_d3d12_unreached.py'; if($LASTEXITCODE -eq 0){ & python -B "$repo\tools\quality\d3d12_unreached.py" --repo $repo --root $Workspace --out "$Out\d3d12-unreached" --jobs 4 } }
  # The WDK headers reach the user-mode driver's own build through INCLUDE, not through a -I of its compile command
  # (tools\build\build-mesa.ps1 puts them there). A gate that replays one of those commands needs them there too,
  # or it dies on a missing d3d10umddi.h and says nothing about the code it was to judge, which is what it did in

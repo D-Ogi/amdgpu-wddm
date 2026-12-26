@@ -1,0 +1,16 @@
+# d3d12-unreached ratchet baseline: the functions of the D3D12 shell that nothing in the shell reaches. The gate:
+# tools/quality/d3d12_unreached.py, run by tools/quality/quick.ps1.
+#
+# One line a function: <file><tab><function><tab><reason>. How to read a finding, and when to add a line:
+# docs/testing/kmd-static-checks.md.
+driver/umd/d3d12/engine-ddi/caps.cpp	engine_ddi::set_linear_algebra_reporting	switch for a later stage of the linear algebra work, off until then
+driver/umd/d3d12/engine-ddi/context.cpp	engine_ddi::ReleaseQueue::stuck	state that host tests read
+driver/umd/d3d12/engine-ddi/context.cpp	engine_ddi::set_allocation_tag_hooks	older form of set_allocation_tag_tls_hooks, which the shell uses; host tests set their own hooks with it
+driver/umd/d3d12/engine-ddi/pso-async.cpp	engine_ddi::pso_pool_workers	counter that host tests read
+driver/umd/d3d12/engine-ddi/pso-async.cpp	engine_ddi::pso_set_clock	host tests set their own clock with it
+driver/umd/d3d12/engine-ddi/resources.cpp	engine_ddi::present_copies	counter that host tests read
+driver/umd/d3d12/engine-ddi/resources.cpp	engine_ddi::present_copy_reuses	counter that host tests read
+driver/umd/d3d12/engine-ddi/resources.cpp	engine_ddi::present_copy_surfaces	counter that host tests read
+driver/umd/d3d12/engine-ddi/resources.cpp	engine_ddi::shared_surface_retries	counter that host tests read
+driver/umd/d3d12/engine-ddi/shader-container/shader-container.cpp	engine_ddi::shader_container::MergeRepeatedSignatureEntries	entry of host tests to MergeRepeatedEntries, which the shell calls
+driver/umd/d3d12/engine-ddi/shader-container/shader-container.cpp	engine_ddi::shader_container::ResolveMetadataSignatureName	entry of host tests to NameSignature and MetadataNames, which the shell calls

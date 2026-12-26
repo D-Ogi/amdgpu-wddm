@@ -11,6 +11,7 @@
   ],
   "release_only": [
     "kmd-unreached",
+    "d3d12-unreached",
     "driver-state-package",
     "driver-state-installer",
     "driver-state-lifecycle",
@@ -935,6 +936,9 @@
       "depends": [
         "kmd-compile"
       ],
+      "timeout": 600
+    },
+    "d3d12-unreached": {
       "timeout": 600
     },
     "kmd-ism": {
