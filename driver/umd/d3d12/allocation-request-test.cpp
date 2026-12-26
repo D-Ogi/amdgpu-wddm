@@ -189,7 +189,7 @@ int main() {
         CHECK(Bc250SurfaceResourcePolicy(&r.texture,sizeof(r.texture),&shared_cpu,&cached_cpu)==1);
         CHECK(shared_cpu==1 && cached_cpu==0);          // shared, and no cached CPU mapping is asked for
         BC250_SHARED_SURFACE back{};
-        CHECK(Bc250SharedSurfaceDecode(&r.texture,sizeof(r.texture),&r.surface,sizeof(r.surface),&back)==
+        CHECK(Bc250SharedSurfaceDecodeWhy(&r.texture,sizeof(r.texture),&r.surface,sizeof(r.surface),&back,nullptr)==
               BC250_SHARED_SURFACE_OK);
         CHECK(back.Width==width && back.Height==height && back.Pitch==pitch && back.Size==size &&
               back.DxgiFormat==DXGI_FORMAT_B8G8R8A8_UNORM && back.D3dDdiFormat==D3DDDIFMT_A8R8G8B8 &&
@@ -213,7 +213,7 @@ int main() {
             CHECK(r.surface.format==D3DDDIFMT_A8R8G8B8 && r.texture.Format==uint32_t(x) &&
                   r.args.PrivateDriverDataSize==64 && r.info.PrivateDriverDataSize==32);
             BC250_SHARED_SURFACE xb{};
-            CHECK(Bc250SharedSurfaceDecode(&r.texture,sizeof(r.texture),&r.surface,sizeof(r.surface),&xb)==
+            CHECK(Bc250SharedSurfaceDecodeWhy(&r.texture,sizeof(r.texture),&r.surface,sizeof(r.surface),&xb,nullptr)==
                   BC250_SHARED_SURFACE_OK && xb.DxgiFormat==uint32_t(x) && xb.D3dDdiFormat==D3DDDIFMT_A8R8G8B8);
         }
         CHECK(r.prepare_shared_surface(624,441,2560,DXGI_FORMAT_B8G8R8X8_TYPELESS,1138688,bind,owner)==E_NOTIMPL);
@@ -643,8 +643,8 @@ int main() {
     // (f) The kill switch is read the way the router reads it. The value on this machine is whatever it
     // is; what the test holds is that the read is cached and never throws.
     {
-        const unsigned long once=scanout_force_cpu();
-        CHECK(once==scanout_force_cpu() && once==scanout_force_cpu());
+        const unsigned long once=scanout_force_cpu_state().value;
+        CHECK(once==scanout_force_cpu_state().value && once==scanout_force_cpu_state().value);
         // BD-223: pure parsing of DwmForceCpu status and AppContainer fallback via BC250_SCANOUT_CAPS_DESKTOP_GPU.
         CHECK(scanout_force_cpu_setting(ERROR_FILE_NOT_FOUND,0,0,0).value==0 &&
               !scanout_force_cpu_setting(ERROR_FILE_NOT_FOUND,0,0,0).denied);

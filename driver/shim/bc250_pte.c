@@ -324,12 +324,6 @@ static int bc250_pte_translate(const struct bc250_pte_context *ctx, enum bc250_p
 	return 0;
 }
 
-int bc250_pte_from_dxgk(const struct bc250_pte_context *ctx, enum bc250_pte_kind kind,
-			u64 dxgk_flags, u64 dxgk_address, u64 *out)
-{
-	return bc250_pte_translate(ctx, kind, 0, dxgk_flags, dxgk_address, out);
-}
-
 /* Whether a LargePage entry of this level can be a page in this context: level 1 (2 MiB) whenever
  * large pages are reported, level 2 (1 GiB) only when the segment base is on 1 GiB as well. The
  * encoder and the observer ask the same question here, so that they cannot disagree. */

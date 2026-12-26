@@ -11,19 +11,22 @@ int main(void)
     static const uint64_t aligns[] = {0u, 4096u, 65536u, 0x40000u, 0x200000u, 0x200000000ull};
     const uint64_t lo=0x1000000000ull, hi=0x2fffffffffull;
     bc250hsa_allocation_plan p;
-    uint64_t offset, bytes, base;
-    unsigned s,a; uint32_t i;
+    bc250hsa_child_layout full[16];
+    uint64_t sys_bytes, base;
+    unsigned s,a; uint32_t i, n;
     for(s=0;s<sizeof(sizes)/sizeof(sizes[0]);++s) {
         for(a=0;a<sizeof(aligns)/sizeof(aligns[0]);++a) {
             uint64_t covered=0;
             CHECK(bc250hsa_plan_allocation(sizes[s],aligns[a],lo,hi,BC250HSA_ALLOCATION_CHILD_MAX,&p));
             CHECK(p.requested==sizes[s] && p.bytes>=sizes[s] && p.bytes-sizes[s]<0x40000u);
-            for(i=0;i<p.child_count;++i) {
-                CHECK(bc250hsa_plan_child(&p,i,&offset,&bytes));
-                CHECK(offset==covered && bytes>0u && bytes<=0xfffc0000ull && bytes%0x40000u==0u);
-                covered+=bytes;
+            n=bc250hsa_plan_layout(&p,UINT64_MAX,full,16u,&sys_bytes);
+            CHECK(n==p.child_count && sys_bytes==0u);
+            for(i=0;i<n;++i) {
+                CHECK(full[i].offset==covered && full[i].bytes>0u &&
+                      full[i].bytes<=0xfffc0000ull && full[i].bytes%0x40000u==0u && full[i].carve_out==1u);
+                covered+=full[i].bytes;
             }
-            CHECK(covered==p.bytes && !bc250hsa_plan_child(&p,p.child_count,&offset,&bytes));
+            CHECK(covered==p.bytes && bc250hsa_plan_layout(&p,UINT64_MAX,full,p.child_count-1u,&sys_bytes)==0u);
             CHECK(bc250hsa_plan_base(&p,lo+0x10000u,lo,hi,&base));
             CHECK(base%p.alignment==0u && base>=lo+0x10000u);
             CHECK(base+p.bytes<=lo+0x10000u+p.reservation_bytes);
@@ -38,7 +41,8 @@ int main(void)
     CHECK(!bc250hsa_plan_allocation(1u,0u,lo,hi,0xffff0000u,&p));
     CHECK(!bc250hsa_plan_allocation(1u,0u,lo,lo+0x3fffeu,BC250HSA_ALLOCATION_CHILD_MAX,&p));
     CHECK(bc250hsa_plan_allocation(0x100001u,0u,lo,hi,0x40000u,&p) && p.child_count==5u);
-    CHECK(bc250hsa_plan_child(&p,4u,&offset,&bytes) && offset==0x100000u && bytes==0x40000u);
+    CHECK(bc250hsa_plan_layout(&p,UINT64_MAX,full,16u,&sys_bytes)==5u &&
+          full[4].offset==0x100000u && full[4].bytes==0x40000u && sys_bytes==0u);
     CHECK(!bc250hsa_plan_allocation(1u,0u,UINT64_MAX,UINT64_MAX,0x40000u,&p));
     CHECK(!bc250hsa_plan_allocation(UINT64_MAX-0x3ffffu,0x8000000000000000ull,0u,UINT64_MAX,0x40000u,&p));
     /* The layout under a local budget: every size against budgets around each child edge. */
@@ -56,7 +60,7 @@ int main(void)
                 uint64_t covered=0, sys=0, local=0, sys_sum=UINT64_MAX;
                 uint64_t room = lefts[k] > BC250HSA_ALLOCATION_LOCAL_RESERVE
                     ? (lefts[k]-BC250HSA_ALLOCATION_LOCAL_RESERVE) & ~0x3ffffull : 0u;
-                uint32_t n = bc250hsa_plan_layout(&p,lefts[k],l,p.child_count+1u,&sys_sum);
+                n = bc250hsa_plan_layout(&p,lefts[k],l,p.child_count+1u,&sys_sum);
                 unsigned cut = 0, seen_sys = 0;
                 CHECK(n>=p.child_count && n<=p.child_count+1u);
                 for(i=0;i<n;++i) {
@@ -87,8 +91,8 @@ int main(void)
             CHECK(bc250hsa_plan_layout(&p,7482638336ull,l,16u,&sys)==3u);
             CHECK(sys==4069261312ull && l[1].carve_out && !l[2].carve_out);
         }
-        CHECK(bc250hsa_plan_layout(NULL,0u,l,16u,&offset)==0u);
-        CHECK(bc250hsa_plan_layout(&p,0u,NULL,16u,&offset)==0u);
+        CHECK(bc250hsa_plan_layout(NULL,0u,l,16u,&sys_bytes)==0u);
+        CHECK(bc250hsa_plan_layout(&p,0u,NULL,16u,&sys_bytes)==0u);
         CHECK(bc250hsa_plan_layout(&p,0u,l,16u,NULL)==0u);
     }
     printf("allocation plan: %u checks, %u failures\n",checks,failures);

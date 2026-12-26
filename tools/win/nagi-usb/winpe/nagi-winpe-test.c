@@ -74,30 +74,30 @@ static void test_edition_cks_filter(void)
 {
     char reason[256];
 
-    check(nagi_is_cks_supported_edition("Windows 11 Pro", 26100u, reason, sizeof(reason)) == 1,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Pro", NULL, 26100u, reason, sizeof(reason)) == 1,
           "Pro 24H2 accepted");
-    check(nagi_is_cks_supported_edition("Windows 11 Enterprise", 26200u, reason, sizeof(reason)) == 1,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Enterprise", NULL, 26200u, reason, sizeof(reason)) == 1,
           "Enterprise 25H2 accepted");
-    check(nagi_is_cks_supported_edition("Windows 11 Education", 26100u, reason, sizeof(reason)) == 1,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Education", NULL, 26100u, reason, sizeof(reason)) == 1,
           "Education accepted");
-    check(nagi_is_cks_supported_edition("Windows 11 Pro for Workstations", 26100u, reason, sizeof(reason)) == 1,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Pro for Workstations", NULL, 26100u, reason, sizeof(reason)) == 1,
           "Pro for Workstations accepted");
-    check(nagi_is_cks_supported_edition("Windows 11 IoT Enterprise", 26100u, reason, sizeof(reason)) == 1,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 IoT Enterprise", NULL, 26100u, reason, sizeof(reason)) == 1,
           "IoT Enterprise accepted");
     check(nagi_is_cks_supported_edition_ex("Windows 11 Localized", "Professional", 26100u, reason, sizeof(reason)) == 1,
           "localized name accepted via invariant Edition=Professional");
 
     /* BLOCKER-5: fail closed on missing build (0) and < 26100. */
-    check(nagi_is_cks_supported_edition("Windows 11 Pro", 0u, reason, sizeof(reason)) == 0,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Pro", NULL, 0u, reason, sizeof(reason)) == 0,
           "missing build (0) fails closed");
-    check(nagi_is_cks_supported_edition("Windows 11 Pro", 22631u, reason, sizeof(reason)) == 0,
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Pro", NULL, 22631u, reason, sizeof(reason)) == 0,
           "Windows 11 23H2 (build 22631) refused");
-    check(nagi_is_cks_supported_edition("Windows 11 Home", 26100u, reason, sizeof(reason)) == 0 &&
+    check(nagi_is_cks_supported_edition_ex("Windows 11 Home", NULL, 26100u, reason, sizeof(reason)) == 0 &&
           strstr(reason, "CKS") != NULL,
           "Home refused with CKS explanation");
-    check(nagi_is_cks_supported_edition("Core", 26100u, reason, sizeof(reason)) == 0, "Core refused");
-    check(nagi_is_cks_supported_edition("CoreSingleLanguage", 26100u, reason, sizeof(reason)) == 0, "CoreSingleLanguage refused");
-    check(nagi_is_cks_supported_edition("CoreN", 26100u, reason, sizeof(reason)) == 0, "CoreN refused");
+    check(nagi_is_cks_supported_edition_ex("Core", NULL, 26100u, reason, sizeof(reason)) == 0, "Core refused");
+    check(nagi_is_cks_supported_edition_ex("CoreSingleLanguage", NULL, 26100u, reason, sizeof(reason)) == 0, "CoreSingleLanguage refused");
+    check(nagi_is_cks_supported_edition_ex("CoreN", NULL, 26100u, reason, sizeof(reason)) == 0, "CoreN refused");
 }
 
 static void test_fixed_disk_allowlist(void)

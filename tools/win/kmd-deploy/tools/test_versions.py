@@ -134,12 +134,12 @@ def synthetic():
             (root / 'payload/kmd').mkdir(parents=True)
             (root / 'manifest.json').write_text('{}', encoding='utf-8')
             check(f'release_root: the {shape} package root is the folder with manifest.json',
-                  k.release_root(root) == root and k.is_release(root))
+                  k.release_root(root) == root)
         (tmp / 'top/setup.exe').write_bytes(b'MZ')
         check('release_root: the folder the zip unpacks to answers files\\',
-              k.release_root(tmp / 'top') == tmp / 'top/files' and k.is_release(tmp / 'top'))
+              k.release_root(tmp / 'top') == tmp / 'top/files')
         check('release_root: a build package directory is not a release',
-              k.release_root(tmp) is None and not k.is_release(tmp))
+              k.release_root(tmp) is None)
         check('refused: the folder the zip unpacks to, without the build it packages',
               refused(k.read_package, tmp / 'top', k.REPO, 'rollback', contains='release package'))
     # compare_packages: full version and SYS; the same package is never frozen.

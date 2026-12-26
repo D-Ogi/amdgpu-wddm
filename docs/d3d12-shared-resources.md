@@ -277,7 +277,7 @@ so the kernel driver's C, both shells' C++ and the Mesa winsys's C can all inclu
 
 The two decoders differ in policy alone:
 
-- `Bc250SharedSurfaceDecode` is the D3D12 shell's. It admits a shared texture and nothing else: `Shared` 1 and
+- `Bc250SharedSurfaceDecodeWhy` is the D3D12 shell's. It admits a shared texture and nothing else: `Shared` 1 and
   no access intent.
 - `Bc250SharedSurfaceDecodeAdmitted` takes the opener's policy. The D3D11 shell passes the whole access mask,
   because the compositor hands it primaries and surfaces that ask for a cached CPU mapping, and refusing those
@@ -293,7 +293,7 @@ admitted decoder, and `runtime_surface_geometry` calls the header's rule.
 open is not the shape above.
 
 1. It checks the open: one allocation, a 32-byte allocation blob and a 64-byte resource blob.
-2. It decodes them with `Bc250SharedSurfaceDecode`.
+2. It decodes them with `Bc250SharedSurfaceDecodeWhy`.
 3. It builds a `D3D12_RESOURCE_DESC1` from the decoded record: the width, the height, the DXGI format, one mip,
    one slice, one sample, and the views the record's `BindFlags` name.
 4. It asks the engine for that image's linear layout and refuses unless the layout agrees with the record:

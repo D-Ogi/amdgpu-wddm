@@ -344,16 +344,15 @@ static partial class UnitTests
         };
         string backupJson = BootOrder.SerializeBackup(backupIn);
         BootOrderBackup backupOut;
-        Check(BootOrder.TryParseBackup(backupJson, out backupOut), "boot-order: backup JSON round-trip succeeds");
+        Check(BootOrder.TryParseTrustedBackup(backupJson, true, out backupOut), "boot-order: backup JSON round-trip succeeds");
         Equal("2026-12-10T15:00:00Z", backupOut.SavedUtc, "boot-order: backup timestamp preserved");
         Check(backupOut.DisplayOrder.SequenceEqual(new[] { "{bootmgr}", nagiId, usbId }), "boot-order: backup IDs normalized and preserved");
         BootOrderBackup badBackup;
         Check(!BootOrder.TryParseTrustedBackup(backupJson, false, out badBackup), "boot-order: untrusted owner backup rejected");
         Check(BootOrder.TryParseTrustedBackup(backupJson, true, out badBackup) && badBackup != null, "boot-order: trusted owner backup accepted");
         Check(!BootOrder.TryParseTrustedBackup("{\"Schema\":1,\"DisplayOrder\":[\"{bootmgr} & calc\"]}", true, out badBackup), "boot-order: tampered trusted backup rejected");
-        Check(!BootOrder.TryParseBackup("{\"Schema\":2,\"DisplayOrder\":[\"{bootmgr}\"]}", out badBackup), "boot-order: backup rejects wrong schema");
-        Check(!BootOrder.TryParseBackup("{\"Schema\":1,\"DisplayOrder\":[\"{bootmgr} & calc\"]}", out badBackup), "boot-order: backup rejects injection");
-        Check(!BootOrder.TryParseBackup("not json", out badBackup), "boot-order: backup rejects corrupt JSON");
+        Check(!BootOrder.TryParseTrustedBackup("{\"Schema\":2,\"DisplayOrder\":[\"{bootmgr}\"]}", true, out badBackup), "boot-order: backup rejects wrong schema");
+        Check(!BootOrder.TryParseTrustedBackup("not json", true, out badBackup), "boot-order: backup rejects corrupt JSON");
 
         string snapJson = BootOrder.SerializeSnapshot(parsedEn);
         BootOrderSnapshot snapOut;

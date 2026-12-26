@@ -6642,7 +6642,7 @@ static NTSTATUS WddmGpuMmuCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
     if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(caps, Query->OutputDataSize);
     // Page directories live in a local memory segment, where CPU_VIRTUAL is documented as not allowed.
-    // bc250_pte_from_dxgk preserves CacheCoherent as AMDGPU_PTE_SNOOPED for
+    // bc250_pte_from_dxgk_level preserves CacheCoherent as AMDGPU_PTE_SNOOPED for
     // system pages. Advertise this when requesting cached GTT backing store.
     caps->CacheCoherentMemorySupported = 1;
     // Native GFX10 PRT terminal encoding exists at all four levels.

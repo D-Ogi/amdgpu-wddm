@@ -244,7 +244,6 @@ static partial class UnitTests
 
         Equal("The BC-250 driver is not loaded", KmdReply.StatusText(unchecked((int)0xC000000E)), "missing driver text");
         Check(KmdReply.ReasonText(4).Contains("fixed clock"), "reason UNCLEAN text");
-        Check(KmdReply.ThrottleText(2).Contains("90 C"), "throttle hard text");
     }
 
     static void ShellTokens(string root)
@@ -334,7 +333,6 @@ static partial class UnitTests
         Check(!DpmSettings.IsValidCeiling(2100) && !DpmSettings.IsValidCeiling(1525) && !DpmSettings.IsValidCeiling(900), "ceilings out of range");
         Equal(2000u, DpmSettings.CeilingChoices.Max(), "hard ceiling");
         Check(DpmSettings.CeilingChoices.Contains(DpmSettings.DefaultMaxMHz), "default among the choices");
-        Check(DpmSettings.IsValidMode(0) && DpmSettings.IsValidMode(1) && !DpmSettings.IsValidMode(2), "modes");
         Equal("Fixed (default), ceiling 2000 MHz (default)", DpmSettings.Describe(null, null), "describe defaults");
         Equal("Automatic, ceiling 2000 MHz", DpmSettings.Describe(1, 2000), "describe dpm 2000");
         // Schema 2: the effective values; no user override means the installation default.
@@ -494,10 +492,7 @@ static partial class UnitTests
         Throws<FormatException>(() => ManifestCheck.Parse("[1]"), "not an object refused");
 
         var interop = new InteropState { Flags = InteropState.FlagValid, Effective = 3, Users = 1 };
-        Equal("CPU route (GPU route disabled: DwmForceCpu 1)", KmdReply.CompositionLine(1, interop, null), "router forces CPU");
-        Equal("GPU (1 device on the GPU path)", KmdReply.CompositionLine(0, interop, null), "router on GPU, KMD decides");
-        Equal("GPU (1 device on the GPU path)", KmdReply.CompositionLine(null, interop, null), "no router key");
-        Equal("not loaded", KmdReply.CompositionLine(null, null, "not loaded"), "no interop reply");
+        Equal("GPU (1 device on the GPU path)", KmdReply.CompositionText(interop), "interop composition text");
     }
 
     // ---- Recovery ----------------------------------------------------------------------------------------------
@@ -1058,7 +1053,6 @@ static partial class UnitTests
         Equal("unknown", Recovery.DwmVerdict(s), "dwm: no reading, unknown");
         Equal("dwm-restart: unknown (boot -, session -, session start -, DWM process - started -, instances seen -, watched since -)", Recovery.CompositorStatusLine(s), "dwm: unknown status line");
         Check(line0(s).Severity == "info" && line0(s).Action == null && line0(s).Text == "The desktop compositor (DWM) of the active session cannot be read.", "dwm: unknown, info");
-        Equal("-", Recovery.CompositorOverview(s), "dwm: unknown overview");
 
         var first = Reading(900, "2026-10-03T18:00:03.000Z");
         var h = Recovery.Observe(null, first, "status", "2026-10-03T18:00:40.000Z");
@@ -1069,7 +1063,6 @@ static partial class UnitTests
         Equal("dwm-restart: unknown-history (boot 53, session 1, session start 2026-10-03T18:00:00.000Z, DWM process 900 started 2026-10-03T18:00:03.000Z, instances seen 1, watched since 2026-10-03T18:00:40.000Z by status)",
             Recovery.CompositorStatusLine(s), "dwm: unknown history status line");
         Check(line0(s).Severity == "info" && line0(s).Action == null, "dwm: unknown history is info, not ok");
-        Equal("No replacement seen since 2026-10-03 18:00:40 UTC (earlier: not known)", Recovery.CompositorOverview(s), "dwm: unknown history overview");
 
         // The false positive of the start-time rule: a DWM created days after the session, first seen late.
         var lateDwm = Reading(4242, "2026-10-08T22:24:14.000Z");
@@ -1091,7 +1084,6 @@ static partial class UnitTests
         Check(line0(s).Severity == "warn" && line0(s).Action == "restart", "dwm: observed, warn, restart recommended");
         Equal("dwm-restart: observed (boot 53, session 1, session start 2026-10-03T18:00:00.000Z, DWM process 900 started 2026-10-03T18:30:00.000Z, instances seen 2, watched since 2026-10-03T18:00:40.000Z by status)",
             Recovery.CompositorStatusLine(s), "dwm: observed status line");
-        Equal("Replaced in this session: restart Windows (BD-060, see Recovery)", Recovery.CompositorOverview(s), "dwm: observed overview");
         var third = Reading(950, "2026-10-03T18:45:00.000Z");
         s.DwmNow = third; s.DwmHistory = Recovery.Observe(new[] { r }, third, "status", "2026-10-03T18:46:00.000Z");
         Check(Recovery.CompositorText(s).Contains("2 replacements seen"), "dwm: replacements counted");

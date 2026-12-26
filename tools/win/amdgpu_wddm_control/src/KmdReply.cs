@@ -437,23 +437,6 @@ namespace AmdgpuWddmControl
             }
         }
 
-        // enum bc250_dpm_throttle, driver/shim/include/bc250_dpm.h
-        public static string ThrottleText(uint throttle)
-        {
-            switch (throttle)
-            {
-                case 0: return "None";
-                case 1: return "Temperature at 87 C: clock reduced";
-                case 2: return "Temperature at 90 C: lowest clock";
-                case 3: return "No temperature reading: lowest clock";
-                case 4: return "Clock ceiling setting";
-                case 5: return "Stable power state requested by an application";
-                case 6: return "Governor stopped after errors";
-                case 7: return "Fixed clock";
-                default: return "Unknown (" + throttle + ")";
-            }
-        }
-
         public static string TemperatureText(DpmState d)
         {
             return d.Has(DpmState.FlagTemperature) ? (d.TemperatureMc / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) + " C" : "not available";
@@ -477,12 +460,6 @@ namespace AmdgpuWddmControl
         // interop decision: with DwmForceCpu 1 DWM loads the CPU UMD whatever the switches say. Changed only by the
         // Recovery page's actions (Recovery.cs).
         public const string DesktopRouterPath = @"SOFTWARE\amdgpu-wddm\DesktopRouter";
-
-        public static string CompositionLine(uint? dwmForceCpu, InteropState interop, string interopError)
-        {
-            if (dwmForceCpu == 1) return "CPU route (GPU route disabled: DwmForceCpu 1)";
-            return interop != null ? CompositionText(interop) : interopError ?? "-";
-        }
 
         public static string StatusText(int ntstatus)
         {

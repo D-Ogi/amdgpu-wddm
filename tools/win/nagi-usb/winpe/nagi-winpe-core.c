@@ -299,11 +299,6 @@ int nagi_is_cks_supported_edition_ex(const char *edition_name, const char *editi
     return 0;
 }
 
-int nagi_is_cks_supported_edition(const char *edition_name, unsigned build_number, char *reason, size_t reason_cap)
-{
-    return nagi_is_cks_supported_edition_ex(edition_name, NULL, build_number, reason, reason_cap);
-}
-
 static int is_allowed_fixed_internal_bus(uint32_t bus_type)
 {
     return bus_type == NAGI_BUS_NVME ||

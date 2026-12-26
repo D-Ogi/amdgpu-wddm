@@ -223,19 +223,6 @@ static inline unsigned Bc250DcnCapsScaledPlane0State(const BC250_DCN_CAPS* Caps)
     return Caps ? Caps->ScaledPlane0 : BC250_DCN_SCALED_PLANE0_NONE;
 }
 
-// Nonzero when the display IP row admits single-plane scaled scan-out on plane 0:
-// PROVEN in both flavours, or WITNESS in the lab flavour only. NULL and NONE return 0.
-static inline int Bc250DcnCapsScaledPlane0(const BC250_DCN_CAPS* Caps)
-{
-    if (!Caps) return 0;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    return Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN ||
-           Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_WITNESS;
-#else
-    return Caps->ScaledPlane0 == BC250_DCN_SCALED_PLANE0_PROVEN;
-#endif
-}
-
 // Nonzero when a promotion gate state is admitted in the current build flavour.
 static inline int Bc250DcnCapsFeatureAdmitted(unsigned State)
 {

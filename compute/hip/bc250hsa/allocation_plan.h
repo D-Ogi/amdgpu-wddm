@@ -61,19 +61,6 @@ static inline int bc250hsa_plan_allocation(uint64_t bytes, uint64_t alignment,
     return 1;
 }
 
-static inline int bc250hsa_plan_child(const bc250hsa_allocation_plan* p, uint32_t index,
-                              uint64_t* offset, uint64_t* bytes)
-{
-    uint64_t at;
-    if (p == NULL || offset == NULL || bytes == NULL || index >= p->child_count ||
-        p->child_bytes == 0u || index > UINT64_MAX / p->child_bytes) { return 0; }
-    at = (uint64_t)index * p->child_bytes;
-    if (at >= p->bytes) { return 0; }
-    *offset = at;
-    *bytes = p->bytes - at < p->child_bytes ? p->bytes - at : p->child_bytes;
-    return 1;
-}
-
 /* The bytes of the local budget that the layout leaves free for later small allocations
  * (rings, code objects, kernel arguments), and for the page rounding of VidMm's usage count. */
 #define BC250HSA_ALLOCATION_LOCAL_RESERVE UINT64_C(0x4000000)

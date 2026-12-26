@@ -76,7 +76,6 @@ int  nagi_is_exact_yes(const char *s);
 int  nagi_is_valid_drive_arg(const char *s);
 
 /* Edition and target disk policies (fail-closed CKS 24H2+ build >= 26100; fixed-internal bus allowlist). */
-int  nagi_is_cks_supported_edition(const char *edition_name, unsigned build_number, char *reason, size_t reason_cap);
 int  nagi_is_cks_supported_edition_ex(const char *edition_name, const char *edition_id, unsigned build_number, char *reason, size_t reason_cap);
 int  nagi_is_eligible_target_disk(const struct nagi_disk_info *disk, char *reason, size_t reason_cap);
 int  nagi_disk_identity_matches(const struct nagi_disk_info *expected, const struct nagi_disk_info *current, char *reason, size_t reason_cap);

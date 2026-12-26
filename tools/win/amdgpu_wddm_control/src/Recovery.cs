@@ -1161,16 +1161,6 @@ namespace AmdgpuWddmControl
                 ", watched since " + (h == null ? "-" : h.Instances[0].FirstSeenUtc + " by " + h.Instances[0].Observer) + ")";
         }
 
-        public static string CompositorOverview(RecoverySnapshot s)
-        {
-            switch (DwmVerdict(s))
-            {
-                case "observed": return "Replaced in this session: restart Windows (BD-060, see Recovery)";
-                case "unknown-history": return "No replacement seen since " + Show(s.DwmHistory.Instances[0].FirstSeenUtc) + " (earlier: not known)";
-                default: return "-";
-            }
-        }
-
         // ---- the states ------------------------------------------------------------------------------------------
 
         public static List<StateLine> Describe(RecoverySnapshot s)

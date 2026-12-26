@@ -294,7 +294,7 @@ struct bc250_pte_fields {
  * Translate one abstract entry into the 64-bit value the hardware walks.
  *
  *   ctx           the driver's segment layout and the two readings above. Not stored.
- *   kind          leaf or directory, which the caller derives from PageTableLevel.
+ *   level         DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE::PageTableLevel (0 = leaf, >0 = directory).
  *   dxgk_flags    the DXGK_PTE Flags union, verbatim.
  *   dxgk_address  the DXGK_PTE PageAddress/PageTableAddress union, verbatim.
  *   out           the AMD entry.
@@ -317,41 +317,36 @@ struct bc250_pte_fields {
  *   LargePage on a DIRECTORY entry is defined by the same reference page: "When set the page table
  *   address (PageTableAddress + SegmentId) is the memory address of an allocation. The allocation
  *   size is equal to the virtual address range, covered by the lower page table level." That is
- *   what AMD calls PDE_PTE: a directory entry that maps the memory itself. bc250_pte_from_dxgk
- *   refuses it, because it does not know the level. bc250_pte_from_dxgk_level accepts it on a level
- *   1 entry (2 MiB) or a level 2 entry (1 GiB) when the context reports large pages (large_pages).
+ *   what AMD calls PDE_PTE: a directory entry that maps the memory itself. bc250_pte_from_dxgk_level
+ *   accepts it on a level 1 entry (2 MiB) or a level 2 entry (1 GiB) when the context reports large
+ *   pages (large_pages), and refuses it at level 3 or when large_pages is 0.
  *
  *   PageTablePageSize (DXGK_PTE_PAGE_SIZE, d3dukmdt.h:305-309, :329) names the size of the page
  *   table page a directory entry points at. On gfx10 every level holds 512 entries of 8 bytes
  *   (amdgpu_vm_pt.c:102-111 with block_size 9), so every table is 4 KB and anything else is
- *   refused, on a leaf as well, where the field has no meaning at all.
+ *   refused, on a leaf as well, where the field has no meaning at all (except level 1 with
+ *   ctx->system_64k below).
  *
  * Returns 0, or BC250_EINVAL with *out set to 0 for: a null argument, a context whose two segment
  * ids are the same, a reserved or system-reserved bit set, a PhysicalAdapterIndex other than 0
  * (this driver is one adapter and links no others), a segment id that is neither of the two the
  * context names, a VRAM entry when the context maps no VRAM segment, an address that does not meet
  * the alignment its units, kind and page size require, an address past the end of the segment it
- * names, an address with bits above the 48 the field carries, a large page on a directory entry,
- * or a page table page size other than 4 KB.
- */
-int bc250_pte_from_dxgk(const struct bc250_pte_context *ctx, enum bc250_pte_kind kind,
-			u64 dxgk_flags, u64 dxgk_address, u64 *out);
-
-/*
- * The same translation for a DXGK page table level (DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE::
- * PageTableLevel): level 0 is a leaf, every other level a directory. The one difference from
- * bc250_pte_from_dxgk is a VALID level 1 or level 2 entry with LargePage set, when ctx->large_pages
- * is nonzero. Such an entry maps the range of the level below (2 MiB or 1 GiB) of the VRAM segment
- * itself and becomes
+ * names, an address with bits above the 48 the field carries, a disallowed large page on a directory
+ * entry, or a page table page size other than 4 KB.
+ *
+ * For a DXGK page table level (DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE::PageTableLevel): level 0 is
+ * a leaf, every other level a directory. A VALID level 1 or level 2 entry with LargePage set, when
+ * ctx->large_pages is nonzero, maps the range of the level below (2 MiB or 1 GiB) of the VRAM
+ * segment itself and becomes
  *
  *     address | bc250_pte_vm_flags(...) | AMDGPU_PDE_PTE | AMDGPU_PTE_FRAG(9 or 18)
  *
- * with the same read, write, execute and snoop bits as a 4 KB leaf of the same DXGK_PTE. Refused
- * as well as everything bc250_pte_from_dxgk refuses: LargePage at level 3, at level 2 when the
- * context has huge_pages_only, in host memory (SysMemLargePageSupported is not reported), in the
- * page table segment, or with large_pages 0; an address that is not aligned to the page size
- * (AllowNonAlignedLargePageAddress is not reported); and a range that does not lie inside the VRAM
- * segment.
+ * with the same read, write, execute and snoop bits as a 4 KB leaf of the same DXGK_PTE. Also
+ * refused: LargePage at level 3, at level 2 when the context has huge_pages_only, in host memory
+ * (SysMemLargePageSupported is not reported), in the page table segment, or with large_pages 0; an
+ * address that is not aligned to the page size (AllowNonAlignedLargePageAddress is not reported);
+ * and a range that does not lie inside the VRAM segment.
  *
  * With ctx->system_64k, a valid level 1 entry that names a table (no LargePage) may carry
  * PageTablePageSize = DXGK_PTE_PAGE_TABLE_PAGE_64KB. The field says how VidMm uses the leaf table
@@ -380,7 +375,7 @@ u64 bc250_pte_large_page_bytes(const struct bc250_pte_context *ctx, u32 level,
  * entries that map it. `dxgk_address` names the first 4 KB page of the 64 KB page, in the units of
  * the context, as VidMm writes it (dxgmms2 expands such an entry to 4 KB entries by adding 0..15 to
  * PageAddress when it converts a 64 KB table to a 4 KB one). out[n] maps page n: each slot is exactly
- * what bc250_pte_from_dxgk(BC250_PTE_LEAF) gives for that page, so the mapping is the one VidMm
+ * what bc250_pte_from_dxgk_level(level = 0) gives for that page, so the mapping is the one VidMm
  * asked for whatever *fragment says.
  *
  * *fragment is BC250_PTE_LARGE_PAGE_FRAG and every slot carries AMDGPU_PTE_FRAG(4) only when the
@@ -392,7 +387,7 @@ u64 bc250_pte_large_page_bytes(const struct bc250_pte_context *ctx, u32 level,
  *
  * An entry with neither Valid nor Zero gives 16 zero slots. Returns BC250_EINVAL with all slots 0
  * for: system_64k 0 in the context, the GART aperture, LargePage set (the DXGK_PTE page forbids it
- * on a leaf, and dxgmms2 sets it on directory entries only), and everything bc250_pte_from_dxgk
+ * on a leaf, and dxgmms2 sets it on directory entries only), and everything bc250_pte_from_dxgk_level
  * refuses for any of the 16 pages (a page past the end of host memory or of its segment included).
  */
 int bc250_pte_from_dxgk_64k(const struct bc250_pte_context *ctx, u64 dxgk_flags, u64 dxgk_address,

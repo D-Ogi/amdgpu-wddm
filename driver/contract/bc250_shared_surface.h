@@ -27,7 +27,7 @@
  * What this header does NOT decide: whether a given opener admits a record that is a primary, or
  * one that asks for a cached CPU mapping. That is policy, it differs between the two shells, and it
  * is the BC250_SHARED_SURFACE_ADMIT argument of Bc250SharedSurfaceDecodeAdmitted. The strict form,
- * Bc250SharedSurfaceDecode, is the D3D12 shell's: a shared texture and nothing else.
+ * Bc250SharedSurfaceDecodeWhy, is the D3D12 shell's: a shared texture and nothing else.
  */
 #ifndef BC250_SHARED_SURFACE_H
 #define BC250_SHARED_SURFACE_H
@@ -240,7 +240,7 @@ static __inline int Bc250SharedSurfaceResourceEncode(unsigned long DxgiFormat, u
 }
 
 /* Writes the two records of Surface. The surface is validated exactly as a decode validates it, so
- * a record this function writes is a record Bc250SharedSurfaceDecode admits. */
+ * a record this function writes is a record Bc250SharedSurfaceDecodeWhy admits. */
 static __inline int Bc250SharedSurfaceEncode(const BC250_SHARED_SURFACE *Surface,
                                             BC250_WDDM_ALLOCATION_PRIVATE *Allocation,
                                             BC250_SURFACE_RESOURCE_PRIVATE *Resource)
@@ -453,13 +453,6 @@ static __inline int Bc250SharedSurfaceDecodeWhy(const void *ResourceData, unsign
     admit.AccessMask = 0;
     return Bc250SharedSurfaceDecodeDetail(ResourceData, ResourceBytes, AllocationData, AllocationBytes, &admit, Out,
                                           Why);
-}
-
-static __inline int Bc250SharedSurfaceDecode(const void *ResourceData, unsigned int ResourceBytes,
-                                             const void *AllocationData, unsigned int AllocationBytes,
-                                             BC250_SHARED_SURFACE *Out)
-{
-    return Bc250SharedSurfaceDecodeWhy(ResourceData, ResourceBytes, AllocationData, AllocationBytes, Out, 0);
 }
 
 /* BD-253, BD-408: a surface with no resource record. The runtime gives an opener no E26R blob when the
