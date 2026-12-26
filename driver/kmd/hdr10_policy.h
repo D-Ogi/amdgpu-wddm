@@ -66,7 +66,6 @@ static __inline int Bc250SinkTargetSupports10BitEx(const BC250_SINK* Sink,
     int PconAdmitted, int Hdr10, unsigned PconFrlLimitGbps, int PconFrlBlocked)
 {
     if (!Sink || !Timing || !Bc250TargetTimingValid(Timing)) return 0;
-    if (Timing->PixelClockKhz < 25000ul) return 0;
     if (!Bc250SinkSupports10BitEx(Sink, PconAdmitted)) return 0;
     if (Sink->Kind == BC250_SINK_DP) {
         unsigned char caps[16];
