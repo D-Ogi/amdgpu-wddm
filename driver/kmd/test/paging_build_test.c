@@ -482,11 +482,16 @@ int main(void)
     build.DmaBufferPrivateDataSize = 64;
     mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
     CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_cap_base == 0x200000ull && last_builder_free == 0u);
-    /* The limit itself: the 24-byte header, the 64-byte job slot and the rounding to 8 bytes leave nothing at 88 bytes
-     * and two DWORDs at 96. */
+    /* The limit itself. 88 bytes are the 24-byte header and the 64-byte job slot, without a command. At 92 bytes one DWORD
+     * has room, but the record is rounded up to 8 bytes and is then too large. At 96 bytes two DWORDs fit. */
     Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
     build.DmaBufferGpuVirtualAddress = 0x200000ull;
     build.DmaBufferPrivateDataSize = 88;
+    mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
+    CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_builder_free == 0u);
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0x200000ull;
+    build.DmaBufferPrivateDataSize = 92;
     mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
     CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_builder_free == 0u);
     Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
