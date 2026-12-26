@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "paging_ddi_status.h"
+#include "paging_private.h"
 
 #define TRUE 1
 #define FALSE 0
@@ -83,7 +84,6 @@ typedef struct {
 typedef struct { volatile LONG IommuExclusiveBlocking; } BC250_DEVICE;
 typedef struct { ULONGLONG RootPhysical; int Captures; } BC250_WDDM_OBJECT;
 #define BC250_WDDM_MAGIC_CONTEXT 0x43545854u
-#define PAGING_PRIVATE_HEADER_BYTES 16u
 enum { WddmDdiBuildPagingBuffer = 7, ProgressSiteBuildPagingBuffer = 3 };
 
 /* ---- mocks ---------------------------------------------------------------------------------------------------- */
@@ -171,17 +171,11 @@ static NTSTATUS WddmBuildPagingCopies(BC250_DEVICE* d, ULONGLONG r, DXGKARG_BUIL
 { (void)d; (void)r; (void)b; ++builder_calls; return mock.status; }
 static ULONGLONG last_cap_base;
 static ULONG last_builder_free;
-static ULONG PagingPrivateQueuedDirectCapacity(ULONG PrivateBytes)
-{
-    if (PrivateBytes < PAGING_PRIVATE_HEADER_BYTES + 68u) return 0;
-    return ((PrivateBytes - PAGING_PRIVATE_HEADER_BYTES) / 68u) * 4u;
-}
-static ULONG PagingPrivateQueuedDirectCapacityFor(ULONG PrivateBytes, ULONGLONG Base)
+/* The capacity is the driver's own (paging_private.c, linked in). This only records the address that the DDI gives. */
+static unsigned RecordedDirectCapacityFor(unsigned PrivateBytes, PAGING_ADDRESS Base)
 {
     last_cap_base = Base;
-    if (!Base) return PagingPrivateQueuedDirectCapacity(PrivateBytes);
-    if (PrivateBytes < PAGING_PRIVATE_HEADER_BYTES + 64u + 8u) return 0;
-    return ((PrivateBytes - PAGING_PRIVATE_HEADER_BYTES - 64u) & ~7u);
+    return PagingPrivateQueuedDirectCapacityFor(PrivateBytes, Base);
 }
 static NTSTATUS GfxPagingBuildUpdate(BC250_DEVICE* d, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* u, PVOID Dma,
     ULONG Offset, ULONG Free, ULONG Start, ULONG* Written, ULONG* Next, BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
@@ -219,7 +213,9 @@ static NTSTATUS WddmPublishPagingRecord(BC250_DEVICE* d, DXGKARG_BUILDPAGINGBUFF
                                         ULONG Next)
 { (void)d; (void)b; (void)Update; (void)Start; (void)Next; ++publishes; published_words += Written; return mock.publish; }
 
+#define PagingPrivateQueuedDirectCapacityFor RecordedDirectCapacityFor
 #include "paging_build_actual.inc"
+#undef PagingPrivateQueuedDirectCapacityFor
 
 /* ---- cases ---------------------------------------------------------------------------------------------------- */
 static ULONG private_record[64];
@@ -475,7 +471,7 @@ int main(void)
     build.DmaBufferGpuVirtualAddress = 0x200000ull;
     build.DmaBufferPrivateDataSize = 256;
     mock.status = STATUS_SUCCESS; mock.written = 15;
-    CHECK(Ddi() == STATUS_SUCCESS && last_cap_base == 0x200000ull && last_builder_free == 176u);
+    CHECK(Ddi() == STATUS_SUCCESS && last_cap_base == 0x200000ull && last_builder_free == 168u);
     Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_PHYSICAL, 0);
     build.DmaBufferGpuVirtualAddress = 0;
     build.DmaBufferPrivateDataSize = 256;
@@ -486,6 +482,18 @@ int main(void)
     build.DmaBufferPrivateDataSize = 64;
     mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
     CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_cap_base == 0x200000ull && last_builder_free == 0u);
+    /* The limit itself: the 24-byte header, the 64-byte job slot and the rounding to 8 bytes leave nothing at 88 bytes
+     * and two DWORDs at 96. */
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0x200000ull;
+    build.DmaBufferPrivateDataSize = 88;
+    mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
+    CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_builder_free == 0u);
+    Fresh(DXGK_OPERATION_FLUSH_TLB, DXGK_PAGETABLEUPDATE_GPU_VIRTUAL, 0);
+    build.DmaBufferGpuVirtualAddress = 0x200000ull;
+    build.DmaBufferPrivateDataSize = 96;
+    mock.status = STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER; mock.written = 0;
+    CHECK(Ddi() == STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER && last_builder_free == 8u);
 
     printf("BuildPagingBuffer DDI: %u checks, %u failures\n", checks, bad);
     return bad ? 1 : 0;

@@ -50,7 +50,7 @@ $env:INCLUDE = ''; $env:LIB = ''; $env:CL = $null; $env:_CL_ = $null
 $flags = @('/nologo', '--target=x86_64-pc-windows-msvc', '-fuse-ld=lld', '/TC', '/W4', '/WX', '/Od', '/MT',
     "/I$Out", "/I$repo\driver\kmd", "/imsvc$($msvc.FullName)\include", "/imsvc$sdk\Include\$KitVersion\ucrt",
     "/Fo$Out\", "/Fe$Out\paging_build_test.exe")
-& $clang @flags "$here\paging_build_test.c" '/link' "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$sdklib\ucrt\x64" "/LIBPATH:$sdklib\um\x64"
+& $clang @flags "$here\paging_build_test.c" "$repo\driver\kmd\paging_private.c" '/link' "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$sdklib\ucrt\x64" "/LIBPATH:$sdklib\um\x64"
 if ($LASTEXITCODE -ne 0) { throw 'paging build test: compile failed' }
 . "$here\host_native.ps1"
 $r = Invoke-HostTest "$Out\paging_build_test.exe" "$Out\paging_build_test.log" '^BuildPagingBuffer DDI: (?<checks>\d+) checks, (?<failures>\d+) failures$' $TimeoutSeconds
