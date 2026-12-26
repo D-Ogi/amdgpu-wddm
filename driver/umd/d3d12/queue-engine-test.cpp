@@ -49,8 +49,9 @@ struct Fixture {
     RuntimeQueue runtime[2];
     std::atomic<unsigned> creates{0}, closes{0}, engine_creates{0}, executes{0}, engine_destroys{0}, errors{0};
     std::atomic<unsigned> executes_mode{0};
-    bool fail_create{}, fail_engine{}, fail_close{}, lose_destroy{}, fail_execute{}, engine_lost{}, fail_proof{};
+    bool fail_create{}, fail_engine{}, fail_engine_malformed{}, fail_close{}, lose_destroy{}, fail_execute{}, engine_lost{}, fail_proof{};
     bool lose_on_create{}, skip_create_binding{};
+    void* last_create_cookie{};
     bool pending_mode{}, fail_epending{};
     native12::PresentCopyListMark* marked_ticket{};
     std::atomic<unsigned> concurrent_in_flight{0};
@@ -111,6 +112,7 @@ HRESULT make_engine(engine_ddi::DeviceContext* context, const BC250_VKD3D_COMMAN
     auto f = reinterpret_cast<Fixture*>(context);
     assert(!*output && desc->Size == sizeof(*desc) && !desc->Flags && !desc->Priority);
     ++f->engine_creates;
+    f->last_create_cookie = cookie;
     RuntimeQueue* rt = nullptr;
     if (!f->skip_create_binding) {
         assert(desc->Type == D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -121,6 +123,10 @@ HRESULT make_engine(engine_ddi::DeviceContext* context, const BC250_VKD3D_COMMAN
         assert(desc->Type == D3D12_COMMAND_LIST_TYPE_COMPUTE);
         BindingProbe probe{f, native12::QueueEngineState::Creating};
         assert(f->registry.with_binding(cookie, f->device, check_binding, &probe) == E_INVALIDARG);
+    }
+    if (f->fail_engine_malformed) {
+        *output = reinterpret_cast<engine_ddi::EngineQueue*>(UINT_PTR{0xDEAD0001});
+        return E_FAIL;
     }
     if (f->fail_engine) return E_OUTOFMEMORY;
     if (f->lose_on_create) f->engine_lost = true;
@@ -412,6 +418,9 @@ void test_concurrent_execute(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
     }
 }
 
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
 void test_failed_create_teardown(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
     // Failed post-create teardown: unbound COMPUTE queue (close OK vs close fail) and
     // device/engine loss observed right after ops_.create (close OK vs close fail).
@@ -441,17 +450,54 @@ void test_failed_create_teardown(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args
         assert(f.registry.create(args, f.rt(0), slot) == D3DDDIERR_DEVICEREMOVED && !slot.cookie);
         assert(f.engine_creates == 1 && f.engine_destroys == 1 && f.creates == 1 && f.closes == 0);
         assert(f.device.lost && f.runtime[0].live);
-        // Device removal must be reported once on failed close (never twice); on clean close
-        // release_context sees the already-lost device and reports removal once more.
-        if (fail_close_proof) {
-            assert(f.errors == 1);
-        } else {
-            assert(f.errors >= 1);
-        }
+        // On failed close, device removal is reported once (in create before teardown). On clean close,
+        // create reports once and release_context reports twice (unhealthy engine, then failed close).
+        assert(f.errors == (fail_close_proof ? 1u : 3u));
         unsigned unresolved = 99;
         // Must be Retired (never left in Destroying, which would return E_PENDING).
         assert(f.registry.discard_retired_metadata(unresolved) == S_FALSE && unresolved == 1);
     }
+}
+
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+void test_malformed_engine_create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
+    // Malformed engine ownership result: failed create returns a non-null engine pointer.
+    // Must not close or dereference the engine, must retire the detached entry, and must remove the device.
+    Fixture f;
+    native12::QueueEngineSlot slot{};
+    f.fail_engine_malformed = true;
+    assert(f.registry.create(args, f.rt(0), slot) == E_FAIL && !slot.cookie);
+    assert(f.engine_creates == 1 && f.engine_destroys == 0 && f.creates == 1 && f.closes == 0);
+    assert(f.device.lost && f.errors == 1 && f.runtime[0].live && f.last_create_cookie != nullptr);
+    BindingProbe probe{&f, native12::QueueEngineState::Creating};
+    assert(f.registry.with_binding(f.last_create_cookie, f.device, check_binding, &probe) == E_INVALIDARG);
+    unsigned unresolved = 99;
+    // Entry stays retained (q->engine is non-null and intentionally never closed or dereferenced).
+    assert(f.registry.discard_retired_metadata(unresolved) == E_PENDING && unresolved == 0);
+}
+#ifdef _MSC_VER
+__declspec(noinline)
+#endif
+void test_destroy_while_pinned(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args) {
+    Fixture f;
+    native12::QueueEngineSlot slot{};
+    assert(f.registry.create(args, f.rt(0), slot) == S_OK);
+    std::atomic<bool> entered{false}, leave{false};
+    struct Pin { std::atomic<bool>* entered; std::atomic<bool>* leave; } pin{&entered, &leave};
+    std::thread binder([&] {
+        assert(f.registry.with_binding(slot.cookie, f.device,
+            [](void* user, const native12::QueueBindingView*) -> HRESULT {
+                auto p = static_cast<Pin*>(user); p->entered->store(true);
+                while (!p->leave->load()) std::this_thread::yield();
+                return S_OK;
+            }, &pin) == S_OK);
+    });
+    while (!entered.load()) std::this_thread::yield();
+    assert(f.registry.destroy(slot) == E_PENDING && slot.cookie && !f.engine_destroys);
+    leave.store(true); binder.join();
+    assert(f.registry.destroy(slot) == S_OK && f.engine_destroys == 1 && f.closes == 1);
 }
 } // namespace
 
@@ -617,26 +663,9 @@ int main() {
         unsigned unresolved{};
         assert(f.registry.discard_retired_metadata(unresolved) == S_FALSE && unresolved == 1 && !f.closes);
     }
-    {
-        Fixture f;
-        native12::QueueEngineSlot slot{};
-        assert(f.registry.create(args, f.rt(0), slot) == S_OK);
-        std::atomic<bool> entered{false}, leave{false};
-        struct Pin { std::atomic<bool>* entered; std::atomic<bool>* leave; } pin{&entered, &leave};
-        std::thread binder([&] {
-            assert(f.registry.with_binding(slot.cookie, f.device,
-                [](void* user, const native12::QueueBindingView*) -> HRESULT {
-                    auto p = static_cast<Pin*>(user); p->entered->store(true);
-                    while (!p->leave->load()) std::this_thread::yield();
-                    return S_OK;
-                }, &pin) == S_OK);
-        });
-        while (!entered.load()) std::this_thread::yield();
-        assert(f.registry.destroy(slot) == E_PENDING && slot.cookie && !f.engine_destroys);
-        leave.store(true); binder.join();
-        assert(f.registry.destroy(slot) == S_OK && f.engine_destroys == 1 && f.closes == 1);
-    }
+    test_destroy_while_pinned(args);
     test_failed_create_teardown(args);
+    test_malformed_engine_create(args);
     test_concurrent_execute(args);
     std::puts("PASSED: two bound engine queues, execution, retirement before context close, retained loss, validated cookie pins; native fence transport unimplemented");
 }
