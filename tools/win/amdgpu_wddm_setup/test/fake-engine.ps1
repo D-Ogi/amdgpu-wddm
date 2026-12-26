@@ -85,7 +85,7 @@ switch ($Scenario) {
     # of its own, which the redaction rule has to see past, and the hardware id, which has to stay. Three more
     # lines name ANOTHER account of the computer, in the shapes a setupapi line and an event entry carry them:
     # a profile path, a security identifier and the computer element of an event. The rules of train b31
-    # take those out as well, and this window has the same copy of the rules as the control application.
+    # take those out as well, through the same shared Redactor.cs that the control application compiles.
     'verify-failed' {
         Ev 'stage' @{ id = 'verify'; text = 'Verify' }
         $diag = Join-Path (Split-Path $EventsFile) 'diagnostics-fake.txt'

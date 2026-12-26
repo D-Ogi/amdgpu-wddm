@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
+using AmdgpuWddm;
 using AmdgpuWddmControl;
 
 static partial class UnitTests

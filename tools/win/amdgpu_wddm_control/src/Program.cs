@@ -57,6 +57,7 @@ using System.IO;
 using System.Reflection;
 using System.Security.Principal;
 using System.Windows.Forms;
+using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
 {

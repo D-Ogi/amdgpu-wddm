@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5789,
+  "ours": 5791,
   "mixed": 79,
   "foreign": 120
  },
@@ -24781,11 +24781,6 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_setup/src/Program.cs": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/win/amdgpu_wddm_setup/src/Redactor.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

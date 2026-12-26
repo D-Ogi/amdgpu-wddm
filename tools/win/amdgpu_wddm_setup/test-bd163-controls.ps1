@@ -23,8 +23,9 @@ $Out = (Resolve-Path $Out).Path
 # The same references and sources as step 1 of build.ps1.
 $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', 'System.Windows.Forms.dll', 'System.IO.Compression.dll',
     'System.IO.Compression.FileSystem.dll', 'System.Web.Extensions.dll' | ForEach-Object { "/reference:$fx\$_" }
-$names = 'Strings.cs', 'Json.cs', 'EngineModel.cs', 'PlanText.cs', 'SetupArgs.cs', 'NoInternals.cs', 'Redactor.cs', 'SmallScreen.cs',
+$names = 'Strings.cs', 'Json.cs', 'EngineModel.cs', 'PlanText.cs', 'SetupArgs.cs', 'NoInternals.cs', 'SmallScreen.cs',
     'InstallFlow.cs', 'Payload.cs', 'HelpCards.cs', 'StartSequence.cs', 'WorkingView.cs', 'Native.cs', 'ApplyUpdate.cs', 'EngineClient.cs', 'SupportFile.cs'
+$sharedRedactor = Join-Path $repo 'tools\win\amdgpu_wddm_control\src\Redactor.cs'
 $tests = 'UnitTests.cs', 'StartTests.cs', 'WorkingTests.cs' | ForEach-Object { Join-Path $here "test\$_" }
 $payload = Get-Content -LiteralPath (Join-Path $here 'src\Payload.cs') -Raw
 
@@ -55,7 +56,7 @@ foreach ($c in $cases) {
     }
     $mutated = Join-Path $dir 'Payload.cs'
     [IO.File]::WriteAllText($mutated, $text)
-    $sources = @($names | ForEach-Object { if ($_ -eq 'Payload.cs') { $mutated } else { Join-Path $here "src\$_" } })
+    $sources = @($names | ForEach-Object { if ($_ -eq 'Payload.cs') { $mutated } else { Join-Path $here "src\$_" } }) + @($sharedRedactor)
     # The mutation of RootRules leaves a statement after the return; csc reports it (CS0162), which is not an error here.
     & $csc /nologo /noconfig /nostdlib+ @refs /target:exe /platform:x64 /warnaserror+ /nowarn:0162 /langversion:7.3 /deterministic+ `
         /define:AMDGPU_WDDM_LAB_FLAVOUR "/out:$dir\unit-tests.exe" @sources @tests | ForEach-Object { "  $_" }

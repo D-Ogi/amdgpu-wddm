@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using System.Text;
+using AmdgpuWddm;
 using AmdgpuWddmControl;
 
 static partial class UnitTests

@@ -1,13 +1,14 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Removes personal data from bug report text before it is shown or written: the user name and profile path, the
-// computer name, MAC addresses, serial numbers, machine ids and e-mail addresses. Pure: the caller passes the names.
+// Shared by the control app and the setup window. Removes personal data from support and bug-report text before it is
+// shown or written: the user name and profile path, the computer name, MAC addresses, serial numbers, machine ids and
+// e-mail addresses. Pure: the caller passes the names.
 // Driver and file versions, hashes, LUIDs and PnP hardware ids stay, because a report without them is useless.
 using System;
 using System.Collections.Generic;
 using System.Text.RegularExpressions;
 
-namespace AmdgpuWddmControl
+namespace AmdgpuWddm
 {
     public sealed class Redactor
     {

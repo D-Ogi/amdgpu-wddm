@@ -13,6 +13,7 @@ using System.Management;
 using System.Reflection;
 using System.Text;
 using Microsoft.Win32;
+using AmdgpuWddm;
 
 namespace AmdgpuWddmControl
 {

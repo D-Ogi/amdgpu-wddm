@@ -11,6 +11,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using AmdgpuWddm;
 using AmdgpuWddmSetup;
 
 static partial class UnitTests
@@ -1215,7 +1216,7 @@ static partial class UnitTests
     // The support file goes through Redactor (SupportFile.Write), and run-<n>-diagnostics.txt of the installer is
     // one of its files: every line of it carries a prefix with a colon of its own (a setupapi line, an event line
     // with its timestamp, a record line), which the serial and machine-id rule has to see past. The same test is in
-    // the control application, whose Redactor.cs this file is a copy of.
+    // the control application, which compiles the same shared Redactor.cs.
     static void Redaction()
     {
         var r = new Redactor("tester", "BENCH-PC", @"C:\Users\tester");
@@ -1254,8 +1255,8 @@ static partial class UnitTests
         Check(done.Contains("PCI\\VEN_1002&DEV_13FE"), "while the hardware id of that text stays");
         Check(r.Apply(@"device instance: PCI\VEN_1002&DEV_13FE&SUBSYS_13FE1002&REV_C1")
             == @"device instance: PCI\VEN_1002&DEV_13FE&SUBSYS_13FE1002&REV_C1", "the hardware id of the report stays");
-        // Train b31: a collected log can name ANOTHER account of the same computer. The control application's
-        // rules take those out, and this file is a copy of that one, so the three cases are here as well.
+        // Train b31: a collected log can name ANOTHER account of the same computer. The shared Redactor.cs rules
+        // take those out, so the three cases are checked here as well.
         Check(r.Apply(@"      cmd: C:\Users\otherperson\Downloads\install.cmd")
             == @"      cmd: C:\Users\<user>\Downloads\install.cmd", "another account's profile name goes, and the rest of the path stays");
         Check(r.Apply("      sid: S-1-5-21-3623811015-3361044348-30300820-1013")
