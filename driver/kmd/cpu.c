@@ -1887,47 +1887,387 @@ static NTSTATUS CpuCoresLocked(BC250_DEVICE* Device, ULONG Mask)
 // worker thread takes Lock -> SnapLock and nothing else, so there is no cycle. A sequence of messages holds Lock
 // but not the SMU owner lock, which SmuCpuMessage takes and releases per message, so the DPM governor's tick is
 // never blocked for a whole sequence.
+//
+// The shape of a request: everything it asks for is read once into CPU_REQUEST_IN, two gates answer from that
+// alone (CpuRequestAdmitted before the lock, CpuWriteRefused under it), one function serves each operation that
+// needs one, and CpuReply writes the whole reply. Which lock owns each field of the reply is at CpuReplyState and
+// CpuReplySnapshot.
+
+// What a request asks for. The buffer is the caller's and a user thread may change it at any time, so every input
+// is read once, here, and nothing after this reads Data again.
+typedef struct _CPU_REQUEST_IN {
+    ULONG Abi, Op, Given, Reserved0, Reserved1;
+    ULONG TrialMs;                          // the trial window asked for; 0 takes the surface's own
+    ULONG SearchSteps;                      // SEARCH_BEGIN: how many steps at most
+    ULONG CoreMask;                         // CORES
+    ULONG Whea, Checksum;                   // SET and SEARCH_STEP: the caller's own counters over the sample
+    BOOLEAN Loaded;                         // the caller was loading the part over the sample
+    ULONGLONG Generation;                   // the start the caller means
+    struct bc250_cpu_settings Settings;     // SET: the three values, and which of them are given
+} CPU_REQUEST_IN;
+
+static void CpuRequestIn(const BC250_ESCAPE_CPU* Data, CPU_REQUEST_IN* In)
+{
+    RtlZeroMemory(In, sizeof(*In));
+    In->Abi = Data->AbiVersion;
+    In->Op = Data->Op;
+    In->Given = Data->Given;
+    In->Reserved0 = Data->Reserved[0];
+    In->Reserved1 = Data->Reserved[1];
+    In->TrialMs = Data->TrialMs;
+    In->SearchSteps = Data->UvSteps ? Data->UvSteps : BC250_CPU_SEARCH_MAX_STEPS;
+    In->CoreMask = Data->CoreMask;
+    In->Whea = Data->WheaEvents;
+    In->Checksum = Data->ChecksumErrors;
+    In->Loaded = Data->Loaded ? TRUE : FALSE;
+    In->Generation = Data->ExpectedGeneration;
+    In->Settings.max_given = (In->Given & BC250_CPU_GIVEN_MAX) ? 1 : 0;
+    In->Settings.max_mhz = Data->MaxMHz;
+    In->Settings.uv_given = (In->Given & BC250_CPU_GIVEN_UV) ? 1 : 0;
+    In->Settings.uv_steps = Data->UvSteps;
+    In->Settings.temp_given = (In->Given & BC250_CPU_GIVEN_TEMP) ? 1 : 0;
+    In->Settings.temp_c = Data->TempC;
+}
+
+// READ: NoAdapterSynchronization alone. KEEP: that, or HardwareAccess for one release. Every other operation:
+// HardwareAccess alone. Any other flag word is refused, per operation, and so is any other ABI, size, operation
+// number or reserved word.
+static BOOLEAN CpuRequestAdmitted(const CPU_REQUEST_IN* In, ULONG Size, ULONG EscapeFlags)
+{
+    D3DDDI_ESCAPEFLAGS expectedRead = {0}, expectedWrite = {0};
+
+    expectedRead.NoAdapterSynchronization = 1;
+    expectedWrite.HardwareAccess = 1;
+    if (In->Abi != BC250_CPU_ABI || Size != sizeof(BC250_ESCAPE_CPU) || In->Op > BC250_CPU_OP_SEARCH_STEP ||
+        In->Reserved0 || In->Reserved1) return FALSE;
+    if (In->Op == BC250_CPU_OP_READ) return EscapeFlags == expectedRead.Value ? TRUE : FALSE;
+    if (In->Op == BC250_CPU_OP_KEEP)
+        return (EscapeFlags == expectedRead.Value || EscapeFlags == expectedWrite.Value) ? TRUE : FALSE;
+    return EscapeFlags == expectedWrite.Value ? TRUE : FALSE;
+}
+
+// The window a trial gets: what the request asked for, or the surface's own, inside the bounds of the trial
+// (docs/design/tuner.md). A SET and a search ask the same way.
+static ULONG CpuTrialWindow(const BC250_CPU_STATE* S, ULONG Asked)
+{
+    ULONG window = Asked ? Asked : S->TrialMs;
+
+    if (window < BC250_CPU_TRIAL_MIN_MS) window = BC250_CPU_TRIAL_MIN_MS;
+    if (window > BC250_CPU_TRIAL_MAX_MS) window = BC250_CPU_TRIAL_MAX_MS;
+    return window;
+}
+
+// A trial is in the chip: the deadline the kernel owns, a new serial, and the worker woken to watch it. A SET and
+// the first step of a search both end here. Neither names the revert target: the caller recorded TrialBefore
+// before it sent anything, because a trial that is already running keeps the target of the first one. Under Lock.
+static void CpuTrialStart(BC250_CPU_STATE* S, ULONG Window)
+{
+    KIRQL irql;
+
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    S->OnTrial = TRUE;
+    S->TrialDeadline = KeQueryInterruptTime() + 10000ull * Window;
+    S->TrialSerial++;
+    KeReleaseSpinLock(&S->SnapLock, irql);
+    KeSetEvent(&S->Wake, IO_NO_INCREMENT, FALSE);
+}
+
+// One step of the guided search into the chip: what is applied, with this step's undervolt. A refused step takes
+// the trial back at once, as every other refused setter of this surface does. SEARCH_BEGIN sends the first step
+// and SEARCH_STEP every later one, by this one rule. Under Lock.
+static NTSTATUS CpuSearchStepApply(BC250_DEVICE* Device, enum bc250_cpu_error* Error)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    struct bc250_cpu_settings to;
+    NTSTATUS status;
+
+    to = s->Applied;
+    to.uv_given = 1;
+    to.uv_steps = s->Search.step;
+    status = CpuApply(Device, &to, "search step", Error, FALSE);
+    if (!NT_SUCCESS(status)) CpuRevert(Device, "the search step did not go through");
+    return status;
+}
+
+// READBACK: the getters of both queues and no setter. It is admitted before the start's own read stage has
+// answered, because it is the same traffic, so it also hands an unproven start back to the worker. Under Lock.
+static NTSTATUS CpuReadbackLocked(BC250_DEVICE* Device)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    NTSTATUS status;
+
+    // The first full stage of a start keeps the slow rate, whether the worker's own stage answered or not: it is
+    // what records the baseline, and it is the first queue 3 traffic this part ever sees.
+    status = CpuReadStage(Device, TRUE, s->BaselineValid ? BC250_CPU_GETTER_GAP_MS : BC250_CPU_MESSAGE_GAP_MS);
+    if (!NT_SUCCESS(status)) return status;
+    if (s->Start == BC250_CPU_START_MISSED) {
+        // BD-297: the worker gave up on this start's read stage, so the start apply never ran. The mailbox
+        // answers now: the worker runs the whole start, with the default cap, at once.
+        s->Start = BC250_CPU_START_OWED;
+        KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
+        GuardLog("cpu: the readback answered after a start without proof: the start apply runs now");
+    } else if (s->Start == BC250_CPU_START_OWED) KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
+    return status;
+}
+
+// SET: the request into the chip as a trial. Under Lock.
+static NTSTATUS CpuSetLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, enum bc250_cpu_error* Error)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    const ULONG window = CpuTrialWindow(s, In->TrialMs);
+    NTSTATUS status;
+    KIRQL irql;
+
+    *Error = bc250_cpu_settings_check_ex(&In->Settings, s->Lab ? 1 : 0, s->OcTier, s->WideUv ? 1 : 0);
+    if (*Error != BC250_CPU_OK) return STATUS_INVALID_PARAMETER;
+    // A second SET inside a window keeps the first window's revert target: a chain of trials never leaves a
+    // candidate behind as the thing the deadline falls back to.
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    if (!s->OnTrial) s->TrialBefore = s->Applied;
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    status = CpuApply(Device, &In->Settings, "on trial", Error, FALSE);
+    if (!NT_SUCCESS(status)) {
+        CpuRevert(Device, "the trial did not go through");
+        return status;
+    }
+    CpuTrialStart(s, window);
+    GuardLog("cpu: the trial runs for %lu ms; the settings before it come back by themselves", window);
+    return status;
+}
+
+// CANCEL: the settings before the trial back now instead of at the deadline. Under Lock.
+static NTSTATUS CpuCancelLocked(BC250_DEVICE* Device)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    BOOLEAN onTrial;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    onTrial = s->OnTrial;
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    if (!onTrial) return STATUS_INVALID_DEVICE_STATE;
+    CpuRevert(Device, "cancelled");
+    return STATUS_SUCCESS;
+}
+
+// SEARCH_BEGIN: the guided undervolt search records what it measures against and applies its first step as a
+// trial. Under Lock.
+static NTSTATUS CpuSearchBeginLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, enum bc250_cpu_error* Error)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    ULONG window;
+    NTSTATUS status;
+    KIRQL irql;
+
+    if (In->SearchSteps > BC250_CPU_SEARCH_MAX_STEPS) return STATUS_INVALID_PARAMETER;
+    window = CpuTrialWindow(s, In->TrialMs);
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    // The baseline clock is what a stretched core is judged against, so with no limit applied it is the
+    // firmware's own ceiling from the read stage and not 0 (0.7.210 passed 0 and the sign died).
+    bc250_cpu_search_begin(&s->Search, In->SearchSteps, BC250_CPU_SEARCH_LOAD_MS, s->Snap.VoltageMv,
+                           s->Applied.max_given ? s->Applied.max_mhz
+                           : (s->BaselineValid ? s->BaselineRead.table_mhz : 0u));
+    if (!s->OnTrial) s->TrialBefore = s->Applied;
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    (void)bc250_cpu_search_next(&s->Search, NULL);       // asks for step 1
+    status = CpuSearchStepApply(Device, Error);
+    if (!NT_SUCCESS(status)) return status;
+    CpuTrialStart(s, window);
+    GuardLog("cpu: the undervolt search begins at step %lu of at most %lu, %lu ms of load a step", s->Search.step,
+             In->SearchSteps, (ULONG)BC250_CPU_SEARCH_LOAD_MS);
+    return status;
+}
+
+// SEARCH_STEP: judge the step the caller has just loaded, then the next one or the baseline back. Under Lock.
+static NTSTATUS CpuSearchStepLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, enum bc250_cpu_error* Error)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    struct bc250_cpu_sample sample;
+    NTSTATUS status;
+
+    if (!s->Search.running) return STATUS_INVALID_DEVICE_STATE;
+    status = CpuReadStage(Device, FALSE, BC250_CPU_GETTER_GAP_MS);
+    if (!NT_SUCCESS(status)) return status;
+    CpuSample(Device, &s->Applied, In->Loaded, In->Whea, In->Checksum, &sample);
+    if (bc250_cpu_search_next(&s->Search, &sample) == BC250_CPU_SEARCH_APPLY)
+        return CpuSearchStepApply(Device, Error);
+    CpuRevert(Device, "search done");
+    GuardLog("cpu: the undervolt search stops: %lu steps tested, the deepest that passed is %lu, the one that "
+             "failed did so with sign %lu", s->Search.tested, s->Search.best, s->Search.fail);
+    return status;
+}
+
+// What refuses a write before anything is planned, in the order of the three rules at the head of this file.
+// STATUS_SUCCESS admits the operation. Under Lock.
+static NTSTATUS CpuWriteRefused(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, enum bc250_cpu_error* Error)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    const BOOLEAN setter = In->Op != BC250_CPU_OP_READBACK;     // a readback changes nothing in the chip
+
+    if (In->Generation != s->Generation) return STATUS_RETRY;
+    if (!s->Enabled || !s->Created) return STATUS_INVALID_DEVICE_STATE;
+    if (CpuAdapterDown(Device)) return STATUS_DEVICE_NOT_READY;
+    // The start's read stage and the start apply come before any setter (BD-297: a readback that answers proves
+    // queue 3, but the default cap is not in the chip until the worker has sent it).
+    if (setter && s->Start != BC250_CPU_START_PROVEN) return STATUS_DEVICE_NOT_READY;
+    if (setter && s->LeftoverOwed) {
+        // BD-295: the chip holds an earlier start's settings and the worker has not taken them back yet. A setter
+        // planned from the zeroed Applied would be a plan over a state nobody knows, and a reset would send
+        // nothing. A readback changes nothing, so it stays open.
+        *Error = BC250_CPU_ERROR_LEFTOVER;
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    if (!CpuJointYield(Device, In->Op)) return STATUS_DEVICE_BUSY;
+    return STATUS_SUCCESS;
+}
+
+// The operation itself, once the gates have admitted it. Under Lock.
+static NTSTATUS CpuOperationLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, enum bc250_cpu_error* Error)
+{
+    switch (In->Op) {
+    case BC250_CPU_OP_READBACK: return CpuReadbackLocked(Device);
+    case BC250_CPU_OP_SET: return CpuSetLocked(Device, In, Error);
+    case BC250_CPU_OP_KEEP: return CpuKeepLocked(&Device->Cpu);
+    case BC250_CPU_OP_CANCEL: return CpuCancelLocked(Device);
+    case BC250_CPU_OP_RESET: return CpuResetLocked(Device);
+    case BC250_CPU_OP_CORES: return CpuCoresLocked(Device, In->CoreMask);
+    case BC250_CPU_OP_SEARCH_BEGIN: return CpuSearchBeginLocked(Device, In, Error);
+    default: return CpuSearchStepLocked(Device, In, Error);      // READ never reaches this: it is not a write
+    }
+}
+
+// The half of the reply that the surface lock owns: what this driver has sent, what the disk holds, what the
+// firmware answered before the first write, the processor count and the two guard marks. Returns its bits of the
+// flag word.
+//
+// These fields are written under Lock alone, and this reads them without it, as the READ operation does
+// throughout. Nothing a caller decides rests on two of them agreeing: a write carries ExpectedGeneration and is
+// judged again under Lock (CpuWriteRefused), and the flags a tool acts on - a trial, a search, an owed revert -
+// come from the snapshot below, each written under SnapLock. The cost of the alternative is the whole point:
+// the worker holds Lock for a sequence of mailbox messages, which is seconds, and READ must not wait for it.
+static ULONG CpuReplyState(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Reply)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    struct bc250_cpu_settings applied, stored, baseline;
+
+    applied = s->Applied;
+    stored = s->Stored;
+    baseline = s->Baseline;
+    Reply->TrialMs = s->TrialMs;
+    Reply->MaxMHz = applied.max_given ? applied.max_mhz : 0;
+    Reply->UvSteps = applied.uv_given ? applied.uv_steps : 0;
+    Reply->TempC = applied.temp_given ? applied.temp_c : 0;
+    Reply->AppliedMaxMHz = Reply->MaxMHz;
+    Reply->AppliedUvSteps = Reply->UvSteps;
+    Reply->AppliedTempC = Reply->TempC;
+    Reply->StoredMaxMHz = stored.max_given ? stored.max_mhz : 0;
+    Reply->StoredUvSteps = stored.uv_given ? stored.uv_steps : 0;
+    Reply->StoredTempC = stored.temp_given ? stored.temp_c : 0;
+    Reply->BaselineMaxMHz = baseline.max_given ? baseline.max_mhz : 0;
+    Reply->BaselineUvSteps = baseline.uv_given ? baseline.uv_steps : 0;
+    Reply->BaselineTempC = baseline.temp_given ? baseline.temp_c : 0;
+    Reply->Cores = s->Cores;
+    Reply->Threads = s->Threads;
+    Reply->CoreMask = s->CoreMaskInForce;
+    Reply->CoreMaskStored = s->CoreMaskStored;
+    Reply->Generation = s->Generation;
+    return (Device->FullWddm ? BC250_CPU_FLAG_VALID : 0) |
+           ((stored.max_given || stored.uv_given || stored.temp_given) ? BC250_CPU_FLAG_STORED : 0) |
+           (s->Mark == BC250_CPU_MARK_PENDING ? BC250_CPU_FLAG_PENDING : 0) |
+           (s->Confirmed ? BC250_CPU_FLAG_CONFIRMED : 0) |
+           (s->Start == BC250_CPU_START_PROVEN ? BC250_CPU_FLAG_QUEUE3_PROVEN : 0) |
+           (s->Enabled ? BC250_CPU_FLAG_TUNE_ON : 0) |
+           (s->CoreMark == BC250_CPU_MARK_PENDING ? BC250_CPU_FLAG_CORE_PENDING : 0) |
+           (s->CoreConfirmed ? BC250_CPU_FLAG_CORE_CONFIRMED : 0) |
+           ((s->BaselineValid && s->BaselineRead.boost_given) ? BC250_CPU_FLAG_BOOST_KNOWN : 0) |
+           (InterlockedCompareExchange(&s->WideUvActive, 0, 0) ? BC250_CPU_FLAG_WIDE_UV : 0);
+}
+
+// The half of the reply that SnapLock owns: what the chip answered, the counters of the trail, and where a trial
+// or a search is. Returns its bits of the flag word. Status is the operation's own result, because a request that
+// another sequence refused says so with BC250_CPU_FLAG_BUSY. Everything is read into locals inside the lock and
+// written to the caller's buffer outside it: nothing of this file writes that buffer above PASSIVE_LEVEL.
+static ULONG CpuReplySnapshot(BC250_CPU_STATE* S, BC250_ESCAPE_CPU* Reply, NTSTATUS Status)
+{
+    BC250_CPU_SNAP snap;
+    struct bc250_cpu_search search;
+    ULONG serial, remaining = 0, i;
+    BOOLEAN onTrial, revertOwed;
+    KIRQL irql;
+
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    snap = S->Snap;
+    search = S->Search;
+    serial = S->TrialSerial;
+    onTrial = S->OnTrial;
+    revertOwed = (S->RevertOwed || S->LeftoverOwed) ? TRUE : FALSE;     // BD-295: a leftover is a way back owed
+    if (onTrial) {
+        ULONGLONG now = KeQueryInterruptTime();
+        remaining = now >= S->TrialDeadline ? 0u : (ULONG)((S->TrialDeadline - now) / 10000ull);
+    }
+    KeReleaseSpinLock(&S->SnapLock, irql);
+    Reply->TrialRemainingMs = remaining;
+    Reply->Serial = serial;
+    Reply->VoltageMv = snap.VoltageMv;
+    Reply->GpuVoltageMv = snap.GpuVoltageMv;
+    Reply->CapC = snap.CapC;
+    Reply->Features = snap.Features;
+    for (i = 0; i < BC250_CPU_CORE_SLOTS; i++) {
+        Reply->CoreMHz[i] = snap.CoreMHz[i];
+        Reply->PstateMHz[i] = snap.PstateMHz[i];
+    }
+    Reply->LastQueue = snap.LastQueue;
+    Reply->LastMessage = snap.LastMessage;
+    Reply->LastStatus = snap.LastStatus;
+    Reply->LastParameter = snap.LastParameter;
+    Reply->TemperatureMc = snap.TemperatureMc;
+    Reply->SearchStep = search.step;
+    Reply->SearchBest = search.best;
+    Reply->SearchFail = search.fail;
+    Reply->SearchTested = search.tested;
+    Reply->Reads = snap.Reads;
+    Reply->Writes = snap.Writes;
+    Reply->Refusals = snap.Refusals;
+    Reply->Reverts = snap.Reverts;
+    Reply->RevertRetries = snap.RevertRetries;
+    Reply->RevertFailures = snap.RevertFailures;
+    return (onTrial ? BC250_CPU_FLAG_ON_TRIAL : 0) |
+           (search.running ? BC250_CPU_FLAG_SEARCHING : 0) |
+           (Status == STATUS_DEVICE_BUSY ? BC250_CPU_FLAG_BUSY : 0) |
+           (revertOwed ? BC250_CPU_FLAG_REVERT_OWED : 0) |
+           (snap.TemperatureValid ? BC250_CPU_FLAG_TEMP_VALID : 0);
+}
+
+// The reply: what is applied, stored and recorded, what the chip answered, and where a trial or a search is.
+static void CpuReply(BC250_DEVICE* Device, const CPU_REQUEST_IN* In, BC250_ESCAPE_CPU* Reply, NTSTATUS Status,
+                     enum bc250_cpu_error Error)
+{
+    ULONG flags;
+
+    Reply->Given = In->Given;
+    Reply->Error = (ULONG)Error;
+    flags = CpuReplyState(Device, Reply);
+    flags |= CpuReplySnapshot(&Device->Cpu, Reply, Status);
+    Reply->Flags = flags;
+    Reply->NtStatus = (ULONG)Status;
+    Reply->Status = NT_SUCCESS(Status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+}
+
 void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEAN Admin, ULONG EscapeFlags)
 {
     BC250_CPU_STATE* s = &Device->Cpu;
-    D3DDDI_ESCAPEFLAGS expectedRead = {0}, expectedWrite = {0};
     NTSTATUS status = STATUS_INVALID_PARAMETER;
-    const ULONG op = Data->Op;
-    const BOOLEAN write = op != BC250_CPU_OP_READ;
-    const BOOLEAN keep = op == BC250_CPU_OP_KEEP;       // the one write that sends no mailbox message
-    const ULONG given = Data->Given;
-    // Read once: the buffer belongs to the caller, so nothing here reads an input twice.
-    const BOOLEAN loaded = Data->Loaded ? TRUE : FALSE;
-    const ULONG whea = Data->WheaEvents, checksum = Data->ChecksumErrors;
-    const ULONGLONG expected = Data->ExpectedGeneration;
-    struct bc250_cpu_settings request, applied, stored, baseline;
-    struct bc250_cpu_sample sample;
     enum bc250_cpu_error error = BC250_CPU_OK;
-    BC250_CPU_SNAP snap;
-    ULONG trialMs = 0, remaining = 0, serial, i, searchStep = 0, searchBest = 0, searchFail = 0, searchTested = 0;
-    BOOLEAN onTrial, searching = FALSE, revertOwed = FALSE, boostKnown = FALSE;
-    KIRQL irql;
+    CPU_REQUEST_IN in;
+    BOOLEAN write;
 
-    RtlZeroMemory(&request, sizeof(request));
-    request.max_given = (given & BC250_CPU_GIVEN_MAX) ? 1 : 0;
-    request.max_mhz = Data->MaxMHz;
-    request.uv_given = (given & BC250_CPU_GIVEN_UV) ? 1 : 0;
-    request.uv_steps = Data->UvSteps;
-    request.temp_given = (given & BC250_CPU_GIVEN_TEMP) ? 1 : 0;
-    request.temp_c = Data->TempC;
-    expectedRead.NoAdapterSynchronization = 1;
-    expectedWrite.HardwareAccess = 1;
+    CpuRequestIn(Data, &in);
+    write = in.Op != BC250_CPU_OP_READ ? TRUE : FALSE;
     Data->Version = BC250_KMD_VERSION;
     Data->Status = BC250_ESCAPE_STATUS_REFUSED;
     Data->NtStatus = (ULONG)status;
     Data->Flags = Data->Error = 0;
-    // READ: expectedRead alone. KEEP: expectedRead, or expectedWrite for one release. Every other operation:
-    // expectedWrite alone. Any other flag word is refused, per operation.
-    if (Data->AbiVersion != BC250_CPU_ABI || Size != sizeof(BC250_ESCAPE_CPU) || op > BC250_CPU_OP_SEARCH_STEP ||
-        Data->Reserved[0] || Data->Reserved[1] ||
-        (!write && EscapeFlags != expectedRead.Value) ||
-        (write && !keep && EscapeFlags != expectedWrite.Value) ||
-        (keep && EscapeFlags != expectedRead.Value && EscapeFlags != expectedWrite.Value)) return;
+    if (!CpuRequestAdmitted(&in, Size, EscapeFlags)) return;
     // Every operation that sends a mailbox message needs an administrator, READBACK included (0.7.211). Reading
     // a voltage is not a privilege, but holding CpuLock and the SMU owner lock for 19 messages is: an
     // unprivileged loop of readbacks would delay the worker's revert and put mailbox traffic under a compute
@@ -1945,219 +2285,16 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
     status = STATUS_SUCCESS;
     if (write) {
         CpuLock(s);
-        if (expected != s->Generation) status = STATUS_RETRY;
-        else if (!s->Enabled || !s->Created) status = STATUS_INVALID_DEVICE_STATE;
-        else if (CpuAdapterDown(Device)) status = STATUS_DEVICE_NOT_READY;
-        else if (op != BC250_CPU_OP_READBACK && s->Start != BC250_CPU_START_PROVEN) {
-            // The start's read stage and the start apply come before any setter (BD-297: a readback that
-            // answers proves queue 3, but the default cap is not in the chip until the worker has sent it).
-            status = STATUS_DEVICE_NOT_READY;
-        }
-        else if (op != BC250_CPU_OP_READBACK && s->LeftoverOwed) {
-            // BD-295: the chip holds an earlier start's settings and the worker has not taken them back yet. A
-            // setter planned from the zeroed Applied would be a plan over a state nobody knows, and a reset would
-            // send nothing. A readback changes nothing, so it stays open.
-            status = STATUS_INVALID_DEVICE_STATE;
-            error = BC250_CPU_ERROR_LEFTOVER;
-        } else if (!CpuJointYield(Device, op)) status = STATUS_DEVICE_BUSY;
-        else if (op == BC250_CPU_OP_READBACK) {
-            // The first full stage of a start keeps the slow rate, whether the worker's own stage answered or
-            // not: it is what records the baseline, and it is the first queue 3 traffic this part ever sees.
-            status = CpuReadStage(Device, TRUE, s->BaselineValid ? BC250_CPU_GETTER_GAP_MS
-                                                                : BC250_CPU_MESSAGE_GAP_MS);
-            if (NT_SUCCESS(status)) {
-                if (s->Start == BC250_CPU_START_MISSED) {
-                    // BD-297: the worker gave up on this start's read stage, so the start apply never ran. The
-                    // mailbox answers now: the worker runs the whole start, with the default cap, at once.
-                    s->Start = BC250_CPU_START_OWED;
-                    KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
-                    GuardLog("cpu: the readback answered after a start without proof: the start apply runs now");
-                } else if (s->Start == BC250_CPU_START_OWED) KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
-            }
-        } else if (op == BC250_CPU_OP_SET) {
-            ULONG window = Data->TrialMs ? Data->TrialMs : s->TrialMs;
-            if (window < BC250_CPU_TRIAL_MIN_MS) window = BC250_CPU_TRIAL_MIN_MS;
-            if (window > BC250_CPU_TRIAL_MAX_MS) window = BC250_CPU_TRIAL_MAX_MS;
-            error = bc250_cpu_settings_check_ex(&request, s->Lab ? 1 : 0, s->OcTier, s->WideUv ? 1 : 0);
-            if (error != BC250_CPU_OK) status = STATUS_INVALID_PARAMETER;
-            else {
-                // A second SET inside a window keeps the first window's revert target: a chain of trials never
-                // leaves a candidate behind as the thing the deadline falls back to.
-                KeAcquireSpinLock(&s->SnapLock, &irql);
-                if (!s->OnTrial) s->TrialBefore = s->Applied;
-                KeReleaseSpinLock(&s->SnapLock, irql);
-                status = CpuApply(Device, &request, "on trial", &error, FALSE);
-                if (!NT_SUCCESS(status)) CpuRevert(Device, "the trial did not go through");
-                else {
-                    KeAcquireSpinLock(&s->SnapLock, &irql);
-                    s->OnTrial = TRUE;
-                    s->TrialDeadline = KeQueryInterruptTime() + 10000ull * window;
-                    s->TrialSerial++;
-                    KeReleaseSpinLock(&s->SnapLock, irql);
-                    KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
-                    GuardLog("cpu: the trial runs for %lu ms; the settings before it come back by themselves",
-                             window);
-                }
-            }
-        } else if (op == BC250_CPU_OP_KEEP) {
-            status = CpuKeepLocked(s);
-        } else if (op == BC250_CPU_OP_CANCEL) {
-            KeAcquireSpinLock(&s->SnapLock, &irql);
-            onTrial = s->OnTrial;
-            KeReleaseSpinLock(&s->SnapLock, irql);
-            if (!onTrial) status = STATUS_INVALID_DEVICE_STATE;
-            else CpuRevert(Device, "cancelled");
-        } else if (op == BC250_CPU_OP_RESET) {
-            status = CpuResetLocked(Device);
-        } else if (op == BC250_CPU_OP_CORES) {
-            status = CpuCoresLocked(Device, Data->CoreMask);
-        } else if (op == BC250_CPU_OP_SEARCH_BEGIN) {
-            ULONG steps = Data->UvSteps ? Data->UvSteps : BC250_CPU_SEARCH_MAX_STEPS;
-            ULONG window = Data->TrialMs ? Data->TrialMs : s->TrialMs;
-            if (steps > BC250_CPU_SEARCH_MAX_STEPS) status = STATUS_INVALID_PARAMETER;
-            else {
-                if (window < BC250_CPU_TRIAL_MIN_MS) window = BC250_CPU_TRIAL_MIN_MS;
-                if (window > BC250_CPU_TRIAL_MAX_MS) window = BC250_CPU_TRIAL_MAX_MS;
-                KeAcquireSpinLock(&s->SnapLock, &irql);
-                // The baseline clock is what a stretched core is judged against, so with no limit applied it is
-                // the firmware's own ceiling from the read stage and not 0 (0.7.210 passed 0 and the sign died).
-                bc250_cpu_search_begin(&s->Search, steps, BC250_CPU_SEARCH_LOAD_MS, s->Snap.VoltageMv,
-                                       s->Applied.max_given ? s->Applied.max_mhz
-                                       : (s->BaselineValid ? s->BaselineRead.table_mhz : 0u));
-                if (!s->OnTrial) s->TrialBefore = s->Applied;
-                KeReleaseSpinLock(&s->SnapLock, irql);
-                (void)bc250_cpu_search_next(&s->Search, NULL);       // asks for step 1
-                request = s->Applied;
-                request.uv_given = 1;
-                request.uv_steps = s->Search.step;
-                status = CpuApply(Device, &request, "search step", &error, FALSE);
-                if (!NT_SUCCESS(status)) CpuRevert(Device, "the search step did not go through");
-                else {
-                    KeAcquireSpinLock(&s->SnapLock, &irql);
-                    s->OnTrial = TRUE;
-                    s->TrialDeadline = KeQueryInterruptTime() + 10000ull * window;
-                    s->TrialSerial++;
-                    KeReleaseSpinLock(&s->SnapLock, irql);
-                    KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
-                    GuardLog("cpu: the undervolt search begins at step %lu of at most %lu, %lu ms of load a step",
-                             s->Search.step, steps, (ULONG)BC250_CPU_SEARCH_LOAD_MS);
-                }
-            }
-        } else {
-            // SEARCH_STEP: judge the step the caller has just loaded, then the next one or the baseline back.
-            if (!s->Search.running) status = STATUS_INVALID_DEVICE_STATE;
-            else {
-                status = CpuReadStage(Device, FALSE, BC250_CPU_GETTER_GAP_MS);
-                if (NT_SUCCESS(status)) {
-                    enum bc250_cpu_search_action action;
-                    CpuSample(Device, &s->Applied, loaded, whea, checksum, &sample);
-                    action = bc250_cpu_search_next(&s->Search, &sample);
-                    if (action == BC250_CPU_SEARCH_APPLY) {
-                        request = s->Applied;
-                        request.uv_given = 1;
-                        request.uv_steps = s->Search.step;
-                        status = CpuApply(Device, &request, "search step", &error, FALSE);
-                        if (!NT_SUCCESS(status)) CpuRevert(Device, "the search step did not go through");
-                    } else {
-                        CpuRevert(Device, "search done");
-                        GuardLog("cpu: the undervolt search stops: %lu steps tested, the deepest that passed is "
-                                 "%lu, the one that failed did so with sign %lu", s->Search.tested, s->Search.best,
-                                 s->Search.fail);
-                    }
-                }
-            }
-        }
+        status = CpuWriteRefused(Device, &in, &error);
+        if (NT_SUCCESS(status)) status = CpuOperationLocked(Device, &in, &error);
         if (!NT_SUCCESS(status))
-            GuardLog("cpu: op %lu refused 0x%08X (error %d)", op, status, (int)error);
+            GuardLog("cpu: op %lu refused 0x%08X (error %d)", in.Op, status, (int)error);
         // A trial, a search or a reset changes what the joint arm may do: the governor reads it at its next tick,
         // and the worker looks at the arm again now.
         CpuJointPublish(Device);
         KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
         CpuUnlock(s);
     }
-    // The reply: what is applied, stored and recorded, what the chip answered, and where a trial or a search is.
-    applied = s->Applied;
-    stored = s->Stored;
-    baseline = s->Baseline;
-    boostKnown = (s->BaselineValid && s->BaselineRead.boost_given) ? TRUE : FALSE;
-    trialMs = s->TrialMs;
-    KeAcquireSpinLock(&s->SnapLock, &irql);
-    snap = s->Snap;
-    onTrial = s->OnTrial;
-    serial = s->TrialSerial;
-    searching = s->Search.running ? TRUE : FALSE;
-    revertOwed = (s->RevertOwed || s->LeftoverOwed) ? TRUE : FALSE;     // BD-295: a leftover is a way back owed
-    searchStep = s->Search.step;
-    searchBest = s->Search.best;
-    searchFail = s->Search.fail;
-    searchTested = s->Search.tested;
-    remaining = 0;
-    if (onTrial) {
-        ULONGLONG now = KeQueryInterruptTime();
-        remaining = now >= s->TrialDeadline ? 0u : (ULONG)((s->TrialDeadline - now) / 10000ull);
-    }
-    KeReleaseSpinLock(&s->SnapLock, irql);
     ExReleaseRundownProtection(&Device->StartHealth.Readers);
-    Data->TrialMs = trialMs;
-    Data->TrialRemainingMs = remaining;
-    Data->Serial = serial;
-    Data->Given = given;
-    Data->MaxMHz = applied.max_given ? applied.max_mhz : 0;
-    Data->UvSteps = applied.uv_given ? applied.uv_steps : 0;
-    Data->TempC = applied.temp_given ? applied.temp_c : 0;
-    Data->AppliedMaxMHz = Data->MaxMHz;
-    Data->AppliedUvSteps = Data->UvSteps;
-    Data->AppliedTempC = Data->TempC;
-    Data->StoredMaxMHz = stored.max_given ? stored.max_mhz : 0;
-    Data->StoredUvSteps = stored.uv_given ? stored.uv_steps : 0;
-    Data->StoredTempC = stored.temp_given ? stored.temp_c : 0;
-    Data->BaselineMaxMHz = baseline.max_given ? baseline.max_mhz : 0;
-    Data->BaselineUvSteps = baseline.uv_given ? baseline.uv_steps : 0;
-    Data->BaselineTempC = baseline.temp_given ? baseline.temp_c : 0;
-    Data->VoltageMv = snap.VoltageMv;
-    Data->GpuVoltageMv = snap.GpuVoltageMv;
-    Data->CapC = snap.CapC;
-    Data->Features = snap.Features;
-    for (i = 0; i < BC250_CPU_CORE_SLOTS; i++) {
-        Data->CoreMHz[i] = snap.CoreMHz[i];
-        Data->PstateMHz[i] = snap.PstateMHz[i];
-    }
-    Data->Cores = s->Cores;
-    Data->Threads = s->Threads;
-    Data->CoreMask = s->CoreMaskInForce;
-    Data->CoreMaskStored = s->CoreMaskStored;
-    Data->LastQueue = snap.LastQueue;
-    Data->LastMessage = snap.LastMessage;
-    Data->LastStatus = snap.LastStatus;
-    Data->LastParameter = snap.LastParameter;
-    Data->TemperatureMc = snap.TemperatureMc;
-    Data->SearchStep = searchStep;
-    Data->SearchBest = searchBest;
-    Data->SearchFail = searchFail;
-    Data->SearchTested = searchTested;
-    Data->Reads = snap.Reads;
-    Data->Writes = snap.Writes;
-    Data->Refusals = snap.Refusals;
-    Data->Reverts = snap.Reverts;
-    Data->RevertRetries = snap.RevertRetries;
-    Data->RevertFailures = snap.RevertFailures;
-    Data->Generation = s->Generation;
-    Data->Error = (ULONG)error;
-    Data->Flags = (Device->FullWddm ? BC250_CPU_FLAG_VALID : 0) |
-                  (onTrial ? BC250_CPU_FLAG_ON_TRIAL : 0) |
-                  ((stored.max_given || stored.uv_given || stored.temp_given) ? BC250_CPU_FLAG_STORED : 0) |
-                  (s->Mark == BC250_CPU_MARK_PENDING ? BC250_CPU_FLAG_PENDING : 0) |
-                  (s->Confirmed ? BC250_CPU_FLAG_CONFIRMED : 0) |
-                  (s->Start == BC250_CPU_START_PROVEN ? BC250_CPU_FLAG_QUEUE3_PROVEN : 0) |
-                  (s->Enabled ? BC250_CPU_FLAG_TUNE_ON : 0) |
-                  (searching ? BC250_CPU_FLAG_SEARCHING : 0) |
-                  (s->CoreMark == BC250_CPU_MARK_PENDING ? BC250_CPU_FLAG_CORE_PENDING : 0) |
-                  (s->CoreConfirmed ? BC250_CPU_FLAG_CORE_CONFIRMED : 0) |
-                  (status == STATUS_DEVICE_BUSY ? BC250_CPU_FLAG_BUSY : 0) |
-                  (revertOwed ? BC250_CPU_FLAG_REVERT_OWED : 0) |
-                  (snap.TemperatureValid ? BC250_CPU_FLAG_TEMP_VALID : 0) |
-                  (boostKnown ? BC250_CPU_FLAG_BOOST_KNOWN : 0) |
-                  (InterlockedCompareExchange(&s->WideUvActive, 0, 0) ? BC250_CPU_FLAG_WIDE_UV : 0);
-    Data->NtStatus = (ULONG)status;
-    Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+    CpuReply(Device, &in, Data, status, error);
 }
