@@ -382,6 +382,7 @@ int GuardDesktopDxvk(void)
 // the installed one does not start (tools/state/kmd_swap_catalog.py). A later catalog entry can replace this value.
 // An administrator sets it with reg.exe; it takes effect at the next load of the driver.
 static ULONG g_LargePagesSmallCarveout;
+static BOOLEAN g_LargePagesSmallCarveoutPresent;
 
 void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject)
 {
@@ -394,6 +395,7 @@ void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject)
         status = ParameterDword(key, L"LargePagesSmallCarveout", &value);
         ZwClose(key);
     }
+    g_LargePagesSmallCarveoutPresent = NT_SUCCESS(status) ? TRUE : FALSE;
     g_LargePagesSmallCarveout = (NT_SUCCESS(status) && value == 1) ? 1 : 0;
     GuardLog("wddm: setting LargePagesSmallCarveout %lu (Parameters, read only, value %lu, 0x%08X)",
              g_LargePagesSmallCarveout, value, status);
@@ -402,6 +404,11 @@ void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject)
 ULONG GuardLargePagesSmallCarveout(void)
 {
     return g_LargePagesSmallCarveout;
+}
+
+ULONG GuardLargePagesSmallCarveoutForPhoenix(void)
+{
+    return g_LargePagesSmallCarveoutPresent ? g_LargePagesSmallCarveout : 1u;
 }
 
 // Opt-in 64 KiB host page table switches, both flavours: SystemPages64K and SystemSizes64K (REG_DWORD under

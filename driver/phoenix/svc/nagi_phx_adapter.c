@@ -94,9 +94,15 @@ static uint64_t current_tid_for(const NagiPhxAdapter *adapter)
     return fn ? fn() : 0ULL;
 }
 
+static inline uint32_t scope_hash_start(uint64_t tid)
+{
+    return (uint32_t)(((tid >> 4) ^ (tid >> 10)) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u));
+}
+
 int nagi_phx_scope_enter(NagiPhxAdapter *adapter)
 {
     uint64_t tid;
+    uint32_t start;
     if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
         return NAGI_PHX_ERR_INVALID;
     }
@@ -108,8 +114,10 @@ int nagi_phx_scope_enter(NagiPhxAdapter *adapter)
     if (tid == 0ULL) {
         return nagi_phx_record_trap(adapter, "nagi_phx_scope_enter", NAGI_PHX_ERR_TRAP);
     }
+    start = scope_hash_start(tid);
     /* First check if this thread already owns a slot (supports re-entrant / nested calls). */
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         if (__atomic_load_n(&g_phx_thread_scopes[i].tid, __ATOMIC_ACQUIRE) == tid) {
             uint32_t d = g_phx_thread_scopes[i].depth;
             if (d >= NAGI_PHX_MAX_SCOPE_NEST) {
@@ -120,8 +128,9 @@ int nagi_phx_scope_enter(NagiPhxAdapter *adapter)
             return NAGI_PHX_OK;
         }
     }
-    /* Claim a free slot atomically (lock-free, zero spin-wait at any IRQL). */
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    /* Claim a free slot atomically starting at hash slot (O(1) hit, full 64-slot probe). */
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         uint64_t zero = 0ULL;
         if (__atomic_compare_exchange_n(&g_phx_thread_scopes[i].tid, &zero, tid,
                                         false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
@@ -138,6 +147,7 @@ int nagi_phx_scope_enter(NagiPhxAdapter *adapter)
 void nagi_phx_scope_leave(NagiPhxAdapter *adapter)
 {
     uint64_t tid;
+    uint32_t start;
     if (!adapter) {
         return;
     }
@@ -145,7 +155,9 @@ void nagi_phx_scope_leave(NagiPhxAdapter *adapter)
     if (tid == 0ULL) {
         return;
     }
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    start = scope_hash_start(tid);
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         if (__atomic_load_n(&g_phx_thread_scopes[i].tid, __ATOMIC_ACQUIRE) == tid) {
             uint32_t d = g_phx_thread_scopes[i].depth;
             if (d > 0u && g_phx_thread_scopes[i].stack[d - 1u] == adapter) {
@@ -165,6 +177,7 @@ void nagi_phx_scope_leave(NagiPhxAdapter *adapter)
 uint32_t nagi_phx_scope_release_if_held(NagiPhxAdapter *adapter)
 {
     uint64_t tid;
+    uint32_t start;
     uint32_t popped = 0u;
     if (!adapter) {
         return 0u;
@@ -173,8 +186,10 @@ uint32_t nagi_phx_scope_release_if_held(NagiPhxAdapter *adapter)
     if (tid == 0ULL) {
         return 0u;
     }
+    start = scope_hash_start(tid);
     /* Strictly thread-scoped: only releases entries owned by the CALLING thread! */
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         if (__atomic_load_n(&g_phx_thread_scopes[i].tid, __ATOMIC_ACQUIRE) == tid) {
             uint32_t d = g_phx_thread_scopes[i].depth;
             while (d > 0u && g_phx_thread_scopes[i].stack[d - 1u] == adapter) {
@@ -205,6 +220,7 @@ NagiPhxAdapter *nagi_phx_scope_current(void)
 {
     uint64_t (*fn)(void) = __atomic_load_n(&g_phx_tid_fn, __ATOMIC_ACQUIRE);
     uint64_t tid;
+    uint32_t start;
     if (!fn) {
         return NULL;
     }
@@ -212,7 +228,9 @@ NagiPhxAdapter *nagi_phx_scope_current(void)
     if (tid == 0ULL) {
         return NULL;
     }
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    start = scope_hash_start(tid);
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         if (__atomic_load_n(&g_phx_thread_scopes[i].tid, __ATOMIC_ACQUIRE) == tid) {
             uint32_t d = __atomic_load_n(&g_phx_thread_scopes[i].depth, __ATOMIC_ACQUIRE);
             if (d > 0u && d <= NAGI_PHX_MAX_SCOPE_NEST) {
@@ -248,6 +266,7 @@ static NagiPhxThreadScope *scope_slot_current(void)
 {
     uint64_t (*fn)(void) = __atomic_load_n(&g_phx_tid_fn, __ATOMIC_ACQUIRE);
     uint64_t tid;
+    uint32_t start;
     if (!fn) {
         return NULL;
     }
@@ -255,7 +274,9 @@ static NagiPhxThreadScope *scope_slot_current(void)
     if (tid == 0ULL) {
         return NULL;
     }
-    for (uint32_t i = 0u; i < NAGI_PHX_MAX_THREAD_SCOPES; i++) {
+    start = scope_hash_start(tid);
+    for (uint32_t step = 0u; step < NAGI_PHX_MAX_THREAD_SCOPES; step++) {
+        uint32_t i = (start + step) & (NAGI_PHX_MAX_THREAD_SCOPES - 1u);
         if (__atomic_load_n(&g_phx_thread_scopes[i].tid, __ATOMIC_ACQUIRE) == tid) {
             return &g_phx_thread_scopes[i];
         }

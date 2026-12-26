@@ -216,8 +216,10 @@ typedef struct _PHOENIX_PAGING_STATE {
     PHOENIX_LAST_SUBMIT       LastSubmit[2];
 
     /* Per-ring VM-flush & context-control elision state (GfxFlushState under GfxSubmitMutex,
-     * ComputeFlushState under ComputeSubmitMutex). EnableVmFlushElide default 1, 0 = force sync. */
+     * ComputeFlushState under ComputeSubmitMutex). EnableVmFlushElide default 1, 0 = force
+     * full sync. SystemMtypeUcActive mirrors VidMm->Pte.system_mtype_uc (GFX11 GTT MTYPE_UC). */
     BOOLEAN                   RingVmFlushElideGate;
+    BOOLEAN                   SystemMtypeUcActive;
     BC250_VM_FLUSH_RING_STATE GfxFlushState;
     BC250_VM_FLUSH_RING_STATE ComputeFlushState;
     volatile LONG             RingVmFlushes;
@@ -2742,6 +2744,7 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
     pg->State = state;
     pg->VmidMembers = BC250_PHX_DRIVER_VMID_MASK_DEFAULT; /* 0x00FAu: VMIDs 1, 3..7 only */
     pg->RingVmFlushElideGate = (GuardReadSetting(L"EnableVmFlushElide", 1) != 0) ? TRUE : FALSE;
+    pg->SystemMtypeUcActive = VidMmSystemMtypeUc(Device);
     Bc250VmFlushRingReset(&pg->GfxFlushState);
     Bc250VmFlushRingReset(&pg->ComputeFlushState);
     (void)VidMmBumpPteGen(Device);
@@ -2846,9 +2849,9 @@ PhoenixPagingStart(_Inout_ BC250_DEVICE *Device)
     }
 
     (void)InterlockedExchangePointer(&state->PagingState, pg);
-    GuardLog("phx: paging start ok ibs=%u syswin=%lu vmid_mask=0x%04X vm_flush_elide=%u",
+    GuardLog("phx: paging start ok ibs=%u syswin=%lu vmid_mask=0x%04X vm_flush_elide=%u sys_mtype_uc=%u",
              PHOENIX_SDMA_IB_POOL_SLOTS, pg->SysWindowPages, pg->VmidMembers,
-             pg->RingVmFlushElideGate ? 1u : 0u);
+             pg->RingVmFlushElideGate ? 1u : 0u, pg->SystemMtypeUcActive ? 1u : 0u);
     return STATUS_SUCCESS;
 
 Fail:
@@ -2973,7 +2976,8 @@ PhoenixPagingStop(_Inout_ BC250_DEVICE *Device)
     Bc250VmFlushRingReset(&pg->ComputeFlushState);
     (void)VidMmBumpPteGen(Device);
     GuardLog("phx: paging stop ok flushes=%ld elided=%ld ctx_elided=%ld",
-             pg->RingVmFlushes, pg->RingVmFlushesElided, pg->RingCtxSwitchesElided);
+             pg->RingVmFlushes, pg->RingVmFlushesElided,
+             pg->RingCtxSwitchesElided);
     ExFreePoolWithTag(pg, PHOENIX_PAGING_TAG);
 }
 
@@ -3745,12 +3749,13 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                                RootPhysical,
                                                claimGen);
 
-    /* Keep NAGI_PHX_SUBMIT_MEM_SYNC set on every UMD submit until Wave 2 adds MTYPE_UC
-     * for IB/coherent BOs: bc250_pte_vm_flags() maps VMID 1..15 pages as MTYPE_NC
-     * (GL2-cached) and gfx_v11_0_ring_emit_fence emits GL2_WB without GL2_INV, so CP
-     * IB1 fetches on reused gather ring BOs require GL2/L1/L0 invalidation beforehand.
-     * Compute cross-context submits in the same VMID emit PIPELINE_SYNC | MEM_SYNC
-     * (never CTX_SWITCH), matching Linux v7.3 amdgpu_ib.c:208-213. */
+    /* Keep NAGI_PHX_SUBMIT_MEM_SYNC set on every UMD submit while Segment 1 VRAM remains
+     * MTYPE_NC (GL2-cached): with 3 GiB CPU-visible VRAM unlocked (all_vram_visible = true),
+     * RADV places CS IB1s and upload BOs in Segment 1 VRAM; CP fetches IB1s through GL2 while
+     * CPU WC writes bypass GL2, so GL2 invalidation is required before IB1 fetch. PIPELINE_SYNC,
+     * VM_FLUSH, and CTX_SWITCH remain elided on same-VMID/same-context submits, and GTT/system
+     * leaves carry MTYPE_UC (SystemMtypeUcActive) so GTT coherent/GL2_BYPASS BOs bypass GL2.
+     * Compute cross-context submits emit PIPELINE_SYNC | MEM_SYNC (never CTX_SWITCH). */
     if (vmFlushNeeded) {
         submitPdAddr = scratch->Plan.VmPdAddr;
         submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
@@ -3881,6 +3886,8 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
     }
+    /* Throttled (<= once per 2 s) PASSIVE-level SMU live clock telemetry strictly outside locks. */
+    PhoenixKmdSampleSmuClocksThrottled(state, FALSE);
     return STATUS_SUCCESS;
 }
 

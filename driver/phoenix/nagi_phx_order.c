@@ -1542,8 +1542,11 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     return rc;
 }
 
-/* Read-only SMU 13.0.4 live clock & DPM telemetry (PASSIVE_LEVEL, fail-soft per query). */
-int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
+/* Read-only SMU 13.0.4 live clock (& optional DPM feature) telemetry (PASSIVE_LEVEL, fail-soft). */
+static int smu_read_clocks_impl(NagiPhxAdapter *adapter,
+                                bool include_features,
+                                NagiPhxSmuClocks *out,
+                                const char *sym)
 {
     uint32_t before_traps;
     int rc;
@@ -1552,7 +1555,7 @@ int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
         return NAGI_PHX_ERR_INVALID;
     }
     memset(out, 0, sizeof(*out));
-    rc = nagi_phx_require_irql(adapter, "nagi_phx_smu_read_clocks", NAGI_PHX_IRQL_PASSIVE);
+    rc = nagi_phx_require_irql(adapter, sym, NAGI_PHX_IRQL_PASSIVE);
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
@@ -1591,7 +1594,8 @@ int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
         }
     }
 
-    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
+    if (include_features &&
+        __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) == before_traps &&
         !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         uint32_t feat_lo = 0u;
         uint32_t feat_hi = 0u;
@@ -1614,4 +1618,62 @@ int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
         return nagi_phx_first_or_last_error(adapter);
     }
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
+{
+    return smu_read_clocks_impl(adapter, true, out, "nagi_phx_smu_read_clocks");
+}
+
+int nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
+{
+    return smu_read_clocks_impl(adapter, false, out, "nagi_phx_smu_read_clocks_fast");
+}
+
+/* Request or clear the FULLSCREEN3D SMU workload profile via the imported Linux v7.3
+ * ppt_funcs->set_power_profile_mode hook (PASSIVE_LEVEL, strictly fail-soft).
+ * SMU 13.0.4 (Phoenix APU) does not define set_power_profile_mode or SMU_MSG_SetWorkloadMask
+ * in smu_v13_0_4_ppt.c and returns NAGI_PHX_ERR_NOTSUPP cleanly with zero MMIO. */
+int nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable)
+{
+    uint32_t before_traps;
+    uint32_t workload_mask;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_smu_set_workload_3d", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    gfxoff_lock(adapter);
+    if (!adapter->started || nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter)) {
+        gfxoff_unlock(adapter);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    if (!adapter->smu.ppt_funcs || !adapter->smu.ppt_funcs->set_power_profile_mode) {
+        gfxoff_unlock(adapter);
+        return NAGI_PHX_ERR_NOTSUPP;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        gfxoff_unlock(adapter);
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+    workload_mask = enable
+                        ? (1u << PP_SMC_POWER_PROFILE_FULLSCREEN3D)
+                        : (1u << PP_SMC_POWER_PROFILE_BOOTUP_DEFAULT);
+    rc = adapter->smu.ppt_funcs->set_power_profile_mode(&adapter->smu, workload_mask, NULL, 0u);
+    nagi_phx_scope_leave(adapter);
+    gfxoff_unlock(adapter);
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    return rc;
 }

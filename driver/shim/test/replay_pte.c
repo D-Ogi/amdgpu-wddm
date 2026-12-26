@@ -1415,6 +1415,73 @@ static void check_huge_and_page64(void)
 	printf("  the 2 MiB page, both table pointers, 64 KB host and VRAM entries, 8 refusals\n");
 }
 
+static void check_system_mtype_uc(void)
+{
+	struct bc250_pte_context ctx;
+	struct bc250_pte_fields f;
+	u64 entry_nc = 0, entry_uc = 0, vram_nc = 0, vram_uc = 0, dir_nc = 0, dir_uc = 0;
+	u64 huge_nc = 0, huge_uc = 0, prt_nc = 0, prt_uc = 0;
+	u64 out64[BC250_PTE_64K_SLOTS];
+	u32 frag = 0;
+	unsigned int i;
+
+	printf("11. GFX11 system_mtype_uc: MTYPE_UC on system/GTT VM leaves only, VRAM/dir/BC-250 unchanged\n");
+	memset(&ctx, 0, sizeof(ctx));
+	ctx.units = BC250_PTE_ADDR_PAGES;
+	ctx.aperture = BC250_PTE_VM;
+	ctx.system_segment = SYS_SEGMENT;
+	ctx.vram_segment = VRAM_SEGMENT;
+	ctx.vram_base = VRAM_BASE;
+	ctx.vram_size = VRAM_SIZE;
+	ctx.large_pages = 1;
+	ctx.system_64k = 1;
+
+	/* Control (system_mtype_uc == 0): BC-250 default keeps MTYPE_NC on system leaves. */
+	if (bc250_pte_from_dxgk_level(&ctx, 0, P64_VALID | P64_COH | P64_SEG(SYS_SEGMENT),
+				      0x1234000ull >> 12, &entry_nc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 0, P64_VALID | P64_SEG(VRAM_SEGMENT),
+				      0x200000ull >> 12, &vram_nc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 1, P64_VALID | P64_SEG(VRAM_SEGMENT),
+				      0x3000ull >> 12, &dir_nc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 1, P64_VALID | P64_SEG(VRAM_SEGMENT) | BC250_DXGK_PTE_LARGEPAGE,
+				      0x200000ull >> 12, &huge_nc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 0, BC250_DXGK_PTE_ZERO, 0, &prt_nc) != 0)
+		fail("system_mtype_uc control translations failed");
+
+	ctx.system_mtype_uc = 1;
+	if (bc250_pte_from_dxgk_level(&ctx, 0, P64_VALID | P64_COH | P64_SEG(SYS_SEGMENT),
+				      0x1234000ull >> 12, &entry_uc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 0, P64_VALID | P64_SEG(VRAM_SEGMENT),
+				      0x200000ull >> 12, &vram_uc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 1, P64_VALID | P64_SEG(VRAM_SEGMENT),
+				      0x3000ull >> 12, &dir_uc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 1, P64_VALID | P64_SEG(VRAM_SEGMENT) | BC250_DXGK_PTE_LARGEPAGE,
+				      0x200000ull >> 12, &huge_uc) != 0 ||
+	    bc250_pte_from_dxgk_level(&ctx, 0, BC250_DXGK_PTE_ZERO, 0, &prt_uc) != 0)
+		fail("system_mtype_uc enabled translations failed");
+
+	bc250_pte_decode(entry_nc, BC250_PTE_LEAF, &f);
+	if (f.mtype != MTYPE_NC)
+		fail("system_mtype_uc == 0 did not keep MTYPE_NC");
+	bc250_pte_decode(entry_uc, BC250_PTE_LEAF, &f);
+	if (!f.valid || !f.system || !f.snooped || f.mtype != MTYPE_UC ||
+	    (entry_uc ^ entry_nc) != AMDGPU_PTE_MTYPE_NV10_SHIFT(MTYPE_UC))
+		fail("system_mtype_uc == 1 did not switch system leaf cleanly to MTYPE_UC");
+	if (vram_uc != vram_nc || dir_uc != dir_nc || huge_uc != huge_nc || prt_uc != prt_nc)
+		fail("system_mtype_uc mutated VRAM, directory, huge page, or PRT entry");
+
+	if (bc250_pte_from_dxgk_64k(&ctx, P64_VALID | P64_COH | P64_NX | P64_SEG(SYS_SEGMENT),
+				    K64_ADDRESS >> 12, out64, &frag) != 0 ||
+	    frag != BC250_PTE_LARGE_PAGE_FRAG)
+		fail("system_mtype_uc 64 KB host translation failed");
+	for (i = 0; i < BC250_PTE_64K_SLOTS; i++) {
+		bc250_pte_decode(out64[i], BC250_PTE_LEAF, &f);
+		if (!f.valid || !f.system || f.mtype != MTYPE_UC || f.fragment != BC250_PTE_LARGE_PAGE_FRAG)
+			fail("system_mtype_uc 64 KB host slot did not carry MTYPE_UC");
+	}
+	printf("  4 KB & 64 KB system leaves -> MTYPE_UC; VRAM/huge/dir/PRT & BC-250 default unchanged\n");
+}
+
 int main(int argc, char **argv)
 {
 	g_verbose = argc > 1 && strcmp(argv[1], "-v") == 0;
@@ -1436,6 +1503,7 @@ int main(int argc, char **argv)
 	check_table_segment();
 	check_page64();
 	check_huge_and_page64();
+	check_system_mtype_uc();
 
 	printf("\n%s (%d failures)\n", g_failures == 0 ? "PASS" : "FAIL", g_failures);
 	return g_failures == 0 ? 0 : 1;

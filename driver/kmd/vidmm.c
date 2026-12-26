@@ -142,6 +142,12 @@ LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device)
     return InterlockedCompareExchange64(&Device->VidMmPteGen, 0, 0);
 }
 
+BOOLEAN VidMmSystemMtypeUc(_In_ const BC250_DEVICE* Device)
+{
+    if (Device == NULL || Device->VidMm == NULL) return FALSE;
+    return Device->VidMm->Pte.system_mtype_uc != 0u ? TRUE : FALSE;
+}
+
 // dxgmms2 numbers the levels from the leaf: level 0 names pages, everything above names a lower table
 // (bc250_pte.h question 3; the GPU virtual address page of the WDK documentation), or with LargePage the memory
 // of the lower level's range. Both encoders give the level to bc250_pte_from_dxgk_level as VidMm sent it.
@@ -263,6 +269,12 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
         : Bc250VidMmSystemLimit(0, VidMmSystemLimit());
     // 64 KiB host pages need no layout: a host page arrives as its own physical address (bc250_pte.h).
     if (Device->SystemPages64K) vm->Pte.system_64k = 1;
+    // GFX11+ (e.g. Phoenix GC 11.0.1): Linux gmc_v11_0_get_vm_pte() defaults VM pages to MTYPE_NC
+    // and selects MTYPE_UC for COHERENT/UNCACHED/GL2_BYPASS BOs. Because WDDM DXGK_PTE carries no
+    // per-BO MTYPE bits, mark system/GTT leaves MTYPE_UC so GTT host-coherent / GL2_BYPASS BOs
+    // (e.g. gang_sem_bo) bypass GL2 cleanly while Segment 1 VRAM retains MTYPE_NC (BC-250 stays 0).
+    if (Device->Profile != NULL && Device->Profile->GcVersion >= BC250_IP_VERSION(11, 0, 0))
+        vm->Pte.system_mtype_uc = 1u;
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
     if (PhoenixKmdIsLiveWddm(Device)) {
         vm->Write = Device->VramWriteEnabled;

@@ -5441,10 +5441,10 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
     GuardStartSubStep(Device, L"gpu-va-layout");
     // A carve-out with no room above its first 1 GiB physical boundary gets the 2 MiB layout when
     // LargePagesSmallCarveout asks for it, else no large pages. It does not get a failed start.
-    // On Phoenix live WDDM (256/512 MiB window aligned on 2 MiB), default to the 2 MiB HUGE layout
-    // while keeping LargePages=0 and LargePagesSmallCarveout=0 overrides intact.
+    // On Phoenix live WDDM, default absent Parameters\LargePagesSmallCarveout to 1 (without
+    // querying the state catalog where the key does not exist), while honoring explicit 0/1 overrides.
     WddmSettleLargePageLayout(Device,
-                              phoenixLive ? GuardReadSetting(L"LargePagesSmallCarveout", 1u)
+                              phoenixLive ? GuardLargePagesSmallCarveoutForPhoenix()
                                           : GuardLargePagesSmallCarveout());
     if ((!phoenixLive && GuardReadSetting(L"EnableGpuVa",0)!=1) ||
         !WddmMemoryLayout(Device,&segmentOffset,&segmentLength,&tableOffset,&tableLength)) {
@@ -5483,15 +5483,11 @@ NTSTATUS WddmStart(_Inout_ BC250_DEVICE* Device)
         // Two Parameters DWORD switches (guard.c, only value 1 enables): SystemPages64K enables the caps and
         // translation without changing allocation sizes; SystemSizes64K (honoured only when SystemPages64K == 1)
         // also sizes and aligns eligible aperture allocations to 64 KiB (WddmCreateAdmit).
-        // Keep SystemPages64K defaulted to 0 on Phoenix live WDDM for Wave 1 because
-        // VidMmCopyTablesBytesCpu and VidMmWriteTablesFromSysCpu clear Table64K bits on
-        // Segment 3 relocations and restores.
-        const ULONG pages64k = phoenixLive
-            ? ((GuardReadSetting(L"SystemPages64K", 0u) == 1u) ? 1u : 0u)
-            : GuardSystemPages64K();
-        const ULONG sizes64k = phoenixLive
-            ? ((GuardReadSetting(L"SystemSizes64K", 0u) == 1u) ? 1u : 0u)
-            : GuardSystemSizes64K();
+        // Keep SystemPages64K off on Phoenix live WDDM because VidMmCopyTablesBytesCpu and
+        // VidMmWriteTablesFromSysCpu clear Table64K bits on Segment 3 relocations and restores.
+        // SystemPages64K / SystemSizes64K live under Parameters (not the state catalog).
+        const ULONG pages64k = phoenixLive ? 0u : GuardSystemPages64K();
+        const ULONG sizes64k = phoenixLive ? 0u : GuardSystemSizes64K();
         Device->SystemPages64K=(BOOLEAN)(pages64k!=0);
         Device->SystemSizes64K=(BOOLEAN)(pages64k!=0 && sizes64k!=0);
         if (pages64k) {
@@ -6945,6 +6941,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                                             scratch, QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
             ExFreePoolWithTag(scratch, BC250_TAG);
             if (phxRc != BC250_PHX_CAPS_OK) { status = STATUS_DEVICE_DATA_ERROR; break; }
+            VramPatchCaps(device, QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES);
             status = STATUS_SUCCESS;
         } else {
             status = STATUS_NOT_SUPPORTED;

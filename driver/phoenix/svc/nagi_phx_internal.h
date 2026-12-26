@@ -198,6 +198,7 @@ struct NagiPhxAdapter {
     NagiPhxIhRingMeta      ih_meta[NAGI_PHX_MAX_IH_RINGS];
     NagiPhxIbSlot          ib_slots[NAGI_PHX_MAX_IB_SLOTS];
     NagiPhxFenceSlot       fence_slots[NAGI_PHX_MAX_FENCE_SLOTS];
+    uint32_t               active_fence_slots;
     NagiPhxSdmaCopyProof   sdma_copy_proof;
     uint32_t               resource_owner_gen;
     uint32_t               live_resources;
@@ -448,8 +449,10 @@ void            nagi_phx_scope_spinlock_leave(NagiPhxAdapter *adapter);
 uint32_t        nagi_phx_scope_spinlock_depth(const NagiPhxAdapter *adapter);
 bool            nagi_phx_scope_account_dispatch_stall(uint32_t usecs);
 
-/* Direct per-adapter pool allocation & workitem lifecycle (zero global scope dependency). */
+/* Direct per-adapter pool allocation, mutex & workitem lifecycle (zero global scope dependency). */
 void           *nagi_phx_alloc_for(NagiPhxAdapter *adapter, size_t size, const char *sym);
+void            nagi_phx_mutex_lock_for(NagiPhxAdapter *adapter, struct mutex *lock);
+void            nagi_phx_mutex_unlock_for(NagiPhxAdapter *adapter, struct mutex *lock);
 void            nagi_phx_drain_all_works(NagiPhxAdapter *adapter);
 void            nagi_phx_reopen_works(NagiPhxAdapter *adapter);
 

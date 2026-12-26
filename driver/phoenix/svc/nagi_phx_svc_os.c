@@ -334,9 +334,8 @@ void mutex_init(struct mutex *lock)
     }
 }
 
-void mutex_lock(struct mutex *lock)
+void nagi_phx_mutex_lock_for(NagiPhxAdapter *a, struct mutex *lock)
 {
-    NagiPhxAdapter *a = nagi_phx_scope_current();
     bool irql_ok = (nagi_phx_require_irql(a, "mutex_lock", NAGI_PHX_IRQL_PASSIVE) == NAGI_PHX_OK);
     if (!lock) {
         (void)nagi_phx_record_trap(a, "mutex_lock", NAGI_PHX_ERR_INVALID);
@@ -364,13 +363,22 @@ void mutex_lock(struct mutex *lock)
     }
 }
 
-void mutex_unlock(struct mutex *lock)
+void nagi_phx_mutex_unlock_for(NagiPhxAdapter *a, struct mutex *lock)
 {
-    NagiPhxAdapter *a = nagi_phx_scope_current();
     (void)nagi_phx_require_irql(a, "mutex_unlock", NAGI_PHX_IRQL_PASSIVE);
     if (lock) {
         __atomic_store_n((uintptr_t *)&lock->w[0], 0u, __ATOMIC_RELEASE);
     }
+}
+
+void mutex_lock(struct mutex *lock)
+{
+    nagi_phx_mutex_lock_for(nagi_phx_scope_current(), lock);
+}
+
+void mutex_unlock(struct mutex *lock)
+{
+    nagi_phx_mutex_unlock_for(nagi_phx_scope_current(), lock);
 }
 
 void spin_lock_init(spinlock_t *lock)

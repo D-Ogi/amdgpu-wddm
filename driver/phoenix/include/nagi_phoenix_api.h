@@ -628,6 +628,8 @@ int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
                                     uint32_t *out_me_feat,
                                     uint32_t *out_mec_feat);
 int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
+int    nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
+int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);
 int    nagi_phx_gfx_off_control(NagiPhxAdapter *adapter, bool enable_gfxoff);

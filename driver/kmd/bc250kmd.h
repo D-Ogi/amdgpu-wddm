@@ -906,6 +906,7 @@ int GuardDesktopDxvk(void);
 // WddmSettleLargePageLayout). Every other value is 0. Not a catalog setting (guard.c says why).
 void GuardReadLargePagesSmallCarveout(_In_ PDRIVER_OBJECT DriverObject);
 ULONG GuardLargePagesSmallCarveout(void);
+ULONG GuardLargePagesSmallCarveoutForPhoenix(void);
 // SystemPages64K and SystemSizes64K (REG_DWORD under Parameters, read only in DriverEntry, both flavours,
 // absent = 0): only value 1 enables, and SystemSizes64K is honoured only when SystemPages64K == 1.
 void GuardReadSystemPages64K(_In_ PDRIVER_OBJECT DriverObject);
@@ -2011,6 +2012,7 @@ void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Contex
 #endif
 LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device);
 LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device);
+BOOLEAN VidMmSystemMtypeUc(_In_ const BC250_DEVICE* Device);
 void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root);
 BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
 BOOLEAN VidMmTranslate(_In_ const BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG Va, _Out_ ULONGLONG* Physical, _Out_ BOOLEAN* System);

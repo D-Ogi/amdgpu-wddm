@@ -144,6 +144,8 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_gfx_get_config,
     (const void *)nagi_phx_gfx_get_fw_features,
     (const void *)nagi_phx_smu_read_clocks,
+    (const void *)nagi_phx_smu_read_clocks_fast,
+    (const void *)nagi_phx_smu_set_workload_3d,
     (const void *)nagi_phx_gfx_set_power_state,
     (const void *)nagi_phx_gfx_check_readable,
     (const void *)nagi_phx_gfx_off_control,

@@ -4029,6 +4029,36 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
                "W1_SMU_READ_CLOCKS_PARTIAL_DPM_FAIL_SOFT");
         h->smu_reject_msg = 0u;
 
+        /* Wave 2: fast 2-RPC clock query (GFXCLK + FCLK only, skipping GetEnabledSmuFeatures)
+         * and SMU 13.0.4 workload_3d fail-soft checked before intentional DISPATCH IRQL traps. */
+        {
+            NagiPhxSmuClocks fast_clk;
+            uint32_t w_full_start = h->mmio_writes;
+            EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_OK, "W2_SMU_FULL_CLOCKS_BENCH");
+            uint32_t full_writes = h->mmio_writes - w_full_start;
+            uint32_t w_fast_start = h->mmio_writes;
+            EXPECT(nagi_phx_smu_read_clocks_fast(a, &fast_clk) == NAGI_PHX_OK &&
+                   fast_clk.gfxclk_mhz == 2200u &&
+                   fast_clk.fclk_mhz == 1800u &&
+                   fast_clk.dpm_enabled_mask == 0ULL &&
+                   fast_clk.valid_mask == (NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID) &&
+                   (h->mmio_writes - w_fast_start) < full_writes &&
+                   h->trap_calls == 0u,
+                   "W2_SMU_READ_CLOCKS_FAST_2RPC_EXACT");
+            EXPECT(nagi_phx_smu_read_clocks_fast(a, NULL) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_clocks_fast(NULL, &fast_clk) == NAGI_PHX_ERR_INVALID,
+                   "W2_SMU_READ_CLOCKS_FAST_NULL_REJECTED");
+        }
+        {
+            uint32_t r0 = h->mmio_reads, w0 = h->mmio_writes;
+            EXPECT(nagi_phx_smu_set_workload_3d(a, true) == NAGI_PHX_ERR_NOTSUPP &&
+                   nagi_phx_smu_set_workload_3d(a, false) == NAGI_PHX_ERR_NOTSUPP &&
+                   h->mmio_reads == r0 && h->mmio_writes == w0 && h->trap_calls == 0u,
+                   "W2_SMU_WORKLOAD_3D_SMU1304_NOTSUPP_ZERO_MMIO");
+            EXPECT(nagi_phx_smu_set_workload_3d(NULL, true) == NAGI_PHX_ERR_INVALID,
+                   "W2_SMU_WORKLOAD_3D_NULL_REJECTED");
+        }
+
         /* Invalid parameter & IRQL guard. */
         EXPECT(nagi_phx_smu_read_clocks(a, NULL) == NAGI_PHX_ERR_INVALID &&
                nagi_phx_smu_read_clocks(NULL, &clk) == NAGI_PHX_ERR_INVALID,
@@ -4036,17 +4066,23 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
         h->irql = NAGI_PHX_IRQL_DISPATCH;
         EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_ERR_IRQL,
                "W1_SMU_READ_CLOCKS_DISPATCH_REJECTED");
+        EXPECT(nagi_phx_smu_read_clocks_fast(a, &clk) == NAGI_PHX_ERR_IRQL,
+               "W2_SMU_READ_CLOCKS_FAST_DISPATCH_REJECTED");
+        EXPECT(nagi_phx_smu_set_workload_3d(a, true) == NAGI_PHX_ERR_IRQL,
+               "W2_SMU_WORKLOAD_3D_DISPATCH_REJECTED");
         h->irql = NAGI_PHX_IRQL_PASSIVE;
         h->trap_calls = 0u; /* Clear intentional IRQL trap */
     }
 
     EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "W1_STOP_OK");
 
-    /* Stopped adapter rejects SMU clock reads with zero MMIO. */
+    /* Stopped adapter rejects SMU clock reads and workload_3d with zero MMIO. */
     {
         NagiPhxSmuClocks clk;
         uint32_t r0 = h->mmio_reads, w0 = h->mmio_writes;
         EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_smu_read_clocks_fast(a, &clk) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_smu_set_workload_3d(a, true) == NAGI_PHX_ERR_NOT_READY &&
                h->mmio_reads == r0 && h->mmio_writes == w0 && clk.valid_mask == 0u,
                "W1_SMU_READ_CLOCKS_STOPPED_ZERO_MMIO");
     }

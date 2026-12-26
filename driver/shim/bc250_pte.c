@@ -301,6 +301,11 @@ static int bc250_pte_translate(const struct bc250_pte_context *ctx, enum bc250_p
 					   (dxgk_flags & BC250_DXGK_PTE_NOEXECUTE) == 0,
 					   system,
 					   (dxgk_flags & BC250_DXGK_PTE_CACHECOHERENT) != 0);
+		/* WDDM DXGK_PTE carries no per-BO MTYPE bits; on GFX11+, mark system/GTT
+		 * leaves MTYPE_UC so GTT host-coherent / GL2_BYPASS BOs bypass GL2 cleanly
+		 * while Segment 1 VRAM leaves retain MTYPE_NC. */
+		if (system && ctx->system_mtype_uc != 0)
+			flags = AMDGPU_PTE_MTYPE_NV10(flags, MTYPE_UC);
 	}
 
 	if ((dxgk_flags & BC250_DXGK_PTE_LARGEPAGE) != 0) {

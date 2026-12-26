@@ -664,6 +664,9 @@ void nagi_phx_release_ib_fence_pools(NagiPhxAdapter *a, bool respect_quarantine)
                     a->live_resources--;
                 }
                 a->completed_releases++;
+                if (__atomic_load_n(&a->active_fence_slots, __ATOMIC_RELAXED) > 0u) {
+                    (void)__atomic_sub_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
+                }
                 memset(s, 0, sizeof(*s));
             }
         }
@@ -735,6 +738,9 @@ int nagi_phx_confirm_gpu_halt(NagiPhxAdapter *adapter)
                 adapter->live_resources--;
             }
             adapter->completed_releases++;
+            if (__atomic_load_n(&adapter->active_fence_slots, __ATOMIC_RELAXED) > 0u) {
+                (void)__atomic_sub_fetch(&adapter->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
+            }
             memset(s, 0, sizeof(*s));
         }
         adapter->ops.lock_release(adapter->ops.ctx, &adapter->pool_lock, tok, true);
@@ -1052,6 +1058,7 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
                 }
             }
             __atomic_store_n(&fslot->allocated, true, __ATOMIC_RELEASE);
+            (void)__atomic_add_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
             break;
         }
     }
@@ -1084,6 +1091,9 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
         }
         if (a->live_resources > 0u) {
             a->live_resources--;
+        }
+        if (__atomic_load_n(&a->active_fence_slots, __ATOMIC_RELAXED) > 0u) {
+            (void)__atomic_sub_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
         }
         memset(fslot, 0, sizeof(*fslot));
         a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
@@ -1153,6 +1163,11 @@ bool amdgpu_fence_process(struct amdgpu_ring *ring)
         uint64_t comm_wptr = __atomic_load_n(&a->ring_committed_wptr[ring->idx], __ATOMIC_ACQUIRE);
         (void)nagi_phx_refresh_drained_wptr(a, ring, comm_wptr, true);
     }
+    /* Fast path for WDDM direct queue submits (nagi_phx_queue_submit_ibs_ex allocates zero
+     * dma_fence slots): avoid DIRQL raise, pool_lock, and 32-slot scan on every EOP/SDMA IRQ. */
+    if (__atomic_load_n(&a->active_fence_slots, __ATOMIC_ACQUIRE) == 0u) {
+        return false;
+    }
     from_irq = (a->in_irq_dispatch_ring == (ring->idx + 1u)) ||
                (nagi_phx_current_irql(a) >= NAGI_PHX_IRQL_DISPATCH);
 
@@ -1201,6 +1216,9 @@ bool amdgpu_fence_process(struct amdgpu_ring *ring)
                     a->live_resources--;
                 }
                 a->completed_releases++;
+                if (__atomic_load_n(&a->active_fence_slots, __ATOMIC_RELAXED) > 0u) {
+                    (void)__atomic_sub_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
+                }
                 memset(s, 0, sizeof(*s));
             }
             advanced = true;
@@ -1327,6 +1345,9 @@ void dma_fence_put(struct dma_fence *fence)
                     a->live_resources--;
                 }
                 a->completed_releases++;
+                if (__atomic_load_n(&a->active_fence_slots, __ATOMIC_RELAXED) > 0u) {
+                    (void)__atomic_sub_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
+                }
                 memset(slot, 0, sizeof(*slot));
             } else {
                 /* Unhalted timeout: quarantine fence slot, ALL active WB slots, and ring BO! */
@@ -2209,12 +2230,9 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         }
     }
 
-    rc = nagi_phx_scope_enter(adapter);
-    if (rc != NAGI_PHX_OK) {
-        return rc;
-    }
-
-    /* serialize per-ring producer across alloc -> emit -> sync_seq -> commit!
+    /* Hot path: every ring emitter and commit helper takes ring->adev directly with zero
+     * thread-scope dependency, so serialize directly via nagi_phx_mutex_lock_for without
+     * entering the 64-slot thread scope table.
      * Exact required order:
      * 1. Snapshot prev_seq = ring->fence_drv.sync_seq (last_committed_seq).
      * 2. Call amdgpu_ring_alloc(ring, ndw) FIRST (0-dword drift on alloc failure!).
@@ -2222,7 +2240,7 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
      *    -> VM flush (when vm_pd_addr != 0) -> MEM_SYNC (when requested or VM flush)
      *    -> (non-native only HDP flush) -> (GFX-only CNTX_CNTL) -> 1..16 IBs.
      * 4. Increment & emit new_seq = prev_seq + 1 -> commit (rolling back sync_seq + undo on pre-commit error). */
-    mutex_lock(&adapter->queue_submit_mutex[queue_type]);
+    nagi_phx_mutex_lock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
     {
         uint32_t prev_seq = __atomic_load_n(&ring->fence_drv.sync_seq, __ATOMIC_ACQUIRE);
         bool native_apu = (adapter->inv.is_apu && !adapter->inv.is_passthrough);
@@ -2259,8 +2277,7 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         }
         rc = amdgpu_ring_alloc(ring, ndw);
         if (rc != 0) {
-            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
-            nagi_phx_scope_leave(adapter);
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
             return (rc == -ENOSPC) ? NAGI_PHX_ERR_NOSPC : rc;
         }
 
@@ -2315,8 +2332,7 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             amdgpu_ring_undo(ring);
-            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
-            nagi_phx_scope_leave(adapter);
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
             return nagi_phx_first_or_last_error(adapter);
         }
 
@@ -2327,8 +2343,7 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
         if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             amdgpu_ring_undo(ring);
-            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
-            nagi_phx_scope_leave(adapter);
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
             return nagi_phx_first_or_last_error(adapter);
         }
 
@@ -2353,16 +2368,14 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
                 nagi_phx_quarantine_tracked_bo(adapter, ring->ring_obj);
             }
             nagi_phx_sync_journal_quarantine(adapter);
-            mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
-            nagi_phx_scope_leave(adapter);
+            nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
             return nagi_phx_first_or_last_error(adapter);
         }
     }
-    mutex_unlock(&adapter->queue_submit_mutex[queue_type]);
+    nagi_phx_mutex_unlock_for(adapter, &adapter->queue_submit_mutex[queue_type]);
     if (out_fence_seq) {
         *out_fence_seq = seq;
     }
-    nagi_phx_scope_leave(adapter);
     return NAGI_PHX_OK;
 }
 

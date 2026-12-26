@@ -434,6 +434,24 @@ static void small_carveout_cases(void)
   WddmSettleLargePageLayout(&d,0);
   CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_NONE && !d.LargePages);
  }
+ /* Full 3 GiB Phoenix carve-out (0x3E0000000..0x4A0000000, top_res=2 MiB): GIANT layout succeeds
+  * automatically at 0x400000000 (+512 MiB) with 2558 MiB Segment 1 (1 GiB GIANT + 2 MiB HUGE)
+  * and 64 MiB Segment 3 placed in the alignment gap below 0x400000000, even with SmallCarveout=0. */
+ {
+  unit(&d);
+  d.VramPhysical.QuadPart=0x3E0000000ll;d.VramMcBase=0xF400000000ull;d.Post.PhysicAddress=d.VramPhysical;
+  d.VramLength=0xC0000000ull;d.VramTopReserved=0x200000ull;d.DisplayReservationEnd=0x04000000ull;
+  log_reset();
+  d.LargePageLayout=BC250_LARGE_PAGE_LAYOUT_GIANT;d.LargePages=TRUE;
+  WddmSettleLargePageLayout(&d,0);
+  CHECK(d.LargePageLayout==BC250_LARGE_PAGE_LAYOUT_GIANT && d.LargePages);
+  CHECK(logged("1 GiB base"));
+  CHECK(WddmMemoryLayout(&d,&off,&len,&table,&tablelen));
+  CHECK((ULONGLONG)d.VramPhysical.QuadPart+off==0x400000000ull && len==0x9FE00000ull);
+  CHECK(table==0x04000000ull && tablelen==(64ull<<20) && table+tablelen<=off);
+  pte.vram_base=(ULONGLONG)d.VramPhysical.QuadPart+off;
+  CHECK(VidMmLargePageContext(&d,off,&pte)==0 && pte.large_pages==1 && pte.huge_pages_only==0);
+ }
 }
 int main(void){
  ULONG gib;

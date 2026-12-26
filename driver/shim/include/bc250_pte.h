@@ -267,6 +267,14 @@ struct bc250_pte_context {
 	 * system-segment entries. Then system_limit (CPU RAM ceiling) is skipped and dma_addr_bits
 	 * bounds system offsets; zero preserves system_limit checks unchanged. */
 	u32 dma_remapped;
+
+	/* Nonzero on GFX11+ (e.g. Phoenix GC 11.0.1) to encode system/GTT VM leaf PTEs with
+	 * MTYPE_UC. Linux v7.3 gmc_v11_0_get_vm_pte() defaults VM mappings to MTYPE_NC and
+	 * selects MTYPE_UC for COHERENT/UNCACHED/GL2_BYPASS BOs; because WDDM DXGK_PTE carries
+	 * no per-BO MTYPE bits, setting MTYPE_UC on system != 0 leaves lets GTT-resident
+	 * host-coherent / GL2_BYPASS BOs (such as gang_sem_bo) bypass GL2 cleanly on GFX11
+	 * without hurting Segment 1 VRAM caching. Zero preserves BC-250 (gfx1013) bit-for-bit. */
+	u32 system_mtype_uc;
 };
 
 /* Every field of an AMD entry, for the inverse direction. */
