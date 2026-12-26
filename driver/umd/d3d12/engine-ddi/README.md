@@ -224,7 +224,8 @@ Nothing waits on the CPU: both phases read the queues' state words and fences at
 - `create_engine_queue` and `destroy_engine_queue`: the shell creates the context first, and the engine binds its
   VkQueue to it through the engine's BindQueue service. engine-ddi adds a retirement fence per queue.
 - `execute_command_lists`: synchronous. Everything is on the bound context on return.
-- `resource_allocation`: gives Present the runtime allocation behind a committed back buffer.
+- `present_allocation`: gives Present the runtime allocation of a linear surface that this device made. For the
+  destination of a copy it is `present_destination_allocation`.
 - `object_allocation`: gives MakeResident and Evict the allocation behind a heap or resource (a placed one: its
   heap's). Descriptor and query heaps are engine-internal and always resident (S_FALSE), and a reserved resource
   has no memory of its own (S_FALSE).

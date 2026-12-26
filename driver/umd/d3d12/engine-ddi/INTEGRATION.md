@@ -893,7 +893,7 @@ What `allocate_memory(shell, request, memory)` must deliver on S_OK, in the 48-b
 | `memory` | one whole `VkDeviceMemory` on the engine's VkDevice (`GetVulkanHandles`): the shell's import of the runtime allocation. Allocated with `VkMemoryAllocateFlagsInfo::flags` = `VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT` always. No `VkMemoryDedicatedAllocateInfo`, even for `kMemoryDedicated`. Not mapped by the shell while engine-ddi holds it |
 | `byte_size` | its `VkMemoryAllocateInfo::allocationSize`, at least `request->byte_size` |
 | `memory_type_index` | a type the engine would pick for this heap (below) |
-| `allocation` | the kernel allocation (`pfnAllocateCb_0022`), non-zero. `resource_allocation` and CheckResourceAllocationHandle return it |
+| `allocation` | the kernel allocation (`pfnAllocateCb_0022`), non-zero. CheckResourceAllocationHandle returns it |
 | `gpu_va` | the GPU virtual address of the completed mapping, non-zero and a multiple of `request->alignment` |
 | `reserved` | 0 |
 | `cookie` | the shell's, passed back in `free_memory` |

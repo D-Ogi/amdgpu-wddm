@@ -1,7 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // engine-ddi: heaps and resources (D59-D61, D57-D58, D74, D75, D84, D0, D1), reserved resources (the creation;
-// their tile slots are in tiles.cpp), resource_allocation, object_allocation, and the list slots that move data
+// their tile slots are in tiles.cpp), present_allocation, object_allocation, and the list slots that move data
 // between resources (L10, L13, L17).
 #include "internal.h"
 #include "markers.h"
@@ -4926,20 +4926,6 @@ HRESULT adopt_memory(DeviceContext* c, const AdoptRequest& request, ImportedMemo
     return S_OK;
 }
 
-HRESULT resource_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, D3DKMT_HANDLE* allocation,
-                            uint64_t* offset) noexcept {
-    if (!c || !allocation || !offset) return E_INVALIDARG;
-    *allocation = 0;
-    *offset = 0;
-    auto* r = record_of<ResourceRecord>(hres.pDrvPrivate, Tag::Resource, c);
-    if (!r || c->mode != MemoryMode::RuntimeBacked || r->kind != ResourceKind::Committed || !r->backing ||
-        !r->backing->imported)
-        return E_INVALIDARG;
-    *allocation = r->backing->memory.allocation;
-    *offset = r->offset;
-    return S_OK;
-}
-
 // One rule, two admitted kinds. `opened` is the destination form: see engine-ddi.h for why the two questions
 // must not share an answer.
 HRESULT linear_surface_allocation(DeviceContext* c, D3D12DDI_HRESOURCE hres, bool opened,
@@ -5405,8 +5391,6 @@ HRESULT present_destination_format(DeviceContext* c, D3D12DDI_HRESOURCE hres, ui
 uint64_t present_copies() noexcept { return present_copy_count.load(std::memory_order_relaxed); }
 uint64_t present_copy_surfaces() noexcept { return present_copy_surface_count.load(std::memory_order_relaxed); }
 uint64_t present_copy_reuses() noexcept { return present_copy_reuse_count.load(std::memory_order_relaxed); }
-uint64_t present_copy_refusals() noexcept { return present_copy_refusal_count.load(std::memory_order_relaxed); }
-uint64_t present_copy_kept() noexcept { return present_copy_kept_count.load(std::memory_order_relaxed); }
 
 uint64_t shared_surface_retries() noexcept { return shared_retries.load(std::memory_order_relaxed); }
 

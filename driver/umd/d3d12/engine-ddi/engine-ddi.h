@@ -785,7 +785,7 @@ HRESULT fill_device_core(D3D12DDI_DEVICE_FUNCS_CORE_0088* table, SIZE_T table_si
 // Fills all 70 command-list slots for one uTableNum: 0 (kGraphicsListTable) is the graphics table, 1
 // (kComputeListTable) the compute table. Graphics-only slots in the compute table report E_INVALIDARG through
 // report_list_error. pfnPresent gets a fail-safe entry; the shell overrides it with its own Present, which calls
-// resource_allocation.
+// present_allocation, present_destination_allocation and present_copy_allocation.
 HRESULT fill_command_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, SIZE_T table_size, uint32_t table_index,
                           const FillInfo* info) noexcept;
 // Sets L68 pfnBarrier of a table fill_command_list filled to the 0088 entry, the one of DDI builds 92 and 93
@@ -898,10 +898,6 @@ HRESULT update_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE resource, UI
 HRESULT copy_tile_mappings(EngineQueue* queue, D3D12DDI_HRESOURCE dst, const D3D12DDI_TILED_RESOURCE_COORDINATE* dst_start,
                            D3D12DDI_HRESOURCE src, const D3D12DDI_TILED_RESOURCE_COORDINATE* src_start,
                            const D3D12DDI_TILE_REGION_SIZE* size, D3D12DDI_TILE_MAPPING_FLAGS flags) noexcept;
-// Present (the DXGI table is the shell's): the runtime allocation behind a resource. The resource must have
-// been created in RuntimeBacked mode as a committed resource (a dedicated allocation), or the call fails.
-HRESULT resource_allocation(DeviceContext* context, D3D12DDI_HRESOURCE resource, D3DKMT_HANDLE* allocation,
-                            uint64_t* offset) noexcept;
 // Present, and the destroy's owner scope: the runtime allocation of a surface this device created as a linear
 // surface of its own - a linear primary or a shared create - one image from the first byte of its allocation.
 // E_INVALIDARG for any other resource, and *allocation is 0 unless S_OK. An opened shared surface is refused
@@ -969,14 +965,10 @@ HRESULT present_copy_surface_format(DeviceContext* context, D3D12DDI_HRESOURCE r
 HRESULT present_destination_format(DeviceContext* context, D3D12DDI_HRESOURCE resource, uint32_t* dxgi,
                                    uint32_t* lb7a) noexcept;
 // BD-133: how many presents this process has served by copying the source, how many copy surfaces it has created,
-// how many presents reused a surface, how many it refused because no surface was reusable and the pool, the budget
-// or the memory was exhausted, and how many surfaces it kept at a destroy because their retirement was not proven.
-// Read for a report, never for a decision.
+// and how many presents reused a surface. Read for a report, never for a decision.
 uint64_t present_copies() noexcept;
 uint64_t present_copy_surfaces() noexcept;
 uint64_t present_copy_reuses() noexcept;
-uint64_t present_copy_refusals() noexcept;
-uint64_t present_copy_kept() noexcept;
 // BD-075: how many creates this process has turned into a shared linear surface after the runtime refused the
 // ordinary allocation shape. The named risk of that retry is that it fires on an ordinary committed texture, so
 // the count is kept whatever the trace switches say and every retry also names itself through log_refusal.

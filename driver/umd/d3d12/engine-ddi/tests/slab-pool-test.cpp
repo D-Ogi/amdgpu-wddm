@@ -20,7 +20,7 @@
 //        decrementing resident_children cleanly;
 //      - OfferResources (object_offer_allocation) returns S_FALSE for slab children and S_OK for dedicated;
 //      - D91 object_debug_allocation_info returns exact {allocation, offset, size} and VA subrange for both Heap
-//        and Resource; resource_allocation returns exact offset;
+//        and Resource;
 //      - CreatePlacedResource and UpdateTileMappings refuse slab-suballocated committed heaps/resources;
 //      - fallback to dedicated allocation when 16 MiB slab allocate_memory returns E_OUTOFMEMORY;
 //      - destroy_device_context drains cached empty slabs and zero buffer cleanly to live_objects == 0;
@@ -889,7 +889,7 @@ void test_end_to_end_and_residency() {
     if (!r1.slab_alloc || !r2.slab_alloc || !r3.slab_alloc) return;
     check(env.dev.cmd_log.copy_buffer_regions.load() == 0, "clean virgin slab allocations issue 0 GPU zero-clears");
 
-    // Verify D91 debug allocation info and resource_allocation offset.
+    // Verify D91 debug allocation info.
     ObjectDebugAllocationInfo dbg_h{}, dbg_r{};
     check(object_debug_allocation_info(env.ctx, {&h2, D3D12DDI_HT_HEAP}, &dbg_h) == S_OK &&
               dbg_h.kmt_count == 1 && dbg_h.kmt[0].offset == 65536 && dbg_h.kmt[0].size == 65536 &&
@@ -900,11 +900,6 @@ void test_end_to_end_and_residency() {
               dbg_r.kmt_count == 1 && dbg_r.kmt[0].offset == 65536 && dbg_r.kmt[0].size == 65536 &&
               dbg_r.va_count == 1 && dbg_r.va[0].start == r2.backing->memory.gpu_va + 65536,
           "D91 debug info on suballocated ResourceRecord exact");
-    D3DKMT_HANDLE res_alloc = 0;
-    uint64_t res_off = 0;
-    check(resource_allocation(env.ctx, {&r2}, &res_alloc, &res_off) == S_OK &&
-              res_alloc == r2.backing->memory.allocation && res_off == 65536,
-          "resource_allocation reports exact slab offset");
 
     // OfferResources resolver must return S_FALSE for slab children.
     D3DKMT_HANDLE offer_alloc = 99;

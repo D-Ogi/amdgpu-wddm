@@ -262,7 +262,7 @@ runs only after GPU retirement, on a DDI thread.
 | L16 | 0x080 | `pfnExecuteIndirect` | engine-ddi | P1 |
 | L17 | 0x088 | `pfnResourceBarrier` | engine-ddi | P0 |
 | L18 | 0x090 | `pfnBlt` | engine-ddi | P1 |
-| L19 | 0x098 | `pfnPresent` | shell overrides, calls resource_allocation | P0 |
+| L19 | 0x098 | `pfnPresent` | shell overrides, calls present_allocation | P0 |
 | L20 | 0x0A0 | `pfnBeginQuery` | engine-ddi | P1 |
 | L21 | 0x0A8 | `pfnEndQuery` | engine-ddi | P1 |
 | L22 | 0x0B0 | `pfnResolveQueryData` | engine-ddi | P1 |
