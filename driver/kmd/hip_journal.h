@@ -3,9 +3,10 @@
 #pragma once
 #include "../shim/include/bc250_hip_journal.h"
 
-/* Embedded in a zero-initialized WDDM context. All accesses use the journal's
- * private metadata lock. The referenced process plus monotonic cookie prevent
- * both PID reuse and context-address reuse from granting upload ownership.
+/* Embedded in a zero-initialized WDDM context. The journal lock protects metadata.
+ * Bind samples the two release-published flags before it takes the lock.
+ * The process reference and monotonic cookie prevent PID and context address
+ * reuse from granting upload ownership.
  */
 typedef struct BC250_HIP_JOURNAL_OWNER {
     LIST_ENTRY Link;
@@ -19,10 +20,33 @@ typedef struct BC250_HIP_JOURNAL_OWNER {
 NTSTATUS HipJournalOwnerCreate(BC250_HIP_JOURNAL_OWNER* Owner, PVOID Adapter, PVOID Context, PVOID RuntimeDevice);
 void HipJournalOwnerDestroy(BC250_HIP_JOURNAL_OWNER* Owner);
 NTSTATUS HipJournalEscape(PVOID Adapter, const DXGKARG_ESCAPE* Escape);
-NTSTATUS HipJournalBind(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, ULONGLONG FenceVa,
-                        ULONGLONG FenceValue, ULONG OsFence, ULONG IbBytes, ULONGLONG* Id);
-void HipJournalSubmitted(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root);
-void HipJournalComplete(ULONGLONG Id);
+NTSTATUS HipJournalBindSlow(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, ULONGLONG FenceVa,
+                            ULONGLONG FenceValue, ULONG OsFence, ULONG IbBytes, ULONGLONG* Id);
+void HipJournalSubmittedSlow(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root);
+void HipJournalCompleteSlow(ULONGLONG Id);
+
+/* Registration follows journal initialization. Only a live owner with no HIP
+ * uploads can skip validation. An unregistered owner can have a stale cookie. */
+static FORCEINLINE NTSTATUS HipJournalBind(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, ULONGLONG FenceVa,
+                                          ULONGLONG FenceValue, ULONG OsFence, ULONG IbBytes, ULONGLONG* Id)
+{
+    *Id = 0;
+    if (ReadAcquire8((const volatile CHAR*)&Owner->Registered) &&
+        !ReadAcquire8((const volatile CHAR*)&Owner->Enabled))
+        return STATUS_SUCCESS;
+    return HipJournalBindSlow(Owner, IbVa, FenceVa, FenceValue, OsFence, IbBytes, Id);
+}
+
+static FORCEINLINE void HipJournalSubmitted(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root)
+{
+    if (Id) HipJournalSubmittedSlow(Id, Seq, Vmid, Root);
+}
+
+static FORCEINLINE void HipJournalComplete(ULONGLONG Id)
+{
+    if (Id) HipJournalCompleteSlow(Id);
+}
+
 void HipJournalFailed(ULONGLONG Id, NTSTATUS Status);
 void HipJournalReset(ULONGLONG Id, BOOLEAN Replay);
 

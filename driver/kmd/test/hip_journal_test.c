@@ -82,6 +82,15 @@ static void RtlCopyMemory(void* Destination, const void* Source, SIZE_T Bytes)
 }
 static SIZE_T RtlCompareMemory(const void* A, const void* B, SIZE_T Bytes)
 { return memcmp(A, B, Bytes) == 0 ? Bytes : 0; }
+/* Count initialization probes as well as spin lock acquisitions. */
+static volatile LONG probes;
+static LONG CountProbe(volatile LONG* p, LONG value, LONG expected)
+{
+    InterlockedIncrement(&probes);
+    return InterlockedCompareExchange(p, value, expected);
+}
+#undef InterlockedCompareExchange
+#define InterlockedCompareExchange CountProbe
 #include "../hip_journal.h"
 #include "hip_journal_production.inc"
 
@@ -370,14 +379,19 @@ static void TestNonHipFastPath(void)
 {
     BC250_HIP_JOURNAL_OWNER gfxOwner;
     ULONGLONG id = 99;
-    LONG before;
+    LONG before, initial;
     Reset();
     RtlZeroMemory(&gfxOwner, sizeof(gfxOwner));
     CHECK(HipJournalOwnerCreate(&gfxOwner, (PVOID)0x100, (PVOID)0x200, (PVOID)0x300) == STATUS_SUCCESS);
     before = spinAcquires;
+    initial = probes;
     CHECK(HipJournalBind(&gfxOwner, 0x4000010000ull, 0x4000030000ull, 1, 1, 4096, &id) == STATUS_SUCCESS);
     CHECK(id == 0 && spinAcquires == before);
+    HipJournalSubmitted(id, 1, 2, 3);
+    HipJournalComplete(id);
+    CHECK(spinAcquires == before && probes == initial);
     HipJournalOwnerDestroy(&gfxOwner);
+    CHECK(probes > initial);
     before = spinAcquires;
     CHECK(HipJournalBind(&gfxOwner, 0x4000010000ull, 0x4000030000ull, 2, 2, 4096, &id) == STATUS_INVALID_DEVICE_STATE);
     CHECK(id == 0 && spinAcquires == before + 1);

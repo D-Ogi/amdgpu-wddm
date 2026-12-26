@@ -255,20 +255,13 @@ output:
     return status;
 }
 
-NTSTATUS HipJournalBind(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, ULONGLONG FenceVa,
-                        ULONGLONG FenceValue, ULONG OsFence, ULONG IbBytes, ULONGLONG* Id)
+NTSTATUS HipJournalBindSlow(const BC250_HIP_JOURNAL_OWNER* Owner, ULONGLONG IbVa, ULONGLONG FenceVa,
+                            ULONGLONG FenceValue, ULONG OsFence, ULONG IbBytes, ULONGLONG* Id)
 {
     KIRQL irql;
     ULONG i;
     NTSTATUS status = STATUS_SUCCESS;
-    *Id = 0;
     if (InterlockedCompareExchange(&g_HipInitialized, 2, 2) != 2) return STATUS_SUCCESS;
-    /* Wave 8C: non-HIP graphics contexts (Registered && !Enabled) bypass g_HipJournalLock completely.
-     * Destroyed contexts (Registered == FALSE, Cookie != 0) and HIP contexts (Enabled == TRUE) fall
-     * through to the locked path with unchanged validation and ordering. */
-    if (ReadAcquire8((const volatile CHAR*)&Owner->Registered) &&
-        !ReadAcquire8((const volatile CHAR*)&Owner->Enabled))
-        return STATUS_SUCCESS;
     KeAcquireSpinLock(&g_HipJournalLock, &irql);
     if (!Owner->Registered) {
         if (Owner->Cookie) status = STATUS_INVALID_DEVICE_STATE;
@@ -300,13 +293,12 @@ done:
     return status;
 }
 
-void HipJournalSubmitted(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root)
+void HipJournalSubmittedSlow(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root)
 {
     KIRQL irql;
     BC250_HIP_JOURNAL_SLOT* slot;
     ULONG fence = 0, pid = 0;
     BOOLEAN stamped = FALSE;
-    if (!Id) return;
     KeAcquireSpinLock(&g_HipJournalLock, &irql);
     slot = HipFindId(Id);
     if (slot && slot->State == BC250_HIP_SLOT_BOUND) {
@@ -321,11 +313,10 @@ void HipJournalSubmitted(ULONGLONG Id, ULONG Seq, ULONG Vmid, ULONGLONG Root)
     KeReleaseSpinLock(&g_HipJournalLock, irql);
     if (stamped) GuardLog("hip: batch %llu pid %lu seq %lu fence %lu vmid %lu", Id, pid, Seq, fence, Vmid);
 }
-void HipJournalComplete(ULONGLONG Id)
+void HipJournalCompleteSlow(ULONGLONG Id)
 {
     KIRQL irql;
     BC250_HIP_JOURNAL_SLOT* slot;
-    if (!Id) return;
     KeAcquireSpinLock(&g_HipJournalLock, &irql);
     slot = HipFindId(Id);
     if (slot && slot->State == BC250_HIP_SLOT_SUBMITTED) {
