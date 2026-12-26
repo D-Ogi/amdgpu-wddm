@@ -6721,6 +6721,19 @@ static NTSTATUS WddmPageTableLevelDesc(_In_ const BC250_DEVICE* Device, _In_ con
     return STATUS_SUCCESS;
 }
 
+static void WddmResolvePreStartIommuPolicy(int DmaRemappingCapable, ULONG DeviceWddmLevel,
+                                           int ExclusiveAccessImpl, int MapAperture2Impl,
+                                           BC250_IOMMU_CAPS_POLICY* OutPolicy)
+{
+#ifdef BC250_WDDM_LEVEL
+    const ULONG iommuLevel = (DeviceWddmLevel != 0u) ? DeviceWddmLevel : (ULONG)BC250_WDDM_LEVEL;
+#else
+    const ULONG iommuLevel = (DeviceWddmLevel != 0u) ? DeviceWddmLevel : BC250_WDDM_LEVEL_DEFAULT;
+#endif
+    Bc250ResolveIommuCapsPolicy(DmaRemappingCapable ? 1 : 0, iommuLevel,
+                                ExclusiveAccessImpl, MapAperture2Impl, OutPolicy);
+}
+
 static DXGKDDI_QUERYADAPTERINFO Bc250WddmQueryAdapterInfo;
 static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_QUERYADAPTERINFO* QueryAdapterInfo)
 {
@@ -6751,14 +6764,9 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         // DxgkDdiBegin/EndExclusiveAccess is implemented.
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-#ifdef BC250_WDDM_LEVEL
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
-#else
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
-#endif
-            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
-                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
-                                        &iommuPolicy);
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+                                           BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                           &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
             if (QueryAdapterInfo->pOutputData == NULL ||
                 QueryAdapterInfo->OutputDataSize < sizeof(DXGK_IOMMU_CAPS)) { status = STATUS_BUFFER_TOO_SMALL; break; }
@@ -6775,14 +6783,9 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_FRAMEBUFFERSAVESIZE:
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-#ifdef BC250_WDDM_LEVEL
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
-#else
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
-#endif
-            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
-                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
-                                        &iommuPolicy);
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+                                           BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                           &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
             if (!Bc250AdapterIndexInputValid(QueryAdapterInfo->pInputData, QueryAdapterInfo->InputDataSize)) {
                 status = STATUS_INVALID_PARAMETER;
@@ -6798,14 +6801,9 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_HARDWARERESERVEDRANGES:
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-#ifdef BC250_WDDM_LEVEL
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : (ULONG)BC250_WDDM_LEVEL;
-#else
-            const ULONG iommuLevel = (device->WddmLevel != 0u) ? device->WddmLevel : BC250_WDDM_LEVEL_DEFAULT;
-#endif
-            Bc250ResolveIommuCapsPolicy(device->DmaRemappingCapable ? 1 : 0, iommuLevel,
-                                        BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
-                                        &iommuPolicy);
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+                                           BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
+                                           &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
             if (!Bc250AdapterIndexInputValid(QueryAdapterInfo->pInputData, QueryAdapterInfo->InputDataSize)) {
                 status = STATUS_INVALID_PARAMETER;

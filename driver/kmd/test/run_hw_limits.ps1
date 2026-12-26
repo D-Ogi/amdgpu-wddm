@@ -148,6 +148,7 @@ $physXferFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmPreparePhysicalTransfer')[0]
 $physXferGuard = SliceBetween $physXferFn '    if (!Bc250PhysicalTransferAllowed(' '    bytes=Build->Transfer.TransferSize;'
 $driverCapsFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmDriverCaps')[0]
 $driverCapsIommuBlock = SliceBetween $driverCapsFn '    caps->MemoryManagementCaps.VirtualAddressingSupported = 1;' '    // Tier 1 of the cross-adapter resources'
+$preStartIommuFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmResolvePreStartIommuPolicy')[0]
 $queryInfoFn = @(Body "$repo/driver/kmd/wddm.c" 'Bc250WddmQueryAdapterInfo')[0]
 $queryInfoIommuCases = SliceBetween $queryInfoFn '    case DXGKQAITYPE_PHYSICAL_MEMORY_CAPS:' '    case DXGKQAITYPE_QUERYSEGMENT4:'
 $pagingImplFn = @(Body "$repo/driver/kmd/wddm.c" 'WddmBuildPagingBufferImpl')[0]
@@ -237,6 +238,10 @@ enum {
     MOCK_QAI_IOMMU_CAPS = 35
 };
 
+#define BC250_WDDM_LEVEL_DEFAULT 0x2900u
+$preStartIommuFn
+#undef BC250_WDDM_LEVEL_DEFAULT
+
 static NTSTATUS ProductionPreStartIommuQuery(int dmaRemappingCapable, const BC250_DEVICE_PROFILE* profile,
                                              unsigned wddmLevel, int exclusiveAccessImpl, int mapAperture2Impl,
                                              int type, const void* inData, unsigned inSize,
@@ -246,7 +251,6 @@ static NTSTATUS ProductionPreStartIommuQuery(int dmaRemappingCapable, const BC25
     struct { int Type; const void* pInputData; unsigned InputDataSize; void* pOutputData; unsigned OutputDataSize; } qBox = { type, inData, inSize, outData, outSize }, *QueryAdapterInfo = &qBox;
     NTSTATUS status = STATUS_NOT_SUPPORTED;
     (void)device->Wddm;
-    #define BC250_WDDM_LEVEL_DEFAULT 0x2900u
     #define BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED exclusiveAccessImpl
     #define BC250_WDDM_MAP_APERTURE2_IMPLEMENTED    mapAperture2Impl
     #define DXGKQAITYPE_PHYSICAL_MEMORY_CAPS MOCK_QAI_PHYSICAL_MEMORY_CAPS
@@ -261,7 +265,6 @@ static NTSTATUS ProductionPreStartIommuQuery(int dmaRemappingCapable, const BC25
 $queryInfoIommuCases
     default: status = STATUS_NOT_SUPPORTED; break;
     }
-    #undef BC250_WDDM_LEVEL_DEFAULT
     #undef BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED
     #undef BC250_WDDM_MAP_APERTURE2_IMPLEMENTED
     #undef DXGKQAITYPE_PHYSICAL_MEMORY_CAPS
