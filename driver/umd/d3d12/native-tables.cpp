@@ -611,17 +611,14 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
             if(engine_ddi::entry_stats_on()) {
                 if(number)time_list<2*Layout::version+1>(wrapped);else time_list<2*Layout::version>(wrapped);
             }
-            // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (table 0)
-            // and compute (table 1). With deferred replay enabled (or entry stats on), installs all 27 hot slots
-            // (20 pure-CPU + 6 zero-FP scoped inline/ring + RsSetViewports ring); with deferred-replay-off, installs
-            // the 26 pure-CPU + zero-FP scoped slots while keeping RsSetViewports (FP math) on EntryThunk.
+            // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (table 0:
+            // 33 hot slots) and compute (table 1: 13 compute/barrier/indirect slots). All scoped direct slots use
+            // RuntimeDomain::DirectScope (MXCSR/x87 FP-exception masking) inline and encode directly into the replay
+            // ring once promoted, so the same table serves both deferred-replay-on and deferred-replay-off cleanly.
             if((number==engine_ddi::kGraphicsListTable || number==engine_ddi::kComputeListTable) &&
                !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
                ddi_trace_mode()!=1) {
-                if(!ddi_experiment_off("deferred-replay") || engine_ddi::entry_stats_on())
-                    (void)engine_ddi::install_direct_list(&wrapped,number);
-                else
-                    (void)engine_ddi::install_direct_list_pure(&wrapped,number);
+                (void)engine_ddi::install_direct_list(&wrapped,number);
             }
             HRESULT result=S_OK;
             AcquireSRWLockExclusive(&adapter.tables_lock);

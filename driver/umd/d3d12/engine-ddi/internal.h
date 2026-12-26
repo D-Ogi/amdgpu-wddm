@@ -954,6 +954,8 @@ struct CommandPoolRecord {
     std::atomic<uint32_t> open_lists{0};        // lists between a Reset into this pool and their Close
     // Replay on, by ring: where the last Close entry of a list of this pool ends. The engine Close reaches the
     // allocator, so a reset of the pool and a Reset of a list into it wait until the worker has passed it.
+    // Fast-Path 1G: bitmask of rings with a recorded Close entry since the last ResetCommandPool (0 for inline pools).
+    std::atomic<uint32_t> closing_mask{0};
     std::atomic<uint64_t> closing[kMaxReplayRings]{};
     // BD-453: pool-owned scratch buffers for cross-adapter 64KB standard-swizzle copies. Owned by the pool rather
     // than the command list so GPU-referenced scratch buffers stay alive across ResetCommandList / DestroyCommandList
@@ -985,6 +987,9 @@ struct CommandListRecord {
     uint32_t pool_tag = 0;                      // BD-455: alloc_tag of pool while recording (copied into replay entries)
     // Deferred replay (replay.h): the ring and the position where the list's last pending entry ends, 0 if none.
     std::atomic<uint64_t> replay_tail{0};
+    // Set when an encode-side drain (Drain::Direct / Drain::Switch) cleared replay_tail without invoking
+    // policy.drained; cleared by the next ddi_drain so deferred device removals from worker replay are never missed.
+    std::atomic<bool> replay_drained_pending{false};
     // Adaptive short-list inline replay (replay.h): recording ops executed inline since the last Reset, or
     // UINT32_MAX once promoted to a replay ring for this recording session. Recording thread only.
     uint32_t replay_inline_ops = 0;
@@ -1010,6 +1015,12 @@ struct CommandListRecord {
     // BD-506: WDDM2 batched marker flags (0 when tracing is off: zero heap allocation, single branch).
     uint32_t marker_flags = 0;
     CommandListMarkers* markers = nullptr;
+    // Fast-Path 1G: interfaces queried once at create_list (after bind_list_table) and released at destroy_list
+    // (after drain_list(Destroy)). qi_cached stays false for aggregate-init harness records (ListBox), which fall
+    // back to per-call list_as<I>() with an owned reference.
+    ID3D12GraphicsCommandList6* list6 = nullptr;
+    ID3D12GraphicsCommandList7* list7 = nullptr;
+    bool qi_cached = false;
     ID3D12GraphicsCommandList* list() const noexcept { return static_cast<ID3D12GraphicsCommandList*>(h.engine); }
 };
 
@@ -1089,6 +1100,58 @@ template <class I> I* list_as(CommandListRecord* l) noexcept {
     }
     return out;
 }
+
+template <class I> struct ListInterface {
+    I* ptr = nullptr;
+    bool owned = false;
+    void release() const noexcept {
+        if (owned && ptr) ptr->Release();
+    }
+};
+
+inline ListInterface<ID3D12GraphicsCommandList6> list_as6(CommandListRecord* l) noexcept {
+    if (l->qi_cached) {
+        if (!l->list6) l->h.device->report_list(l->rt, E_NOINTERFACE);
+        return {l->list6, false};
+    }
+    auto* p = list_as<ID3D12GraphicsCommandList6>(l);
+    return {p, p != nullptr};
+}
+
+inline ListInterface<ID3D12GraphicsCommandList7> list_as7(CommandListRecord* l) noexcept {
+    if (l->qi_cached) {
+        if (!l->list7) l->h.device->report_list(l->rt, E_NOINTERFACE);
+        return {l->list7, false};
+    }
+    auto* p = list_as<ID3D12GraphicsCommandList7>(l);
+    return {p, p != nullptr};
+}
+
+// Shared barrier translation helpers (defined in resources.cpp, reused by DirectTable in graphics.cpp).
+struct BarrierRun {
+    D3D12_BARRIER_TYPE type;
+    UINT32 first;
+    UINT32 count;
+};
+inline constexpr UINT32 kBarrierGroups = 64;
+inline constexpr UINT32 kDirectSmallBarriers = 16;
+struct SmallEnhancedBarriers {
+    D3D12_GLOBAL_BARRIER globals[kDirectSmallBarriers];
+    D3D12_TEXTURE_BARRIER textures[kDirectSmallBarriers];
+    D3D12_BUFFER_BARRIER buffers[kDirectSmallBarriers];
+    BarrierRun runs[kDirectSmallBarriers];
+    UINT32 global_count = 0;
+    UINT32 texture_count = 0;
+    UINT32 buffer_count = 0;
+    UINT32 groups = 0;
+};
+bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
+                              D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global,
+                              const char** why = nullptr) noexcept;
+bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0088* ddi,
+                                       SmallEnhancedBarriers& out) noexcept;
+bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0094* ddi,
+                                       SmallEnhancedBarriers& out) noexcept;
 
 // Root signature serialization (root-signature.cpp): a DXBC container with one RTS0 part, version 1.1.
 // Single-node adapter (node 0 = bit 0): accept 0 (single-GPU default), 1 (node 0), and multi-node or all-nodes

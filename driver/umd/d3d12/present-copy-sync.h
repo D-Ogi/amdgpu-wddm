@@ -147,6 +147,7 @@ public:
         ticket_ = ticket;
         cancel_ = cancel;
         owner_ = owner;
+        ever_marked_.store(true, std::memory_order_release);
         state_.store(Pending, std::memory_order_release);
         return true;
     }
@@ -170,8 +171,10 @@ public:
     }
     State state() const noexcept { return static_cast<State>(state_.load(std::memory_order_acquire)); }
     PresentCopyTicket ticket() const noexcept { return ticket_; }
+    static bool any_marked() noexcept { return ever_marked_.load(std::memory_order_acquire); }
 
 private:
+    inline static std::atomic<bool> ever_marked_{false};
     std::atomic<uint32_t> state_{Empty};
     PresentCopyTicket ticket_{};
     PresentCopyCancel cancel_{};

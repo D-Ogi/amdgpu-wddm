@@ -94,8 +94,12 @@ void APIENTRY reset_pool(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDPOOL_0040 h) 
     // By API no list recording into the pool's allocators is open here, so the pool's pending calls end with its
     // lists' Close entries: the reset waits for the last of them on each ring, and the replay of other pools' lists
     // goes on. A list still open into this pool (an application error) keeps the drain of every ring, as before.
-    if (p->open_lists.load(std::memory_order_acquire)) drain_all(c, Drain::Pool);
-    else drain_closes(c, p->closing);
+    if (p->open_lists.load(std::memory_order_acquire)) {
+        drain_all(c, Drain::Pool);
+    } else {
+        drain_closes(c, p);
+        p->closing_mask.store(0, std::memory_order_release);
+    }
     release_pool_xa_scratch(p);
     for (ID3D12CommandAllocator* a : p->allocators) {
         if (!a) continue;
@@ -190,6 +194,13 @@ HRESULT APIENTRY create_list(D3D12DDI_HDEVICE device, const D3D12DDIARG_CREATE_C
         poison(r->h);
         return hr;
     }
+    // Fast-Path 1G: cache ID3D12GraphicsCommandList6/7 once at list creation (released in destroy_list after
+    // drain_list(Destroy)) so DispatchMesh and Barrier/ResourceBarrier avoid per-call QueryInterface + Release.
+    if (FAILED(list->QueryInterface(__uuidof(ID3D12GraphicsCommandList6), reinterpret_cast<void**>(&r->list6))))
+        r->list6 = nullptr;
+    if (FAILED(list->QueryInterface(__uuidof(ID3D12GraphicsCommandList7), reinterpret_cast<void**>(&r->list7))))
+        r->list7 = nullptr;
+    r->qi_cached = true;
     markers_on_create(r, static_cast<uint32_t>(args->CommandListFlags));
     c->live.fetch_add(1);
     return S_OK;
@@ -215,6 +226,15 @@ void APIENTRY destroy_list(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLIST h) {
     l->present_copy.release();
     l->current_pso = nullptr;
     markers_destroy(l);
+    if (l->list7) {
+        l->list7->Release();
+        l->list7 = nullptr;
+    }
+    if (l->list6) {
+        l->list6->Release();
+        l->list6 = nullptr;
+    }
+    l->qi_cached = false;
     release_engine(l->h);
     poison(l->h);
     c->live.fetch_sub(1);
@@ -277,8 +297,11 @@ void APIENTRY close_list(D3D12DDI_HCOMMANDLIST h) {
     if (tail) {
         // The list is complete: its worker need not wait for a later publish to replay it.
         wake_for(replay, tail);
-        if (auto* p = l->pool ? record_of<CommandPoolRecord>(l->pool, Tag::CommandPool, l->h.device) : nullptr)
-            p->closing[(tail >> 56) - 1].store(tail & kReplayPositionMask, std::memory_order_relaxed);
+        if (auto* p = l->pool ? record_of<CommandPoolRecord>(l->pool, Tag::CommandPool, l->h.device) : nullptr) {
+            const uint32_t ring_idx = static_cast<uint32_t>((tail >> 56) - 1);
+            p->closing[ring_idx].store(tail & kReplayPositionMask, std::memory_order_release);
+            p->closing_mask.fetch_or(uint32_t{1} << ring_idx, std::memory_order_release);
+        }
     }
     if (l->pool) leave_pool(l);
 }
@@ -299,7 +322,7 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
         c->report_list(l->rt, E_INVALIDARG);
         return;
     }
-    drain_closes(c, p->closing);                // another list's pending Close still reaches the allocator
+    drain_closes(c, p);                         // another list's pending Close still reaches the allocator
     HRESULT hr = S_OK;
     {
         PoolTagScope tag_scope(c, p->alloc_tag);
@@ -1194,11 +1217,11 @@ void APIENTRY dispatch_mesh(D3D12DDI_HCOMMANDLIST h, UINT x, UINT y, UINT z) {
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
     if (l->h.device->null_draw_ceiling) return;
 #endif
-    if (auto* l6 = list_as<ID3D12GraphicsCommandList6>(l)) {
+    if (const auto l6 = list_as6(l); l6.ptr) {
         markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*) {
-            l6->DispatchMesh(x, y, z);
-            l6->Release();
+            l6.ptr->DispatchMesh(x, y, z);
+            l6.release();
         });
     }
 }

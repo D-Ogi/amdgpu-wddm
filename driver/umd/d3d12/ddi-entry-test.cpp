@@ -734,12 +734,14 @@ int main() {
     fast_core.pfnCreateUnorderedAccessView(hfd,nullptr,cpu);
     fast_core.pfnCreateRenderTargetView(hfd,nullptr,cpu);
     fast_core.pfnCreateDepthStencilView(hfd,nullptr,cpu);
-    assert(f.fast_entered==core_fast+8 && f.fast_left==f.fast_entered && f.entered==core_full && !current);
+    fast_core.pfnResetCommandPool(hfd,{});
+    fast_core.pfnCommandRecorderSetCommandPoolAsTarget(hfd,{},{});
+    assert(f.fast_entered==core_fast+10 && f.fast_left==f.fast_entered && f.entered==core_full && !current);
     UINT support{};
     fast_core.pfnCheckFormatSupport(hfd,DXGI_FORMAT_UNKNOWN,&support);
     assert(fast_core.pfnCreateHeapAndResource(hfd,nullptr,{},{},nullptr,nullptr,{},{})==E_NOTIMPL);
     (void)fast_core.pfnGetDescriptorSizeInBytes(hfd,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    assert(f.fast_entered==core_fast+8 && f.entered==core_full+3 && f.entered==f.left && f.calls==core_calls+11);
+    assert(f.fast_entered==core_fast+10 && f.entered==core_full+3 && f.entered==f.left && f.calls==core_calls+13);
     assert(!current);
 
     // Fast-Path 1D: zero-scope direct bypass for CopyDescriptorsSimple and CopyDescriptors.

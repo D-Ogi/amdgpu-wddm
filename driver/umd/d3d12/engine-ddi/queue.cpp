@@ -548,6 +548,13 @@ HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HC
         c->report(hr);
         return hr;
     }
+    // Wave 7A / Fast-Path 1G: reap up to 8 matured deferred releases once per non-empty submitted batch (after
+    // defer_exclusive/E_PENDING and FAILED(hr), right before submit_lock).
+    if (count) {
+        if (Replay* rp = c->replay) {
+            if (rp->deferred_count.load(std::memory_order_acquire) != 0) replay_reap_deferred(rp, 8u);
+        }
+    }
     const bool has_markers = any_markers && lists_have_markers(c, count, lists);
     AcquireSRWLockExclusive(&q->submit_lock);
     if (init > q->init_waited) {

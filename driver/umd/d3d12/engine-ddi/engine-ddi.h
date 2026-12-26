@@ -689,18 +689,19 @@ uint32_t pso_detach_summary() noexcept;
 inline constexpr uint32_t kGraphicsListTable = 0u;
 inline constexpr uint32_t kComputeListTable = 1u;
 
-// install_direct_list: writes the typed direct entries over a command-list table's hot slots (27 graphics +
-// compute slots on kGraphicsListTable = 0, and 10 compute slots on kComputeListTable = 1), keeping each table
-// layout's previous entries as its typed fallback. On DDI 0114+, translates D3D12DDI_API_HCOMMANDLIST,
+// install_direct_list: writes the typed direct entries over a command-list table's hot slots (33 graphics +
+// compute slots on kGraphicsListTable = 0, and 13 compute/barrier/indirect slots on kComputeListTable = 1), keeping
+// each table layout's previous entries as its typed fallback. On DDI 0114+, translates D3D12DDI_API_HCOMMANDLIST,
 // D3D12DDI_API_HROOTSIGNATURE and D3D12DDI_API_HPIPELINESTATE via the WDK GetDriver*Handle helpers (never
 // reinterpreting a handle). A later call for the same layout and table index must find the same fallback slots
 // (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
-// Fast-Path 1D / 1F: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 6
-// zero-FP scoped direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, SetPipelineState,
-// SetDescriptorHeaps, OMSetRenderTargets: 26 slots on table 0, 10 compute slots on table 1). Leaves
-// RsSetViewports (FP arithmetic) on EntryThunk when deferred-replay-off so MXCSR exception masking stays active.
+// Fast-Path 1D / 1F / 1G: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 13
+// DirectScope-guarded direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, RsSetViewports,
+// ClearRenderTargetView, ClearDepthStencilView, ExecuteIndirect, ResourceBarrier, Barrier, SetPipelineState,
+// SetDescriptorHeaps, OMSetRenderTargets: 33 slots on table 0, 13 compute/barrier/indirect slots on table 1).
+// RsSetViewports enters RuntimeDomain::DirectScope (BD-592 MXCSR masking) without PoolTagScope.
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)

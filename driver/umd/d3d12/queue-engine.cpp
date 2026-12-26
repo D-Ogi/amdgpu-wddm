@@ -224,7 +224,7 @@ HRESULT QueueEngineRegistry::execute_concurrent(const QueueEngineSlot& slot, UIN
         return admit_hr;
     }
     bool defer = false;
-    if (ops_.present_copy && count) {
+    if (ops_.present_copy && count && PresentCopyListMark::any_marked()) {
         for (UINT i = 0; i < count; ++i) {
             PresentCopyListMark* mark = nullptr;
             if (ops_.present_copy(engine_, lists[i], &mark) == S_OK && mark &&
@@ -259,7 +259,7 @@ HRESULT QueueEngineRegistry::execute_concurrent(const QueueEngineSlot& slot, UIN
 // failed signal is returned and removes the device too: its present waits for that value and nothing else signals it.
 HRESULT QueueEngineRegistry::execute_lists(QueueEngineOwner* q, UINT count,
     const D3D12DDI_HCOMMANDLIST* lists) noexcept {
-    if (!ops_.present_copy || !count) return ops_.execute(q->engine, count, lists);
+    if (!ops_.present_copy || !count || !PresentCopyListMark::any_marked()) return ops_.execute(q->engine, count, lists);
     UINT tickets = 0;
     for (UINT i = 0; i < count; ++i) {
         PresentCopyListMark* mark = nullptr;

@@ -573,6 +573,10 @@ template <class Fn> struct DirectSecondArg;
 template <class R, class H1, class H2, class... A> struct DirectSecondArg<R(APIENTRY*)(H1, H2, A...)> {
     using type = H2;
 };
+template <class Fn> struct DirectThirdArg;
+template <class R, class H1, class H2, class H3, class... A> struct DirectThirdArg<R(APIENTRY*)(H1, H2, H3, A...)> {
+    using type = H3;
+};
 
 inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_HCOMMANDLIST h) noexcept { return h; }
 inline D3D12DDI_HROOTSIGNATURE to_driver_root_signature(D3D12DDI_HROOTSIGNATURE h) noexcept { return h; }
@@ -614,17 +618,16 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnIASetVertexBuffers, ia_set_vertex_buffers)
 
 // Graphics scoped direct slots (installed on kGraphicsListTable = 0 in BOTH install_direct_list and
-// install_direct_list_pure): run inline under lightweight RuntimeDomain::DirectScope + TLS PoolTagScope when
-// inline_budget > 0, and encode directly into the replay ring once promoted.
+// install_direct_list_pure): run inline under lightweight RuntimeDomain::DirectScope (MXCSR/x87 FP masking +
+// optional TLS PoolTagScope) when inline_budget > 0, and encode directly into the replay ring once promoted.
 #define ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(X)                                                                     \
     X(pfnDrawInstanced, draw_instanced)                                                                                \
     X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \
-    X(pfnOMSetRenderTargets, om_set_render_targets)
-
-// Graphics replay-only direct slots (installed on kGraphicsListTable = 0 when deferred replay is enabled:
-// RsSetViewports performs floating-point arithmetic requiring MXCSR exception masking on the inline path).
-#define ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(X)                                                                     \
-    X(pfnRsSetViewports, rs_set_viewports)
+    X(pfnDispatchMesh, dispatch_mesh)                                                                                  \
+    X(pfnRsSetViewports, rs_set_viewports)                                                                             \
+    X(pfnOMSetRenderTargets, om_set_render_targets)                                                                    \
+    X(pfnClearRenderTargetView, clear_rtv)                                                                             \
+    X(pfnClearDepthStencilView, clear_dsv)
 
 // Verified pure-CPU, zero-FP compute state setters (installed on both kGraphicsListTable = 0 and kComputeListTable = 1).
 #define ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(X)                                                                        \
@@ -636,16 +639,26 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnSetComputeRootShaderResourceView, set_compute_root_srv)                                                       \
     X(pfnSetComputeRootUnorderedAccessView, set_compute_root_uav)
 
-// Compute zero-FP scoped direct slots (installed on both tables in BOTH install_direct_list and
-// install_direct_list_pure).
+// Compute scoped direct slots (installed on both tables in BOTH install_direct_list and install_direct_list_pure).
 #define ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS(X)                                                                      \
     X(pfnDispatch, dispatch)                                                                                           \
+    X(pfnExecuteIndirect, execute_indirect)                                                                            \
+    X(pfnResourceBarrier, resource_barrier)                                                                            \
+    X(pfnBarrier, barrier)                                                                                             \
     X(pfnSetPipelineState, set_pipeline_state)                                                                         \
     X(pfnSetDescriptorHeaps, set_descriptor_heaps)
 
 template <class Table, uint32_t TableIndex, bool PureOnly = false> struct DirectTable {
     using Handle = typename DirectFirstArg<decltype(Table{}.pfnDispatch)>::type;
     using HeapListHandle = typename DirectFirstArg<decltype(Table{}.pfnSetDescriptorHeaps)>::type;
+    using MeshListHandle = typename DirectFirstArg<decltype(Table{}.pfnDispatchMesh)>::type;
+    using ClearRtvListHandle = typename DirectFirstArg<decltype(Table{}.pfnClearRenderTargetView)>::type;
+    using ClearDsvListHandle = typename DirectFirstArg<decltype(Table{}.pfnClearDepthStencilView)>::type;
+    using ExecIndListHandle = typename DirectFirstArg<decltype(Table{}.pfnExecuteIndirect)>::type;
+    using ExecIndSigHandle = typename DirectSecondArg<decltype(Table{}.pfnExecuteIndirect)>::type;
+    using BarrierListHandle = typename DirectFirstArg<decltype(Table{}.pfnResourceBarrier)>::type;
+    using EnhBarrierListHandle = typename DirectFirstArg<decltype(Table{}.pfnBarrier)>::type;
+    using EnhBarrierPtr = typename DirectThirdArg<decltype(Table{}.pfnBarrier)>::type;
     using RootSigHandle = typename DirectSecondArg<decltype(Table{}.pfnSetComputeRootSignature)>::type;
     using PsoHandle = typename DirectSecondArg<decltype(Table{}.pfnSetPipelineState)>::type;
     inline static Table fallback{};             // written once by install(), before any call
@@ -679,6 +692,23 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
         fallback.pfnDrawIndexedInstanced(hlist, indices, instances, first_index, base_vertex, first_instance);
     }
 
+    static void APIENTRY dispatch_mesh(MeshListHandle hlist, UINT x, UINT y, UINT z) {
+        EntryTimer timer(EntryClass::DispatchMesh);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+            if (null_draw_drop(dl)) { timer.direct(); return; }
+#endif
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList); l && l->qi_cached && l->list6) {
+                if (record_direct_scoped<true>(timer, dl, [l6 = l->list6, x, y, z](List*) {
+                        l6->DispatchMesh(x, y, z);
+                    }))
+                    return;
+            }
+        }
+        fallback.pfnDispatchMesh(hlist, x, y, z);
+    }
+
     static void APIENTRY om_set_render_targets(Handle hlist, UINT count, const D3D12DDI_CPU_DESCRIPTOR_HANDLE* rtvs,
                                                BOOL single_range, const D3D12DDI_CPU_DESCRIPTOR_HANDLE* dsv) {
         EntryTimer timer(EntryClass::OMSetRenderTargets);
@@ -698,6 +728,52 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
         fallback.pfnOMSetRenderTargets(hlist, count, rtvs, single_range, dsv);
     }
 
+    static void APIENTRY clear_rtv(ClearRtvListHandle hlist, D3D12DDI_CPU_DESCRIPTOR_HANDLE view, const FLOAT color[4],
+                                   UINT rect_count, const D3D12DDI_RECT* rects) {
+        EntryTimer timer(EntryClass::ClearRenderTargetView);
+        if (entry_direct_arm() && view.ptr && color && (!rect_count || rects)) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            const auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList);
+            if (l && l->table != kComputeListTable) {
+                const D3D12_CPU_DESCRIPTOR_HANDLE handle{view.ptr};
+                if (record_direct_scoped<true>(
+                        timer, dl,
+                        [=](List* e, const D3D12_CPU_DESCRIPTOR_HANDLE* v, const FLOAT* rgba, const D3D12DDI_RECT* r) {
+                            e->ClearRenderTargetView(*v, rgba, rect_count, r);
+                        },
+                        Snap{&handle, 1, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, FALSE}, in(color, 4), in(rects, rect_count)))
+                    return;
+            }
+        }
+        // C6387: invalid null color/rects passes through to the fallback for error reporting.
+#pragma warning(suppress : 6387)
+        fallback.pfnClearRenderTargetView(hlist, view, color, rect_count, rects);
+    }
+
+    static void APIENTRY clear_dsv(ClearDsvListHandle hlist, D3D12DDI_CPU_DESCRIPTOR_HANDLE view, UINT flags,
+                                   FLOAT depth, UINT8 stencil, UINT rect_count, const D3D12DDI_RECT* rects) {
+        EntryTimer timer(EntryClass::ClearDepthStencilView);
+        constexpr UINT known = D3D12_CLEAR_FLAG_DEPTH | D3D12_CLEAR_FLAG_STENCIL;
+        if (entry_direct_arm() && view.ptr && flags && !(flags & ~known) && (!rect_count || rects)) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            const auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList);
+            if (l && l->table != kComputeListTable) {
+                const D3D12_CPU_DESCRIPTOR_HANDLE handle{view.ptr};
+                if (record_direct_scoped<true>(
+                        timer, dl,
+                        [=](List* e, const D3D12_CPU_DESCRIPTOR_HANDLE* v, const D3D12DDI_RECT* r) {
+                            e->ClearDepthStencilView(*v, static_cast<D3D12_CLEAR_FLAGS>(flags), depth, stencil,
+                                                     rect_count, r);
+                        },
+                        Snap{&handle, 1, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, FALSE}, in(rects, rect_count)))
+                    return;
+            }
+        }
+        // C6387: invalid null rects passes through to the fallback for error reporting.
+#pragma warning(suppress : 6387)
+        fallback.pfnClearDepthStencilView(hlist, view, flags, depth, stencil, rect_count, rects);
+    }
+
     static void APIENTRY ia_set_topology(Handle hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {
         EntryTimer timer(EntryClass::IaSetTopology);
         if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), ia_set_topology_op(topology))) return;
@@ -707,8 +783,8 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
     static void APIENTRY rs_set_viewports(Handle hlist, UINT count, const D3D12DDI_VIEWPORT* viewports) {
         EntryTimer timer(EntryClass::RsSetViewports);
         if (entry_direct_arm() && viewport_count_ok(count, viewports) &&
-            record_direct(timer, to_driver_list(hlist), rs_set_viewports_op(count),
-                          in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count)))
+            record_direct_scoped<false, false>(timer, to_driver_list(hlist), rs_set_viewports_op(count),
+                                               in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count)))
             return;
         fallback.pfnRsSetViewports(hlist, count, viewports);
     }
@@ -830,6 +906,131 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
         if (entry_direct_arm() && record_direct_scoped<true>(timer, to_driver_list(hlist), dispatch_op(x, y, z)))
             return;
         fallback.pfnDispatch(hlist, x, y, z);
+    }
+
+    static void APIENTRY execute_indirect(ExecIndListHandle hlist, ExecIndSigHandle hsig, UINT max_count,
+                                          D3D12DDIARG_BUFFER_PLACEMENT arguments,
+                                          D3D12DDIARG_BUFFER_PLACEMENT count_arg) {
+        EntryTimer timer(EntryClass::ExecuteIndirect);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList)) {
+                DeviceContext* c = l->h.device;
+                auto* s = record_of<CommandSignatureRecord>(hsig.pDrvPrivate, Tag::CommandSignature, c);
+                auto* a = record_of<ResourceRecord>(arguments.BaseAddress.UMD.hResource.pDrvPrivate, Tag::Resource, c);
+                void* count_handle = count_arg.BaseAddress.UMD.hResource.pDrvPrivate;
+                auto* n = count_handle ? record_of<ResourceRecord>(count_handle, Tag::Resource, c) : nullptr;
+                if (s && a && (!count_handle || n)) {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+                    if (null_draw_drop(dl)) { timer.direct(); return; }
+#endif
+                    auto* signature = static_cast<ID3D12CommandSignature*>(s->h.engine);
+                    auto* argument_buffer = static_cast<ID3D12Resource*>(a->h.engine);
+                    const UINT64 argument_offset = arguments.BaseAddress.UMD.Offset;
+                    ID3D12Resource* count_buffer = n ? static_cast<ID3D12Resource*>(n->h.engine) : nullptr;
+                    const UINT64 count_offset = n ? count_arg.BaseAddress.UMD.Offset : 0;
+                    if (record_direct_scoped<true>(timer, dl, [=](List* e) {
+                            e->ExecuteIndirect(signature, max_count, argument_buffer, argument_offset, count_buffer,
+                                               count_offset);
+                        }))
+                        return;
+                }
+            }
+        }
+        fallback.pfnExecuteIndirect(hlist, hsig, max_count, arguments, count_arg);
+    }
+
+    static void APIENTRY resource_barrier(BarrierListHandle hlist, UINT count,
+                                          const D3D12DDIARG_RESOURCE_BARRIER_0022* ddi) {
+        EntryTimer timer(EntryClass::ResourceBarrier);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList);
+                l && l->recording && l->h.device->direct.load(std::memory_order_acquire)) {
+                if (!count) {
+                    timer.direct();
+                    return;
+                }
+                if (ddi && count <= 64u && !l->marker_flags) {
+                    D3D12_RESOURCE_BARRIER out[64];
+                    UINT out_count = 0;
+                    bool fast_ok = true;
+                    for (UINT i = 0; i < count; ++i) {
+                        D3D12_RESOURCE_BARRIER a{};
+                        bool skip = false, is_ranged = false;
+                        if (!translate_legacy_barrier(l, ddi[i], a, skip, is_ranged) || is_ranged) {
+                            fast_ok = false;
+                            break;
+                        }
+                        if (!skip) out[out_count++] = a;
+                    }
+                    if (fast_ok) {
+                        if (!out_count) {
+                            timer.direct();
+                            return;
+                        }
+                        if (record_direct_scoped<true>(
+                                timer, dl,
+                                [=](List* e, const D3D12_RESOURCE_BARRIER* b) { e->ResourceBarrier(out_count, b); },
+                                in(out, out_count)))
+                            return;
+                    }
+                }
+            }
+        }
+        // C6387: count == 0 or invalid null ddi passes through to the fallback for error reporting.
+#pragma warning(suppress : 6387)
+        fallback.pfnResourceBarrier(hlist, count, ddi);
+    }
+
+    static void APIENTRY barrier(EnhBarrierListHandle hlist, UINT32 count, EnhBarrierPtr ddi) {
+        EntryTimer timer(EntryClass::Barrier);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList);
+                l && l->recording && l->h.device->direct.load(std::memory_order_acquire)) {
+                if (!count) {
+                    timer.direct();
+                    return;
+                }
+                if (ddi && count <= kDirectSmallBarriers && !l->marker_flags && l->qi_cached && l->list7) {
+                    SmallEnhancedBarriers sb{};
+                    if (translate_enhanced_barriers_small(l, count, ddi, sb)) {
+                        ID3D12GraphicsCommandList7* l7 = l->list7;
+                        const UINT32 groups = sb.groups;
+                        if (record_direct_scoped<true>(
+                                timer, dl,
+                                [=](List*, const BarrierRun* r, const D3D12_GLOBAL_BARRIER* g,
+                                    const D3D12_TEXTURE_BARRIER* t, const D3D12_BUFFER_BARRIER* f) {
+                                    D3D12_BARRIER_GROUP group[kDirectSmallBarriers];
+                                    for (UINT32 k = 0; k < groups; ++k) {
+                                        const BarrierRun& one = r[k];
+                                        group[k].Type = one.type;
+                                        group[k].NumBarriers = one.count;
+                                        switch (one.type) {
+                                        case D3D12_BARRIER_TYPE_GLOBAL:
+                                            group[k].pGlobalBarriers = g + one.first;
+                                            break;
+                                        case D3D12_BARRIER_TYPE_TEXTURE:
+                                            group[k].pTextureBarriers = t + one.first;
+                                            break;
+                                        default:
+                                            group[k].pBufferBarriers = f + one.first;
+                                            break;
+                                        }
+                                    }
+                                    l7->Barrier(groups, group);
+                                },
+                                in(sb.runs, sb.groups), in(sb.globals, sb.global_count),
+                                in(sb.textures, sb.texture_count), in(sb.buffers, sb.buffer_count)))
+                            return;
+                    }
+                }
+            }
+        }
+        // C6387: count == 0 or invalid null ddi passes through to the fallback for error reporting.
+#pragma warning(suppress : 6387)
+        fallback.pfnBarrier(hlist, count, ddi);
     }
 
     static void APIENTRY set_pipeline_state(Handle hlist, PsoHandle hpso) {
@@ -957,7 +1158,6 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
         if constexpr (TableIndex == kGraphicsListTable) {
             ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
             ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(ENGINE_DDI_DIRECT_CHECK)
-            if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_CHECK) }
         }
         ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
         ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS(ENGINE_DDI_DIRECT_CHECK)
@@ -967,7 +1167,6 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
             if constexpr (TableIndex == kGraphicsListTable) {
                 ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
                 ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(ENGINE_DDI_DIRECT_KEEP)
-                if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_KEEP) }
             }
             ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
             ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS(ENGINE_DDI_DIRECT_KEEP)
@@ -984,7 +1183,6 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
         if constexpr (TableIndex == kGraphicsListTable) {
             ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_SET)
             ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(ENGINE_DDI_DIRECT_SET)
-            if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_SET) }
         }
         ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_SET)
         ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS(ENGINE_DDI_DIRECT_SET)
@@ -994,7 +1192,6 @@ template <class Table, uint32_t TableIndex, bool PureOnly = false> struct Direct
 };
 #undef ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS
 #undef ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS
-#undef ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS
 #undef ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS
 #undef ENGINE_DDI_DIRECT_COMPUTE_SCOPED_SLOTS
 } // namespace

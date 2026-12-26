@@ -543,6 +543,7 @@ void drain_list_impl(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
     uint64_t ticks = 0;
     if (tail) {
         waited = wait_until(rp->rings[(tail >> 56) - 1], tail & kReplayPositionMask, kind, &ticks);
+        if (!ddi_drain(kind)) l->replay_drained_pending.store(true, std::memory_order_release);
         l->replay_tail.store(0, std::memory_order_release);
     }
     count_drain(rp, kind, waited, ticks);
@@ -745,10 +746,14 @@ void replay_snapshot(ReplayRing* r, const Snap& snap, D3D12_CPU_DESCRIPTOR_HANDL
 
 void replay_drain_list(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
     drain_list_impl(rp, l, kind);
-    if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
-    // Wave 7A: cap per-list reaping during ECL so destroy bursts never stall a mid-frame ExecuteCommandLists
-    // (present_frame, drain_all, and teardown reap unbounded).
-    replay_reap_deferred(rp, kind == Drain::Ecl ? 8u : 0u);
+    if (ddi_drain(kind)) {
+        l->replay_drained_pending.store(false, std::memory_order_release);
+        rp->policy.drained(rp->policy.shell);
+    }
+    // Wave 7A / Fast-Path 1G: non-ECL drains reap unbounded here; ExecuteCommandLists reaps once per non-empty
+    // submitted batch (budget 8) in queue.cpp right before submit_lock, so multi-list and E_PENDING-retried batches
+    // never reap more than 8 deferred releases.
+    if (kind != Drain::Ecl) replay_reap_deferred(rp, 0u);
     // Keep the failed Close for every consumer. The consumer reports on its current API target and refuses
     // submission/reset; destroying the list needs no callback because the runtime's list is going away.
     if (FAILED(l->close_hr.load(std::memory_order_relaxed))) {
@@ -776,13 +781,18 @@ void replay_drain_list(Replay* rp, CommandListRecord* l, Drain kind) noexcept {
 }
 
 // Positions above a ring's published end are from a replay turned off since (set_replay_policy): nothing to wait for.
-void replay_drain_closes(Replay* rp, const std::atomic<uint64_t>* closing) noexcept {
+void replay_drain_closes(Replay* rp, const std::atomic<uint64_t>* closing, uint32_t mask) noexcept {
     const uint32_t n = rp->count.load(std::memory_order_acquire);
+    uint32_t pending_mask = mask;
     bool pending = false, waited = false;
     uint64_t ticks = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        const uint64_t target = closing[i].load(std::memory_order_relaxed);
-        ReplayRing* r = rp->rings[i];
+    while (pending_mask) {
+        unsigned long bit = 0;
+        _BitScanForward(&bit, pending_mask);
+        pending_mask &= pending_mask - 1;
+        if (bit >= n) break;
+        const uint64_t target = closing[bit].load(std::memory_order_acquire);
+        ReplayRing* r = rp->rings[bit];
         if (!target || r->done.load(std::memory_order_acquire) >= target ||
             target > r->published.load(std::memory_order_acquire))
             continue;
@@ -812,9 +822,10 @@ void replay_drain_all(Replay* rp, Drain kind) noexcept {
     }
     count_drain(rp, kind, waited, ticks);
     if (ddi_drain(kind)) rp->policy.drained(rp->policy.shell);
-    // Wave 7A: cap per-list reaping during ECL so destroy bursts never stall a mid-frame ExecuteCommandLists
-    // (present_frame, drain_all, and teardown reap unbounded).
-    replay_reap_deferred(rp, kind == Drain::Ecl ? 8u : 0u);
+    // Wave 7A / Fast-Path 1G: non-ECL drains reap unbounded here; ExecuteCommandLists reaps once per non-empty
+    // submitted batch (budget 8) in queue.cpp right before submit_lock, so multi-list and E_PENDING-retried batches
+    // never reap more than 8 deferred releases.
+    if (kind != Drain::Ecl) replay_reap_deferred(rp, 0u);
 }
 
 void replay_reap_deferred(Replay* rp, uint32_t budget) noexcept {

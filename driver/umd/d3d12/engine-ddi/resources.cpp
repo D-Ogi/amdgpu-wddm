@@ -4155,6 +4155,8 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
     return static_cast<D3D12_BARRIER_ACCESS>(static_cast<UINT>(a) & ~texture_only);
 }
 
+} // namespace
+
 // Translates one legacy DDI barrier. Returns false on invalid arguments (caller reports E_INVALIDARG).
 // Routes D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and RANGED with FLAG_0022_ALIASING to batched legacy
 // D3D12_RESOURCE_BARRIER_TYPE_ALIASING (BD-574). Sets is_ranged_global for non-aliasing RANGED barriers
@@ -4162,7 +4164,7 @@ constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a
 // emulation transition.
 bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
                               D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global,
-                              const char** why = nullptr) noexcept {
+                              const char** why) noexcept {
     auto fail = [why](const char* reason) noexcept {
         if (why) *why = reason;
         return false;
@@ -4218,6 +4220,7 @@ bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_B
     }
 }
 
+namespace {
 void log_barrier_refusal(CommandListRecord* l, const char* why, HRESULT hr, UINT index, UINT count,
                          const D3D12DDIARG_RESOURCE_BARRIER_0022* b) noexcept {
     static std::atomic<int> budget{32};
@@ -4307,8 +4310,8 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
             out.data()[out_count++] = a;
         }
     }
-    auto* l7 = list_as<ID3D12GraphicsCommandList7>(l);
-    if (!l7) return;                                    // reported as E_NOINTERFACE by list_as
+    const auto l7 = list_as7(l);
+    if (!l7.ptr) return;                                // reported as E_NOINTERFACE by list_as7
     markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList* e, const D3D12_RESOURCE_BARRIER* b, const UINT* at) {
@@ -4328,10 +4331,10 @@ void APIENTRY resource_barrier(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3
                        e->ResourceBarrier(pos - emitted, b + emitted);
                        emitted = pos;
                    }
-                   l7->Barrier(1, &group);
+                   l7.ptr->Barrier(1, &group);
                }
                if (b && out_count > emitted) e->ResourceBarrier(out_count - emitted, b + emitted);
-               l7->Release();
+               l7.release();
            },
            in(out_count ? out.data() : nullptr, out_count), in(ranged_at.data(), ranged_count));
 }
@@ -4530,19 +4533,8 @@ static_assert(offsetof(D3D12DDI_BUFFER_BARRIER_0088, SyncAfter) == offsetof(D3D1
               "buffer barrier layout");
 
 // Barriers of one type, before the heap. A call with more of a type than this allocates once for that type, as
-// resource_barrier does.
+// resource_barrier does. BarrierRun and kBarrierGroups are declared in internal.h so DirectTable shares them.
 constexpr size_t kInlineBarriers = 32;
-// Groups per engine call. The groups are rebuilt on the worker's own stack, so their number is bounded there; a
-// call with more runs than this is split into several Barrier calls in order.
-constexpr UINT32 kBarrierGroups = 64;
-
-// One run of barriers of one type in the DDI array: where its API barriers start in that type's array, and how
-// many. The group the lambda builds from it points into the entry's copy of that array.
-struct BarrierRun {
-    D3D12_BARRIER_TYPE type;
-    UINT32 first;
-    UINT32 count;
-};
 
 // The API layout of a DDI barrier layout. Everything up to VIDEO_QUEUE_COMMON, and UNDEFINED, is the API's own
 // value (kBarrierLayouts). The five DDI-only layouts above that boundary (H:10630-10635) name a layout a legacy
@@ -4782,8 +4774,8 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
         }
         }
     }
-    auto* l7 = list_as<ID3D12GraphicsCommandList7>(l);
-    if (!l7) return;                                    // reported as E_NOINTERFACE by list_as
+    const auto l7 = list_as7(l);
+    if (!l7.ptr) return;                                // reported as E_NOINTERFACE by list_as7
     markers_before_gpu_op(l);
     record(l,
            [=](ID3D12GraphicsCommandList*, const BarrierRun* r, const D3D12_GLOBAL_BARRIER* g,
@@ -4801,13 +4793,98 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
                        default: group[k].pBufferBarriers = f + one.first; break;
                        }
                    }
-                   l7->Barrier(n, group);
+                   l7.ptr->Barrier(n, group);
                    done += n;
                }
-               l7->Release();
+               l7.release();
            },
            in(table.data(), groups), in(globals.data(), global_count), in(textures.data(), texture_count),
            in(buffers.data(), buffer_count));
+}
+
+template <class Arg>
+bool translate_enhanced_barriers_small_impl(CommandListRecord* l, UINT32 count, const Arg* ddi,
+                                            SmallEnhancedBarriers& out) noexcept {
+    if (!count || count > kDirectSmallBarriers || !ddi) return false;
+    out.global_count = 0;
+    out.texture_count = 0;
+    out.buffer_count = 0;
+    out.groups = 0;
+    for (UINT32 i = 0; i < count; ++i) {
+        const Arg& b = ddi[i];
+        if (b.Type == D3D12DDI_BARRIER_TYPE_RANGED) return false;
+        D3D12_BARRIER_TYPE type{};
+        if (!api_barrier_type(b.Type, &type)) return false;
+        bool xa_tex_as_buf = false;
+        if (type == D3D12_BARRIER_TYPE_TEXTURE) {
+            auto* rec = record_of<ResourceRecord>(b.TextureBarrier.hResource.pDrvPrivate, Tag::Resource, l->h.device);
+            if (!rec) return false;
+            if (rec->xa_emulation) {
+                type = D3D12_BARRIER_TYPE_BUFFER;
+                xa_tex_as_buf = true;
+            }
+        }
+        UINT32 first = 0;
+        switch (type) {
+        case D3D12_BARRIER_TYPE_GLOBAL: {
+            first = out.global_count++;
+            D3D12_GLOBAL_BARRIER& dst = out.globals[first];
+            dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(b.GlobalBarrier.SyncBefore);
+            dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(b.GlobalBarrier.SyncAfter);
+            dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(b.GlobalBarrier.AccessBefore);
+            dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(b.GlobalBarrier.AccessAfter);
+            break;
+        }
+        case D3D12_BARRIER_TYPE_TEXTURE: {
+            const D3D12DDI_TEXTURE_BARRIER_0088& t = b.TextureBarrier;
+            first = out.texture_count++;
+            D3D12_TEXTURE_BARRIER& dst = out.textures[first];
+            dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(t.SyncBefore);
+            dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(t.SyncAfter);
+            dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(t.AccessBefore);
+            dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(t.AccessAfter);
+            dst.pResource = engine_resource(l, t.hResource);
+            std::memcpy(&dst.Subresources, &t.Subresources, sizeof(dst.Subresources));
+            dst.Flags = static_cast<D3D12_TEXTURE_BARRIER_FLAGS>(t.Flags);
+            if (!dst.pResource || !api_barrier_layout(t.LayoutBefore, &dst.LayoutBefore) ||
+                !api_barrier_layout(t.LayoutAfter, &dst.LayoutAfter))
+                return false;
+            break;
+        }
+        default: {
+            first = out.buffer_count++;
+            D3D12_BUFFER_BARRIER& dst = out.buffers[first];
+            if (xa_tex_as_buf) {
+                const D3D12DDI_TEXTURE_BARRIER_0088& t = b.TextureBarrier;
+                dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(t.SyncBefore);
+                dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(t.SyncAfter);
+                dst.AccessBefore = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessBefore));
+                dst.AccessAfter = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessAfter));
+                dst.pResource = engine_resource(l, t.hResource);
+                dst.Offset = 0;
+                dst.Size = UINT64_MAX;
+                if (!dst.pResource) return false;
+            } else {
+                const D3D12DDI_BUFFER_BARRIER_0088& f = b.BufferBarrier;
+                dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(f.SyncBefore);
+                dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(f.SyncAfter);
+                dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(f.AccessBefore);
+                dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(f.AccessAfter);
+                dst.pResource = engine_resource(l, f.hResource);
+                dst.Offset = 0;
+                dst.Size = UINT64_MAX;
+                if (!dst.pResource) return false;
+            }
+            break;
+        }
+        }
+        if (!out.groups || out.runs[out.groups - 1].type != type) {
+            out.runs[out.groups++] = BarrierRun{type, first, 1};
+        } else {
+            ++out.runs[out.groups - 1].count;
+        }
+    }
+    return true;
 }
 
 void APIENTRY barrier(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D12DDIARG_BARRIER_0088* ddi) {
@@ -4817,6 +4894,15 @@ void APIENTRY barrier_0094(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D1
     barrier_of(hlist, count, ddi);
 }
 } // namespace
+
+bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0088* ddi,
+                                       SmallEnhancedBarriers& out) noexcept {
+    return translate_enhanced_barriers_small_impl(l, count, ddi, out);
+}
+bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0094* ddi,
+                                       SmallEnhancedBarriers& out) noexcept {
+    return translate_enhanced_barriers_small_impl(l, count, ddi, out);
+}
 
 // ---- Backing lifetime -------------------------------------------------------------------------------------------
 // The backing and its release record, allocated together while the create can still fail (internal.h,

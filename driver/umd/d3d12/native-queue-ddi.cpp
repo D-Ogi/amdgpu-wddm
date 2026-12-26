@@ -58,25 +58,30 @@ void APIENTRY native_queue_destroy(D3D12DDI_HDEVICE h, D3D12DDI_HCOMMANDQUEUE qu
     if (!slot->cookie) slot->~QueueEngineSlot();
 }
 void APIENTRY native_execute(D3D12DDI_HCOMMANDQUEUE h, UINT count, const D3D12DDI_HCOMMANDLIST* lists) {
-    auto device = resolve_queue_device(h);
-    if (!device) { queue_failure(h); return; }
+    // Fast-Path 1G: QueueEngineRegistry::admit() validates slot ownership, serial, and state under lock,
+    // so calling resolve_queue_device() here would duplicate both SRWLock acquisitions on every submit.
+    auto slot = slot_of(h);
+    if (!slot || !slot->owner) { queue_failure(h); return; }
+    Device* device = slot->owner;
+    auto registry = engine_queues(*device);
+    if (!registry) { queue_failure(h); return; }
     HRESULT hr = E_PENDING;
     if (QueueDomainScope::held_exclusive(device)) {
-        hr = engine_queues(*device)->execute(*slot_of(h), count, lists);
+        hr = registry->execute(*slot, count, lists);
     } else if (QueueDomainScope::held_any(device)) {
         // Already nested inside Shared QueueDomainScope on this thread: an in-place upgrade to
         // Exclusive is impossible, so only non-borrowing concurrent execute is permitted.
         bool needs_exclusive = false;
-        hr = engine_queues(*device)->execute_concurrent(*slot_of(h), count, lists, &needs_exclusive);
+        hr = registry->execute_concurrent(*slot, count, lists, &needs_exclusive);
     } else {
         bool needs_exclusive = false;
         {
             QueueDomainScope shared(device, QueueDomainMode::Shared);
-            hr = engine_queues(*device)->execute_concurrent(*slot_of(h), count, lists, &needs_exclusive);
+            hr = registry->execute_concurrent(*slot, count, lists, &needs_exclusive);
         }
         if (needs_exclusive) {
             QueueDomainScope serial(device);
-            hr = serial.ok() ? engine_queues(*device)->execute(*slot_of(h), count, lists) : E_PENDING;
+            hr = serial.ok() ? registry->execute(*slot, count, lists) : E_PENDING;
         }
     }
     if (hr != S_OK) device->remove();

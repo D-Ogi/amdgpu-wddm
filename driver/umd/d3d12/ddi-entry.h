@@ -173,7 +173,7 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
     template<class Owner> static constexpr bool observed_slot() noexcept {
         return requires(Owner* owner,A... args) {Policy::observed(owner,binding_name(),args...);};
     }
-    template<class Owner> static R fast_denied(Owner* owner,HRESULT hr) noexcept {
+    template<class Owner> __declspec(noinline) static R fast_denied(Owner* owner,HRESULT hr) noexcept {
         static_assert(noexcept(Policy::failure(owner,hr)),"failure must not throw");
         Policy::failure(owner,hr);
         if constexpr(requires {Policy::fast_denied(owner,binding_name(),hr);}) {
@@ -220,7 +220,7 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
         }
         return full(args...);
     }
-    static R full(A... args) noexcept {
+    __declspec(noinline) static R full(A... args) noexcept {
         auto first=std::get<0>(std::tuple<A...>(args...));
         static_assert(noexcept(Policy::resolve(first)),"resolve must not throw");
         using Owner=std::remove_pointer_t<decltype(Policy::resolve(first))>;
@@ -301,7 +301,9 @@ template<class Policy> class DdiEntryTables final {
             ddi_same_name(Name::name(),"pfnCreateSampler") ||
             ddi_same_name(Name::name(),"pfnCreateUnorderedAccessView") ||
             ddi_same_name(Name::name(),"pfnCreateRenderTargetView") ||
-            ddi_same_name(Name::name(),"pfnCreateDepthStencilView");
+            ddi_same_name(Name::name(),"pfnCreateDepthStencilView") ||
+            ddi_same_name(Name::name(),"pfnResetCommandPool") ||
+            ddi_same_name(Name::name(),"pfnCommandRecorderSetCommandPoolAsTarget");
         // Pure-CPU descriptor copy slots (vkd3d-proton device.c: memcpy / NT-store only, zero WDDM/Vulkan
         // callbacks and zero FP arithmetic). Eligible for Policy::direct_call bypass when healthy and untraced.
         static constexpr bool no_scope=ddi_same_name(Name::name(),"pfnCopyDescriptors") ||
