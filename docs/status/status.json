@@ -4320,7 +4320,7 @@
       {
        "name": "pfnMakeResident",
        "function": "native_make_resident",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:195",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:228",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4333,7 +4333,7 @@
       {
        "name": "pfnEvict",
        "function": "native_evict",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:240",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:269",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4514,7 +4514,7 @@
       {
        "name": "pfnOfferResources",
        "function": "native_offer_resources",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:275",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:300",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4526,7 +4526,7 @@
       {
        "name": "pfnReclaimResources",
        "function": "native_reclaim_resources",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:280",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:305",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4671,7 +4671,7 @@
       {
        "name": "pfnGetDebugAllocationInfo",
        "function": "native_get_debug_allocation_info",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:285",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:310",
        "done": true,
        "reason": "does work",
        "applicability": {
