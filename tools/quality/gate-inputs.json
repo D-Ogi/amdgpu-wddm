@@ -10,6 +10,7 @@
     "flavour-sources"
   ],
   "release_only": [
+    "kmd-unreached",
     "driver-state-package",
     "driver-state-installer",
     "driver-state-lifecycle",
@@ -914,6 +915,13 @@
       ],
       "depends": [
         "kmd-compile"
+      ],
+      "timeout": 600
+    },
+    "kmd-unreached": {
+      "inputs": [
+        "host",
+        "blob-reader"
       ],
       "timeout": 600
     },

@@ -27,6 +27,7 @@ driver/state/amdgpu-state.bin binary
 tools/diagusb/overlay/** text eol=lf
 # A gate reads this list and a tool rewrites it: one line ending, on every machine
 tools/quality/guardlog_width_baseline.txt text eol=lf
+tools/quality/kmd_unreached_baseline.txt text eol=lf
 tools/quality/doclint_baseline.txt text eol=lf
 tools/quality/claim_shares_baseline.txt text eol=lf
 # The vendored STE linter and its licence are hash pinned in tools/quality/third_party/PROVENANCE.md

@@ -1,20 +1,21 @@
 <!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
-# Static checks of the kernel-mode driver: kmd-tidy, kmd-ism and kmd-analysis
+# Static checks of the kernel-mode driver: kmd-tidy, kmd-ism, kmd-analysis and kmd-unreached
 
-Three gates of `tools/quality/quick.ps1` read the C code of the kernel-mode driver. The three gates read the
+Four gates of `tools/quality/quick.ps1` examine the C code of the kernel-mode driver. The first three gates read the
 compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy` and `kmd-ism`
 read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of `driver/kmd/build.ps1` with
 clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands of `umd_blob.c` and `wddm.c` with
-MSVC `/analyze`.
+MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the linker dropped.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
 | `kmd-tidy` | `tools/quality/kmd_tidy.py` | clang-tidy findings of the checks in `driver/kmd/.clang-tidy` | `tools/quality/kmd_tidy_baseline.txt` |
 | `kmd-ism` | `tools/quality/kmd_ism.py` | candidates for an implicit state machine | `tools/quality/kmd_ism_baseline.txt` |
 | `kmd-analysis` | `tools/quality/msvc_analysis.py` | MSVC `/analyze` findings of `umd_blob.c` and `wddm.c` | `tools/quality/msvc_kmd_baseline.txt` |
+| `kmd-unreached` | `tools/quality/kmd_unreached.py` | functions that nothing in the driver reaches | `tools/quality/kmd_unreached_baseline.txt` |
 
-The three gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
+The four gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
 is not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
 number, so an edit above a finding does not move the finding out of its baseline line. The last column of a
 baseline line says why the code is right as it stands. A line without that column is a finding of the day that the
@@ -27,6 +28,8 @@ gate started, which nobody has examined yet.
 3. Run the detector: `python tools/quality/kmd_ism.py --database <dir>/compile_commands.json --out <report dir>`.
 4. Run the MSVC analysis: `python tools/quality/msvc_analysis.py --database <dir>/compile_commands.json --match
    "/driver/kmd/(umd_blob|wddm)\.c$" --out <report dir> --msvc-baseline tools/quality/msvc_kmd_baseline.txt`.
+5. Look for unreached functions: `python tools/quality/kmd_unreached.py --kits <kits> --out <build dir>`. This gate
+   makes its own builds and does not read the compile database of step 1.
 
 The `--jobs` option of `kmd_tidy.py` and `kmd_ism.py` sets the number of clang processes. The default is 4.
 
@@ -83,6 +86,23 @@ no message text, because the compiler translates its messages.
 `kmd-analysis-control` (`tools/quality/kmd_analysis_control.py`) adds one NULL dereference to a copy of `wddm.c`.
 The gate must refuse the copy with exactly that one new finding. If it does not, the gate cannot see a new finding
 in `wddm.c`.
+
+## Read a kmd-unreached finding
+
+The gate builds the driver as release and as lab, without inlining. The linker drops each function that no code
+reaches from `DriverEntry`. The gate reports a function when both builds drop it. A test that calls the function does
+not count, because the driver does not contain the tests.
+
+Such a function is code that no computer runs. When only a test calls it, the test checks something that the driver
+does not do. Remove the function, or call it from the driver. Then let the test call the function that the driver
+calls.
+
+Accept a function into the baseline only when a planned change needs it, and give that plan as the reason. A function
+that only a build with `-PhoenixLib` calls also needs a line, because the gate does not make that build.
+
+The gate does not judge a function that comes from a header, for example from the DML code of Linux. It prints their
+number. It cannot see a `static __inline` function without a caller, because the compiler does not write one into an
+object file.
 
 ## Positive controls of kmd-ism
 

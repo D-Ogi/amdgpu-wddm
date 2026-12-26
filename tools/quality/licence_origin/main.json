@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5795,
+  "ours": 5801,
   "mixed": 79,
   "foreign": 120
  },
@@ -22189,6 +22189,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/kmd_unreached.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/kmd_unreached_baseline.txt": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/licence_origin.py": {
    "state": "tracked",
    "class": "ours",
@@ -22515,6 +22525,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_kmd_tidy.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_kmd_unreached.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
