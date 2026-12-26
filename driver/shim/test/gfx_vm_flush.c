@@ -635,10 +635,10 @@ static void case_prepare_direct_doorbell(void)
 	check(bc250_gfx_prepare_job_vm_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
 					     AMDGPU_FENCE_FLAG_INT, TEST_ROOT, BC250_INV_ENG_GFX_RING, BC250_GFX_JOB_FLAGS_ALL,
 					     &wptr) == 0,
-	      "GFX prepare_job_vm_multi succeeds");
-	check(g_doorbells == 0, "GFX prepare_job_vm_multi makes zero shim doorbell calls");
+	      "GFX prepare_job_vm_multi_ex succeeds");
+	check(g_doorbells == 0, "GFX prepare_job_vm_multi_ex makes zero shim doorbell calls");
 	check(wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS && g_ring.wptr == RESERVATION_DWORDS,
-	      "GFX prepare_job_vm_multi returns and writes aligned wptr");
+	      "GFX prepare_job_vm_multi_ex returns and writes aligned wptr");
 
 	/* GFX elided-flush prepare: zero shim doorbell calls. */
 	ring_reset();
@@ -647,9 +647,9 @@ static void case_prepare_direct_doorbell(void)
 	g_ring.wptr_cpu_addr = (u32 *)&wb_slot;
 	check(bc250_gfx_prepare_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ,
 					  AMDGPU_FENCE_FLAG_INT, BC250_GFX_JOB_FLAGS_ALL, &wptr) == 0,
-	      "GFX prepare_job_multi succeeds");
+	      "GFX prepare_job_multi_ex succeeds");
 	check(g_doorbells == 0 && wptr == RESERVATION_DWORDS && wb_slot == RESERVATION_DWORDS,
-	      "GFX prepare_job_multi updates wptr with zero shim doorbell calls");
+	      "GFX prepare_job_multi_ex updates wptr with zero shim doorbell calls");
 
 	/* Compute prepare: zero shim doorbell calls. */
 	compute_funcs.type = AMDGPU_RING_TYPE_COMPUTE;
@@ -684,7 +684,7 @@ static void case_prepare_direct_doorbell(void)
 	      "prepare helpers refuse NULL wptr_out");
 	g_ring.use_doorbell = false;
 	check(bc250_gfx_prepare_job_multi_ex(&g_ring, &ib, 1u, TEST_VMID, TEST_FENCE_ADDR, TEST_SEQ, 0, BC250_GFX_JOB_FLAGS_ALL, &wptr) == BC250_EINVAL,
-	      "prepare_job_multi refuses ring without doorbell");
+	      "prepare_job_multi_ex refuses ring without doorbell");
 	check(g_ring.wptr == 0 && g_doorbells == 0, "failed prepare undoes wptr with zero shim doorbell calls");
 	g_ring.use_doorbell = true;
 	g_ring.wptr_cpu_addr = NULL;
