@@ -2417,6 +2417,94 @@ test_hotswap_60hz_dual_refresh_exposure(void)
     }
 }
 
+/* ============================================================================
+ * 10. OTG0 VTotal Shrink Safe Beam Window & HUBP BLANK_OFFSET_0 Patch Tests
+ * ========================================================================== */
+static void
+test_otg0_vtotal_shrink_safe_window_and_blank_offset(void)
+{
+    uint32_t vTot60Fp = 0u, vBlk60Fp = 0u, vSyn60Fp = 0u;
+    uint32_t vTot60Bp = 0u, vBlk60Bp = 0u, vSyn60Bp = 0u;
+    uint32_t vTot144 = 0u, vBlk144 = 0u, vSyn144 = 0u;
+    uint32_t minLine = 0u, maxLine = 0u, hardMax = 0u, strictWin = 0u;
+    uint32_t origBo0, patchedBo0;
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u;
+
+    /* Encode real Legion Go timings:
+     * - 60 Hz DisplayID 1.2 (front-porch extended: VSyncOffset=3799 -> VBlankEnd=97, VBlankStart=2657)
+     * - 60 Hz back-porch extended (VSyncOffset=30 -> VBlankEnd=3866, VBlankStart=6426)
+     * - 144 Hz (VSyncOffset=30 -> VBlankEnd=100, VBlankStart=2660) */
+    CHECK(Bc250PhxDcn314EncodeOtgVTiming(2560u, 6456u, 3799u, 4u, &vTot60Fp, &vBlk60Fp, &vSyn60Fp) == 1);
+    CHECK(Bc250PhxDcn314EncodeOtgVTiming(2560u, 6456u, 30u, 4u, &vTot60Bp, &vBlk60Bp, &vSyn60Bp) == 1);
+    CHECK(Bc250PhxDcn314EncodeOtgVTiming(2560u, 2690u, 30u, 4u, &vTot144, &vBlk144, &vSyn144) == 1);
+
+    /* 1. 60 Hz (front-porch extended) -> 144 Hz shrink:
+     *    Common back porch ends at min(97, 100)=97 -> safe window [6, 89), hardMax=2682. */
+    CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(vTot60Fp, vBlk60Fp, vSyn60Fp,
+                                                 vTot144, vBlk144, vSyn144,
+                                                 &minLine, &maxLine, &hardMax, &strictWin) == 1);
+    CHECK(strictWin == 1u && minLine == 6u && maxLine == 89u && hardMax == 2682u);
+
+    /* V_COUNT inside VSync (0..4), VActive (100..2659), and 60 Hz wrap-hazard (> 2689) MUST be rejected! */
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(0u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(4u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(5u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(6u, minLine, maxLine) == 1);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(50u, minLine, maxLine) == 1);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(88u, minLine, maxLine) == 1);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(89u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(100u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(2689u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(5556u, minLine, maxLine) == 0);
+    CHECK(Bc250PhxDcn314VCountInSafeWindow(6455u, minLine, maxLine) == 0);
+
+    /* 2. 60 Hz (back-porch extended) -> 144 Hz shrink:
+     *    Common back porch ends at min(3866, 100)=100 -> safe window [6, 92), hardMax=2682. */
+    CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(vTot60Bp, vBlk60Bp, vSyn60Bp,
+                                                 vTot144, vBlk144, vSyn144,
+                                                 &minLine, &maxLine, &hardMax, &strictWin) == 1);
+    CHECK(strictWin == 1u && minLine == 6u && maxLine == 92u && hardMax == 2682u);
+
+    /* 3. Symmetric 144 Hz -> 60 Hz expand: safe window [6, 89), hardMax=6448. */
+    CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(vTot144, vBlk144, vSyn144,
+                                                 vTot60Fp, vBlk60Fp, vSyn60Fp,
+                                                 &minLine, &maxLine, &hardMax, &strictWin) == 1);
+    CHECK(strictWin == 1u && minLine == 6u && maxLine == 89u && hardMax == 6448u);
+
+    /* 4. Narrow back porch fallback (VBlankEnd=12, VSyncEnd=4 -> strict window too narrow):
+     *    Falls back to StrictWindow=0, [0, newVTotal - 8). */
+    {
+        uint32_t vTotNar = 0u, vBlkNar = 0u, vSynNar = 0u;
+        CHECK(Bc250PhxDcn314EncodeOtgVTiming(1080u, 1100u, 8u, 4u, &vTotNar, &vBlkNar, &vSynNar) == 1);
+        CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(vTot60Fp, vBlk60Fp, vSyn60Fp,
+                                                     vTotNar, vBlkNar, vSynNar,
+                                                     &minLine, &maxLine, &hardMax, &strictWin) == 1);
+        CHECK(strictWin == 0u && minLine == 0u && maxLine == 1092u && hardMax == 1092u);
+    }
+
+    /* 5. Invalid / NULL inputs rejected cleanly. */
+    CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(0u, vBlk60Fp, vSyn60Fp,
+                                                 vTot144, vBlk144, vSyn144,
+                                                 &minLine, &maxLine, &hardMax, &strictWin) == 0 &&
+          minLine == 0u && maxLine == 0u && hardMax == 0u && strictWin == 0u);
+    CHECK(Bc250PhxDcn314CalcOtgVTimingSafeWindow(vTot60Fp, vBlk60Fp, vSyn60Fp,
+                                                 vTot144, vBlk144, vSyn144,
+                                                 NULL, &maxLine, &hardMax, &strictWin) == 0);
+
+    /* 6. Bc250PhxDcn314PatchBlankOffset0VBlankEnd updates DLG_V_BLANK_END preserving H_BLANK_END. */
+    origBo0 = (3866u << BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_SHIFT) | 0x00000123u;
+    patchedBo0 = Bc250PhxDcn314PatchBlankOffset0VBlankEnd(origBo0, vBlk144);
+    CHECK(((patchedBo0 & BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK) >>
+           BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_SHIFT) == 100u);
+    CHECK((patchedBo0 & BC250_PHX_DCN314_BLANK_OFF0_H_BLANK_END_MASK) == 0x00000123u);
+
+    /* 7. Bc250PhxDcn314ClearOtgLockDb clears Stock AMD lock-DB fields cleanly. */
+    Bc250PhxDcn314ClearOtgLockDb(0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, &n0, &n1, &n2);
+    CHECK((n0 & BC250_PHX_DCN314_OTG_LOCK_DB_EN_MASK) == 0u);
+    CHECK((n1 & (BC250_PHX_DCN314_OTG_LOCK_DB_START_Y_MASK | BC250_PHX_DCN314_OTG_LOCK_DB_END_Y_MASK)) == 0u);
+    CHECK((n2 & (BC250_PHX_DCN314_OTG_GLOBAL_UPDATE_LOCK_EN_MASK | BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK)) == 0u);
+}
+
 int
 main(void)
 {
@@ -2429,6 +2517,7 @@ main(void)
     test_m6b_vtotal_switch_and_encode();
     test_hotswap_scaler_bypass_plan();
     test_hotswap_60hz_dual_refresh_exposure();
+    test_otg0_vtotal_shrink_safe_window_and_blank_offset();
 
     printf("phoenix_dcn314_m6a_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

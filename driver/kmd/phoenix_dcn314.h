@@ -74,7 +74,13 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG GopOtgVTotalControl;
     ULONG GopOtgVBlankStartEnd;
     ULONG GopOtgVSyncA;
+    ULONG GopOtgGlobalCtrl0;
+    ULONG GopOtgGlobalCtrl1;
+    ULONG GopOtgGlobalCtrl2;
+    ULONG GopOtgVupdateKeepout;
+    ULONG GopHubpBlankOffset0;
     BOOLEAN OtgTimingModified;
+    BOOLEAN OtgLockCtlModified;
     BC250_PHX_DCN314_OTG_TIMING OtgTiming;
 
     /* DMUB hardware state telemetry captured at start. */

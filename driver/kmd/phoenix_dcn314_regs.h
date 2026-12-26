@@ -1747,6 +1747,101 @@ Bc250PhxDcn314EncodeOtgVTiming(uint32_t VActive,
     return 1;
 }
 
+/* Compute the safe vertical beam window [OutMinLine, OutMaxLine) in which OTG0
+ * vertical timing registers can be updated live without V_COUNT >= NewVTotal
+ * 15-bit counter wrap (e.g. 60 Hz 6456 -> 144 Hz 2690) or mid-VACTIVE tearing.
+ *
+ * Preferred window: strictly post-VSync and inside the common VBlank back porch
+ * of both old and new timings:
+ *   minLine = max(OldVSyncEnd, NewVSyncEnd) + 2
+ *   maxLine = min(OldVBlankEnd, NewVBlankEnd) - 8
+ * Fallback window (narrow back porch): [0, NewVTotal - 8) with *OutStrictWindow = 0.
+ * *OutHardMaxLine is always NewVTotal - 8 (hard DIRQL wrap guard).
+ * Returns 1 on valid timings, 0 on invalid inputs (zeroing outputs). */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314CalcOtgVTimingSafeWindow(uint32_t OldVTotalReg,
+                                       uint32_t OldVBlankStartEndReg,
+                                       uint32_t OldVSyncAReg,
+                                       uint32_t NewVTotalReg,
+                                       uint32_t NewVBlankStartEndReg,
+                                       uint32_t NewVSyncAReg,
+                                       uint32_t *OutMinLine,
+                                       uint32_t *OutMaxLine,
+                                       uint32_t *OutHardMaxLine,
+                                       uint32_t *OutStrictWindow)
+{
+    uint32_t oldVTotal;
+    uint32_t newVTotal;
+    uint32_t oldVBlankEnd;
+    uint32_t newVBlankEnd;
+    uint32_t oldVSyncEnd;
+    uint32_t newVSyncEnd;
+    uint32_t commonBlankEnd;
+    uint32_t syncEnd;
+    uint32_t hardMax;
+
+    if (OutMinLine != 0) *OutMinLine = 0u;
+    if (OutMaxLine != 0) *OutMaxLine = 0u;
+    if (OutHardMaxLine != 0) *OutHardMaxLine = 0u;
+    if (OutStrictWindow != 0) *OutStrictWindow = 0u;
+    if (OutMinLine == 0 || OutMaxLine == 0 || OutHardMaxLine == 0 || OutStrictWindow == 0) {
+        return 0;
+    }
+
+    oldVTotal = (OldVTotalReg & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
+    newVTotal = (NewVTotalReg & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
+    if (oldVTotal < 16u || newVTotal < 16u) {
+        return 0;
+    }
+
+    oldVBlankEnd = (OldVBlankStartEndReg & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK) >>
+                   BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT;
+    newVBlankEnd = (NewVBlankStartEndReg & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK) >>
+                   BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT;
+    oldVSyncEnd = (OldVSyncAReg & BC250_PHX_DCN314_OTG_V_SYNC_A_END_MASK) >>
+                  BC250_PHX_DCN314_OTG_V_SYNC_A_END_SHIFT;
+    newVSyncEnd = (NewVSyncAReg & BC250_PHX_DCN314_OTG_V_SYNC_A_END_MASK) >>
+                  BC250_PHX_DCN314_OTG_V_SYNC_A_END_SHIFT;
+
+    hardMax = newVTotal - 8u;
+    *OutHardMaxLine = hardMax;
+
+    commonBlankEnd = (oldVBlankEnd < newVBlankEnd) ? oldVBlankEnd : newVBlankEnd;
+    syncEnd = (oldVSyncEnd > newVSyncEnd) ? oldVSyncEnd : newVSyncEnd;
+    if (commonBlankEnd > (syncEnd + 18u) && (commonBlankEnd - 8u) <= hardMax) {
+        *OutMinLine = syncEnd + 2u;
+        *OutMaxLine = commonBlankEnd - 8u;
+        *OutStrictWindow = 1u;
+        return 1;
+    }
+
+    *OutMinLine = 0u;
+    *OutMaxLine = hardMax;
+    *OutStrictWindow = 0u;
+    return 1;
+}
+
+/* Return 1 iff VPos lies strictly inside [MinLine, MaxLine). */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314VCountInSafeWindow(uint32_t VPos, uint32_t MinLine, uint32_t MaxLine)
+{
+    uint32_t v = VPos & BC250_PHX_DCN314_OTG_POS_VERT_MASK;
+    return (MinLine < MaxLine && v >= MinLine && v < MaxLine) ? 1 : 0;
+}
+
+/* Update HUBPREQ0_BLANK_OFFSET_0.DLG_V_BLANK_END to match NewVBlankStartEndReg's
+ * OTG_V_BLANK_END while preserving REFCYC_H_BLANK_END (dcn20_hubp.c:1492). */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314PatchBlankOffset0VBlankEnd(uint32_t OrigBlankOffset0,
+                                         uint32_t NewVBlankStartEndReg)
+{
+    uint32_t vBlankEnd = (NewVBlankStartEndReg & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK) >>
+                         BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT;
+    return (OrigBlankOffset0 & ~BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK) |
+           ((vBlankEnd << BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_SHIFT) &
+            BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK);
+}
+
 /* ---- Hot-Swap DSCL0 1:1 Bypass & Native HUBP0 Reset Planner --------------- */
 
 /* Decode DCHUBBUB DLG reference clock in kHz from DCHUBBUB_GLOBAL_TIMER_CNTL
