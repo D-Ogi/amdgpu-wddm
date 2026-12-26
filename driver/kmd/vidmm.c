@@ -733,7 +733,7 @@ static NTSTATUS VidMmUpdatePageTableLocked(_Inout_ BC250_DEVICE* Device, _In_ co
                 for (i=0; i<Update->NumPageTableEntries*slots; i++) {
                     table[Update->StartIndex*slots+i] = entries[i];
                 }
-                InterlockedAdd64(&vm->Written, (LONG64)(Update->NumPageTableEntries * slots));
+                InterlockedAdd64(&vm->Written, (LONG64)Update->NumPageTableEntries * slots);
                 KeMemoryBarrier();
                 if (shadowStatus==PAGING_PT_OK)
                     (void)PagingPtShadowApply(&vm->Shadow,tablePhysical,Update->StartIndex*slots,
