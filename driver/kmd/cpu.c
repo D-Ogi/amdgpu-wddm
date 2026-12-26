@@ -2140,11 +2140,15 @@ static NTSTATUS CpuOperationLocked(BC250_DEVICE* Device, const CPU_REQUEST_IN* I
 // firmware answered before the first write, the processor count and the two guard marks. Returns its bits of the
 // flag word.
 //
-// These fields are written under Lock alone, and this reads them without it, as the READ operation does
-// throughout. Nothing a caller decides rests on two of them agreeing: a write carries ExpectedGeneration and is
-// judged again under Lock (CpuWriteRefused), and the flags a tool acts on - a trial, a search, an owed revert -
-// come from the snapshot below, each written under SnapLock. The cost of the alternative is the whole point:
-// the worker holds Lock for a sequence of mailbox messages, which is seconds, and READ must not wait for it.
+// These fields are written under Lock alone and read here without taking it, so the reply of a write operation
+// is built while CpuRequest still holds that lock: both halves then name one moment of the surface.
+//
+// READ holds no lock, and must not: the worker holds Lock for a whole sequence of mailbox messages, which is
+// seconds, and READ is the cheap unprivileged reader that sends nothing. So a READ reply can carry one half from
+// before a change of the worker's and the other half from after it. Nothing a caller decides rests on the two
+// halves agreeing: a write carries ExpectedGeneration and is judged again under Lock (CpuWriteRefused), and the
+// flags a tool acts on - a trial, a search, an owed revert - all come from the snapshot below, each one written
+// under SnapLock.
 static ULONG CpuReplyState(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Reply)
 {
     BC250_CPU_STATE* s = &Device->Cpu;
@@ -2293,8 +2297,14 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
         // and the worker looks at the arm again now.
         CpuJointPublish(Device);
         KeSetEvent(&s->Wake, IO_NO_INCREMENT, FALSE);
+        // The reply of a write is built while the lock is still held, so it names one moment of the surface and
+        // not two. The worker takes the lock as soon as this releases it, and a trial of its own that ended in
+        // that window would otherwise stand in the same reply as the settings from before it.
+        CpuReply(Device, &in, Data, status, error);
         CpuUnlock(s);
+    } else {
+        // READ holds no lock at all, and may not: see CpuReplyState.
+        CpuReply(Device, &in, Data, status, error);
     }
     ExReleaseRundownProtection(&Device->StartHealth.Readers);
-    CpuReply(Device, &in, Data, status, error);
 }

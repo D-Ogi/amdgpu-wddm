@@ -1400,6 +1400,56 @@ static void test_a_mask_that_was_not_sent_never_comes_back(void)
     printf("  %-31s a mask that the firmware refused is not on the disk\n", "core_mask_refused");
 }
 
+/* ---- the reply of a write operation is one picture of the surface ----------------------------------- */
+/* Every writer of this surface holds the surface lock, so the question is what a reply describes when the
+ * surface changes while the reply is being built. native_between is the worker thread at the one moment it can
+ * run: a spin lock that the escape takes with the surface lock free. A reply built at such a moment reads one
+ * half of its fields before that change and the other half after it, and names a state that never existed.
+ *
+ * The change below moves both halves of the reply: the applied clock limit, which the surface lock owns, and the
+ * revert counter, which SnapLock owns. */
+static void WorkerMovesOn(void)
+{
+    device.Cpu.Applied.max_given = 1;
+    device.Cpu.Applied.max_mhz = 3000u;
+    device.Cpu.Snap.Reverts++;
+}
+
+static void test_the_reply_of_a_write_is_one_picture(void)
+{
+    BC250_ESCAPE_CPU d;
+    D3DDDI_ESCAPEFLAGS flags;
+    ULONG reverts;
+
+    Reset();
+    StartWith();
+    device.Cpu.Enabled = TRUE;
+    device.Cpu.Created = TRUE;
+    device.Cpu.Start = BC250_CPU_START_PROVEN;
+    device.Cpu.Applied.max_given = 1;
+    device.Cpu.Applied.max_mhz = 3200u;
+    device.Cpu.OnTrial = TRUE;                              /* KEEP needs a trial, and sends no message */
+    device.Cpu.TrialDeadline = native_time + 10000ull * BC250_CPU_TRIAL_MS;
+    reverts = device.Cpu.Snap.Reverts;
+    memset(&d, 0, sizeof(d));
+    memset(&flags, 0, sizeof(flags));
+    flags.NoAdapterSynchronization = 1;
+    d.AbiVersion = BC250_CPU_ABI;
+    d.Op = BC250_CPU_OP_KEEP;
+    d.ExpectedGeneration = device.Cpu.Generation;
+    native_between = WorkerMovesOn;
+    CpuRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+    CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+    /* The lock was held from the first refusal to the last byte of the reply, so the worker never ran inside it
+     * and both halves of the reply describe the same moment. */
+    CHECK(native_between == WorkerMovesOn);
+    CHECK(d.AppliedMaxMHz == 3200u);
+    CHECK(d.Reverts == reverts);
+    native_between = NULL;
+    printf("  %-31s applied %lu MHz and %lu reverts, from one moment\n", "write_reply_one_picture", d.AppliedMaxMHz,
+           d.Reverts);
+}
+
 int main(void)
 {
     test_ramp();
@@ -1432,6 +1482,7 @@ int main(void)
     test_a_refused_core_mask_store_sends_nothing();
     test_an_interrupted_drop_is_finished_by_the_next_start();
     test_a_mask_that_was_not_sent_never_comes_back();
+    test_the_reply_of_a_write_is_one_picture();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

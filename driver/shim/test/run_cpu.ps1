@@ -27,7 +27,7 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [string]$Source = '',
     [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored', 'mark-blessed',
-        'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays')]
+        'drop-not-said', 'mask-end-not-said', 'mask-drop-unmarked', 'refused-mask-stays', 'reply-outside-the-lock')]
     [string]$Mutation = ''
 )
 
@@ -98,6 +98,8 @@ $mutations = @{
     'mask-end-not-said'    = @('cpu', 'if (left != StoreLeftOld) {                 // a start that drops the mask runs the stock one', 'if (NT_SUCCESS(status) || left == StoreLeftNothing) {')
     'mask-drop-unmarked'   = @('cpu', '            (void)CpuStoreStockMask(s);', '            CpuDeleteLogged(CPU_SETTING_CORE_PENDING); CpuStoreLogged(CPU_SETTING_CORE_MASK, BC250_CPU_MASK_STOCK);')
     'refused-mask-stays'   = @('cpu', 'if (!again) (void)CpuStoreStockMask(s);', '')
+    # The reply of a write built after the lock goes, which is where a change of the worker's can cross it.
+    'reply-outside-the-lock' = @('cpu', "        CpuReply(Device, &in, Data, status, error);`n        CpuUnlock(s);", "        CpuUnlock(s);`n        CpuReply(Device, &in, Data, status, error);")
 }
 if ($Mutation) {
     $file, $live, $broken = $mutations[$Mutation]

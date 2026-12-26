@@ -152,8 +152,22 @@ static unsigned int NativeFirmwareCoreMHz(unsigned int core)
 
 static void KeInitializeSpinLock(PKSPIN_LOCK lock) { *lock = 0; }
 
+/* The surface lock, as KeWaitForSingleObject and KeReleaseMutex below move it, and one change of the device state
+ * at a moment when that lock is FREE. Every writer of this surface holds the lock, and the worker thread holds it
+ * for whole message sequences, so a change can only land where the escape holds no lock. native_between is that
+ * writer: it fires once, from the next spin lock an escape takes with the mutex free, and a test arms it to show
+ * whether a reply is one picture of the surface or two. */
+static int native_mutex_held;
+static void (*native_between)(void);
+
 static void KeAcquireSpinLock(PKSPIN_LOCK lock, KIRQL *irql)
 {
+    if (native_between != NULL && !native_mutex_held) {
+        void (*writer)(void) = native_between;
+
+        native_between = NULL;
+        writer();
+    }
     CHECK(*lock == 0);                      /* a leaf lock, held once: no recursion and no lock order to change */
     *lock = 1;
     *irql = 2;                              /* DISPATCH_LEVEL */
@@ -190,6 +204,7 @@ static LONG KeReleaseMutex(KMUTEX *mutex, BOOLEAN wait)
     UNREFERENCED_PARAMETER(wait);
     CHECK(mutex->Held);
     mutex->Held = 0;
+    native_mutex_held = 0;
     return 0;
 }
 
@@ -232,6 +247,7 @@ static NTSTATUS KeWaitForSingleObject(PVOID object, int reason, int mode, BOOLEA
     }
     CHECK(!mutex->Held);                    /* never recursive in this test */
     mutex->Held = 1;
+    native_mutex_held = 1;
     return STATUS_SUCCESS;
 }
 
