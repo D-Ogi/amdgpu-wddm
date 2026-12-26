@@ -92,6 +92,7 @@ DXVK's DXGI serves both.
 | `RenderOnCpu` | `AMDGPU_WDDM_RENDER_ON_CPU` | 0, 1 | works, also for D3D10 | no CPU route | not read |
 | `FsrUpgrade` | `AMDGPU_WDDM_FSR_UPGRADE` | 0, 1 | not applied | works | not read |
 | `LinearAlgebraEmulation` | `AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION` | 0, 1 | not applied | works | not read |
+| `ShaderModelLimit` | `AMDGPU_WDDM_SHADER_MODEL_LIMIT` | 0, 501, 600-610 | not applied | works | not read |
 
 "Works" in this table means that the host gates pass. The lab script `settings-lab.ps1` of the work directory
 checks each row on unit A.
@@ -280,6 +281,31 @@ take effect when the application restarts.
 
 The D3D11 shell and the router read the value and do not apply it.
 
+### ShaderModelLimit
+
+The value is the highest shader model that the D3D12 shell reports to the application. It is 100 times the major
+number plus the minor number: 605 is 6.5 and 610 is 6.10. The value 0 or no value is no limit. A value never raises the
+model above what the driver has. The features whose programs need a newer model go with it. For example, below 6.5 the
+driver reports no ray tracing and no mesh shaders. The list is in
+[INTEGRATION.md](../../driver/umd/d3d12/engine-ddi/INTEGRATION.md), at `set_shader_model_ceiling`.
+
+It is for a game that fails with a newer shader model, and for a comparison of two shader paths of one program. A
+program that needs more than the value does not start. The control application writes it for one game only, because a
+forgotten limit for all games takes features from every new game. The driver also reads the global key.
+
+Two tokens of the `Experiment` value did this in earlier releases: `shader-model-68-off` (6.7) and
+`shader-model-67-off` (6.6, which wins). A stored one still works. It is above the global key and below the
+application key and the environment variable (`driver/umd/d3d12/shader-model-limit.h`).
+
+The shell writes one log line when a limit applies, with its source. The line below is for a `game.exe` with the value
+605:
+
+```
+d3d12-caps shader model limit 6.5 from application result=00000000
+```
+
+The D3D11 shell and the router read the value and do not apply it.
+
 ### The system Vulkan ICD
 
 From tester.34 the system Vulkan ICD reads `FrameRateLimit`, `VSync`, `Anisotropy` and `MaxFrameLatency` by the
@@ -347,6 +373,7 @@ apply:
 ```
 amdgpu-wddm settings: api=d3d12 app=game.exe FrameRateLimit=60/application VSync=unset Anisotropy=16/global
 MaxFrameLatency=2/global PerformanceOverlay=unset RenderOnCpu=unset FsrUpgrade=unset LinearAlgebraEmulation=unset
+ShaderModelLimit=unset
 ```
 
 The line above is one line in the log. An ignored value gives a line before it:
@@ -450,6 +477,7 @@ A future entry that matches all versions from a value upward, with `>=`, would a
 | `driver/umd/app-settings/flavour-strings-check.cpp` | compile check: the release object of `log_once` holds no lab line of `dxvk-profile.h`, the lab object holds them |
 | `driver/umd/dxvk/ddi-adapter.cpp`, `ddi-present.cpp` | the D3D11 shell |
 | `driver/umd/d3d12/adapter.cpp`, `native-tables.cpp` | the D3D12 shell |
+| `driver/umd/d3d12/shader-model-limit.h`, `adapter-caps.cpp` | `ShaderModelLimit` |
 | `driver/umd/router/router-policy.h`, `router.cpp` | `RenderOnCpu` |
 | `driver/umd/d3d12/fsr-identity.h`, `driver/kmd/amd_identity.c` | `FsrUpgrade` (fsr4-identity.md) |
 | `tools/release/installer/version-identity.ps1` | package version identity |

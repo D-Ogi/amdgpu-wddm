@@ -1138,10 +1138,10 @@ HRESULT set_raytracing_tier12_reporting(AdapterCaps* caps, bool report) noexcept
 
 // The shader model build_caps reports (1012, and 1091 for 6_8 and higher) is the engine's answer to SHADER_MODEL
 // asked with 6_10 (0x6a), clamped to a ceiling that is 6_10 by default. 6_9 and 6_10 are reported only under
-// set_raytracing_tier12_reporting; else the answer is 6_8 at most. This lowers the ceiling, for the experiments
-// shader-model-68-off (6_7) and shader-model-67-off (6_6, the answer before 2026-10-07); the engine's answer is
-// never raised. E_INVALIDARG for a null caps or a ceiling that is not a release model from 5_1 to 6_10. Same calling
-// rule as set_memory_architecture_policy.
+// set_raytracing_tier12_reporting; else the answer is 6_8 at most. This lowers the ceiling, for the setting
+// ShaderModelLimit (shader-model-limit.h); the engine's answer is never raised. A feature whose programs need a newer
+// model than the reported one is then not reported either: INTEGRATION.md has the list. E_INVALIDARG for a null caps or
+// a ceiling that is not a release model from 5_1 to 6_10. Same calling rule as set_memory_architecture_policy.
 HRESULT set_shader_model_ceiling(AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
 
 // Linear Algebra tier reporting for GetCaps 0x456 (1110), off until the shell publishes extended feature 15

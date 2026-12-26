@@ -10481,6 +10481,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/umd/d3d12/shader-model-limit.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/umd/d3d12/shared-buffer-record.h": {
    "state": "tracked",
    "class": "ours",

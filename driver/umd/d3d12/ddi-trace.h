@@ -116,10 +116,10 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //     tester.36). This arm is for lab trials of the tester.37 rework only. Lab: with the arm on, 3DMark Time
 //     Spy faults the GPU and the system stops with 0x116. A release shell thus always keeps the hold.
 //   import-residency-hold-on: still accepted, changes nothing (the hold is the default).
-//   shader-model-68-off: the adapter reports shader model 6.7 at most, and no 1091 answer (adapter-caps.cpp,
-//     engine-ddi set_shader_model_ceiling, M840).
-//   shader-model-67-off: the adapter reports shader model 6.6 at most, the answer of earlier builds; it wins over
-//     shader-model-68-off.
+//   shader-model-68-off: the adapter reports shader model 6.7 at most, and no 1091 answer (shader-model-limit.h,
+//     engine-ddi set_shader_model_ceiling, M840). The setting ShaderModelLimit has replaced this name and the next one,
+//     and a program's own value of it wins over them. They stay for the profiles that earlier releases stored.
+//   shader-model-67-off: the adapter reports shader model 6.6 at most; it wins over shader-model-68-off.
 //   scanout-flip-off: a swap-chain primary is always the composed one, never a scan-out primary
 //     (scanout-mode.h, M15.14 increment 3; trial 478).
 //   raytracing-tier12-off: the adapter reports RaytracingTier 1.1 and shader model 6.8 at most, and the

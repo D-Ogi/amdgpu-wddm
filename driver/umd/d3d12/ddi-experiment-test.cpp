@@ -10,6 +10,7 @@
 // The class of each switch name (experiment-class.h, kD3D12Switches): both flavours check the rule of both builds,
 // because admit_switches takes the flavour as a parameter.
 #include "ddi-trace.h"
+#include "shader-model-limit.h"
 #include <cassert>
 #include <cstdio>
 #include <string>
@@ -183,6 +184,26 @@ int main() {
     assert(native12::ddi_experiment_listed("present-cached,shader-model-68-off", "shader-model-68-off"));
     assert(!native12::ddi_experiment_listed("shader-model-68-off", "shader-model-67-off"));
     assert(!native12::ddi_experiment_listed("shader-model-67", "shader-model-67-off"));
+    // Their place among the sources of the shader model limit: below the program's own value of the setting
+    // ShaderModelLimit, above its value for all programs.
+    {
+        using amdgpu_wddm::app_settings::Source;
+        using amdgpu_wddm::app_settings::Value;
+        const auto model = [](Value v, bool off67, bool off68) { return native12::shader_model_limit(v, off67, off68).model; };
+        const D3D_SHADER_MODEL none{};
+        assert(model({}, false, false) == none);
+        assert(model({}, false, true) == D3D_SHADER_MODEL_6_7 && model({}, true, false) == D3D_SHADER_MODEL_6_6);
+        assert(model({}, true, true) == D3D_SHADER_MODEL_6_6);
+        assert(model({605, Source::Global}, false, false) == D3D_SHADER_MODEL_6_5);
+        assert(model({605, Source::Global}, false, true) == D3D_SHADER_MODEL_6_7);
+        for (const Source own : {Source::Application, Source::Environment}) {
+            assert(model({501, own}, true, true) == D3D_SHADER_MODEL_5_1);
+            assert(model({609, own}, false, true) == D3D_SHADER_MODEL_6_9);
+            assert(model({0, own}, true, true) == none);
+        }
+        assert(!std::strcmp(native12::shader_model_limit({}, true, true).source, "shader-model-67-off"));
+        assert(!std::strcmp(native12::shader_model_limit({605, Source::Application}, true, true).source, "application"));
+    }
     // A name too long for the "-off" buffer is no switch, never an accidental off.
     assert(!native12::ddi_experiment_off(std::string(60, 'a').c_str()));
 

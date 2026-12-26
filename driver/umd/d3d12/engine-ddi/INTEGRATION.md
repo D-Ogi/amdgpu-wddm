@@ -258,11 +258,24 @@ only.
 HRESULT engine_ddi::set_shader_model_ceiling(engine_ddi::AdapterCaps* caps, D3D_SHADER_MODEL ceiling) noexcept;
 ```
 
-The call lowers the ceiling (default 6_9) before the first GetCaps. It never raises the list above the engine's
-answer. E_INVALIDARG for NULL caps or a model outside 5_1 to 6_9. The shell sets 6_7 under the experiment
-`shader-model-68-off` and 6_6 under `shader-model-67-off` (the second wins), for a bisection of a title that changes
-its shader path with the reported model. With `shader-model-67-off` the answer is that of earlier revisions: a list
-up to 6_6 and no 1091.
+The call lowers the ceiling (default 6_10) before the first GetCaps. It never raises the list above the engine's
+answer. E_INVALIDARG for NULL caps or a model outside 5_1 to 6_10. The shell calls it for the setting
+`ShaderModelLimit` and for its two older names (`shader-model-limit.h`).
+
+No application can make a program above the reported model. Thus a feature whose programs need more is not reported
+below its model, also when the engine has it:
+
+| Feature | From model |
+|---|---|
+| Wave operations, 64-bit integer operations | 6_0 |
+| Barycentrics | 6_1 |
+| Native 16-bit operations | 6_2 |
+| Raytracing tier 1.1, mesh shaders, sampler feedback, feature level 12_2 | 6_5 |
+| 64-bit atomics, derivatives in mesh and amplification programs | 6_6 |
+| Work graphs, `SampleCmpGradient` and `SampleCmpBias`, extended command information | 6_8 |
+| Raytracing tier 1.2 | 6_9 |
+
+Variable rate shading and view instancing stay: a pipeline state uses them without a newer shader model.
 
 ### Raytracing tier 1.2
 

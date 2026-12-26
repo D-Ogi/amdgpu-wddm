@@ -30,7 +30,8 @@
 namespace amdgpu_wddm {
 namespace app_settings {
 
-enum class Setting : unsigned {FrameRateLimit,VSync,Anisotropy,MaxFrameLatency,PerformanceOverlay,RenderOnCpu,FsrUpgrade,LinearAlgebraEmulation,Count};
+enum class Setting : unsigned {FrameRateLimit,VSync,Anisotropy,MaxFrameLatency,PerformanceOverlay,RenderOnCpu,FsrUpgrade,LinearAlgebraEmulation,
+    ShaderModelLimit,Count};
 enum : unsigned {kCount=static_cast<unsigned>(Setting::Count),kAll=(1u<<kCount)-1u};
 inline constexpr unsigned bit(Setting s) noexcept {return 1u<<static_cast<unsigned>(s);}
 
@@ -54,6 +55,7 @@ inline const Descriptor& descriptor(Setting s) noexcept {
         {L"RenderOnCpu","RenderOnCpu","AMDGPU_WDDM_RENDER_ON_CPU","0, 1"},
         {L"FsrUpgrade","FsrUpgrade","AMDGPU_WDDM_FSR_UPGRADE","0, 1"},
         {L"LinearAlgebraEmulation","LinearAlgebraEmulation","AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION","0, 1"},
+        {L"ShaderModelLimit","ShaderModelLimit","AMDGPU_WDDM_SHADER_MODEL_LIMIT","0, 501, 600-610"},
     };
     return table[static_cast<unsigned>(s)<kCount ? static_cast<unsigned>(s) : 0u];
 }
@@ -70,6 +72,8 @@ inline bool valid(Setting s,uint32_t v) noexcept {
     case Setting::RenderOnCpu:return v<=1;
     case Setting::FsrUpgrade:return v<=1;
     case Setting::LinearAlgebraEmulation:return v<=1;
+    // 100 * major + minor of a shader model of Direct3D 12 (605 is 6.5, 610 is 6.10); 0 is no limit.
+    case Setting::ShaderModelLimit:return v==0 || v==501 || (v>=600 && v<=610);
     default:return false;
     }
 }

@@ -9,6 +9,7 @@
 #include "memory-policy.h"
 #include "instance-policy.h"
 #include "ddi-trace.h"
+#include "shader-model-limit.h"
 #include "engine-ddi/engine-ddi.h"
 #include "../app-settings/app-settings.h"
 #include "../dxvk/module-pin.h"
@@ -222,14 +223,16 @@ HRESULT load_caps(Adapter& adapter,AdapterCapsOwner& owner) {
             amdgpu_wddm_log::flush();
         }
     }
-    // The shader model is the engine's, at most 6_10 (engine-ddi). For a bisect, shader-model-68-off reports 6_7 at
-    // most and shader-model-67-off 6_6 at most, the answer of every shell before 2026-10-07.
+    // The shader model is the engine's, at most 6_10 (engine-ddi), and at most the limit of this process. The features
+    // whose programs need a newer model go with it (engine-ddi has_model).
     if(SUCCEEDED(hr)){
-        const bool off67=ddi_experiment_off("shader-model-67");
-        const char* name=off67?"shader-model-67-off":ddi_experiment_off("shader-model-68")?"shader-model-68-off":nullptr;
-        if(name){
-            hr=engine_ddi::set_shader_model_ceiling(owner.caps,off67?D3D_SHADER_MODEL_6_6:D3D_SHADER_MODEL_6_7);
-            amdgpu_wddm_log::print("d3d12-caps experiment %s result=%08lx\n",name,static_cast<unsigned long>(hr));
+        const ShaderModelLimit limit=shader_model_limit(
+            amdgpu_wddm::app_settings::process_settings()[amdgpu_wddm::app_settings::Setting::ShaderModelLimit],
+            ddi_experiment_off("shader-model-67"),ddi_experiment_off("shader-model-68"));
+        if(limit.model){
+            hr=engine_ddi::set_shader_model_ceiling(owner.caps,limit.model);
+            amdgpu_wddm_log::print("d3d12-caps shader model limit %u.%u from %s result=%08lx\n",UINT(limit.model)>>4,
+                UINT(limit.model)&15u,limit.source,static_cast<unsigned long>(hr));
             amdgpu_wddm_log::flush();
         }
     }

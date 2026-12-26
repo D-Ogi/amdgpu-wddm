@@ -98,6 +98,10 @@ void range_tests() {
         {Setting::FsrUpgrade,0,true},{Setting::FsrUpgrade,1,true},{Setting::FsrUpgrade,2,false},
         {Setting::LinearAlgebraEmulation,0,true},{Setting::LinearAlgebraEmulation,1,true},
         {Setting::LinearAlgebraEmulation,2,false},{Setting::LinearAlgebraEmulation,0xFFFFFFFFu,false},
+        {Setting::ShaderModelLimit,0,true},{Setting::ShaderModelLimit,1,false},{Setting::ShaderModelLimit,500,false},
+        {Setting::ShaderModelLimit,501,true},{Setting::ShaderModelLimit,502,false},{Setting::ShaderModelLimit,599,false},
+        {Setting::ShaderModelLimit,600,true},{Setting::ShaderModelLimit,605,true},{Setting::ShaderModelLimit,610,true},
+        {Setting::ShaderModelLimit,611,false},{Setting::ShaderModelLimit,65,false},{Setting::ShaderModelLimit,0x65,false},
     };
     for(const auto& c:cases)CHECK(as::valid(c.s,c.v)==c.ok);
     CHECK(!as::valid(Setting::Count,0));
@@ -110,10 +114,12 @@ void range_tests() {
     CHECK(!std::strcmp(as::descriptor(Setting::RenderOnCpu).env,"AMDGPU_WDDM_RENDER_ON_CPU"));
     CHECK(!std::strcmp(as::descriptor(Setting::FsrUpgrade).env,"AMDGPU_WDDM_FSR_UPGRADE"));
     CHECK(!std::strcmp(as::descriptor(Setting::LinearAlgebraEmulation).env,"AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION"));
+    CHECK(!std::strcmp(as::descriptor(Setting::ShaderModelLimit).env,"AMDGPU_WDDM_SHADER_MODEL_LIMIT"));
     CHECK(!std::wcscmp(as::descriptor(Setting::FrameRateLimit).value,L"FrameRateLimit"));
     CHECK(!std::wcscmp(as::descriptor(Setting::RenderOnCpu).value,L"RenderOnCpu"));
     CHECK(!std::wcscmp(as::descriptor(Setting::FsrUpgrade).value,L"FsrUpgrade"));
     CHECK(!std::wcscmp(as::descriptor(Setting::LinearAlgebraEmulation).value,L"LinearAlgebraEmulation"));
+    CHECK(!std::wcscmp(as::descriptor(Setting::ShaderModelLimit).value,L"ShaderModelLimit"));
 }
 
 void precedence_tests() {
@@ -180,6 +186,19 @@ void precedence_tests() {
         CHECK(e0[Setting::LinearAlgebraEmulation].source==Source::Environment && e0[Setting::LinearAlgebraEmulation].value==0);
         CHECK(as::vkd3d_linear_algebra_emu(e0).empty());
     }
+    {   // ShaderModelLimit: a game's 0 is "no limit" and turns a limit of the global key off; dwm.exe has no limit.
+        Fake f;f.dword(L"",L"ShaderModelLimit",605);
+        const auto g=run(f);
+        CHECK(g[Setting::ShaderModelLimit].source==Source::Global && g[Setting::ShaderModelLimit].value==605);
+        CHECK(!run(f,L"dwm.exe")[Setting::ShaderModelLimit].set());
+        f.dword(L"game.exe",L"ShaderModelLimit",0);
+        const auto a=run(f);
+        CHECK(a[Setting::ShaderModelLimit].source==Source::Application && a[Setting::ShaderModelLimit].value==0);
+        f.dword(L"game.exe",L"ShaderModelLimit",67);
+        const auto bad=run(f);
+        CHECK(bad[Setting::ShaderModelLimit].source==Source::Global && bad.rejection_count==1);
+        CHECK(has(rejection(bad,0),"ignored ShaderModelLimit=67 from the application key (accepted: 0, 501, 600-610)"));
+    }
     {   // An ignored value is as if absent: the next source is read, and one rejection is recorded per ignored value.
         Fake f;f.env["AMDGPU_WDDM_FRAME_RATE_LIMIT"]="5";f.dword(L"game.exe",L"FrameRateLimit",400);
         f.dword(L"",L"FrameRateLimit",75);
@@ -225,6 +244,7 @@ void precedence_tests() {
             CHECK(f.asked[10]==L"game.exe|RenderOnCpu" && f.asked[11]==L"|RenderOnCpu");
             CHECK(f.asked[12]==L"game.exe|FsrUpgrade" && f.asked[13]==L"|FsrUpgrade");
             CHECK(f.asked[14]==L"game.exe|LinearAlgebraEmulation" && f.asked[15]==L"|LinearAlgebraEmulation");
+            CHECK(f.asked[16]==L"game.exe|ShaderModelLimit" && f.asked[17]==L"|ShaderModelLimit");
         }
     }
 }
@@ -235,7 +255,8 @@ void output_tests() {
     const auto s=run(f);
     const std::string all=effective(s);
     CHECK(has(all,"amdgpu-wddm settings: api=d3d11 app=Game.EXE FrameRateLimit=60/global VSync=1/global "
-                  "Anisotropy=16/application MaxFrameLatency=2/global PerformanceOverlay=1/environment RenderOnCpu=unset FsrUpgrade=unset LinearAlgebraEmulation=unset"));
+                  "Anisotropy=16/application MaxFrameLatency=2/global PerformanceOverlay=1/environment RenderOnCpu=unset FsrUpgrade=unset LinearAlgebraEmulation=unset "
+                  "ShaderModelLimit=unset"));
     // A shell marks what it does not apply (the D3D12 shell: no overlay, and RenderOnCpu is the router's).
     const unsigned d3d12=as::kAll & ~as::bit(Setting::PerformanceOverlay) & ~as::bit(Setting::RenderOnCpu);
     const std::string part=effective(s,d3d12);

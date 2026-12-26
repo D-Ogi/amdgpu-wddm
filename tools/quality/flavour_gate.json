@@ -4117,6 +4117,11 @@
    "reason": "user feature: the per-process override of the registry value LinearAlgebraEmulation, which the control application writes (GraphicsSettings.cs)"
   },
   {
+   "name": "AMDGPU_WDDM_SHADER_MODEL_LIMIT",
+   "where": "bc250-win driver/umd/app-settings/app-settings-core.h (D3D11 and D3D12 shells, router)",
+   "reason": "user feature: the per-process override of the registry value ShaderModelLimit, which the Games page of the control application writes (GraphicsSettings.cs)"
+  },
+  {
    "name": "BC250_LINEAR_ALGEBRA_EMU",
    "where": "bc250-win driver/umd/d3d12/device-engine.cpp, adapter-caps.cpp; vkd3d-proton libs/vkd3d/device_workarounds.c",
    "reason": "user feature: carries LinearAlgebraEmulation=1 from the D3D12 shell to the vkd3d-proton engine for opt-in SM 6.10 linear algebra software emulation on GPUs without native cooperative matrix hardware; off by default"

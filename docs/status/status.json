@@ -2859,7 +2859,7 @@
       {
        "name": "pfnCalcPrivateDeviceSize",
        "function": "device_size",
-       "source": "driver/umd/d3d12/adapter.cpp:112",
+       "source": "driver/umd/d3d12/adapter.cpp:114",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -2871,7 +2871,7 @@
       {
        "name": "pfnCreateDevice",
        "function": "create_device",
-       "source": "driver/umd/d3d12/adapter.cpp:118",
+       "source": "driver/umd/d3d12/adapter.cpp:120",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2883,7 +2883,7 @@
       {
        "name": "pfnCloseAdapter",
        "function": "close_adapter",
-       "source": "driver/umd/d3d12/adapter.cpp:175",
+       "source": "driver/umd/d3d12/adapter.cpp:177",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2895,7 +2895,7 @@
       {
        "name": "pfnGetSupportedVersions",
        "function": "versions",
-       "source": "driver/umd/d3d12/adapter.cpp:181",
+       "source": "driver/umd/d3d12/adapter.cpp:183",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2907,7 +2907,7 @@
       {
        "name": "pfnGetCaps",
        "function": "caps",
-       "source": "driver/umd/d3d12/adapter.cpp:193",
+       "source": "driver/umd/d3d12/adapter.cpp:195",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -2919,7 +2919,7 @@
       {
        "name": "pfnGetOptionalDDITables",
        "function": "optional_tables",
-       "source": "driver/umd/d3d12/adapter.cpp:253",
+       "source": "driver/umd/d3d12/adapter.cpp:255",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -2931,7 +2931,7 @@
       {
        "name": "pfnFillDDITable",
        "function": "fill_table",
-       "source": "driver/umd/d3d12/adapter.cpp:257",
+       "source": "driver/umd/d3d12/adapter.cpp:259",
        "done": true,
        "reason": "forwards to fill_native_tables: does work",
        "partial": true,
@@ -2944,7 +2944,7 @@
       {
        "name": "pfnDestroyDevice",
        "function": "destroy_device",
-       "source": "driver/umd/d3d12/adapter.cpp:263",
+       "source": "driver/umd/d3d12/adapter.cpp:265",
        "done": true,
        "reason": "does work",
        "applicability": {
