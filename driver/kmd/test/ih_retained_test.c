@@ -15,8 +15,13 @@ typedef int BOOLEAN, NTSTATUS;
 #define STATUS_INVALID_DEVICE_STATE -2
 #define STATUS_IO_DEVICE_ERROR -3
 #define NT_SUCCESS(x) ((x)>=0)
-typedef struct {NTSTATUS Fault;} SEQUENCE;
-typedef struct {int SetUp,Enabled,Active,PowerSuspended;SEQUENCE Sequence;} BC250_IH;
+typedef unsigned long ULONG;
+/* BC250_IH_ENABLE_WRITES of driver/shim/include/bc250_ih.h. replay_ih.c checks it against the writes of the enable. */
+/* ENABLE_WRITES */
+typedef struct {ULONG Offset,Value;} BC250_SEQUENCE_WRITE;
+typedef struct {NTSTATUS Fault;ULONG WriteCount,MaxWrites;BC250_SEQUENCE_WRITE*Writes;} SEQUENCE;
+typedef struct {int SetUp,Enabled,Active,PowerSuspended;SEQUENCE Sequence,EnableSequence;
+ BC250_SEQUENCE_WRITE EnableWrites[BC250_IH_ENABLE_WRITES];} BC250_IH;
 struct amdgpu_device {void*backend;struct {struct {void*ring;volatile unsigned*wptr_cpu,*rptr_cpu;unsigned rptr;}ih;}irq;};
 typedef struct {BC250_IH*Ih;int IhQuiet,GpuStopUnconfirmed,GartLock,MmioIhEnabled;} BC250_DEVICE;
 static unsigned checks,failures,joins,halts,prepares,publishes,frees,releases,barriers;
@@ -77,5 +82,34 @@ int main(void){
  setup(&d,&i,wb,ring);i.Sequence.Fault=-8;
  CHECK(!IhHaltRetained(&d,&i,&modelAdev)&&d.GpuStopUnconfirmed&&!d.IhQuiet&&i.SetUp&&!frees);
  setup(&d,&i,wb,ring);irql=2;CHECK(IhSetPowerRetained(&d,FALSE)==STATUS_INVALID_DEVICE_STATE&&!joins);
+ /* The copy-out of the enable's own writes. bc250_ih_hw_enable() runs at DIRQL, where the caller's buffer may not be
+    touched, so it records into EnableWrites and this puts them into the escape's report. There are three of them since
+    upstream 146b96974b33 added the WPTR_OVERFLOW_CLEAR pulse; a copy of only the first would report one real write and
+    leave the rest of the reported range untouched. */
+ {
+  BC250_SEQUENCE_WRITE report[8];unsigned k,bad=0;
+  setup(&d,&i,wb,ring);
+  memset(report,0xAB,sizeof(report));
+  i.Sequence.Writes=report;i.Sequence.MaxWrites=8;i.Sequence.WriteCount=2;
+  i.EnableSequence.WriteCount=BC250_IH_ENABLE_WRITES;
+  for(k=0;k<BC250_IH_ENABLE_WRITES;k++){i.EnableWrites[k].Offset=0x4480;i.EnableWrites[k].Value=0x100+k;}
+  IhMergeEnableWrites(&i);
+  CHECK(i.Sequence.WriteCount==2+BC250_IH_ENABLE_WRITES);
+  for(k=0;k<BC250_IH_ENABLE_WRITES;k++)
+   if(report[2+k].Offset!=0x4480||report[2+k].Value!=0x100+k) bad++;
+  CHECK(bad==0);
+  /* Room for one of the three: the count still says how many the enable made, and nothing is written past the end. */
+  i.Sequence.WriteCount=7;
+  IhMergeEnableWrites(&i);
+  CHECK(i.Sequence.WriteCount==7+BC250_IH_ENABLE_WRITES&&report[7].Value==0x100);
+  /* No report buffer at all, which is every path but the escape. */
+  i.Sequence.Writes=NULL;i.Sequence.MaxWrites=0;i.Sequence.WriteCount=0;
+  IhMergeEnableWrites(&i);
+  CHECK(i.Sequence.WriteCount==BC250_IH_ENABLE_WRITES);
+  /* An enable that wrote nothing changes nothing. */
+  i.EnableSequence.WriteCount=0;i.Sequence.WriteCount=4;
+  IhMergeEnableWrites(&i);
+  CHECK(i.Sequence.WriteCount==4);
+ }
  printf("Retained IH: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

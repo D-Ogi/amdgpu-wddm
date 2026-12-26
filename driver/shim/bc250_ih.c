@@ -59,7 +59,10 @@ static void bc250_ih_init_register_offset(struct amdgpu_device *adev)
  *
  * MC_SPACE is 4 and not 1 because the ring is GTT: upstream picks `ih->use_bus_addr ? 1 : 4`, and
  * use_bus_addr is false on an APU loading firmware through the PSP (navi10_ih.c:568-572). The
- * traced value 0xC03101A0 has MC_SPACE = 4, which confirms it on unit A. */
+ * traced value 0xC03101A0 has MC_SPACE = 4, which confirms it on unit A.
+ *
+ * WPTR_OVERFLOW_CLEAR is upstream's and is kept, but it cannot clear RB_OVERFLOW here: the caller
+ * writes this value while RB_ENABLE is still 0. bc250_ih_toggle_interrupts() does the clear. */
 static u32 bc250_ih_rb_cntl(struct amdgpu_device *adev, u32 ih_rb_cntl)
 {
 	u32 rb_bufsz = bc250_ih_rb_size_field(adev->irq.ih.ring_size);
@@ -95,7 +98,18 @@ static u32 bc250_ih_doorbell_rptr(struct amdgpu_device *adev)
 
 /* navi10_ih.c:152 navi10_ih_toggle_ring_interrupts(), ring 0 only.
  *
- * ENABLE_INTR is upstream's "only valid in ring0" field, and ring 0 is the only ring here. */
+ * ENABLE_INTR is upstream's "only valid in ring0" field, and ring 0 is the only ring here.
+ *
+ * The three writes of the enable are upstream commit 146b96974b33 ("drm/amdgpu: clear RB_OVERFLOW
+ * bit when enabling interrupts for navi10_ih"), which is newer than the v6.18 base above. Setting
+ * IH_RB_WPTR to 0 does not clear IH_RB_WPTR.RB_OVERFLOW while RB_ENABLE is 0, so the clear this
+ * driver already asks for in bc250_ih_enable_ring() has no effect: it is written before the ring is
+ * enabled. WPTR_OVERFLOW_CLEAR acts on the 0 to 1 edge, so the bit is first driven to 0 with
+ * RB_ENABLE already set, then to 1, then back to 0 so that a later overflow is still reported.
+ * bc250_ih_get_wptr() already pulses the same bit the same way.
+ *
+ * The two added writes are two register stores with no wait between them, so bc250_ih_hw_enable()
+ * stays safe to call at DISPATCH_LEVEL or above. The disable arm is unchanged. */
 static void bc250_ih_toggle_interrupts(struct amdgpu_device *adev, bool enable)
 {
 	struct amdgpu_ih_ring *ih = &adev->irq.ih;
@@ -103,6 +117,20 @@ static void bc250_ih_toggle_interrupts(struct amdgpu_device *adev, bool enable)
 
 	tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, RB_ENABLE, enable ? 1 : 0);
 	tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, RB_GPU_TS_ENABLE, 1);
+
+	if (enable) {
+		/* Down first, so that the next write is an edge and not a repeat. */
+		tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, WPTR_OVERFLOW_CLEAR, 0);
+		WREG32(ih->ih_regs.ih_rb_cntl, tmp);
+
+		/* The edge that clears RB_OVERFLOW. */
+		tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, WPTR_OVERFLOW_CLEAR, 1);
+		WREG32(ih->ih_regs.ih_rb_cntl, tmp);
+
+		/* Down again, or the bit stays latched and no later overflow is reported. */
+		tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, WPTR_OVERFLOW_CLEAR, 0);
+	}
+
 	tmp = REG_SET_FIELD(tmp, IH_RB_CNTL, ENABLE_INTR, enable ? 1 : 0);
 	WREG32(ih->ih_regs.ih_rb_cntl, tmp);
 
@@ -182,7 +210,7 @@ int bc250_ih_hw_prepare(struct amdgpu_device *adev)
 	return 0;
 }
 
-/* Only the final upstream read-modify-write. The caller must have prepared
+/* Only the final upstream toggle: one read, BC250_IH_ENABLE_WRITES writes. The caller must have prepared
  * this ring, excluded other writers and installed its interrupt consumer.
  * A DIRQL caller must supply a nonblocking, nonpaged register backend. */
 int bc250_ih_hw_enable(struct amdgpu_device *adev)

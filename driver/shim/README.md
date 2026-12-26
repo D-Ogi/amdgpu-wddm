@@ -579,17 +579,25 @@ and runs `test/replay_ih.c` against unit A's E03 window at 0.2528 s. That window
 `navi10_ih_irq_init()`: twenty accesses, fifteen of them writes, OSSSYS and NBIO only, because the
 IH block comes up with the common IP long before the CP.
 
-### Result, 2026-09-21
+### Result, 2026-12-26
 
 ```
-trace window: 15 writes, 3 offsets seeded with their traced read values
+trace window: 15 writes, 3 offsets seeded with their traced read values, 2 declared extra writes
   bc250_ih_hw_init                    : 0
-  writes produced / window            : 15 / 15
+  writes produced / window + declared : 17 / 15 + 2
   mismatches                          : 0
   address exceptions (offset only)    : 4
   address registers wrong             : 0
+  declared extra writes, each as declared : 2
   reads with no recorded value        : 0
+  RB_OVERFLOW cleared by one edge with the ring enabled: yes
 ```
+
+Two writes more than the window. Upstream commit `146b96974b33` is newer than the kernel unit A ran
+and it adds a `WPTR_OVERFLOW_CLEAR` pulse inside the final enable, because setting `IH_RB_WPTR` to 0
+does not clear `IH_RB_WPTR.RB_OVERFLOW` while `RB_ENABLE` is 0. The two writes are declared to the
+comparison one by one, by position and by exact value, and the value of each follows from the
+trace's own last `IH_RB_CNTL` write. Nothing else about the window is relaxed.
 
 Four address exceptions: `IH_RB_BASE`, `IH_RB_BASE_HI`, `IH_RB_WPTR_ADDR_LO` and `_HI` carry the
 ring and the write-back page, which this test allocates. Each is separately checked against the
@@ -598,7 +606,7 @@ address the test handed out, so "not compared with the trace" does not mean "not
 this test is given rather than an address it chooses, so it is compared in full and matches.
 
 `hw_fini` writes three registers, and a second `hw_init` on the same `adev` produces the same
-fifteen writes - the miniport needs that, because a PSP reload in one boot forces it.
+seventeen writes - the miniport needs that, because a PSP reload in one boot forces it.
 
 Then, on the ring that bring-up produced:
 
@@ -669,15 +677,22 @@ is refused by the stub instead of being dispatched.
 
 One model is declared and one is inherited. The declared one is `IH_RB_CNTL` bit 31,
 `WPTR_OVERFLOW_CLEAR`, which the hardware retires as the write lands: the trace puts `C03101A0` in
-at 0.252838 and reads `403101A0` back at 0.252845, and the last read-modify-write of the sequence
-depends on it. `backend_add_selfclear()` changes only the value a later read returns. The write is
-still compared exactly as the driver issued it. The inherited one is the CP stub in `backend_mem.c`,
-extended here to execute a `RELEASE_MEM` and deliver a vector.
+at 0.252838 and reads `403101A0` back at 0.252845. `backend_add_selfclear()` changes only the value a
+later read returns. The write is still compared exactly as the driver issued it. The inherited one is
+the CP stub in `backend_mem.c`, extended here to execute a `RELEASE_MEM` and deliver a vector.
 
-Both controls fail, as they must: with MSI off the sequence produces `RPTR_REARM = 0` and two writes
-differ. With the self-clearing bit not modelled the final `IH_RB_CNTL` comes out `C03301A1` instead
-of `403301A1`. A fence without `AMDGPU_FENCE_FLAG_INT` writes its value and delivers nothing, and a
-misaligned 64-bit fence and a 64-bit KIQ fence are both refused with nothing written to the ring.
+Both controls fail, as they must: with MSI off the sequence produces `RPTR_REARM = 0` and four writes
+differ. With the two extra writes of `146b96974b33` not declared, the log no longer lines up with the
+trace and the enable's own write is reported as a mismatch - which is what keeps that declaration
+narrow, since a tolerance would leave this control passing. A fence without
+`AMDGPU_FENCE_FLAG_INT` writes its value and delivers nothing, and a misaligned 64-bit fence and a
+64-bit KIQ fence are both refused with nothing written to the ring.
+
+The older control on the self-clearing bit is gone. It worked by letting the enable carry a stale
+`WPTR_OVERFLOW_CLEAR` into its own read-modify-write. After `146b96974b33` the enable writes that bit
+down itself, so no write of the window depends on the hardware retiring it and the control could no
+longer fail. The declaration stays because the two trace lines above still say what the register
+does.
 
 What this test cannot say is that the ASIC raises the interrupt, or that it runs the shader. No
 hardware raises an interrupt or executes an instruction anywhere in it: the stub's encoder is the
@@ -885,7 +900,7 @@ than this code assuming. `bc250_ih_hw_init()` needs the GART up (the ring is GTT
 | Call | Needs beforehand | What it does |
 | --- | --- | --- |
 | `bc250_ih_setup(adev, msi)` | `bc250_shim_mem_alloc` | 256 KB GTT ring plus a page for the two write-back shadows. No register. |
-| `bc250_ih_hw_init(adev)` | the above, the GART up, `dummy_page_addr` set | The fifteen writes of `navi10_ih_irq_init()`. |
+| `bc250_ih_hw_init(adev)` | the above, the GART up, `dummy_page_addr` set | The seventeen writes of `navi10_ih_irq_init()`. |
 
 The source enables come after the rings exist:
 `bc250_irq_init_mec_pipes(adev)`, `bc250_irq_hw_init(adev)`,

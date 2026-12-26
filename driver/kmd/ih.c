@@ -69,7 +69,7 @@ typedef struct _BC250_IH {
     BC250_SEQUENCE Sequence;            // the escape's
     BC250_SEQUENCE DpcSequence;         // the DPC's: begun once per INIT, no list of writes, Dpc set
     BC250_SEQUENCE EnableSequence;     // DIRQL-safe backend, no caller-owned storage
-    BC250_SEQUENCE_WRITE EnableWrite;   // final enable report copied out after synchronization
+    BC250_SEQUENCE_WRITE EnableWrites[BC250_IH_ENABLE_WRITES];  // the enable's writes, copied out after synchronization
     struct amdgpu_device* DpcAdev;      // the DPC's own device, valid while Active
     BOOLEAN SetUp;                      // bc250_ih_setup has allocated
     BOOLEAN PowerSuspended;             // retained ring backing, hardware disabled
@@ -376,6 +376,22 @@ static BOOLEAN IhEnableRoutine(PVOID Context)
     return TRUE;
 }
 
+// Append what the enable wrote to the escape's report. The enable runs at DIRQL and records into EnableWrites, because
+// the caller's buffer may not be touched there; this runs after the synchronization and copies the entries across.
+// WriteCount counts every write the enable made, recorded or not, which is what the escape reports; the loop copies
+// only the ones there was room for, in both buffers.
+static void IhMergeEnableWrites(_Inout_ BC250_IH* Ih)
+{
+    ULONG made=Ih->EnableSequence.WriteCount, i;
+    ULONG copied=made<BC250_IH_ENABLE_WRITES?made:BC250_IH_ENABLE_WRITES;
+
+    for (i=0; i<copied; i++) {
+        if (Ih->Sequence.WriteCount+i>=Ih->Sequence.MaxWrites) break;
+        Ih->Sequence.Writes[Ih->Sequence.WriteCount+i]=Ih->EnableWrites[i];
+    }
+    Ih->Sequence.WriteCount+=made;
+}
+
 static NTSTATUS IhPublishAndEnable(BC250_DEVICE* Device, BC250_IH* Ih,
                                    struct amdgpu_device* Adev, long* Result)
 {
@@ -404,7 +420,7 @@ static NTSTATUS IhPublishAndEnable(BC250_DEVICE* Device, BC250_IH* Ih,
     Ih->EnableSequence.Read=DpcRead;
     Ih->EnableSequence.Write=DpcWrite;
     Ih->EnableSequence.Dpc=TRUE;
-    SequenceBegin(&Ih->EnableSequence,Device,FALSE,&Ih->EnableWrite,1);
+    SequenceBegin(&Ih->EnableSequence,Device,FALSE,Ih->EnableWrites,BC250_IH_ENABLE_WRITES);
     RtlZeroMemory(&enable,sizeof(enable));
     enable.Ih=Ih;
     enable.Adev=Adev;
@@ -414,11 +430,7 @@ static NTSTATUS IhPublishAndEnable(BC250_DEVICE* Device, BC250_IH* Ih,
     Adev->backend=previousBackend;
     *Result=enable.Result;
 
-    if (Ih->EnableSequence.WriteCount) {
-        if (Ih->Sequence.WriteCount<Ih->Sequence.MaxWrites)
-            Ih->Sequence.Writes[Ih->Sequence.WriteCount]=Ih->EnableWrite;
-        Ih->Sequence.WriteCount+=Ih->EnableSequence.WriteCount;
-    }
+    IhMergeEnableWrites(Ih);
     if (!NT_SUCCESS(Ih->EnableSequence.Fault)) {
         Ih->Sequence.Fault=Ih->EnableSequence.Fault;
         Ih->Sequence.FaultOffset=Ih->EnableSequence.FaultOffset;
@@ -431,8 +443,8 @@ static NTSTATUS IhPublishAndEnable(BC250_DEVICE* Device, BC250_IH* Ih,
 
 // ---- the escape ------------------------------------------------------------------------------------------------------
 
-// As gfx.c's: a PLAN answers a read of a register it has planned a write to with the planned value (IH_RB_CNTL is
-// read, modified and written four times in a row).
+// As gfx.c's: a PLAN answers a read of a register it has planned a write to with the planned value. The sequence reads
+// IH_RB_CNTL three times and writes it five times, so every read but the first answers from a planned write.
 static BOOLEAN IhPlanAnswers(_In_ BC250_SEQUENCE* Sequence, ULONG DwordIndex, _Out_ ULONG* Value)
 {
     ULONG offset = DwordIndex * 4, i;

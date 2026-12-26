@@ -40,7 +40,15 @@
  *    is NOT one of them: it carries the dummy page, which is an input this test is given rather than
  *    an address it chooses, so it is compared in full.
  *
- * 4. The interrupt itself. No hardware here raises one. Vectors arrive in two ways, both of them
+ * 4. Writes unit A's kernel did not make. Upstream commit 146b96974b33 ("drm/amdgpu: clear
+ *    RB_OVERFLOW bit when enabling interrupts for navi10_ih") is newer than the kernel unit A ran,
+ *    and it adds two IH_RB_CNTL writes inside the final enable. They are declared here one by one,
+ *    by position and by exact value, and the value of each is derived from the trace's own last
+ *    IH_RB_CNTL write. The comparison skips exactly those two log entries and checks each against
+ *    its declared value; nothing else about the window is relaxed. One of the controls below takes
+ *    the declaration away and has to fail.
+ *
+ * 5. The interrupt itself. No hardware here raises one. Vectors arrive in two ways, both of them
  *    declared: the decode tests write entries into the ring directly, and the end-to-end test lets
  *    the CP stub in backend_mem.c deliver one in response to a RELEASE_MEM the shim emitted. The
  *    stub's encoder and bc250_ih_decode() were written from the same upstream lines in opposite
@@ -153,6 +161,87 @@ static int is_address_register(const char *name)
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * The writes unit A's kernel did not make
+ *
+ * See point 4 of the header comment. Upstream navi10_ih_toggle_ring_interrupts() grew a
+ * WPTR_OVERFLOW_CLEAR pulse in commit 146b96974b33, after the kernel of this trace. The pulse is
+ * two IH_RB_CNTL writes placed immediately before the enable's own write, which is the last write of
+ * the window, so their position in the log is fixed and their values follow from that last write:
+ *
+ *   trace, last write    RB_ENABLE 1, ENABLE_INTR 1, WPTR_OVERFLOW_CLEAR 0
+ *   declared extra 0     the same with ENABLE_INTR 0: the pulse runs before the interrupt enable
+ *   declared extra 1     extra 0 with WPTR_OVERFLOW_CLEAR 1: the edge that clears RB_OVERFLOW
+ *
+ * Each is pinned to one offset and one value. This is not a tolerance: a third write, a different
+ * value or a different order is a mismatch like any other.
+ * ------------------------------------------------------------------------------------------- */
+
+#define MAX_EXTRA 2
+
+struct declared_extra {
+	unsigned int at;                /* index in the run's own write log */
+	u32          byte_offset;
+	u32          value;
+	const char  *why;
+};
+
+static struct declared_extra g_extra[MAX_EXTRA];
+static unsigned int g_extra_count;      /* how many were declared from the trace */
+static unsigned int g_extra_active;     /* how many the comparison honours; 0 is the control */
+
+static const struct declared_extra *find_extra(unsigned int at)
+{
+	unsigned int i;
+
+	for (i = 0; i < g_extra_active; i++)
+		if (g_extra[i].at == at)
+			return &g_extra[i];
+	return NULL;
+}
+
+/* Build the table from the trace. Returns 0, or -1 if the window does not end the way the pulse
+ * needs it to - in which case the declaration would be guesswork and the test says so. */
+static int declare_overflow_pulse(void)
+{
+	u32 off, last;
+
+	/* The offset comes from the trace's own last line, which the name on that line identifies.
+	 * SOC15_REG_OFFSET() resolves through adev->reg_offset and there is no device here yet. */
+	g_extra_count = 0;
+	g_extra_active = 0;
+	if (g_trace_count == 0 ||
+	    strcmp(g_trace[g_trace_count - 1].name, "OSSSYS.IH_RB_CNTL") != 0)
+		return -1;
+
+	off = g_trace[g_trace_count - 1].byte_offset;
+	last = g_trace[g_trace_count - 1].value;
+	if ((last & IH_RB_CNTL__RB_ENABLE_MASK) == 0 ||
+	    (last & IH_RB_CNTL__ENABLE_INTR_MASK) == 0 ||
+	    (last & IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK) != 0)
+		return -1;
+
+	g_extra[0].at = g_trace_count - 1u;
+	g_extra[0].byte_offset = off;
+	g_extra[0].value = last & ~(u32)IH_RB_CNTL__ENABLE_INTR_MASK;
+	g_extra[0].why = "146b96974b33, WPTR_OVERFLOW_CLEAR driven low with the ring enabled";
+
+	g_extra[1].at = g_trace_count;
+	g_extra[1].byte_offset = off;
+	g_extra[1].value = g_extra[0].value | IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK;
+	g_extra[1].why = "146b96974b33, the 0 to 1 edge that clears RB_OVERFLOW";
+
+	g_extra_count = 2;
+	g_extra_active = 2;
+	return 0;
+}
+
+/* How many writes a correct run of the window produces. */
+static unsigned int expected_writes(void)
+{
+	return g_trace_count + g_extra_active;
+}
+
+/* ---------------------------------------------------------------------------------------------
  * The comparison
  * ------------------------------------------------------------------------------------------- */
 
@@ -162,6 +251,7 @@ struct result {
 	unsigned int mismatches;
 	unsigned int address_exceptions;
 	unsigned int address_failures;
+	unsigned int declared_extras;
 	unsigned int unknown_reads;
 	int          hw_init_rc;
 };
@@ -169,21 +259,42 @@ struct result {
 static void compare_window(struct result *out, int quiet)
 {
 	const struct bc250_reg_write *w = backend_writes();
-	unsigned int i, n;
+	unsigned int i, t = 0;
 
 	out->produced = backend_write_count();
-	n = out->produced < g_trace_count ? out->produced : g_trace_count;
-	out->compared = n;
 
-	for (i = 0; i < n; i++) {
-		int addr = is_address_register(g_trace[i].name);
+	for (i = 0; i < out->produced; i++) {
+		const struct declared_extra *ex = find_extra(i);
+		int addr;
 
-		if (w[i].byte_offset != g_trace[i].byte_offset) {
+		/* A declared extra is checked against its declaration and does not consume a trace
+		 * entry: the kernel that produced the trace did not make this write. */
+		if (ex != NULL) {
+			if (w[i].byte_offset == ex->byte_offset && w[i].value == ex->value) {
+				out->declared_extras++;
+				continue;
+			}
+			out->mismatches++;
+			if (!quiet)
+				printf("  [%2u] shim 0x%05X = %08X   declared        0x%05X = %08X"
+				       "   (%s)\n",
+				       i, w[i].byte_offset, w[i].value,
+				       ex->byte_offset, ex->value, ex->why);
+			continue;
+		}
+
+		if (t >= g_trace_count)
+			break;
+		addr = is_address_register(g_trace[t].name);
+
+		if (w[i].byte_offset != g_trace[t].byte_offset) {
 			out->mismatches++;
 		} else if (addr) {
 			out->address_exceptions++;
+			t++;
 			continue;
-		} else if (w[i].value == g_trace[i].value) {
+		} else if (w[i].value == g_trace[t].value) {
+			t++;
 			continue;
 		} else {
 			out->mismatches++;
@@ -192,13 +303,66 @@ static void compare_window(struct result *out, int quiet)
 		if (!quiet)
 			printf("  [%2u] shim 0x%05X = %08X   trace %-28s 0x%05X = %08X   bits %08X\n",
 			       i, w[i].byte_offset, w[i].value,
-			       g_trace[i].name, g_trace[i].byte_offset, g_trace[i].value,
-			       w[i].byte_offset == g_trace[i].byte_offset
-				       ? (w[i].value ^ g_trace[i].value) : 0u);
+			       g_trace[t].name, g_trace[t].byte_offset, g_trace[t].value,
+			       w[i].byte_offset == g_trace[t].byte_offset
+				       ? (w[i].value ^ g_trace[t].value) : 0u);
+		t++;
 	}
 
-	if (out->produced != g_trace_count && !quiet)
-		printf("  produced %u writes, the window has %u\n", out->produced, g_trace_count);
+	out->compared = t;
+
+	if (out->produced != expected_writes() && !quiet)
+		printf("  produced %u writes, the window has %u plus %u declared\n",
+		       out->produced, g_trace_count, g_extra_active);
+}
+
+/*
+ * The pulse itself, read off the write log instead of off the trace.
+ *
+ * Upstream commit 146b96974b33 asks for one thing: while RB_ENABLE is already set,
+ * WPTR_OVERFLOW_CLEAR goes low and then high in two consecutive writes of IH_RB_CNTL, and the last
+ * write of the sequence leaves it low again. Without the edge the hardware keeps RB_OVERFLOW from
+ * before the enable. The first bc250_ih_get_wptr() of the new session then reports an overflow that
+ * did not happen and moves the read pointer to wptr + 32, so the DPC (driver/kmd/ih.c) consumes a
+ * whole ring of entries that the hardware did not write in this session.
+ *
+ * Returns the number of failures.
+ */
+static unsigned int check_overflow_pulse(const struct amdgpu_device *adev, int quiet)
+{
+	const struct bc250_reg_write *w = backend_writes();
+	unsigned int n = backend_write_count();
+	u32 off = adev->irq.ih.ih_regs.ih_rb_cntl * 4u;
+	unsigned int i, edges = 0, last_cntl = n;
+
+	for (i = 0; i + 1u < n; i++) {
+		if (w[i].byte_offset != off || w[i + 1u].byte_offset != off)
+			continue;
+		if ((w[i].value & IH_RB_CNTL__RB_ENABLE_MASK) == 0 ||
+		    (w[i + 1u].value & IH_RB_CNTL__RB_ENABLE_MASK) == 0)
+			continue;
+		if ((w[i].value & IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK) == 0 &&
+		    (w[i + 1u].value & IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK) != 0)
+			edges++;
+	}
+	for (i = 0; i < n; i++)
+		if (w[i].byte_offset == off)
+			last_cntl = i;
+
+	if (edges != 1u) {
+		printf("  the enable made %u low-to-high edges of WPTR_OVERFLOW_CLEAR with the ring"
+		       " enabled; upstream 146b96974b33 asks for exactly one\n", edges);
+		return 1;
+	}
+	if (last_cntl == n ||
+	    (w[last_cntl].value & IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK) != 0) {
+		printf("  the last IH_RB_CNTL write leaves WPTR_OVERFLOW_CLEAR latched, so no later"
+		       " overflow would be reported\n");
+		return 1;
+	}
+	if (!quiet)
+		printf("  RB_OVERFLOW cleared by one edge with the ring enabled: yes\n");
+	return 0;
 }
 
 /* The last value the run wrote to one byte offset, or 0 with *found cleared. */
@@ -268,6 +432,7 @@ static unsigned int check_addresses(struct amdgpu_device *adev, int quiet)
 struct run_opts {
 	bool msi;
 	int  selfclear;         /* 0 removes the declared self-clearing bit; see the controls */
+	int  declare;           /* 0 removes the two declared extra writes; see the controls */
 };
 
 /* Everything up to, but not including, the first register write of navi10_ih_irq_init(). Returns 0,
@@ -305,6 +470,8 @@ static int prepare(struct amdgpu_device *adev, const struct run_opts *opt)
 		backend_add_selfclear(SOC15_REG_OFFSET(OSSSYS, 0, mmIH_RB_CNTL) * 4u,
 				      IH_RB_CNTL__WPTR_OVERFLOW_CLEAR_MASK);
 
+	g_extra_active = opt->declare ? g_extra_count : 0u;
+
 	if (bc250_ih_setup(adev, opt->msi) != 0)
 		return -1;
 
@@ -337,11 +504,12 @@ static void run_one(const char *title, const struct run_opts *opt, struct amdgpu
 
 	if (!quiet) {
 		printf("  bc250_ih_hw_init                    : %d\n", res->hw_init_rc);
-		printf("  writes produced / window            : %u / %u\n",
-		       res->produced, g_trace_count);
+		printf("  writes produced / window + declared : %u / %u + %u\n",
+		       res->produced, g_trace_count, g_extra_count);
 		printf("  mismatches                          : %u\n", res->mismatches);
 		printf("  address exceptions (offset only)    : %u\n", res->address_exceptions);
 		printf("  address registers wrong             : %u\n", res->address_failures);
+		printf("  declared extra writes, each as declared : %u\n", res->declared_extras);
 		printf("  reads with no recorded value        : %u\n", res->unknown_reads);
 	}
 }
@@ -1642,17 +1810,25 @@ int main(int argc, char **argv)
 		fprintf(stderr, "could not seed reads from %s\n", trace);
 		return 2;
 	}
-	printf("trace window: %u writes, %d offsets seeded with their traced read values\n",
-	       g_trace_count, seeded);
+	if (declare_overflow_pulse() != 0) {
+		fprintf(stderr, "the window does not end with the enable's IH_RB_CNTL write;"
+				" the pulse of 146b96974b33 cannot be declared from it\n");
+		return 2;
+	}
+	printf("trace window: %u writes, %d offsets seeded with their traced read values,"
+	       " %u declared extra writes\n", g_trace_count, seeded, g_extra_count);
 
 	/* The one run under test. */
 	opt.msi = UNITA_MSI;
 	opt.selfclear = 1;
+	opt.declare = 1;
 	run_one("navi10_ih_irq_init, replayed", &opt, &adev, &res, 0);
 
 	if (res.hw_init_rc != 0 || res.mismatches != 0 || res.address_failures != 0 ||
-	    res.unknown_reads != 0 || res.produced != g_trace_count)
+	    res.unknown_reads != 0 || res.produced != expected_writes() ||
+	    res.declared_extras != g_extra_count)
 		failures++;
+	failures += check_overflow_pulse(&adev, 0);
 
 	/* fini then init again. Upstream's disable leaves the ring allocated on purpose, and the
 	 * miniport needs the second init to work: a PSP reload in one boot forces exactly that. */
@@ -1669,10 +1845,11 @@ int main(int argc, char **argv)
 		res.hw_init_rc = bc250_ih_hw_init(&adev);
 		printf("  the second bc250_ih_hw_init returns %d and writes %u registers\n",
 		       res.hw_init_rc, backend_write_count());
-		if (res.hw_init_rc != 0 || backend_write_count() != g_trace_count) {
+		if (res.hw_init_rc != 0 || backend_write_count() != expected_writes()) {
 			printf("  the second bring-up is not the same shape as the first\n");
 			failures++;
 		}
+		failures += check_overflow_pulse(&adev, 1);
 	}
 
     /* Compare split startup against the independent Linux trace, not only
@@ -1705,11 +1882,12 @@ int main(int argc, char **argv)
         compare_window(&split, 0);
         split.address_failures = check_addresses(&adev, 0);
         if (split.hw_init_rc != 0 || !adev.irq.ih.enabled ||
-            split.produced != g_trace_count || split.mismatches || split.address_failures ||
-            backend_write_count() != before + 1u)
+            split.produced != expected_writes() || split.mismatches || split.address_failures ||
+            backend_write_count() != before + BC250_IH_ENABLE_WRITES)
             failures++;
-        printf("  split prepare/enable: %u + 1 writes, %u trace mismatches, %u address failures\n",
-               before, split.mismatches, split.address_failures);
+        failures += check_overflow_pulse(&adev, 1);
+        printf("  split prepare/enable: %u + %u writes, %u trace mismatches, %u address failures\n",
+               before, backend_write_count() - before, split.mismatches, split.address_failures);
     }
 
 	decode_bad = test_decode(&adev);
@@ -1742,6 +1920,7 @@ int main(int argc, char **argv)
 
 	opt.msi = false;
 	opt.selfclear = 1;
+	opt.declare = 1;
 	run_one("MSI off", &opt, &adev, &ctl, 1);
 	printf("  MSI off                          : %s (%u mismatches)\n",
 	       ctl.mismatches ? "fails, as it should" : "PASSES, which is wrong", ctl.mismatches);
@@ -1749,23 +1928,40 @@ int main(int argc, char **argv)
 		failures++;
 	bc250_ih_teardown(&adev);
 
+	/*
+	 * The two extra writes not declared. The run then has three IH_RB_CNTL writes where the trace
+	 * has one, the rest of the log no longer lines up with the trace, and the comparison must say
+	 * so. This is what keeps the declaration above narrow: it cannot be a tolerance, because a
+	 * tolerance would leave this control passing.
+	 *
+	 * It replaces an older control, "the self-clearing bit not modelled". That one worked by
+	 * letting the enable carry a stale WPTR_OVERFLOW_CLEAR into its own read-modify-write. After
+	 * commit 146b96974b33 the enable writes the bit down itself before it reads nothing further,
+	 * so no write of the window depends on the hardware retiring the bit any more and the control
+	 * could no longer fail. The backend_add_selfclear() declaration stays: it is a measured fact
+	 * about the register (see point 2 of the header comment) and it keeps the modelled read state
+	 * honest for anything added later.
+	 */
 	opt.msi = UNITA_MSI;
-	opt.selfclear = 0;
-	run_one("WPTR_OVERFLOW_CLEAR not modelled", &opt, &adev, &ctl, 1);
-	printf("  the self-clearing bit not modelled: %s (%u mismatches)\n",
+	opt.selfclear = 1;
+	opt.declare = 0;
+	run_one("the two extra writes not declared", &opt, &adev, &ctl, 1);
+	printf("  the overflow pulse not declared  : %s (%u mismatches)\n",
 	       ctl.mismatches ? "fails, as it should" : "PASSES, which is wrong", ctl.mismatches);
 	if (ctl.mismatches == 0)
 		failures++;
 	bc250_ih_teardown(&adev);
+	g_extra_active = g_extra_count;
 
 	printf("\n");
 	if (failures == 0)
-		printf("EXACT MATCH over %u writes (%u address exceptions); the decode, the pointers,"
-		       " the fence and a compute dispatch that is libdrm's own dword for dword all"
-		       " check out, and both controls fail as they should\n",
-		       res.compared, res.address_exceptions);
+		printf("EXACT MATCH over %u writes (%u address exceptions) plus %u declared extra"
+		       " writes; the decode, the pointers, the fence and a compute dispatch that is"
+		       " libdrm's own dword for dword all check out, and both controls fail as they"
+		       " should\n",
+		       res.compared, res.address_exceptions, res.declared_extras);
 	else
-		printf("%u checks failed\n", failures);
+		printf("FAIL  %u checks failed\n", failures);
 
 	return failures == 0 ? 0 : 1;
 }

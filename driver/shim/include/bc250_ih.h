@@ -81,8 +81,11 @@ void bc250_ih_teardown(struct amdgpu_device *adev);
 int  bc250_ih_hw_init(struct amdgpu_device *adev);
 /* Split form, same writes/order as hw_init. Prepare leaves delivery disabled.
  * Enable requires successful prepare and exclusive ownership of the ring.
- * Enable performs one register RMW, no allocation/wait. At DIRQL its backend
- * must also be nonpaged/nonblocking; CPU state publication is the OS's job. */
+ * Enable reads IH_RB_CNTL once and writes it BC250_IH_ENABLE_WRITES times: the
+ * WPTR_OVERFLOW_CLEAR pulse of upstream 146b96974b33 and the enable itself. It
+ * does not allocate or wait. At DIRQL its backend must also be nonpaged and
+ * nonblocking; CPU state publication is the OS's job. */
+#define BC250_IH_ENABLE_WRITES	3u
 int  bc250_ih_hw_prepare(struct amdgpu_device *adev);
 int  bc250_ih_hw_enable(struct amdgpu_device *adev);
 

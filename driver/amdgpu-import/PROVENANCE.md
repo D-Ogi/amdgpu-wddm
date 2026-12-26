@@ -121,6 +121,7 @@ this transcription shares. Each is a small change at one site, named at that sit
 | Upstream commit | Upstream subject | Where ours is |
 | --- | --- | --- |
 | `c128591d8c5a` | drm/amdgpu/gfx10: flush the scratch register write in the ring test | `driver/shim/bc250_gfx.c`, `bc250_gfx_ring_test()` and `bc250_gfx_ib_ring_test_build()` |
+| `146b96974b33` | drm/amdgpu: clear RB_OVERFLOW bit when enabling interrupts for navi10_ih | `driver/shim/bc250_ih.c`, `bc250_ih_toggle_interrupts()` |
 
 None was seen on hardware here. Each is taken because our own source has the same defect, and each is
 held by a host test with a negative control.
@@ -362,10 +363,12 @@ host test asserts that outright - `backend_write_count()` must be 0 across the w
 
 ### What the M6 host test can and cannot say
 
-`driver/shim/test/run_ih.ps1` replays the fifteen register writes of `navi10_ih_irq_init()` against
-the trace window at 0.252832-0.252845 and matches them exactly, with four address exceptions
+`driver/shim/test/run_ih.ps1` replays the register writes of `navi10_ih_irq_init()` against the trace
+window at 0.252832-0.252845 and matches its fifteen writes exactly, with four address exceptions
 (`IH_RB_BASE`, `IH_RB_BASE_HI`, `IH_RB_WPTR_ADDR_LO` and `_HI`, each separately checked against the
-allocation it describes). That part is measured.
+allocation it describes). That part is measured. Two further writes are the `WPTR_OVERFLOW_CLEAR`
+pulse of upstream `146b96974b33`, which is newer than the kernel of the trace. They are declared to
+the comparison by position and exact value, and a control that takes the declaration away fails.
 
 The decode, the write- and read-pointer functions and the fence are exercised against vectors the
 test builds and against vectors the CP stub in `driver/shim/test/backend_mem.c` delivers. No
