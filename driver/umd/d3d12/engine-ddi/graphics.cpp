@@ -420,6 +420,9 @@ bool vertex_slots_ok(UINT start, UINT count) noexcept {
 void APIENTRY draw_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT vertices, UINT instances, UINT first_vertex,
                              UINT first_instance) {
     if (CommandListRecord* l = list_of(hlist, "DrawInstanced")) {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (l->h.device->null_draw_ceiling) return;
+#endif
         markers_before_gpu_op(l);
         record(l, draw_instanced_op(vertices, instances, first_vertex, first_instance));
     }
@@ -428,6 +431,9 @@ void APIENTRY draw_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT vertices, UINT in
 void APIENTRY draw_indexed_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT indices, UINT instances, UINT first_index,
                                      INT base_vertex, UINT first_instance) {
     if (CommandListRecord* l = list_of(hlist, "DrawIndexedInstanced")) {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (l->h.device->null_draw_ceiling) return;
+#endif
         markers_before_gpu_op(l);
         record(l, draw_indexed_instanced_op(indices, instances, first_index, base_vertex, first_instance));
     }
@@ -563,6 +569,13 @@ inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_API_HCOMMANDLIST h) noexcep
     return h.pDrvPrivate ? GetDriverCommandListHandle(h) : D3D12DDI_HCOMMANDLIST{};
 }
 #endif
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
+    const auto* l = record_of<CommandListRecord>(h.pDrvPrivate, Tag::CommandList);
+    return l && !l->marker_flags && l->h.device->direct.load(std::memory_order_relaxed) &&
+           l->h.device->null_draw_ceiling;
+}
+#endif
 
 // Graphics-only direct slots (installed on kGraphicsListTable = 0 only), X(member, function).
 #define ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(X)                                                                            \
@@ -601,6 +614,9 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY draw_instanced(Handle hlist, UINT vertices, UINT instances, UINT first_vertex,
                                         UINT first_instance) {
         EntryTimer timer(EntryClass::DrawInstanced);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (entry_direct_arm() && null_draw_drop(to_driver_list(hlist))) { timer.direct(); return; }
+#endif
         if (entry_direct_arm() &&
             record_direct(timer, to_driver_list(hlist),
                           draw_instanced_op(vertices, instances, first_vertex, first_instance)))
@@ -611,6 +627,9 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY draw_indexed_instanced(Handle hlist, UINT indices, UINT instances, UINT first_index,
                                                 INT base_vertex, UINT first_instance) {
         EntryTimer timer(EntryClass::DrawIndexedInstanced);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (entry_direct_arm() && null_draw_drop(to_driver_list(hlist))) { timer.direct(); return; }
+#endif
         if (entry_direct_arm() &&
             record_direct(timer, to_driver_list(hlist),
                           draw_indexed_instanced_op(indices, instances, first_index, base_vertex, first_instance)))
@@ -724,6 +743,9 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
 
     static void APIENTRY dispatch(Handle hlist, UINT x, UINT y, UINT z) {
         EntryTimer timer(EntryClass::Dispatch);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (entry_direct_arm() && null_draw_drop(to_driver_list(hlist))) { timer.direct(); return; }
+#endif
         if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), dispatch_op(x, y, z))) return;
         fallback.pfnDispatch(hlist, x, y, z);
     }

@@ -650,7 +650,20 @@ public:
             if(result!=S_OK)return result;
             replay_=true;
             ddi_mode2_note("amdgpu_wddm_d3d12 deferred-replay on\n");
+            if(!ddi_experiment_off("adaptive-replay")){
+                result=engine_ddi::set_replay_inline_threshold(context_,engine_ddi::kDefaultAdaptiveReplayInlineOps);
+                stage("AdaptiveReplay",result);
+                if(result!=S_OK)return result;
+                ddi_mode2_note("amdgpu_wddm_d3d12 adaptive-replay on\n");
+            }
         }
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if(ddi_experiment("null-draw-ceiling")){
+            result=engine_ddi::set_null_draw_ceiling(context_,true);stage("NullDrawCeiling",result);
+            if(result!=S_OK)return result;
+            ddi_mode2_note("amdgpu_wddm_d3d12 null-draw-ceiling on\n");
+        }
+#endif
         // Asynchronous pipeline compilation, on unless the experiment async-pso-off says otherwise (BD-158,
         // engine-ddi.h set_pso_policy): pfnCreatePipelineState validates and copies on the calling thread and
         // returns S_OK, and the engine's create runs on a process-wide pool, so a game that creates its pipelines

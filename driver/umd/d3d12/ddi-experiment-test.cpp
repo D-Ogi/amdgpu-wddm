@@ -240,6 +240,27 @@ int main() {
         assert(admit("private-slab-off", false).kept == "private-slab-off" && admit("private-slab-off", false).dropped.empty());
         assert(admit("private-slab-off", true).kept == "private-slab-off" && admit("private-slab-off", true).dropped.empty());
     }
+    // adaptive-replay-off (Fast-Path 1C rollback) is a SwitchClass::Feature switch in both flavours.
+    {
+        const native12::SwitchRow* off = native12::switch_row(native12::kD3D12Switches, "adaptive-replay-off");
+        assert(off && off->cls == native12::SwitchClass::Feature && !off->parameter);
+        assert(admit("adaptive-replay-off", false).kept == "adaptive-replay-off" && admit("adaptive-replay-off", false).dropped.empty());
+        assert(admit("adaptive-replay-off", true).kept == "adaptive-replay-off" && admit("adaptive-replay-off", true).dropped.empty());
+    }
+    // null-draw-ceiling (Stage 0b ceiling probe) is strictly compiled into the lab flavour only.
+    {
+        const native12::SwitchRow* row = native12::switch_row(native12::kD3D12Switches, "null-draw-ceiling");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        assert(row && row->cls == native12::SwitchClass::Lab && !row->parameter);
+        assert(admit("null-draw-ceiling", true).kept == "null-draw-ceiling" && admit("null-draw-ceiling", true).dropped.empty());
+        const Admitted rel = admit("null-draw-ceiling", false);
+        assert(rel.kept.empty() && rel.dropped == "null-draw-ceiling" && rel.count.lab == 1u);
+#else
+        assert(row == nullptr);
+        const Admitted rel = admit("null-draw-ceiling", false);
+        assert(rel.kept.empty() && rel.dropped == "null-draw-ceiling" && rel.count.unknown == 1u);
+#endif
+    }
     // A mixed list keeps its order. A name with no row is dropped in each flavour, and so is a name that only
     // starts as a row does.
     Admitted mixed = admit("present-cached,import-quarantine-off,x-future,deferred-replay-off,scanout-flip-1280x720", false);

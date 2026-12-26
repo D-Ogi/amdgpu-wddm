@@ -142,6 +142,17 @@ static_assert(std::is_standard_layout_v<engine_ddi::DeviceIdentity> && sizeof(en
 static_assert(std::is_same_v<decltype(&engine_ddi::set_replay_policy),
                              HRESULT (*)(engine_ddi::DeviceContext*, const engine_ddi::ReplayPolicy*) noexcept>,
               "set_replay_policy");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_replay_inline_threshold),
+                             HRESULT (*)(engine_ddi::DeviceContext*, uint32_t) noexcept>,
+              "set_replay_inline_threshold");
+static_assert(engine_ddi::kDefaultAdaptiveReplayInlineOps == 384u &&
+                  engine_ddi::kDefaultAdaptiveReplayInlineOps <= engine_ddi::kMaxAdaptiveReplayInlineOps,
+              "adaptive replay inline threshold defaults");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+static_assert(std::is_same_v<decltype(&engine_ddi::set_null_draw_ceiling),
+                             HRESULT (*)(engine_ddi::DeviceContext*, bool) noexcept>,
+              "set_null_draw_ceiling (lab only)");
+#endif
 static_assert(std::is_same_v<engine_ddi::ReplayBody, void (APIENTRY*)(void*)>, "ReplayBody");
 static_assert(std::is_standard_layout_v<engine_ddi::ReplayPolicy> &&
                   sizeof(engine_ddi::ReplayPolicy) == 16 + 4 * sizeof(void*) &&

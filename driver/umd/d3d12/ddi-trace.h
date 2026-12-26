@@ -93,6 +93,11 @@ inline void ddi_chain_failure(const char* site,HRESULT code,unsigned operation=0
 //     (device-engine.cpp, lever L3).
 //   deferred-replay-off: recording calls make their engine calls in line, with no ring and no worker thread
 //     (device-engine.cpp).
+//   adaptive-replay-off: disables adaptive short-list inline replay (Fast-Path 1C), routing even short command
+//     lists through the deferred replay worker ring from their first op (device-engine.cpp).
+//   null-draw-ceiling: drops pure draw and dispatch calls (DrawInstanced, DrawIndexedInstanced, Dispatch,
+//     DispatchMesh, ExecuteIndirect) before invoking the engine so lab ceiling runs can measure the zero-engine-
+//     draw CPU upper bound. Lab: compiled out completely in release builds.
 //   direct-entry-off: the graphics list table keeps the shell's entry for the value-only recording calls
 //     instead of engine-ddi's direct entry, which writes their ring entries itself (native-tables.cpp; trial 327:
 //     +3.8 % at Witcher 3 LOW). recording-bind-off or deferred-replay-off implies it.
@@ -185,6 +190,7 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"recording-bind-off",SwitchClass::Feature},
     {"retire-handoff-off",SwitchClass::Feature},
     {"deferred-replay-off",SwitchClass::Feature},
+    {"adaptive-replay-off",SwitchClass::Feature},
     {"direct-entry-off",SwitchClass::Feature},
     {"async-pso-off",SwitchClass::Feature},
     {"scanout-flip-off",SwitchClass::Feature},
@@ -200,6 +206,9 @@ inline constexpr SwitchRow kD3D12Switches[]={
     {"import-residency-release-on",SwitchClass::Lab},
     {"fence-wait-accept-off",SwitchClass::Lab},
     {"shared-create-retry-off",SwitchClass::Lab},
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    {"null-draw-ceiling",SwitchClass::Lab},
+#endif
     {"engine-layout-buffers-off",SwitchClass::Feature},
     {"feature-level-12-2-off",SwitchClass::Feature},
     {"vrs-tier-off",SwitchClass::Feature},

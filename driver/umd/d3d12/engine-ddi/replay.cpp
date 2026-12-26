@@ -494,7 +494,7 @@ void summary(Replay* rp, const char* why) noexcept {
     const uint64_t now = qpc();
     replay_log(rp, "replay %s: %u rings, %llu entries (%llu KiB, %llu run), oversize %llu, fallbacks %llu, direct "
                "lookups %llu, reclaimed %llu, ring failures %llu, stalls %llu, wakes %llu, sleeps %llu, notifies %llu, "
-               "deferred %llu (fallbacks %llu) (qpc %llu, %.1f s on)",
+               "deferred %llu (fallbacks %llu), inline %llu lists (%llu ops, %llu promoted) (qpc %llu, %.1f s on)",
                why, n, static_cast<unsigned long long>(entries), static_cast<unsigned long long>(bytes >> 10),
                static_cast<unsigned long long>(run), static_cast<unsigned long long>(rp->oversize.load()),
                static_cast<unsigned long long>(rp->fallbacks.load()), static_cast<unsigned long long>(rp->direct_lookups.load()),
@@ -503,6 +503,9 @@ void summary(Replay* rp, const char* why) noexcept {
                static_cast<unsigned long long>(sleeps), static_cast<unsigned long long>(notifies),
                static_cast<unsigned long long>(rp->deferred_total.load(std::memory_order_relaxed)),
                static_cast<unsigned long long>(rp->deferred_fallbacks.load(std::memory_order_relaxed)),
+               static_cast<unsigned long long>(rp->inline_lists.load(std::memory_order_relaxed)),
+               static_cast<unsigned long long>(rp->inline_ops.load(std::memory_order_relaxed)),
+               static_cast<unsigned long long>(rp->inline_promotions.load(std::memory_order_relaxed)),
                static_cast<unsigned long long>(now), milliseconds(rp, now - rp->qpc0) / 1000.0);
     char text[400] = {};
     per_kind(rp, text, [&](char* out, size_t room, const char* name, const ReplayDrainCounter& c) {
@@ -1011,15 +1014,29 @@ HRESULT set_replay_policy(DeviceContext* c, const ReplayPolicy* policy) noexcept
     rp->spin_ticks = rp->qpf * spin_us / 1000000;
     rp->yield_ticks = rp->qpf * yield_us / 1000000;
     rp->wake_bytes = uint64_t{kWakeKilobytes} << 10;
+    rp->inline_threshold = c->replay_inline_ops;
     rp->qpc0 = qpc();
     rp->tsc0 = __rdtsc();
     c->replay = rp;
     replay_log(rp, "replay policy: on, up to %u rings of %u KiB, worker spin %u us, yield %u us (%s), wake on list "
-               "start or %u KiB pending, workers at their owner's level and lifted after >= %u ms stall (rounded up "
-               "to OS timer tick), long waits from %u ms, summaries every %u s (qpc %llu, qpf %llu)",
+               "start or %u KiB pending, adaptive inline %u ops, workers at their owner's level and lifted after >= %u ms "
+               "stall (rounded up to OS timer tick), long waits from %u ms, summaries every %u s (qpc %llu, qpf %llu)",
                policy->rings, policy->ring_bytes >> 10, spin_us, yield_us, windows, kWakeKilobytes,
-               kBoostDelayMilliseconds, kLongWaitMilliseconds, kSummarySeconds,
+               rp->inline_threshold, kBoostDelayMilliseconds, kLongWaitMilliseconds, kSummarySeconds,
                static_cast<unsigned long long>(rp->qpc0), static_cast<unsigned long long>(rp->qpf));
+    return S_OK;
+}
+
+HRESULT set_replay_inline_threshold(DeviceContext* c, uint32_t inline_ops) noexcept {
+    if (!c || inline_ops > kMaxAdaptiveReplayInlineOps) {
+        log_refusal("set_replay_inline_threshold: refused (%s)", !c ? "no context" : "threshold");
+        return E_INVALIDARG;
+    }
+    c->replay_inline_ops = inline_ops;
+    if (Replay* rp = c->replay) {
+        rp->inline_threshold = inline_ops;
+        replay_log(rp, "replay adaptive inline threshold: %u ops", inline_ops);
+    }
     return S_OK;
 }
 

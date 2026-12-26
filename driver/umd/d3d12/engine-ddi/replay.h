@@ -224,6 +224,7 @@ struct Replay {
     uint64_t spin_ticks = 0;                    // the worker's spin before it yields
     uint64_t yield_ticks = 0;                   // then its yielding before it sleeps
     uint64_t wake_bytes = 0;                    // a publish wakes a sleeping worker once this much is pending
+    uint32_t inline_threshold = 0;              // adaptive inline op threshold (0: always queue to worker)
     uint64_t qpc0 = 0, tsc0 = 0;                // QPC and TSC when the policy went on: thread cycles to time
     SRWLOCK lock = SRWLOCK_INIT;                // the thread lookup: rings, count, ring owners
     ReplayRing* rings[kMaxReplayRings]{};
@@ -248,6 +249,10 @@ struct Replay {
     std::atomic<uint32_t> deferred_pso_count{0};
     std::atomic<uint64_t> deferred_total{0};
     std::atomic<uint64_t> deferred_fallbacks{0};
+    // Adaptive short-list inline replay counters (updated once per list close/reset/promotion, never per draw).
+    std::atomic<uint64_t> inline_lists{0};
+    std::atomic<uint64_t> inline_ops{0};
+    std::atomic<uint64_t> inline_promotions{0};
     FrameMark frame{};                          // the shell's Present: the frame-stall line (present_frame)
 };
 
@@ -590,6 +595,11 @@ inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t si
     } else {
         r->published.store(end, std::memory_order_release);
     }
+    if (l->replay_inline_ops && l->replay_inline_ops != UINT32_MAX) {
+        r->replay->inline_promotions.fetch_add(1, std::memory_order_relaxed);
+        r->replay->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
+        l->replay_inline_ops = UINT32_MAX;
+    }
     l->replay_tail.store(r->tag | end, std::memory_order_relaxed);
     r->entries.store(r->entries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     r->entry_bytes.store(r->entry_bytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
@@ -627,8 +637,15 @@ template <class F, class... A> void record(CommandListRecord* l, const F& f, con
     static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
                   "a replay lambda captures plain values only");
     if (Replay* replay = l->h.device->replay) {
-        ReplayRing* r = replay_ring(replay);
+        const uint32_t threshold = replay->inline_threshold;
         const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
+        if (threshold && !tail && l->replay_inline_ops < threshold) {
+            ++l->replay_inline_ops;
+            PoolTagScope tag_scope(l->h.device, l->pool_tag);
+            f(l->list(), replay_detail::Arg<A>::source(args)...);
+            return;
+        }
+        ReplayRing* r = replay_ring(replay);
         if (tail && (tail & ~kReplayPositionMask) != (r ? r->tag : 0)) replay_switch(replay, l);
         if (r && replay_detail::encode(r, l, f, std::index_sequence_for<A...>{}, args...)) return;
     }
@@ -666,13 +683,17 @@ __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, con
         timer.miss(DirectMiss::Replay);
         return false;
     }
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
+    if (replay->inline_threshold && !tail && l->replay_inline_ops < replay->inline_threshold) {
+        timer.miss(DirectMiss::Replay);
+        return false;
+    }
     const ReplayThreadCache& cache = t_replay;
     if (cache.serial != replay->serial || !cache.ring) {
         timer.miss(DirectMiss::Ring);
         return false;
     }
     ReplayRing* r = cache.ring;
-    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
     if (tail && (tail & ~kReplayPositionMask) != r->tag) {
         timer.miss(DirectMiss::Switch);
         return false;

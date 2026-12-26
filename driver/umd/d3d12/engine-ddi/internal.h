@@ -501,6 +501,12 @@ public:
     // Deferred command-list replay (set_replay_policy, replay.h), null when off: written before the context is used
     // on another thread, and at teardown; read by every recording slot.
     Replay* replay = nullptr;
+    // Adaptive short-list inline replay threshold (set_replay_inline_threshold): 0 disables inline fast path.
+    uint32_t replay_inline_ops = 0;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    // Stage 0b lab-only null-draw ceiling (set_null_draw_ceiling): drops pure draw/dispatch ops before engine call.
+    bool null_draw_ceiling = false;
+#endif
     // Asynchronous pipeline compilation (set_pso_policy, pso-async.h), null when off: written by the policy call,
     // before the context is used on another thread, and at teardown; read by the pipeline slots and by the pool.
     PsoAsync* pso = nullptr;
@@ -960,6 +966,9 @@ struct CommandListRecord {
     uint32_t pool_tag = 0;                      // BD-455: alloc_tag of pool while recording (copied into replay entries)
     // Deferred replay (replay.h): the ring and the position where the list's last pending entry ends, 0 if none.
     std::atomic<uint64_t> replay_tail{0};
+    // Adaptive short-list inline replay (replay.h): recording ops executed inline since the last Reset, or
+    // UINT32_MAX once promoted to a replay ring for this recording session. Recording thread only.
+    uint32_t replay_inline_ops = 0;
     // The root signatures the Set*RootSignature slots bound since the last Reset, [0] compute and [1] graphics: the
     // runtime's handles, validated again where used. What ClearRootArguments clears (BD-046). Recording thread only.
     void* root_signatures[2]{};

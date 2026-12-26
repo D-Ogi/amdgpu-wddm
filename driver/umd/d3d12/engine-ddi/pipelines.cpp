@@ -1204,6 +1204,9 @@ void APIENTRY set_compute_root_uav(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D1
 
 void APIENTRY dispatch(D3D12DDI_HCOMMANDLIST hlist, UINT x, UINT y, UINT z) {
     if (CommandListRecord* l = list_of(hlist, "Dispatch")) {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        if (l->h.device->null_draw_ceiling) return;
+#endif
         markers_before_gpu_op(l);
         record(l, [=](List* e) { e->Dispatch(x, y, z); });
     }

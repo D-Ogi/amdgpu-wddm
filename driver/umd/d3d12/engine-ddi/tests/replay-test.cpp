@@ -9001,6 +9001,381 @@ int main() {
         f.off();
     }
 
+    // 31. P010 Phase 1 Fast-Path 1C (Adaptive Short-List Inline Replay) + Stage 0b Lab-Only Null-Draw Ceiling.
+    {
+        Fixture f;
+        Objects o(&f.context);
+        Sources s(o);
+        // Validation: null context and above-max threshold refused; valid threshold before set_replay_policy propagates.
+        check(set_replay_inline_threshold(nullptr, 64) == E_INVALIDARG &&
+                  set_replay_inline_threshold(&f.context, kMaxAdaptiveReplayInlineOps + 1) == E_INVALIDARG &&
+                  set_replay_inline_threshold(&f.context, kDefaultAdaptiveReplayInlineOps) == S_OK &&
+                  f.context.replay_inline_ops == kDefaultAdaptiveReplayInlineOps,
+              "adaptive replay: threshold validation and pre-policy setup (default %u ops)",
+              kDefaultAdaptiveReplayInlineOps);
+        check(f.on(2, 256u << 10, true) && f.replay()->inline_threshold == kDefaultAdaptiveReplayInlineOps &&
+                  !f.line("replay policy: on", {"adaptive inline 384 ops"}).empty(),
+              "adaptive replay: policy on inherits threshold and logs adaptive inline 384 ops");
+
+        // 31a. Short lists (0 ops, 16 ops, exact boundary K=384 ops) replay 100% inline on the calling thread through
+        //      Close() with ZERO rings created, ZERO worker wakes, ZERO Drain::Ecl waits, exact order, and exact Close
+        //      error propagation.
+        {
+            ListBox& empty = f.list();
+            empty.engine.caller = self;
+            f.reset(empty);
+            g_list.pfnCloseCommandList(empty.h);
+            const HRESULT ecl_empty = drain_list(&empty.record, Drain::Ecl);
+            check(ecl_empty == S_OK && !empty.record.recording && empty.record.replay_tail.load() == 0 &&
+                      empty.engine.calls == 2 && empty.engine.caller_calls == 2 &&
+                      f.replay()->count.load() == 0 && f.waits(Drain::Ecl) == 0,
+                  "adaptive replay: empty list (0 ops + Close) runs inline with 0 rings and 0 ECL waits");
+
+            ListBox& short_l = f.list();
+            short_l.engine.caller = self;
+            short_l.engine.ordered = true;
+            f.reset(short_l);
+            f.draws(short_l, 1, kDefaultAdaptiveReplayInlineOps); // exact boundary K=384
+            g_list.pfnCloseCommandList(short_l.h);
+            const HRESULT ecl_short = drain_list(&short_l.record, Drain::Ecl);
+            check(ecl_short == S_OK && !short_l.record.recording && short_l.record.replay_tail.load() == 0 &&
+                      short_l.engine.calls == kDefaultAdaptiveReplayInlineOps + 2 &&
+                      short_l.engine.caller_calls == kDefaultAdaptiveReplayInlineOps + 2 &&
+                      short_l.engine.disorder == 0 && f.replay()->count.load() == 0 &&
+                      f.waits(Drain::Ecl) == 0 && f.replay()->inline_lists.load() == 2 &&
+                      f.replay()->inline_ops.load() == kDefaultAdaptiveReplayInlineOps &&
+                      f.replay()->inline_promotions.load() == 0,
+                  "adaptive replay: exact boundary K=%u short list runs 100%% inline through Close (0 rings, 0 wakes, 0 waits)",
+                  kDefaultAdaptiveReplayInlineOps);
+
+            // Failed Close on a short inline list reports immediately on Close, stays latched across Reset, and does
+            // not increment inline_lists or inline_ops.
+            ListBox& fail_l = f.list();
+            fail_l.engine.caller = self;
+            f.reset(fail_l);
+            f.draws(fail_l, 1, 5);
+            g_list.pfnOmSetStencilRef(fail_l.h, FakeList::kLatchStencil);
+            const uint32_t err_before = f.shell.list_errors.load();
+            const uint64_t il_before_fail = f.replay()->inline_lists.load();
+            const uint64_t io_before_fail = f.replay()->inline_ops.load();
+            g_list.pfnCloseCommandList(fail_l.h);
+            const bool reported_at_close = f.shell.list_errors.load() == err_before + 1 &&
+                                           f.shell.list_error.load() == E_OUTOFMEMORY &&
+                                           fail_l.record.close_hr.load() == E_OUTOFMEMORY &&
+                                           fail_l.record.recording;
+            const uint64_t calls_after_fail = fail_l.engine.calls.load();
+            f.reset(fail_l);
+            check(reported_at_close && f.shell.list_errors.load() == err_before + 2 &&
+                      fail_l.engine.calls.load() == calls_after_fail && f.replay()->count.load() == 0 &&
+                      f.replay()->inline_lists.load() == il_before_fail &&
+                      f.replay()->inline_ops.load() == io_before_fail,
+                  "adaptive replay: short-list failed Close reports E_OUTOFMEMORY inline, blocks later Reset, and "
+                  "does not count as an inline list");
+
+            // Reset and Destroy mid-short-list (before Close) cleanly discard without leaks, hangs or wakes.
+            ListBox& mid_reset = f.list();
+            mid_reset.engine.caller = self;
+            mid_reset.engine.ordered = true;
+            f.reset(mid_reset);
+            f.draws(mid_reset, 1, 10);
+            f.reset(mid_reset); // Reset without Close
+            f.draws(mid_reset, 11, 5);
+            g_list.pfnCloseCommandList(mid_reset.h);
+            ListBox& mid_destroy = f.list();
+            mid_destroy.engine.caller = self;
+            f.reset(mid_destroy);
+            f.draws(mid_destroy, 1, 8);
+            g_core.pfnDestroyCommandList(f.hdevice, mid_destroy.h);
+            check(mid_reset.engine.disorder == 0 && mid_reset.engine.calls == 18 &&
+                      mid_destroy.engine.calls_at_release == 9 && mid_destroy.engine.refs == 0 &&
+                      mid_destroy.record.h.tag == Tag::Poisoned && f.replay()->count.load() == 0,
+                  "adaptive replay: mid-short-list Reset and Destroy clean with 0 rings and 0 leaks");
+
+            // Bundles, Compute, and Copy short lists + synchronous ExecuteBundle mid-short-list stay inline (0 wakes).
+            ListBox& bundle = f.list(D3D12_COMMAND_LIST_TYPE_BUNDLE);
+            bundle.engine.caller = self;
+            f.reset(bundle);
+            f.draws(bundle, 1, 6);
+            g_list.pfnCloseCommandList(bundle.h);
+            ListBox& parent = f.list();
+            parent.engine.caller = self;
+            parent.engine.ordered = true;
+            f.reset(parent);
+            f.draws(parent, 1, 10);
+            g_list.pfnExecuteBundle(parent.h, bundle.h);
+            f.draws(parent, 11, 4);
+            g_list.pfnCloseCommandList(parent.h);
+            ListBox& comp = f.list(D3D12_COMMAND_LIST_TYPE_COMPUTE);
+            comp.record.table = kComputeListTable;
+            comp.engine.caller = self;
+            f.reset(comp);
+            g_compute_list.pfnDispatch(comp.h, 1, 2, 3);
+            g_compute_list.pfnCloseCommandList(comp.h);
+            ListBox& copy = f.list(D3D12_COMMAND_LIST_TYPE_COPY);
+            copy.record.table = kComputeListTable;
+            copy.engine.caller = self;
+            f.reset(copy);
+            g_compute_list.pfnResourceCopy(copy.h, D3D12DDI_HRESOURCE{&o.buffer}, D3D12DDI_HRESOURCE{&o.buffer2});
+            g_compute_list.pfnCloseCommandList(copy.h);
+            check(parent.engine.disorder == 0 && parent.engine.calls == 17 &&
+                      parent.engine.caller_calls == 17 && bundle.engine.caller_calls == 8 &&
+                      comp.engine.caller_calls == 3 && copy.engine.caller_calls == 3 &&
+                      f.waits(Drain::Bundle) == 0 && f.replay()->count.load() == 0,
+                  "adaptive replay: bundle, compute, copy and mid-short-list ExecuteBundle all run inline (0 rings, 0 waits)");
+        }
+
+        // 31b. Long list (> K ops) promotes cleanly to worker thread at op K + 1 with zero dropped/reordered ops,
+        //      and subsequent short lists still incur ZERO worker wakes even after ring 0 exists and is sleeping!
+        {
+            ListBox& heavy = f.list();
+            heavy.engine.caller = self;
+            heavy.engine.ordered = true;
+            const HANDLE gate = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            heavy.engine.gate = gate;
+            f.reset(heavy);
+            f.draws(heavy, 1, kDefaultAdaptiveReplayInlineOps); // ops 1..K inline immediately
+            const uint64_t after_k = heavy.engine.calls.load();
+            const uint64_t after_k_caller = heavy.engine.caller_calls.load();
+            const uint32_t rings_at_k = f.replay()->count.load();
+            // Op K + 1 .. K + 36 promote to worker ring!
+            f.draws(heavy, kDefaultAdaptiveReplayInlineOps + 1, 36);
+            const uint64_t promoted_tail = heavy.record.replay_tail.load();
+            const uint32_t rings_after_promote = f.replay()->count.load();
+            const bool promoted_held = (heavy.engine.calls.load() == after_k); // worker held at gate for ops K+1..K+36
+            g_list.pfnCloseCommandList(heavy.h);
+            const bool waited_on_ecl = held(f.replay(), gate, [&] { drain_list(&heavy.record, Drain::Ecl); });
+            check(after_k == kDefaultAdaptiveReplayInlineOps + 1 && after_k_caller == kDefaultAdaptiveReplayInlineOps + 1 &&
+                      rings_at_k == 0 && promoted_tail != 0 && rings_after_promote == 1 && promoted_held &&
+                      waited_on_ecl && heavy.engine.calls.load() == kDefaultAdaptiveReplayInlineOps + 38 &&
+                      heavy.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 1 &&
+                      heavy.engine.disorder == 0 && heavy.engine.crossed == 0 &&
+                      f.replay()->inline_promotions.load() == 1,
+                  "adaptive replay: long list promotes at op K+1 to worker ring (inline=%llu, worker=%llu, disorder=%llu, promotions=%llu)",
+                  ull(heavy.engine.caller_calls.load()),
+                  ull(heavy.engine.calls.load() - heavy.engine.caller_calls.load()),
+                  ull(heavy.engine.disorder.load()), ull(f.replay()->inline_promotions.load()));
+            CloseHandle(gate);
+
+            // Let ring 0's worker enter sleep, then run 16 short lists and verify worker wakes == 0!
+            ReplayRing* r0 = f.replay()->rings[0];
+            const uint64_t deadline = qpc() + 2 * qpf();
+            while (!r0->sleeping.load(std::memory_order_acquire) && qpc() < deadline) Sleep(1);
+            const uint64_t wakes_before = r0->wakes.load();
+            const uint64_t worker_entries_before = r0->worker_entries.load();
+            const uint64_t ecl_waits_before = f.waits(Drain::Ecl);
+            ListBox& post_short = f.list();
+            post_short.engine.caller = self;
+            post_short.engine.quiet = true;
+            post_short.engine.ordered = true;
+            UINT v = 1;
+            for (int i = 0; i < 16; ++i) {
+                f.reset(post_short);
+                f.draws(post_short, v, 32);
+                v += 32;
+                g_list.pfnCloseCommandList(post_short.h);
+                drain_list(&post_short.record, Drain::Ecl);
+            }
+            check(r0->wakes.load() == wakes_before && r0->worker_entries.load() == worker_entries_before &&
+                      f.waits(Drain::Ecl) == ecl_waits_before && post_short.engine.disorder == 0 &&
+                      post_short.engine.caller_calls.load() == 16 * 34,
+                  "adaptive replay: 16 short lists with sleeping ring 0 caused 0 worker wakes (%llu->%llu) and 0 ECL waits",
+                  ull(wakes_before), ull(r0->wakes.load()));
+
+            // Promoted list drained mid-list by ExecuteBundle stays promoted (no ping-pong or double-count).
+            ListBox& b2 = f.list(D3D12_COMMAND_LIST_TYPE_BUNDLE);
+            f.reset(b2);
+            f.draws(b2, 1, 2);
+            g_list.pfnCloseCommandList(b2.h);
+            ListBox& mid_drain = f.list();
+            mid_drain.engine.caller = self;
+            mid_drain.engine.ordered = true;
+            const uint64_t promos_before = f.replay()->inline_promotions.load();
+            f.reset(mid_drain);
+            f.draws(mid_drain, 1, kDefaultAdaptiveReplayInlineOps + 5); // promoted
+            g_list.pfnExecuteBundle(mid_drain.h, b2.h);                 // drains replay_tail -> 0
+            f.draws(mid_drain, kDefaultAdaptiveReplayInlineOps + 6, 5); // stays on worker, does not re-count
+            const uint64_t tail_after_bundle = mid_drain.record.replay_tail.load();
+            f.close(mid_drain);
+            check(tail_after_bundle != 0 && mid_drain.engine.disorder == 0 &&
+                      f.replay()->inline_promotions.load() == promos_before + 1 &&
+                      mid_drain.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 2, // Reset + K inline + ExecuteBundle
+                  "adaptive replay: promoted list drained mid-list stays on worker without ping-pong or double-count");
+
+            // Promoted list drained right before Close (replay_tail == 0, replay_inline_ops == UINT32_MAX): Close runs
+            // inline without double-counting into inline_lists.
+            ListBox& promo_close = f.list();
+            promo_close.engine.caller = self;
+            const uint64_t il_before_pc = f.replay()->inline_lists.load();
+            const uint64_t promos_before_pc = f.replay()->inline_promotions.load();
+            f.reset(promo_close);
+            f.draws(promo_close, 1, kDefaultAdaptiveReplayInlineOps + 2);
+            g_list.pfnExecuteBundle(promo_close.h, b2.h); // drains replay_tail -> 0 while replay_inline_ops == UINT32_MAX
+            g_list.pfnCloseCommandList(promo_close.h);
+            check(!promo_close.record.recording && promo_close.record.replay_tail.load() == 0 &&
+                      f.replay()->inline_promotions.load() == promos_before_pc + 1 &&
+                      f.replay()->inline_lists.load() == il_before_pc,
+                  "adaptive replay: promoted list drained before Close does not double-count into inline_lists");
+        }
+
+        // 31c. DirectTable (0092) + adaptive replay: first K calls decline record_direct and execute inline via
+        //      fallback (inside RecordingScope in the real shell), then op K+1..N promote and hit record_direct!
+        {
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            check(install_direct_list(&dt0, kGraphicsListTable), "adaptive replay: install_direct_list(0092)");
+            set_direct_entry(&f.context, true);
+            ListBox& dl = f.list();
+            dl.engine.caller = self;
+            dl.engine.ordered = true;
+            f.reset(dl);
+            for (UINT k = 1; k <= kDefaultAdaptiveReplayInlineOps; ++k) dt0.pfnDrawInstanced(dl.h, k, 1, 0, 0);
+            const bool inline_ok = dl.record.replay_tail.load() == 0 &&
+                                   dl.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 1;
+            for (UINT k = kDefaultAdaptiveReplayInlineOps + 1; k <= kDefaultAdaptiveReplayInlineOps + 20; ++k)
+                dt0.pfnDrawInstanced(dl.h, k, 1, 0, 0);
+            const bool promoted_ok = dl.record.replay_tail.load() != 0;
+            f.close(dl);
+            check(inline_ok && promoted_ok && dl.engine.disorder == 0 &&
+                      dl.engine.calls.load() == kDefaultAdaptiveReplayInlineOps + 22 &&
+                      dl.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 1,
+                  "adaptive replay: DirectTable(0092) runs 1..K inline via fallback and promotes K+1..N to worker "
+                  "(calls=%llu caller=%llu disorder=%llu)",
+                  ull(dl.engine.calls.load()), ull(dl.engine.caller_calls.load()), ull(dl.engine.disorder.load()));
+            set_direct_entry(&f.context, false);
+        }
+
+        // 31d. Threshold 0 restores legacy always-wake behavior; f.off() (deferred-replay-off) still bypasses ring.
+        {
+            check(set_replay_inline_threshold(&f.context, 0) == S_OK && f.replay()->inline_threshold == 0,
+                  "adaptive replay: threshold 0 disables inline fast path");
+            ListBox& leg = f.list();
+            leg.engine.caller = self;
+            f.reset(leg);
+            f.draws(leg, 1, 3);
+            const uint64_t tail_leg = leg.record.replay_tail.load();
+            f.close(leg);
+            check(tail_leg != 0 && leg.engine.caller_calls.load() == 1 && leg.engine.calls.load() == 5,
+                  "adaptive replay off (threshold 0): 3-op list queues to worker ring immediately");
+            check(f.off() && !f.context.replay, "adaptive replay: policy off");
+            ListBox& off_l = f.list();
+            off_l.engine.caller = self;
+            f.reset(off_l);
+            f.draws(off_l, 1, 100);
+            g_list.pfnCloseCommandList(off_l.h);
+            check(off_l.engine.calls.load() == 102 && off_l.engine.caller_calls.load() == 102,
+                  "deferred-replay-off: 100-op list executes 100%% inline with no ring");
+        }
+    }
+
+    // 31d. Stage 0b Lab-Only Null-Draw Ceiling: drops DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh,
+    //      ExecuteIndirect while preserving barriers, state binds, clears, copies, Reset and Close.
+    {
+        Fixture f;
+        Objects o(&f.context);
+        Sources s(o);
+        check(set_replay_inline_threshold(&f.context, kDefaultAdaptiveReplayInlineOps) == S_OK &&
+                  f.on(2, 256u << 10),
+              "null-draw-ceiling fixture: adaptive replay on");
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+        check(set_null_draw_ceiling(nullptr, true) == E_INVALIDARG &&
+                  set_null_draw_ceiling(&f.context, true) == S_OK && f.context.null_draw_ceiling,
+              "null-draw-ceiling (lab): setter validation and enable");
+        ListBox& l = f.list();
+        l.engine.caller = self;
+        f.reset(l);
+        D3D12DDIARG_BUFFER_PLACEMENT args_p{};
+        args_p.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.arguments};
+        D3D12DDIARG_BUFFER_PLACEMENT cnt_p{};
+        cnt_p.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.counts};
+        g_list.pfnResourceBarrier(l.h, 1, s.d.barriers);
+        g_list.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{&o.graphics});
+        g_list.pfnClearRenderTargetView(l.h, s.d.handles[0], s.d.floats, 0, nullptr);
+        g_list.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+        g_list.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+        g_list.pfnDispatch(l.h, 1, 2, 3);
+        g_list.pfnDispatchMesh(l.h, 4, 5, 6);
+        g_list.pfnExecuteIndirect(l.h, D3D12DDI_HCOMMANDSIGNATURE{&o.command_signature}, 2, args_p, cnt_p);
+        g_list.pfnResourceCopy(l.h, D3D12DDI_HRESOURCE{&o.buffer}, D3D12DDI_HRESOURCE{&o.buffer2});
+        // Invalid ExecuteIndirect still reports E_INVALIDARG even with null-draw-ceiling active.
+        const uint32_t bad_before = f.shell.list_errors.load();
+        g_list.pfnExecuteIndirect(l.h, D3D12DDI_HCOMMANDSIGNATURE{nullptr}, 1, args_p, cnt_p);
+        g_list.pfnCloseCommandList(l.h);
+        const bool has_non_draws = l.engine.log.find("Reset(") != std::string::npos &&
+                                   l.engine.log.find("ResourceBarrier(") != std::string::npos &&
+                                   l.engine.log.find("SetPipelineState(") != std::string::npos &&
+                                   l.engine.log.find("ClearRenderTargetView(") != std::string::npos &&
+                                   l.engine.log.find("CopyResource(") != std::string::npos &&
+                                   l.engine.log.find("Close(") != std::string::npos;
+        const bool dropped_draws = l.engine.log.find("DrawInstanced(") == std::string::npos &&
+                                   l.engine.log.find("DrawIndexedInstanced(") == std::string::npos &&
+                                   l.engine.log.find("Dispatch(") == std::string::npos &&
+                                   l.engine.log.find("DispatchMesh(") == std::string::npos &&
+                                   l.engine.log.find("ExecuteIndirect(") == std::string::npos;
+        check(has_non_draws && dropped_draws && l.engine.calls.load() == 6 &&
+                  f.shell.list_errors.load() == bad_before + 1 && f.shell.list_error.load() == E_INVALIDARG,
+              "null-draw-ceiling (lab): all 5 draw/dispatch ops dropped, 6 lifecycle/state/barrier/copy/Close ops intact, "
+              "invalid ExecuteIndirect still refused");
+        // DirectTable(0092) direct entries also drop DrawInstanced, DrawIndexedInstanced and Dispatch cleanly.
+        {
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
+            check(install_direct_list(&dt0, kGraphicsListTable), "null-draw-ceiling (lab): DirectTable(0092) reuse");
+            set_direct_entry(&f.context, true);
+            ListBox& dl = f.list();
+            dl.engine.caller = self;
+            f.reset(dl);
+            dt0.pfnOmSetStencilRef(dl.h, 9);
+            dt0.pfnDrawInstanced(dl.h, 3, 1, 0, 0);
+            dt0.pfnDrawIndexedInstanced(dl.h, 6, 1, 0, 0, 0);
+            dt0.pfnDispatch(dl.h, 2, 2, 1);
+            g_list.pfnCloseCommandList(dl.h);
+            set_direct_entry(&f.context, false);
+            check(dl.engine.calls.load() == 3 &&
+                      dl.engine.log.find("OMSetStencilRef(9,)") != std::string::npos &&
+                      dl.engine.log.find("DrawInstanced(") == std::string::npos &&
+                      dl.engine.log.find("DrawIndexedInstanced(") == std::string::npos &&
+                      dl.engine.log.find("Dispatch(") == std::string::npos,
+                  "null-draw-ceiling (lab): DirectTable drops DrawInstanced/DrawIndexedInstanced/Dispatch while keeping state");
+        }
+        // Verify disabling null-draw-ceiling restores all 5 draw/dispatch ops immediately.
+        check(set_null_draw_ceiling(&f.context, false) == S_OK && !f.context.null_draw_ceiling,
+              "null-draw-ceiling (lab): disable");
+        ListBox& l2 = f.list();
+        l2.engine.caller = self;
+        f.reset(l2);
+        g_list.pfnDrawInstanced(l2.h, 3, 1, 0, 0);
+        g_list.pfnDrawIndexedInstanced(l2.h, 6, 1, 0, 0, 0);
+        g_list.pfnDispatch(l2.h, 1, 2, 3);
+        g_list.pfnDispatchMesh(l2.h, 4, 5, 6);
+        g_list.pfnExecuteIndirect(l2.h, D3D12DDI_HCOMMANDSIGNATURE{&o.command_signature}, 2, args_p, cnt_p);
+        g_list.pfnCloseCommandList(l2.h);
+        check(l2.engine.calls.load() == 7 &&
+                  l2.engine.log.find("DrawInstanced(") != std::string::npos &&
+                  l2.engine.log.find("DrawIndexedInstanced(") != std::string::npos &&
+                  l2.engine.log.find("Dispatch(") != std::string::npos &&
+                  l2.engine.log.find("DispatchMesh(") != std::string::npos &&
+                  l2.engine.log.find("ExecuteIndirect(") != std::string::npos,
+              "null-draw-ceiling (lab): off restores all 5 draw/dispatch ops (%llu calls)", ull(l2.engine.calls.load()));
+#else
+        // Release build: null-draw-ceiling is completely compiled out; all 5 draw/dispatch ops always execute.
+        ListBox& l = f.list();
+        l.engine.caller = self;
+        f.reset(l);
+        D3D12DDIARG_BUFFER_PLACEMENT args_p{};
+        args_p.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.arguments};
+        D3D12DDIARG_BUFFER_PLACEMENT cnt_p{};
+        cnt_p.BaseAddress.UMD.hResource = D3D12DDI_HRESOURCE{&o.counts};
+        g_list.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+        g_list.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+        g_list.pfnDispatch(l.h, 1, 2, 3);
+        g_list.pfnDispatchMesh(l.h, 4, 5, 6);
+        g_list.pfnExecuteIndirect(l.h, D3D12DDI_HCOMMANDSIGNATURE{&o.command_signature}, 2, args_p, cnt_p);
+        g_list.pfnCloseCommandList(l.h);
+        check(l.engine.calls.load() == 7,
+              "null-draw-ceiling (release): compiled out, all 5 draw/dispatch ops execute (%llu calls)",
+              ull(l.engine.calls.load()));
+#endif
+        f.off();
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

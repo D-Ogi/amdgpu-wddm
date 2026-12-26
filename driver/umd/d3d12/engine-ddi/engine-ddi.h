@@ -566,6 +566,26 @@ struct ReplayPolicy {
 };
 HRESULT set_replay_policy(DeviceContext* context, const ReplayPolicy* policy) noexcept;
 
+// Adaptive short-list inline replay (Fast-Path 1C). Off (0) in the library by default; the shell turns it on
+// with kDefaultAdaptiveReplayInlineOps unless adaptive-replay-off or deferred-replay-off is set. When non-zero,
+// the first inline_ops recording calls of a command list and its CloseCommandList (when still <= inline_ops with
+// no entries published to a worker) execute directly inline on the calling thread with zero ring copy, zero
+// worker wake and zero wait_until. Once a list reaches inline_ops + 1 recording calls, it promotes seamlessly
+// to the deferred replay ring so heavy lists retain full producer/worker parallelism. Call after
+// create_device_context (before or after set_replay_policy), before the context is used on another thread.
+// E_INVALIDARG for a null context or inline_ops above kMaxAdaptiveReplayInlineOps.
+inline constexpr uint32_t kDefaultAdaptiveReplayInlineOps = 384;
+inline constexpr uint32_t kMaxAdaptiveReplayInlineOps = 4096;
+HRESULT set_replay_inline_threshold(DeviceContext* context, uint32_t inline_ops) noexcept;
+
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+// Stage 0b lab-only diagnostic ceiling switch (null-draw-ceiling): drops pure draw and dispatch calls
+// (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, ExecuteIndirect) after DDI handle validation
+// before invoking the engine, while keeping barriers, state binds, clears, copies, Reset and Close intact.
+// Compiled out completely in release builds. Call after create_device_context, before other threads use it.
+HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept;
+#endif
+
 // Asynchronous pipeline-state compilation (BD-158). Off (enabled 0, the default) pfnCreatePipelineState translates
 // the description and calls the engine's create on the calling thread, as before this policy existed. On, the slot
 // still validates every argument and reports every refusal on the calling thread, takes a deep copy of everything

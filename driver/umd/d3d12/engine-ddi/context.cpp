@@ -632,6 +632,18 @@ HRESULT set_overlay_format_hook(DeviceContext* context, OverlayFormatHook hook) 
     return S_OK;
 }
 
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+HRESULT set_null_draw_ceiling(DeviceContext* context, bool on) noexcept {
+    if (!context) {
+        log_refusal("set_null_draw_ceiling: refused (no context)");
+        return E_INVALIDARG;
+    }
+    context->null_draw_ceiling = on;
+    log_line("null draw ceiling %s (lab only)", on ? "on" : "off");
+    return S_OK;
+}
+#endif
+
 HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAllocationCaptureHook hook,
                                              void* shell_ctx) noexcept {
     if (!context) {

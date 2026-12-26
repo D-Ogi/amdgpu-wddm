@@ -204,6 +204,10 @@ void APIENTRY destroy_list(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLIST h) {
         return;
     }
     drain_list(l, Drain::Destroy);
+    if (l->replay_inline_ops && l->replay_inline_ops != UINT32_MAX) {
+        if (Replay* rp = c->replay) rp->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
+    }
+    l->replay_inline_ops = 0;
     if (l->pool) leave_pool(l);
     // BD-133: a destroyed list carries no Present copy. One that still carries an unexecuted ticket removes the
     // device here and keeps its copy surface (present-copy-sync.h, rule D): its present waits for that copy.
@@ -228,13 +232,38 @@ void APIENTRY close_list(D3D12DDI_HCOMMANDLIST h) {
     const HRESULT earlier = l->close_hr.load(std::memory_order_relaxed);
     if (FAILED(earlier)) return l->h.device->report_list(l->rt, earlier);
     markers_on_close(l);
+    Replay* replay = l->h.device->replay;
+    const bool inline_close = !replay ||
+        (replay->inline_threshold && l->replay_tail.load(std::memory_order_relaxed) == 0);
+    if (inline_close) {
+        const uint32_t inline_ops = l->replay_inline_ops;
+        l->replay_inline_ops = 0;
+        HRESULT result = S_OK;
+        {
+            PoolTagScope tag_scope(l->h.device, l->pool_tag);
+            result = l->list()->Close();
+        }
+        if (FAILED(result)) {
+            l->close_hr.store(result, std::memory_order_relaxed);
+            l->h.device->report_list(l->rt, result);
+            return;
+        }
+        if (replay && inline_ops != UINT32_MAX) {
+            replay->inline_lists.fetch_add(1, std::memory_order_relaxed);
+            if (inline_ops)
+                replay->inline_ops.fetch_add(inline_ops, std::memory_order_relaxed);
+        }
+        l->recording = false;
+        if (l->pool) leave_pool(l);
+        return;
+    }
+    l->replay_inline_ops = 0;
     record(l, [hr = &l->close_hr](ID3D12GraphicsCommandList* e) noexcept {
         const HRESULT result = e->Close();
         if (FAILED(result)) hr->store(result, std::memory_order_relaxed);
     });
     // With the policy off, a tail left from before it was turned off names nothing (the teardown replayed it).
-    Replay* replay = l->h.device->replay;
-    const uint64_t tail = replay ? l->replay_tail.load(std::memory_order_relaxed) : 0;
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
     const HRESULT hr = l->close_hr.load(std::memory_order_relaxed);
     if (FAILED(hr)) {
         l->h.device->report_list(l->rt, hr);
@@ -283,6 +312,10 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
         return;
     }
     if (l->pool) leave_pool(l);                 // a Reset without a Close: the list leaves its earlier pool
+    if (l->replay_inline_ops && l->replay_inline_ops != UINT32_MAX) {
+        if (Replay* rp = c->replay) rp->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
+    }
+    l->replay_inline_ops = 0;
     l->root_signatures[0] = l->root_signatures[1] = nullptr;   // the engine's Reset unbound them
     l->current_pso = nullptr;
     // BD-133: the engine's Reset dropped the list's commands, a Present copy among them, so the list carries no ticket
@@ -655,6 +688,9 @@ void APIENTRY execute_indirect(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HCOMMANDSIG
     void* count_handle =count.BaseAddress.UMD.hResource.pDrvPrivate;
     auto* n = count_handle ? record_of<ResourceRecord>(count_handle, Tag::Resource, c) : nullptr;
     if (!s || !a || (count_handle && !n)) return c->report_list(l->rt, E_INVALIDARG);
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    if (c->null_draw_ceiling) return;
+#endif
     auto* signature = static_cast<ID3D12CommandSignature*>(s->h.engine);
     auto* argument_buffer = static_cast<ID3D12Resource*>(a->h.engine);
     const UINT64 argument_offset = arguments.BaseAddress.UMD.Offset;
@@ -1150,6 +1186,9 @@ void APIENTRY dispatch_rays(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_DISPATCH_
 void APIENTRY dispatch_mesh(D3D12DDI_HCOMMANDLIST h, UINT x, UINT y, UINT z) {
     CommandListRecord* l = list_of(h, "DispatchMesh");
     if (!l) return;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+    if (l->h.device->null_draw_ceiling) return;
+#endif
     if (auto* l6 = list_as<ID3D12GraphicsCommandList6>(l)) {
         markers_before_gpu_op(l);
         record(l, [=](ID3D12GraphicsCommandList*) {
