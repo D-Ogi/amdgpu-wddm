@@ -2315,6 +2315,104 @@ test_hotswap_scaler_bypass_plan(void)
     }
 }
 
+/* ============================================================================
+ * 10. Wave 3c: 60 Hz Hot-Swap SSC/DTO Pixel-Clock Decode & Dual 144/60 Hz Exposure
+ * ========================================================================== */
+static void
+test_hotswap_60hz_dual_refresh_exposure(void)
+{
+    const uint32_t pixrateDpDto0 = 0x00001090u; /* PIPE0_DTO_SRC_SEL=1 | DPDTO0_EN_STATUS | DP_DTO0_EN */
+    const uint32_t pixrateDtbclk = 0x00002018u; /* PIPE0_DTO_SRC_SEL=2 | DP_DTO0_EN | DTBCLK_DTO0_EN */
+    BC250_PHX_DCN314_OTG_REGS regs60;
+    BC250_PHX_DCN314_OTG_TIMING otg60;
+    BC250_PHX_DCN314_OTG_REGS regs144;
+    BC250_PHX_DCN314_OTG_TIMING otg144;
+    uint64_t pclkHz = 0ULL;
+    uint64_t resolvedHz = 0ULL;
+    uint32_t vTotReg = 0u, vBlkReg = 0u, vSynReg = 0u;
+
+    /* Real Legion Go 60 Hz (1820x6456) and 144 Hz (1820x2690) DisplayID 1.2 targets at 704.99 MHz. */
+    regs60  = EncodeOtgTimingOptc(1600u, 1820u, 60u, 30u, 1u, 2560u, 6456u, 3799u, 4u, 1u);
+    CHECK(Bc250PhxDcn314DecodeOtgTiming(&regs60, &otg60) == 1);
+    regs144 = EncodeOtgTimingOptc(1600u, 1820u, 60u, 30u, 1u, 2560u, 2690u, 30u, 4u, 1u);
+    CHECK(Bc250PhxDcn314DecodeOtgTiming(&regs144, &otg144) == 1);
+
+    /* 1. Bc250PhxDcn314DecodeDpDtoPixelHz handles cold-boot nominal 600 MHz AND Stock AMD SSC downspread. */
+    /* Cold-boot GOP: phase=704990000, modulo=600000000 -> 704990000 Hz. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 600000u, &pclkHz) == 1 &&
+          pclkHz == 704990000ULL);
+    /* Stock AMD 0.375% SSC (dcn314_clk_mgr.c:494): modulo=598875000 -> exact 704990000 Hz (no +1.32 MHz inflation!). */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 598875000u, 600000u, &pclkHz) == 1 &&
+          pclkHz == 704990000ULL);
+    /* Stock AMD 0.5% SSC: modulo=597000000 -> exact 704990000 Hz. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 597000000u, 600000u, &pclkHz) == 1 &&
+          pclkHz == 704990000ULL);
+    /* kHz-scaled SSC: phase=704990, modulo=598875 -> 704990000 Hz. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990u, 598875u, 600000u, &pclkHz) == 1 &&
+          pclkHz == 704990000ULL);
+    /* Arbitrary scaled ratio: phase=352495000, modulo=300000000 -> 704990000 Hz. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 352495000u, 300000000u, 600000u, &pclkHz) == 1 &&
+          pclkHz == 704990000ULL);
+    /* Negative controls: disabled DP_DTO0, DTBCLK override, zero phase/modulo, NULL out. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(0u, 704990000u, 600000000u, 600000u, &pclkHz) == 0 && pclkHz == 0ULL);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDtbclk, 704990000u, 600000000u, 600000u, &pclkHz) == 0 && pclkHz == 0ULL);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 0u, 600000000u, 600000u, &pclkHz) == 0);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 0u, 600000u, &pclkHz) == 0);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 600000u, NULL) == 0);
+
+    /* 2. Bc250PhxDcn314ResolveEdidBasePixelHz corroborates inherited 60 Hz OTG0 (1820x6456)
+     *    against DisplayID 1.2 EDID under SSC drift, 1/2 or 1/4 divider, or !UsedDto fallback. */
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 706314339ULL, 1, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 1 &&
+          resolvedHz == 704990000ULL);
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 352495000ULL, 1, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 1 &&
+          resolvedHz == 704990000ULL);
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 176247500ULL, 1, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 1 &&
+          resolvedHz == 704990000ULL);
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 704995200ULL, 0, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 1 &&
+          resolvedHz == 704990000ULL);
+    /* Negative: mismatched VTotal (2690 vs 6456), mismatched HTotal (1968 vs 1820), or wild clock (336.53 MHz). */
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 704990000ULL, 1, 1600u, 2560u, 1820u, 2690u, 704990u, &resolvedHz) == 0);
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 336530000ULL, 1, 1600u, 2560u, 1968u, 2850u, 336530u, &resolvedHz) == 0);
+    CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, 336530000ULL, 1, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 0);
+
+    /* 3. End-to-end 60 Hz hot-swap scenario (Stock AMD 1820x6456 @ SSC modulo=598875000 +
+     *    DisplayID 1.2 EDID containing 144 Hz 1820x2690 and 60 Hz 1820x6456 @ 704990 kHz):
+     *    BOTH 60 Hz (inherited index 0) AND 144 Hz (admitted index 1) are exposed & encodable! */
+    {
+        uint32_t baseKhz;
+        uint32_t exposedVTotal[2] = { 0u, 0u };
+        uint32_t exposedCount = 0u;
+        BC250_PHX_DCN314_OTG_REGS rtRegs;
+        BC250_PHX_DCN314_OTG_TIMING rtOut;
+
+        CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 598875000u, 600000u, &pclkHz) == 1);
+        CHECK(Bc250PhxDcn314ResolveEdidBasePixelHz(&otg60, pclkHz, 1, 1600u, 2560u, 1820u, 6456u, 704990u, &resolvedHz) == 1);
+        baseKhz = (uint32_t)((resolvedHz + 500ULL) / 1000ULL);
+        CHECK(baseKhz == 704990u);
+
+        /* Index 0 = inherited 60 Hz (1820x6456). */
+        exposedVTotal[exposedCount++] = otg60.VTotal;
+        /* EDID target 0 = 144 Hz (1820x2690 @ 704990 kHz) MUST pass CanVTotalSwitch! */
+        CHECK(Bc250PhxDcn314CanVTotalSwitch(&otg60, baseKhz, 1600u, 2560u, 1820u, 2690u, 130u, 30u, 4u, 704990u) == 1);
+        exposedVTotal[exposedCount++] = 2690u;
+        CHECK(exposedCount == 2u && exposedVTotal[0] == 6456u && exposedVTotal[1] == 2690u);
+
+        /* Switching 60 Hz -> 144 Hz encodes exact OTG0 registers that round-trip to 1820x2690! */
+        CHECK(Bc250PhxDcn314EncodeOtgVTiming(2560u, 2690u, 30u, 4u, &vTotReg, &vBlkReg, &vSynReg) == 1);
+        rtRegs = regs60;
+        rtRegs.VTotal = vTotReg;
+        rtRegs.VBlankStartEnd = vBlkReg;
+        rtRegs.VSyncA = vSynReg;
+        CHECK(Bc250PhxDcn314DecodeOtgTiming(&rtRegs, &rtOut) == 1 &&
+              rtOut.HActive == 1600u && rtOut.VActive == 2560u &&
+              rtOut.HTotal == 1820u && rtOut.VTotal == 2690u &&
+              rtOut.VBlank == 130u && rtOut.VSyncOffset == 30u && rtOut.VSyncWidth == 4u);
+
+        /* Symmetric cold-boot 144 Hz -> BOTH 144 Hz and 60 Hz still exposed! */
+        CHECK(Bc250PhxDcn314CanVTotalSwitch(&otg144, baseKhz, 1600u, 2560u, 1820u, 6456u, 3896u, 3799u, 4u, 704990u) == 1);
+    }
+}
+
 int
 main(void)
 {
@@ -2326,6 +2424,7 @@ main(void)
     test_m6b_backlight_pwm();
     test_m6b_vtotal_switch_and_encode();
     test_hotswap_scaler_bypass_plan();
+    test_hotswap_60hz_dual_refresh_exposure();
 
     printf("phoenix_dcn314_m6a_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

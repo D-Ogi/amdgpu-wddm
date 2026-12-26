@@ -1516,6 +1516,116 @@ Bc250PhxDcn314PwmDutyToLevel(uint32_t PwmCntl,
 
 /* ---- Seamless VTotal-Only Refresh Switch Validation & OTG V-Encoding ------ */
 
+/* Decode DCN 3.1.4 DP_DTO0 pixel clock in Hz.
+ *
+ * AMD DC programs DP_DTO0_PHASE = actual_pix_clk_hz and DP_DTO0_MODULO =
+ * dp_dto_source_clock_hz (which is dprefclk_hz downspread by ~0.375%-0.5% SSC,
+ * e.g. 598,875,000 Hz on Phoenix DCN 3.1.4, vs GOP's nominal 600,000,000 Hz).
+ * Multiplying by nominal 600 MHz when MODULO already carries the SSC-adjusted
+ * reference inflates the computed clock by ~1.3-3.5 MHz and falsely rejects
+ * EDID VTotal refresh partners. When MODULO sits within [-2%, +1%] of nominal
+ * DPREFCLK (Hz or kHz), PHASE directly encodes the actual pixel clock.
+ *
+ * Returns 1 and writes *OutPixelHz iff DP_DTO0 is active and within [10 MHz, 2 GHz]. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314DecodeDpDtoPixelHz(uint32_t PixelRateCntl,
+                                 uint32_t DpDtoPhase,
+                                 uint32_t DpDtoModulo,
+                                 uint32_t NominalDprefclkKhz,
+                                 uint64_t *OutPixelHz)
+{
+    uint32_t dtoSrc;
+    uint32_t refKhz;
+    uint64_t refHz;
+    uint64_t candidate;
+
+    if (OutPixelHz != 0) {
+        *OutPixelHz = 0ULL;
+    }
+    if (OutPixelHz == 0 ||
+        (PixelRateCntl & BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN) == 0u ||
+        DpDtoPhase == 0u || DpDtoModulo == 0u) {
+        return 0;
+    }
+    /* If PIPE0_DTO_SRC_SEL == 2 (DTBCLK) with DTBCLK_DTO0 enabled, DP_DTO0 is not driving OTG0. */
+    dtoSrc = (PixelRateCntl & BC250_PHX_DCN314_PIXRATE_PIPE0_DTO_SRC_MASK) >>
+             BC250_PHX_DCN314_PIXRATE_PIPE0_DTO_SRC_SHIFT;
+    if (dtoSrc == 2u && (PixelRateCntl & BC250_PHX_DCN314_PIXRATE_DTBCLK_DTO0_EN) != 0u) {
+        return 0;
+    }
+
+    refKhz = (NominalDprefclkKhz != 0u)
+                 ? NominalDprefclkKhz
+                 : BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
+    refHz = (uint64_t)refKhz * 1000ULL;
+
+    if ((uint64_t)DpDtoModulo >= (refHz - ((refHz * 2ULL) / 100ULL)) &&
+        (uint64_t)DpDtoModulo <= (refHz + (refHz / 100ULL))) {
+        candidate = (uint64_t)DpDtoPhase;
+    } else if (DpDtoModulo >= (refKhz - ((refKhz * 2u) / 100u)) &&
+               DpDtoModulo <= (refKhz + (refKhz / 100u))) {
+        candidate = (uint64_t)DpDtoPhase * 1000ULL;
+    } else {
+        candidate = (((uint64_t)DpDtoPhase * refHz) + ((uint64_t)DpDtoModulo / 2ULL)) /
+                    (uint64_t)DpDtoModulo;
+    }
+
+    if (candidate < 10000000ULL || candidate > 2000000000ULL) {
+        return 0;
+    }
+    *OutPixelHz = candidate;
+    return 1;
+}
+
+/* Corroborate an inherited OTG0 timing against an EDID target timing with identical
+ * (HActive, VActive, HTotal, VTotal). Accepts the canonical EDID pixel clock when:
+ *   - DP_DTO0 was not active (!UsedDto, e.g. DTBCLK/SYMCLK drove OTG0), OR
+ *   - RawPixelHz matches edidHz, edidHz/2, or edidHz/4 within +-2% (covering SSC
+ *     downspread, rounding, and DCN314 OTG_PIXEL_RATE_DIV / DTBCLK 1/2 or 1/4 dividers).
+ * Returns 1 and writes *OutPixelHz = EdidPixelKhz * 1000 on match, 0 otherwise. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314ResolveEdidBasePixelHz(const BC250_PHX_DCN314_OTG_TIMING *Otg,
+                                     uint64_t RawPixelHz,
+                                     int UsedDto,
+                                     uint32_t EdidHActive,
+                                     uint32_t EdidVActive,
+                                     uint32_t EdidHTotal,
+                                     uint32_t EdidVTotal,
+                                     uint32_t EdidPixelKhz,
+                                     uint64_t *OutPixelHz)
+{
+    uint64_t edidHz;
+    uint32_t div;
+
+    if (OutPixelHz != 0) {
+        *OutPixelHz = 0ULL;
+    }
+    if (Otg == 0 || OutPixelHz == 0 || Otg->MasterEnabled == 0u ||
+        EdidPixelKhz < 10000u || EdidPixelKhz > 2000000u) {
+        return 0;
+    }
+    if (Otg->HActive != EdidHActive || Otg->VActive != EdidVActive ||
+        Otg->HTotal != EdidHTotal || Otg->VTotal != EdidVTotal) {
+        return 0;
+    }
+
+    edidHz = (uint64_t)EdidPixelKhz * 1000ULL;
+    if (!UsedDto) {
+        *OutPixelHz = edidHz;
+        return 1;
+    }
+
+    for (div = 1u; div <= 4u; div <<= 1) {
+        uint64_t expected = edidHz / (uint64_t)div;
+        uint64_t diff = (RawPixelHz >= expected) ? (RawPixelHz - expected) : (expected - RawPixelHz);
+        if (diff <= (expected / 50ULL)) {
+            *OutPixelHz = edidHz;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* Return 1 iff the target timing can be reached from Base by updating only
  * OTG0 vertical timing registers (fixed HActive, VActive, HTotal, and pixel
  * clock within 100 kHz tolerance, e.g., Legion Go 144 Hz <-> 60 Hz at 704.99 MHz). */

@@ -753,24 +753,22 @@ PhxDcnComputePixelHzFromTiming(_In_ const PHOENIX_DCN314_STATE *Dcn,
 {
     ULONGLONG totalPixels;
     ULONGLONG pixelHz;
+    uint64_t dtoHz;
     BOOLEAN usedDto;
 
     usedDto = FALSE;
     pixelHz = 0ULL;
+    dtoHz = 0ULL;
     totalPixels = (ULONGLONG)Otg->HTotal * (ULONGLONG)Otg->VTotal;
 
-    if ((Dcn->ClockPixelRateCntl & BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN) != 0u &&
-        Dcn->ClockDpDtoModulo != 0u && Dcn->ClockDpDtoPhase != 0u) {
-        ULONGLONG refHz = (ULONGLONG)((Dcn->DprefclkKhz != 0u)
-                                          ? Dcn->DprefclkKhz
-                                          : BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ) * 1000ULL;
-        ULONGLONG candidate = (((ULONGLONG)Dcn->ClockDpDtoPhase * refHz) +
-                               ((ULONGLONG)Dcn->ClockDpDtoModulo / 2ULL)) /
-                              (ULONGLONG)Dcn->ClockDpDtoModulo;
-        if (candidate >= PHX_DCN_MIN_PIXEL_HZ && candidate <= PHX_DCN_MAX_PIXEL_HZ) {
-            pixelHz = candidate;
-            usedDto = TRUE;
-        }
+    if (Bc250PhxDcn314DecodeDpDtoPixelHz((uint32_t)Dcn->ClockPixelRateCntl,
+                                         (uint32_t)Dcn->ClockDpDtoPhase,
+                                         (uint32_t)Dcn->ClockDpDtoModulo,
+                                         (uint32_t)Dcn->DprefclkKhz,
+                                         &dtoHz) &&
+        dtoHz >= PHX_DCN_MIN_PIXEL_HZ && dtoHz <= PHX_DCN_MAX_PIXEL_HZ) {
+        pixelHz = (ULONGLONG)dtoHz;
+        usedDto = TRUE;
     }
     if (!usedDto) {
         pixelHz = totalPixels * 60ULL;
@@ -843,16 +841,23 @@ PhxDcnSignalsMatch(_In_ const D3DKMDT_VIDEO_SIGNAL_INFO *A,
 static void
 PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
 {
+    ULONGLONG rawPixelHz;
     ULONGLONG basePixelHz;
     ULONG basePixelKhz;
+    BOOLEAN usedDto;
+    BOOLEAN edidAnchored;
     PHOENIX_DCN314_REFRESH_MODE *m0;
     BC250_EDID_INFO *edidInfo;
+    BOOLEAN edidParsed;
     ULONG i;
     ULONG j;
 
     Dcn->RefreshModeCount = 0u;
     Dcn->ActiveRefreshIndex = 0u;
     Dcn->SavedRefreshIndex = 0u;
+    Dcn->BasePixelHz = 0ULL;
+    Dcn->BasePixelUsedDto = FALSE;
+    Dcn->BasePixelFromEdid = FALSE;
     RtlZeroMemory(Dcn->RefreshTimings, sizeof(Dcn->RefreshTimings));
 
     if (Dcn->OtgTiming.HActive == 0u || Dcn->OtgTiming.VActive == 0u ||
@@ -860,8 +865,48 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
         return;
     }
 
-    basePixelHz = PhxDcnComputeBasePixelHz(Dcn, NULL);
+    usedDto = FALSE;
+    rawPixelHz = PhxDcnComputeBasePixelHz(Dcn, &usedDto);
+    basePixelHz = rawPixelHz;
+    edidAnchored = FALSE;
+    edidInfo = NULL;
+    edidParsed = FALSE;
+
+    if (Dcn->EdidValid && Dcn->EdidBytes >= BC250_EDID_BLOCK) {
+        edidInfo = (BC250_EDID_INFO *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*edidInfo), PHOENIX_KMD_TAG);
+        if (edidInfo != NULL) {
+            Bc250EdidParse(Dcn->Edid, Dcn->EdidBytes, edidInfo);
+            if (edidInfo->Reason == BC250_EDID_OK || edidInfo->Reason == BC250_EDID_EXTENSION_DROPPED) {
+                edidParsed = TRUE;
+                /* If the live OTG0 timing matches an EDID target's (HActive, VActive, HTotal, VTotal),
+                 * anchor basePixelHz to the canonical EDID clock (absorbs Stock AMD SSC downspread,
+                 * rounding, and DTBCLK/divider differences cleanly while refusing mismatched modes). */
+                for (i = 0u; i < edidInfo->TargetCount; i++) {
+                    const BC250_TARGET_TIMING *t = &edidInfo->Targets[i];
+                    uint64_t resolvedHz = 0ULL;
+                    if (Bc250PhxDcn314ResolveEdidBasePixelHz(
+                            &Dcn->OtgTiming,
+                            (uint64_t)rawPixelHz,
+                            usedDto ? 1 : 0,
+                            (uint32_t)t->HActive,
+                            (uint32_t)t->VActive,
+                            (uint32_t)(t->HActive + t->HBlank),
+                            (uint32_t)(t->VActive + t->VBlank),
+                            (uint32_t)t->PixelClockKhz,
+                            &resolvedHz)) {
+                        basePixelHz = (ULONGLONG)resolvedHz;
+                        edidAnchored = TRUE;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
     basePixelKhz = (ULONG)((basePixelHz + 500ULL) / 1000ULL);
+    Dcn->BasePixelHz = basePixelHz;
+    Dcn->BasePixelUsedDto = usedDto;
+    Dcn->BasePixelFromEdid = edidAnchored;
 
     m0 = &Dcn->RefreshTimings[0];
     m0->HActive = Dcn->OtgTiming.HActive;
@@ -878,17 +923,7 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     m0->PixelRateHz = basePixelHz;
     Dcn->RefreshModeCount = 1u;
 
-    if (!Dcn->EdidValid || Dcn->EdidBytes < BC250_EDID_BLOCK) {
-        return;
-    }
-
-    edidInfo = (BC250_EDID_INFO *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*edidInfo), PHOENIX_KMD_TAG);
-    if (edidInfo == NULL) {
-        return;
-    }
-
-    Bc250EdidParse(Dcn->Edid, Dcn->EdidBytes, edidInfo);
-    if (edidInfo->Reason == BC250_EDID_OK || edidInfo->Reason == BC250_EDID_EXTENSION_DROPPED) {
+    if (edidParsed && edidInfo != NULL) {
         for (i = 0u; i < edidInfo->TargetCount && Dcn->RefreshModeCount < PHOENIX_DCN314_MAX_REFRESH_MODES; i++) {
             const BC250_TARGET_TIMING *t = &edidInfo->Targets[i];
             ULONG hTotal = (ULONG)(t->HActive + t->HBlank);
@@ -906,6 +941,12 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
                     (uint32_t)t->VSyncOffset,
                     (uint32_t)t->VSyncWidth,
                     (uint32_t)t->PixelClockKhz)) {
+                if ((ULONG)t->HActive == Dcn->OtgTiming.HActive &&
+                    (ULONG)t->VActive == Dcn->OtgTiming.VActive) {
+                    GuardLog("phx-dcn314: refresh candidate skipped %ux%u total=%ux%u pclk=%lu kHz (base=%u kHz raw=%llu Hz)",
+                             (ULONG)t->HActive, (ULONG)t->VActive, hTotal, vTotal,
+                             t->PixelClockKhz, basePixelKhz, rawPixelHz);
+                }
                 continue;
             }
             for (j = 0u; j < Dcn->RefreshModeCount; j++) {
@@ -939,7 +980,9 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
         }
     }
 
-    ExFreePoolWithTag(edidInfo, PHOENIX_KMD_TAG);
+    if (edidInfo != NULL) {
+        ExFreePoolWithTag(edidInfo, PHOENIX_KMD_TAG);
+    }
 }
 
 static NTSTATUS
@@ -3024,7 +3067,12 @@ PhoenixDcn314PrepareInheritedTiming(_Inout_ BC250_DEVICE *Device)
     }
 
     usedDto = FALSE;
-    pixelHz = PhxDcnComputeBasePixelHz(dcn, &usedDto);
+    if (dcn->BasePixelHz != 0ULL) {
+        pixelHz = dcn->BasePixelHz;
+        usedDto = dcn->BasePixelUsedDto;
+    } else {
+        pixelHz = PhxDcnComputeBasePixelHz(dcn, &usedDto);
+    }
 
     RtlZeroMemory(&signal, sizeof(signal));
     signal.VideoStandard = D3DKMDT_VSS_OTHER;
@@ -3044,9 +3092,12 @@ PhoenixDcn314PrepareInheritedTiming(_Inout_ BC250_DEVICE *Device)
     Device->Modeset.InheritedFixed = TRUE;
     Device->Modeset.InheritedSupport = BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
 
-    GuardLog("phx-dcn314: inherited timing %ux%u total=%ux%u pclk=%llu Hz (%s) vsync=%u/%u",
-             hActive, vActive, hTotal, vTotal, pixelHz, usedDto ? "dto" : "60hz-fallback",
-             signal.VSyncFreq.Numerator, signal.VSyncFreq.Denominator);
+    GuardLog("phx-dcn314: inherited timing %ux%u total=%ux%u pclk=%llu Hz (%s) vsync=%u/%u modes=%u",
+             hActive, vActive, hTotal, vTotal, pixelHz,
+             dcn->BasePixelFromEdid ? (usedDto ? "edid-dto" : "edid-fallback")
+                                    : (usedDto ? "dto" : "60hz-fallback"),
+             signal.VSyncFreq.Numerator, signal.VSyncFreq.Denominator,
+             dcn->RefreshModeCount);
     return STATUS_SUCCESS;
 }
 

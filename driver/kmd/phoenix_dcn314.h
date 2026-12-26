@@ -106,6 +106,9 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG ClockDpDtoPhase;
     ULONG ClockDpDtoModulo;
     ULONG DprefclkKhz;
+    ULONGLONG BasePixelHz;
+    BOOLEAN BasePixelUsedDto;
+    BOOLEAN BasePixelFromEdid;
 
     /* Active scanout state. */
     ULONGLONG CurrentAddr;
