@@ -128,10 +128,11 @@ held by a host test with a negative control.
 
 ### Deviations from upstream's behaviour, where upstream has no mechanism for this part
 
-The two above follow a different kernel. These follow neither, and are the only places where this
-driver knowingly does something amdgpu does not. They are all about one thing, which is the one
-thing this part does that amdgpu's parts do not: it keeps GFX powered across a teardown and comes
-back without a reset, so the second bring-up meets hardware that still remembers the first.
+The first table above follows a different kernel, and the second one follows a later tag. These follow
+neither, and are the only places where this driver knowingly does something amdgpu does not. They are
+all about one thing, which is the one thing this part does that amdgpu's parts do not: it keeps GFX
+powered across a teardown and comes back without a reset, so the second bring-up meets hardware that
+still remembers the first.
 
 What that means concretely was measured rather than reasoned about, on unit A, experiment E12 run
 002 (`<BC250_ROOT>\scratch\e12\run002\out`), and it is the fact the rest of this section turns on:

@@ -78,7 +78,7 @@ if ($IgnoreWedgedPipe) {
 if ($NoScratchFlush) {
     # Both sites at once: the ring test and the IB ring test seed the same register.
     $live = '(void)RREG32(scratch);'
-    if (-not $source.Contains($live)) { throw 'negative control: the scratch read-back line moved' }
+    if (($source -split [regex]::Escape($live)).Count -ne 3) { throw 'negative control: the two scratch read-back lines moved' }
     $source = $source.Replace($live, '')
 }
 [IO.File]::WriteAllText($underTest, $source)

@@ -978,11 +978,9 @@ static void case_args(void)
  *
  * The seed of SCRATCH_REG0 is a posted write. Nothing orders it against the write the CP makes from
  * the packet, so on hardware it can land afterwards, the poll reads 0xCAFEDEAD until it runs out,
- * and a ring test the CP did execute reports a failure. In this driver every ring test in
- * bc250_gfx.c is a step of a queue or pipe reset, so a false failure there escalates the recovery:
- * the four callers in bc250_gfx_reset_kcq() and bc250_gfx_reset_kgq() report
- * BC250_QRESET_STEP_RING_TEST, the KIQ health test reports BC250_QRESET_STEP_KIQ_DEAD, and a
- * bring-up test fails bc250_gfx_hw_init().
+ * and a ring test the CP did execute reports a failure. The bring-up, the teardown and the queue
+ * resets all use the ring test. A false failure stops a bring-up, and in bc250_gfx_reset_kcq() and
+ * bc250_gfx_reset_kgq() it is the failure of the step that made the test, so the recovery escalates.
  *
  * This model cannot delay a write, so it checks the order instead. The read-back is the FIRST read
  * of the register in the test and it still sees the seed; the poll comes after the doorbell and sees

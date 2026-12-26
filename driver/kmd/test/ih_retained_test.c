@@ -2,6 +2,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #include <stdio.h>
 #include <string.h>
+#include "regs.generated.h"
 #ifndef _Inout_
 #define _Inout_
 #define _In_
@@ -92,11 +93,11 @@ int main(void){
   memset(report,0xAB,sizeof(report));
   i.Sequence.Writes=report;i.Sequence.MaxWrites=8;i.Sequence.WriteCount=2;
   i.EnableSequence.WriteCount=BC250_IH_ENABLE_WRITES;
-  for(k=0;k<BC250_IH_ENABLE_WRITES;k++){i.EnableWrites[k].Offset=0x4480;i.EnableWrites[k].Value=0x100+k;}
+  for(k=0;k<BC250_IH_ENABLE_WRITES;k++){i.EnableWrites[k].Offset=BC250_REG_OSSSYS_IH_RB_CNTL;i.EnableWrites[k].Value=0x100+k;}
   IhMergeEnableWrites(&i);
   CHECK(i.Sequence.WriteCount==2+BC250_IH_ENABLE_WRITES);
   for(k=0;k<BC250_IH_ENABLE_WRITES;k++)
-   if(report[2+k].Offset!=0x4480||report[2+k].Value!=0x100+k) bad++;
+   if(report[2+k].Offset!=BC250_REG_OSSSYS_IH_RB_CNTL||report[2+k].Value!=0x100+k) bad++;
   CHECK(bad==0);
   /* Room for one of the three: the count still says how many the enable made, and nothing is written past the end. */
   i.Sequence.WriteCount=7;
