@@ -496,12 +496,11 @@ function Set-MachinePath([string]$Value, $Kind) {
 #   command   given on the install.cmd command line (-DpmMaxMHz, -CuMode): written
 #   chosen    a person asked for this very value and the driver still holds it (Get-UserChoice below): kept
 #   installer installer-owned (paths, counters): always written
-#   restored  a value the driver package's INF writes that is not in the table: the value from before the install
 #   reopened      the driver closed this switch itself and this install is a repair: the default is written again
 #   driver-closed the driver closed this switch itself and this install is not a repair: the value stays, and the
 #                 report names the closure and its remedy instead of calling it a setting of the tester (BD-069)
-# The driver package (pnputil) writes 0 into every gate and counter of its AddReg: the decisions are taken on the values
-# from before it (install.ps1 keeps them in the state), the writes then restore what it reset.
+# The INF of the driver package writes its own defaults only under Parameters\DefaultsV2, so pnputil changes none of the
+# values that this plan reads.
 function ConvertTo-PairList($Map) {
     if ($null -eq $Map) { return @() }
     if ($Map -is [Collections.IDictionary]) { return @($Map.GetEnumerator() | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Key; Value = $_.Value } }) }
