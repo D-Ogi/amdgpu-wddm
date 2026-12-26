@@ -60,6 +60,65 @@ static HostFence *Bc250FindFence(HostBridge *s, D3DKMT_HANDLE handle)
    for (auto &f:s->fences) if (f.handle==handle) return &f;
    return nullptr;
 }
+static UINT64 Bc250ReadPresentCpu(const HostBridge *s)
+{
+   if (!s->present_cpu) return 0;
+   const UINT64 raw=*(const volatile UINT64 *)s->present_cpu;
+   return raw!=UINT64_MAX ? raw : 0u;
+}
+static void Bc250RecordPresentHazard(HostBridge *s, D3DKMT_HANDLE source, UINT64 value, bool tracked_primary)
+{
+   if (value>s->present_tracked_max) s->present_tracked_max=value;
+   if (!tracked_primary || !source) {
+      if (value>s->present_barrier) s->present_barrier=value;
+      for (auto &e:s->present_inflight) {
+         if (e.allocation && e.value<=s->present_barrier) e={};
+      }
+      return;
+   }
+   for (auto &e:s->present_inflight) {
+      if (e.allocation==source) {
+         if (value>e.value) e.value=value;
+         return;
+      }
+   }
+   const UINT64 retired=(std::max)(s->present_barrier,Bc250ReadPresentCpu(s));
+   PresentInflight *freeSlot=nullptr;
+   PresentInflight *oldest=nullptr;
+   for (auto &e:s->present_inflight) {
+      if (e.allocation && e.value<=retired) e={};
+      if (!e.allocation) {
+         if (!freeSlot) freeSlot=&e;
+      } else if (!oldest || e.value<oldest->value) {
+         oldest=&e;
+      }
+   }
+   if (freeSlot) {
+      *freeSlot={source,value};
+      return;
+   }
+   if (oldest) {
+      if (oldest->value>s->present_barrier) s->present_barrier=oldest->value;
+      *oldest={source,value};
+   }
+}
+static UINT64 Bc250RequiredPresentWait(const HostBridge *s, const D3DKMT_SUBMITCOMMAND *a, UINT64 waited)
+{
+   if (!s->present_value || s->present_value<=waited) return 0;
+   UINT64 needed=(s->present_value>s->present_tracked_max) ? s->present_value : s->present_barrier;
+   if (a->NumPrimaries>=D3DDDI_MAX_WRITTEN_PRIMARIES) {
+      needed=s->present_value;
+   } else {
+      for (UINT p=0;p<a->NumPrimaries;++p) {
+         const D3DKMT_HANDLE h=a->WrittenPrimaries[p];
+         if (!h) continue;
+         for (const auto &e:s->present_inflight) {
+            if (e.allocation==h && e.value>needed) needed=e.value;
+         }
+      }
+   }
+   return needed>waited ? needed : 0;
+}
 // BD-198: a monitored fence of the ICD gets a record when it is created. A fence that does not read its initial value
 // right after its creation gets one line, in both flavours: then the kernel gave the ICD a fence whose storage another
 // writer had already changed.
@@ -345,6 +404,7 @@ static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
       if (SUCCEEDED(hr)) {
          s->contexts[a->hContext-1]=NULL;
          s->progress[a->hContext-1]={};
+         s->present_waited[a->hContext-1]=0;
       }
       return hr;
    }
@@ -440,14 +500,21 @@ static HRESULT Bc250HostOperation(HostBridge *s, uint32_t op, void *argument)
       b.BroadcastContextCount=a->BroadcastContextCount;
       for (UINT i=0;i<a->BroadcastContextCount;++i) {
          b.BroadcastContext[i]=Bc250HostContext(s,a->BroadcastContext[i]); if (!b.BroadcastContext[i]) return E_INVALIDARG;
-         UINT token=a->BroadcastContext[i];
-         if (s->present_value>s->present_waited[token-1]) {
-            D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU wait={};
-            wait.hContext=b.BroadcastContext[i]; wait.ObjectCount=1;
-            wait.ObjectHandleArray=&s->present_sync; wait.MonitoredFenceValueArray=&s->present_value;
-            HRESULT hr=HOST_CALL(WaitForSynchronizationObjectFromGpu, &wait);
-            if (FAILED(hr)) return hr;
-            s->present_waited[token-1]=s->present_value;
+      }
+      for (UINT i=0;i<a->BroadcastContextCount;++i) {
+         const UINT token=a->BroadcastContext[i];
+         const UINT64 needed=Bc250RequiredPresentWait(s,a,s->present_waited[token-1]);
+         if (needed) {
+            if (Bc250ReadPresentCpu(s)>=needed) {
+               s->present_waited[token-1]=needed;
+            } else {
+               D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU wait={};
+               wait.hContext=b.BroadcastContext[i]; wait.ObjectCount=1;
+               wait.ObjectHandleArray=&s->present_sync; wait.MonitoredFenceValueArray=&needed;
+               HRESULT hr=HOST_CALL(WaitForSynchronizationObjectFromGpu, &wait);
+               if (FAILED(hr)) return hr;
+               s->present_waited[token-1]=needed;
+            }
          }
       }
       b.NumPrimaries=a->NumPrimaries;
@@ -785,7 +852,7 @@ HRESULT wait_present_value(HostBridge &bridge, UINT64 value)
 
 HRESULT present_runtime(HostBridge &bridge, D3DKMT_HANDLE source,
     D3DKMT_HANDLE destination, void *dxgi_context, FlushEngine flush, void *engine,
-    PresentSyncOverride sync, HRESULT *callback, char *step)
+    PresentSyncOverride sync, HRESULT *callback, char *step, bool source_tracked_primary)
 {
    if (callback) *callback=S_OK;
    char ignored=0; char &at=step ? *step : ignored;
@@ -824,6 +891,7 @@ HRESULT present_runtime(HostBridge &bridge, D3DKMT_HANDLE source,
    hr=signal_present(bridge);
    if (Bc250DeviceLostResult(hr)) return Bc250HostLost(&bridge,"Present: present fence signal",~0u,hr);
    if (FAILED(hr)) return hr;
+   Bc250RecordPresentHazard(&bridge,source,bridge.present_value,source_tracked_primary && !destination);
    at=0;
    return result;
 }
@@ -899,6 +967,7 @@ HRESULT present_multiplane_overlay_runtime(HostBridge &bridge, const MultiplaneO
    hr=signal_present(bridge);
    if (Bc250DeviceLostResult(hr)) return Bc250HostLost(&bridge,"PresentMPO: present fence signal",~0u,hr);
    if (FAILED(hr)) return hr;
+   Bc250RecordPresentHazard(&bridge,0,bridge.present_value,false);
    at=0;
    return result;
 }

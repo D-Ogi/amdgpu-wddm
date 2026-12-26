@@ -449,6 +449,8 @@ HRESULT DeviceOwner::close() {
         hr=runtime_.KTCallbacks.pfnDestroySynchronizationObjectCb(runtime_.hDevice,&destroy);
         if (FAILED(hr) && !ended(hr)) return hr;
         bridge_.present_sync=0; bridge_.present_cpu=nullptr; bridge_.present_value=0;
+        bridge_.present_barrier=0; bridge_.present_tracked_max=0;
+        for (auto &entry:bridge_.present_inflight) entry={};
     }
     step_="close-present-context";
     if (runtime_.present_context) {

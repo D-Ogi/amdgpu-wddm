@@ -3,6 +3,7 @@
 #include "ddi-wddm22.h"
 #include "ddi-wddm2.h"
 #include "ddi-dxgi-table.h"
+#include "ddi-present.h"
 #include "ddi-dxgi-resources.h"
 #include "ddi-unexpected.h"
 #include <cstddef>
@@ -116,7 +117,7 @@ HRESULT APIENTRY present_1_6_1(DXGI1_6_1_DDI_ARG_PRESENT *a) {
             "dst=%u flags=%08X interval=%u rotation=%d dirty-rects=%u",a->SurfacesToPresent,
             unsigned(a->phSurfacesToPresent!=nullptr),unsigned(a->hDstResource!=0),unsigned(a->Flags.Value),
             unsigned(a->FlipInterval),int(a->RotationHint),a->DirtyRects));
-    return dxgi1_4_base().pfnPresent(&p);
+    return present_ddi(&p,a->SurfacesToPresent>1);
 }
 }
 D3DWDDM2_2DDI_DEVICEFUNCS make_wddm2_2_device_table() {

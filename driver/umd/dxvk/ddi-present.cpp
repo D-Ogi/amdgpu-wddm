@@ -260,7 +260,7 @@ HRESULT write_present_shadow(DeviceOwner &owner,const DdiResource &source,UINT s
 // What one Present did, for present_ddi_status and the BD-170 lines.
 // BD-283: `refusal` names the check of present_work that refused the Present before any work, for the removal line.
 struct PresentOutcome { HRESULT callback=S_OK; PresentSyncOverride sync{}; char step=0; const char *refusal="-"; };
-HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,PresentOutcome &outcome) {
+HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,bool multi_surface_batch,PresentOutcome &outcome) {
     if (!args) { outcome.refusal="no-arguments"; return E_INVALIDARG; }
     auto *storage=reinterpret_cast<DdiDeviceHandle *>(args->hDevice);
     if (!storage || !storage->owner) { outcome.refusal="no-device"; return E_INVALIDARG; }
@@ -341,9 +341,17 @@ HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,PresentOutcome &outcome) {
         sync.valid=passed.valid;
         sync.interval=passed.interval ? DXGI_DDI_FLIP_INTERVAL_ONE : DXGI_DDI_FLIP_INTERVAL_IMMEDIATE;
         outcome.sync=sync;
+        // Track per-allocation present hazard only for single-surface non-Blt presents of
+        // device-owned scan-out primaries (imported into hosted RADV with BC250_HOST_IMPORT_PRIMARY
+        // so any subsequent GPU write to this allocation appears in D3DKMT_SUBMITCOMMAND::WrittenPrimaries).
+        // Blt, destination, shadow, resolve, multi-surface batch, opened and non-scanout presents
+        // stay on the conservative barrier path.
+        const bool tracked_primary=!multi_surface_batch && !destination && !shadow && !resolve &&
+            !args->Flags.Blt && source->runtime_surface && source->runtime_surface->scanout &&
+            !source->runtime_surface->opened;
         const HRESULT hr=present_runtime(owner.bridge(),presented,
             destination ? destination->present_allocation : 0,args->pDXGIContext,submit,&submission,sync,
-            &outcome.callback,&outcome.step);
+            &outcome.callback,&outcome.step,tracked_primary);
         if (shadow && SUCCEEDED(hr)) {
             // This Present reads the slot; the next write of it waits for this value.
             shadow->retire=owner.bridge().present_value;
@@ -393,9 +401,9 @@ HRESULT present_work(DXGI_DDI_ARG_PRESENT *args,PresentOutcome &outcome) {
     } catch (const std::bad_alloc &) { return E_OUTOFMEMORY; }
     catch (...) { return E_FAIL; }
 }
-HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT *args) {
+HRESULT present_entry(DXGI_DDI_ARG_PRESENT *args,bool multi_surface_batch) {
     PresentOutcome outcome;
-    const HRESULT result=present_work(args,outcome);
+    const HRESULT result=present_work(args,multi_surface_batch,outcome);
     // BD-253: the switch "present-status-off" returns the entry's own result as before, for a lab comparison.
     static const bool legacy=d3d11_experiment_off("present-status");
     const HRESULT status=legacy ? result : present_ddi_status(result,outcome.callback);
@@ -424,6 +432,12 @@ HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT *args) {
     }
     return status;
 }
+}
+HRESULT present_ddi(DXGI_DDI_ARG_PRESENT *args,bool multi_surface_batch) {
+    return present_entry(args,multi_surface_batch);
+}
+namespace {
+HRESULT APIENTRY present(DXGI_DDI_ARG_PRESENT *args) { return present_entry(args,false); }
 template<typename Plane>
 HRESULT present_mpo_work(DXGI_DDI_HDEVICE hDevice,void *dxgiContext,UINT planeCount,
                          const Plane *planes,bool allowV1Callback) {

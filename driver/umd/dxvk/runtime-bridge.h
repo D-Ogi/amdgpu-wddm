@@ -51,6 +51,11 @@ struct HostFence {
    ULONGLONG created_ms;
 };
 inline constexpr unsigned kHostFenceRecords=32;
+struct PresentInflight {
+   D3DKMT_HANDLE allocation;
+   UINT64 value;
+};
+inline constexpr unsigned kPresentInflightSlots=8;
 // Zero initialize; lifetime and cleanup belong to the UMD device. Context tokens
 // are bridge-local, not kernel handles. No DXVK worker may enter a runtime scope: a pipeline worker gets only the
 // calls of host_dispatch's worker path (BD-327, RuntimeDevice::workers).
@@ -67,6 +72,14 @@ struct HostBridge {
    const UINT64 *present_cpu;
    D3DKMT_HANDLE present_sync;
    UINT64 present_value, present_waited[16];
+   // Per-allocation in-flight present hazards for flip-model primaries that hosted RADV
+   // reports in D3DKMT_SUBMITCOMMAND::WrittenPrimaries (BC250_HOST_IMPORT_PRIMARY).
+   // Non-tracked presents (Blt, destination, shadow, MPO, ring overflow) raise present_barrier.
+   // present_tracked_max records the highest present_value classified by present_runtime or
+   // present_multiplane_overlay_runtime; any higher present_value falls back conservatively.
+   PresentInflight present_inflight[kPresentInflightSlots];
+   UINT64 present_barrier;
+   UINT64 present_tracked_max;
    // BD-253: settle_device_work did its one bounded wait for this device. The answer itself is not kept: each call
    // reads the fences again.
    bool drain_tried;
@@ -176,7 +189,8 @@ struct PresentSyncOverride { bool valid=false; DXGI_DDI_FLIP_INTERVAL_TYPE inter
 // step, 'F' the flush, 'W' the GPU wait, 'P' the callback, 'S' the fence signal, or 0 when each step succeeded.
 HRESULT present_runtime(HostBridge &bridge, D3DKMT_HANDLE source,
     D3DKMT_HANDLE destination, void *dxgi_context, FlushEngine flush, void *engine,
-    PresentSyncOverride sync=PresentSyncOverride{}, HRESULT *callback=nullptr, char *step=nullptr);
+    PresentSyncOverride sync=PresentSyncOverride{}, HRESULT *callback=nullptr, char *step=nullptr,
+    bool source_tracked_primary=false);
 struct MultiplaneOverlayPlane {
     bool enabled=false;
     D3DKMT_HANDLE allocation=0;

@@ -1001,7 +1001,7 @@ void test_present_batches(){
             HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
-            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
@@ -1041,7 +1041,7 @@ void test_present_batches(){
             HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
-            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return S_OK; }
             HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
             HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
@@ -1187,9 +1187,104 @@ void test_present_batches(){
         REQUIRE(ddi_entry_class==DdiErrorClass::nothing);
         ddi_entry_class=DdiErrorClass::removed_only;
 
+        // 5. Present hazard classification via DDI pfnPresent / pfnPresent1:
+        //    - Single-surface non-Blt on owned scanout RuntimeSurface tracks per-allocation without raising barrier.
+        //    - Blt, destination, opened, non-scanout, and multi-surface Present1 batch all raise present_barrier.
+        {
+            RuntimeSurface surfA{}; surfA.scanout=true; surfA.opened=false;
+            surfA.desc={64,64,1,1,DXGI_FORMAT_B8G8R8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0,D3D11_TEXTURE_LAYOUT_UNDEFINED};
+            RuntimeSurface surfB{}; surfB.scanout=true; surfB.opened=false;
+            surfB.desc=surfA.desc;
+            RuntimeSurface surfOpened{}; surfOpened.scanout=true; surfOpened.opened=true; surfOpened.desc=surfA.desc;
+            RuntimeSurface surfNoScan{}; surfNoScan.scanout=false; surfNoScan.opened=false; surfNoScan.desc=surfA.desc;
+            DdiResource resA{}; resA.object=&sb; resA.present_allocation=301; resA.runtime_surface=&surfA;
+            DdiResource resB{}; resB.object=&sb; resB.present_allocation=302; resB.runtime_surface=&surfB;
+            DdiResource resOpened{}; resOpened.object=&sb; resOpened.present_allocation=303; resOpened.runtime_surface=&surfOpened;
+            DdiResource resNoScan{}; resNoScan.object=&sb; resNoScan.present_allocation=304; resNoScan.runtime_surface=&surfNoScan;
+            DdiDeviceHandle spyStorage{&spyOwner};
+            int dxgiTok=0;
+            const auto dxgi14=make_dxgi1_4_device_table();
+            const auto dxgi161=make_dxgi1_6_1_device_table();
+            static UINT64 hCpu=0; hCpu=0;
+            spyOwner.runtime().KTCallbacks.pfnCreateSynchronizationObject2Cb=[](HANDLE,D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *out)->HRESULT{
+                out->hSyncObject=801; out->Info.MonitoredFence.FenceValueCPUVirtualAddress=&hCpu; return S_OK;
+            };
+            spyOwner.runtime().KTCallbacks.pfnWaitForSynchronizationObjectFromGpuCb=[](HANDLE,const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *)->HRESULT{ return S_OK; };
+            spyOwner.runtime().KTCallbacks.pfnSignalSynchronizationObjectFromGpu2Cb=[](HANDLE,const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *)->HRESULT{ return S_OK; };
+            DXGI_DDI_BASE_CALLBACKS hDxgi{};
+            hDxgi.pfnPresentCb=[](HANDLE,DXGIDDICB_PRESENT *)->HRESULT{ return S_OK; };
+            spyOwner.runtime().DXGICallbacks=&hDxgi;
+
+            // 5a. Flags.Flip on owned scanout primary -> tracked, barrier stays 0.
+            DXGI_DDI_ARG_PRESENT pa{};
+            pa.hDevice=reinterpret_cast<DXGI_DDI_HDEVICE>(&spyStorage);
+            pa.hSurfaceToPresent=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resA);
+            pa.pDXGIContext=&dxgiTok; pa.Flags.Flip=1;
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==1 && spyOwner.bridge().present_barrier==0 &&
+                    spyOwner.bridge().present_inflight[0].allocation==301 &&
+                    spyOwner.bridge().present_inflight[0].value==1);
+
+            // 5b. Windowed flip-model (Flags.Flip==0, Flags.Blt==0) on owned scanout primary -> tracked, barrier stays 0.
+            pa.hSurfaceToPresent=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resB);
+            pa.Flags.Value=0;
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==2 && spyOwner.bridge().present_barrier==0 &&
+                    spyOwner.bridge().present_inflight[1].allocation==302 &&
+                    spyOwner.bridge().present_inflight[1].value==2);
+
+            // 5c. Flags.Blt -> conservative barrier.
+            pa.hSurfaceToPresent=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resA);
+            pa.Flags.Blt=1;
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==3 && spyOwner.bridge().present_barrier==3);
+
+            // 5d. Named destination -> conservative barrier.
+            pa.Flags.Value=0; pa.Flags.Flip=1;
+            pa.hDstResource=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resB);
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==4 && spyOwner.bridge().present_barrier==4);
+            pa.hDstResource=0;
+
+            // 5e. Opened scanout surface -> conservative barrier.
+            pa.hSurfaceToPresent=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resOpened);
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==5 && spyOwner.bridge().present_barrier==5);
+
+            // 5f. Non-scanout surface -> conservative barrier.
+            pa.hSurfaceToPresent=reinterpret_cast<DXGI_DDI_HRESOURCE>(&resNoScan);
+            REQUIRE(dxgi14.pfnPresent(&pa)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==6 && spyOwner.bridge().present_barrier==6);
+
+            // 5g. Present1 single-surface flip -> tracked; Present1 multi-surface batch (2 surfaces) -> conservative barrier.
+            DXGI_DDI_ARG_PRESENTSURFACE ps[2]{
+                {reinterpret_cast<DXGI_DDI_HRESOURCE>(&resA),0},
+                {reinterpret_cast<DXGI_DDI_HRESOURCE>(&resB),0},
+            };
+            DXGI_DDI_ARG_PRESENT1 p1{};
+            p1.hDevice=pa.hDevice; p1.phSurfacesToPresent=ps; p1.SurfacesToPresent=1;
+            p1.pDXGIContext=&dxgiTok; p1.Flags.Flip=1;
+            REQUIRE(dxgi14.pfnPresent1(&p1)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==7 && spyOwner.bridge().present_barrier==6);
+            p1.SurfacesToPresent=2;
+            REQUIRE(dxgi14.pfnPresent1(&p1)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==8 && spyOwner.bridge().present_barrier==8);
+            DXGI1_6_1_DDI_ARG_PRESENT p161{};
+            p161.hDevice=pa.hDevice; p161.phSurfacesToPresent=ps; p161.SurfacesToPresent=1;
+            p161.pDXGIContext=&dxgiTok; p161.Flags.Flip=1;
+            REQUIRE(dxgi161.pfnPresent1(&p161)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==9 && spyOwner.bridge().present_barrier==8);
+            p161.SurfacesToPresent=2;
+            REQUIRE(dxgi161.pfnPresent1(&p161)==S_OK);
+            REQUIRE(spyOwner.bridge().present_value==10 && spyOwner.bridge().present_barrier==10);
+
+            // Retire fence before DeviceOwner::close().
+            hCpu=10;
+        }
+
         {RuntimeDomain::Scope sc(spyOwner.runtime().domain); REQUIRE(spyOwner.close()==S_OK);}
         REQUIRE(spyEng.refs==0 && spyDev.refs==1 && spyCtx.refs==1 && !spyOwner.has_live_objects());
         ddi_error_line_budget.store(spyDdiBudgetBefore);
-        std::puts("PASS D3D11 complementary hot-path controls: zero-GetDesc cached buffer flags, fill_viewports zero-copy, stack/heap bind_ifaces, DdiEntryClassScope");
+        std::puts("PASS D3D11 complementary hot-path controls: zero-GetDesc cached buffer flags, fill_viewports zero-copy, stack/heap bind_ifaces, DdiEntryClassScope, present hazard classification");
     }
 }

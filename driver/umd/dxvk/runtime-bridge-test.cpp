@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <string>
 #include <thread>
@@ -708,6 +709,228 @@ int main() {
             require(hostReports==0 && wb.worker_calls==4 && wb.worker_refused==3);
         }
     }
+    // Per-allocation in-flight present hazard tracking (Design A).
+    {
+    struct OverlapEnv {
+        int devId{};
+        int presentCtx{};
+        int gfxCtx[3]{};
+        int opaqueDxgi{};
+        unsigned nextCtx=0;
+        UINT64 presentCpu=0;
+        unsigned presentWaits=0;
+        unsigned gfxWaits=0;
+        HANDLE lastGfxWaitCtx=nullptr;
+        UINT64 lastGfxWaitVal=0;
+        unsigned submits=0;
+        unsigned presents=0;
+        unsigned mpoPresents=0;
+    };
+    static OverlapEnv *env=nullptr;
+    OverlapEnv state{};
+    env=&state;
+    auto createCtx=[](HANDLE, D3DDDICB_CREATECONTEXTVIRTUAL *a) -> HRESULT {
+        require(env->nextCtx<3);
+        a->hContext=&env->gfxCtx[env->nextCtx++];
+        return S_OK;
+    };
+    auto destroyCtx=[](HANDLE, const D3DDDICB_DESTROYCONTEXT *) -> HRESULT { return S_OK; };
+    auto createSync=[](HANDLE, D3DDDICB_CREATESYNCHRONIZATIONOBJECT2 *a) -> HRESULT {
+        a->hSyncObject=501;
+        a->Info.MonitoredFence.FenceValueCPUVirtualAddress=&env->presentCpu;
+        return S_OK;
+    };
+    auto waitGpu=[](HANDLE, const D3DDDICB_WAITFORSYNCHRONIZATIONOBJECTFROMGPU *a) -> HRESULT {
+        if (a->hContext==&env->presentCtx) { ++env->presentWaits; return S_OK; }
+        require(a->ObjectCount==1 && a->ObjectHandleArray[0]==501);
+        ++env->gfxWaits;
+        env->lastGfxWaitCtx=a->hContext;
+        env->lastGfxWaitVal=a->MonitoredFenceValueArray[0];
+        return S_OK;
+    };
+    auto signalGpu=[](HANDLE, const D3DDDICB_SIGNALSYNCHRONIZATIONOBJECTFROMGPU2 *a) -> HRESULT {
+        require(a->ObjectCount==1 && a->ObjectHandleArray[0]==501);
+        return S_OK;
+    };
+    auto submitCmd=[](HANDLE, const D3DDDICB_SUBMITCOMMAND *) -> HRESULT {
+        ++env->submits;
+        return S_OK;
+    };
+    auto presentCb=[](HANDLE, DXGIDDICB_PRESENT *) -> HRESULT {
+        ++env->presents;
+        return S_OK;
+    };
+    auto mpoCb=[](HANDLE, const DXGIDDICB_PRESENT_MULTIPLANE_OVERLAY *) -> HRESULT {
+        ++env->mpoPresents;
+        return S_OK;
+    };
+    auto flushFn=[](void *) -> HRESULT { return S_OK; };
+
+    RuntimeDevice dev;
+    dev.hDevice=&state.devId;
+    dev.present_context=&state.presentCtx;
+    dev.KTCallbacks.pfnCreateContextVirtualCb=createCtx;
+    dev.KTCallbacks.pfnDestroyContextCb=destroyCtx;
+    dev.KTCallbacks.pfnCreateSynchronizationObject2Cb=createSync;
+    dev.KTCallbacks.pfnWaitForSynchronizationObjectFromGpuCb=waitGpu;
+    dev.KTCallbacks.pfnSignalSynchronizationObjectFromGpu2Cb=signalGpu;
+    dev.KTCallbacks.pfnSubmitCommandCb=submitCmd;
+    DXGI_DDI_BASE_CALLBACKS dxgi{};
+    dxgi.pfnPresentCb=presentCb;
+    dxgi.pfnPresentMultiplaneOverlayCb=mpoCb;
+    dev.DXGICallbacks=&dxgi;
+
+    HostBridge bridge{};
+    bridge.device=&dev;
+    RuntimeDomain::Scope scope(dev.domain);
+
+    D3DKMT_CREATECONTEXTVIRTUAL c1{};
+    require(host_dispatch(&bridge, BC250_HOST_CreateContextVirtual, &c1)==0 && c1.hContext==1);
+    D3DKMT_CREATECONTEXTVIRTUAL c2{};
+    require(host_dispatch(&bridge, BC250_HOST_CreateContextVirtual, &c2)==0 && c2.hContext==2);
+
+    auto submitOn=[&](UINT ctxToken, std::initializer_list<D3DKMT_HANDLE> primaries) {
+        D3DKMT_SUBMITCOMMAND cmd{};
+        cmd.Commands=4096; cmd.CommandLength=64;
+        cmd.BroadcastContextCount=1; cmd.BroadcastContext[0]=ctxToken;
+        cmd.NumPrimaries=static_cast<UINT>(primaries.size());
+        UINT idx=0;
+        for (D3DKMT_HANDLE h:primaries) cmd.WrittenPrimaries[idx++]=h;
+        require(host_dispatch(&bridge, BC250_HOST_SubmitCommand, &cmd)==0);
+    };
+
+    const D3DKMT_HANDLE bufA=1001, bufB=1002;
+    // 1. Multi-buffered FLIP: Frame 1 presents A (pv=1, not retired on GPU).
+    require(present_runtime(bridge, bufA, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK);
+    require(bridge.present_value==1 && bridge.present_barrier==0 && bridge.present_tracked_max==1);
+    // Frame 2 private render pass (NumPrimaries=0) and Backbuffer B pass emit ZERO GPU waits!
+    submitOn(c1.hContext, {});
+    submitOn(c1.hContext, {bufB});
+    require(state.gfxWaits==0 && bridge.present_waited[0]==0);
+
+    // 2. Frame 2 presents B (pv=2, not retired). Frame 3 private pass still emits ZERO waits.
+    require(present_runtime(bridge, bufB, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK);
+    require(bridge.present_value==2 && bridge.present_barrier==0);
+    submitOn(c1.hContext, {});
+    require(state.gfxWaits==0);
+
+    // 3. Frame 3 reuses Backbuffer A while presentCpu==0 < 1 -> waits for EXACT pv=1 (NOT pv=2!).
+    submitOn(c1.hContext, {bufA});
+    require(state.gfxWaits==1 && state.lastGfxWaitCtx==&state.gfxCtx[0] && state.lastGfxWaitVal==1);
+    require(bridge.present_waited[0]==1);
+    // Second submit writing A before A is presented again emits ZERO extra waits.
+    submitOn(c1.hContext, {bufA});
+    require(state.gfxWaits==1);
+
+    // 4. Frame 4 reuses Backbuffer B AFTER GPU already retired pv=2 (presentCpu==2) -> ZERO kernel wait!
+    state.presentCpu=2;
+    submitOn(c1.hContext, {bufB});
+    require(state.gfxWaits==1 && bridge.present_waited[0]==2);
+
+    // 5. BufferCount=1 immediate reuse of A after Present 3 (presentCpu==2 < 3) -> MUST wait for 3!
+    require(present_runtime(bridge, bufA, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK);
+    require(bridge.present_value==3);
+    submitOn(c1.hContext, {bufA});
+    require(state.gfxWaits==2 && state.lastGfxWaitVal==3 && bridge.present_waited[0]==3);
+
+    // 6. Multi-context independence: token 2 has not waited yet, so writing A waits for 3 on ctx 2.
+    submitOn(c2.hContext, {});
+    require(state.gfxWaits==2 && bridge.present_waited[1]==0);
+    submitOn(c2.hContext, {bufA});
+    require(state.gfxWaits==3 && state.lastGfxWaitCtx==&state.gfxCtx[1] && state.lastGfxWaitVal==3);
+    require(bridge.present_waited[1]==3);
+
+    // Destroying and recreating token 2 resets present_waited[1] to 0.
+    D3DKMT_DESTROYCONTEXT dc2{}; dc2.hContext=c2.hContext;
+    require(host_dispatch(&bridge, BC250_HOST_DestroyContext, &dc2)==0);
+    require(bridge.present_waited[1]==0);
+    D3DKMT_CREATECONTEXTVIRTUAL c3{};
+    require(host_dispatch(&bridge, BC250_HOST_CreateContextVirtual, &c3)==0 && c3.hContext==2);
+    submitOn(c3.hContext, {bufA});
+    require(state.gfxWaits==4 && state.lastGfxWaitCtx==&state.gfxCtx[2] && state.lastGfxWaitVal==3);
+
+    // 7. Multi-primary submit writing both A (pv=4) and B (pv=5) waits for max(4,5)=5.
+    require(present_runtime(bridge, bufA, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=4
+    require(present_runtime(bridge, bufB, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=5
+    submitOn(c1.hContext, {bufA, bufB});
+    require(state.gfxWaits==5 && state.lastGfxWaitVal==5 && bridge.present_waited[0]==5);
+
+    // 8. Saturated WrittenPrimaries (NumPrimaries==D3DDDI_MAX_WRITTEN_PRIMARIES) waits conservatively.
+    require(present_runtime(bridge, bufA, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=6
+    {
+        D3DKMT_SUBMITCOMMAND full{};
+        full.Commands=4096; full.CommandLength=64;
+        full.BroadcastContextCount=1; full.BroadcastContext[0]=c1.hContext;
+        full.NumPrimaries=D3DDDI_MAX_WRITTEN_PRIMARIES;
+        for (UINT i=0;i<D3DDDI_MAX_WRITTEN_PRIMARIES;++i) full.WrittenPrimaries[i]=9000+i;
+        require(host_dispatch(&bridge, BC250_HOST_SubmitCommand, &full)==0);
+        require(state.gfxWaits==6 && state.lastGfxWaitVal==6 && bridge.present_waited[0]==6);
+    }
+
+    // 9. Negative controls: untracked (Blt), destination!=0, and MPO all raise present_barrier.
+    // 9a. Untracked primary (e.g. Blt / non-scanout / shadow).
+    require(present_runtime(bridge, bufA, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, false)==S_OK); // pv=7
+    require(bridge.present_barrier==7);
+    submitOn(c1.hContext, {});
+    require(state.gfxWaits==7 && state.lastGfxWaitVal==7);
+
+    // 9b. Destination != 0 forces conservative barrier even if source_tracked_primary==true.
+    require(present_runtime(bridge, bufA, bufB, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=8
+    require(bridge.present_barrier==8);
+    submitOn(c1.hContext, {});
+    require(state.gfxWaits==8 && state.lastGfxWaitVal==8);
+
+    // 9c. MPO present raises conservative barrier.
+    MultiplaneOverlayPlane plane{true, bufA, 0};
+    require(present_multiplane_overlay_runtime(bridge, &plane, 1, &state.opaqueDxgi, flushFn, nullptr, false)==S_OK); // pv=9
+    require(bridge.present_barrier==9);
+    submitOn(c1.hContext, {});
+    require(state.gfxWaits==9 && state.lastGfxWaitVal==9);
+
+    // 10. Ring overflow (>8 distinct unretired allocations) evicts oldest and raises present_barrier.
+    state.presentCpu=9;
+    for (UINT k=0;k<kPresentInflightSlots;++k) {
+        require(present_runtime(bridge, 2000+k, 0, &state.opaqueDxgi, flushFn, nullptr,
+            PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=10..17
+    }
+    require(bridge.present_value==17 && bridge.present_barrier==9);
+    // 9th distinct allocation (2008, pv=18) overflows 8-slot ring -> evicts 2000 (pv=10), raises barrier=10.
+    require(present_runtime(bridge, 2008, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=18
+    require(bridge.present_barrier==10);
+    // Private submit waits for evicted barrier 10 (not 18).
+    submitOn(c1.hContext, {});
+    require(state.gfxWaits==10 && state.lastGfxWaitVal==10 && bridge.present_waited[0]==10);
+    // Still tracks 2008 individually at 18.
+    submitOn(c1.hContext, {2008});
+    require(state.gfxWaits==11 && state.lastGfxWaitVal==18 && bridge.present_waited[0]==18);
+
+    // When CPU-retired slots exist (presentCpu==14), adding another distinct allocation reclaims without raising barrier.
+    state.presentCpu=14;
+    require(present_runtime(bridge, 2009, 0, &state.opaqueDxgi, flushFn, nullptr,
+        PresentSyncOverride{}, nullptr, nullptr, true)==S_OK); // pv=19
+    require(bridge.present_barrier==10);
+
+    // 11. TDR sentinel presentCpu==UINT64_MAX trips device-lost on submit (never treated as retired).
+    state.presentCpu=UINT64_MAX;
+    D3DKMT_SUBMITCOMMAND lostCmd{};
+    lostCmd.Commands=4096; lostCmd.CommandLength=64;
+    lostCmd.BroadcastContextCount=1; lostCmd.BroadcastContext[0]=c1.hContext;
+    require(host_dispatch(&bridge, BC250_HOST_SubmitCommand, &lostCmd)==static_cast<int32_t>(0xc00002b6u));
+    require(bridge.device_lost);
+
+    env=nullptr;
+    std::cout << "PASS present sync overlap: multi-buffer zero-wait, reuse exact-pv wait, CPU-retired skip, BufferCount=1, multi-context, Blt/dst/MPO/overflow/saturation barriers, TDR sentinel\n";
+    }
+
     test_adapter_presence();
     std::cout << "PASS runtime bridge: allocation outputs, context translation, submission, sparse update, mapped destroy to Deallocate, AssumeNotInUse to Deallocate2, worker denial, host-lost class, adapter check, teardown\n";
 }

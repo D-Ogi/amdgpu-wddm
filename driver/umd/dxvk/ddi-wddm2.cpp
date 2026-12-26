@@ -4,6 +4,7 @@
 #include "ddi-unexpected.h"
 #include "ddi-table.h"
 #include "ddi-dxgi-table.h"
+#include "ddi-present.h"
 #include "ddi-dxgi-resources.h"
 #include "ddi-srv.h"
 #include "ddi-rtv.h"
@@ -287,7 +288,7 @@ HRESULT APIENTRY present1(DXGI_DDI_ARG_PRESENT1 *a) {
     p.SrcSubResourceIndex=last.SubResourceIndex;
     p.hDstResource=a->hDstResource; p.DstSubResourceIndex=a->DstSubResourceIndex;
     p.pDXGIContext=a->pDXGIContext; p.Flags=a->Flags; p.FlipInterval=a->FlipInterval;
-    return dxgi_base().pfnPresent(&p);
+    return present_ddi(&p,a->SurfacesToPresent>1);
 }
 HRESULT APIENTRY present_duration(DXGI_DDI_ARG_CHECKPRESENTDURATIONSUPPORT *a) {
     if (!a || !a->hDevice)
