@@ -483,26 +483,26 @@ void APIENTRY clear_root_arguments(D3D12DDI_HCOMMANDLIST h) {
             case D3D12DDI_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS: {
                 const UINT n = p.constants < D3D12DDI_MAX_ROOT_COST ? p.constants : D3D12DDI_MAX_ROOT_COST;
                 if (graphics)
-                    record(l, [=](List* e, const UINT* d) { e->SetGraphicsRoot32BitConstants(i, n, d, 0); }, in(kZeros, n));
+                    record<false>(l, [=](List* e, const UINT* d) { e->SetGraphicsRoot32BitConstants(i, n, d, 0); }, in(kZeros, n));
                 else
-                    record(l, [=](List* e, const UINT* d) { e->SetComputeRoot32BitConstants(i, n, d, 0); }, in(kZeros, n));
+                    record<false>(l, [=](List* e, const UINT* d) { e->SetComputeRoot32BitConstants(i, n, d, 0); }, in(kZeros, n));
                 break;
             }
             case D3D12DDI_ROOT_PARAMETER_TYPE_CBV:
-                if (graphics) record(l, [=](List* e) { e->SetGraphicsRootConstantBufferView(i, 0); });
-                else record(l, [=](List* e) { e->SetComputeRootConstantBufferView(i, 0); });
+                if (graphics) record<false>(l, [=](List* e) { e->SetGraphicsRootConstantBufferView(i, 0); });
+                else record<false>(l, [=](List* e) { e->SetComputeRootConstantBufferView(i, 0); });
                 break;
             case D3D12DDI_ROOT_PARAMETER_TYPE_SRV:
-                if (graphics) record(l, [=](List* e) { e->SetGraphicsRootShaderResourceView(i, 0); });
-                else record(l, [=](List* e) { e->SetComputeRootShaderResourceView(i, 0); });
+                if (graphics) record<false>(l, [=](List* e) { e->SetGraphicsRootShaderResourceView(i, 0); });
+                else record<false>(l, [=](List* e) { e->SetComputeRootShaderResourceView(i, 0); });
                 break;
             case D3D12DDI_ROOT_PARAMETER_TYPE_UAV:
-                if (graphics) record(l, [=](List* e) { e->SetGraphicsRootUnorderedAccessView(i, 0); });
-                else record(l, [=](List* e) { e->SetComputeRootUnorderedAccessView(i, 0); });
+                if (graphics) record<false>(l, [=](List* e) { e->SetGraphicsRootUnorderedAccessView(i, 0); });
+                else record<false>(l, [=](List* e) { e->SetComputeRootUnorderedAccessView(i, 0); });
                 break;
             case D3D12DDI_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE:
-                if (graphics) record(l, [=](List* e) { e->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{0}); });
-                else record(l, [=](List* e) { e->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{0}); });
+                if (graphics) record<false>(l, [=](List* e) { e->SetGraphicsRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{0}); });
+                else record<false>(l, [=](List* e) { e->SetComputeRootDescriptorTable(i, D3D12_GPU_DESCRIPTOR_HANDLE{0}); });
                 break;
             default:
                 break;

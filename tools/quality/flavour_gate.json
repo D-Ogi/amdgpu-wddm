@@ -922,6 +922,16 @@
    }
   },
   {
+   "name": "BC250_REPLAY_INLINE_OPS",
+   "where": "bc250-win driver/umd/d3d12/device-engine.cpp (DeviceEngine::open)",
+   "does": "overrides the adaptive deferred-replay inline command-count threshold for lab A/B tuning (P010 Fast-Path 1D)",
+   "lab": {
+    "every": [
+     "amdgpu_wddm_d3d12.dll"
+    ]
+   }
+  },
+  {
    "name": "AMDGPU_WDDM_CONTROL_STATE",
    "where": "bc250-win tools/win/amdgpu_wddm_control/src/RecoveryActions.cs, Benchmark.cs",
    "does": "moves the DWM records and the benchmark directory of the application to that directory (a build gate)",

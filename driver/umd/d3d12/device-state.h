@@ -70,6 +70,10 @@ struct Device {
     // The recording binding of this device's command lists (RecordingScope, device-engine.h), or null for the
     // full entry. Fixed while the engine is open: set after it opened, cleared before it closes.
     const RecordingBinding* recording{};
+    // Fast-Path 1D: teardown callback registered by DeviceEngine::bind_recording() so any Device::remove()
+    // call site clears engine_ddi::DeviceContext::direct centrally before reporting D3DDDIERR_DEVICEREMOVED.
+    void (*on_remove)(void*) noexcept{};
+    void* on_remove_context{};
     std::atomic<bool> lost{false};
     // The queue domain: Exclusive for queue creation/destruction/Present/tile mappings and cross-queue
     // initialization borrows; Shared for independent concurrent ExecuteCommandLists (QueueDomainScope).
@@ -115,6 +119,7 @@ struct Device {
     // run at once; the callback is the runtime's per-call error state.
     void remove() noexcept {
         lost.store(true);
+        if(on_remove)on_remove(on_remove_context);
         ddi_failure_note("device-remove",D3DDDIERR_DEVICEREMOVED);
         if(callbacks.pfnSetErrorCb) {
             ddi_chain_failure("device-remove-callback",D3DDDIERR_DEVICEREMOVED);

@@ -28,6 +28,9 @@ using HostedReturn = void (*)(void*,D3DKMT_HANDLE) noexcept;
 using HostedOrder = HRESULT (*)(void*,HANDLE,UINT64*) noexcept;
 // BD-506: device-wide monotonic non-zero RenderCBSequence allocator (0x80000001u..0xFFFFFFFFu).
 using HostedNextSequence = UINT32 (*)(void*) noexcept;
+// BD-455 / Fast-Path 1D: optional zero-call TLS query for the current thread's command-pool allocation tag,
+// read only on rare WDDM CreateAllocation2 / RETAG syscalls instead of invoking a setter on every draw.
+using HostedCurrentAllocTag = uint32_t (*)(void*) noexcept;
 struct HostedDispatchHooks {
     void* userdata{};
     HostedOperation paging{};
@@ -36,6 +39,7 @@ struct HostedDispatchHooks {
     HostedReturn give_back{};
     HostedOrder order{};
     HostedNextSequence next_sequence{};
+    HostedCurrentAllocTag current_alloc_tag{};
 };
 
 // Device-lifetime owner for internal ICD allocations. Callbacks arrive on every DDI thread of the
@@ -135,6 +139,10 @@ class HostedDispatch final {
     inline static thread_local CaptureSink* capture_{};
     inline static thread_local const HostedDispatch* tag_target_{};
     inline static thread_local uint32_t tag_value_{};
+    uint32_t active_allocation_tag() const noexcept {
+        if(tag_target_==this && tag_value_!=0)return tag_value_;
+        return hooks_.current_alloc_tag?hooks_.current_alloc_tag(hooks_.userdata):0u;
+    }
     void capture_created(D3DKMT_HANDLE handle) noexcept;
     void capture_mapped(D3DKMT_HANDLE handle,UINT64 va,UINT64 bytes) noexcept;
     void capture_unmapped(D3DKMT_HANDLE handle) noexcept;

@@ -21,6 +21,7 @@
 #include <memory>
 #include <d3d12.h>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <new>
 #include "stdio-log.h"
@@ -257,10 +258,10 @@ class DeviceEngine final {
         }
         return hr;
     }
-    // BD-455: thread-scoped owner tagging and live query on HostedDispatch for CommandPool / CommandAllocator D91.
-    static uint32_t APIENTRY set_allocation_tag(void* shell_ctx,uint32_t tag) {
-        auto* self=static_cast<DeviceEngine*>(shell_ctx);
-        return self?self->dispatch_.set_thread_allocation_tag(tag):0u;
+    // BD-455 / Fast-Path 1D: zero-call TLS query for HostedDispatch CreateAllocation2 / RETAG syscalls, plus
+    // live query for CommandPool / CommandAllocator D91 GetDebugAllocationInfo.
+    static uint32_t current_alloc_tag(void* owner) noexcept {
+        return engine_ddi::current_allocation_tag(owner);
     }
     static uint32_t APIENTRY query_tagged_allocations(
         void* shell_ctx,uint32_t tag,engine_ddi::InternalCapturedAllocation* out,uint32_t capacity) {
@@ -446,22 +447,35 @@ public:
     DeviceEngine(Device& device,const AdapterEngineAccess& access) noexcept
       :device_(device),adapter_(*device.adapter),access_(access),
        dispatch_(domain_,device.runtime,device.callbacks,device.kernel_callbacks,
-                 {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission,next_sequence}),
+                 {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission,next_sequence,
+                  current_alloc_tag}),
        bootstrap_(access.driver_entry,device.adapter->contract.luid,this,this,dispatch,
                   device.adapter->instance_policy,host_kernel_progress()) {
         services_={sizeof(services_),this,bind,unbind};
+    }
+    static void clear_direct_on_remove(void* context) noexcept {
+        engine_ddi::set_direct_entry(static_cast<engine_ddi::DeviceContext*>(context),false);
     }
     // L2: publishes this owner's recording binding in Device::recording when `on` and the device is not in
     // the full trace (mode 1, two lines per call), clears it otherwise. The failures-only mode 2 of the lab's
     // debugger runs keeps the binding: it writes nothing on success, and the fast path notes its own refusals
     // (EntryPolicy::fast_denied). Called once the engine is open, and with false before it closes.
     bool bind_recording(bool on) noexcept {
-        recording_={this,&domain_,&bootstrap_,&active_};
+        ID3D12Device* direct_engine=ddi_experiment_off("direct-entry")?nullptr:engine_;
+        recording_={this,&domain_,&bootstrap_,&active_,direct_engine};
         recording_bind_.store(on,std::memory_order_relaxed);
-        device_.recording=on && device_.trace_mode!=1 && bootstrap_.valid()?&recording_:nullptr;
+        const bool bind=on && device_.trace_mode!=1 && bootstrap_.valid();
+        device_.recording=bind?&recording_:nullptr;
+        if(bind){
+            device_.on_remove_context=context_;
+            device_.on_remove=clear_direct_on_remove;
+        }else{
+            device_.on_remove=nullptr;
+            device_.on_remove_context=nullptr;
+        }
         // The entry path experiment's direct entry is admitted with the binding and cleared with it (engine-ddi.h).
-        engine_ddi::set_direct_entry(context_,device_.recording!=nullptr);
-        return device_.recording!=nullptr;
+        engine_ddi::set_direct_entry(context_,bind && !device_.lost.load(std::memory_order_relaxed));
+        return bind;
     }
     engine_ddi::DeviceContext* context() const noexcept {return context_;}
     QueueEngineRegistry* queues() const noexcept {return queues_.get();}
@@ -554,7 +568,7 @@ public:
         result=engine_ddi::set_internal_allocation_capture_hook(context_,capture_internal_allocations,this);
         stage("InternalAllocCapture",result);
         if(result!=S_OK)return result;
-        result=engine_ddi::set_allocation_tag_hooks(context_,set_allocation_tag,query_tagged_allocations,this);
+        result=engine_ddi::set_allocation_tag_tls_hooks(context_,query_tagged_allocations,this);
         stage("AllocTagHooks",result);
         if(result!=S_OK)return result;
         // Wire WDDM2 history-buffer memory hooks (ABI 1.15+) and fused submission-timeline retirement hooks (ABI 1.16+).
@@ -651,7 +665,20 @@ public:
             replay_=true;
             ddi_mode2_note("amdgpu_wddm_d3d12 deferred-replay on\n");
             if(!ddi_experiment_off("adaptive-replay")){
-                result=engine_ddi::set_replay_inline_threshold(context_,engine_ddi::kDefaultAdaptiveReplayInlineOps);
+                uint32_t inline_ops=engine_ddi::kDefaultAdaptiveReplayInlineOps;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+                {
+                    char raw[16]{};
+                    const DWORD n=GetEnvironmentVariableA("BC250_REPLAY_INLINE_OPS",raw,sizeof(raw));
+                    if(n>0 && n<sizeof(raw)){
+                        char* end=nullptr;
+                        const unsigned long v=std::strtoul(raw,&end,10);
+                        if(end && !*end && v<=engine_ddi::kMaxAdaptiveReplayInlineOps)
+                            inline_ops=static_cast<uint32_t>(v);
+                    }
+                }
+#endif
+                result=engine_ddi::set_replay_inline_threshold(context_,inline_ops);
                 stage("AdaptiveReplay",result);
                 if(result!=S_OK)return result;
                 ddi_mode2_note("amdgpu_wddm_d3d12 adaptive-replay on\n");
@@ -847,8 +874,10 @@ void engine_frame_gate(Device& device,uint32_t latency) noexcept {
 bool device_engine_entered(Device& device) noexcept {return device.engine && device.engine->entered();}
 void report_device_error(Device& device,HRESULT hr) noexcept {
     const HRESULT admitted=report_stage("DDI-error",hr);
-    if(hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_HUNG || hr==DXGI_ERROR_DEVICE_RESET || hr==D3DDDIERR_DEVICEREMOVED)
+    if(hr==DXGI_ERROR_DEVICE_REMOVED || hr==DXGI_ERROR_DEVICE_HUNG || hr==DXGI_ERROR_DEVICE_RESET || hr==D3DDDIERR_DEVICEREMOVED){
         device.lost.store(true);
+        engine_ddi::set_direct_entry(engine_context(device),false);
+    }
     // Reported on every failing call, also after the loss (see Device::remove).
     if(device_engine_entered(device) && device.callbacks.pfnSetErrorCb)
         device.callbacks.pfnSetErrorCb(device.runtime,admitted);

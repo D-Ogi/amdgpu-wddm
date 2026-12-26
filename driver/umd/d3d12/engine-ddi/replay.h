@@ -633,7 +633,9 @@ bool encode(ReplayRing* r, CommandListRecord* l, const F& f, std::index_sequence
 // A recording slot's engine call. f(list, args...) receives the engine list and, for each argument, a pointer to
 // its data: the caller's own with the policy off or on a thread without a ring, the entry's copy on the worker.
 // f captures values only (scalars, engine pointers resolved on the calling thread, translated structures).
-template <class F, class... A> void record(CommandListRecord* l, const F& f, const A&... args) noexcept {
+// NeedsPoolTag=false is reserved for verified pure-CPU state setters that never allocate WDDM/Vulkan BOs.
+template <bool NeedsPoolTag = true, class F, class... A>
+void record(CommandListRecord* l, const F& f, const A&... args) noexcept {
     static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
                   "a replay lambda captures plain values only");
     if (Replay* replay = l->h.device->replay) {
@@ -641,16 +643,70 @@ template <class F, class... A> void record(CommandListRecord* l, const F& f, con
         const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
         if (threshold && !tail && l->replay_inline_ops < threshold) {
             ++l->replay_inline_ops;
-            PoolTagScope tag_scope(l->h.device, l->pool_tag);
-            f(l->list(), replay_detail::Arg<A>::source(args)...);
+            if constexpr (NeedsPoolTag) {
+                PoolTagScope tag_scope(l->h.device, l->pool_tag);
+                f(l->list(), replay_detail::Arg<A>::source(args)...);
+            } else {
+                f(l->list(), replay_detail::Arg<A>::source(args)...);
+            }
             return;
         }
         ReplayRing* r = replay_ring(replay);
         if (tail && (tail & ~kReplayPositionMask) != (r ? r->tag : 0)) replay_switch(replay, l);
         if (r && replay_detail::encode(r, l, f, std::index_sequence_for<A...>{}, args...)) return;
     }
-    PoolTagScope tag_scope(l->h.device, l->pool_tag);
-    f(l->list(), replay_detail::Arg<A>::source(args)...);
+    if constexpr (NeedsPoolTag) {
+        PoolTagScope tag_scope(l->h.device, l->pool_tag);
+        f(l->list(), replay_detail::Arg<A>::source(args)...);
+    } else {
+        f(l->list(), replay_detail::Arg<A>::source(args)...);
+    }
+}
+
+// Fast-Path 1D direct entry for verified pure-CPU, zero-FP state setters (never call WDDM/Vulkan, never allocate
+// BOs, never do floating-point arithmetic): when untraced and admitted (c->direct) and either deferred replay is
+// off or this list is still inline (< inline_threshold with no ring entries), calls the engine list directly with
+// zero EntryThunk, zero RecordingScope, zero ApiThunk and zero PoolTagScope. When replay is active and this list
+// has promoted (or reached inline_threshold), encodes directly into this thread's replay ring in exact order.
+template <class F, class... A>
+__forceinline bool record_direct_pure(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, const F& f,
+                                      const A&... args) noexcept {
+    static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
+                  "a replay lambda captures plain values only");
+    auto* l = record_of<CommandListRecord>(h.pDrvPrivate, Tag::CommandList);
+    if (!l) {
+        timer.miss(DirectMiss::Record);
+        return false;
+    }
+    DeviceContext* c = l->h.device;
+    if (!c->direct.load(std::memory_order_relaxed)) {
+        timer.miss(DirectMiss::Admission);
+        return false;
+    }
+    Replay* replay = c->replay;
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
+    if (!replay || (replay->inline_threshold && !tail && l->replay_inline_ops < replay->inline_threshold)) {
+        if (replay) ++l->replay_inline_ops;
+        f(l->list(), replay_detail::Arg<A>::source(args)...);
+        timer.direct();
+        return true;
+    }
+    const ReplayThreadCache& cache = t_replay;
+    if (cache.serial != replay->serial || !cache.ring) {
+        timer.miss(DirectMiss::Ring);
+        return false;
+    }
+    ReplayRing* r = cache.ring;
+    if (tail && (tail & ~kReplayPositionMask) != r->tag) {
+        timer.miss(DirectMiss::Switch);
+        return false;
+    }
+    if (!replay_detail::encode<true>(r, l, f, std::index_sequence_for<A...>{}, args...)) {
+        timer.miss(DirectMiss::Encode);
+        return false;
+    }
+    timer.direct();
+    return true;
 }
 
 // The direct entry (engine-ddi.h, "Entry path"): record()'s deferred half for a call that comes straight from the

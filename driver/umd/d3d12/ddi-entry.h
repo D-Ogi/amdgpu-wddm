@@ -149,6 +149,21 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
         if constexpr(requires {Binding::fast;} && requires {typename Policy::FastScope;}) return Binding::fast;
         else return false;
     }
+    // Optional zero-scope fast path for verified pure-CPU, zero-FP core slots (CopyDescriptorsSimple,
+    // CopyDescriptors) that never invoke WDDM/Vulkan callbacks: Policy::direct_call(Owner&, A...) noexcept
+    // returns true if handled directly, or false to fall back to FastScope / full().
+    static constexpr bool no_scope_path() noexcept {
+        if constexpr(std::is_void_v<R> && requires {Binding::no_scope;}) {
+            if constexpr(Binding::no_scope) {
+                using First=std::tuple_element_t<0,std::tuple<A...>>;
+                using Owner=std::remove_pointer_t<decltype(Policy::resolve(std::declval<First>()))>;
+                return requires(Owner& owner,A... args) {
+                    {Policy::direct_call(owner,args...)} noexcept -> std::same_as<bool>;
+                };
+            }
+        }
+        return false;
+    }
     static constexpr const char* binding_name() noexcept {
         if constexpr(requires {Binding::name();}) return Binding::name();
         else return "unnamed";
@@ -168,6 +183,15 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
         return failure_value(admitted(hr));
     }
     static R APIENTRY call(A... args) noexcept {
+        if constexpr(no_scope_path()) {
+            auto first=std::get<0>(std::tuple<A...>(args...));
+            static_assert(noexcept(Policy::resolve(first)),"resolve must not throw");
+            if(auto* owner=Policy::resolve(first)) {
+                static_assert(!observed_slot<std::remove_pointer_t<decltype(owner)>>(),
+                    "a slot with an observation hook must take the full path");
+                if(Policy::direct_call(*owner,args...)) return;
+            }
+        }
         if constexpr(fast_path()) {
             auto first=std::get<0>(std::tuple<A...>(args...));
             static_assert(noexcept(Policy::resolve(first)),"resolve must not throw");
@@ -278,6 +302,10 @@ template<class Policy> class DdiEntryTables final {
             ddi_same_name(Name::name(),"pfnCreateUnorderedAccessView") ||
             ddi_same_name(Name::name(),"pfnCreateRenderTargetView") ||
             ddi_same_name(Name::name(),"pfnCreateDepthStencilView");
+        // Pure-CPU descriptor copy slots (vkd3d-proton device.c: memcpy / NT-store only, zero WDDM/Vulkan
+        // callbacks and zero FP arithmetic). Eligible for Policy::direct_call bypass when healthy and untraced.
+        static constexpr bool no_scope=ddi_same_name(Name::name(),"pfnCopyDescriptors") ||
+            ddi_same_name(Name::name(),"pfnCopyDescriptorsSimple");
         // The AllowOutOfMemory category (ddi_admitted_create_failure): these two slots refuse a shared resource,
         // and the thunk's own refusals must not cost the application its device either (BD-075). The other
         // creation slots of this table belong in the same category and are not listed yet: each needs the audit

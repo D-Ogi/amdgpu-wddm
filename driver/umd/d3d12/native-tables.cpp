@@ -22,6 +22,7 @@
 #include "present-context.h"
 #include "heap-import.h"
 #include "engine-ddi/entry.h"
+#include <d3d12.h>
 #include <atomic>
 #include <cstring>
 #include "stdio-log.h"
@@ -42,7 +43,41 @@ struct EntryPolicy:EntryOwner<Device> {
     // recording binding when it is published (lever L2, device-engine.h); otherwise, and for every other
     // table, through Scope with the trace hooks below.
     using FastScope=RecordingScope;
-    static const RecordingBinding* fast_binding(Device& device) noexcept {return RecordingScope::admit(device.recording);}
+    static const RecordingBinding* fast_binding(Device& device) noexcept {
+        return !device.lost.load(std::memory_order_relaxed)?RecordingScope::admit(device.recording):nullptr;
+    }
+    // Fast-Path 1D: verified pure-CPU, zero-FP descriptor copy bypasses (vkd3d-proton device.c: memcpy /
+    // NT-store only, never calls WDDM/Vulkan). Invalid arguments, traced devices, lost devices, or inactive
+    // engines return false and fall back through EntryThunk (FastScope / full validation & error reporting).
+    static bool direct_call(Device& device,D3D12DDI_HDEVICE,UINT count,D3D12DDI_CPU_DESCRIPTOR_HANDLE dst,
+        D3D12DDI_CPU_DESCRIPTOR_HANDLE src,D3D12DDI_DESCRIPTOR_HEAP_TYPE type) noexcept {
+        const RecordingBinding* rec=device.recording;
+        if(!rec || device.lost.load(std::memory_order_relaxed) ||
+           !rec->active->load(std::memory_order_acquire) || !rec->engine_device)
+            return false;
+        if((count && (!dst.ptr || !src.ptr)) ||
+           static_cast<UINT>(type)>=static_cast<UINT>(D3D12DDI_DESCRIPTOR_HEAP_TYPE_NUM_TYPES))
+            return false;
+        rec->engine_device->CopyDescriptorsSimple(count,D3D12_CPU_DESCRIPTOR_HANDLE{dst.ptr},
+            D3D12_CPU_DESCRIPTOR_HANDLE{src.ptr},static_cast<D3D12_DESCRIPTOR_HEAP_TYPE>(type));
+        return true;
+    }
+    static bool direct_call(Device& device,D3D12DDI_HDEVICE,UINT dst_count,
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE* dst,const UINT* dst_sizes,UINT src_count,
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE* src,const UINT* src_sizes,
+        D3D12DDI_DESCRIPTOR_HEAP_TYPE type) noexcept {
+        const RecordingBinding* rec=device.recording;
+        if(!rec || device.lost.load(std::memory_order_relaxed) ||
+           !rec->active->load(std::memory_order_acquire) || !rec->engine_device)
+            return false;
+        if((dst_count && !dst) || (src_count && !src) ||
+           static_cast<UINT>(type)>=static_cast<UINT>(D3D12DDI_DESCRIPTOR_HEAP_TYPE_NUM_TYPES))
+            return false;
+        rec->engine_device->CopyDescriptors(dst_count,reinterpret_cast<const D3D12_CPU_DESCRIPTOR_HANDLE*>(dst),
+            dst_sizes,src_count,reinterpret_cast<const D3D12_CPU_DESCRIPTOR_HANDLE*>(src),src_sizes,
+            static_cast<D3D12_DESCRIPTOR_HEAP_TYPE>(type));
+        return true;
+    }
     // The leave hook's failure record for a call refused on the fast path (failures-only trace mode 2; the
     // binding is never published in mode 1).
     // Out of line: 134 recording thunks would otherwise each carry the note's formatting on their cold path.
@@ -572,13 +607,18 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
             if(engine_ddi::entry_stats_on()) {
                 if(number)time_list<2*Layout::version+1>(wrapped);else time_list<2*Layout::version>(wrapped);
             }
-            // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (0: all 22
-            // graphics+compute hot slots) and compute (1: 7 compute hot slots). 0114 translates D3D12DDI_API_HCOMMANDLIST
-            // through the WDK GetDriverCommandListHandle helper (never reinterpreting a handle).
+            // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (table 0)
+            // and compute (table 1). With deferred replay enabled (or entry stats on), installs all 24 hot slots
+            // (20 pure-CPU inline+ring state setters + 4 draw/dispatch/viewport ring slots); with deferred-replay-off,
+            // installs only the 20 pure-CPU state setters so draws go straight to EntryThunk without a ring miss.
             if((number==engine_ddi::kGraphicsListTable || number==engine_ddi::kComputeListTable) &&
                !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
-               !ddi_experiment_off("deferred-replay") && ddi_trace_mode()!=1)
-                (void)engine_ddi::install_direct_list(&wrapped,number);
+               ddi_trace_mode()!=1) {
+                if(!ddi_experiment_off("deferred-replay") || engine_ddi::entry_stats_on())
+                    (void)engine_ddi::install_direct_list(&wrapped,number);
+                else
+                    (void)engine_ddi::install_direct_list_pure(&wrapped,number);
+            }
             HRESULT result=S_OK;
             AcquireSRWLockExclusive(&adapter.tables_lock);
             auto& prior=adapter.list_tables[number];

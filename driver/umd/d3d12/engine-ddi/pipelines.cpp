@@ -1160,19 +1160,19 @@ void APIENTRY set_compute_root_signature(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_H
     }
     ID3D12RootSignature* signature = r ? static_cast<ID3D12RootSignature*>(r->h.engine) : nullptr;
     l->root_signatures[0] = r ? h.pDrvPrivate : nullptr;
-    record(l, [=](List* e) { e->SetComputeRootSignature(signature); });
+    record<false>(l, [=](List* e) { e->SetComputeRootSignature(signature); });
 }
 
 void APIENTRY set_compute_root_table(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
     if (CommandListRecord* l = list_of(hlist, "SetComputeRootDescriptorTable")) {
         const D3D12_GPU_DESCRIPTOR_HANDLE handle{base.ptr};
-        record(l, [=](List* e) { e->SetComputeRootDescriptorTable(index, handle); });
+        record<false>(l, [=](List* e) { e->SetComputeRootDescriptorTable(index, handle); });
     }
 }
 
 void APIENTRY set_compute_root_constant(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT data, UINT offset) {
     if (CommandListRecord* l = list_of(hlist, "SetComputeRoot32BitConstant"))
-        record(l, [=](List* e) { e->SetComputeRoot32BitConstant(index, data, offset); });
+        record<false>(l, [=](List* e) { e->SetComputeRoot32BitConstant(index, data, offset); });
 }
 
 void APIENTRY set_compute_root_constants(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT count, const void* data,
@@ -1183,23 +1183,23 @@ void APIENTRY set_compute_root_constants(D3D12DDI_HCOMMANDLIST hlist, UINT index
         l->h.device->report_list(l->rt, E_INVALIDARG);
         return;
     }
-    record(l, [=](List* e, const UINT* d) { e->SetComputeRoot32BitConstants(index, count, d, offset); },
-           in(static_cast<const UINT*>(data), count));
+    record<false>(l, [=](List* e, const UINT* d) { e->SetComputeRoot32BitConstants(index, count, d, offset); },
+                  in(static_cast<const UINT*>(data), count));
 }
 
 void APIENTRY set_compute_root_cbv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetComputeRootConstantBufferView"))
-        record(l, [=](List* e) { e->SetComputeRootConstantBufferView(index, va); });
+        record<false>(l, [=](List* e) { e->SetComputeRootConstantBufferView(index, va); });
 }
 
 void APIENTRY set_compute_root_srv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetComputeRootShaderResourceView"))
-        record(l, [=](List* e) { e->SetComputeRootShaderResourceView(index, va); });
+        record<false>(l, [=](List* e) { e->SetComputeRootShaderResourceView(index, va); });
 }
 
 void APIENTRY set_compute_root_uav(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetComputeRootUnorderedAccessView"))
-        record(l, [=](List* e) { e->SetComputeRootUnorderedAccessView(index, va); });
+        record<false>(l, [=](List* e) { e->SetComputeRootUnorderedAccessView(index, va); });
 }
 
 void APIENTRY dispatch(D3D12DDI_HCOMMANDLIST hlist, UINT x, UINT y, UINT z) {

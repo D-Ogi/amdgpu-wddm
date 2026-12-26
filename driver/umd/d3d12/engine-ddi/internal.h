@@ -797,14 +797,31 @@ inline HRESULT capture_internal_allocations(DeviceContext* c, InternalAllocation
 
 // RAII thread-local owner tag scope for CommandPool internal allocations (BD-455). No-op when no hook is set or
 // tag is 0; saves and restores the previous tag cleanly on nested scopes.
+struct ThreadAllocTag {
+    const void* ctx = nullptr;
+    uint32_t tag = 0;
+};
+inline thread_local ThreadAllocTag t_alloc_tag{};
+
 struct PoolTagScope final {
     DeviceContext* context = nullptr;
     uint32_t previous = 0;
-    PoolTagScope(DeviceContext* c, uint32_t tag) noexcept
-        : context(c && tag && c->alloc_tag_set ? c : nullptr),
-          previous(context ? context->alloc_tag_set(context->alloc_tag_ctx, tag) : 0u) {}
-    ~PoolTagScope() {
-        if (context) context->alloc_tag_set(context->alloc_tag_ctx, previous);
+    ThreadAllocTag prev_tls{};
+    bool used_tls = false;
+    __forceinline PoolTagScope(DeviceContext* c, uint32_t tag) noexcept {
+        if (!c || !tag) return;
+        if (c->alloc_tag_set) {
+            context = c;
+            previous = c->alloc_tag_set(c->alloc_tag_ctx, tag);
+        } else if (c->alloc_tag_ctx) {
+            prev_tls = t_alloc_tag;
+            t_alloc_tag = {c->alloc_tag_ctx, tag};
+            used_tls = true;
+        }
+    }
+    __forceinline ~PoolTagScope() {
+        if (used_tls) t_alloc_tag = prev_tls;
+        else if (context) context->alloc_tag_set(context->alloc_tag_ctx, previous);
     }
     PoolTagScope(const PoolTagScope&) = delete;
     PoolTagScope& operator=(const PoolTagScope&) = delete;

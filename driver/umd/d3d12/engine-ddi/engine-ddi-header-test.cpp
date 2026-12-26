@@ -203,6 +203,39 @@ static_assert(std::is_same_v<decltype(&engine_ddi::set_allocation_tag_hooks),
                              HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::AllocationTagSetHook,
                                          engine_ddi::AllocationTagQueryHook, void*) noexcept>,
               "set_allocation_tag_hooks");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_allocation_tag_tls_hooks),
+                             HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::AllocationTagQueryHook,
+                                         void*) noexcept>,
+              "set_allocation_tag_tls_hooks");
+static_assert(std::is_same_v<decltype(&engine_ddi::current_allocation_tag),
+                             uint32_t (*)(const void*) noexcept>,
+              "current_allocation_tag");
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092*, uint32_t) noexcept>,
+              "install_direct_list_pure 0092");
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094*, uint32_t) noexcept>,
+              "install_direct_list_pure 0094");
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095*, uint32_t) noexcept>,
+              "install_direct_list_pure 0095");
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099*, uint32_t) noexcept>,
+              "install_direct_list_pure 0099");
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108*, uint32_t) noexcept>,
+              "install_direct_list_pure 0108");
+static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114*, uint32_t) noexcept>(
+                                 &engine_ddi::install_direct_list_pure)),
+                             bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114*, uint32_t) noexcept>,
+              "install_direct_list_pure 0114");
+#endif
 // Tiled resources, added within r3: the engine parts of the shell's queue slots Q3 and Q4 take the EngineQueue and
 // then exactly the rest of the slot's arguments (PFND3D12DDI_UPDATETILEMAPPINGS, PFND3D12DDI_COPYTILEMAPPINGS).
 static_assert(std::is_same_v<decltype(&engine_ddi::update_tile_mappings),

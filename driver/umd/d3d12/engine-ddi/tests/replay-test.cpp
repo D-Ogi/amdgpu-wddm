@@ -2635,6 +2635,103 @@ struct DepthEngineLayoutHarness {
     static inline DepthEngineLayoutHarness* s_active = nullptr;
 };
 
+struct Fp1dSpy {
+    inline static std::atomic<uint32_t> fallback_hits{0};
+    inline static std::atomic<uint32_t> legacy_tag_sets{0};
+    inline static uint32_t current_legacy_tag = 0;
+    static uint32_t APIENTRY set_tag(void*, uint32_t tag) {
+        legacy_tag_sets.fetch_add(1, std::memory_order_relaxed);
+        const uint32_t prev = current_legacy_tag;
+        current_legacy_tag = tag;
+        return prev;
+    }
+    static uint32_t APIENTRY query_tag(void*, uint32_t, InternalCapturedAllocation*, uint32_t) { return 0; }
+    static void APIENTRY fb_topology(D3D12DDI_HCOMMANDLIST h, D3D12DDI_PRIMITIVE_TOPOLOGY t) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnIaSetTopology(h, t);
+    }
+    static void APIENTRY fb_scissors(D3D12DDI_HCOMMANDLIST h, UINT n, const D3D12DDI_RECT* r) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnRsSetScissorRects(h, n, r);
+    }
+    static void APIENTRY fb_blend(D3D12DDI_HCOMMANDLIST h, const FLOAT f[4]) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnOmSetBlendFactor(h, f);
+    }
+    static void APIENTRY fb_stencil(D3D12DDI_HCOMMANDLIST h, UINT ref) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnOmSetStencilRef(h, ref);
+    }
+    static void APIENTRY fb_grs(D3D12DDI_HCOMMANDLIST h, D3D12DDI_HROOTSIGNATURE rs) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRootSignature(h, rs);
+    }
+    static void APIENTRY fb_gtable(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_DESCRIPTOR_HANDLE b) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRootDescriptorTable(h, i, b);
+    }
+    static void APIENTRY fb_gconst(D3D12DDI_HCOMMANDLIST h, UINT i, UINT d, UINT o) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRoot32BitConstant(h, i, d, o);
+    }
+    static void APIENTRY fb_gconsts(D3D12DDI_HCOMMANDLIST h, UINT i, UINT n, const void* d, UINT o) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRoot32BitConstants(h, i, n, d, o);
+    }
+    static void APIENTRY fb_gcbv(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRootConstantBufferView(h, i, va);
+    }
+    static void APIENTRY fb_gsrv(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRootShaderResourceView(h, i, va);
+    }
+    static void APIENTRY fb_guav(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetGraphicsRootUnorderedAccessView(h, i, va);
+    }
+    static void APIENTRY fb_ib(D3D12DDI_HCOMMANDLIST h, const D3D12DDI_INDEX_BUFFER_VIEW* v) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnIASetIndexBuffer(h, v);
+    }
+    static void APIENTRY fb_vb(D3D12DDI_HCOMMANDLIST h, UINT s, UINT n, const D3D12DDI_VERTEX_BUFFER_VIEW* v) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnIASetVertexBuffers(h, s, n, v);
+    }
+    static void APIENTRY fb_crs(D3D12DDI_HCOMMANDLIST h, D3D12DDI_HROOTSIGNATURE rs) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRootSignature(h, rs);
+    }
+    static void APIENTRY fb_ctable(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_DESCRIPTOR_HANDLE b) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRootDescriptorTable(h, i, b);
+    }
+    static void APIENTRY fb_cconst(D3D12DDI_HCOMMANDLIST h, UINT i, UINT d, UINT o) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRoot32BitConstant(h, i, d, o);
+    }
+    static void APIENTRY fb_cconsts(D3D12DDI_HCOMMANDLIST h, UINT i, UINT n, const void* d, UINT o) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRoot32BitConstants(h, i, n, d, o);
+    }
+    static void APIENTRY fb_ccbv(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRootConstantBufferView(h, i, va);
+    }
+    static void APIENTRY fb_csrv(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRootShaderResourceView(h, i, va);
+    }
+    static void APIENTRY fb_cuav(D3D12DDI_HCOMMANDLIST h, UINT i, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetComputeRootUnorderedAccessView(h, i, va);
+    }
+    static void APIENTRY fb_draw(D3D12DDI_HCOMMANDLIST h, UINT v, UINT i, UINT fv, UINT fi) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnDrawInstanced(h, v, i, fv, fi);
+    }
+};
+
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
     _dup2(_fileno(stdout), _fileno(stderr));        // engine-ddi's log lines, in order with the results
@@ -8712,7 +8809,7 @@ int main() {
 
 #if defined(D3D12DDI_BUILD_VERSION_0119)
             // Build typed 0114 graphics (table 0) and compute (table 1) tables with countable fallbacks and verify
-            // install_direct_list installs all 22 slots on table 0 and 7 compute slots on table 1 without touching
+            // install_direct_list installs all 24 slots on table 0 and 8 compute slots on table 1 without touching
             // table 1's graphics rejection slots.
             static std::atomic<uint32_t> fb_gfx{0}, fb_comp{0};
             fb_gfx = 0;
@@ -8725,6 +8822,7 @@ int main() {
                 static void APIENTRY sc(D3D12DDI_API_HCOMMANDLIST, UINT, const D3D12DDI_RECT*) { ++fb_gfx; }
                 static void APIENTRY bf(D3D12DDI_API_HCOMMANDLIST, const FLOAT[4]) { ++fb_gfx; }
                 static void APIENTRY sr(D3D12DDI_API_HCOMMANDLIST, UINT) { ++fb_gfx; }
+                static void APIENTRY grs(D3D12DDI_API_HCOMMANDLIST, D3D12DDI_API_HROOTSIGNATURE) { ++fb_gfx; }
                 static void APIENTRY grt(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_DESCRIPTOR_HANDLE) { ++fb_gfx; }
                 static void APIENTRY grc(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_gfx; }
                 static void APIENTRY grcs(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const void*, UINT) { ++fb_gfx; }
@@ -8736,6 +8834,7 @@ int main() {
                     ++fb_gfx;
                 }
                 static void APIENTRY disp(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
+                static void APIENTRY crs(D3D12DDI_API_HCOMMANDLIST, D3D12DDI_API_HROOTSIGNATURE) { ++fb_comp; }
                 static void APIENTRY crt(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_DESCRIPTOR_HANDLE) { ++fb_comp; }
                 static void APIENTRY crc(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
                 static void APIENTRY crcs(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const void*, UINT) { ++fb_comp; }
@@ -8752,6 +8851,7 @@ int main() {
             t0.pfnRsSetScissorRects = Fb0114::sc;
             t0.pfnOmSetBlendFactor = Fb0114::bf;
             t0.pfnOmSetStencilRef = Fb0114::sr;
+            t0.pfnSetGraphicsRootSignature = Fb0114::grs;
             t0.pfnSetGraphicsRootDescriptorTable = Fb0114::grt;
             t0.pfnSetGraphicsRoot32BitConstant = Fb0114::grc;
             t0.pfnSetGraphicsRoot32BitConstants = Fb0114::grcs;
@@ -8761,6 +8861,7 @@ int main() {
             t0.pfnIASetIndexBuffer = Fb0114::ib;
             t0.pfnIASetVertexBuffers = Fb0114::vb;
             t0.pfnDispatch = Fb0114::disp;
+            t0.pfnSetComputeRootSignature = Fb0114::crs;
             t0.pfnSetComputeRootDescriptorTable = Fb0114::crt;
             t0.pfnSetComputeRoot32BitConstant = Fb0114::crc;
             t0.pfnSetComputeRoot32BitConstants = Fb0114::crcs;
@@ -8769,6 +8870,7 @@ int main() {
             t0.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
             t1.pfnDrawInstanced = Fb0114::c_draw_reject;
             t1.pfnDispatch = Fb0114::disp;
+            t1.pfnSetComputeRootSignature = Fb0114::crs;
             t1.pfnSetComputeRootDescriptorTable = Fb0114::crt;
             t1.pfnSetComputeRoot32BitConstant = Fb0114::crc;
             t1.pfnSetComputeRoot32BitConstants = Fb0114::crcs;
@@ -8777,9 +8879,10 @@ int main() {
             t1.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
             check(install_direct_list(&t0, kGraphicsListTable) && install_direct_list(&t1, kComputeListTable) &&
                       t1.pfnDrawInstanced == Fb0114::c_draw_reject && !install_direct_list(&t0, 2u),
-                  "Wave 4A install_direct_list(0114): table 0 (22 slots) and table 1 (7 compute slots, graphics untouched)");
+                  "Wave 4A install_direct_list(0114): table 0 (24 slots) and table 1 (8 compute slots, graphics untouched)");
 
             Fixture df;
+            Objects df_o(&df.context);
             check(df.on(2, 1u << 16), "Wave 4A direct-0114 fixture replay on");
             set_direct_entry(&df.context, true);
             ListBox& dl = df.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
@@ -8789,6 +8892,8 @@ int main() {
             replay_drain_list(df.replay(), &dl.record, Drain::Reset);
             D3D12DDI_RUNTIME_BYPASS_HEADER bypass_dl{nullptr, &dl.record};
             const D3D12DDI_API_HCOMMANDLIST api_dl{&bypass_dl};
+            D3D12DDI_RUNTIME_BYPASS_HEADER bypass_rs{nullptr, &df_o.signature};
+            const D3D12DDI_API_HROOTSIGNATURE api_rs{&bypass_rs};
             const uint64_t dl_calls_before = dl.engine.calls.load();
             const D3D12DDI_VIEWPORT vp0{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
             const D3D12DDI_RECT sc0{0, 0, 16, 16};
@@ -8796,7 +8901,7 @@ int main() {
             const UINT consts[2]{11u, 22u};
             const D3D12DDI_INDEX_BUFFER_VIEW ibv{0x1000ull, 64, DXGI_FORMAT_R16_UINT};
             const D3D12DDI_VERTEX_BUFFER_VIEW vbv{0x2000ull, 128, 16};
-            // Invoke all 22 direct slots on table 0 through D3D12DDI_API_HCOMMANDLIST.
+            // Invoke all 24 direct slots on table 0 through D3D12DDI_API_HCOMMANDLIST.
             t0.pfnDrawInstanced(api_dl, 3, 1, 0, 0);
             t0.pfnDrawIndexedInstanced(api_dl, 6, 1, 0, 0, 0);
             t0.pfnIaSetTopology(api_dl, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -8804,6 +8909,7 @@ int main() {
             t0.pfnRsSetScissorRects(api_dl, 1, &sc0);
             t0.pfnOmSetBlendFactor(api_dl, blend0);
             t0.pfnOmSetStencilRef(api_dl, 7);
+            t0.pfnSetGraphicsRootSignature(api_dl, api_rs);
             t0.pfnSetGraphicsRootDescriptorTable(api_dl, 0, {0x3000ull});
             t0.pfnSetGraphicsRoot32BitConstant(api_dl, 1, 42u, 0);
             t0.pfnSetGraphicsRoot32BitConstants(api_dl, 1, 2, consts, 0);
@@ -8813,6 +8919,7 @@ int main() {
             t0.pfnIASetIndexBuffer(api_dl, &ibv);
             t0.pfnIASetVertexBuffers(api_dl, 0, 1, &vbv);
             t0.pfnDispatch(api_dl, 2, 3, 4);
+            t0.pfnSetComputeRootSignature(api_dl, api_rs);
             t0.pfnSetComputeRootDescriptorTable(api_dl, 0, {0x7000ull});
             t0.pfnSetComputeRoot32BitConstant(api_dl, 1, 99u, 0);
             t0.pfnSetComputeRoot32BitConstants(api_dl, 1, 2, consts, 0);
@@ -8822,14 +8929,14 @@ int main() {
             g_list.pfnCloseCommandList(dl.h);
             replay_drain_list(df.replay(), &dl.record, Drain::Reset);
             check(fb_gfx.load() == 0 && fb_comp.load() == 0 &&
-                      dl.engine.calls.load() == dl_calls_before + 23 &&
+                      dl.engine.calls.load() == dl_calls_before + 25 &&
                       dl.engine.log.find("Dispatch(2,3,4,)") != std::string::npos &&
                       dl.engine.log.find("SetComputeRootUnorderedAccessView(4,a000,)") != std::string::npos,
-                  "Wave 4A direct-0114 table 0: all 22 slots ran direct with 0 fallbacks (fb=%u/%u calls=%llu)",
+                  "Wave 4A direct-0114 table 0: all 24 slots ran direct with 0 fallbacks (fb=%u/%u calls=%llu)",
                   fb_gfx.load(), fb_comp.load(),
                   static_cast<unsigned long long>(dl.engine.calls.load() - dl_calls_before));
 
-            // Table 1 compute list: all 7 compute slots run direct; invalid null API handle and null-data constants
+            // Table 1 compute list: all 8 compute slots run direct; invalid null API handle and null-data constants
             // fall back cleanly; marker_flags forces fallback on Dispatch.
             ListBox& cl = df.list(D3D12_COMMAND_LIST_TYPE_COMPUTE);
             cl.record.table = kComputeListTable;
@@ -8838,6 +8945,7 @@ int main() {
             const D3D12DDI_API_HCOMMANDLIST api_cl{&bypass_cl};
             const uint64_t cl_calls_before = cl.engine.calls.load();
             t1.pfnDispatch(api_cl, 4, 5, 6);
+            t1.pfnSetComputeRootSignature(api_cl, api_rs);
             t1.pfnSetComputeRootDescriptorTable(api_cl, 0, {0xB000ull});
             t1.pfnSetComputeRoot32BitConstant(api_cl, 1, 77u, 0);
             t1.pfnSetComputeRoot32BitConstants(api_cl, 1, 2, consts, 0);
@@ -8853,9 +8961,9 @@ int main() {
             t1.pfnDrawInstanced(api_cl, 3, 1, 0, 0); // graphics slot untouched on table 1 -> hits c_draw_reject
             g_compute_list.pfnCloseCommandList(cl.h);
             replay_drain_list(df.replay(), &cl.record, Drain::Reset);
-            check(fb_comp.load() == 4 && cl.engine.calls.load() == cl_calls_before + 8 &&
+            check(fb_comp.load() == 4 && cl.engine.calls.load() == cl_calls_before + 9 &&
                       cl.engine.log.find("Dispatch(4,5,6,)") != std::string::npos,
-                  "Wave 4A direct-0114 table 1: 7 compute direct slots + 4 fallbacks (fb_comp=%u calls=%llu)",
+                  "Wave 4A direct-0114 table 1: 8 compute direct slots + 4 fallbacks (fb_comp=%u calls=%llu)",
                   fb_comp.load(), static_cast<unsigned long long>(cl.engine.calls.load() - cl_calls_before));
             set_direct_entry(&df.context, false);
             df.off();
@@ -9374,6 +9482,241 @@ int main() {
               ull(l.engine.calls.load()));
 #endif
         f.off();
+    }
+
+    // 31e. Fast-Path 1D: pure-CPU state setters skip PoolTagScope and EntryThunk/fallback when untraced, healthy,
+    //      and inline (both deferred-replay-off and adaptive inline < inline_threshold), preserve strict replay
+    //      ordering across inline -> ring promotion at inline_threshold, fall back on traced/lost/invalid inputs,
+    //      and zero-call TLS PoolTagScope tags allocating ops without invoking alloc_tag_set.
+    {
+        auto make_spy_table = [] {
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
+            t.pfnIaSetTopology = Fp1dSpy::fb_topology;
+            t.pfnRsSetScissorRects = Fp1dSpy::fb_scissors;
+            t.pfnOmSetBlendFactor = Fp1dSpy::fb_blend;
+            t.pfnOmSetStencilRef = Fp1dSpy::fb_stencil;
+            t.pfnSetGraphicsRootSignature = Fp1dSpy::fb_grs;
+            t.pfnSetGraphicsRootDescriptorTable = Fp1dSpy::fb_gtable;
+            t.pfnSetGraphicsRoot32BitConstant = Fp1dSpy::fb_gconst;
+            t.pfnSetGraphicsRoot32BitConstants = Fp1dSpy::fb_gconsts;
+            t.pfnSetGraphicsRootConstantBufferView = Fp1dSpy::fb_gcbv;
+            t.pfnSetGraphicsRootShaderResourceView = Fp1dSpy::fb_gsrv;
+            t.pfnSetGraphicsRootUnorderedAccessView = Fp1dSpy::fb_guav;
+            t.pfnIASetIndexBuffer = Fp1dSpy::fb_ib;
+            t.pfnIASetVertexBuffers = Fp1dSpy::fb_vb;
+            t.pfnSetComputeRootSignature = Fp1dSpy::fb_crs;
+            t.pfnSetComputeRootDescriptorTable = Fp1dSpy::fb_ctable;
+            t.pfnSetComputeRoot32BitConstant = Fp1dSpy::fb_cconst;
+            t.pfnSetComputeRoot32BitConstants = Fp1dSpy::fb_cconsts;
+            t.pfnSetComputeRootConstantBufferView = Fp1dSpy::fb_ccbv;
+            t.pfnSetComputeRootShaderResourceView = Fp1dSpy::fb_csrv;
+            t.pfnSetComputeRootUnorderedAccessView = Fp1dSpy::fb_cuav;
+            t.pfnDrawInstanced = Fp1dSpy::fb_draw;
+            return t;
+        };
+
+        // 31e-1: deferred-replay-off + install_direct_list_pure(0092): all 20 pure-CPU state setters bypass fallback
+        //        and skip PoolTagScope completely, while DrawInstanced stays untouched on fallback and still tags.
+        {
+            Fixture f;
+            Objects o(&f.context);
+            Sources s(o);
+            int cookie = 1;
+            check(set_allocation_tag_hooks(&f.context, Fp1dSpy::set_tag, Fp1dSpy::query_tag, &cookie) == S_OK,
+                  "FP1D: legacy tag hook installed to verify pure setters skip PoolTagScope");
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
+            const auto draw_before = dt_pure.pfnDrawInstanced;
+            check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnDrawInstanced == draw_before,
+                  "FP1D: install_direct_list_pure installs pure-CPU slots and leaves DrawInstanced untouched");
+            set_direct_entry(&f.context, true);
+            ListBox& l = f.list();
+            l.engine.caller = self;
+            f.reset(l);
+            Fp1dSpy::fallback_hits = 0;
+            Fp1dSpy::legacy_tag_sets = 0;
+            const UINT cvals[2] = {0x11u, 0x22u};
+            dt_pure.pfnIaSetTopology(l.h, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            dt_pure.pfnRsSetScissorRects(l.h, 1, s.d.rects);
+            dt_pure.pfnOmSetBlendFactor(l.h, s.d.floats);
+            dt_pure.pfnOmSetStencilRef(l.h, 42);
+            dt_pure.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
+            dt_pure.pfnSetGraphicsRootDescriptorTable(l.h, 0, {0x1000});
+            dt_pure.pfnSetGraphicsRoot32BitConstant(l.h, 1, 7, 0);
+            dt_pure.pfnSetGraphicsRoot32BitConstants(l.h, 1, 2, cvals, 0);
+            dt_pure.pfnSetGraphicsRootConstantBufferView(l.h, 2, 0x2000);
+            dt_pure.pfnSetGraphicsRootShaderResourceView(l.h, 3, 0x3000);
+            dt_pure.pfnSetGraphicsRootUnorderedAccessView(l.h, 4, 0x4000);
+            dt_pure.pfnIASetIndexBuffer(l.h, &s.d.index_view);
+            dt_pure.pfnIASetVertexBuffers(l.h, 0, 1, s.d.vertex_views);
+            dt_pure.pfnSetComputeRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
+            dt_pure.pfnSetComputeRootDescriptorTable(l.h, 0, {0x5000});
+            dt_pure.pfnSetComputeRoot32BitConstant(l.h, 1, 8, 0);
+            dt_pure.pfnSetComputeRoot32BitConstants(l.h, 1, 2, cvals, 0);
+            dt_pure.pfnSetComputeRootConstantBufferView(l.h, 2, 0x6000);
+            dt_pure.pfnSetComputeRootShaderResourceView(l.h, 3, 0x7000);
+            dt_pure.pfnSetComputeRootUnorderedAccessView(l.h, 4, 0x8000);
+            const uint32_t fb_after_pure = Fp1dSpy::fallback_hits.load();
+            const uint32_t tags_after_pure = Fp1dSpy::legacy_tag_sets.load();
+            const bool roots_tracked = l.record.root_signatures[0] == &o.signature &&
+                                       l.record.root_signatures[1] == &o.signature;
+            // DrawInstanced hits fallback + sets & restores PoolTagScope (2 tag calls).
+            dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+            const uint32_t fb_after_draw = Fp1dSpy::fallback_hits.load();
+            const uint32_t tags_after_draw = Fp1dSpy::legacy_tag_sets.load();
+            check(fb_after_pure == 0 && tags_after_pure == 0 && roots_tracked && fb_after_draw == 1 &&
+                      tags_after_draw == 2 && l.engine.calls.load() == 22 && l.engine.caller_calls.load() == 22,
+                  "FP1D: all 20 pure-CPU state setters inline with 0 fallback & 0 PoolTagScope (draw: fb=%u tags=%u)",
+                  fb_after_draw, tags_after_draw);
+
+            // Traced/lost (direct=false) MUST route through fallback (still 0 PoolTagScope because record<false>).
+            set_direct_entry(&f.context, false);
+            Fp1dSpy::fallback_hits = 0;
+            Fp1dSpy::legacy_tag_sets = 0;
+            dt_pure.pfnOmSetStencilRef(l.h, 43);
+            dt_pure.pfnSetGraphicsRootConstantBufferView(l.h, 2, 0x2040);
+            dt_pure.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
+            check(Fp1dSpy::fallback_hits.load() == 3 && Fp1dSpy::legacy_tag_sets.load() == 0,
+                  "FP1D: direct=false (traced/lost) routes pure setters through fallback with 0 PoolTagScope");
+
+            // Invalid arguments & invalid handles route through fallback and report E_INVALIDARG even with direct=true.
+            set_direct_entry(&f.context, true);
+            Fp1dSpy::fallback_hits = 0;
+            const uint32_t err_before = f.shell.list_errors.load();
+            dt_pure.pfnRsSetScissorRects(l.h, D3D12_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE + 1, s.d.rects);
+            dt_pure.pfnIASetVertexBuffers(l.h, D3D12_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT, 1, s.d.vertex_views);
+            dt_pure.pfnSetGraphicsRoot32BitConstants(l.h, 1, 2, nullptr, 0);
+            RootSignatureRecord bad_rs{};
+            bad_rs.h.tag = Tag::Poisoned;
+            dt_pure.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&bad_rs});
+            dt_pure.pfnOmSetStencilRef(D3D12DDI_HCOMMANDLIST{nullptr}, 1);
+            check(Fp1dSpy::fallback_hits.load() == 5 && f.shell.list_errors.load() == err_before + 4 &&
+                      f.shell.list_error.load() == E_INVALIDARG,
+                  "FP1D: invalid args and null list handle fall back and report E_INVALIDARG");
+            g_list.pfnCloseCommandList(l.h);
+            set_direct_entry(&f.context, false);
+            set_allocation_tag_hooks(&f.context, nullptr, nullptr, nullptr);
+        }
+
+        // 31e-2: Adaptive replay + DirectTable(0094) with mixed pure-CPU state setters and draws across the
+        //        inline -> replay ring boundary (K=8): verifies strict program ordering and zero fallback for pure
+        //        setters both inline and after promotion.
+        {
+            Fixture f;
+            Objects o(&f.context);
+            check(set_replay_inline_threshold(&f.context, 8) == S_OK && f.on(2, 256u << 10, true),
+                  "FP1D adaptive ordering: replay on with K=8");
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0094 dt94{};
+            check(make_list_0094(make_spy_table(), &dt94) && install_direct_list(&dt94, kGraphicsListTable),
+                  "FP1D adaptive ordering: install_direct_list(0094) with spy fallback");
+            set_direct_entry(&f.context, true);
+            ListBox& l = f.list();
+            l.engine.caller = self;
+            l.engine.ordered = true;
+            f.reset(l);
+            Fp1dSpy::fallback_hits = 0;
+            // Ops 1..8 (exact K=8): 6 pure setters (0 fallback) + 2 DrawInstanced (2 fallbacks -> inline RecordingScope).
+            dt94.pfnOmSetStencilRef(l.h, 101);
+            dt94.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
+            dt94.pfnSetGraphicsRootConstantBufferView(l.h, 0, 0x1100);
+            dt94.pfnDrawInstanced(l.h, 1, 1, 0, 0);
+            dt94.pfnOmSetStencilRef(l.h, 102);
+            dt94.pfnSetComputeRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
+            dt94.pfnSetComputeRootConstantBufferView(l.h, 0, 0x2200);
+            dt94.pfnDrawInstanced(l.h, 2, 1, 0, 0);
+            const bool inline_phase_ok = l.record.replay_tail.load() == 0 && l.record.replay_inline_ops == 8 &&
+                                         Fp1dSpy::fallback_hits.load() == 2 && l.engine.caller_calls.load() == 9;
+            // Op 9 promotes to ring (first ring lookup on this thread may miss Ring once -> fallback creates ring);
+            // Ops 10..14 hit ring directly with 0 fallback and preserve exact order behind op 9.
+            dt94.pfnOmSetStencilRef(l.h, 103); // op 9: promotes!
+            const uint32_t fb_after_promo = Fp1dSpy::fallback_hits.load();
+            dt94.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+            dt94.pfnOmSetStencilRef(l.h, 104);
+            dt94.pfnSetGraphicsRootConstantBufferView(l.h, 0, 0x3300);
+            dt94.pfnDrawInstanced(l.h, 4, 1, 0, 0);
+            dt94.pfnOmSetStencilRef(l.h, 105);
+            const bool ring_phase_ok = l.record.replay_tail.load() != 0 &&
+                                       Fp1dSpy::fallback_hits.load() == fb_after_promo;
+            f.close(l);
+            const size_t p1 = l.engine.log.find("OMSetStencilRef(101,)");
+            const size_t p2 = l.engine.log.find("DrawInstanced(1,1,0,0,)");
+            const size_t p3 = l.engine.log.find("OMSetStencilRef(102,)");
+            const size_t p4 = l.engine.log.find("DrawInstanced(2,1,0,0,)");
+            const size_t p5 = l.engine.log.find("OMSetStencilRef(103,)");
+            const size_t p6 = l.engine.log.find("DrawInstanced(3,1,0,0,)");
+            const size_t p7 = l.engine.log.find("OMSetStencilRef(104,)");
+            const size_t p8 = l.engine.log.find("DrawInstanced(4,1,0,0,)");
+            const size_t p9 = l.engine.log.find("OMSetStencilRef(105,)");
+            const bool order_ok = p1 != std::string::npos && p1 < p2 && p2 < p3 && p3 < p4 && p4 < p5 && p5 < p6 &&
+                                  p6 < p7 && p7 < p8 && p8 < p9;
+            check(inline_phase_ok && ring_phase_ok && order_ok && l.engine.disorder == 0 &&
+                      l.engine.calls.load() == 16 && l.engine.caller_calls.load() == 9,
+                  "FP1D adaptive ordering: 1..8 inline (0 pure fallback) -> 9..14 ring in strict order "
+                  "(calls=%llu caller=%llu fb_promo=%u)",
+                  ull(l.engine.calls.load()), ull(l.engine.caller_calls.load()), fb_after_promo);
+            set_direct_entry(&f.context, false);
+            f.off();
+        }
+
+        // 31e-3: Zero-call TLS PoolTagScope (set_allocation_tag_tls_hooks + current_allocation_tag):
+        //        validates error checks, tags Reset & WriteBufferImmediate both inline and on replay worker,
+        //        and returns 0 outside allocating scopes.
+        {
+            Fixture f;
+            int shell_cookie = 7, other_cookie = 9;
+            check(set_allocation_tag_tls_hooks(nullptr, Fp1dSpy::query_tag, &shell_cookie) == E_INVALIDARG &&
+                      set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, nullptr) == E_INVALIDARG &&
+                      set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, &shell_cookie) == S_OK &&
+                      f.context.alloc_tag_set == nullptr && f.context.alloc_tag_ctx == &shell_cookie,
+                  "FP1D TLS PoolTagScope: setter validation and install");
+            check(current_allocation_tag(&shell_cookie) == 0 && current_allocation_tag(nullptr) == 0,
+                  "FP1D TLS PoolTagScope: 0 outside allocating scope");
+            struct TlsProbe {
+                void* cookie;
+                void* other;
+                std::atomic<uint32_t> reset_tag{0};
+                std::atomic<uint32_t> wbi_tag{0};
+                std::atomic<uint32_t> wrong_cookie_tag{999};
+                static void on_event(void* ctx, const char* what) {
+                    auto* p = static_cast<TlsProbe*>(ctx);
+                    const uint32_t t = current_allocation_tag(p->cookie);
+                    p->wrong_cookie_tag.store(current_allocation_tag(p->other), std::memory_order_relaxed);
+                    if (!std::strcmp(what, "Reset")) p->reset_tag.store(t, std::memory_order_relaxed);
+                    else if (!std::strcmp(what, "WriteBufferImmediate")) p->wbi_tag.store(t, std::memory_order_relaxed);
+                }
+            } probe{&shell_cookie, &other_cookie};
+
+            ListBox& l = f.list();
+            l.engine.caller = self;
+            l.engine.on_alloc_event = TlsProbe::on_event;
+            l.engine.on_alloc_event_ctx = &probe;
+            f.reset(l);
+            const uint32_t expected_tag = f.pool.pool.alloc_tag;
+            D3D12DDI_WRITEBUFFERIMMEDIATE_PARAMETER_0032 wbi{0x9000, 123u};
+            g_list.pfnWriteBufferImmediate(l.h, 1, &wbi, nullptr);
+            g_list.pfnCloseCommandList(l.h);
+            check(expected_tag != 0 && probe.reset_tag.load() == expected_tag &&
+                      probe.wbi_tag.load() == expected_tag && probe.wrong_cookie_tag.load() == 0 &&
+                      current_allocation_tag(&shell_cookie) == 0,
+                  "FP1D TLS PoolTagScope (inline): tags Reset=%u & WriteBufferImmediate=%u (want %u) and restores 0",
+                  probe.reset_tag.load(), probe.wbi_tag.load(), expected_tag);
+
+            // Replay worker thread also publishes TLS tag for deferred allocating ops and resets to 0 after batch.
+            check(set_replay_inline_threshold(&f.context, 0) == S_OK && f.on(1, 256u << 10, true),
+                  "FP1D TLS PoolTagScope: replay on (threshold 0)");
+            probe.reset_tag = 0;
+            probe.wbi_tag = 0;
+            probe.wrong_cookie_tag = 999;
+            f.reset(l);
+            g_list.pfnWriteBufferImmediate(l.h, 1, &wbi, nullptr);
+            f.close(l);
+            check(probe.reset_tag.load() == expected_tag && probe.wbi_tag.load() == expected_tag &&
+                      probe.wrong_cookie_tag.load() == 0 && current_allocation_tag(&shell_cookie) == 0,
+                  "FP1D TLS PoolTagScope (worker): worker tags WriteBufferImmediate=%u (want %u) cleanly",
+                  probe.wbi_tag.load(), expected_tag);
+            f.off();
+            check(set_allocation_tag_tls_hooks(&f.context, nullptr, nullptr) == S_OK && !f.context.alloc_tag_ctx,
+                  "FP1D TLS PoolTagScope: clears cleanly");
+        }
     }
 
     std::printf("%s\n", failures ? "FAILED" : "PASSED");

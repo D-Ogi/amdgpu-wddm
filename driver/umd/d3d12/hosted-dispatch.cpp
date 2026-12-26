@@ -999,7 +999,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
         if(FAILED(hr)){unlink(record);held.release();delete record;return hr;}
         record->handle=record->owner.handle();
         index_alloc(record);
-        if(tag_target_==this && tag_value_!=0)record->owner_tag=tag_value_;
+        if(const uint32_t tag=active_allocation_tag())record->owner_tag=tag;
         const D3DKMT_HANDLE handle=record->handle;const auto address=record->owner.address();
         held.release();
         a.pAllocationInfo2->hAllocation=handle;a.pAllocationInfo2->GpuVirtualAddress=address;
@@ -1216,7 +1216,7 @@ HRESULT HostedDispatch::operation(uint32_t op,void* argument) noexcept {
             if(a.action==BC250_HOST_RETAG_RELEASE){
                 record->owner_tag=0;
             }else{
-                record->owner_tag=(tag_target_==this && tag_value_!=0)?tag_value_:0u;
+                record->owner_tag=active_allocation_tag();
                 va=record->va;bytes=record->bytes;
             }
         }

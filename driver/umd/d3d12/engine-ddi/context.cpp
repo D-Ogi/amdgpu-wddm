@@ -673,6 +673,27 @@ HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook se
     return S_OK;
 }
 
+HRESULT set_allocation_tag_tls_hooks(DeviceContext* context, AllocationTagQueryHook query_hook,
+                                     void* shell_ctx) noexcept {
+    if (!context) {
+        log_refusal("set_allocation_tag_tls_hooks: refused (no context)");
+        return E_INVALIDARG;
+    }
+    if (query_hook && !shell_ctx) {
+        log_refusal("set_allocation_tag_tls_hooks: refused (no shell_ctx)");
+        return E_INVALIDARG;
+    }
+    context->alloc_tag_set = nullptr;
+    context->alloc_tag_query = query_hook;
+    context->alloc_tag_ctx = query_hook ? shell_ctx : nullptr;
+    log_line("allocation tag tls hooks %s", query_hook ? "set" : "cleared");
+    return S_OK;
+}
+
+uint32_t current_allocation_tag(const void* shell_ctx) noexcept {
+    return (shell_ctx && t_alloc_tag.ctx == shell_ctx) ? t_alloc_tag.tag : 0u;
+}
+
 HRESULT set_submission_timeline_hooks(DeviceContext* context, VkDevice vk_device,
                                       PFN_vkGetSemaphoreCounterValue get_counter_value,
                                       PFN_vkWaitSemaphores wait_semaphores) noexcept {

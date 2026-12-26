@@ -11,8 +11,10 @@ namespace {
 struct Owner {
     bool allowed{true};
     bool fast{};                        // FastPolicy admits this owner's recording slots to the fast path
+    bool lost{};                        // DirectDescriptorPolicy refuses direct bypass when device is lost
     std::atomic<unsigned> entered{},left{},calls{},failures{};
     std::atomic<unsigned> fast_entered{},fast_left{};
+    std::atomic<unsigned> direct_simple{},direct_copy{};
     std::atomic<HRESULT> last_error{};
     std::atomic<bool> failure_in_scope{};
 };
@@ -179,6 +181,35 @@ static_assert(std::is_same_v<decltype(&barrier94),PFND3D12DDI_BARRIER_0094>);
 struct Order92First:Policy {};
 struct Order94First:Policy {};
 struct FastPolicy94:FastPolicy {};
+// Fast-Path 1D: zero-scope direct bypass for CopyDescriptorsSimple and CopyDescriptors when healthy,
+// untraced (owner.fast), and arguments are valid; falls back to FastScope / full() when traced, lost,
+// invalid handle, or invalid arguments.
+struct DirectDescriptorPolicy:FastPolicy {
+    static const Owner* fast_binding(Owner& owner) noexcept {
+        return owner.fast && !owner.lost && !current ? &owner : nullptr;
+    }
+    static bool direct_call(Owner& owner,D3D12DDI_HDEVICE,UINT count,D3D12DDI_CPU_DESCRIPTOR_HANDLE dst,
+        D3D12DDI_CPU_DESCRIPTOR_HANDLE src,D3D12DDI_DESCRIPTOR_HEAP_TYPE type) noexcept {
+        if(!owner.fast || owner.lost || !owner.allowed) return false;
+        if((count && (!dst.ptr || !src.ptr)) ||
+           static_cast<UINT>(type)>=static_cast<UINT>(D3D12DDI_DESCRIPTOR_HEAP_TYPE_NUM_TYPES))
+            return false;
+        assert(!current);
+        ++owner.direct_simple;
+        return true;
+    }
+    static bool direct_call(Owner& owner,D3D12DDI_HDEVICE,UINT dst_count,
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE* dst,const UINT*,UINT src_count,
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE* src,const UINT*,D3D12DDI_DESCRIPTOR_HEAP_TYPE type) noexcept {
+        if(!owner.fast || owner.lost || !owner.allowed) return false;
+        if((dst_count && !dst) || (src_count && !src) ||
+           static_cast<UINT>(type)>=static_cast<UINT>(D3D12DDI_DESCRIPTOR_HEAP_TYPE_NUM_TYPES))
+            return false;
+        assert(!current);
+        ++owner.direct_copy;
+        return true;
+    }
+};
 // Fast-path fixtures: a recording slot that enters another recording slot of the same list (the inner call must
 // take the full path, being nested), and one that throws.
 D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 fast_list{};
@@ -695,6 +726,40 @@ int main() {
     (void)fast_core.pfnGetDescriptorSizeInBytes(hfd,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     assert(f.fast_entered==core_fast+8 && f.entered==core_full+3 && f.entered==f.left && f.calls==core_calls+11);
     assert(!current);
+
+    // Fast-Path 1D: zero-scope direct bypass for CopyDescriptorsSimple and CopyDescriptors.
+    {
+        Core direct_core{};
+        assert(native12::DdiEntryTables<DirectDescriptorPolicy>::wrap_core(source,&direct_core)==S_OK);
+        Owner d;d.fast=true;
+        const D3D12DDI_HDEVICE hd{&d};
+        const D3D12DDI_CPU_DESCRIPTOR_HANDLE dst{0x1000},src{0x2000};
+        // Healthy, untraced, valid args: executes directly with zero Scope and zero FastScope.
+        direct_core.pfnCopyDescriptorsSimple(hd,4,dst,src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        direct_core.pfnCopyDescriptors(hd,1,&dst,nullptr,1,&src,nullptr,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        assert(d.direct_simple==1 && d.direct_copy==1 && d.fast_entered==0 && d.entered==0 && d.calls==0 && !current);
+        // Invalid args fall back through FastScope so engine-ddi reports E_INVALIDARG inside scope.
+        direct_core.pfnCopyDescriptorsSimple(hd,1,{},src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        direct_core.pfnCopyDescriptorsSimple(hd,1,dst,src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_NUM_TYPES);
+        direct_core.pfnCopyDescriptors(hd,1,nullptr,nullptr,1,&src,nullptr,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        assert(d.direct_simple==1 && d.direct_copy==1 && d.fast_entered==3 && d.fast_left==3 && d.calls==3 && !current);
+        // Non-no_scope fast descriptor slots (e.g. CreateConstantBufferView) still enter FastScope.
+        direct_core.pfnCreateConstantBufferView(hd,nullptr,dst);
+        assert(d.fast_entered==4 && d.fast_left==4 && d.entered==0 && d.calls==4 && !current);
+        // Traced / not admitted (fast=false): falls back through full() Scope.
+        d.fast=false;
+        direct_core.pfnCopyDescriptorsSimple(hd,2,dst,src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        direct_core.pfnCopyDescriptors(hd,1,&dst,nullptr,1,&src,nullptr,D3D12DDI_DESCRIPTOR_HEAP_TYPE_SAMPLER);
+        assert(d.direct_simple==1 && d.direct_copy==1 && d.entered==2 && d.left==2 && d.calls==6 && !current);
+        // Device lost: bypasses neither fast_binding nor direct_call, falls back to full() (and refuses when !allowed).
+        d.fast=true;d.lost=true;d.allowed=false;
+        direct_core.pfnCopyDescriptorsSimple(hd,2,dst,src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        assert(d.direct_simple==1 && d.fast_entered==4 && d.entered==2 && d.calls==6 && d.failures==1 &&
+               d.last_error==E_UNEXPECTED && !d.failure_in_scope && !current);
+        // Null handle: falls back to full() denial without UB.
+        direct_core.pfnCopyDescriptorsSimple({},2,dst,src,D3D12DDI_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        assert(!current);
+    }
 
     // The two list layouts. 0092 (builds 92 and 93) and 0094 have stores of their own, so adapters that negotiated
     // different builds in one process both get their tables, in either order; a refill of one layout with its own

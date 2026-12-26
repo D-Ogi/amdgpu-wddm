@@ -10,6 +10,7 @@
 #include "hosted-instance.h"
 #include <atomic>
 #include <optional>
+struct ID3D12Device;
 namespace engine_ddi {class DeviceContext;}
 namespace native12 {
 struct Device;
@@ -79,6 +80,7 @@ struct RecordingBinding {
     const bc250::umd::RuntimeDomain* domain;
     HostedInstanceBootstrap* bootstrap;
     const std::atomic<bool>* active;
+    ID3D12Device* engine_device;
 };
 class RecordingScope final {
     bc250::umd::RuntimeDomain::Scope runtime_;

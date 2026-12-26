@@ -21,14 +21,15 @@ namespace engine_ddi {
 // own entry (native-tables.cpp). The names are the DDI table members without "pfn".
 #define ENGINE_DDI_ENTRY_DIRECT_CLASSES(X)                                                                             \
     X(DrawInstanced) X(DrawIndexedInstanced) X(IaSetTopology) X(RsSetViewports) X(RsSetScissorRects)                   \
-    X(OmSetBlendFactor) X(OmSetStencilRef) X(SetGraphicsRootDescriptorTable) X(SetGraphicsRoot32BitConstant)          \
-    X(SetGraphicsRoot32BitConstants) X(SetGraphicsRootConstantBufferView) X(SetGraphicsRootShaderResourceView)        \
-    X(SetGraphicsRootUnorderedAccessView) X(IASetIndexBuffer) X(IASetVertexBuffers)                                    \
-    X(Dispatch) X(SetComputeRootDescriptorTable) X(SetComputeRoot32BitConstant) X(SetComputeRoot32BitConstants)       \
-    X(SetComputeRootConstantBufferView) X(SetComputeRootShaderResourceView) X(SetComputeRootUnorderedAccessView)
+    X(OmSetBlendFactor) X(OmSetStencilRef) X(SetGraphicsRootSignature) X(SetGraphicsRootDescriptorTable)               \
+    X(SetGraphicsRoot32BitConstant) X(SetGraphicsRoot32BitConstants) X(SetGraphicsRootConstantBufferView)              \
+    X(SetGraphicsRootShaderResourceView) X(SetGraphicsRootUnorderedAccessView) X(IASetIndexBuffer)                     \
+    X(IASetVertexBuffers) X(Dispatch) X(SetComputeRootSignature) X(SetComputeRootDescriptorTable)                      \
+    X(SetComputeRoot32BitConstant) X(SetComputeRoot32BitConstants) X(SetComputeRootConstantBufferView)                 \
+    X(SetComputeRootShaderResourceView) X(SetComputeRootUnorderedAccessView)
 #define ENGINE_DDI_ENTRY_TIMED_LIST_CLASSES(X)                                                                         \
-    X(ResourceBarrier) X(OMSetRenderTargets) X(SetPipelineState) X(SetDescriptorHeaps) X(SetGraphicsRootSignature)    \
-    X(SetComputeRootSignature) X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)                       \
+    X(ResourceBarrier) X(OMSetRenderTargets) X(SetPipelineState) X(SetDescriptorHeaps)                                 \
+    X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)                                                  \
     X(ClearDepthStencilView) X(BeginQuery) X(EndQuery) X(ResolveQueryData) X(SetPredication) X(SOSetTargets)           \
     X(CloseCommandList) X(ResetCommandList)
 #define ENGINE_DDI_ENTRY_TIMED_CORE_CLASSES(X)                                                                         \

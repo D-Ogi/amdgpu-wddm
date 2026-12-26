@@ -423,10 +423,37 @@ void reported_errors(Device& device,Device& other){
         report_device_error(device,DXGI_ERROR_DEVICE_HUNG);
     }
     assert(!capture.device_calls && device.lost);
+    // Fast-Path 1D: Device::remove() clears engine_ddi::DeviceContext::direct centrally via the callback installed
+    // by DeviceEngine::bind_recording(), before reporting D3DDDIERR_DEVICEREMOVED to pfnSetErrorCb.
+    {
+        device.lost=false;
+        assert(host_test_bind_recording(device,true) && device.on_remove);
+        engine_ddi::DeviceContext direct_ctx;
+        engine_ddi::set_direct_entry(&direct_ctx,true);
+        assert(direct_ctx.direct.load(std::memory_order_acquire));
+        struct RemoveCapture {
+            Device* device{};
+            engine_ddi::DeviceContext* ctx{};
+            unsigned calls{};
+            HRESULT hr{S_OK};
+            bool direct_at_cb{true};
+            static void APIENTRY cb(D3D12DDI_HRTDEVICE rt,HRESULT hr) noexcept {
+                auto& r=*static_cast<RemoveCapture*>(rt.handle);
+                ++r.calls;r.hr=hr;r.direct_at_cb=r.ctx->direct.load(std::memory_order_acquire);
+            }
+        } rc{&device,&direct_ctx};
+        device.on_remove_context=&direct_ctx;
+        device.runtime={&rc};
+        device.callbacks.pfnSetErrorCb=&RemoveCapture::cb;
+        device.remove();
+        assert(device.lost.load() && !direct_ctx.direct.load(std::memory_order_acquire) &&
+               rc.calls==1 && rc.hr==D3DDDIERR_DEVICEREMOVED && !rc.direct_at_cb);
+        assert(!host_test_bind_recording(device,false) && !device.on_remove && !device.on_remove_context);
+    }
     device.lost=false;device.runtime=saved_runtime;
     device.callbacks.pfnSetErrorCb=saved_device;device.callbacks.pfnSetCommandListErrorCb=saved_list;
     std::puts("PASS error boundaries: production list/device callbacks admit failure codes, preserve device loss, "
-              "route a missing list callback once, and refuse absent/foreign authority");
+              "route a missing list callback once, clear direct entry on Device::remove, and refuse absent/foreign authority");
 }
 // BD-223 R1: the production shell installs the real engine hook and asks the adapter callback, not the cached
 // OpenAdapter trailer. An absent, invalid or failed answer must not leak the previous positive answer.

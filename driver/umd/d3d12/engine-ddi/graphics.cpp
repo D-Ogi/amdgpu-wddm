@@ -362,6 +362,12 @@ auto om_set_blend_factor_op() noexcept {
 auto om_set_stencil_ref_op(UINT ref) noexcept {
     return [=](List* e) { e->OMSetStencilRef(ref); };
 }
+auto set_graphics_root_signature_op(ID3D12RootSignature* signature) noexcept {
+    return [=](List* e) { e->SetGraphicsRootSignature(signature); };
+}
+auto set_compute_root_signature_op(ID3D12RootSignature* signature) noexcept {
+    return [=](List* e) { e->SetComputeRootSignature(signature); };
+}
 auto set_graphics_root_table_op(UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) noexcept {
     const D3D12_GPU_DESCRIPTOR_HANDLE handle{base.ptr};
     return [=](List* e) { e->SetGraphicsRootDescriptorTable(index, handle); };
@@ -440,31 +446,31 @@ void APIENTRY draw_indexed_instanced(D3D12DDI_HCOMMANDLIST hlist, UINT indices, 
 }
 
 void APIENTRY ia_set_topology(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {
-    if (CommandListRecord* l = list_of(hlist, "IaSetTopology")) record(l, ia_set_topology_op(topology));
+    if (CommandListRecord* l = list_of(hlist, "IaSetTopology")) record<false>(l, ia_set_topology_op(topology));
 }
 
 void APIENTRY rs_set_viewports(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDI_VIEWPORT* viewports) {
     CommandListRecord* l = list_of(hlist, "RsSetViewports");
     if (!l) return;
     if (!viewport_count_ok(count, viewports)) return invalid(l);
-    record(l, rs_set_viewports_op(count), in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count));
+    record<false>(l, rs_set_viewports_op(count), in(reinterpret_cast<const D3D12_VIEWPORT*>(viewports), count));
 }
 
 void APIENTRY rs_set_scissor_rects(D3D12DDI_HCOMMANDLIST hlist, UINT count, const D3D12DDI_RECT* rects) {
     CommandListRecord* l = list_of(hlist, "RsSetScissorRects");
     if (!l) return;
     if (!viewport_count_ok(count, rects)) return invalid(l);
-    record(l, rs_set_scissor_rects_op(count), in(rects, count));
+    record<false>(l, rs_set_scissor_rects_op(count), in(rects, count));
 }
 
 // A null factor sets the default (1, 1, 1, 1); otherwise the engine reads four floats.
 void APIENTRY om_set_blend_factor(D3D12DDI_HCOMMANDLIST hlist, const FLOAT factor[4]) {
     if (CommandListRecord* l = list_of(hlist, "OmSetBlendFactor"))
-        record(l, om_set_blend_factor_op(), in(factor, factor ? 4 : 0));
+        record<false>(l, om_set_blend_factor_op(), in(factor, factor ? 4 : 0));
 }
 
 void APIENTRY om_set_stencil_ref(D3D12DDI_HCOMMANDLIST hlist, UINT ref) {
-    if (CommandListRecord* l = list_of(hlist, "OmSetStencilRef")) record(l, om_set_stencil_ref_op(ref));
+    if (CommandListRecord* l = list_of(hlist, "OmSetStencilRef")) record<false>(l, om_set_stencil_ref_op(ref));
 }
 
 void APIENTRY set_graphics_root_signature(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HROOTSIGNATURE h) {
@@ -474,17 +480,17 @@ void APIENTRY set_graphics_root_signature(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_
     if (h.pDrvPrivate && !r) return invalid(l);
     ID3D12RootSignature* signature = r ? static_cast<ID3D12RootSignature*>(r->h.engine) : nullptr;
     l->root_signatures[1] = r ? h.pDrvPrivate : nullptr;
-    record(l, [=](List* e) { e->SetGraphicsRootSignature(signature); });
+    record<false>(l, set_graphics_root_signature_op(signature));
 }
 
 void APIENTRY set_graphics_root_table(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
     if (CommandListRecord* l = list_of(hlist, "SetGraphicsRootDescriptorTable"))
-        record(l, set_graphics_root_table_op(index, base));
+        record<false>(l, set_graphics_root_table_op(index, base));
 }
 
 void APIENTRY set_graphics_root_constant(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT data, UINT offset) {
     if (CommandListRecord* l = list_of(hlist, "SetGraphicsRoot32BitConstant"))
-        record(l, set_graphics_root_constant_op(index, data, offset));
+        record<false>(l, set_graphics_root_constant_op(index, data, offset));
 }
 
 void APIENTRY set_graphics_root_constants(D3D12DDI_HCOMMANDLIST hlist, UINT index, UINT count, const void* data,
@@ -492,27 +498,28 @@ void APIENTRY set_graphics_root_constants(D3D12DDI_HCOMMANDLIST hlist, UINT inde
     CommandListRecord* l = list_of(hlist, "SetGraphicsRoot32BitConstants");
     if (!l) return;
     if (count && !data) return invalid(l);
-    record(l, set_graphics_root_constants_op(index, count, offset), in(static_cast<const UINT*>(data), count));
+    record<false>(l, set_graphics_root_constants_op(index, count, offset), in(static_cast<const UINT*>(data), count));
 }
 
 void APIENTRY set_graphics_root_cbv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetGraphicsRootConstantBufferView"))
-        record(l, set_graphics_root_cbv_op(index, va));
+        record<false>(l, set_graphics_root_cbv_op(index, va));
 }
 
 void APIENTRY set_graphics_root_srv(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetGraphicsRootShaderResourceView"))
-        record(l, set_graphics_root_srv_op(index, va));
+        record<false>(l, set_graphics_root_srv_op(index, va));
 }
 
 void APIENTRY set_graphics_root_uav(D3D12DDI_HCOMMANDLIST hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
     if (CommandListRecord* l = list_of(hlist, "SetGraphicsRootUnorderedAccessView"))
-        record(l, set_graphics_root_uav_op(index, va));
+        record<false>(l, set_graphics_root_uav_op(index, va));
 }
 
 void APIENTRY ia_set_index_buffer(D3D12DDI_HCOMMANDLIST hlist, const D3D12DDI_INDEX_BUFFER_VIEW* view) {
     if (CommandListRecord* l = list_of(hlist, "IASetIndexBuffer"))
-        record(l, ia_set_index_buffer_op(), in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0));
+        record<false>(l, ia_set_index_buffer_op(),
+                      in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0));
 }
 
 void APIENTRY ia_set_vertex_buffers(D3D12DDI_HCOMMANDLIST hlist, UINT start, UINT count,
@@ -520,8 +527,8 @@ void APIENTRY ia_set_vertex_buffers(D3D12DDI_HCOMMANDLIST hlist, UINT start, UIN
     CommandListRecord* l = list_of(hlist, "IASetVertexBuffers");
     if (!l) return;
     if (!vertex_slots_ok(start, count)) return invalid(l);
-    record(l, ia_set_vertex_buffers_op(start, count),
-           in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0));
+    record<false>(l, ia_set_vertex_buffers_op(start, count),
+                  in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0));
 }
 
 void APIENTRY so_set_targets(D3D12DDI_HCOMMANDLIST hlist, UINT start, UINT count,
@@ -562,11 +569,19 @@ template <class Fn> struct DirectFirstArg;
 template <class R, class H, class... A> struct DirectFirstArg<R(APIENTRY*)(H, A...)> {
     using type = H;
 };
+template <class Fn> struct DirectSecondArg;
+template <class R, class H1, class H2, class... A> struct DirectSecondArg<R(APIENTRY*)(H1, H2, A...)> {
+    using type = H2;
+};
 
 inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_HCOMMANDLIST h) noexcept { return h; }
+inline D3D12DDI_HROOTSIGNATURE to_driver_root_signature(D3D12DDI_HROOTSIGNATURE h) noexcept { return h; }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 inline D3D12DDI_HCOMMANDLIST to_driver_list(D3D12DDI_API_HCOMMANDLIST h) noexcept {
     return h.pDrvPrivate ? GetDriverCommandListHandle(h) : D3D12DDI_HCOMMANDLIST{};
+}
+inline D3D12DDI_HROOTSIGNATURE to_driver_root_signature(D3D12DDI_API_HROOTSIGNATURE h) noexcept {
+    return h.pDrvPrivate ? GetDriverRootSignatureHandle(h) : D3D12DDI_HROOTSIGNATURE{};
 }
 #endif
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
@@ -577,15 +592,14 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
 }
 #endif
 
-// Graphics-only direct slots (installed on kGraphicsListTable = 0 only), X(member, function).
-#define ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(X)                                                                            \
-    X(pfnDrawInstanced, draw_instanced)                                                                                \
-    X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \
+// Verified pure-CPU, zero-FP graphics state setters (installed on kGraphicsListTable = 0 only; eligible for
+// inline zero-scope direct execution via record_direct_pure).
+#define ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(X)                                                                       \
     X(pfnIaSetTopology, ia_set_topology)                                                                               \
-    X(pfnRsSetViewports, rs_set_viewports)                                                                             \
     X(pfnRsSetScissorRects, rs_set_scissor_rects)                                                                      \
     X(pfnOmSetBlendFactor, om_set_blend_factor)                                                                        \
     X(pfnOmSetStencilRef, om_set_stencil_ref)                                                                          \
+    X(pfnSetGraphicsRootSignature, set_graphics_root_signature)                                                        \
     X(pfnSetGraphicsRootDescriptorTable, set_graphics_root_table)                                                      \
     X(pfnSetGraphicsRoot32BitConstant, set_graphics_root_constant)                                                     \
     X(pfnSetGraphicsRoot32BitConstants, set_graphics_root_constants)                                                   \
@@ -595,9 +609,17 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnIASetIndexBuffer, ia_set_index_buffer)                                                                        \
     X(pfnIASetVertexBuffers, ia_set_vertex_buffers)
 
-// Compute direct slots (installed on both kGraphicsListTable = 0 and kComputeListTable = 1), X(member, function).
-#define ENGINE_DDI_DIRECT_COMPUTE_SLOTS(X)                                                                             \
-    X(pfnDispatch, dispatch)                                                                                           \
+// Graphics replay-only direct slots (installed on kGraphicsListTable = 0 when deferred replay is enabled:
+// Draw* can allocate CS BOs via WDDM callbacks; RsSetViewports performs floating-point arithmetic requiring
+// MXCSR exception masking on the inline path).
+#define ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(X)                                                                     \
+    X(pfnDrawInstanced, draw_instanced)                                                                                \
+    X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \
+    X(pfnRsSetViewports, rs_set_viewports)
+
+// Verified pure-CPU, zero-FP compute state setters (installed on both kGraphicsListTable = 0 and kComputeListTable = 1).
+#define ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(X)                                                                        \
+    X(pfnSetComputeRootSignature, set_compute_root_signature)                                                          \
     X(pfnSetComputeRootDescriptorTable, set_compute_root_table)                                                        \
     X(pfnSetComputeRoot32BitConstant, set_compute_root_constant)                                                       \
     X(pfnSetComputeRoot32BitConstants, set_compute_root_constants)                                                     \
@@ -605,8 +627,13 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnSetComputeRootShaderResourceView, set_compute_root_srv)                                                       \
     X(pfnSetComputeRootUnorderedAccessView, set_compute_root_uav)
 
-template <class Table, uint32_t TableIndex> struct DirectTable {
+// Compute replay-only direct slots (installed on both tables when deferred replay is enabled).
+#define ENGINE_DDI_DIRECT_COMPUTE_REPLAY_SLOTS(X)                                                                      \
+    X(pfnDispatch, dispatch)
+
+template <class Table, uint32_t TableIndex, bool PureOnly = false> struct DirectTable {
     using Handle = typename DirectFirstArg<decltype(Table{}.pfnDispatch)>::type;
+    using RootSigHandle = typename DirectSecondArg<decltype(Table{}.pfnSetComputeRootSignature)>::type;
     inline static Table fallback{};             // written once by install(), before any call
     inline static SRWLOCK lock = SRWLOCK_INIT;
     inline static bool filled = false;          // under lock
@@ -639,7 +666,7 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
 
     static void APIENTRY ia_set_topology(Handle hlist, D3D12DDI_PRIMITIVE_TOPOLOGY topology) {
         EntryTimer timer(EntryClass::IaSetTopology);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), ia_set_topology_op(topology))) return;
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), ia_set_topology_op(topology))) return;
         fallback.pfnIaSetTopology(hlist, topology);
     }
 
@@ -655,7 +682,7 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY rs_set_scissor_rects(Handle hlist, UINT count, const D3D12DDI_RECT* rects) {
         EntryTimer timer(EntryClass::RsSetScissorRects);
         if (entry_direct_arm() && viewport_count_ok(count, rects) &&
-            record_direct(timer, to_driver_list(hlist), rs_set_scissor_rects_op(count), in(rects, count)))
+            record_direct_pure(timer, to_driver_list(hlist), rs_set_scissor_rects_op(count), in(rects, count)))
             return;
         fallback.pfnRsSetScissorRects(hlist, count, rects);
     }
@@ -663,20 +690,40 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY om_set_blend_factor(Handle hlist, const FLOAT factor[4]) {
         EntryTimer timer(EntryClass::OmSetBlendFactor);
         if (entry_direct_arm() &&
-            record_direct(timer, to_driver_list(hlist), om_set_blend_factor_op(), in(factor, factor ? 4 : 0)))
+            record_direct_pure(timer, to_driver_list(hlist), om_set_blend_factor_op(), in(factor, factor ? 4 : 0)))
             return;
         fallback.pfnOmSetBlendFactor(hlist, factor);
     }
 
     static void APIENTRY om_set_stencil_ref(Handle hlist, UINT ref) {
         EntryTimer timer(EntryClass::OmSetStencilRef);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), om_set_stencil_ref_op(ref))) return;
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), om_set_stencil_ref_op(ref))) return;
         fallback.pfnOmSetStencilRef(hlist, ref);
+    }
+
+    static void APIENTRY set_graphics_root_signature(Handle hlist, RootSigHandle hrs) {
+        EntryTimer timer(EntryClass::SetGraphicsRootSignature);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            const D3D12DDI_HROOTSIGNATURE dr = to_driver_root_signature(hrs);
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList)) {
+                auto* r = record_of<RootSignatureRecord>(dr.pDrvPrivate, Tag::RootSignature, l->h.device);
+                if (!dr.pDrvPrivate || r) {
+                    ID3D12RootSignature* sig = r ? static_cast<ID3D12RootSignature*>(r->h.engine) : nullptr;
+                    if (record_direct_pure(timer, dl, set_graphics_root_signature_op(sig))) {
+                        l->root_signatures[1] = r ? dr.pDrvPrivate : nullptr;
+                        return;
+                    }
+                }
+            }
+        }
+        fallback.pfnSetGraphicsRootSignature(hlist, hrs);
     }
 
     static void APIENTRY set_graphics_root_table(Handle hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
         EntryTimer timer(EntryClass::SetGraphicsRootDescriptorTable);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_table_op(index, base)))
+        if (entry_direct_arm() &&
+            record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_table_op(index, base)))
             return;
         fallback.pfnSetGraphicsRootDescriptorTable(hlist, index, base);
     }
@@ -684,7 +731,7 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY set_graphics_root_constant(Handle hlist, UINT index, UINT data, UINT offset) {
         EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstant);
         if (entry_direct_arm() &&
-            record_direct(timer, to_driver_list(hlist), set_graphics_root_constant_op(index, data, offset)))
+            record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_constant_op(index, data, offset)))
             return;
         fallback.pfnSetGraphicsRoot32BitConstant(hlist, index, data, offset);
     }
@@ -693,29 +740,29 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
                                                      UINT offset) {
         EntryTimer timer(EntryClass::SetGraphicsRoot32BitConstants);
         if (entry_direct_arm() && (!count || data) &&
-            record_direct(timer, to_driver_list(hlist), set_graphics_root_constants_op(index, count, offset),
-                          in(static_cast<const UINT*>(data), count)))
+            record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_constants_op(index, count, offset),
+                               in(static_cast<const UINT*>(data), count)))
             return;
         fallback.pfnSetGraphicsRoot32BitConstants(hlist, index, count, data, offset);
     }
 
     static void APIENTRY set_graphics_root_cbv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetGraphicsRootConstantBufferView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_cbv_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_cbv_op(index, va)))
             return;
         fallback.pfnSetGraphicsRootConstantBufferView(hlist, index, va);
     }
 
     static void APIENTRY set_graphics_root_srv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetGraphicsRootShaderResourceView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_srv_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_srv_op(index, va)))
             return;
         fallback.pfnSetGraphicsRootShaderResourceView(hlist, index, va);
     }
 
     static void APIENTRY set_graphics_root_uav(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetGraphicsRootUnorderedAccessView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_graphics_root_uav_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_graphics_root_uav_op(index, va)))
             return;
         fallback.pfnSetGraphicsRootUnorderedAccessView(hlist, index, va);
     }
@@ -723,8 +770,8 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY ia_set_index_buffer(Handle hlist, const D3D12DDI_INDEX_BUFFER_VIEW* view) {
         EntryTimer timer(EntryClass::IASetIndexBuffer);
         if (entry_direct_arm() &&
-            record_direct(timer, to_driver_list(hlist), ia_set_index_buffer_op(),
-                          in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0)))
+            record_direct_pure(timer, to_driver_list(hlist), ia_set_index_buffer_op(),
+                               in(reinterpret_cast<const D3D12_INDEX_BUFFER_VIEW*>(view), view ? 1 : 0)))
             return;
         // C6387: a null view unbinds the index buffer; the slot takes it as the runtime passed it.
 #pragma warning(suppress : 6387)
@@ -735,8 +782,8 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
                                                const D3D12DDI_VERTEX_BUFFER_VIEW* views) {
         EntryTimer timer(EntryClass::IASetVertexBuffers);
         if (entry_direct_arm() && vertex_slots_ok(start, count) &&
-            record_direct(timer, to_driver_list(hlist), ia_set_vertex_buffers_op(start, count),
-                          in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0)))
+            record_direct_pure(timer, to_driver_list(hlist), ia_set_vertex_buffers_op(start, count),
+                               in(reinterpret_cast<const D3D12_VERTEX_BUFFER_VIEW*>(views), views ? count : 0)))
             return;
         fallback.pfnIASetVertexBuffers(hlist, start, count, views);
     }
@@ -750,9 +797,29 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
         fallback.pfnDispatch(hlist, x, y, z);
     }
 
+    static void APIENTRY set_compute_root_signature(Handle hlist, RootSigHandle hrs) {
+        EntryTimer timer(EntryClass::SetComputeRootSignature);
+        if (entry_direct_arm()) {
+            const D3D12DDI_HCOMMANDLIST dl = to_driver_list(hlist);
+            const D3D12DDI_HROOTSIGNATURE dr = to_driver_root_signature(hrs);
+            if (auto* l = record_of<CommandListRecord>(dl.pDrvPrivate, Tag::CommandList)) {
+                auto* r = record_of<RootSignatureRecord>(dr.pDrvPrivate, Tag::RootSignature, l->h.device);
+                if (!dr.pDrvPrivate || r) {
+                    ID3D12RootSignature* sig = r ? static_cast<ID3D12RootSignature*>(r->h.engine) : nullptr;
+                    if (record_direct_pure(timer, dl, set_compute_root_signature_op(sig))) {
+                        l->root_signatures[0] = r ? dr.pDrvPrivate : nullptr;
+                        return;
+                    }
+                }
+            }
+        }
+        fallback.pfnSetComputeRootSignature(hlist, hrs);
+    }
+
     static void APIENTRY set_compute_root_table(Handle hlist, UINT index, D3D12DDI_GPU_DESCRIPTOR_HANDLE base) {
         EntryTimer timer(EntryClass::SetComputeRootDescriptorTable);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_table_op(index, base)))
+        if (entry_direct_arm() &&
+            record_direct_pure(timer, to_driver_list(hlist), set_compute_root_table_op(index, base)))
             return;
         fallback.pfnSetComputeRootDescriptorTable(hlist, index, base);
     }
@@ -760,7 +827,7 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
     static void APIENTRY set_compute_root_constant(Handle hlist, UINT index, UINT data, UINT offset) {
         EntryTimer timer(EntryClass::SetComputeRoot32BitConstant);
         if (entry_direct_arm() &&
-            record_direct(timer, to_driver_list(hlist), set_compute_root_constant_op(index, data, offset)))
+            record_direct_pure(timer, to_driver_list(hlist), set_compute_root_constant_op(index, data, offset)))
             return;
         fallback.pfnSetComputeRoot32BitConstant(hlist, index, data, offset);
     }
@@ -769,29 +836,29 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
                                                     UINT offset) {
         EntryTimer timer(EntryClass::SetComputeRoot32BitConstants);
         if (entry_direct_arm() && (!count || data) &&
-            record_direct(timer, to_driver_list(hlist), set_compute_root_constants_op(index, count, offset),
-                          in(static_cast<const UINT*>(data), count)))
+            record_direct_pure(timer, to_driver_list(hlist), set_compute_root_constants_op(index, count, offset),
+                               in(static_cast<const UINT*>(data), count)))
             return;
         fallback.pfnSetComputeRoot32BitConstants(hlist, index, count, data, offset);
     }
 
     static void APIENTRY set_compute_root_cbv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetComputeRootConstantBufferView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_cbv_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_compute_root_cbv_op(index, va)))
             return;
         fallback.pfnSetComputeRootConstantBufferView(hlist, index, va);
     }
 
     static void APIENTRY set_compute_root_srv(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetComputeRootShaderResourceView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_srv_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_compute_root_srv_op(index, va)))
             return;
         fallback.pfnSetComputeRootShaderResourceView(hlist, index, va);
     }
 
     static void APIENTRY set_compute_root_uav(Handle hlist, UINT index, D3D12DDI_GPU_VIRTUAL_ADDRESS va) {
         EntryTimer timer(EntryClass::SetComputeRootUnorderedAccessView);
-        if (entry_direct_arm() && record_direct(timer, to_driver_list(hlist), set_compute_root_uav_op(index, va)))
+        if (entry_direct_arm() && record_direct_pure(timer, to_driver_list(hlist), set_compute_root_uav_op(index, va)))
             return;
         fallback.pfnSetComputeRootUnorderedAccessView(hlist, index, va);
     }
@@ -804,16 +871,20 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
 #define ENGINE_DDI_DIRECT_CHECK(member, function)                                                                      \
     if (!t->member || t->member == &DirectTable::function || (filled && fallback.member != t->member)) ok = false;
         if constexpr (TableIndex == kGraphicsListTable) {
-            ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+            ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+            if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_CHECK) }
         }
-        ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+        ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_CHECK)
+        if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_COMPUTE_REPLAY_SLOTS(ENGINE_DDI_DIRECT_CHECK) }
 #undef ENGINE_DDI_DIRECT_CHECK
         if (ok && !filled) {
 #define ENGINE_DDI_DIRECT_KEEP(member, function) fallback.member = t->member;
             if constexpr (TableIndex == kGraphicsListTable) {
-                ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+                ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+                if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_KEEP) }
             }
-            ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+            ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_KEEP)
+            if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_COMPUTE_REPLAY_SLOTS(ENGINE_DDI_DIRECT_KEEP) }
 #undef ENGINE_DDI_DIRECT_KEEP
             filled = true;
         }
@@ -825,15 +896,19 @@ template <class Table, uint32_t TableIndex> struct DirectTable {
         }
 #define ENGINE_DDI_DIRECT_SET(member, function) t->member = &DirectTable::function;
         if constexpr (TableIndex == kGraphicsListTable) {
-            ENGINE_DDI_DIRECT_GRAPHICS_SLOTS(ENGINE_DDI_DIRECT_SET)
+            ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS(ENGINE_DDI_DIRECT_SET)
+            if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS(ENGINE_DDI_DIRECT_SET) }
         }
-        ENGINE_DDI_DIRECT_COMPUTE_SLOTS(ENGINE_DDI_DIRECT_SET)
+        ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS(ENGINE_DDI_DIRECT_SET)
+        if constexpr (!PureOnly) { ENGINE_DDI_DIRECT_COMPUTE_REPLAY_SLOTS(ENGINE_DDI_DIRECT_SET) }
 #undef ENGINE_DDI_DIRECT_SET
         return true;
     }
 };
-#undef ENGINE_DDI_DIRECT_GRAPHICS_SLOTS
-#undef ENGINE_DDI_DIRECT_COMPUTE_SLOTS
+#undef ENGINE_DDI_DIRECT_GRAPHICS_PURE_SLOTS
+#undef ENGINE_DDI_DIRECT_GRAPHICS_REPLAY_SLOTS
+#undef ENGINE_DDI_DIRECT_COMPUTE_PURE_SLOTS
+#undef ENGINE_DDI_DIRECT_COMPUTE_REPLAY_SLOTS
 } // namespace
 
 void fill_core_graphics(D3D12DDI_DEVICE_FUNCS_CORE_0088* t) noexcept {
@@ -874,31 +949,49 @@ void fill_list_graphics(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_i
 }
 
 namespace {
-template <class Table> bool install_direct(Table* t, uint32_t table_index) noexcept {
-    if (table_index == kGraphicsListTable) return DirectTable<Table, kGraphicsListTable>::install(t);
-    if (table_index == kComputeListTable) return DirectTable<Table, kComputeListTable>::install(t);
+template <class Table, bool PureOnly = false> bool install_direct(Table* t, uint32_t table_index) noexcept {
+    if (table_index == kGraphicsListTable) return DirectTable<Table, kGraphicsListTable, PureOnly>::install(t);
+    if (table_index == kComputeListTable) return DirectTable<Table, kComputeListTable, PureOnly>::install(t);
     return false;
 }
 } // namespace
 
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0092, false>(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094, false>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0092, true>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094, true>(t, table_index);
 }
 #if defined(D3D12DDI_BUILD_VERSION_0119)
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0095, false>(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0099, false>(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0108, false>(t, table_index);
 }
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* t, uint32_t table_index) noexcept {
-    return install_direct(t, table_index);
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0114, false>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0095, true>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0099, true>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0108, true>(t, table_index);
+}
+bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* t, uint32_t table_index) noexcept {
+    return install_direct<D3D12DDI_COMMAND_LIST_FUNCS_3D_0114, true>(t, table_index);
 }
 #endif
 
