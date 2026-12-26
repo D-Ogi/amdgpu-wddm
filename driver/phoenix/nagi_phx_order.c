@@ -169,6 +169,7 @@ static void journal_reset(NagiPhxAdapter *a)
     j->first_cleanup_step = -1;
     j->last_substage_step = -1;
     a->nbio_substage_mask = 0u;
+    a->cg_pg_substage_mask = 0u;
     nagi_phx_sync_journal_quarantine(a);
 }
 
@@ -300,6 +301,271 @@ err:
     a->m5_sw_initialized = true;
     m5_sw_fini_engines(a);
     return rc;
+}
+
+static void log_rlc_cg_pg_snapshot(NagiPhxAdapter *a, const char *tag)
+{
+    struct amdgpu_device *adev = &a->adev;
+    uint32_t mgcg, cgcg, pg_cntl, pg_dly3;
+    char msg[96];
+
+    mgcg = RREG32_SOC15(GC, 0, regRLC_CGTT_MGCG_OVERRIDE);
+    if (__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    cgcg = RREG32_SOC15(GC, 0, regRLC_CGCG_CGLS_CTRL);
+    if (__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    pg_cntl = RREG32_SOC15(GC, 0, regRLC_PG_CNTL);
+    if (__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    pg_dly3 = RREG32_SOC15(GC, 0, regRLC_PG_DELAY_3);
+    if (__atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    (void)snprintf(msg, sizeof(msg),
+                   "cgpg %s: mgcg=0x%08x cgcg=0x%08x pg=0x%08x dly3=0x%08x",
+                   tag ? tag : "", mgcg, cgcg, pg_cntl, pg_dly3);
+    nagi_phx_log(a, 1u, msg);
+}
+
+/* Reverse-order PG then CG ungate matching Linux v7.3 amdgpu_device.c:3043-3044
+ * (PG_GFX -> CG_GFX -> CG_IH -> CG_GMC -> CG_SOC21), gated by cg_pg_substage_mask. */
+static int cg_pg_unwind_substages(NagiPhxAdapter *a, bool lost)
+{
+    struct amdgpu_ip_block blk;
+    uint32_t mask = a->cg_pg_substage_mask;
+    uint32_t before_traps;
+    int first_err = NAGI_PHX_OK;
+    int step_rc;
+
+    a->cg_pg_substage_mask = 0u;
+    if (lost || mask == 0u) {
+        return NAGI_PHX_OK;
+    }
+
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = &a->adev;
+
+    if ((mask & NAGI_PHX_SUBSTAGE_PG_GFX) != 0u &&
+        !a->mode2_reset_halted_gc &&
+        !nagi_phx_hw_access_lost(a) &&
+        gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->set_powergating_state) {
+        uint32_t ref_before = a->gfxoff_refcount;
+        before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        a->pci_dev.rlc_safe_mode_err = 0;
+        a->pci_dev.gfxoff_ctrl_err = 0;
+        /* Linux v7.3 gfx_v11_0.c:5830 calls amdgpu_gfx_off_ctrl(adev, false) inside
+         * set_powergating_state(AMD_PG_STATE_UNGATE). Release that extra nested ref
+         * immediately so gfxoff_refcount stays strictly balanced during unwind. */
+        step_rc = gfx_v11_0_ip_block.funcs->set_powergating_state(&blk, AMD_PG_STATE_UNGATE);
+        if (a->gfxoff_refcount > ref_before && a->gfxoff_refcount > 1u) {
+            amdgpu_gfx_off_ctrl(&a->adev, true);
+        }
+        if (step_rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            step_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (step_rc == NAGI_PHX_OK && a->pci_dev.rlc_safe_mode_err != 0) {
+            step_rc = a->pci_dev.rlc_safe_mode_err;
+        }
+        if (step_rc == NAGI_PHX_OK && a->pci_dev.gfxoff_ctrl_err != 0) {
+            step_rc = a->pci_dev.gfxoff_ctrl_err;
+        }
+        if (step_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = step_rc;
+        }
+    }
+
+    if ((mask & NAGI_PHX_SUBSTAGE_CG_GFX) != 0u &&
+        !a->mode2_reset_halted_gc &&
+        !nagi_phx_hw_access_lost(a) &&
+        gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->set_clockgating_state) {
+        before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        a->pci_dev.rlc_safe_mode_err = 0;
+        step_rc = gfx_v11_0_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_UNGATE);
+        if (step_rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            step_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (step_rc == NAGI_PHX_OK && a->pci_dev.rlc_safe_mode_err != 0) {
+            step_rc = a->pci_dev.rlc_safe_mode_err;
+        }
+        if (step_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = step_rc;
+        }
+    }
+
+    if ((mask & NAGI_PHX_SUBSTAGE_CG_IH) != 0u &&
+        !nagi_phx_hw_access_lost(a) &&
+        ih_v6_0_ip_block.funcs && ih_v6_0_ip_block.funcs->set_clockgating_state) {
+        before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        step_rc = ih_v6_0_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_UNGATE);
+        if (step_rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            step_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (step_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = step_rc;
+        }
+    }
+
+    if ((mask & NAGI_PHX_SUBSTAGE_CG_GMC) != 0u &&
+        !nagi_phx_hw_access_lost(a) &&
+        gmc_v11_0_ip_funcs.set_clockgating_state) {
+        before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        step_rc = gmc_v11_0_ip_funcs.set_clockgating_state(&blk, AMD_CG_STATE_UNGATE);
+        if (step_rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            step_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (step_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = step_rc;
+        }
+    }
+
+    if ((mask & NAGI_PHX_SUBSTAGE_CG_SOC21) != 0u &&
+        !nagi_phx_hw_access_lost(a) &&
+        soc21_common_ip_block.funcs && soc21_common_ip_block.funcs->set_clockgating_state) {
+        before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+        step_rc = soc21_common_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_UNGATE);
+        if (step_rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            step_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (step_rc != NAGI_PHX_OK && first_err == NAGI_PHX_OK) {
+            first_err = step_rc;
+        }
+    }
+
+    return first_err;
+}
+
+/* Forward CG then PG activation matching Linux v7.3 ip_blocks order
+ * (SOC21 -> GMC [MMHUB+ATHUB] -> IH -> GC CG -> GC PG) while DisallowGfxOff is held. */
+static int phx_cg_pg_activate(NagiPhxAdapter *adapter)
+{
+    struct amdgpu_ip_block blk;
+    int rc = 0;
+
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = &adapter->adev;
+
+    adapter->cg_pg_substage_mask = 0u;
+    adapter->journal.last_substage_step = (int32_t)NAGI_PHX_STEP_SDMA;
+    adapter->journal.last_substage_mask = 0u;
+
+    /* Read-only BEFORE snapshot of RLC CG/PG control registers. */
+    log_rlc_cg_pg_snapshot(adapter, "pre");
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+
+    /* 1. SOC21 (NBIO 7.7.0 via SMN PCIE indirect + HDP 5.2.1). */
+    if (soc21_common_ip_block.funcs && soc21_common_ip_block.funcs->set_clockgating_state) {
+        rc = soc21_common_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_GATE);
+    }
+    if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                   ? nagi_phx_first_or_last_error(adapter)
+                   : rc;
+    }
+    adapter->cg_pg_substage_mask |= NAGI_PHX_SUBSTAGE_CG_SOC21;
+    adapter->journal.last_substage_mask = adapter->cg_pg_substage_mask;
+
+    /* 2. GMC 11.0 (MMHUB 3.0.1 + optional ATHUB 3.0.1 guarded on non-zero BAR5 base). */
+    if (adapter->adev.ip_versions[ATHUB_HWIP][0] != 0u &&
+        adapter->reg_bases[ATHUB_HWIP][0] == 0u) {
+        adapter->adev.ip_versions[ATHUB_HWIP][0] = 0u;
+    }
+    if (gmc_v11_0_ip_funcs.set_clockgating_state) {
+        rc = gmc_v11_0_ip_funcs.set_clockgating_state(&blk, AMD_CG_STATE_GATE);
+    }
+    if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                   ? nagi_phx_first_or_last_error(adapter)
+                   : rc;
+    }
+    adapter->cg_pg_substage_mask |= NAGI_PHX_SUBSTAGE_CG_GMC;
+    adapter->journal.last_substage_mask = adapter->cg_pg_substage_mask;
+
+    /* 3. IH 6.0 (OSSSYS IH_CLK_CTRL). */
+    if (ih_v6_0_ip_block.funcs && ih_v6_0_ip_block.funcs->set_clockgating_state) {
+        rc = ih_v6_0_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_GATE);
+    }
+    if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                   ? nagi_phx_first_or_last_error(adapter)
+                   : rc;
+    }
+    adapter->cg_pg_substage_mask |= NAGI_PHX_SUBSTAGE_CG_IH;
+    adapter->journal.last_substage_mask = adapter->cg_pg_substage_mask;
+
+    /* 4. GC 11.0.1 clock gating (CGCG/CGLS/MGCG/FGCG/REPEATER_FGCG/PERF_CLK/GUI_IDLE). */
+    adapter->pci_dev.rlc_safe_mode_err = 0;
+    if (gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->set_clockgating_state) {
+        rc = gfx_v11_0_ip_block.funcs->set_clockgating_state(&blk, AMD_CG_STATE_GATE);
+    }
+    if (rc != 0 ||
+        adapter->pci_dev.rlc_safe_mode_err != 0 ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            return nagi_phx_first_or_last_error(adapter);
+        }
+        return (rc != 0) ? rc : adapter->pci_dev.rlc_safe_mode_err;
+    }
+    adapter->cg_pg_substage_mask |= NAGI_PHX_SUBSTAGE_CG_GFX;
+    adapter->journal.last_substage_mask = adapter->cg_pg_substage_mask;
+
+    /* 5. GC 11.0.1 power gating (RLC_PG_CNTL + RLC_PG_DELAY_3 = 0x1388).
+     * Linux v7.3 gfx_v11_0.c:5835 calls amdgpu_gfx_off_ctrl(adev, true) inside
+     * set_powergating_state(AMD_PG_STATE_GATE). Pre-acquire one nested DisallowGfxOff
+     * reference (1 -> 2 -> 1) so STEP_SMU's boot hold is not released prematurely and
+     * post-start KMD release cannot underflow gfxoff_refcount. */
+    {
+        uint32_t ref_before = adapter->gfxoff_refcount;
+        adapter->pci_dev.gfxoff_ctrl_err = 0;
+        adapter->pci_dev.rlc_safe_mode_err = 0;
+        amdgpu_gfx_off_ctrl(&adapter->adev, false);
+        if (adapter->pci_dev.gfxoff_ctrl_err != 0 ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                       ? nagi_phx_first_or_last_error(adapter)
+                       : adapter->pci_dev.gfxoff_ctrl_err;
+        }
+        if (gfx_v11_0_ip_block.funcs && gfx_v11_0_ip_block.funcs->set_powergating_state) {
+            rc = gfx_v11_0_ip_block.funcs->set_powergating_state(&blk, AMD_PG_STATE_GATE);
+        }
+        if (adapter->gfxoff_refcount > ref_before) {
+            amdgpu_gfx_off_ctrl(&adapter->adev, true);
+        }
+        if (rc != 0 ||
+            adapter->pci_dev.rlc_safe_mode_err != 0 ||
+            adapter->pci_dev.gfxoff_ctrl_err != 0 ||
+            adapter->gfxoff_refcount != ref_before ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                return nagi_phx_first_or_last_error(adapter);
+            }
+            if (rc != 0) {
+                return rc;
+            }
+            if (adapter->pci_dev.rlc_safe_mode_err != 0) {
+                return adapter->pci_dev.rlc_safe_mode_err;
+            }
+            if (adapter->pci_dev.gfxoff_ctrl_err != 0) {
+                return adapter->pci_dev.gfxoff_ctrl_err;
+            }
+            return NAGI_PHX_ERR_IO;
+        }
+        adapter->cg_pg_substage_mask |= NAGI_PHX_SUBSTAGE_PG_GFX;
+        adapter->journal.last_substage_mask = adapter->cg_pg_substage_mask;
+    }
+
+    /* Read-only AFTER snapshot proving exact RLC CG/PG register bits flipped. */
+    log_rlc_cg_pg_snapshot(adapter, "post");
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+
+    return NAGI_PHX_OK;
 }
 
 static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_access_lost)
@@ -548,18 +814,12 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
 
 static void gfxoff_lock(NagiPhxAdapter *a)
 {
-    while (__atomic_exchange_n(&a->gfxoff_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        if (a->ops.sleep_ms) {
-            a->ops.sleep_ms(a->ops.ctx, 1u);
-        } else {
-            __asm__ __volatile__("pause" : : : "memory");
-        }
-    }
+    nagi_phx_gfxoff_lock(a);
 }
 
 static void gfxoff_unlock(NagiPhxAdapter *a)
 {
-    __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+    nagi_phx_gfxoff_unlock(a);
 }
 
 /* Undoes every acquired step in exact reverse order, strictly once; returns first unwind error.
@@ -622,6 +882,21 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     nagi_phx_unwind_enter(a);
+    /* Reverse-order PG then CG ungate BEFORE any IP block hw_fini (matching Linux
+     * v7.3 amdgpu_device.c:3043-3044), gated strictly by cg_pg_substage_mask. */
+    if (a->cg_pg_substage_mask != 0u) {
+        bool cgpg_lost = was_lost || nagi_phx_hw_access_lost(a) || gc_wake_failed;
+        int cgpg_rc = cg_pg_unwind_substages(a, cgpg_lost);
+        if (cgpg_rc != NAGI_PHX_OK) {
+            if (j->first_cleanup_step < 0) {
+                j->first_cleanup_step = (int32_t)NAGI_PHX_STEP_SDMA;
+                j->first_cleanup_error = cgpg_rc;
+            }
+            if (first_err == NAGI_PHX_OK) {
+                first_err = cgpg_rc;
+            }
+        }
+    }
     for (int i = (int)j->acquire_count - 1; i >= 0; i--) {
         NagiPhxStepId step = (NagiPhxStepId)j->acquire_order[i];
         uint32_t bit = 1u << (uint32_t)step;
@@ -779,6 +1054,7 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     nagi_phx_clear_trap_state(adapter);
     adapter->gfxoff_refcount = 0u;
     adapter->mode2_reset_halted_gc = false;
+    adapter->smu_metrics_log_count = 0u;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
@@ -1308,6 +1584,15 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         }
         adapter->adev.ip_blocks[7].status.hw = true;
         journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_SDMA);
+
+        /* Post-SDMA CG+PG activation (SOC21, GMC/MMHUB+ATHUB, IH, GC CG + GC PG) while
+         * STEP_SMU's DisallowGfxOff hold (gfxoff_refcount == 1) remains active, gated by
+         * internal cg_pg_substage_mask and unwound before hw_fini in unwind_acquired_once_impl. */
+        rc = phx_cg_pg_activate(adapter);
+        if (rc != NAGI_PHX_OK) {
+            rc = fail_start_at(adapter, NAGI_PHX_STEP_SDMA, rc);
+            goto out;
+        }
     }
 
     adapter->started = true;
@@ -1928,6 +2213,23 @@ int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
     out->skin_temp_centi_c = raw.SkinTemp;
     out->apu_power_mw = raw.ApuPower;
     out->metrics_counter = raw.MetricsCounter;
+
+    /* Log read-only Power[0..1] (VDDGFX/VDDSOC mW) and VCN clocks/activity on boot and
+     * every 16th metrics transfer without altering NagiPhxSmuMetrics layout. */
+    {
+        uint32_t cnt = __atomic_fetch_add(&adapter->smu_metrics_log_count, 1u, __ATOMIC_RELAXED);
+        if ((cnt & 0xFu) == 0u) {
+            char msg[96];
+            (void)snprintf(msg, sizeof(msg),
+                           "smu metrics: pwr_vdd=%u pwr_soc=%u vclk=%u dclk=%u uvd=%u",
+                           (unsigned)raw.Power[0],
+                           (unsigned)raw.Power[1],
+                           (unsigned)raw.VclkFrequency,
+                           (unsigned)raw.DclkFrequency,
+                           (unsigned)raw.UvdActivity);
+            nagi_phx_log(adapter, 1u, msg);
+        }
+    }
     return NAGI_PHX_OK;
 }
 

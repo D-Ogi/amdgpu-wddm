@@ -28,6 +28,10 @@
 #define REG_GC_RLC_SPM_MC_CNTL          0x0982u /* GC base 1 */
 #define REG_GC_SCRATCH_REG0             0x2040u /* GC base 1 */
 #define REG_GC_RLC_CNTL                 0x4C00u /* GC base 1 (bit 0 = RLC_ENABLE_F32) */
+#define REG_GC_RLC_PG_CNTL              0x4C43u /* GC base 1 (gc_11_0_0_offset.h) */
+#define REG_GC_RLC_CGTT_MGCG_OVERRIDE   0x4C48u /* GC base 1 (gc_11_0_0_offset.h) */
+#define REG_GC_RLC_CGCG_CGLS_CTRL       0x4C49u /* GC base 1 (gc_11_0_0_offset.h) */
+#define REG_GC_RLC_PG_DELAY_3           0x4C78u /* GC base 1 (gc_11_0_0_offset.h) */
 #define REG_GC_RLC_BOOTLOAD_STATUS      0x4E7Eu /* GC base 1 (gc_11_0_1) */
 #define REG_GC_CP_MES_GP0_LO            0x2843u /* GC base 1 */
 #define REG_GC_CP_MES_GP1_LO            0x2845u /* GC base 1 */
@@ -46,6 +50,11 @@
 
 #define REG_MMHUB_VM_FAULT_STATUS       0x070Cu /* MMHUB base 1 */
 #define REG_MMHUB_VM_CONTEXT0_CNTL      0x0740u /* MMHUB base 1 */
+#define REG_MMHUB_ATC_L2_MISC_CG        0x06CDu /* MMHUB base 1 (mmhub_3_0_1_offset.h) */
+#define REG_ATHUB_MISC_CNTL_V3_0_1      0x00D7u /* ATHUB base 0 (athub_v3_0.c) */
+#define REG_OSS_IH_CLK_CTRL             0x00DBu /* OSSSYS base 0 (osssys_6_0_0_offset.h) */
+#define REG_HDP_MEM_POWER_CTRL          0x00D4u /* HDP base 0 (hdp_5_2_1_offset.h) */
+#define REG_HDP_CLK_CNTL                0x00D8u /* HDP base 0 (hdp_5_2_1_offset.h) */
 
 #define REG_MP0_C2PMSG_64               0x0080u /* MP0 base 0 */
 #define REG_MP0_C2PMSG_67               0x0083u /* MP0 base 0 */
@@ -64,6 +73,9 @@
 #define REG_NBIO_BIF_BX1_INTERRUPT_CNTL  0x008E11u /* NBIO base 5 (0x4040000 on real Legion Go) */
 #define REG_NBIO_BIF_BX1_INTERRUPT_CNTL2 0x008E12u /* NBIO base 5 (0x4040000 on real Legion Go) */
 #define REG_NBIO_BIF_BX1_BIF_FB_EN       0x008E20u /* NBIO base 5 (0x4040000 on real Legion Go) */
+#define REG_NBIO_PCIE_CNTL2             0x42001Cu /* NBIO base 5 -> PCIe indirect (nbio_7_7_0_offset.h) */
+#define REG_NBIO_CPM_CONTROL            0x420118u /* NBIO base 5 -> PCIe indirect (nbio_7_7_0_offset.h) */
+#define REG_NBIO_PCIE_TX_POWER_CTRL_1   0x420187u /* NBIO base 5 -> PCIe indirect (nbio_7_7_0_offset.h) */
 #define REG_NBIO_PCIE_MST_CTRL_3        0x4201C6u /* NBIO base 5 -> PCIe indirect */
 
 /* SMU 13.0.4 PPSMC message IDs. */
@@ -187,6 +199,9 @@ typedef struct M5Host {
     uint32_t  gc_base0;
     uint32_t  gc_base1;
     uint32_t  mmhub_base1;
+    uint32_t  athub_base0;
+    uint32_t  hdp_base0;
+    uint32_t  oss_base0;
     uint32_t  nbio_base2;
     uint32_t  nbio_base5;
     uint32_t  mp0_base0;
@@ -228,6 +243,10 @@ typedef struct M5Host {
     uint32_t  pcie_ih_cntl_val;
     uint32_t  pcie_ih_cntl2_writes;
     uint32_t  pcie_ih_cntl2_val;
+    uint32_t  pcie_bif0_cpm_val;
+    uint32_t  pcie_bif0_cntl2_val;
+    uint32_t  pcie_bif0_tx_pwr1_val;
+    uint32_t  pcie_bif0_cg_writes;
     bool      saw_selfring_enable;
     bool      saw_selfring_disable;
     uint32_t  doorbell64_writes;
@@ -313,6 +332,20 @@ typedef struct M5Host {
     bool      corrupt_rlc_missing_srm;
     bool      gfx_bootload_timeout;
     bool      rlc_safe_mode_timeout;
+    bool      deny_rlc_pg_cntl_write;
+    bool      strict_legion_allowlist;
+    const NagiPhxInventory *strict_inv;
+    uint32_t  strict_bar5_denials;
+    uint32_t  strict_smn_denials;
+    bool      record_cg_pg_order;
+    uint32_t  cg_pg_order_log[64];
+    uint32_t  cg_pg_order_count;
+    uint32_t  log_count;
+    bool      saw_cgpg_pre_log;
+    bool      saw_cgpg_post_log;
+    bool      saw_smu_metrics_detail_log;
+    bool      saw_overlong_log;
+    uint32_t  athub_zero_base_accesses;
     bool      sdma_ring_test_timeout;
     bool      deny_gfxhub_write;
     bool      corrupt_mmhub_ctx0_readback;
@@ -798,10 +831,151 @@ static int m5_pci_read_config32(void *ctx, int where, uint32_t *out_val)
 
 static void m5_pci_set_master(void *ctx) { (void)ctx; }
 
+static bool m5_check_legion_bar5_allowlist(const NagiPhxInventory *inv, uint32_t dword_off, bool is_write)
+{
+    uint32_t i;
+    if (!inv || inv->bar5_mmio_len < 4ULL || ((uint64_t)dword_off << 2) > (inv->bar5_mmio_len - 4ULL)) {
+        return false;
+    }
+    if (is_write) {
+        for (i = 0u; i < inv->ip_row_count && i < NAGI_PHX_MAX_IP_ROWS; i++) {
+            const NagiPhxIpRow *row = &inv->ip_rows[i];
+            if (row->hw_id == NAGI_PHX_HWID_DMU) {
+                if (row->base_count > 2u && row->bases[2] != 0u &&
+                    dword_off >= row->bases[2] && (dword_off - row->bases[2]) < 0x0B00u) {
+                    return false;
+                }
+                if (row->base_count > 3u && row->bases[3] != 0u &&
+                    dword_off >= row->bases[3] && (dword_off - row->bases[3]) < 0x1000u) {
+                    return false;
+                }
+            } else if (row->hw_id == NAGI_PHX_HWID_VCN) {
+                for (uint8_t s = 0u; s < row->base_count && s < NAGI_PHX_MAX_BASES; s++) {
+                    if (row->bases[s] != 0u && dword_off >= row->bases[s] &&
+                        (dword_off - row->bases[s]) < 0x600u) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    if (inv->rmmio_remap_offset != 0ULL && (inv->rmmio_remap_offset & 3ULL) == 0ULL) {
+        uint32_t rdw = (uint32_t)(inv->rmmio_remap_offset >> 2);
+        if (dword_off >= rdw && (dword_off - rdw) < 2u) {
+            return true;
+        }
+    }
+    for (i = 0u; i < inv->ip_row_count && i < NAGI_PHX_MAX_IP_ROWS; i++) {
+        const NagiPhxIpRow *row = &inv->ip_rows[i];
+        if (row->harvest != (uint8_t)NAGI_PHX_HARVEST_PRESENT) {
+            continue;
+        }
+        for (uint8_t s = 0u; s < row->base_count && s < NAGI_PHX_MAX_BASES; s++) {
+            uint32_t b = row->bases[s];
+            uint32_t span = 0u;
+            if (((uint64_t)b * 4ULL) >= inv->bar5_mmio_len) {
+                continue;
+            }
+            switch (row->hw_id) {
+            case NAGI_PHX_HWID_NBIF:   span = (s == 0u) ? 0x20u : ((s == 1u) ? 0x80u : ((s == 2u) ? 0x200u : 0x1000u)); break;
+            case NAGI_PHX_HWID_ATHUB:  span = 0x100u; break;
+            case NAGI_PHX_HWID_HDP:    span = 0x180u; break;
+            case NAGI_PHX_HWID_OSSSYS: span = 0x1C0u; break;
+            case NAGI_PHX_HWID_MMHUB:  span = 0xC00u; break;
+            case NAGI_PHX_HWID_LSDMA:  span = 0x200u; break;
+            case NAGI_PHX_HWID_MP0:
+            case NAGI_PHX_HWID_MP1:
+            case NAGI_PHX_HWID_SMUIO:  span = 0x1000u; break;
+            case NAGI_PHX_HWID_GC:
+            case NAGI_PHX_HWID_SDMA0:  span = (s == 0u) ? 0x2200u : ((s == 1u) ? 0x6000u : 0x1000u); break;
+            case NAGI_PHX_HWID_DMU:    span = is_write ? 0u : 0x2000u; break;
+            case NAGI_PHX_HWID_VCN:    span = is_write ? 0u : 0x600u; break;
+            default:                   span = 0u; break;
+            }
+            if (span != 0u && dword_off >= b && (dword_off - b) < span) {
+                return true;
+            }
+            if (row->hw_id == NAGI_PHX_HWID_NBIF && s == 5u && dword_off >= b) {
+                uint32_t rel = dword_off - b;
+                if (rel >= 0x8E00u && rel < 0x8F00u) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+static bool m5_check_legion_smn_allowlist(const NagiPhxInventory *inv, uint32_t reg_addr, bool is_rsmu_dword)
+{
+    uint32_t dw;
+    if (!inv || reg_addr == 0u || (!is_rsmu_dword && (reg_addr & 3u) != 0u)) {
+        return false;
+    }
+    dw = is_rsmu_dword ? reg_addr : (reg_addr >> 2);
+    if (dw == 0u) {
+        return false;
+    }
+    for (uint32_t i = 0u; i < inv->ip_row_count && i < NAGI_PHX_MAX_IP_ROWS; i++) {
+        const NagiPhxIpRow *row = &inv->ip_rows[i];
+        if (row->harvest != (uint8_t)NAGI_PHX_HARVEST_PRESENT) {
+            continue;
+        }
+        if (row->hw_id == NAGI_PHX_HWID_NBIF) {
+            if (row->base_count > 3u && dw >= row->bases[3]) {
+                uint32_t rel = dw - row->bases[3];
+                if (rel >= 0x4F0A00u && rel < 0x4F0C00u) {
+                    return true;
+                }
+            }
+            if (row->base_count > 5u && dw >= row->bases[5]) {
+                uint32_t rel = dw - row->bases[5];
+                if ((rel >= 0x8E00u && rel < 0x8F00u) ||
+                    (rel >= 0xD200u && rel < 0xD300u) ||
+                    (rel >= 0x420000u && rel < 0x420300u)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+enum {
+    M5_EV_SOC21_CG  = 1u,
+    M5_EV_GMC_CG    = 2u,
+    M5_EV_IH_CG     = 3u,
+    M5_EV_GC_CG     = 4u,
+    M5_EV_GC_PG     = 5u,
+    M5_EV_SDMA_FINI = 6u
+};
+
+static void m5_record_cgpg_event(M5Host *h, uint32_t ev)
+{
+    if (!h || !h->record_cg_pg_order) {
+        return;
+    }
+    if (h->cg_pg_order_count > 0u && h->cg_pg_order_log[h->cg_pg_order_count - 1u] == ev) {
+        return;
+    }
+    if (h->cg_pg_order_count < 64u) {
+        h->cg_pg_order_log[h->cg_pg_order_count++] = ev;
+    }
+}
+
 static bool m5_allow_mmio(void *ctx, uint32_t dword_off, bool is_write)
 {
     M5Host *h = (M5Host *)ctx;
     if (!h) {
+        return false;
+    }
+    if (h->strict_legion_allowlist && h->strict_inv) {
+        if (!m5_check_legion_bar5_allowlist(h->strict_inv, dword_off, is_write)) {
+            h->strict_bar5_denials++;
+            return false;
+        }
+    }
+    if (is_write && h->deny_rlc_pg_cntl_write && dword_off == (h->gc_base1 + REG_GC_RLC_PG_CNTL)) {
         return false;
     }
     if (is_write && h->deny_nbio_write && dword_off == (h->nbio_base2 + REG_NBIO_SELFRING_CNTL)) {
@@ -835,6 +1009,9 @@ static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
         return 0xFFFFFFFFu;
     }
     h->mmio_reads++;
+    if (dword_off == REG_ATHUB_MISC_CNTL_V3_0_1) {
+        h->athub_zero_base_accesses++;
+    }
     if (is_gc_mmio_reg(h, dword_off)) {
         h->gc_mmio_accesses++;
     }
@@ -914,6 +1091,27 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
         return;
     }
     h->mmio_writes++;
+    if (dword_off == REG_ATHUB_MISC_CNTL_V3_0_1) {
+        h->athub_zero_base_accesses++;
+    }
+    if (h->record_cg_pg_order) {
+        if (h->hdp_base0 != 0u &&
+            (dword_off == (h->hdp_base0 + REG_HDP_CLK_CNTL) ||
+             dword_off == (h->hdp_base0 + REG_HDP_MEM_POWER_CTRL))) {
+            m5_record_cgpg_event(h, M5_EV_SOC21_CG);
+        } else if (dword_off == (h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG) ||
+                   (h->athub_base0 != 0u && dword_off == (h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1))) {
+            m5_record_cgpg_event(h, M5_EV_GMC_CG);
+        } else if (h->oss_base0 != 0u && dword_off == (h->oss_base0 + REG_OSS_IH_CLK_CTRL)) {
+            m5_record_cgpg_event(h, M5_EV_IH_CG);
+        } else if (dword_off == (h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL) ||
+                   dword_off == (h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE)) {
+            m5_record_cgpg_event(h, M5_EV_GC_CG);
+        } else if (dword_off == (h->gc_base1 + REG_GC_RLC_PG_CNTL) ||
+                   dword_off == (h->gc_base1 + REG_GC_RLC_PG_DELAY_3)) {
+            m5_record_cgpg_event(h, M5_EV_GC_PG);
+        }
+    }
     if (is_gc_mmio_reg(h, dword_off)) {
         h->gc_mmio_accesses++;
     }
@@ -955,6 +1153,7 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
             h->sdma_cntl_enable_writes++;
         } else if ((prev_val & 1u) != 0u && (val & 1u) == 0u) {
             h->sdma_cntl_disable_writes++;
+            m5_record_cgpg_event(h, M5_EV_SDMA_FINI);
         }
     } else if (dword_off == (h->gc_base0 + REG_GC_SDMA0_QUEUE0_RB_BASE)) {
         h->sdma_rb_base_lo = val;
@@ -1034,8 +1233,10 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                      * AverageSocketPower @ 136, MetricsCounter @ 156. */
                     memset(dst, 0, 160u);
                     wr32_le(dst + 0u,   (uint32_t)2449u | ((uint32_t)1200u << 16));
+                    wr32_le(dst + 4u,   (uint32_t)600u  | ((uint32_t)400u  << 16)); /* VclkFrequency, DclkFrequency */
                     wr32_le(dst + 8u,   (uint32_t)3200u);
-                    wr32_le(dst + 12u,  (uint32_t)9850u);
+                    wr32_le(dst + 12u,  (uint32_t)9850u | ((uint32_t)250u  << 16)); /* GfxActivity, UvdActivity */
+                    wr32_le(dst + 24u,  (uint32_t)12345u | ((uint32_t)4321u << 16)); /* Power[0]=VDDGFX, Power[1]=VDDSOC */
                     wr32_le(dst + 80u,  (uint32_t)h->smu_mock_gfx_temp_centi | ((uint32_t)6800u << 16));
                     wr32_le(dst + 84u,  (uint32_t)h->smu_mock_throttler_status | ((uint32_t)h->smu_mock_sock_power_mw << 16));
                     wr32_le(dst + 88u,  (uint32_t)h->smu_mock_stapm_opn_w | ((uint32_t)h->smu_mock_stapm_cur_w << 16));
@@ -1057,9 +1258,23 @@ static uint32_t m5_pcie_rreg32(void *ctx, uint32_t reg_addr)
     M5Host *h = (M5Host *)ctx;
     if (h) {
         h->pcie_reads++;
+        if (h->strict_legion_allowlist && h->strict_inv &&
+            !m5_check_legion_smn_allowlist(h->strict_inv, reg_addr, false)) {
+            h->strict_smn_denials++;
+            return 0xFFFFFFFFu;
+        }
         if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_INTERRUPT_CNTL) << 2)) {
             h->pcie_ih_cntl_reads++;
             return h->pcie_ih_cntl_val;
+        }
+        if (reg_addr == ((h->nbio_base5 + REG_NBIO_CPM_CONTROL) << 2)) {
+            return h->pcie_bif0_cpm_val;
+        }
+        if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_CNTL2) << 2)) {
+            return h->pcie_bif0_cntl2_val;
+        }
+        if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_TX_POWER_CTRL_1) << 2)) {
+            return h->pcie_bif0_tx_pwr1_val;
         }
     }
     return 0u;
@@ -1070,8 +1285,25 @@ static void m5_pcie_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
     M5Host *h = (M5Host *)ctx;
     if (h) {
         h->pcie_writes++;
+        if (h->strict_legion_allowlist && h->strict_inv &&
+            !m5_check_legion_smn_allowlist(h->strict_inv, reg_addr, false)) {
+            h->strict_smn_denials++;
+            return;
+        }
         if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_MST_CTRL_3) << 2)) {
             h->saw_pcie_mst_ctrl3_write = true;
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_CPM_CONTROL) << 2)) {
+            h->pcie_bif0_cpm_val = val;
+            h->pcie_bif0_cg_writes++;
+            m5_record_cgpg_event(h, M5_EV_SOC21_CG);
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_CNTL2) << 2)) {
+            h->pcie_bif0_cntl2_val = val;
+            h->pcie_bif0_cg_writes++;
+            m5_record_cgpg_event(h, M5_EV_SOC21_CG);
+        } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_PCIE_TX_POWER_CTRL_1) << 2)) {
+            h->pcie_bif0_tx_pwr1_val = val;
+            h->pcie_bif0_cg_writes++;
+            m5_record_cgpg_event(h, M5_EV_SOC21_CG);
         } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_BIF_FB_EN) << 2)) {
             h->pcie_fb_en_writes++;
             h->pcie_fb_en_last_val = val;
@@ -1086,6 +1318,34 @@ static void m5_pcie_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
         } else if (reg_addr == ((h->nbio_base5 + REG_NBIO_BIF_BX1_INTERRUPT_CNTL2) << 2)) {
             h->pcie_ih_cntl2_writes++;
             h->pcie_ih_cntl2_val = val;
+        }
+    }
+}
+
+static uint32_t m5_pciep_rreg32(void *ctx, uint32_t reg_addr)
+{
+    M5Host *h = (M5Host *)ctx;
+    if (h) {
+        h->pcie_reads++;
+        if (h->strict_legion_allowlist && h->strict_inv &&
+            !m5_check_legion_smn_allowlist(h->strict_inv, reg_addr, true)) {
+            h->strict_smn_denials++;
+            return 0xFFFFFFFFu;
+        }
+    }
+    return 0u;
+}
+
+static void m5_pciep_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
+{
+    M5Host *h = (M5Host *)ctx;
+    (void)val;
+    if (h) {
+        h->pcie_writes++;
+        if (h->strict_legion_allowlist && h->strict_inv &&
+            !m5_check_legion_smn_allowlist(h->strict_inv, reg_addr, true)) {
+            h->strict_smn_denials++;
+            return;
         }
     }
 }
@@ -1176,9 +1436,26 @@ static void m5_wdoorbell64(void *ctx, uint32_t index, uint64_t val)
 
 static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
 {
-    (void)ctx;
+    M5Host *h = (M5Host *)ctx;
     (void)level;
-    (void)msg;
+    if (!h || !msg) {
+        return;
+    }
+    h->log_count++;
+    if (strlen(msg) > 110u) {
+        h->saw_overlong_log = true;
+    }
+    if (strncmp(msg, "cgpg pre:", 9u) == 0) {
+        h->saw_cgpg_pre_log = true;
+    } else if (strncmp(msg, "cgpg post:", 10u) == 0) {
+        h->saw_cgpg_post_log = true;
+    } else if (strstr(msg, "pwr_vdd=12345") != NULL &&
+               strstr(msg, "pwr_soc=4321") != NULL &&
+               strstr(msg, "vclk=600") != NULL &&
+               strstr(msg, "dclk=400") != NULL &&
+               strstr(msg, "uvd=250") != NULL) {
+        h->saw_smu_metrics_detail_log = true;
+    }
 }
 
 static void m5_on_trap(void *ctx, const char *sym, uint32_t irql, int err)
@@ -1450,6 +1727,8 @@ static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t b
     h->gc_base0    = 0x00001260u + base_delta;
     h->gc_base1    = 0x0000A000u + base_delta;
     h->mmhub_base1 = 0x00024080u + base_delta;
+    h->hdp_base0   = 0x00000F20u + base_delta;
+    h->oss_base0   = 0x000010A0u + base_delta;
     h->nbio_base2  = 0x00000D20u + base_delta;
     h->nbio_base5  = 0x00028000u + base_delta;
     h->mp0_base0   = 0x00015400u + base_delta; /* MP0 base 1 (mp_13_0_4_offset.h BASE_IDX=1) */
@@ -1472,8 +1751,8 @@ static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t b
     ops->wreg32 = m5_wreg32;
     ops->pcie_rreg32 = m5_pcie_rreg32;
     ops->pcie_wreg32 = m5_pcie_wreg32;
-    ops->pciep_rreg32 = m5_pcie_rreg32;
-    ops->pciep_wreg32 = m5_pcie_wreg32;
+    ops->pciep_rreg32 = m5_pciep_rreg32;
+    ops->pciep_wreg32 = m5_pciep_wreg32;
     ops->wdoorbell32 = m5_wdoorbell32;
     ops->wdoorbell64 = m5_wdoorbell64;
     ops->allow_mmio = m5_allow_mmio;
@@ -4735,6 +5014,295 @@ static void test_m5_wave3d_smu_unlock_auto_dpm(void)
     free(h);
 }
 
+/* Phoenix GC 11.0.1 Linux-parity Clock Gating (CG) + GFX Power Gating (PG):
+ * verifies exact cg_flags/pg_flags, Legion Go 512 KiB BAR5+SMN allowlist coverage,
+ * activation ordering, gfxoff_refcount invariance, reverse-order UNGATE before hw_fini,
+ * partial failure unwind, ATHUB zero-base safety, and bounded telemetry logs. */
+static void test_m5_phoenix_cg_pg_parity(void)
+{
+    static const uint32_t gc_b[3]    = { 0x00001260u, 0x0000A000u, 0x02402C00u };
+    static const uint32_t mm_b[3]    = { 0x00013200u, 0x0001A000u, 0x02408800u };
+    static const uint32_t hdp_b[2]   = { 0x00000F20u, 0x0240A400u };
+    static const uint32_t nbio_b[6]  = { 0x00000000u, 0x00000014u, 0x00000D20u,
+                                         0x00010400u, 0x0241B000u, 0x04040000u };
+    static const uint32_t oss_b[2]   = { 0x000010A0u, 0x0240A000u };
+    static const uint32_t sdma_b[3]  = { 0x00001260u, 0x0000A000u, 0x02402C00u };
+    static const uint32_t mp0_b[6]   = { 0x00004000u, 0x00016000u, 0x00DC0000u,
+                                         0x00E00000u, 0x00E40000u, 0x0243FC00u };
+    static const uint32_t mp1_b[6]   = { 0x00004000u, 0x00016000u, 0x00DC0000u,
+                                         0x00E00000u, 0x00E40000u, 0x0243FC00u };
+    static const uint32_t smuio_b[4] = { 0x00016800u, 0x00016A00u, 0x00440000u, 0x02401000u };
+    static const uint32_t athub_b[3] = { 0x00000C00u, 0x00013300u, 0x02408C00u };
+    static const uint32_t dmu_b[5]   = { 0x00000012u, 0x000000C0u, 0x000034C0u,
+                                         0x00009000u, 0x02403C00u };
+    static const uint32_t vcn_b[2]   = { 0x00007800u, 0x00007E00u };
+
+    /* 1. Full Legion Go 512 KiB BAR5+SMN allowlist + GATE/UNGATE + gfxoff_refcount balance. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxStatus st;
+        NagiPhxAcquireJournal j;
+        NagiPhxSmuMetrics met;
+        uint32_t cg_lo = 0u, cg_hi = 0u, pg_fl = 0u;
+        uint32_t i;
+        bool saw_allow_during_start = false;
+
+        init_m5_host(h, &ops, 150u, 0u);
+        h->gc_base0    = gc_b[0];
+        h->gc_base1    = gc_b[1];
+        h->mmhub_base1 = mm_b[1];
+        h->athub_base0 = athub_b[0];
+        h->hdp_base0   = hdp_b[0];
+        h->oss_base0   = oss_b[0];
+        h->nbio_base2  = nbio_b[2];
+        h->nbio_base5  = nbio_b[5];
+        h->mp0_base0   = mp0_b[1];
+        h->mp1_base1   = mp1_b[1];
+
+        /* Seed reset/ungated hardware defaults so GATE and UNGATE both flip real bits. */
+        h->regs[h->gc_base0 + REG_GC_GB_ADDR_CONFIG] = 0x00000242u;
+        h->regs[h->gc_base1 + REG_GC_RLC_CNTL] = 0x00000001u;
+        h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] = 0xFFFFFFFFu;
+        h->regs[h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL] = 0u;
+        h->regs[h->gc_base1 + REG_GC_RLC_PG_CNTL] = 0u;
+        h->regs[h->gc_base1 + REG_GC_RLC_PG_DELAY_3] = 0u;
+        h->regs[h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG] = 0u;
+        h->regs[h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1] = 0u;
+        h->regs[h->oss_base0 + REG_OSS_IH_CLK_CTRL] = 0xFFFFFFFFu;
+        h->regs[h->hdp_base0 + REG_HDP_CLK_CNTL] = 0xFFFFFFFFu;
+        h->regs[h->hdp_base0 + REG_HDP_MEM_POWER_CTRL] = 0u;
+        h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u;
+        h->regs[h->nbio_base2 + REG_NBIO_RCC_STRAP0] = (2u << 24);
+        h->pcie_bif0_cpm_val = 0u;
+        h->pcie_bif0_cntl2_val = 0u;
+        h->pcie_bif0_tx_pwr1_val = 0u;
+
+        make_m5_inventory(&inv, 0u);
+        inv.ip_row_count = 0u;
+        memset(inv.ip_rows, 0, sizeof(inv.ip_rows));
+        add_ip_row(&inv, NAGI_PHX_HWID_GC,     NAGI_PHX_IP_VER(11, 0, 1), 3u, gc_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_MMHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, mm_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_HDP,    NAGI_PHX_IP_VER(5, 2, 1),  2u, hdp_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_NBIF,   NAGI_PHX_IP_VER(7, 7, 0),  6u, nbio_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_OSSSYS, NAGI_PHX_IP_VER(6, 0, 1),  2u, oss_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_SDMA0,  NAGI_PHX_IP_VER(6, 0, 1),  3u, sdma_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_MP0,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp0_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_MP1,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp1_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_SMUIO,  NAGI_PHX_IP_VER(13, 0, 7), 4u, smuio_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_ATHUB,  NAGI_PHX_IP_VER(3, 0, 1),  3u, athub_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_DMU,    NAGI_PHX_IP_VER(3, 1, 4),  5u, dmu_b);
+        add_ip_row(&inv, NAGI_PHX_HWID_VCN,    NAGI_PHX_IP_VER(4, 0, 2),  2u, vcn_b);
+        inv.bar5_mmio_len = 0x00080000ULL;
+
+        h->strict_legion_allowlist = true;
+        h->strict_inv = &inv;
+        h->record_cg_pg_order = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_CREATE_OK");
+        h->self_adapter = a;
+
+        /* Verify exact Linux soc21.c:618-637 Phoenix CG/PG flags (excluding VCN/JPEG). */
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_cg_pg_flags", 0u, 0u, &cg_lo) == NAGI_PHX_OK &&
+               nagi_phx_check_m5_runtime(a, "get_cg_pg_flags", 1u, 0u, &cg_hi) == NAGI_PHX_OK &&
+               nagi_phx_check_m5_runtime(a, "get_cg_pg_flags", 2u, 0u, &pg_fl) == NAGI_PHX_OK &&
+               cg_lo == 0xB809930Du && cg_hi == 0x00000003u && pg_fl == 0x00000001u,
+               "CGPG_EXACT_LINUX_FLAGS_ZERO_VCN_JPEG");
+
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->strict_bar5_denials == 0u &&
+               h->strict_smn_denials == 0u,
+               "CGPG_START_OK_STRICT_BAR5_AND_SMN_ALLOWLIST");
+
+        /* Strict gfxoff_refcount == 1 invariance and ZERO premature AllowGfxOff during start! */
+        for (i = 0u; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_ALLOW_GFXOFF) {
+                saw_allow_during_start = true;
+            }
+        }
+        EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 1u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_ON &&
+               !saw_allow_during_start,
+               "CGPG_GFXOFF_REFCOUNT_1_INVARIANT_NO_PREMATURE_ALLOW");
+
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+               j.acquired_mask == ((1u << NAGI_PHX_STEP_COUNT) - 1u) &&
+               j.last_substage_step == (int32_t)NAGI_PHX_STEP_SDMA &&
+               j.last_substage_mask == 0x1Fu,
+               "CGPG_JOURNAL_ALL_5_SUBSTAGES_ACQUIRED");
+
+        /* Verify exact forward activation order: SOC21 -> GMC -> IH -> GC_CG -> GC_PG. */
+        EXPECT(h->cg_pg_order_count == 5u &&
+               h->cg_pg_order_log[0] == M5_EV_SOC21_CG &&
+               h->cg_pg_order_log[1] == M5_EV_GMC_CG &&
+               h->cg_pg_order_log[2] == M5_EV_IH_CG &&
+               h->cg_pg_order_log[3] == M5_EV_GC_CG &&
+               h->cg_pg_order_log[4] == M5_EV_GC_PG,
+               "CGPG_EXACT_FORWARD_GATE_ORDER");
+
+        /* Verify every gated block's register bits actually flipped on GATE. */
+        EXPECT((h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] & 0xFFFFFFFFu) != 0xFFFFFFFFu &&
+               (h->regs[h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL] & 0x3u) == 0x3u &&
+               (h->regs[h->gc_base1 + REG_GC_RLC_PG_CNTL] & 0x1u) == 0x1u &&
+               h->regs[h->gc_base1 + REG_GC_RLC_PG_DELAY_3] == 0x1388u,
+               "CGPG_GC_CG_AND_PG_REGISTERS_GATED");
+        EXPECT((h->regs[h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG] & 0x000C0000u) == 0x000C0000u &&
+               (h->regs[h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1] & 0x000000C0u) == 0x000000C0u &&
+               h->regs[h->oss_base0 + REG_OSS_IH_CLK_CTRL] != 0xFFFFFFFFu &&
+               h->regs[h->hdp_base0 + REG_HDP_CLK_CNTL] != 0xFFFFFFFFu &&
+               h->regs[h->hdp_base0 + REG_HDP_MEM_POWER_CTRL] != 0u &&
+               h->pcie_bif0_cpm_val != 0u &&
+               h->pcie_bif0_cntl2_val != 0u &&
+               h->pcie_bif0_tx_pwr1_val != 0u,
+               "CGPG_MMHUB_ATHUB_IH_HDP_NBIO_SMN_GATED");
+
+        /* Verify bounded pre/post RLC snapshot logs and SMU metrics detail log. */
+        EXPECT(nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_OK &&
+               h->saw_cgpg_pre_log &&
+               h->saw_cgpg_post_log &&
+               h->saw_smu_metrics_detail_log &&
+               !h->saw_overlong_log,
+               "CGPG_RLC_SNAPSHOT_AND_SMU_METRICS_DETAIL_LOGS_OK");
+
+        /* Mirror phoenix_kmd.c:3012 post-start GFXOFF release (1 -> 0, zero underflow!). */
+        EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF,
+               "CGPG_POST_START_KMD_GFXOFF_RELEASE_NO_UNDERFLOW");
+
+        /* Stop directly from POWER_GFXOFF: wakes GC, then ungates PG->CG strictly BEFORE hw_fini! */
+        h->cg_pg_order_count = 0u;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->strict_bar5_denials == 0u &&
+               h->strict_smn_denials == 0u,
+               "CGPG_STOP_FROM_GFXOFF_OK");
+
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               check_reverse_disjoint_journal(&j) &&
+               j.unwind_order[0] == (uint32_t)NAGI_PHX_STEP_SDMA &&
+               j.unwind_order[1] == (uint32_t)NAGI_PHX_STEP_MES,
+               "CGPG_UNWIND_BEFORE_SDMA_HW_FINI");
+
+        EXPECT(h->cg_pg_order_count == 6u &&
+               h->cg_pg_order_log[0] == M5_EV_GC_PG &&
+               h->cg_pg_order_log[1] == M5_EV_GC_CG &&
+               h->cg_pg_order_log[2] == M5_EV_IH_CG &&
+               h->cg_pg_order_log[3] == M5_EV_GMC_CG &&
+               h->cg_pg_order_log[4] == M5_EV_SOC21_CG &&
+               h->cg_pg_order_log[5] == M5_EV_SDMA_FINI,
+               "CGPG_EXACT_REVERSE_UNGATE_ORDER_BEFORE_HW_FINI");
+
+        EXPECT((h->regs[h->gc_base1 + REG_GC_RLC_PG_CNTL] & 0x1u) == 0u &&
+               (h->regs[h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL] & 0x3u) == 0u &&
+               (h->regs[h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG] & 0x000C0000u) == 0u &&
+               (h->regs[h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1] & 0x000000C0u) == 0u &&
+               h->pcie_bif0_cpm_val == 0u &&
+               h->pcie_bif0_cntl2_val == 0u &&
+               h->pcie_bif0_tx_pwr1_val == 0u,
+               "CGPG_ALL_REGISTERS_UNGATED_ON_STOP");
+
+        EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK && st.gfxoff_refcount == 0u,
+               "CGPG_GFXOFF_REFCOUNT_ZERO_AFTER_STOP");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_ZERO_HOST_LEAKS");
+        free(h);
+    }
+
+    /* 2. Partial failure unwind inside STEP_CG_PG (PG denied after all 4 CG blocks succeeded). */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        NagiPhxStatus st;
+        int rc;
+
+        init_m5_host(h, &ops, 151u, 0u);
+        h->athub_base0 = athub_b[0];
+        h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] = 0xFFFFFFFFu;
+        h->regs[h->oss_base0 + REG_OSS_IH_CLK_CTRL] = 0xFFFFFFFFu;
+        h->regs[h->hdp_base0 + REG_HDP_CLK_CNTL] = 0xFFFFFFFFu;
+        h->deny_rlc_pg_cntl_write = true;
+        h->record_cg_pg_order = true;
+
+        make_m5_inventory(&inv, 0u);
+        add_ip_row(&inv, NAGI_PHX_HWID_ATHUB, NAGI_PHX_IP_VER(3, 0, 1), 3u, athub_b);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_PARTIAL_CREATE_OK");
+        h->self_adapter = a;
+        rc = nagi_phx_order_start(a);
+        EXPECT(rc == NAGI_PHX_ERR_ALLOWLIST, "CGPG_PARTIAL_PG_DENY_RETURNS_ALLOWLIST");
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.failed_step == (int32_t)NAGI_PHX_STEP_SDMA &&
+               j.last_substage_step == (int32_t)NAGI_PHX_STEP_SDMA &&
+               j.last_substage_mask == 0x0Fu &&
+               j.unwind_failed_mask == 0u &&
+               check_reverse_disjoint_journal(&j),
+               "CGPG_PARTIAL_FAIL_UNWINDS_ALL_4_CG_AND_PRIOR_STEPS");
+
+        /* Forward: SOC21, GMC, IH, GC_CG -> partial unwind: GC_CG, IH, GMC, SOC21 -> SDMA_FINI. */
+        EXPECT(h->cg_pg_order_count == 8u &&
+               h->cg_pg_order_log[0] == M5_EV_SOC21_CG &&
+               h->cg_pg_order_log[1] == M5_EV_GMC_CG &&
+               h->cg_pg_order_log[2] == M5_EV_IH_CG &&
+               h->cg_pg_order_log[3] == M5_EV_GC_CG &&
+               h->cg_pg_order_log[4] == M5_EV_IH_CG &&
+               h->cg_pg_order_log[5] == M5_EV_GMC_CG &&
+               h->cg_pg_order_log[6] == M5_EV_SOC21_CG &&
+               h->cg_pg_order_log[7] == M5_EV_SDMA_FINI,
+               "CGPG_PARTIAL_EXACT_REVERSE_UNGATE_BEFORE_SDMA_FINI");
+
+        EXPECT((h->regs[h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL] & 0x3u) == 0u &&
+               (h->regs[h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG] & 0x000C0000u) == 0u &&
+               (h->regs[h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1] & 0x000000C0u) == 0u &&
+               h->pcie_bif0_cpm_val == 0u &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u,
+               "CGPG_PARTIAL_CLEAN_STATE_AND_REFCOUNT_ZERO");
+
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_PARTIAL_ZERO_HOST_LEAKS");
+        free(h);
+    }
+
+    /* 3. ATHUB row with base_count == 0 must NOT fault or touch BAR5 offset 0x00D7. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        static const uint32_t zero_b[1] = { 0u };
+
+        init_m5_host(h, &ops, 152u, 0u);
+        make_m5_inventory(&inv, 0u);
+        add_ip_row(&inv, NAGI_PHX_HWID_ATHUB, NAGI_PHX_IP_VER(3, 0, 1), 0u, zero_b);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_ATHUB_ZERO_BASE_CREATE_OK");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->athub_zero_base_accesses == 0u &&
+               nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->athub_zero_base_accesses == 0u,
+               "CGPG_ATHUB_ZERO_BASE_SAFE_NO_00D7_ACCESS");
+
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_ATHUB_ZERO_BASE_ZERO_LEAKS");
+        free(h);
+    }
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -4749,6 +5317,7 @@ int main(void)
     test_m5_wave1_submit_elision_and_smu_clocks();
     test_m5_wave3c_runtime_gfxoff();
     test_m5_wave3d_smu_unlock_auto_dpm();
+    test_m5_phoenix_cg_pg_parity();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

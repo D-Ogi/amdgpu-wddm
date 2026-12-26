@@ -38,6 +38,13 @@
 #define NAGI_PHX_MAX_VM_FAULTS   32u
 #define NAGI_PHX_RLC_AUTOLOAD_BYTES 4096u
 
+/* Internal CG/PG acquire journal bitmask (stored in NagiPhxAdapter.cg_pg_substage_mask). */
+#define NAGI_PHX_SUBSTAGE_CG_SOC21 (1u << 0)
+#define NAGI_PHX_SUBSTAGE_CG_GMC   (1u << 1)
+#define NAGI_PHX_SUBSTAGE_CG_IH    (1u << 2)
+#define NAGI_PHX_SUBSTAGE_CG_GFX   (1u << 3)
+#define NAGI_PHX_SUBSTAGE_PG_GFX   (1u << 4)
+
 typedef struct NagiPhxRingIrqState {
     uint32_t irq_epoch;
     uint32_t irq_count;
@@ -171,6 +178,8 @@ struct NagiPhxAdapter {
     uint32_t               trap_count;
     char                   last_trap_symbol[NAGI_PHX_TRAP_NAME_MAX];
     uint32_t               nbio_substage_mask;
+    uint32_t               cg_pg_substage_mask;
+    uint32_t               smu_metrics_log_count;
 
     /* Per-adapter counters and pools (zero cross-adapter globals). */
     uint32_t               active_allocs;
@@ -183,6 +192,7 @@ struct NagiPhxAdapter {
     uint32_t               vm_inv_eng_used[AMDGPU_MAX_VMHUBS];
     uint32_t               pool_lock;
     uint32_t               gfxoff_busy;
+    uint64_t               gfxoff_owner_tid;
     uint32_t               works_lock;
     bool                   works_draining;
     uint32_t               works_submitting;
@@ -342,6 +352,7 @@ static inline bool nagi_phx_hw_access_lost(const NagiPhxAdapter *a)
 /* Reviewed unwind scope brackets (PASSIVE_LEVEL thread-scoped, zero scope_syms dependency). */
 static inline void nagi_phx_gfxoff_lock(NagiPhxAdapter *a)
 {
+    uint64_t tid = a->ops.current_thread_id ? a->ops.current_thread_id() : 0ULL;
     uint32_t expected = 0u;
     while (!__atomic_compare_exchange_n(&a->gfxoff_busy, &expected, 1u,
                                         false, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
@@ -352,10 +363,12 @@ static inline void nagi_phx_gfxoff_lock(NagiPhxAdapter *a)
             __asm__ __volatile__("pause" : : : "memory");
         }
     }
+    __atomic_store_n(&a->gfxoff_owner_tid, tid, __ATOMIC_RELEASE);
 }
 
 static inline void nagi_phx_gfxoff_unlock(NagiPhxAdapter *a)
 {
+    __atomic_store_n(&a->gfxoff_owner_tid, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
 }
 

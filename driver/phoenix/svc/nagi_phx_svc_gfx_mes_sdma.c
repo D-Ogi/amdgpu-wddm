@@ -74,6 +74,8 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
 {
     int rc = NAGI_PHX_OK;
     uint32_t before_traps;
+    uint64_t cur_tid;
+    bool already_owned;
     if (!a) {
         return NAGI_PHX_ERR_INVALID;
     }
@@ -89,13 +91,14 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
         return rc;
     }
     /* PASSIVE-level serialization across concurrent GFXOFF consumers (never holds spinlock across SMU).
-     * Uses stack-local trap_count snapshot and return value so concurrent callers never race on last_error. */
-    while (__atomic_exchange_n(&a->gfxoff_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
-        if (a->ops.sleep_ms) {
-            a->ops.sleep_ms(a->ops.ctx, 1u);
-        } else {
-            __asm__ __volatile__("pause" : : : "memory");
-        }
+     * Uses stack-local trap_count snapshot and return value so concurrent callers never race on last_error.
+     * Re-entrant only on the thread that already holds gfxoff_busy (e.g., unwind_acquired_once_impl
+     * invoking gfx_v11_0_set_powergating_state(UNGATE) which calls amdgpu_gfx_off_ctrl(false)). */
+    cur_tid = a->ops.current_thread_id ? a->ops.current_thread_id() : 0ULL;
+    already_owned = (cur_tid != 0ULL &&
+                     __atomic_load_n(&a->gfxoff_owner_tid, __ATOMIC_ACQUIRE) == cur_tid);
+    if (!already_owned) {
+        nagi_phx_gfxoff_lock(a);
     }
     /* ADR 0022: enforce zero-MMIO fence when unstarted (unless STEP_SMU
      * already completed an observed DisallowGfxOff during live bring-up), or in D3/HIBERNATE/
@@ -104,7 +107,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
         (nagi_phx_get_power_state(a) != NAGI_PHX_GFX_POWER_ON &&
          nagi_phx_get_power_state(a) != NAGI_PHX_GFX_POWER_GFXOFF)) {
         a->pci_dev.gfxoff_ctrl_err = NAGI_PHX_ERR_NOT_READY;
-        __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+        if (!already_owned) {
+            nagi_phx_gfxoff_unlock(a);
+        }
         return NAGI_PHX_ERR_NOT_READY;
     }
     before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
@@ -119,7 +124,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
             if (rc != 0) {
                 a->pci_dev.gfxoff_ctrl_err = rc;
                 __atomic_store_n(&a->last_error, rc, __ATOMIC_RELEASE);
-                __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+                if (!already_owned) {
+                    nagi_phx_gfxoff_unlock(a);
+                }
                 return rc;
             }
             a->smu_gfxoff_disallowed = true;
@@ -133,7 +140,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
     } else {
         if (a->gfxoff_refcount == 0u) {
             a->pci_dev.gfxoff_ctrl_err = NAGI_PHX_ERR_INVALID;
-            __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+            if (!already_owned) {
+                nagi_phx_gfxoff_unlock(a);
+            }
             return nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_INVALID);
         }
         if (a->gfxoff_refcount == 1u) {
@@ -161,7 +170,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
                 }
                 a->pci_dev.gfxoff_ctrl_err = rc;
                 __atomic_store_n(&a->last_error, rc, __ATOMIC_RELEASE);
-                __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+                if (!already_owned) {
+                    nagi_phx_gfxoff_unlock(a);
+                }
                 return rc; /* Keep gfxoff_refcount == 1 so caller can retry without underflow! */
             }
             a->gfxoff_refcount = 0u;
@@ -172,7 +183,9 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
         rc = NAGI_PHX_OK;
     }
     a->pci_dev.gfxoff_ctrl_err = 0;
-    __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
+    if (!already_owned) {
+        nagi_phx_gfxoff_unlock(a);
+    }
     return rc;
 }
 
@@ -475,14 +488,17 @@ void amdgpu_gfx_rlc_enter_safe_mode(struct amdgpu_device *adev, int xcc_id)
         }
         return;
     }
-    adev->gfx.rlc.funcs->set_safe_mode(adev, xcc_id);
-    if ((adev->pdev && adev->pdev->rlc_safe_mode_err != 0) ||
-        (a && __atomic_load_n(&a->trapped, __ATOMIC_ACQUIRE))) {
-        adev->gfx.rlc.in_safe_mode[xcc_id] = false;
-        if (adev->pdev && adev->pdev->rlc_safe_mode_err == 0) {
-            adev->pdev->rlc_safe_mode_err = -ETIMEDOUT;
+    {
+        uint32_t before_traps = a ? __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) : 0u;
+        adev->gfx.rlc.funcs->set_safe_mode(adev, xcc_id);
+        if ((adev->pdev && adev->pdev->rlc_safe_mode_err != 0) ||
+            (a && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps)) {
+            adev->gfx.rlc.in_safe_mode[xcc_id] = false;
+            if (adev->pdev && adev->pdev->rlc_safe_mode_err == 0) {
+                adev->pdev->rlc_safe_mode_err = -ETIMEDOUT;
+            }
+            return;
         }
-        return;
     }
     adev->gfx.rlc.in_safe_mode[xcc_id] = true;
 }

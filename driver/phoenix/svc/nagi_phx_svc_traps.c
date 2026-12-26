@@ -1239,6 +1239,17 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         adapter->adev.gfx.config.max_shader_engines = arg0;
         rc = nagi_phx_gfx_validate_topology(&adapter->adev);
         adapter->adev.gfx.config.max_shader_engines = saved_se;
+    } else if (nagi_phx_strcmp(case_name, "get_cg_pg_flags") == 0) {
+        if (out_val) {
+            if (arg0 == 0u) {
+                *out_val = (uint32_t)(adapter->adev.cg_flags & 0xFFFFFFFFULL);
+            } else if (arg0 == 1u) {
+                *out_val = (uint32_t)(adapter->adev.cg_flags >> 32);
+            } else {
+                *out_val = (uint32_t)adapter->adev.pg_flags;
+            }
+        }
+        rc = NAGI_PHX_OK;
     } else if (nagi_phx_strcmp(case_name, "test_ring_reset_zeros_wptr_wb") == 0) {
         /* m5r7: verify amdgpu_ring_reset_helper_end zeroes 64-bit wptr_cpu_addr + rptr_cpu_addr + ring->wptr. */
         struct amdgpu_ring *ring = (arg0 == NAGI_PHX_QUEUE_COMPUTE) ? &adapter->adev.gfx.compute_ring[0] :

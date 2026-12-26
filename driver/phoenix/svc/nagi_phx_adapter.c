@@ -1119,7 +1119,24 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
     adev->gfx.config.sc_earlyz_tile_fifo_size = 0x300u;
     /* do NOT mask live regGB_ADDR_CONFIG == 0 with a hardcoded fallback in M5 mode! */
     adev->gfx.config.gb_addr_config = inv->enable_m5_runtime ? 0u : 0x00000242u;
-    adev->cg_flags = AMD_CG_SUPPORT_GFX_CGCG | AMD_CG_SUPPORT_GFX_MGCG;
+    /* Linux v7.3 soc21.c:618-637 (GC 11.0.1 / Phoenix) for initialized IP blocks;
+     * VCN/JPEG CG/PG flags are omitted because VCN/JPEG blocks are not initialized. */
+    adev->cg_flags = AMD_CG_SUPPORT_GFX_CGCG |
+                     AMD_CG_SUPPORT_GFX_CGLS |
+                     AMD_CG_SUPPORT_GFX_MGCG |
+                     AMD_CG_SUPPORT_GFX_FGCG |
+                     AMD_CG_SUPPORT_REPEATER_FGCG |
+                     AMD_CG_SUPPORT_GFX_PERF_CLK |
+                     AMD_CG_SUPPORT_MC_MGCG |
+                     AMD_CG_SUPPORT_MC_LS |
+                     AMD_CG_SUPPORT_HDP_MGCG |
+                     AMD_CG_SUPPORT_HDP_LS |
+                     AMD_CG_SUPPORT_ATHUB_MGCG |
+                     AMD_CG_SUPPORT_ATHUB_LS |
+                     AMD_CG_SUPPORT_IH_CG |
+                     AMD_CG_SUPPORT_BIF_MGCG |
+                     AMD_CG_SUPPORT_BIF_LS;
+    adev->pg_flags = AMD_PG_SUPPORT_GFX_PG;
     a->chip_family = 148u; /* AMDGPU_FAMILY_PHX (GC 11.0.1) */
     a->external_rev_id = 0u; /* Populated from live NBIO 7.7 strap in STEP_NBIO */
     adev->gfx.config.gb_addr_config_fields.num_pipes = 4u;
@@ -1150,6 +1167,11 @@ int nagi_phx_adapter_create(const NagiPhxInventory *inv,
         }
         hwip = map_hwid_to_hwip(row->hw_id);
         if (hwip < 0 || hwip >= MAX_HWIP) {
+            continue;
+        }
+        /* Guard optional ATHUB_HWIP: require a non-zero base[0] so athub_v3_0_set_clockgating
+         * never accesses BAR5 base 0 when an ATHUB discovery row lacks bases. */
+        if (hwip == ATHUB_HWIP && (row->base_count == 0u || row->bases[0] == 0u)) {
             continue;
         }
         adev->ip_versions[hwip][0] = row->version;
