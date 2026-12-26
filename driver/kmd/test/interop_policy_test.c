@@ -322,6 +322,20 @@ int main(void)
     CHECK(end_marker_in_use(0u, 0) == 1u && end_marker_in_use(0u, 1) == 0x20000001u);
     CHECK(end_marker_in_use(0x20000000u, 1) == 0x20000001u && end_marker_in_use(42u, 1) == 0x2000002Au);
     CHECK(end_marker_in_use(42u, 0) == 42u && end_marker_is_use(42u) && !end_marker_is_use(0x20000000u));
+    // A close that stops after its first write must be found by the next start, whatever value the marker had. The
+    // driver never stores 0, but the store admits it.
+    for (a = 0; a < 5; a++) {
+        static const unsigned int values[5] = { 0u, 1u, 42u, 0x20000001u, 0x2000002Au };
+        struct end_marker_facts death = { 1, 0, 0, 0, 0, 0 };
+        struct end_marker_plan first, next;
+        death.value = values[a];
+        end_marker_start(&death, &first);
+        CHECK(first.died && first.close && (first.store ? first.value : death.value) != 0x20000000u);
+        if (first.store) death.value = first.value;
+        death.starts_confirmed = 1;
+        end_marker_start(&death, &next);
+        CHECK(next.died && next.close);
+    }
 
     // Named cases. Nothing set: the new default is on, both.
     memset(&r, 0, sizeof(r));

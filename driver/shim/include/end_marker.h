@@ -73,7 +73,7 @@ static __inline void end_marker_start(const struct end_marker_facts *f, struct e
 	p->close = p->died && (before || !f->starts_confirmed || f->against);
 	p->unclean = p->died || (before && !after_clean_boot);
 	/* A death that closes the part goes to the disk too, for the start that finds a close which stopped half-way. */
-	p->value = p->close ? f->value | END_MARKER_UNCLEAN : END_MARKER_UNCLEAN;
+	p->value = p->close ? end_marker_in_use(f->value, 1) : END_MARKER_UNCLEAN;
 	p->store = p->unclean && p->value != f->value;
 	p->remove = p->close || (f->present && !p->unclean);
 }

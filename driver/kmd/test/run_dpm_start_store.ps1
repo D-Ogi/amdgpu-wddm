@@ -8,7 +8,8 @@
 #  -Mutation confirmation-ignored  a start that nobody confirmed does not close the clock.
 #  -Mutation curve-ignored         a death with a stored voltage curve does not close the clock.
 #  -Mutation restart-forgets       a driver restart makes the boot before it a clean one.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-start-store",[ValidateSet('','marker-ignored','raise-forgets','lower-forgets','confirmation-ignored','curve-ignored','restart-forgets')][string]$Mutation='')
+#  -Mutation curve-closes          a stored curve that is not valid closes the settings of a start that needs no curve.
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-start-store",[ValidateSet('','marker-ignored','raise-forgets','lower-forgets','confirmation-ignored','curve-ignored','restart-forgets','curve-closes')][string]$Mutation='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
@@ -26,6 +27,7 @@ $dpm=Use-Mutation $dpm 'lower-forgets' 'return S->Decision.marker.unclean ? Guar
 $dpm=Use-Mutation $dpm 'confirmation-ignored' 'R->starts_confirmed = Device->StartsConfirmed;' 'R->starts_confirmed = 1;'
 $dpm=Use-Mutation $dpm 'curve-ignored' 'R->own_curve = R->session_present && DpmCurveStored();' 'R->own_curve = 0; (void)DpmCurveStored;'
 $dpm=Use-Mutation $dpm 'restart-forgets' 'R->boot_confirmed = GuardBootConfirmed();' 'R->boot_confirmed = 0; (void)GuardBootConfirmed;'
+$dpm=Use-Mutation $dpm 'curve-closes' 'if (!DriverStateAbsent(g_CurveSetting[i])) return TRUE;' 'if (!DriverStateAbsent(g_CurveSetting[i])) { unsigned int mv; return QueryPresent(g_CurveSetting[i], &mv); }'
 
 function Get-Part([string]$Start,[string]$End){
     $at=$dpm.IndexOf($Start)

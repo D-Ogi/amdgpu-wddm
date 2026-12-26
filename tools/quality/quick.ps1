@@ -1251,6 +1251,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-start-store-confirmation-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','confirmation-ignored');Fails=$true}
   @{n='dpm-start-store-curve-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','curve-ignored');Fails=$true}
   @{n='dpm-start-store-restart-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','restart-forgets');Fails=$true}
+  @{n='dpm-start-store-curve-closes';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','curve-closes');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}
   @{n='gfx-pipeline';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly')}
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}

@@ -427,9 +427,9 @@ static void DpmReadCurve(BC250_DPM_STATE* S, struct bc250_clock_curve* Curve, BO
 
 static BOOLEAN DpmCurveStored(void)
 {
-    unsigned int i, mv;
+    unsigned int i;
     for (i = 0; i < BC250_CURVE_POINTS; i++)
-        if (QueryPresent(g_CurveSetting[i], &mv)) return TRUE;
+        if (!DriverStateAbsent(g_CurveSetting[i])) return TRUE;
     return FALSE;
 }
 

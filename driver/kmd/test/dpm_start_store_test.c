@@ -37,6 +37,9 @@ static unsigned checks, failures;
 /* The state store. The writes From..Until fail, counted from 1. Applies: the value changes all the same, as when only
  * the flush to the disk fails. A power cut is a fault that the driver does not see: success, and nothing applies. */
 static struct { const WCHAR *Name; ULONG Value; } disk[16];
+/* A stored value that its rule refuses. A read of it closes the whole DPM group, as DriverStateNumber does. */
+static const WCHAR *not_valid;
+static BOOLEAN group_closed;
 static struct { ULONG Count, From, Until; BOOLEAN Applies; NTSTATUS Status; } fault;
 static BOOLEAN boot_confirmed;
 
@@ -78,9 +81,14 @@ static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
     const int i = Find(name);
 
     if (i < 0) return STATUS_OBJECT_NAME_NOT_FOUND;
+    if (not_valid != NULL && wcscmp(name, not_valid) == 0) {
+        group_closed = TRUE;
+        return STATUS_DATA_ERROR;
+    }
     *value = disk[i].Value;
     return STATUS_SUCCESS;
 }
+static BOOLEAN DriverStateAbsent(const WCHAR *name) { return Find(name) < 0; }
 
 #include "dpm-start-store.inc"
 #include "end_history.h"
@@ -95,6 +103,8 @@ static void Fresh(void)
 {
     memset(disk, 0, sizeof(disk));
     memset(&fault, 0, sizeof(fault));
+    not_valid = NULL;
+    group_closed = FALSE;
     Set(DPM_SETTING_MODE, BC250_DPM_MODE_DPM);
     Set(DPM_SETTING_CONFIRMED, bc250_dpm_encode(BC250_DPM_DEFAULT_MAX_MHZ));
 }
@@ -165,6 +175,17 @@ static void TestWhatIsNotHistory(void)
     CHECK(BOOT());
     Raise();
     CHECK(!BOOT() && ClosedUnclean() && Value(g_CurveSetting[BC250_CURVE_POINTS - 1]) == 950);
+    /* A stored curve that is not valid must not close the settings of a start that reads no curve for itself. */
+    for (n = BC250_DPM_MODE_FIXED; n <= BC250_DPM_MODE_PASSIVE; n++) {
+        if (n == BC250_DPM_MODE_DPM) continue;
+        Fresh();
+        CHECK(BOOT());
+        Raise();
+        Set(DPM_SETTING_MODE, n);
+        Set(g_CurveSetting[2], 1);
+        not_valid = g_CurveSetting[2];
+        CHECK(!BOOT() && !group_closed && device.Dpm.Decision.mode == n && Find(DPM_SETTING_SESSION) < 0);
+    }
     /* A ceiling that nobody confirmed. */
     Fresh();
     Set(DPM_SETTING_MAX, 1800);
