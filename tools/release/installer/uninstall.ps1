@@ -59,12 +59,14 @@ $lab = @(Get-LabInstallPaths)
 if ($lab.Count -and -not $Force) { Write-Fail "a development-lab installation ($($lab -join ', ')) is present: this uninstaller does not change a lab machine (-Force removes the release anyway)"; exit 2 }
 if ($lab.Count) { Write-Warn2 "a development-lab installation ($($lab -join ', ')) is present; -Force given: the release is removed, those folders stay" }
 # Inventory must succeed before the first change. A failed read is not an empty driver store.
-try { $pkgs = @(Get-OurDriverPackages) }
+try { $pkgRows = @(Get-OurDriverPackageList); $pkgs = @($pkgRows | ForEach-Object { $_.published }) }
 catch { Write-Fail "Driver-store inventory could not be read. No removal was started: $($_.Exception.Message)"; exit 6 }
 # Whose driver does the card use now (driver-owner.ps1)? Another program can ship its own build of this driver under
-# our service name. Then its driver keeps working: the parts that both builds use stay.
+# our service name. Then its driver keeps working: the parts that both builds use stay. Ours is what is in a folder that
+# this run removes.
+$ourFolders = @(@($root) + @($pkgRows | ForEach-Object { $_.folder }) | Where-Object { $_ })
 $owners = @(Read-DisplayDriverOwners)
-$scope = Get-DriverRemovalScope -Owners $owners -ServiceImage (Read-DriverServiceImage)
+$scope = Get-DriverRemovalScope -Owners $owners -Service (Read-DriverServiceImage) -OurFolders $ourFolders
 if (-not $scope.ok) { Write-Fail "It is not known whose driver the graphics card uses. No removal was started: $($scope.detail)"; exit 6 }
 $keepShared = ($scope.shared -eq 'keep')
 if ($keepShared) { Write-Warn2 "$($scope.detail). That driver stays, with its service, the driver settings in the registry and the interrupt setting of the DisplayPort audio." }
@@ -94,8 +96,8 @@ Write-Step 'TheRock Python environments'
 $rocmRemoval = @(Invoke-RocmVenvDetach -Payload (Join-Path $root 'tools\hip\rocm'))
 Assert-RocmVenvRemovalComplete $rocmRemoval
 $removalDevice=$null
-if($scope.foreign) {
-    Write-Info 'the graphics card does not use our driver package: it is not stopped, and no driver state is archived'
+if($scope.card_stays) {
+    Write-Info 'the graphics card does not use the driver package of this release: it is not stopped, and no driver state is archived'
 } elseif($pkgs.Count -or ($state -and $state.driver_state_removal)) {
     $isRecovered=(-not $state) -or ([string]$state.phase -eq 'recovered-for-uninstall' -and
         (-not $state.PSObject.Properties['driver_state_removal'] -or -not $state.driver_state_removal -or [string]$state.driver_state_removal.phase -ne 'archived'))
@@ -154,7 +156,7 @@ if($scope.foreign) {
 # here asks the user to type YES for what they started. -Yes stays accepted, so every script written for the older
 # uninstaller keeps working, and the refusals that protect a machine (a development-lab installation above, an
 # unreadable driver store) are unchanged: those are not confirmations.
-if ($scope.foreign) { Write-Info 'removing amdgpu-wddm. The graphics card keeps the driver that it uses now' }
+if ($scope.card_stays) { Write-Info 'removing amdgpu-wddm. The graphics card keeps the driver that it uses now' }
 else { Write-Info 'removing the amdgpu-wddm driver and returning the GPU to Microsoft Basic Display Adapter' }
 # Restore runs before removing any release files. Failure aborts removal and keeps the recovery tools. The default
 # is to keep the Windows settings our optional tuning applied, and -RestoreSystemTuning restores them; neither is a
@@ -340,8 +342,8 @@ if ($keepShared) {
 # is left pointing at a DLL that is gone. The category key itself stays while another encoder of the machine is in it,
 # and MediaFoundation\Transforms is Windows' own. A release that never registered the encoder has nothing here.
 $mftKeys = @(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey)
-$mftForeign = Test-MftRegistrationForeign -ClassesKey $script:ClassesKey -InstallRoot $root -PackageForeign $keepShared
-if ($mftForeign) { Write-Info 'the H.264 encoder MFT registration names the DLL of another driver package: kept' }
+$mftForeign = Test-MftRegistrationForeign -ClassesKey $script:ClassesKey -OurFolders $ourFolders
+if ($mftForeign) { Write-Info 'the H.264 encoder MFT registration names the DLL of another program: kept' }
 else {
     Invoke-Change "remove the H.264 encoder MFT registration ($(if ($mftKeys.Count) { $mftKeys -join ', ' } else { 'no key of ours present' }))" {
         [void](Remove-MftRegistration -ClassesKey $script:ClassesKey)
@@ -359,7 +361,7 @@ if (-not $pkgs.Count) { Write-Info 'no bc250kmd driver package in the driver sto
 $packageRestart = $false
 foreach ($p in $pkgs) {
     try {
-        $deleteResult = Invoke-Change "pnputil /delete-driver $p /uninstall /force$(if (-not $scope.foreign) { ' (the GPU falls back to Microsoft Basic Display Adapter)' })" {
+        $deleteResult = Invoke-Change "pnputil /delete-driver $p /uninstall /force$(if (-not $scope.card_stays) { ' (the GPU falls back to Microsoft Basic Display Adapter)' })" {
             $n = Invoke-Native pnputil.exe @('/delete-driver', $p, '/uninstall', '/force')
             Write-Log $n.text
             if ($n.code -ne 0 -and $n.code -ne 3010) { throw "pnputil /delete-driver $p exit $($n.code): $($n.text)" }
@@ -627,7 +629,7 @@ if ($left.Count) { Write-Warn2 "$($left.Count) item(s) above are marked LEFT. A 
 else { Write-Info 'nothing of this release is left, apart from the items marked kept' }
 Write-Host ''
 Write-Host "Uninstall complete. Restart the computer to finish. Log: $($script:LogPath)" -ForegroundColor Green
-if (-not $scope.foreign) { Write-Host 'Until the restart, some Windows 11 apps (the command bar of File Explorer, Task Manager) can ignore mouse clicks: the GPU changed to Microsoft Basic Display Adapter under the running desktop.' -ForegroundColor Yellow }
+if (-not $scope.card_stays) { Write-Host 'Until the restart, some Windows 11 apps (the command bar of File Explorer, Task Manager) can ignore mouse clicks: the GPU changed to Microsoft Basic Display Adapter under the running desktop.' -ForegroundColor Yellow }
 # A normal, planned restart (common.ps1, Request-PlannedRestart): programs are asked to close and may keep unsaved
 # work. It starts by itself after a visible countdown, as the installer's does: Enter starts it
 # at once, any other key puts it off, and nothing has to be pressed. -NoReboot skips it for a script.

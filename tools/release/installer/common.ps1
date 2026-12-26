@@ -3125,7 +3125,8 @@ function Read-DriverStorePackages {
     }
     return @(Get-WindowsDriver -Online -ErrorAction Stop)
 }
-# One row per package of ours: published oem INF name and DriverVer version. An unreadable inventory throws.
+# One row per package of ours: published oem INF name, DriverVer version and driver store folder. An unreadable
+# inventory throws.
 function Get-OurDriverPackageList {
     return @(Get-OurDriverPackageRows -Packages @(Read-DriverStorePackages))
 }
@@ -3140,7 +3141,7 @@ function Get-OurDriverPackageRows {
         $published = [string]$p.Driver
         if ($published -notmatch '\Aoem[0-9]+\.inf\z') { throw 'Driver-store inventory has an invalid published INF name for our driver' }
         # The INF name alone is not enough: another program can ship its own build under it (driver-owner.ps1).
-        if (-not $p.ProviderName) { throw "Driver-store inventory has no provider for $published" }
+        if (-not ([string]$p.ProviderName).Trim()) { throw "Driver-store inventory has no provider for $published" }
         if (-not (Test-OurDriverInf ([string]$p.OriginalFileName) ([string]$p.ProviderName))) { continue }
         if ($seen.ContainsKey($published)) { throw "Driver-store inventory repeats $published" }
         $seen[$published] = $true
@@ -3154,7 +3155,9 @@ function Get-OurDriverPackageRows {
             $candidate = "$($Matches[2])/$($Matches[3])/$($Matches[1])"
             try { [void](ConvertTo-DriverDate $candidate); $date = $candidate } catch { }
         }
-        $r += [pscustomobject]@{ published = $published.ToLowerInvariant(); version = $version; date = $date }
+        # DISM gives the full path of the INF in the driver store. Without it the folder is empty: no file counts as ours.
+        $r += [pscustomobject]@{ published = $published.ToLowerInvariant(); version = $version; date = $date
+            folder = (([string]$p.OriginalFileName) -replace '[\\/]?[^\\/]*\z', '') }
     }
     return $r
 }
@@ -3582,8 +3585,8 @@ function Get-ReleaseFootprint {
         # folder, if present, is neither a load source nor owned by this install.
         & $probe 'GPU firmware' { @{ present = $false; detail = 'removed with the driver package; legacy firmware folder was not owned' } }
     } else {
-        $fwKept = [bool]($State -and $State.firmware_dir_existed)
-        & $probe 'GPU firmware' { $p = (Test-Path -LiteralPath $script:FirmwareInstallDir); @{ present = $p; detail = "$($script:FirmwareInstallDir)$(if (-not $p) { ' is gone' } elseif ($fwKept) { ' is there, and it was there before the install' } else { ' is there' })" } } $fwKept
+        $fwExisted = [bool]($State -and $State.firmware_dir_existed)
+        & $probe 'GPU firmware' { $p = (Test-Path -LiteralPath $script:FirmwareInstallDir); @{ present = $p; detail = "$($script:FirmwareInstallDir)$(if (-not $p) { ' is gone' } elseif ($fwExisted) { ' is there, and it was there before the install' } else { ' is there' })" } } ($KeepShared -or $fwExisted)
     }
     & $probe 'control application data' { $d = Join-Path (Split-Path $script:StateDir) 'control'; $p = (Test-Path -LiteralPath $d); @{ present = $p; detail = "$d$(if ($p) { ' is there (the tester''s setting backups and action log)' } else { ' is gone' })" } } $true
     foreach ($name in 'system-tuning','system-tuning-recovery') {
@@ -4112,11 +4115,12 @@ function Save-ContinuationClosure {
 # The command line path starts Windows PowerShell directly, never cmd.exe: a folder name with &, ^, %, ( or ) cannot
 # split the command, because no command interpreter reads it. The argument contract (RunOnce, docs/gui/
 # interfaces-setup.md section 1): powershell.exe -NoProfile -ExecutionPolicy Bypass -File <dir>\installer\install.ps1
-# -HoldWindow [-Verify [-LogonContinuation]], each part quoted by Format-CommandLine and read back by CommandLineToArgvW.
+# -HoldWindow [-Verify] [-LogonContinuation], each part quoted by Format-CommandLine and read back by CommandLineToArgvW.
 # -HoldWindow keeps the console open at the end, as the pause of install.cmd and verify.cmd does. -LogonContinuation tells
-# the verification that the installer's own RunOnce entry started it, not a person (BD-359, Get-VerifyOutcome).
+# the run that the installer's own RunOnce entry started it, not a person (BD-359, Get-VerifyOutcome and
+# Get-DriverOwnerCheck).
 # -LegacyInstallRoot: the install root holds the engine of a legacy release (after a legacy rollback), which does
-# not know -LogonContinuation, so its verify command has no -LogonContinuation.
+# not know -LogonContinuation, so its verify command has no -LogonContinuation. The closure always holds this engine.
 function Get-ContinuationCommand {
     param([ValidateSet('continue', 'verify')][string]$Kind, [string]$Closure, [string]$InstallRoot, [bool]$Gui, [bool]$LegacyInstallRoot)
     if ($Gui -and $Closure -and (Test-Path -LiteralPath (Join-Path $Closure $script:SetupExeName))) {
@@ -4128,7 +4132,7 @@ function Get-ContinuationCommand {
         $marker = $(if ($LegacyInstallRoot) { @() } else { @('-LogonContinuation') })
         return [pscustomobject]@{ exe = $ps; arguments = @($common + @((Join-Path $InstallRoot 'installer\install.ps1'), '-HoldWindow', '-Verify') + $marker) }
     }
-    return [pscustomobject]@{ exe = $ps; arguments = @($common + @((Join-Path $Closure 'installer\install.ps1'), '-HoldWindow')) }
+    return [pscustomobject]@{ exe = $ps; arguments = @($common + @((Join-Path $Closure 'installer\install.ps1'), '-HoldWindow', '-LogonContinuation')) }
 }
 function Read-RepairSetIndex {
     $p = Join-Path (Get-PackagesDir) 'index.json'

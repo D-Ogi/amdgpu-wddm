@@ -18,6 +18,9 @@
     {"name": "our service without a package name", "reading": {"error": null, "published": "", "original": "", "provider": "", "service": "bc250kmd"}, "want": "unknown"},
     {"name": "our service with a package of Windows", "reading": {"error": null, "published": "display.inf", "original": "", "provider": "Microsoft", "service": "bc250kmd"}, "want": "unknown"},
     {"name": "a package without its original name", "reading": {"error": null, "published": "oem11.inf", "original": "", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "unknown"},
-    {"name": "a package without a provider", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "", "service": "bc250kmd"}, "want": "unknown"}
+    {"name": "a package without a provider", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "a package with a provider of spaces", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "  ", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "an INF name that no file can have", "reading": {"error": null, "published": "oem12.inf", "original": "a|b<c>.inf", "provider": "Other Program", "service": "bc250kmd"}, "want": "foreign"},
+    {"name": "our INF name with a space at the end", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf ", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "ours"}
   ]
 }

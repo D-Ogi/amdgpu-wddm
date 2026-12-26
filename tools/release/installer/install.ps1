@@ -39,9 +39,12 @@ param(
     [string]$DeadlineUtc,                   # ISO 8601 UTC: stop at the first stop point after this time (interfaces-setup.md 10)
     [switch]$HoldWindow,                    # the RunOnce continuation: keep the console open at the end (no install.cmd pause)
     [switch]$Verify,
-    # The installer's own RunOnce entry started this run at a logon, not a person (BD-359): a verification runs its
-    # checks once more before the verdict and records only a pass (Get-VerifyOutcome). Nothing else reads it.
+    # The installer's own RunOnce entry started this run at a logon, not a person. A verification runs its checks once
+    # more before the verdict and records only a pass (BD-359, Get-VerifyOutcome). An installation replaces a driver of
+    # another program only when it is the one from the start of the installation (Get-DriverOwnerCheck).
     [switch]$LogonContinuation,
+    # The setup window: the driver package that the person saw on the plan screen (driver_owner of the decision event).
+    [ValidatePattern('\A([0-9a-f]{64})?\z')][string]$SeenDriverOwner = '',
     [switch]$Force,                         # install even over a development-lab installation (not supported)
     [switch]$NoReboot,                      # never restart; tell the tester to do it
     [switch]$AcceptTestSigning,             # accepted and not needed any more: no test-signing question is asked
@@ -342,10 +345,13 @@ function Invoke-Preflight {
     if ($st) { Add-Check 'installer state' 'ok' "phase $($st.phase) since $($st.updated_utc)" 'state.ok' }
     elseif ($script:DriverOwner -and $script:DriverOwner.state -eq 'ours') { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
 
-    # Whose driver package the card uses now (driver-owner.ps1). The service name does not tell it.
-    if ($script:DriverOwner) {
-        $accepted = $(if ($st -and $st.PSObject.Properties['accepted_driver_owner']) { [string]$st.accepted_driver_owner } else { '' })
-        $ownerCheck = Get-DriverOwnerCheck -Owner $script:DriverOwner -LogonContinuation ([bool]$LogonContinuation) -AcceptedKey $accepted
+    # Whose driver package the card uses now (driver-owner.ps1). The service name does not tell it. A rollback has a rule
+    # of its own (Get-LegacyRollbackOwnerRefusal).
+    $ownerCheck = ''
+    if ($script:DriverOwner -and -not $legacyRollback) {
+        $accepted = $SeenDriverOwner
+        if ($LogonContinuation) { $accepted = $(if ($st -and $st.PSObject.Properties['accepted_driver_owner']) { [string]$st.accepted_driver_owner } else { '' }) }
+        $ownerCheck = Get-DriverOwnerCheck -Owner $script:DriverOwner -Answered ([bool]($LogonContinuation -or $SeenDriverOwner)) -AcceptedKey $accepted
         # One literal id per outcome, as for the rank below.
         if ($ownerCheck -eq 'pass') { Add-Check 'driver in use' 'ok' $script:DriverOwner.detail 'driver-owner.ok' }
         elseif ($ownerCheck -eq 'foreign') { Add-Check 'driver in use' 'warn' "$($script:DriverOwner.detail). Setup replaces it with this package" 'driver-owner.foreign' }
@@ -354,8 +360,9 @@ function Invoke-Preflight {
     }
 
     # BD-227: an install that stages a driver set needs Windows to move the GPU to it at the restart. -Force does not
-    # pass this check: the state handoff would leave the GPU on a KMD that does not start.
-    $rank = Test-DriverSetRank -InstallState $st
+    # pass this check: the state handoff would leave the GPU on a KMD that does not start. When it is not known whose
+    # package the GPU uses, the check above refuses already, and a second refusal would name another remedy.
+    $rank = $(if ($ownerCheck -eq 'unknown') { $null } else { Test-DriverSetRank -InstallState $st })
     # One literal id per outcome: the setup window's contract test reads them from this file.
     if ($rank) {
         if ($rank.ok) { Add-Check 'driver package rank' 'ok' $rank.detail 'driver-rank.ok' }
@@ -392,9 +399,8 @@ function Set-ResumeAtLogon([ValidateSet('continue', 'verify')][string]$Kind) {
     $c = Get-ContinuationCommand -Kind $Kind -Closure $script:Closure -InstallRoot $InstallRoot -Gui ([bool]$script:GuiMode) -LegacyInstallRoot $legacyRollback
     if($legacyRollback -and $Kind -eq 'continue') {
         if(-not $script:BridgeClosure){throw 'rollback continuation has no retained current engine'}
-        $c=[pscustomobject]@{exe=(Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe');arguments=@(
-            '-NoProfile','-ExecutionPolicy','Bypass','-File',(Join-Path $script:BridgeClosure 'installer\install.ps1'),
-            '-RollbackPackage',$script:Closure,'-HoldWindow')}
+        $c=Get-ContinuationCommand -Kind 'continue' -Closure $script:BridgeClosure -InstallRoot $InstallRoot -Gui $false
+        $c.arguments=@($c.arguments)+@('-RollbackPackage',$script:Closure)
     }
     $command = Format-CommandLine $c.exe $c.arguments
     $script:Continuation = [ordered]@{ kind = $Kind; exe = $c.exe; arguments = @($c.arguments); command = $command; closure = $script:Closure }
@@ -734,7 +740,8 @@ function Invoke-Verify {
     $id = $dev[0].DeviceID
     $svc = Get-DeviceServiceName -InstanceId $id
     $pnp = Get-PnpDevice -InstanceId $id
-    Add-Result 'driver bound' (($svc -eq $script:ServiceName) -and ($pnp.Status -eq 'OK')) "service $svc, status $($pnp.Status), problem code $($dev[0].ConfigManagerErrorCode)"
+    $owner = Read-DeviceDriverOwner -InstanceId $id
+    Add-Result 'driver bound' (($owner.state -eq 'ours') -and ($svc -eq $script:ServiceName) -and ($pnp.Status -eq 'OK')) "$($owner.detail), service $svc, status $($pnp.Status), problem code $($dev[0].ConfigManagerErrorCode)"
     # A second driver on the secure processor function (Get-PspFunctionVerdict): a warning with its remedy, never a failure.
     $pspVerdict = Get-PspFunctionVerdict -Readings (Read-PspFunctionState)
     if ($pspVerdict.level -eq 'warn') { Add-Warning 'secure processor' $pspVerdict.text } else { Add-Info 'secure processor' $pspVerdict.text }
@@ -1368,12 +1375,13 @@ if ($action.action -ne 'verify' -and $script:Manifest) {
 if($legacyRollback) {
     $script:RollbackTarget=Get-LegacyRollbackTarget -PackageRoot $package -FirmwareDir $FirmwareDir
     $refusal = if ($early) { Get-LegacyRollbackStateRefusal $early } else { Get-LegacyRollbackStateRefusal ([pscustomobject]@{}) }
+    if (-not $refusal -and -not $script:DryRunMode) { $refusal = Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early }
     if ($refusal) { throw $refusal }
 }
 Write-EngineEvent 'decision' ([ordered]@{ action = $action.action; message = $action.message; installed_version = $installedVersion; package_version = $packageVersion; phase = [string]$state.phase
     consents = @($consents); consents_given = [ordered]@{ test_signing = [bool]$AcceptTestSigning; bitlocker = $BitLocker }; restarts = $restarts
     firmware_source = $firmwareSource; firmware_dir = $FirmwareDir; notes = @($notes); secure_boot = $script:SecureBoot; bitlocker = $script:BitLockerState
-    compatibility = $compat; system_tuning = [bool]$ApplySystemTuning
+    compatibility = $compat; system_tuning = [bool]$ApplySystemTuning; driver_owner = (Get-DriverOwnerKey $script:DriverOwner)
     efi_stage = [bool]$script:EfiStageSelected; efi_disks = @($script:EfiDiskChoices); efi_selected_disk = [int]$script:EfiSelectedDisk
     # The two shortcut answers this run would act on (the command line, or the answer an earlier run of the same
     # install saved). The setup window opens its two boxes on them, so the run after a restart and a repair run
@@ -1897,7 +1905,9 @@ $script:InPhase2 = $true
 if($legacyRollback) {
     $script:RollbackWorker=Join-Path $script:BridgeClosure 'payload\tools\amdgpu-state-installer.exe'
     Invoke-Change 'freeze current settings, disable the device persistently, capture final state and protect the rollback package identity' {
-        if ($script:DriverOwner.state -ne 'ours') { throw "a rollback replaces our own driver package only: $($script:DriverOwner.detail)" }
+        # Read again right before the capture: the preflight is some minutes old here.
+        $refusal = Get-LegacyRollbackOwnerRefusal (Read-DeviceDriverOwner -InstanceId $script:Device.DeviceID) $state
+        if ($refusal) { throw $refusal }
         [void](Start-LegacyRollback -State $state -Target $script:RollbackTarget -Device $script:Device.DeviceID `
             -Worker $script:RollbackWorker -SourceInf (Get-DeviceDriverPackage -InstanceId $script:Device.DeviceID) -Save {param($s) Save-InstallState $s})
     } | Out-Null

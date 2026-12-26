@@ -12,6 +12,7 @@
 // engine's own side of the same decision is Get-BitLockerPlan in tools/release/installer/common.ps1.
 using System.Collections.Generic;
 using System.Globalization;
+using System.Text.RegularExpressions;
 
 namespace AmdgpuWddmSetup
 {
@@ -136,11 +137,19 @@ namespace AmdgpuWddmSetup
 
         // The run that RunOnce starts after a restart (--continue) tells the engine that nobody asked for it (BD-359):
         // a verification of that run gets a second attempt and records only a pass, so one check that reads a state
-        // of the logon that is not final yet cannot mark the installation as failed. The engine reads the switch only
-        // in a verification, so the window passes it on every --continue run.
+        // of the logon that is not final yet cannot mark the installation as failed. An installation replaces a driver
+        // of another program only when it is the one from its start. The window passes the switch on every --continue run.
         public static string[] ContinuationArguments(string flow)
         {
             return flow == "continue" ? new[] { "-LogonContinuation" } : new string[0];
+        }
+
+        // The driver that the plan screen showed (driver_owner of the decision event). When another program installs its
+        // driver between that screen and Install, the engine stops: the person did not see it. An older engine reports
+        // nothing, and then the window passes nothing.
+        public static string[] SeenDriverArguments(string driverOwner)
+        {
+            return driverOwner != null && Regex.IsMatch(driverOwner, @"\A[0-9a-f]{64}\z") ? new[] { "-SeenDriverOwner", driverOwner } : new string[0];
         }
 
         // The options the plan screen may carry, as string ids. They are choices between good outcomes, not

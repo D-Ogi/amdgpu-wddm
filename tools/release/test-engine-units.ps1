@@ -173,12 +173,12 @@ Check ($recL.continuation.setup_exe -eq 'setup.exe') "the compatibility record n
 '[G-STAGE] continuation command: the setup window of the closure, else Windows PowerShell with the closure''s install.ps1; verify from the install root'
 $psExe = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $c = Get-ContinuationCommand -Kind continue -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $true
-Check (($c.exe -eq $psExe) -and ((@($c.arguments) -join ' ') -eq "-NoProfile -ExecutionPolicy Bypass -File $closure\installer\install.ps1 -HoldWindow")) 'GUI run, closure without a setup window: Windows PowerShell runs the closure''s install.ps1 directly (no cmd.exe)'
+Check (($c.exe -eq $psExe) -and ((@($c.arguments) -join ' ') -eq "-NoProfile -ExecutionPolicy Bypass -File $closure\installer\install.ps1 -HoldWindow -LogonContinuation")) 'GUI run, closure without a setup window: Windows PowerShell runs the closure''s install.ps1 directly (no cmd.exe)'
 Write-Text (Join-Path $closure $script:SetupExeName) 'exe'
 $c = Get-ContinuationCommand -Kind continue -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $true
 Check (($c.exe -eq (Join-Path $closure $script:SetupExeName)) -and ((@($c.arguments) -join ' ') -eq '--continue')) 'GUI run: the closure''s setup window with --continue'
 $c = Get-ContinuationCommand -Kind continue -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $false
-Check ((@($c.arguments) -join ' ') -eq "-NoProfile -ExecutionPolicy Bypass -File $closure\installer\install.ps1 -HoldWindow") 'command-line run: the closure''s install.ps1, never the original folder'
+Check ((@($c.arguments) -join ' ') -eq "-NoProfile -ExecutionPolicy Bypass -File $closure\installer\install.ps1 -HoldWindow -LogonContinuation") 'command-line run: the closure''s install.ps1, never the original folder'
 $c = Get-ContinuationCommand -Kind verify -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $false
 $line = Format-CommandLine $c.exe $c.arguments
 $argv = [EngineUnits.Argv]::Split($line)
@@ -186,7 +186,7 @@ Check (($argv[0] -eq $psExe) -and ($argv[5] -eq 'C:\Program Files\amdgpu-wddm\in
 $c = Get-ContinuationCommand -Kind verify -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $false -LegacyInstallRoot $true
 Check ((@($c.arguments) -join ' ') -eq '-NoProfile -ExecutionPolicy Bypass -File C:\Program Files\amdgpu-wddm\installer\install.ps1 -HoldWindow -Verify') 'verify after a legacy rollback: no -LogonContinuation for the legacy engine in the install root'
 $c = Get-ContinuationCommand -Kind continue -Closure $closure -InstallRoot 'C:\Program Files\amdgpu-wddm' -Gui $false -LegacyInstallRoot $true
-Check (-not (@($c.arguments) -contains '-LogonContinuation')) 'continue: no -LogonContinuation (only a verification reads it)'
+Check (@($c.arguments) -contains '-LogonContinuation') 'continue: -LogonContinuation, because the closure holds this engine and nobody sees the plan again'
 Remove-Item -LiteralPath (Join-Path $closure $script:SetupExeName) -Force
 
 '[G-STAGE] RunOnce continuation run for real from folders with spaces and command metacharacters (R7)'
@@ -206,7 +206,7 @@ foreach ($name in 'AMD&GPU', 'a b (x) 100%PATH%^!y', 'semi;colon,comma=eq') {
         $p = [Diagnostics.Process]::Start($psi)
         [void]$p.WaitForExit(60000)
         $got = $(if (Test-Path -LiteralPath $ran) { Get-Content -LiteralPath $ran -Raw | ConvertFrom-Json })
-        Check ($got -and ($got.path -eq (Join-Path $root 'installer\install.ps1')) -and $got.hold -and ($got.verify -eq ($kind -eq 'verify')) -and ($got.continuation -eq ($kind -eq 'verify'))) "${kind} from '$name': the script ran with its own path and switches ($line)"
+        Check ($got -and ($got.path -eq (Join-Path $root 'installer\install.ps1')) -and $got.hold -and ($got.verify -eq ($kind -eq 'verify')) -and $got.continuation) "${kind} from '$name': the script ran with its own path and switches ($line)"
     }
 }
 

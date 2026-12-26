@@ -877,6 +877,12 @@ static partial class UnitTests
         Check(InstallFlow.ContinuationArguments("continue").SequenceEqual(new[] { "-LogonContinuation" }), "continuation: the --continue run passes -LogonContinuation");
         foreach (var flow in new[] { "install", "repair", "prepare" })
             Check(InstallFlow.ContinuationArguments(flow).Length == 0, "continuation: a " + flow + " run that a person starts passes no -LogonContinuation");
+        // The driver that the plan screen showed reaches the engine, and nothing else can come in with it.
+        string seenDriver = new string('a', 60) + "0129";
+        Check(InstallFlow.SeenDriverArguments(seenDriver).SequenceEqual(new[] { "-SeenDriverOwner", seenDriver }), "driver owner: the driver of the plan screen goes to the install run");
+        foreach (var bad in new[] { null, "", "ours", seenDriver + "0", seenDriver.ToUpperInvariant(), seenDriver + "\n", new string('a', 60) + "\" -F" })
+            Check(InstallFlow.SeenDriverArguments(bad).Length == 0, "driver owner: no argument for '" + bad + "'");
+        Check(formSource.Contains("InstallFlow.SeenDriverArguments(_plan"), "driver owner: the install run passes it");
         Check(SetupArgs.Parse(new[] { "--continue" }).Mode == "continue", "continuation: --continue is the continue flow");
         Check(formSource.Contains("InstallFlow.ContinuationArguments(_flow)"), "continuation: the switch reaches the engine of the install run");
         // The words of the removed controls are gone from every table, so neither can come back by itself.

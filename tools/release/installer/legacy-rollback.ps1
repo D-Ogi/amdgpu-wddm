@@ -15,6 +15,17 @@ function Get-LegacyRollbackStateRefusal($State) {
         default {return "the installer state has an unknown driver state phase '$($record.phase)'; no rollback was started"}
     }
 }
+# A rollback replaces our own driver package only. Returns $null, or the refusal. After the capture the state worker
+# removes that package while the device stays disabled, so a resumed rollback finds a card without a driver, or a card
+# that still names the package of the capture while Windows does not have it any more.
+function Get-LegacyRollbackOwnerRefusal($Owner,$State) {
+    if($Owner -and $Owner.state -eq 'ours'){return $null}
+    $record=$State.legacy_rollback
+    if($record -and $record.phase -ne 'capture' -and $Owner) {
+        if($Owner.state -eq 'none' -or ($Owner.state -eq 'unknown' -and $Owner.published -and $Owner.published -ieq $record.source_inf)){return $null}
+    }
+    return "a rollback replaces our own driver package only: $(if($Owner){$Owner.detail}else{'no graphics card was found'})"
+}
 function Get-LegacyRollbackTarget {
     param([string]$PackageRoot,[string]$FirmwareDir)
     $integrity=Test-PackageManifest -PackageRoot $PackageRoot

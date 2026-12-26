@@ -11,6 +11,9 @@
 #   unknown  a reading failed, or its parts contradict each other. This is never 'none': the caller changes nothing.
 #
 # Windows PowerShell 5.1, ASCII. common.ps1 dot-sources this file. No function here changes the computer.
+#
+# A file on the disk (the program of our service, the DLL of a registration) has no provider. It is ours when it is in a
+# folder that this run removes: our install root, or the driver store folder of a package of ours (Test-ForeignFile).
 
 # Our packages: the INF name and each provider that it had. The provider of the first package changed on 2026-10-03.
 $script:OurDriverInfs = @{
@@ -20,15 +23,22 @@ $script:OurDriverInfs = @{
 # The one of them that this installer installs and removes.
 $script:ReleaseInfName = 'bc250kmd.inf'
 
+# Pure: the file name of an INF path. [IO.Path] throws on a character that a path cannot have, this does not.
+function Get-InfLeafName([string]$Path) { return ($Path -split '[\\/]')[-1].Trim() }
+
 # Pure: is a package with this original INF name and this provider ours? $OriginalInf can be a full path.
 function Test-OurDriverInf([string]$OriginalInf, [string]$Provider) {
-    if (-not $OriginalInf -or -not $Provider) { return $false }
-    return [bool]($script:OurDriverInfs[[IO.Path]::GetFileName($OriginalInf)] -icontains $Provider.Trim())
+    return [bool]($script:OurDriverInfs[(Get-InfLeafName $OriginalInf)] -icontains $Provider.Trim())
+}
+
+# A reading without an answer. Each reading has all of its fields, also when it fails on the way.
+function New-DriverReading([string]$ErrorText = '') {
+    return [ordered]@{ error = $ErrorText; published = ''; original = ''; provider = ''; service = '' }
 }
 
 # Pure: the answer for one reading { error, published, original, provider, service }.
 function Get-DriverOwnerDecision($Reading) {
-    $published = [string]$Reading.published; $original = [string]$Reading.original
+    $published = [string]$Reading.published; $original = Get-InfLeafName ([string]$Reading.original)
     $provider = ([string]$Reading.provider).Trim(); $service = [string]$Reading.service
     $state = 'unknown'
     if ($Reading.error) { $detail = "the driver of the graphics card could not be read: $($Reading.error)" }
@@ -39,8 +49,8 @@ function Get-DriverOwnerDecision($Reading) {
         else { $state = 'none'; $detail = "the graphics card uses a driver of Windows ($published)" }
     }
     elseif (-not $original -or -not $provider) { $detail = "the origin of the driver package $published is not complete (INF name '$original', provider '$provider')" }
-    elseif (Test-OurDriverInf $original $provider) { $state = 'ours'; $detail = "the graphics card uses our driver package $published" }
-    else { $state = 'foreign'; $detail = "the graphics card uses the driver package of another program ($([IO.Path]::GetFileName($original)) from '$provider', $published)" }
+    elseif (Test-OurDriverInf $original $provider) { $state = 'ours'; $detail = "the graphics card uses our driver package $published ($original)" }
+    else { $state = 'foreign'; $detail = "the graphics card uses the driver package of another program ($original from '$provider', $published)" }
     return [pscustomobject]@{ state = $state; detail = $detail; published = $published; original = $original; provider = $provider; service = $service }
 }
 
@@ -77,7 +87,7 @@ namespace AmdgpuWddmInstaller {
 
 # The answer for one device. It never throws: a failed reading is 'unknown' with its reason.
 function Read-DeviceDriverOwner([Parameter(Mandatory)][string]$InstanceId) {
-    $r = [ordered]@{ error = $null; published = ''; original = ''; provider = ''; service = '' }
+    $r = New-DriverReading
     try {
         $keys = [ordered]@{ published = 'DEVPKEY_Device_DriverInfPath'; provider = 'DEVPKEY_Device_DriverProvider'; service = 'DEVPKEY_Device_Service' }
         foreach ($field in $keys.Keys) {
@@ -91,62 +101,91 @@ function Read-DeviceDriverOwner([Parameter(Mandatory)][string]$InstanceId) {
     return Get-DriverOwnerDecision ([pscustomobject]$r)
 }
 
-# The answers for every graphics card of a supported kind that is present now. A failed list is one 'unknown' row, so
-# that nobody reads it as "no card". A dry run can take the readings from a test file (AMDGPU_WDDM_TEST_DRIVER_OWNERS,
-# a JSON array of readings), as it can for the driver store.
+# A dry run can take the readings below from a test file: { cards: [readings], service: { error, path } }. $null: ask
+# Windows.
+function Read-RecordedDriverOwners {
+    if (-not $script:DryRunMode -or -not $env:AMDGPU_WDDM_TEST_DRIVER_OWNERS) { return $null }
+    return (Get-Content -LiteralPath $env:AMDGPU_WDDM_TEST_DRIVER_OWNERS -Raw -ErrorAction Stop | ConvertFrom-Json)
+}
+
+# The answers for every device that is present now and can lose its driver with ours: each graphics card of a supported
+# kind, and each device that uses our service. A failed list is one 'unknown' row, so that nobody reads it as "no card".
 function Read-DisplayDriverOwners {
     try {
-        if ($script:DryRunMode -and $env:AMDGPU_WDDM_TEST_DRIVER_OWNERS) {
-            $recorded = Get-Content -LiteralPath $env:AMDGPU_WDDM_TEST_DRIVER_OWNERS -Raw -ErrorAction Stop | ConvertFrom-Json
-            return @($recorded | Where-Object { $_ } | ForEach-Object { Get-DriverOwnerDecision $_ })
-        }
-        $devices = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object { Test-HardwareIdPrefixMatch -DeviceId ([string]$_.DeviceID) -Prefixes $script:HardwareIdPrefixes })
+        $recorded = Read-RecordedDriverOwners
+        if ($recorded) { return @($recorded.cards | Where-Object { $_ } | ForEach-Object { Get-DriverOwnerDecision $_ }) }
+        $devices = @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | Where-Object {
+            ([string]$_.Service -ieq $script:ServiceName) -or (Test-HardwareIdPrefixMatch -DeviceId ([string]$_.DeviceID) -Prefixes $script:HardwareIdPrefixes) })
         return @($devices | ForEach-Object { Read-DeviceDriverOwner ([string]$_.DeviceID) })
-    } catch { return @(Get-DriverOwnerDecision ([pscustomobject]@{ error = "the list of graphics cards: $($_.Exception.Message)" })) }
+    } catch { return @(Get-DriverOwnerDecision (New-DriverReading "the list of graphics cards: $($_.Exception.Message)")) }
 }
 
-# Pure: what a removal of our program may take away.
-#   ok        $false: a reading failed. The caller stops before its first change.
-#   shared    'remove' or 'keep': the service, its settings and the settings in the registry that every build of this
-#             driver reads. They stay while a card uses a foreign package with our service name, and while the service
-#             starts the driver of a package that this uninstaller does not remove.
-#   foreign   $true when a card uses a foreign package, whatever its service. Our state worker must not stop that card.
-# A foreign package with another service name (the driver of the card's vendor) does not read our settings.
-# $ServiceImage is the ImagePath of our service. It names the package folder also when the card is not present.
-function Get-DriverRemovalScope {
-    param([AllowEmptyCollection()][object[]]$Owners = @(), [string]$ServiceImage = '')
-    $unknown = @($Owners | Where-Object { $_.state -eq 'unknown' })
-    if ($unknown.Count) { return [pscustomobject]@{ ok = $false; shared = 'keep'; foreign = $false; detail = $unknown[0].detail } }
-    $foreign = @($Owners | Where-Object { $_.state -eq 'foreign' })
-    $users = @($foreign | Where-Object { $_.service -ieq $script:ServiceName })
-    $detail = $(if ($users.Count) { $users[0].detail } elseif ($foreign.Count) { $foreign[0].detail } else { '' })
-    $shared = $(if ($users.Count) { 'keep' } else { 'remove' })
-    if ($shared -eq 'remove' -and $ServiceImage -match '\\FileRepository\\([^\\]+\.inf)_[^\\]+\\' -and $Matches[1] -ine $script:ReleaseInfName) {
-        $shared = 'keep'
-        $detail = "the service '$($script:ServiceName)' starts the driver of another package ($($Matches[1]))"
-    }
-    return [pscustomobject]@{ ok = $true; shared = $shared; foreign = [bool]$foreign.Count; detail = $detail }
-}
-
-# The ImagePath of our service as Windows keeps it, or an empty string when there is none.
+# The file that our service starts: { error, path }. The path is empty when there is no service, or no file in it. A
+# service that could not be read has an error: this is never the same as "no service".
 function Read-DriverServiceImage {
-    return [string](Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($script:ServiceName)" -Name ImagePath -ErrorAction SilentlyContinue).ImagePath
+    try {
+        $recorded = Read-RecordedDriverOwners
+        if ($recorded) { return [pscustomobject]@{ error = [string]$recorded.service.error; path = [string]$recorded.service.path } }
+        try { $key = Get-Item -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$($script:ServiceName)" -ErrorAction Stop }
+        catch [Management.Automation.ItemNotFoundException] { return [pscustomobject]@{ error = ''; path = '' } }
+        # The forms that Windows writes for a driver: \SystemRoot\..., System32\... and \??\C:\...
+        $path = ([string]$key.GetValue('ImagePath', '')) -replace '\A\\\?\?\\', '' -replace '\A\\?SystemRoot\\', "$env:windir\" -replace '\ASystem32\\', "$env:windir\System32\"
+        return [pscustomobject]@{ error = ''; path = $path }
+    } catch { return [pscustomobject]@{ error = "the service '$($script:ServiceName)': $($_.Exception.Message)"; path = '' } }
 }
 
-# Pure: one line that names the package of an answer, for the installer state. A later run compares it.
+# Does this file belong to another program? $OurFolders: the folders that this run removes. A full path to a file that is
+# not there any more belongs to nobody. A path that this function does not understand counts as foreign, so it stays.
+function Test-ForeignFile {
+    param([string]$Path, [AllowEmptyCollection()][string[]]$OurFolders = @())
+    if (-not $Path) { return $false }
+    foreach ($folder in @($OurFolders | Where-Object { $_ })) {
+        if ($Path.StartsWith($folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+    }
+    return ($Path -notmatch '\A[A-Za-z]:\\') -or (Test-Path -LiteralPath $Path -PathType Leaf)
+}
+
+# What a removal of our program may take away. It asks Windows for one thing only: is the file of the service there?
+#   ok           $false: a reading failed. The caller stops before its first change.
+#   shared       'remove' or 'keep': the service, its settings and the settings in the registry that every build of this
+#                driver reads. They stay while a card that stays uses our service, and while the service starts the file of
+#                a package that this uninstaller does not remove. The second also answers when the card is not present.
+#   card_stays   $true when every card with a driver keeps the driver that it has. Our state worker must not stop it.
+# A card stays when its package is foreign, or when it is a package of ours that this uninstaller does not remove.
+# A foreign package with another service name (the driver of the card's vendor) does not read our settings.
+# $Service is the answer of Read-DriverServiceImage, $OurFolders the folders of the packages that this run removes.
+function Get-DriverRemovalScope {
+    param([AllowEmptyCollection()][object[]]$Owners = @(), $Service, [AllowEmptyCollection()][string[]]$OurFolders = @())
+    $failed = @(@($Owners | Where-Object { $_.state -eq 'unknown' } | ForEach-Object { $_.detail }) + @($Service.error) | Where-Object { $_ })
+    if ($failed.Count) { return [pscustomobject]@{ ok = $false; shared = 'keep'; card_stays = $true; detail = $failed[0] } }
+    $leaves = @($Owners | Where-Object { $_.state -eq 'ours' -and (Get-InfLeafName $_.original) -ieq $script:ReleaseInfName })
+    $stays = @($Owners | Where-Object { $_.state -in @('ours', 'foreign') -and $leaves -notcontains $_ })
+    $users = @($stays | Where-Object { $_.service -ieq $script:ServiceName })
+    $shared = 'remove'; $detail = $(if ($stays.Count) { $stays[0].detail } else { '' })
+    if ($users.Count) { $shared = 'keep'; $detail = $users[0].detail }
+    elseif (Test-ForeignFile $Service.path $OurFolders) {
+        $shared = 'keep'; $detail = "the service '$($script:ServiceName)' starts a file of another package ($($Service.path))"
+    }
+    return [pscustomobject]@{ ok = $true; shared = $shared; card_stays = ($stays.Count -and -not $leaves.Count); detail = $detail }
+}
+
+# Pure: 64 hex digits that stand for the package of an answer, for the installer state, the setup window and a command
+# line. No text of another program is in it. An empty string stands for "no answer".
 function Get-DriverOwnerKey($Owner) {
     if (-not $Owner) { return '' }
-    return "$($Owner.state)|$($Owner.published)|$([IO.Path]::GetFileName([string]$Owner.original))|$($Owner.provider)"
+    $text = "$($Owner.state)|$($Owner.published)|$(Get-InfLeafName $Owner.original)|$($Owner.provider)".ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))) -replace '-', '').ToLowerInvariant() } finally { $sha.Dispose() }
 }
 
 # Pure: the preflight result for the package in use: 'pass', 'unknown', 'foreign' or 'changed'.
-# A person who starts setup sees 'foreign' as a warning before the first change, and starting the installation is the
-# answer. After a restart in the middle nobody sees the page, so a package that is not the one from that start stops
-# the run ('changed').
+# A foreign package is a warning when a person starts the installer, and starting it is the answer. $Answered: a person
+# gave that answer before this run, on the plan screen of the setup window or before a restart. It is good for the
+# package that this person saw ($AcceptedKey) and for no other one ('changed').
 function Get-DriverOwnerCheck {
-    param($Owner, [bool]$LogonContinuation, [string]$AcceptedKey)
-    if ($Owner.state -eq 'unknown') { return 'unknown' }
+    param($Owner, [bool]$Answered, [string]$AcceptedKey)
+    if (-not $Owner -or $Owner.state -eq 'unknown') { return 'unknown' }
     if ($Owner.state -ne 'foreign') { return 'pass' }
-    if ($LogonContinuation -and (Get-DriverOwnerKey $Owner) -cne $AcceptedKey) { return 'changed' }
+    if ($Answered -and (Get-DriverOwnerKey $Owner) -cne $AcceptedKey) { return 'changed' }
     return 'foreign'
 }

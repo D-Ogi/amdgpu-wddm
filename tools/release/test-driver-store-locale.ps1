@@ -121,7 +121,7 @@ function Test-UninstallBlock([int]$Start, [int]$End) {
     return [scriptblock]::Create($text)
 }
 $statements = @($uninstallAst.EndBlock.Statements)
-$inventory = @($statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] -and $_.Extent.Text -like 'try { $pkgs = @(Get-OurDriverPackages)*' })
+$inventory = @($statements | Where-Object { $_ -is [Management.Automation.Language.TryStatementAst] -and $_.Extent.Text -like 'try { $pkgRows = @(Get-OurDriverPackageList)*' })
 $firstChange = @($uninstallAst.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Invoke-Change' }, $true) | Sort-Object { $_.Extent.StartOffset })[0]
 Check ($inventory.Count -eq 1 -and $inventory[0].Extent.EndOffset -lt $firstChange.Extent.StartOffset) 'inventory precedes the first uninstall mutation'
 $inventoryBlock = Test-UninstallBlock $inventory[0].Extent.StartOffset $inventory[0].Extent.EndOffset
@@ -148,7 +148,7 @@ function Remove-Item { throw 'Unexpected direct filesystem operation' }
 function Remove-PathOrSchedule { param($Path) $script:filesRemoved += $Path }
 function Get-MftRegistrationKeysPresent { param($ClassesKey) return @() }
 function Read-Confirmation { throw 'No interactive prompt is allowed in this test' }
-function Get-ReleaseFootprint { param($InstallRoot, $State, $MftKeys) return $script:footprintRows }
+function Get-ReleaseFootprint { param($InstallRoot, $State, $MftKeys, $KeepShared) return $script:footprintRows }
 # The rows of the optional components (installer\components.ps1) are their own source. This test is about the
 # decision the footprint list makes, so the fixture gives it no component row; test-components.ps1 has those.
 function Get-ComponentFootprint { param($State, $RemoveModels) return @() }

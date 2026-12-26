@@ -31,7 +31,7 @@ namespace AmdgpuWddmSetup
 
     public sealed class EngineDecision
     {
-        public string Action, InstalledVersion, PackageVersion, Phase, FirmwareSource, FirmwareDir, SecureBoot, BitLocker;
+        public string Action, InstalledVersion, PackageVersion, Phase, FirmwareSource, FirmwareDir, SecureBoot, BitLocker, DriverOwner;
         public string[] Consents = new string[0], Notes = new string[0], CompatibilityReasons = new string[0];
         public int Restarts;
         public bool CompatibilityOk, SystemTuning, EfiStage;
@@ -145,7 +145,7 @@ namespace AmdgpuWddmSetup
                         Action = Json.Str(e, "action"), InstalledVersion = Json.Str(e, "installed_version"), PackageVersion = Json.Str(e, "package_version"),
                         Phase = Json.Str(e, "phase"), Consents = Json.Strs(e, "consents"), Restarts = Json.Int(e, "restarts"),
                         FirmwareSource = Json.Str(e, "firmware_source"), FirmwareDir = Json.Str(e, "firmware_dir"), Notes = Json.Strs(e, "notes"),
-                        SecureBoot = Json.Str(e, "secure_boot"), BitLocker = Json.Str(e, "bitlocker"),
+                        SecureBoot = Json.Str(e, "secure_boot"), BitLocker = Json.Str(e, "bitlocker"), DriverOwner = Json.Str(e, "driver_owner"),
                         SystemTuning = Json.Bool(e, "system_tuning"), EfiStage = Json.Bool(e, "efi_stage"),
                         EfiSelectedDisk = Json.Int(e, "efi_selected_disk", -1),
                         StartMenuShortcut = Json.BoolOr(e, "start_menu_shortcut", true), DesktopShortcut = Json.BoolOr(e, "desktop_shortcut", true),
@@ -266,7 +266,7 @@ namespace AmdgpuWddmSetup
         {
             "gpu.missing", "gpu.several", "windows.not-x64", "windows.too-old", "package.damaged", "firmware.no-list",
             "lab-install.present", "secureboot.on",
-            "driver-owner.changed", "driver-rank.not-above", "driver-rank.unreadable",
+            "driver-owner.changed", "driver-owner.unknown", "driver-rank.not-above", "driver-rank.unreadable",
             "driver-rank.third-party-blocks", "driver-rank.third-party-unreadable",
         };
 

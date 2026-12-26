@@ -1470,6 +1470,7 @@ namespace AmdgpuWddmSetup
             args.AddRange(InstallFlow.EfiTargetDiskArguments(_efiStage, _efiTargetDisk));
             if (_flow == "repair") args.Add("-Repair");
             args.AddRange(InstallFlow.ContinuationArguments(_flow));
+            args.AddRange(InstallFlow.SeenDriverArguments(_plan != null && _plan.Decision != null ? _plan.Decision.DriverOwner : null));
             // Pressing Install is the consent, so the switches that used to carry a user's answer
             // are given on every run. The engine of this package no longer needs them; an engine of an older release,
             // which a kept repair set may still hold, reads them and asks nothing either.

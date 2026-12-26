@@ -143,10 +143,10 @@ function Write-Step($s) { }
 function Write-Fail($s) { Write-Output ('FAIL: ' + $s) }
 function Write-Warn2($s) { Write-Output ('WARN: ' + $s) }
 function Get-LabInstallPaths { @() }
-function Get-OurDriverPackages { @() }
+function Get-OurDriverPackageList { @() }
 function Read-DisplayDriverOwners { @() }
-function Read-DriverServiceImage { '' }
-function Get-DriverRemovalScope { param($Owners, $ServiceImage) [pscustomobject]@{ ok=$true; shared='remove'; foreign=$false; detail='' } }
+function Read-DriverServiceImage { [pscustomobject]@{ error=''; path='' } }
+function Get-DriverRemovalScope { param($Owners, $Service, $OurFolders) [pscustomobject]@{ ok=$true; shared='remove'; card_stays=$false; detail='' } }
 function Read-SmartAppControlState { [pscustomobject]@{ state='off'; detail='off (test fixture)' } }
 function Read-Confirmation { throw 'QUESTION ASKED' }
 function Invoke-Change($Description) { throw ('MUTATION REACHED: ' + $Description) }
@@ -174,7 +174,7 @@ $sacUnknown = $fakeCommon.Replace("state='off'; detail='off (test fixture)'", "s
 $unaskedUnknown = Invoke-Native -File $hostExe -Arguments @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $decline 'installer\uninstall.ps1'),'-RestoreSystemTuning')
 Assert ($unaskedUnknown.text -match 'Smart App Control: state unknown' -and $unaskedUnknown.text -notmatch 'QUESTION ASKED' -and $unaskedUnknown.text -match 'MUTATION REACHED') ('With Smart App Control unknown, the warning, the question or the first change was not as expected: ' + (Tail $unaskedUnknown.text))
 # An unreadable driver store stops before tuning restoration or recovery copies, even with explicit consent.
-$failedInventory = $fakeCommon.Replace('function Get-OurDriverPackages { @() }', "function Get-OurDriverPackages { throw 'fixture inventory failure' }")
+$failedInventory = $fakeCommon.Replace('function Get-OurDriverPackageList { @() }', "function Get-OurDriverPackageList { throw 'fixture inventory failure' }")
 [IO.File]::WriteAllText((Join-Path $decline 'installer\common.ps1'), $failedInventory)
 $refused = Invoke-Native -File $hostExe -Arguments @('-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',(Join-Path $decline 'installer\uninstall.ps1'),'-Yes','-RestoreSystemTuning')
 Assert ($refused.code -eq 6 -and $refused.text -match 'No removal was started' -and $refused.text -match 'fixture inventory failure' -and $refused.text -notmatch 'MUTATION') 'Failed inventory did not stop before Windows tuning or recovery-file changes'

@@ -116,18 +116,36 @@ try {
     Check (Test-Path -LiteralPath $keys.membership) 'repair creates the category membership again'
 
     'whose DLL the registration names'
-    $installRoot = 'C:\Program Files\amdgpu-wddm'
-    $store = 'C:\Windows\System32\DriverStore\FileRepository'
-    foreach ($c in @(
-        @{ name = 'our install root'; dll = $dllTarget; other = $false; want = $false },
-        @{ name = 'our install root, a card uses another package'; dll = $dllTarget; other = $true; want = $false },
-        @{ name = 'our driver package'; dll = "$store\bc250kmd.inf_amd64_0123456789abcdef\mft\amdgpu_wddm_mft_h264.dll"; other = $false; want = $false },
-        @{ name = 'another driver package'; dll = "$store\ps5gpu.inf_amd64_0123456789abcdef\mft\amdgpu_wddm_mft_h264.dll"; other = $false; want = $true },
-        @{ name = 'another driver package with our INF name'; dll = "$store\bc250kmd.inf_amd64_fedcba9876543210\mft\amdgpu_wddm_mft_h264.dll"; other = $true; want = $true },
-        @{ name = 'no DLL name'; dll = ''; other = $true; want = $false })) {
-        New-ItemProperty -LiteralPath $keys.inproc -Name '(default)' -Value $c.dll -PropertyType String -Force | Out-Null
-        $got = Test-MftRegistrationForeign -ClassesKey $classes -InstallRoot $installRoot -PackageForeign $c.other
-        Check ($got -eq $c.want) "$($c.name): foreign $got"
+    # The step of the uninstaller itself (uninstall.ps1), on the scratch key: it asks, and it removes or keeps.
+    $files = Join-Path ([IO.Path]::GetTempPath()) ('mft-owner-' + [Guid]::NewGuid().ToString('N'))
+    $ourFolders = @('C:\Program Files\amdgpu-wddm', "$files\bc250kmd.inf_amd64_1111")
+    foreach ($d in 'bc250kmd.inf_amd64_1111', 'bc250kmd.inf_amd64_2222', 'Other Program') { [void][IO.Directory]::CreateDirectory("$files\$d"); [IO.File]::WriteAllText("$files\$d\mft.dll", 'fixture') }
+    $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Installer 'uninstall.ps1'), [ref]$null, [ref]$null)
+    $step = @($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$mftKeys = ') -or $_.Extent.Text.StartsWith('$mftForeign = ') -or $_.Extent.Text.StartsWith('if ($mftForeign)') })
+    Check ($step.Count -eq 3) 'the uninstaller has the three statements of this step'
+    $step = [scriptblock]::Create((@($step | ForEach-Object { $_.Extent.Text }) -join "`r`n"))
+    $realClasses = $script:ClassesKey
+    function Invoke-Change([string]$Text, [scriptblock]$Action) { $script:removals++ }
+    function Write-Info([string]$Text) { }
+    try {
+        $script:ClassesKey = $classes
+        foreach ($c in @(
+            @{ name = 'our install root'; dll = $dllTarget; want = $false },
+            @{ name = 'our driver package'; dll = "$files\bc250kmd.inf_amd64_1111\mft.dll"; want = $false },
+            @{ name = 'another driver package with our INF name'; dll = "$files\bc250kmd.inf_amd64_2222\mft.dll"; want = $true },
+            @{ name = 'the program folder of another program'; dll = "$files\Other Program\mft.dll"; want = $true },
+            @{ name = 'a DLL that is not there any more'; dll = "$files\Other Program\gone.dll"; want = $false },
+            @{ name = 'a name without a path'; dll = 'mft.dll'; want = $true },
+            @{ name = 'no DLL name'; dll = ''; want = $false })) {
+            New-ItemProperty -LiteralPath $keys.inproc -Name '(default)' -Value $c.dll -PropertyType String -Force | Out-Null
+            $script:removals = 0
+            . $step
+            Check ($mftForeign -eq $c.want -and $script:removals -eq [int](-not $c.want)) "$($c.name): foreign $mftForeign, removals $($script:removals)"
+        }
+    } finally {
+        $script:ClassesKey = $realClasses
+        Remove-Item -LiteralPath function:Invoke-Change, function:Write-Info
+        [IO.Directory]::Delete($files, $true)
     }
     New-ItemProperty -LiteralPath $keys.inproc -Name '(default)' -Value $dllTarget -PropertyType String -Force | Out-Null
 
@@ -144,7 +162,7 @@ try {
     Check ((Get-MftAction -Switch ([ordered]@{ register = $false }) -PresentKeys @(Get-MftRegistrationKeysPresent -ClassesKey $classes)) -eq 'none') 'after the rollback there is nothing left to do'
     $v = Test-MftRegistration -ClassesKey $classes -DllPath $dllTarget -Blobs $blobs
     Check (-not $v.ok -and @($v.keys).Count -eq 0) 'nothing of ours answers after the removal'
-    Check (-not (Test-MftRegistrationForeign -ClassesKey $classes -InstallRoot $installRoot -PackageForeign $true)) 'no registration is not a foreign registration'
+    Check (-not (Test-MftRegistrationForeign -ClassesKey $classes)) 'no registration is not a foreign registration'
     [void](Remove-MftRegistration -ClassesKey $classes)
     Check (Test-Path -LiteralPath $keys.category) 'a second removal changes nothing'
 

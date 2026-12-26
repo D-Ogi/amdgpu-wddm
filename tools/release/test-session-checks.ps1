@@ -244,7 +244,7 @@ Check ((ConvertTo-OsDriverDate $localCopy) -eq (ConvertTo-DriverDate '10/23/2026
 # The wiring in install.ps1: the preflight runs the check before any change, -Force does not pass it, and the freeze of
 # the state handoff reads it again first.
 $installText = [IO.File]::ReadAllText((Join-Path $Installer 'install.ps1'))
-$preflightRank = "(?m)^\s+\`$rank = Test-DriverSetRank -InstallState \`$st\r?\n(?:\s+#[^\r\n]*\r?\n)?\s+if \(\`$rank\) \{\r?\n" +
+$preflightRank = "(?m)^\s+\`$rank = \`$\(if \(\`$ownerCheck -eq 'unknown'\) \{ \`$null \} else \{ Test-DriverSetRank -InstallState \`$st \}\)\r?\n(?:\s+#[^\r\n]*\r?\n)?\s+if \(\`$rank\) \{\r?\n" +
     "\s+if \(\`$rank\.ok\) \{ Add-Check 'driver package rank' 'ok' \`$rank\.detail 'driver-rank\.ok' \}\r?\n" +
     "\s+elseif \(\`$rank\.id -eq 'not-above'\) \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.not-above' \}\r?\n" +
     "\s+elseif \(\`$rank\.id -eq 'third-party-blocks'\) \{ Add-Check 'driver package rank' 'fail' \`$rank\.detail 'driver-rank\.third-party-blocks' \}\r?\n" +

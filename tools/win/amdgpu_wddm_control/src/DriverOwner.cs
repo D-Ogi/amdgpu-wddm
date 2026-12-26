@@ -38,7 +38,7 @@ namespace AmdgpuWddmControl
         // The answer for one reading. An empty text is a property that the device does not have.
         public static DriverOwner Decide(string error, string published, string original, string provider, string service)
         {
-            published = published ?? ""; original = Path.GetFileName(original ?? ""); provider = (provider ?? "").Trim(); service = service ?? "";
+            published = published ?? ""; original = LeafName(original ?? ""); provider = (provider ?? "").Trim(); service = service ?? "";
             Func<DriverOwnerState, string, DriverOwner> answer = (state, detail) => new DriverOwner { State = state, Provider = Plain(provider), Detail = Plain(detail) };
             if (!string.IsNullOrEmpty(error)) return answer(DriverOwnerState.Unknown, "not read: " + error);
             if (published.Length == 0)
@@ -54,6 +54,9 @@ namespace AmdgpuWddmControl
             bool own = OurInfs.TryGetValue(original, out ours) && ours.Contains(provider, StringComparer.OrdinalIgnoreCase);
             return answer(own ? DriverOwnerState.Ours : DriverOwnerState.Foreign, original + " from " + provider + " (" + published + ")");
         }
+
+        // The file name of a path. Path.GetFileName throws on a character that a path cannot have.
+        static string LeafName(string path) { return path.Split('\\', '/').Last().Trim(); }
 
         static bool IsPublishedName(string inf) { return Regex.IsMatch(inf, @"\Aoem[0-9]+\.inf\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant); }
 

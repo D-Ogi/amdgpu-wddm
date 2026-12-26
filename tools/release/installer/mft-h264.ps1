@@ -218,16 +218,12 @@ function Remove-MftRegistration {
 }
 
 # Does the registration name a DLL that is not ours? Another build of this driver writes the same keys for its own copy,
-# and the package installed last wins. $PackageForeign: a card uses such a build now (driver-owner.ps1), so a DLL
-# outside our install root is that build's. A registration without a DLL name is a rest of ours.
+# and the package installed last wins. $OurFolders: our install root and the driver store folders of our packages
+# (driver-owner.ps1, Test-ForeignFile). A registration without a DLL name is a rest of ours.
 function Test-MftRegistrationForeign {
-    param([Parameter(Mandatory)][string]$ClassesKey, [string]$InstallRoot, [bool]$PackageForeign)
+    param([Parameter(Mandatory)][string]$ClassesKey, [AllowEmptyCollection()][string[]]$OurFolders = @())
     $inproc = Get-Item -LiteralPath (Get-MftKeys $ClassesKey).inproc -ErrorAction SilentlyContinue
-    $dll = $(if ($inproc) { [string]$inproc.GetValue('') } else { '' })
-    if (-not $dll) { return $false }
-    if ($InstallRoot -and $dll.StartsWith($InstallRoot.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
-    if ($PackageForeign) { return $true }
-    return ($dll -match '\\FileRepository\\([^\\]+\.inf)_[^\\]+\\') -and ($Matches[1] -ine 'bc250kmd.inf')
+    return (Test-ForeignFile $(if ($inproc) { [string]$inproc.GetValue('') } else { '' }) $OurFolders)
 }
 
 # Is the registration on the computer, and does it say what this package says? Returns ok, the reasons it is not, and
