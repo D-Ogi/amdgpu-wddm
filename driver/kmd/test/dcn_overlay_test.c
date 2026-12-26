@@ -191,16 +191,12 @@ int main(void)
         CHECK(Bc250DcnCaps201.ScaledPlane0==BC250_DCN_SCALED_PLANE0_PROVEN);
         CHECK(Bc250DcnCapsScaledPlane0State(&Bc250DcnCaps201)==BC250_DCN_SCALED_PLANE0_PROVEN);
         CHECK(Bc250DcnCapsScaledPlane0State(NULL)==BC250_DCN_SCALED_PLANE0_NONE);
-        CHECK(!Bc250DcnCapsScaledPlane0(NULL));
-        CHECK(Bc250DcnCapsScaledPlane0(&Bc250DcnCaps201));
-        row=Bc250DcnCaps201; row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_NONE; CHECK(!Bc250DcnCapsScaledPlane0(&row));
+        row=Bc250DcnCaps201; row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_NONE;
+        CHECK(Bc250DcnCapsScaledPlane0State(&row)==BC250_DCN_SCALED_PLANE0_NONE);
         row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_WITNESS;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-        CHECK(Bc250DcnCapsScaledPlane0(&row));
-#else
-        CHECK(!Bc250DcnCapsScaledPlane0(&row));
-#endif
-        row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_PROVEN; CHECK(Bc250DcnCapsScaledPlane0(&row));
+        CHECK(Bc250DcnCapsScaledPlane0State(&row)==BC250_DCN_SCALED_PLANE0_WITNESS);
+        row.ScaledPlane0=BC250_DCN_SCALED_PLANE0_PROVEN;
+        CHECK(Bc250DcnCapsScaledPlane0State(&row)==BC250_DCN_SCALED_PLANE0_PROVEN);
         CHECK(Bc250DcnCapsPrimary(&Bc250DcnCaps201,4) && !Bc250DcnCapsPrimary(&Bc250DcnCaps201,8));
         CHECK(!Bc250DcnCapsPrimary(NULL,4) && !Bc250DcnCapsPrimary(NULL,8));
         CHECK(!Bc250DcnCapsPrimary(&Bc250DcnCaps201,0) && !Bc250DcnCapsPrimary(&Bc250DcnCaps201,3) &&

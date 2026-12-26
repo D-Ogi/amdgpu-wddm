@@ -140,7 +140,7 @@ static void check_layout(void)
 		fail("DXGK_PTE is not 16 bytes");
 
 	/* The second union is one qword at offset 8 and PageAddress and PageTableAddress are the
-	 * same storage, which is why bc250_pte_from_dxgk() takes one address argument for both. */
+	 * same storage, which is why bc250_pte_from_dxgk_level() takes one address argument for both. */
 	memset(&pte, 0, sizeof(pte));
 	pte.PageTableAddress = 0xAABBCCDDEEFF0000ull;
 	if (pte.PageAddress != 0xAABBCCDDEEFF0000ull || pte.Flags != 0)
@@ -308,7 +308,7 @@ static void check_zero_prt(void)
 		memset(&pte,0,sizeof(pte));
 		pte.Valid=valid; pte.Zero=1; pte.ReadOnly=readonly; pte.NoExecute=noexec;
 		pte.PageAddress=~0ull; pte.Segment=7;
-		if (bc250_pte_from_dxgk(&ctx,kind,pte.Flags,pte.PageAddress,&out)!=0 ||
+		if (bc250_pte_from_dxgk_level(&ctx,level,pte.Flags,pte.PageAddress,&out)!=0 ||
 		    out!=expected) fail("Zero terminal encoding differs from GFX10 null BO");
 		bc250_pte_decode(out,kind,&fields);
 		if (fields.valid || fields.address || !fields.prt || !fields.system ||
@@ -316,7 +316,7 @@ static void check_zero_prt(void)
 		    fields.executable || fields.pde_pte!=(level!=0))
 			fail("Zero entry carries a backing address or wrong terminal flags");
 		pte.Zero=0; pte.Valid=1;
-		if (bc250_pte_from_dxgk(&ctx,kind,pte.Flags,pte.PageAddress,&out)==0)
+		if (bc250_pte_from_dxgk_level(&ctx,level,pte.Flags,pte.PageAddress,&out)==0)
 			fail("ordinary entry must still resolve its backing address");
 	}
 	printf("  Zero/PRT: 4 levels, protection variants and ordinary-map controls PASS\n");
@@ -339,7 +339,8 @@ static void check_good(void)
 		ctx.units = c->units;
 		make_pte(&c->in, &pte);
 
-		rc = bc250_pte_from_dxgk(&ctx, c->kind, (u64)pte.Flags, (u64)pte.PageAddress, &got);
+		rc = bc250_pte_from_dxgk_level(&ctx, c->kind == BC250_PTE_LEAF ? 0u : 3u,
+					       (u64)pte.Flags, (u64)pte.PageAddress, &got);
 		bc250_pte_describe(got, c->kind, text, sizeof(text));
 
 		printf("  %-58s %016llX  %s\n", c->name, (unsigned long long)got, text);
@@ -470,7 +471,8 @@ static void check_bad(void)
 		}
 		make_pte(&b->in, &pte);
 
-		rc = bc250_pte_from_dxgk(&ctx, b->kind, (u64)pte.Flags, (u64)pte.PageAddress, &got);
+		rc = bc250_pte_from_dxgk_level(&ctx, b->kind == BC250_PTE_LEAF ? 0u : 3u,
+					       (u64)pte.Flags, (u64)pte.PageAddress, &got);
 		if (g_verbose)
 			printf("  %-58s rc %d, out %016llX\n", b->name, rc,
 			       (unsigned long long)got);
@@ -488,12 +490,12 @@ static void check_bad(void)
 	       (unsigned int)(sizeof(g_bad) / sizeof(g_bad[0])));
 
 	/* Null arguments, which have no DXGK_PTE to build. */
-	if (bc250_pte_from_dxgk(NULL, BC250_PTE_LEAF, 1, 0x1000, &out) != BC250_EINVAL || out != 1)
+	if (bc250_pte_from_dxgk_level(NULL, 0u, 1, 0x1000, &out) != BC250_EINVAL || out != 1)
 		fail("a null context was not refused, or it wrote through the output");
 	{
 		struct bc250_pte_context ctx = vm_ctx();
 
-		if (bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, 1, 0x1000, NULL) != BC250_EINVAL)
+		if (bc250_pte_from_dxgk_level(&ctx, 0u, 1, 0x1000, NULL) != BC250_EINVAL)
 			fail("a null output pointer was not refused");
 	}
 }
@@ -590,9 +592,9 @@ static void check_controls(void)
 	in.address = 0x0000000001234000ull;
 	make_pte(&in, &pte);
 	ctx.units = BC250_PTE_ADDR_BYTES;
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &as_bytes);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &as_bytes);
 	ctx.units = BC250_PTE_ADDR_PAGES;
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &as_pages);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &as_pages);
 	printf("  the same DXGK_PTE read as bytes %016llX, as a frame number %016llX\n",
 	       (unsigned long long)as_bytes, (unsigned long long)as_pages);
 	if ((as_bytes & AMDGPU_PTE_ADDR_MASK) != 0x1234000ull ||
@@ -605,9 +607,9 @@ static void check_controls(void)
 	 * whichever way round the mistake went. */
 	ctx = vm_ctx();
 	ctx.aperture = BC250_PTE_VM;
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &vm);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &vm);
 	ctx.aperture = BC250_PTE_GART;
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &gart);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &gart);
 	printf("  VM %016llX, GART %016llX, difference %016llX\n", (unsigned long long)vm,
 	       (unsigned long long)gart, (unsigned long long)(vm ^ gart));
 	if ((vm ^ gart) != AMDGPU_PTE_MTYPE_NV10_SHIFT(MTYPE_UC) ||
@@ -622,10 +624,10 @@ static void check_controls(void)
 	in.address = 0x0000001234560000ull;
 	in.largepage = 0;
 	make_pte(&in, &pte);
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &page4k);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &page4k);
 	in.largepage = 1;
 	make_pte(&in, &pte);
-	(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, (u64)pte.Flags, (u64)pte.PageAddress, &page64k);
+	(void)bc250_pte_from_dxgk_level(&ctx, 0u, (u64)pte.Flags, (u64)pte.PageAddress, &page64k);
 	printf("  4 KB %016llX, 64 KB %016llX, difference %016llX\n", (unsigned long long)page4k,
 	       (unsigned long long)page64k, (unsigned long long)(page4k ^ page64k));
 	if ((page4k ^ page64k) != AMDGPU_PTE_FRAG(BC250_PTE_LARGE_PAGE_FRAG) ||
@@ -642,8 +644,8 @@ static void check_controls(void)
 		in.largepage = 0;
 		in.address = 0x0000001234560000ull;
 		make_pte(&in, &pte);
-		(void)bc250_pte_from_dxgk(&ctx, BC250_PTE_DIRECTORY, (u64)pte.Flags,
-					  (u64)pte.PageAddress, &dir);
+		(void)bc250_pte_from_dxgk_level(&ctx, 3u, (u64)pte.Flags,
+						(u64)pte.PageAddress, &dir);
 		printf("  the same page as a directory entry %016llX\n", (unsigned long long)dir);
 		if ((dir & (AMDGPU_PTE_READABLE | AMDGPU_PTE_WRITEABLE | AMDGPU_PTE_EXECUTABLE |
 			    AMDGPU_PTE_MTYPE_NV10_MASK)) != 0)
@@ -788,8 +790,7 @@ static void check_huge(void)
 			fail("decode does not read a 1 GiB entry as a page");
 	}
 
-	/* The entry point without a level keeps refusing LargePage on a directory, whatever the
-	 * context says: it cannot know that the entry is level 1. */
+	/* Level 3 directory entries keep refusing LargePage even when large_pages is enabled. */
 	{
 		struct bc250_pte_context ctx = vm_ctx();
 		struct dxgk_in in = HUGE_VRAM(0x200000ull);
@@ -798,9 +799,9 @@ static void check_huge(void)
 
 		ctx.large_pages = 1;
 		make_pte(&in, &pte);
-		if (bc250_pte_from_dxgk(&ctx, BC250_PTE_DIRECTORY, (u64)pte.Flags, (u64)pte.PageAddress,
-					&got) != BC250_EINVAL || got != 0)
-			fail("bc250_pte_from_dxgk accepted LargePage on a directory entry");
+		if (bc250_pte_from_dxgk_level(&ctx, 3u, (u64)pte.Flags, (u64)pte.PageAddress,
+					      &got) != BC250_EINVAL || got != 0)
+			fail("bc250_pte_from_dxgk_level accepted LargePage on a level 3 directory entry");
 	}
 
 	/* A table segment page is not a large page, even level 1 and aligned. */
@@ -1067,13 +1068,13 @@ static void check_table_segment(void)
 	struct bc250_pte_fields decoded;
 	u64 entry,flags=BC250_DXGK_PTE_VALID | (3ull<<BC250_DXGK_PTE_SEGMENT_SHIFT);
 	unsigned units,kind,page;
-	if (bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)
+	if (bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)
 		fail("disabled table segment must refuse its ID");
 	ctx.table_segment=3;ctx.table_base=VRAM_BASE+VRAM_SIZE;ctx.table_size=512ull*4096;
 	for(units=0;units<2;units++) for(kind=0;kind<2;kind++) for(page=0;page<512;page++) {
 		u64 address=units?page:(u64)page*4096;
 		ctx.units=(enum bc250_pte_addr_units)units;
-		if (bc250_pte_from_dxgk(&ctx,(enum bc250_pte_kind)kind,flags,address,&entry)!=0) {
+		if (bc250_pte_from_dxgk_level(&ctx,kind==BC250_PTE_LEAF?0u:3u,flags,address,&entry)!=0) {
 			fail("dedicated table segment accepts bounded page");continue;
 		}
 		bc250_pte_decode(entry,(enum bc250_pte_kind)kind,&decoded);
@@ -1081,26 +1082,26 @@ static void check_table_segment(void)
 			fail("dedicated table offset resolves independent physical origin");
 	}
 	ctx.units=BC250_PTE_ADDR_BYTES;
-	if (bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,ctx.table_size,&entry)==0 || entry)
+	if (bc250_pte_from_dxgk_level(&ctx,0u,flags,ctx.table_size,&entry)==0 || entry)
 		fail("dedicated table segment end refuses with zero output");
-	if (bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,BC250_DXGK_PTE_VALID | ((u64)VRAM_SEGMENT<<BC250_DXGK_PTE_SEGMENT_SHIFT),4096,&entry)!=0)
+	if (bc250_pte_from_dxgk_level(&ctx,0u,BC250_DXGK_PTE_VALID | ((u64)VRAM_SEGMENT<<BC250_DXGK_PTE_SEGMENT_SHIFT),4096,&entry)!=0)
 		fail("application local segment remains usable");
 	bc250_pte_decode(entry,BC250_PTE_LEAF,&decoded);
 	if(decoded.address!=VRAM_BASE+4096)fail("application segment retains its origin");
 	ctx.table_segment=SYS_SEGMENT;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("table/system ID collision refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table/system ID collision refused");
 	ctx.table_segment=VRAM_SEGMENT;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("table/application ID collision refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table/application ID collision refused");
 	ctx.table_segment=32;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("unrepresentable table ID refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unrepresentable table ID refused");
 	ctx.table_segment=3;ctx.table_base=VRAM_BASE;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("overlapping local segments refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("overlapping local segments refused");
 	ctx.table_base=VRAM_BASE+VRAM_SIZE;ctx.table_base++;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("unaligned table base refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unaligned table base refused");
 	ctx.table_base--;ctx.table_size--;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("unaligned table extent refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("unaligned table extent refused");
 	ctx.table_size=8192;ctx.table_base=~0ull-4095;
-	if(bc250_pte_from_dxgk(&ctx,BC250_PTE_LEAF,flags,0,&entry)==0)fail("table extent wrap refused");
+	if(bc250_pte_from_dxgk_level(&ctx,0u,flags,0,&entry)==0)fail("table extent wrap refused");
 	printf("  dedicated table segment:2048 address/unit/kind combinations plus boundary controls\n");
 }
 
@@ -1214,7 +1215,7 @@ static void check_page64(void)
 			 * the 4 KB leaf of page n from the entry point every other leaf uses. */
 			if (!c->refused && (c->flags & BC250_DXGK_PTE_VALID) != 0 &&
 			    (c->flags & BC250_DXGK_PTE_ZERO) == 0 &&
-			    (bc250_pte_from_dxgk(&ctx, BC250_PTE_LEAF, c->flags, c->pfn + n, &leaf) != 0 ||
+			    (bc250_pte_from_dxgk_level(&ctx, 0u, c->flags, c->pfn + n, &leaf) != 0 ||
 			     leaf != (out[n] & ~(u64)AMDGPU_PTE_FRAG(0x1f))))
 				bad = 1;
 		}

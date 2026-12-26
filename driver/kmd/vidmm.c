@@ -72,12 +72,12 @@ typedef struct _BC250_VIDMM {
     // counts valid, non-Zero encodings by the DXGK_PTE.Segment the OS named, with the same observation
     // semantics as EncodedCoherent (GPU slices can count again at logical publication). This replaces the
     // report's "aperture bucket" for the EncodedCoherent family: those count successful encodings only, and
-    // bc250_pte_from_dxgk refuses every segment that is not system, VRAM or table, so their "application
+    // bc250_pte_from_dxgk_level refuses every segment that is not system, VRAM or table, so their "application
     // local" bucket can only hold segment 1. A PTE naming the aperture (2) is a refusal, counted below.
     // DXGK_PTE.Segment names where the page is located, zero being system memory (d3dukmdt.h WDK 26100,
     // _DXGK_PTE), so pages of an aperture-segment allocation are expected as segment 0.
     volatile LONG64 SegmentSeen[BC250_VIDMM_SEGMENT_IDS];
-    // Encodings bc250_pte_from_dxgk refused, by the segment the entry named. The CPU path counted them in
+    // Encodings bc250_pte_from_dxgk_level refused, by the segment the entry named. The CPU path counted them in
     // Refused; the GPU path (VidMmEncodePageTable) returned FALSE and counted nothing.
     volatile LONG64 RefusedSegment[BC250_VIDMM_SEGMENT_IDS];
     // Directory entries with LargePage, by level: 2 MiB pages at level 1, 1 GiB pages at level 2. Encoded counts
@@ -544,7 +544,7 @@ static void VidMmCountEncoding(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPD
     }
 }
 
-// A PTE bc250_pte_from_dxgk refused: count it by the segment it named, and log the first few with the
+// A PTE bc250_pte_from_dxgk_level refused: count it by the segment it named, and log the first few with the
 // path, level and raw fields. Gpu: the GPU_PHYSICAL encoder, which before 0.7.216.8 refused silently.
 static void VidMmNoteRefusal(BC250_VIDMM* vm, const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update, const DXGK_PTE* Pte,
                              BOOLEAN Gpu)

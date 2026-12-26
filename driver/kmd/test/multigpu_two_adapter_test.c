@@ -435,8 +435,8 @@ static void AssertBc250Live(BC250_DEVICE* Dev, ULONG* Bar5, ULONG* OtherBar5, UL
     pte.system_limit = 0x0000000100000000ull; /* 4 GiB physical RAM */
     pte.dma_addr_bits = Bc250DeviceProfileDmaAddressBits(Dev->Profile);
     pte.dma_remapped = 0u;
-    CHECK(bc250_pte_from_dxgk(&pte, BC250_PTE_LEAF, validFlag, 0x0000000080000000ull, &encoded) == 0);
-    CHECK(bc250_pte_from_dxgk(&pte, BC250_PTE_LEAF, validFlag, 0x0000000100000000ull, &encoded) != 0);
+    CHECK(bc250_pte_from_dxgk_level(&pte, 0u, validFlag, 0x0000000080000000ull, &encoded) == 0);
+    CHECK(bc250_pte_from_dxgk_level(&pte, 0u, validFlag, 0x0000000100000000ull, &encoded) != 0);
 }
 
 static void AssertPhoenixLive(BC250_DEVICE* Dev, ULONG* Bar5, ULONG ExpectHi, ULONG ExpectLo)
@@ -480,8 +480,8 @@ static void AssertPhoenixLive(BC250_DEVICE* Dev, ULONG* Bar5, ULONG ExpectHi, UL
     pte.system_limit = 0x0000000100000000ull; /* ignored when dma_remapped == 1 */
     pte.dma_addr_bits = Bc250DeviceProfileDmaAddressBits(Dev->Profile);
     pte.dma_remapped = 1u;
-    CHECK(bc250_pte_from_dxgk(&pte, BC250_PTE_LEAF, validFlag, 0x000007F000001000ull, &encoded) == 0);
-    CHECK(bc250_pte_from_dxgk(&pte, BC250_PTE_LEAF, validFlag, (1ull << 44), &encoded) != 0);
+    CHECK(bc250_pte_from_dxgk_level(&pte, 0u, validFlag, 0x000007F000001000ull, &encoded) == 0);
+    CHECK(bc250_pte_from_dxgk_level(&pte, 0u, validFlag, (1ull << 44), &encoded) != 0);
 
     /* Phoenix v3 UMD caps synth succeeds cleanly with 99810 kHz counter. */
     RtlZeroMemory(&phxIn, sizeof(phxIn));
