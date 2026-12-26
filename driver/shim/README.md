@@ -684,7 +684,8 @@ the CP stub in `backend_mem.c`, extended here to execute a `RELEASE_MEM` and del
 Both controls fail, as they must: with MSI off the sequence produces `RPTR_REARM = 0` and four writes
 differ. With the two extra writes of `146b96974b33` not declared, the log no longer lines up with the
 trace and the enable's own write is reported as a mismatch - which is what keeps that declaration
-narrow, since a tolerance would leave this control passing. A fence without
+narrow, since a tolerance would leave this control passing. `run_ih.ps1 -NoOverflowPulse` compiles the
+shim without the pulse, and seven checks fail. A fence without
 `AMDGPU_FENCE_FLAG_INT` writes its value and delivers nothing, and a misaligned 64-bit fence and a
 64-bit KIQ fence are both refused with nothing written to the ring.
 

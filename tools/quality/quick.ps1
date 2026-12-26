@@ -1103,6 +1103,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gart-retained';s='driver\kmd\test\run_gart_retained.ps1';a=@('-Root',$Workspace)}
   @{n='gfx-retained';s='driver\kmd\test\run_gfx_retained.ps1';a=@('-Root',$Workspace)}
   @{n='ih-retained';s='driver\kmd\test\run_ih_retained.ps1';a=@('-Root',$Workspace)}
+  @{n='ih-retained-one-enable-write';s='driver\kmd\test\run_ih_retained.ps1';a=@('-Root',$Workspace,'-OneEnableWrite');Fails=$true}
   @{n='cp-startup';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace)}
   @{n='cp-startup-lab';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace,'-Flavour','lab')}
   @{n='cp-startup-failed-step-ignored';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace,'-FailedStepIgnored');Fails=$true}
@@ -1487,7 +1488,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='queue-reset-kiq-wr-confirm';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-KiqWrConfirm');Fails=$true}
   @{n='queue-reset-forbidden-reset-bit';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-ForbiddenResetBit');Fails=$true}
   @{n='queue-reset-ignore-wedged-pipe';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-IgnoreWedgedPipe');Fails=$true}
+  @{n='queue-reset-no-scratch-flush';s='driver\shim\test\run_queue_reset.ps1';a=@('-Root',$Workspace,'-Kits',$Kits,'-NoScratchFlush');Fails=$true}
   @{n='shim-ih';s='driver\shim\test\run_ih.ps1';a=@('-Kits',$Kits)}
+  @{n='shim-ih-no-overflow-pulse';s='driver\shim\test\run_ih.ps1';a=@('-Kits',$Kits,'-NoOverflowPulse');Fails=$true}
   @{n='shim-psp';s='driver\shim\test\run_psp.ps1';a=@('-Kits',$Kits,'-Firmware',$firmware)}
   @{n='shim-pte';s='driver\shim\test\run_pte.ps1';a=@('-Kits',$Kits)}
   @{n='shim-paging';s='driver\shim\test\run_paging.ps1';a=@('-Kits',$Kits)}

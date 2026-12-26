@@ -7,6 +7,9 @@
 #   pwsh driver\shim\test\run_ih.ps1
 #   pwsh driver\shim\test\run_ih.ps1 -Out $env:BC250_ROOT\scratch\m5-gfx -Verbose250
 #
+# -NoOverflowPulse is the negative control: it compiles the shim without the WPTR_OVERFLOW_CLEAR pulse of upstream
+# 146b96974b33. It must fail.
+#
 # Everything is written under -Out (default <BC250_ROOT>\scratch\m5-gfx), never into the repository and
 # never onto drive C:. BC250_ROOT is the workspace root: the environment variable, else the parent
 # directory of this repository.
@@ -17,7 +20,8 @@ param(
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
     [switch]$Verbose250,
-    [switch]$SkipTrace
+    [switch]$SkipTrace,
+    [switch]$NoOverflowPulse
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +53,17 @@ function Invoke-Tool([string]$exe, [string[]]$argv) {
 $env:INCLUDE = ''
 $env:LIB = ''
 
+# The file under test is compiled from a copy next to the build, so that the negative control changes the copy and never
+# the tree.
+$underTest = Join-Path $Out 'bc250_ih.c'
+$source = Get-Content (Join-Path $shim 'bc250_ih.c') -Raw
+if ($NoOverflowPulse) {
+    $live = 'if (enable) {'
+    if (($source -split [regex]::Escape($live)).Count -ne 2) { throw 'negative control: the pulse block moved' }
+    $source = $source.Replace($live, 'if (0) {')
+}
+[IO.File]::WriteAllText($underTest, $source)
+
 # Same flags and the same one exception as run_gfx.ps1; see that script for why C4245 is off for the
 # files that build PM4 packets.
 $packetWarn = @('/wd4245')
@@ -57,7 +72,8 @@ $importWarn = @('/wd4244', '/wd4701')
 $packetSources = @('bc250_ring.c', 'bc250_gfx.c', 'bc250_sdma.c',
                    'bc250_dispatch.c') | ForEach-Object { Join-Path $shim $_ }
 $plainSources = @('shim.c', 'bc250_gmc.c', 'bc250_gart.c', 'bc250_nbio.c',
-                  'bc250_irq.c', 'bc250_ih.c') | ForEach-Object { Join-Path $shim $_ }
+                  'bc250_irq.c') | ForEach-Object { Join-Path $shim $_ }
+$plainSources += $underTest
 $importSources = @('gfxhub_v2_0.c', 'mmhub_v2_0.c', 'cyan_skillfish_reg_init.c') | ForEach-Object { Join-Path $imports $_ }
 $testSources = @('test\backend_trace.c', 'test\backend_mem.c', 'test\replay_ih.c') | ForEach-Object { Join-Path $shim $_ }
 
@@ -110,7 +126,8 @@ $argv = @((Join-Path $evid 'sweep-before-run1-GC-complete-then-hang.log'),
           (Join-Path $evid 'sweep-before-run2-nonGC.log'),
           $traceFile)
 if ($Verbose250) { $argv += '-v' }
-& "$Out\replay_ih.exe" @argv
+. "$here\..\..\kmd\test\host_native.ps1"
+Invoke-NativeStep "$Out\replay_ih.exe" $argv
 $code = $LASTEXITCODE
 Write-Host ''
 Write-Host "replay_ih.exe exit code $code"
