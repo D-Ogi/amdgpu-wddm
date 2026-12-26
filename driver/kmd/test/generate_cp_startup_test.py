@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""Extract the real startup coordinator; exercise CP checkpoints without hardware."""
+"""Extract the real startup coordinator; exercise CP checkpoints without hardware. run_cp_startup.ps1 calls this file."""
 from pathlib import Path
 import sys
 repo = Path(__file__).resolve().parents[3]
@@ -21,6 +21,7 @@ typedef int32_t NTSTATUS;
 typedef unsigned long ULONG;
 typedef int BOOLEAN;
 #define PASSIVE_LEVEL 0
+#define UNREFERENCED_PARAMETER(p) ((void)(p))
 #define STATUS_SUCCESS 0
 #define STATUS_INVALID_PARAMETER (-1)
 #define STATUS_INVALID_DEVICE_STATE (-2)
@@ -46,6 +47,7 @@ static int capture,failed,mode,bad,calls,keeps,ibControl,ibCalls,vaControl,vaCal
 static ULONG seen[32],last_cp;
 static int KeGetCurrentIrql(void) {return 0;}
 static ULONG GuardReadSetting(const wchar_t *name,ULONG value) {(void)value;return !wcscmp(name,L"EnableSdmaIbControl") ? (ULONG)ibControl : !wcscmp(name,L"EnableSdmaVaControl") ? (ULONG)vaControl : (ULONG)capture;}
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 static NTSTATUS SdmaVaStartupControl(BC250_DEVICE *d) {if(!d->FullWddm || d->Started || d->Wddm || ibCalls!=4)bad++;vaCalls++;return STATUS_SUCCESS;}
 static void SdmaCopyEscape(BC250_DEVICE *d,BC250_ESCAPE_SDMACOPY *c) {
  ULONG command=(ibCalls==0 || ibCalls==3)?16:18;
@@ -53,6 +55,7 @@ static void SdmaCopyEscape(BC250_DEVICE *d,BC250_ESCAPE_SDMACOPY *c) {
  if(!d->FullWddm || d->Started || d->Wddm || calls!=1 || seen[0]!=800 || c->Command!=command || c->Bytes!=bytes)bad++;
  c->Status=0;c->NtStatus=0;c->Result=0;c->LastSeq=c->LastValue=(ULONG)++ibCalls;c->BytesCompared=c->Bytes;c->Matched=1;
 }
+#endif
 #define GuardLog(...) ((void)0)
 static void GuardLogKeep(void) {keeps++;}
 static void GfxExecute(BC250_DEVICE *d,BC250_ESCAPE_GFX *r,ULONG cp) {
@@ -70,6 +73,11 @@ static void GfxExecute(BC250_DEVICE *d,BC250_ESCAPE_GFX *r,ULONG cp) {
 }
 '''
 suffix = r'''
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
+#define SDMA_COPIES 4
+#else
+#define SDMA_COPIES 0
+#endif
 int main(void) {
  BC250_DEVICE d={0};BC250_ESCAPE_GFX r;int m,k;NTSTATUS status;
  for(m=0;m<2;m++)for(k=0;k<=8;k++) {
@@ -84,12 +92,18 @@ int main(void) {
  if(status!=0||calls!=1||seen[0]!=800||keeps!=0)bad++;
  ibControl=1;d.FullWddm=1;calls=keeps=0;
  status=GfxInitializeHardware(&d,&r);
- if(status!=0 || ibCalls!=4 || keeps!=8)bad++;
+ if(status!=0 || ibCalls!=SDMA_COPIES || keeps!=2*SDMA_COPIES)bad++;
  ibControl=0;vaControl=1;ibCalls=0;calls=keeps=0;
  status=GfxInitializeHardware(&d,&r);
- if(status!=0 || ibCalls!=4 || vaCalls!=1 || keeps!=10)bad++;
- printf("CP startup coordinator: 21 scenarios, %d failures\n",bad);
+ if(status!=0 || ibCalls!=SDMA_COPIES || vaCalls!=SDMA_COPIES/4 || keeps!=2*SDMA_COPIES+SDMA_COPIES/2)bad++;
+ printf("%s CP startup coordinator: 21 scenarios, %d failures\n",bad?"FAIL":"PASS",bad);
  return bad?1:0;
 }
 '''
-Path(sys.argv[1]).write_text(prefix + header[e:f] + "\n" + control + "\n" + source[a:b] + suffix)
+start = source[a:b]
+if "--failed-step-ignored" in sys.argv:
+    end = "Report->Result!=0 || Report->FailedStage) break;"
+    if start.count(end) != 1:
+        sys.exit("the end of the start after a failed step is not where this test expects it")
+    start = start.replace(end, end.replace(" break;", " continue;"))
+Path(sys.argv[1]).write_text(prefix + header[e:f] + "\n" + control + "\n" + start + suffix)

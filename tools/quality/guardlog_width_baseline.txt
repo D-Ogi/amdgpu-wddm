@@ -62,3 +62,14 @@
 241	wddm.c	wddm: timeout seq %lu fault cid %lu %s vmid %lu rw %lu perm 0x%lX walker 0x%lX more %lu mapping %lu page 0x%llX, %lu register(s) refused
 193	wddm.c	wddm: timeout seq %lu fence %u node %u %s 0x%08X %s 0x%08X %s 0x%08X
 212	wddm.c	wddm: umd ib 0x%llX %lu bytes -> %s 0x%llX%s leaf 0x%llX dram %08lX %08lX %08lX %08lX
+#
+# Only the worst case of these is over the limit. With real sizes, counts and clocks the longest prints 138 characters.
+188	phoenix_dcn314.c	phx-dcn314: hot-swap native reset OK %ux%u(pitch=%u,scl=%u) -> %ux%u(pitch=%u,scl=%u) dml(lvl=%u ref=%u kHz)
+187	phoenix_dcn314.c	phx-dcn314: inherited timing %ux%u total=%ux%u pclk=%llu Hz (%s) vsync=%u/%u modes=%u
+197	phoenix_dcn314.c	phx-dcn314: otg0 decoded active=%ux%u total=%ux%u blank=%u/%u hsync=%u+%u(pos=%u) vsync=%u+%u(pos=%u)
+161	phoenix_dcn314.c	phx-dcn314: refresh mode[%u] admitted %ux%u total=%ux%u vblank=%u vsync=%u+%u pclk=%u kHz
+214	phoenix_kmd.c	phx: gfx+compute self-test FAIL q=%u rc=%d wb=%u/%u eop=%ld->%ld r=%llu w=%llu ih=%u/%u vmf=%u cpf=%u
+164	phoenix_kmd.c	phx: smu load telemetry samples=%lu boot=%lu/%lu last=%lu/%lu peak=%lu/%lu min=%lu/%lu MHz (gfx/fclk)
+187	phoenix_paging.c	phx: hang[%s] last n=%u vmid=%u pd=0x%llX ib0=0x%llX dw=%u cnt=%u f=%u seq=%u
+226	phoenix_paging.c	phx: hang[%s] n=%u q=%u drc=%d r=%llu w=%llu wb=%u/%u eop=%u cpf=%u vmf=%u ih=%u/%u
+167	phoenix_paging.c	phx: hang[%s] st rc=%d start=%u trap=%u(%u) pwr=%u err=%d/%d rebind=%u

@@ -1088,6 +1088,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='gart-retained';s='driver\kmd\test\run_gart_retained.ps1';a=@('-Root',$Workspace)}
   @{n='gfx-retained';s='driver\kmd\test\run_gfx_retained.ps1';a=@('-Root',$Workspace)}
   @{n='ih-retained';s='driver\kmd\test\run_ih_retained.ps1';a=@('-Root',$Workspace)}
+  @{n='cp-startup';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace)}
+  @{n='cp-startup-lab';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace,'-Flavour','lab')}
+  @{n='cp-startup-failed-step-ignored';s='driver\kmd\test\run_cp_startup.ps1';a=@('-Root',$Workspace,'-FailedStepIgnored');Fails=$true}
   @{n='psp-retained';s='driver\kmd\test\run_psp_retained.ps1';a=@('-Root',$Workspace)}
   @{n='psp-retained-dropped';s='driver\kmd\test\run_psp_retained.ps1';a=@('-Root',$Workspace,'-DropRetain');Fails=$true}
   @{n='psp-retained-false-success';s='driver\kmd\test\run_psp_retained.ps1';a=@('-Root',$Workspace,'-PowerSuccessRefusal');Fails=$true}

@@ -1165,6 +1165,21 @@
         "host"
       ]
     },
+    "cp-startup": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "cp-startup-lab": {
+      "inputs": [
+        "host"
+      ]
+    },
+    "cp-startup-failed-step-ignored": {
+      "inputs": [
+        "host"
+      ]
+    },
     "psp-retained": {
       "inputs": [
         "host"

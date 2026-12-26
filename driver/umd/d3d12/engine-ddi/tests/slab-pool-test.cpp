@@ -1175,6 +1175,16 @@ void test_residency_batches() {
     finish_residency_make(env.ctx, plan.token, S_OK, pq, 0);
     check(slab->kernel_residency_refs == 1 && !slab->residency_in_flight, "batch: one kernel reference of the slab");
 
+    // The kernel refuses a list that holds only the dedicated allocation. The slab was elided, so its child gets its
+    // residency back too, and the same Evict works again.
+    check(evict({o1, od1}) == S_OK && plan.kernel_count == 1 && plan.token && !r1.slab_alloc->residency_count &&
+              slab->resident_children == 1,
+          "batch: an Evict with an elided slab");
+    finish_residency_evict(env.ctx, plan.token, E_FAIL);
+    check(r1.slab_alloc->residency_count == 1 && slab->resident_children == 2 && slab->kernel_residency_refs == 1 &&
+              !slab->residency_in_flight && slab->acquire_ready.load() == 1,
+          "batch: a kernel failure gives the child of the elided slab its residency back");
+
     // shared_slab says whether a slab is in the kernel list. The Evict of the first child is elided: its content must
     // survive the Evict of the second one, whatever that call says about its own object (NotWrittenTo).
     check(evict({o1, od1}) == S_OK && plan.kernel_count == 1 && out[0] == kmt1 && plan.token && !plan.shared_slab &&

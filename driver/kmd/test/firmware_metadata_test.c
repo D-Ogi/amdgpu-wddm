@@ -658,6 +658,7 @@ int main(int argc,char**argv)
         memset(out, 0xA5, sizeof(out)); memcpy(expected, out, sizeof(out));
         CHECK(QueryCaps(&d, &q) == STATUS_INSUFFICIENT_RESOURCES && !memcmp(out, expected, sizeof(out)));
         failPoolAlloc = 0;
+        phoenixVramBytes = 0;
 
         // 3. Unknown GC family (12.0.0) and NULL profile fail closed with STATUS_NOT_SUPPORTED, never leaking BC-250 bytes.
         d.Profile = &gc1200Profile;

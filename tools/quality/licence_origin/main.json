@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5794,
+  "ours": 5792,
   "mixed": 79,
   "foreign": 120
  },
@@ -838,16 +838,6 @@
    "reason": "no sign of content of another author"
   },
   "compute/hip/tests/host/hipmock_backend.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "compute/hip/tests/host/review-controls/make.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "compute/hip/tests/host/review-controls/run.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5348,6 +5338,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_connector_resume.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_cp_startup.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22305,11 +22300,6 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/record_pairs.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/quality/run-smoke.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

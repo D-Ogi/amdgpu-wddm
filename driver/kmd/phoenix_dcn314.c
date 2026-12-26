@@ -2333,10 +2333,11 @@ PhxDcnPerformHotswapNativeReset(_Inout_ BC250_DEVICE *Device,
                                             work->ActiveVramBos,
                                             boCount)) {
         Dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS;
-        GuardLog("phx-dcn314: hot-swap native reset refused (C1 overlap/usable-vram) pri=0x%llX inuse=0x%llX span=0x%llX top_res=0x%llX bos=%u res=%u",
+        GuardLog("phx-dcn314: hot-swap native reset refused (C1 overlap/usable-vram) pri=0x%llX inuse=0x%llX span=0x%llX",
                  (ULONGLONG)InheritedOut->PrimaryAddr, (ULONGLONG)InheritedOut->EarliestInuseAddr,
-                 (ULONGLONG)work->Plan.FetchSpanBytes, (ULONGLONG)Device->VramTopReserved,
-                 boCount, resCount);
+                 (ULONGLONG)work->Plan.FetchSpanBytes);
+        GuardLog("phx-dcn314: hot-swap native reset refused (C1) top_res=0x%llX bos=%u res=%u",
+                 (ULONGLONG)Device->VramTopReserved, boCount, resCount);
         ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
@@ -2368,9 +2369,10 @@ PhxDcnPerformHotswapNativeReset(_Inout_ BC250_DEVICE *Device,
                                                     boCount,
                                                     &postMc)) {
             Dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS;
-            GuardLog("phx-dcn314: hot-swap reset refused: POST phys=0x%llX (bar0=0x%llX/0x%llX vram=0x%llX mc=0x%llX) overlaps/exceeds usable VRAM for %ux%u span=0x%llX",
-                     postPhys, bar0Phys, bar0Len, vramPhys, (ULONGLONG)postMc,
+            GuardLog("phx-dcn314: hot-swap reset refused: POST overlaps/exceeds usable VRAM for %ux%u span=0x%llX",
                      OtgTiming->HActive, OtgTiming->VActive, (ULONGLONG)work->Plan.FetchSpanBytes);
+            GuardLog("phx-dcn314: POST phys=0x%llX (bar0=0x%llX/0x%llX vram=0x%llX mc=0x%llX)",
+                     postPhys, bar0Phys, bar0Len, vramPhys, (ULONGLONG)postMc);
             ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
             return STATUS_DEVICE_CONFIGURATION_ERROR;
         }
@@ -2975,10 +2977,11 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
         GuardLog("phx-dcn314: pipe%u cfg=0x%08X addr=0x%08X tile=0x%08X vp=0x%08X/0x%08X cntl=0x%08X pitch=0x%08X vmid=0x%08X",
                  pipe, p->SurfaceConfig, p->AddrConfig, p->TilingConfig,
                  p->ViewportStart, p->ViewportDim, p->DchubpCntl, p->SurfacePitch, p->VmidSettings0);
-        GuardLog("phx-dcn314: pipe%u pri=0x%04X_%08X inuse=0x%08X_%08X(hi2=0x%08X) meta=0x%04X_%08X sctrl=0x%08X fctrl=0x%08X fint=0x%08X cur=0x%08X otg=0x%08X",
+        GuardLog("phx-dcn314: pipe%u pri=0x%04X_%08X inuse=0x%08X_%08X(hi2=0x%08X) meta=0x%04X_%08X",
                  pipe, p->PrimaryAddrHi, p->PrimaryAddrLo, p->EarliestInuseHi1, p->EarliestInuseLo,
-                 p->EarliestInuseHi2, p->MetaAddrHi, p->MetaAddrLo, p->SurfaceControl,
-                 p->FlipControl, flipInt, p->CursorControl, p->OtgControl);
+                 p->EarliestInuseHi2, p->MetaAddrHi, p->MetaAddrLo);
+        GuardLog("phx-dcn314: pipe%u sctrl=0x%08X fctrl=0x%08X fint=0x%08X cur=0x%08X otg=0x%08X",
+                 pipe, p->SurfaceControl, p->FlipControl, flipInt, p->CursorControl, p->OtgControl);
     }
 
     /* Read OTG0 timing & status registers. */
@@ -3013,8 +3016,9 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     GuardLog("phx-dcn314: otg0 htot=0x%08X hblk=0x%08X hsync=0x%08X/%08X vtot=0x%08X vblk=0x%08X vsync=0x%08X/%08X",
              otgRegs.HTotal, otgRegs.HBlankStartEnd, otgRegs.HSyncA, otgRegs.HSyncACntl,
              otgRegs.VTotal, otgRegs.VBlankStartEnd, otgRegs.VSyncA, otgRegs.VSyncACntl);
-    GuardLog("phx-dcn314: otg0 vmin=0x%08X vmax=0x%08X vctrl=0x%08X pos=0x%08X frame=0x%08X dbuf=0x%08X gss=0x%08X lock=0x%08X keepout=0x%08X",
-             otgVTotalMin, otgVTotalMax, otgVTotalCtrl, otgPos, otgFrame, otgDbuf, otgGss, otgLock, otgKeepout);
+    GuardLog("phx-dcn314: otg0 vmin=0x%08X vmax=0x%08X vctrl=0x%08X pos=0x%08X frame=0x%08X",
+             otgVTotalMin, otgVTotalMax, otgVTotalCtrl, otgPos, otgFrame);
+    GuardLog("phx-dcn314: otg0 dbuf=0x%08X gss=0x%08X lock=0x%08X keepout=0x%08X", otgDbuf, otgGss, otgLock, otgKeepout);
 
     (void)PhxDcnReadDscl0Regs(kmd, dcn, &dscl0);
     GuardLog("phx-dcn314: dscl0 mode=0x%08X ctrl=0x%08X auto=0x%08X recout=0x%08X/0x%08X mpc=0x%08X lb=0x%08X/0x%08X",
@@ -3167,11 +3171,13 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
             BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
             &scratch->PfOut)) {
         dcn->PreflightReason = scratch->PfOut.Reason;
-        GuardLog("phx-dcn314: preflight REFUSED reason=%u pipe=%u fmt=%u rot=%u mir=%u sw=%u dcc=%u vmid=%u vp=%u,%u %ux%u pitch=%u pri=0x%llX inuse=0x%llX span=%llu",
+        GuardLog("phx-dcn314: preflight REFUSED reason=%u pipe=%u fmt=%u rot=%u mir=%u sw=%u dcc=%u vmid=%u",
                  scratch->PfOut.Reason, scratch->PfOut.FailingPipe, scratch->PfOut.PixelFormat, scratch->PfOut.Rotation,
-                 scratch->PfOut.HMirror, scratch->PfOut.SwMode, scratch->PfOut.DccEnabled, scratch->PfOut.Vmid,
+                 scratch->PfOut.HMirror, scratch->PfOut.SwMode, scratch->PfOut.DccEnabled, scratch->PfOut.Vmid);
+        GuardLog("phx-dcn314: preflight vp=%u,%u %ux%u pitch=%u",
                  scratch->PfOut.ViewportXStart, scratch->PfOut.ViewportYStart, scratch->PfOut.Width, scratch->PfOut.Height,
-                 scratch->PfOut.PitchBytes, (ULONGLONG)scratch->PfOut.PrimaryAddr,
+                 scratch->PfOut.PitchBytes);
+        GuardLog("phx-dcn314: preflight pri=0x%llX inuse=0x%llX span=%llu", (ULONGLONG)scratch->PfOut.PrimaryAddr,
                  (ULONGLONG)scratch->PfOut.EarliestInuseAddr, (ULONGLONG)scratch->PfOut.FetchSpanBytes);
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
