@@ -1960,7 +1960,7 @@ enum bc250_dpaudio_reason { BC250_DPAUDIO_REASON_LIST(BC250_DPAUDIO_REASON_ENUM)
 #define BC250_DPAUDIO_STREAM_UNDONE 2u       // the enable sequence failed or read back wrong; the stop sequence ran
 
 // The steps of the two stream sequences, for StreamStep: the first step that failed or read back wrong. X(name).
-// The enable sequence in its order, then the stop sequence in its order (dpaudio_seq.c Bc250DpAudioStreamEnable,
+// The enable sequence in its order, then the stop sequence in its order (dpaudio_seq.c Bc250DpAudioStreamEnableEx,
 // Bc250DpAudioStreamDisable). Append only: AFMT_MEM_POWER (0.7.216.4) runs first in the enable but takes the next
 // number, so the numbers a tool already decodes keep their meaning.
 #define BC250_DPAUDIO_STEP_LIST(X) \

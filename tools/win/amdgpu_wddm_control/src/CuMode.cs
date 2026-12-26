@@ -197,7 +197,7 @@ namespace AmdgpuWddmControl
         }
 
         // The WGPs a person may turn off: the ones the firmware left inactive, over all arrays, as one CuDisableWgp
-        // mask. A bit over a stock-active WGP is INVALID_DISABLE in the driver (bc250_cu_targets), so the window
+        // mask. A bit over a stock-active WGP is INVALID_DISABLE in the driver (bc250_cu_targets_ex), so the window
         // never offers one.
         public static uint Maskable(uint[] stockActive)
         {

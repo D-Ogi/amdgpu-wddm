@@ -44,7 +44,7 @@ table, so "no curve" and "the table's own line" are the same thing.
 
 ### What the driver refuses
 
-`bc250_clock_curve_check` (host-tested in `driver/shim/test/dpm_test.c`) refuses a candidate as a whole. It never
+`bc250_clock_curve_check_ex` (host-tested in `driver/shim/test/dpm_test.c`) refuses a candidate as a whole. It never
 accepts part of one.
 
 | Refusal | Rule |
@@ -58,7 +58,7 @@ accepts part of one.
 
 
 The depth bound is why a curve cannot ask for a large undervolt in one step. 25 mV is about four voltage
-identifier steps of 6.25 mV. The same bound is in `bc250_clock_point_allowed`, so the administrator's direct
+identifier steps of 6.25 mV. The same bound is in `bc250_clock_point_allowed_ex`, so the administrator's direct
 clock escape obeys it too.
 
 ### How a curve reaches the hardware
@@ -232,7 +232,7 @@ The release range is a **limit** before it is ever a raise: lowering the firmwar
 firmware chooses, so it cannot reach the hazard. 3500 MHz is the highest limit the release build takes. It is also
 the stock boost clock the community's two tools report. Nothing on unit A has measured it. The 3600 MHz this
 document carried until 0.7.211 had no source at all. The lab range is the standing hardware pre-approval of
-2026-10-05, and `bc250_cpu_settings_check` refuses it without at least `BC250_CPU_LAB_MIN_UV_STEPS` undervolt
+2026-10-05, and `bc250_cpu_settings_check_ex` refuses it without at least `BC250_CPU_LAB_MIN_UV_STEPS` undervolt
 steps in the same request.
 
 ### The default temperature cap

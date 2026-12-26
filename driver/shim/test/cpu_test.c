@@ -93,7 +93,7 @@ static void test_allowlist(void)
 	/* Queue 0: the two reads and no write (SetCoreEnableMask left the list with BD-368: unit A accepts it and the
 	 * core count does not move), and nothing of the clock transaction. The two soft CCLK limits are
 	 * NOT on the list (0.7.211): no code path sends either, and SetSoftMinCclk would admit a CPU *minimum* of
-	 * 4000 MHz with no undervolt rule - the one message bc250_cpu_settings_check does not cover. */
+	 * 4000 MHz with no undervolt rule - the one message bc250_cpu_settings_check_ex does not cover. */
 	CHECK(gfxGetters == 2u && gfxSetters == 0u);
 	CHECK(bc250_cpu_message_allowed(BC250_CPU_QUEUE_GFX, BC250_CPU_MSG_QUERY_CORE_PSTATE, 0));
 	CHECK(bc250_cpu_message_allowed(BC250_CPU_QUEUE_GFX, BC250_CPU_MSG_GET_ENABLED_FEATURES, 0));
@@ -202,7 +202,7 @@ static void test_arguments(void)
 	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_CAP_C, BC250_CPU_TEMP_MAX_C));
 	CHECK(!bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_CAP_C, BC250_CPU_TEMP_MAX_C + 1u));
 	/* The clock limit: the highest overclock tier's bound is the widest the argument check admits, and
-	 * bc250_cpu_settings_check_tier is what refuses the band above the release bound without an undervolt and
+	 * bc250_cpu_settings_check_ex is what refuses the band above the release bound without an undervolt and
 	 * without a tier or the lab bound. */
 	CHECK(!bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_MAX_MHZ, BC250_CPU_MIN_MHZ - 1u));
 	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_MAX_MHZ, BC250_CPU_MIN_MHZ));
@@ -231,7 +231,7 @@ static void test_arguments(void)
 	CHECK(bc250_cpu_scale_argument(1) == 0xFFFFu);
 	CHECK(bc250_cpu_scale_argument(16) == 0xFFF0u);
 	/* Nothing clamps here: a step count the ranges refuse packs into an argument the allowlist refuses too, so
-	 * a caller that skipped bc250_cpu_settings_check still cannot reach the mailbox. */
+	 * a caller that skipped bc250_cpu_settings_check_ex still cannot reach the mailbox. */
 	CHECK(!bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_CURVE_SCALE,
 					  bc250_cpu_scale_argument(BC250_CPU_UV_MAX_STEPS + 100u)));
 }
@@ -252,46 +252,46 @@ static void test_settings(void)
 {
 	struct bc250_cpu_settings s;
 	s = set(0, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_NOTHING);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_NOTHING);
 	/* The release bound: a limit, never a raise past BC250_CPU_MAX_MHZ. */
 	s = set(BC250_CPU_MIN_MHZ, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(BC250_CPU_MAX_MHZ, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(BC250_CPU_MIN_MHZ - 100u, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	s = set(BC250_CPU_MAX_MHZ + 100u, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	/* The lab bound, for pre-approved lab experiments: it needs an undervolt already in the same request, which
 	 * is the whole point - a higher clock at the firmware's own voltage is the shape that destroyed a board. */
 	s = set(BC250_CPU_MAX_MHZ_LAB, 0, 0);
-	CHECK(bc250_cpu_settings_check(&s, 1) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	/* One step is about 5 mV at this clock, which is not "an undervolt already in force": the bar is
 	 * BC250_CPU_LAB_MIN_UV_STEPS (0.7.211). */
 	s = set(BC250_CPU_MAX_MHZ_LAB, 1, 0);
-	CHECK(bc250_cpu_settings_check(&s, 1) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	s = set(BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS - 1u, 0);
-	CHECK(bc250_cpu_settings_check(&s, 1) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	s = set(BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS, 0);
-	CHECK(bc250_cpu_settings_check(&s, 1) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	s = set(BC250_CPU_MAX_MHZ_LAB + 100u, 8, 0);
-	CHECK(bc250_cpu_settings_check(&s, 1) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_CLOCK);
 	/* The undervolt: a step count, bounded, and 0 is "no undervolt" and not "undervolt by nothing". */
 	s = set(0, BC250_CPU_UV_MAX_STEPS, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(0, BC250_CPU_UV_MAX_STEPS + 1u, 0);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_UV);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_UV);
 	/* The temperature cap. */
 	s = set(0, 0, BC250_CPU_TEMP_MIN_C);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(0, 0, BC250_CPU_TEMP_MAX_C);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	s = set(0, 0, BC250_CPU_TEMP_MIN_C - 1u);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_TEMP);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_TEMP);
 	s = set(0, 0, BC250_CPU_TEMP_MAX_C + 1u);
-	CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_ERROR_TEMP);
+	CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_TEMP);
 }
 
 /* ---- the overclock tiers (include/bc250_oc.h) ----------------------------------------------------- */
@@ -302,40 +302,38 @@ static void test_settings_tier(void)
 	struct bc250_cpu_plan plan;
 	struct bc250_cpu_settings from;
 	unsigned int mhz, uv, tier, lab;
-	/* The tier none is the plain check exactly, in both flavours, for every clock and undervolt. */
+	/* An unknown tier is the tier none, in both flavours, for every clock and undervolt. */
 	for (lab = 0; lab < 2u; lab++)
 		for (mhz = BC250_CPU_MIN_MHZ - 100u; mhz <= 4300u; mhz += 50u)
 			for (uv = 0; uv <= 45u; uv++) {
 				s = set(mhz, uv, 0);
-				CHECK(bc250_cpu_settings_check_tier(&s, (int)lab, BC250_OC_TIER_NONE) ==
-				      bc250_cpu_settings_check(&s, (int)lab));
-				/* An unknown tier is the tier none. */
-				CHECK(bc250_cpu_settings_check_tier(&s, (int)lab, 7u) == bc250_cpu_settings_check(&s, (int)lab));
+				CHECK(bc250_cpu_settings_check_ex(&s, (int)lab, 7u, 0) ==
+				      bc250_cpu_settings_check_ex(&s, (int)lab, BC250_OC_TIER_NONE, 0));
 			}
 	/* Air: up to 3900 MHz, each clock above 3500 with its own least undervolt. */
-	s = set(3900, 24, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_OK);
-	s = set(3900, 23, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
-	s = set(3900, 0, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
-	s = set(4000, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
-	s = set(3600, 8, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_OK);
-	s = set(3600, 7, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
-	s = set(3700, 16, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_OK);
-	s = set(3500, 0, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_OK);
+	s = set(3900, 24, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
+	s = set(3900, 23, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(3900, 0, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(4000, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(3600, 8, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
+	s = set(3600, 7, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(3700, 16, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
+	s = set(3500, 0, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
 	/* The deeper undervolt range of a tier: 40 steps, never more. */
-	s = set(0, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_OK);
-	s = set(0, 41, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_UV);
-	s = set(0, 17, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_NONE) == BC250_CPU_ERROR_UV);
+	s = set(0, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
+	s = set(0, 41, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_UV);
+	s = set(0, 17, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_UV);
 	/* Liquid: up to 4100 MHz. */
-	s = set(4100, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIO) == BC250_CPU_OK);
-	s = set(4100, 39, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIO) == BC250_CPU_ERROR_CLOCK);
-	s = set(4000, 36, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIO) == BC250_CPU_OK);
-	s = set(4000, 35, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIO) == BC250_CPU_ERROR_CLOCK);
-	s = set(4101, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 0, BC250_OC_TIER_AIO) == BC250_CPU_ERROR_CLOCK);
-	s = set(4200, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 1, BC250_OC_TIER_AIO) == BC250_CPU_ERROR_CLOCK);
+	s = set(4100, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIO, 0) == BC250_CPU_OK);
+	s = set(4100, 39, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIO, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(4000, 36, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIO, 0) == BC250_CPU_OK);
+	s = set(4000, 35, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIO, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(4101, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_AIO, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(4200, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_AIO, 0) == BC250_CPU_ERROR_CLOCK);
 	/* The lab flavour under a tier: the tier's rule inside the tier, the lab rule above it, up to the lab bound. */
-	s = set(4000, 4, 0); CHECK(bc250_cpu_settings_check_tier(&s, 1, BC250_OC_TIER_AIR) == BC250_CPU_OK);
-	s = set(3900, 4, 0); CHECK(bc250_cpu_settings_check_tier(&s, 1, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
-	s = set(4100, 40, 0); CHECK(bc250_cpu_settings_check_tier(&s, 1, BC250_OC_TIER_AIR) == BC250_CPU_ERROR_CLOCK);
+	s = set(4000, 4, 0); CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_AIR, 0) == BC250_CPU_OK);
+	s = set(3900, 4, 0); CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
+	s = set(4100, 40, 0); CHECK(bc250_cpu_settings_check_ex(&s, 1, BC250_OC_TIER_AIR, 0) == BC250_CPU_ERROR_CLOCK);
 	/* The least undervolt grows with the clock and never exceeds the tier's bound. */
 	for (tier = BC250_OC_TIER_AIR; tier <= BC250_OC_TIER_AIO; tier++)
 		for (mhz = 3500u; mhz <= 4100u; mhz += 100u) {
@@ -346,13 +344,13 @@ static void test_settings_tier(void)
 	/* The plan follows the same judge: the undervolt goes out before the raise of the clock. */
 	from = set(BC250_CPU_MAX_MHZ, 0, 0);	/* the firmware's own ceiling, as the baseline gives it */
 	s = set(4100, 40, 0);
-	CHECK(bc250_cpu_plan(&from, &s, 0, &plan) != BC250_CPU_OK);
-	CHECK(bc250_cpu_plan_tier(&from, &s, 0, BC250_OC_TIER_AIO, &plan) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &s, 0, BC250_OC_TIER_NONE, 0, &plan) != BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &s, 0, BC250_OC_TIER_AIO, 0, &plan) == BC250_CPU_OK);
 	CHECK(plan.count == 2u && plan.step[0].kind == BC250_CPU_STEP_UV && plan.step[1].kind == BC250_CPU_STEP_CLOCK);
 	CHECK(plan.step[1].parameter == 4100u && plan.step[0].parameter == bc250_cpu_scale_argument(40u));
 	CHECK(bc250_cpu_argument_allowed(plan.step[0].queue, plan.step[0].message, plan.step[0].parameter) &&
 	      bc250_cpu_argument_allowed(plan.step[1].queue, plan.step[1].message, plan.step[1].parameter));
-	CHECK(bc250_cpu_plan_tier(&from, &s, 0, BC250_OC_TIER_AIR, &plan) == BC250_CPU_ERROR_CLOCK);
+	CHECK(bc250_cpu_plan_ex(&from, &s, 0, BC250_OC_TIER_AIR, 0, &plan) == BC250_CPU_ERROR_CLOCK);
 }
 
 /* ---- the order a change is sent in --------------------------------------------------------------- */
@@ -364,13 +362,13 @@ static void test_plan(void)
 
 	/* Nothing to do is its own answer and sends no message. */
 	from = set(3400u, 4u, 95u);
-	CHECK(bc250_cpu_plan(&from, &from, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &from, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
 	to = set(0, 0, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
 
 	/* A deeper undervolt: the voltage-lowering step first. */
 	to = set(0, 6u, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_UV);
 	CHECK(p.step[0].queue == BC250_CPU_QUEUE_CPU && p.step[0].message == BC250_CPU_MSG_SET_CURVE_SCALE);
 	CHECK(p.step[0].parameter == bc250_cpu_scale_argument(6u));
@@ -378,7 +376,7 @@ static void test_plan(void)
 	/* A deeper undervolt and a higher clock together: the undervolt goes first, because the predicted voltage
 	 * must never transiently exceed the ceiling. */
 	to = set(BC250_CPU_MAX_MHZ, 8u, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[1].kind == BC250_CPU_STEP_CLOCK);
 	CHECK(p.step[1].message == BC250_CPU_MSG_SET_MAX_MHZ && p.step[1].parameter == BC250_CPU_MAX_MHZ);
 	/* The step that lowers the voltage is the one the hot gate admits; the raise is not (0.7.211). */
@@ -387,12 +385,12 @@ static void test_plan(void)
 	/* A shallower undervolt with the clock unchanged: the clock step is absent and the undervolt is the only
 	 * step, so the order rule has nothing to decide. */
 	to = set(0, 2u, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_UV);
 
 	/* A shallower undervolt and a lower clock: the clock comes down first, then the voltage goes back up. */
 	to = set(3000u, 1u, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[1].kind == BC250_CPU_STEP_UV);
 	CHECK(p.step[0].parameter == 3000u && p.step[1].parameter == bc250_cpu_scale_argument(1u));
 
@@ -400,14 +398,14 @@ static void test_plan(void)
 	 * cap is less protection. */
 	to = set(3000u, 0, BC250_CPU_TEMP_MAX_C);
 	to.uv_given = 1; to.uv_steps = 0;
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 3 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[1].kind == BC250_CPU_STEP_UV &&
 	      p.step[2].kind == BC250_CPU_STEP_TEMP);
 	CHECK(p.step[1].parameter == 0u && p.step[2].parameter == BC250_CPU_TEMP_MAX_C);
 
 	/* A tightening cap goes first, before anything that makes heat. */
 	to = set(BC250_CPU_MAX_MHZ, 8u, 88u);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 3 && p.step[0].kind == BC250_CPU_STEP_TEMP && p.step[0].parameter == 88u);
 	CHECK(p.step[1].kind == BC250_CPU_STEP_UV && p.step[2].kind == BC250_CPU_STEP_CLOCK);
 	/* A tightened cap cools, a deeper undervolt cools, a higher clock does not. */
@@ -418,37 +416,37 @@ static void test_plan(void)
 	 * cools=0 on the clock raise so the hot gate and intermediate voltage readback both protect the raise. */
 	from = set(0, 0, 0);
 	to = set(3200u, 0, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[0].cools == 1u);
 	to = set(BC250_CPU_MAX_MHZ, 0, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_CLOCK && p.step[0].cools == 1u);
 	to = set(3800u, 20u, 0);
-	CHECK(bc250_cpu_plan_tier(&from, &to, 0, BC250_OC_TIER_AIR, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_AIR, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
 	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == 3800u && p.step[1].cools == 0u);
 	to = set(4100u, 40u, 0);
-	CHECK(bc250_cpu_plan_tier(&from, &to, 0, BC250_OC_TIER_AIO, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_AIO, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
 	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == 4100u && p.step[1].cools == 0u);
 	to = set(BC250_CPU_MAX_MHZ_LAB, BC250_CPU_LAB_MIN_UV_STEPS, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 1, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 1, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 2 && p.step[0].kind == BC250_CPU_STEP_UV && p.step[0].cools == 1u &&
 	      p.step[1].kind == BC250_CPU_STEP_CLOCK && p.step[1].parameter == BC250_CPU_MAX_MHZ_LAB && p.step[1].cools == 0u);
 	/* A looser cap is less protection and does not cool. */
 	from = set(0, 0, 90u);
 	to = set(0, 0, 95u);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_TEMP && p.step[0].cools == 0u);
 	from = set(3400u, 4u, 95u);
 
 	/* Every refusal of the ranges is a refusal of the plan, and then nothing is sent at all. */
 	to = set(5000u, 0, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_ERROR_CLOCK && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_CLOCK && p.count == 0);
 	to = set(0, 99u, 0);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_ERROR_UV && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_UV && p.count == 0);
 	to = set(0, 0, 70u);
-	CHECK(bc250_cpu_plan(&from, &to, 0, &p) == BC250_CPU_ERROR_TEMP && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &to, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_TEMP && p.count == 0);
 
 	/* Every step of every plan is a message the allowlist admits with the argument it carries. That is the
 	 * invariant the mailbox owner relies on, so it is checked over a wide sweep of plans and not by hand. */
@@ -464,7 +462,7 @@ static void test_plan(void)
 						enum bc250_cpu_error e;
 						f.uv_given = 1; f.uv_steps = uvA;
 						t.uv_given = 1; t.uv_steps = uvB;
-						e = bc250_cpu_plan(&f, &t, 0, &p);
+						e = bc250_cpu_plan_ex(&f, &t, 0, BC250_OC_TIER_NONE, 0, &p);
 						CHECK(e == BC250_CPU_OK || e == BC250_CPU_ERROR_NOTHING);
 						for (i = 0; i < p.count; i++) {
 							CHECK(bc250_cpu_message_allowed(p.step[i].queue,
@@ -504,7 +502,7 @@ static void test_plan(void)
 
 /* ---- the way back (0.7.211) --------------------------------------------------------------------- */
 
-/* Why this section exists: bc250_cpu_plan lets a target inherit what it does not give, so a revert to a state
+/* Why this section exists: bc250_cpu_plan_ex lets a target inherit what it does not give, so a revert to a state
 /* that gave nothing used to inherit the trial itself and send no message at all, while the driver logged that
 /* the settings before it had come back. The undervolt then stayed in the chip for the rest of the session.
 /* bc250_cpu_restore_target names every control instead, and these checks are what pins that. */
@@ -522,7 +520,7 @@ static void test_restore(void)
 	CHECK(bc250_cpu_restore_target(&from, &before, &baseline, &out) == 1);
 	CHECK(out.uv_given && out.uv_steps == 0u);
 	CHECK(!out.max_given && !out.temp_given);       /* the trial changed neither, so neither is sent */
-	CHECK(bc250_cpu_plan(&from, &out, 0, &p) == BC250_CPU_OK);
+	CHECK(bc250_cpu_plan_ex(&from, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK);
 	CHECK(p.count == 1 && p.step[0].kind == BC250_CPU_STEP_UV);
 	CHECK(p.step[0].parameter == bc250_cpu_scale_argument(0u));
 
@@ -533,7 +531,7 @@ static void test_restore(void)
 	CHECK(out.uv_given && out.uv_steps == 0u);
 	/* The cap goes to the driver's default and not to the 100 C the read stage answered (2026-11-04, BD-180). */
 	CHECK(out.temp_given && out.temp_c == BC250_CPU_TEMP_DEFAULT_C && out.temp_c != baseline.temp_c);
-	CHECK(bc250_cpu_plan(&from, &out, 0, &p) == BC250_CPU_OK && p.count == 3);
+	CHECK(bc250_cpu_plan_ex(&from, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 3);
 
 	/* The state before the trial wins over the baseline: a second trial inside a kept setting goes back to
 	 * the kept setting and not to the firmware's own. */
@@ -559,7 +557,7 @@ static void test_restore(void)
 	from = set(0, 0, 0);
 	CHECK(bc250_cpu_restore_target(&from, &before, &baseline, &out) == 1);
 	CHECK(!out.max_given && !out.uv_given && !out.temp_given);
-	CHECK(bc250_cpu_plan(&from, &out, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
+	CHECK(bc250_cpu_plan_ex(&from, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_NOTHING && p.count == 0);
 
 	/* A reset is the same call with nothing given as the state before: every control goes back to the
 	 * baseline, and nothing invents a clock the firmware never reported (0.7.210 substituted
@@ -570,7 +568,7 @@ static void test_restore(void)
 	CHECK(bc250_cpu_restore_target(&from, &before, &baseline, &out) == 1);
 	CHECK(out.max_given && out.max_mhz == baseline.max_mhz);
 	CHECK(out.temp_given && out.temp_c == BC250_CPU_TEMP_DEFAULT_C);
-	CHECK(bc250_cpu_plan(&from, &out, 0, &p) == BC250_CPU_OK && p.count == 3);
+	CHECK(bc250_cpu_plan_ex(&from, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 3);
 	/* Both steps raise the voltage the firmware chooses, so neither passes the hot gate on its own: only the
 	 * Restore flag of driver/kmd/cpu.c admits them, which is the whole reason that flag exists. The undervolt
 	 * goes away before the clock goes back up, so the higher clock never runs over the deeper undervolt. */
@@ -583,7 +581,7 @@ static void test_restore(void)
 	from = set(3000u, 4u, BC250_CPU_TEMP_MIN_C);
 	CHECK(bc250_cpu_restore_target(&from, &before, &baseline, &out) == 1);
 	CHECK(out.temp_c == BC250_CPU_TEMP_DEFAULT_C);
-	CHECK(bc250_cpu_plan(&from, &out, 0, &p) == BC250_CPU_OK && p.count == 3);
+	CHECK(bc250_cpu_plan_ex(&from, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 3);
 	CHECK(p.step[2].kind == BC250_CPU_STEP_TEMP && p.step[2].parameter == BC250_CPU_TEMP_DEFAULT_C);
 	CHECK(p.step[2].cools == 0u);
 }
@@ -600,7 +598,7 @@ static void test_default_cap(void)
 	/* The number and the band are pinned at file scope (cpu_default_cap); the mailbox check admits the default. */
 	CHECK(bc250_cpu_argument_allowed(BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_CAP_C, BC250_CPU_TEMP_DEFAULT_C));
 	stored = set(0, 0, BC250_CPU_TEMP_DEFAULT_C);
-	CHECK(bc250_cpu_settings_check(&stored, 0) == BC250_CPU_OK);
+	CHECK(bc250_cpu_settings_check_ex(&stored, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 
 	/* Nothing stored (CpuTempC absent): the start applies 87 C, one tightening step that cools. */
 	memset(&stored, 0, sizeof(stored));
@@ -609,7 +607,7 @@ static void test_default_cap(void)
 	CHECK(!start.max_given && !start.uv_given);
 	CHECK(!stored.temp_given);                      /* the record of the disk is not touched */
 	memset(&applied, 0, sizeof(applied));
-	CHECK(bc250_cpu_plan(&applied, &start, 0, &p) == BC250_CPU_OK && p.count == 1);
+	CHECK(bc250_cpu_plan_ex(&applied, &start, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 1);
 	CHECK(p.step[0].kind == BC250_CPU_STEP_TEMP && p.step[0].message == BC250_CPU_MSG_SET_CAP_C);
 	CHECK(p.step[0].parameter == BC250_CPU_TEMP_DEFAULT_C && p.step[0].cools == 1u);
 
@@ -623,7 +621,7 @@ static void test_default_cap(void)
 	stored = set(0, 0, BC250_CPU_TEMP_MAX_C);
 	bc250_cpu_start_target(&stored, &start);
 	CHECK(start.temp_given && start.temp_c == BC250_CPU_TEMP_MAX_C);
-	CHECK(bc250_cpu_plan(&applied, &start, 0, &p) == BC250_CPU_OK && p.count == 1);
+	CHECK(bc250_cpu_plan_ex(&applied, &start, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 1);
 	CHECK(p.step[0].parameter == BC250_CPU_TEMP_MAX_C);
 	stored = set(0, 0, BC250_CPU_TEMP_MIN_C);
 	bc250_cpu_start_target(&stored, &start);
@@ -632,7 +630,7 @@ static void test_default_cap(void)
 	stored = set(0, 0, BC250_CPU_TEMP_MAX_C + 1u);
 	bc250_cpu_start_target(&stored, &start);
 	CHECK(start.temp_c == BC250_CPU_TEMP_MAX_C + 1u);
-	CHECK(bc250_cpu_settings_check(&start, 0) == BC250_CPU_ERROR_TEMP);
+	CHECK(bc250_cpu_settings_check_ex(&start, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_ERROR_TEMP);
 
 	/* The baseline keeps its meaning: the firmware's own cap, read before the first write (100 C after a cold
 	 * boot). A reset (nothing given as the state before) still ends at 87 C. */
@@ -642,12 +640,12 @@ static void test_default_cap(void)
 	applied = set(0, 0, BC250_CPU_TEMP_MAX_C);      /* a user had kept 100 C */
 	CHECK(bc250_cpu_restore_target(&applied, &before, &baseline, &out) == 1);
 	CHECK(out.temp_given && out.temp_c == BC250_CPU_TEMP_DEFAULT_C);
-	CHECK(bc250_cpu_plan(&applied, &out, 0, &p) == BC250_CPU_OK && p.count == 1);
+	CHECK(bc250_cpu_plan_ex(&applied, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 1);
 	CHECK(p.step[0].parameter == BC250_CPU_TEMP_DEFAULT_C && p.step[0].cools == 1u);
 	/* A reset with the default already in force sends nothing. */
 	applied = set(0, 0, BC250_CPU_TEMP_DEFAULT_C);
 	CHECK(bc250_cpu_restore_target(&applied, &before, &baseline, &out) == 1);
-	CHECK(bc250_cpu_plan(&applied, &out, 0, &p) == BC250_CPU_ERROR_NOTHING);
+	CHECK(bc250_cpu_plan_ex(&applied, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_ERROR_NOTHING);
 
 	/* A trial on top of the default goes back to the default: the state before the trial is the applied 87 C. */
 	before = set(0, 0, BC250_CPU_TEMP_DEFAULT_C);
@@ -659,7 +657,7 @@ static void test_default_cap(void)
 	applied = set(0, 0, 87u);
 	CHECK(bc250_cpu_restore_target(&applied, &before, &baseline, &out) == 1);
 	CHECK(out.temp_c == BC250_CPU_TEMP_MAX_C);
-	CHECK(bc250_cpu_plan(&applied, &out, 0, &p) == BC250_CPU_OK && p.count == 1 && p.step[0].cools == 0u);
+	CHECK(bc250_cpu_plan_ex(&applied, &out, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 1 && p.step[0].cools == 0u);
 }
 
 /* The read stage's record of the clock the chip runs at by itself (0.7.216.24, BD-094; 0.7.216.15, K137).
@@ -732,7 +730,7 @@ static void test_baseline(void)
 		bc250_cpu_baseline_read(pstate, BC250_CPU_PSTATES, core, BC250_CPU_CORES, NULL, &b);
 		s = set(b.mhz, 0, 100u);
 		s.uv_given = 1;
-		CHECK(bc250_cpu_settings_check(&s, 0) == BC250_CPU_OK);
+		CHECK(bc250_cpu_settings_check_ex(&s, 0, BC250_OC_TIER_NONE, 0) == BC250_CPU_OK);
 	}
 	/* A missing record owes a probe: nothing is known yet. */
 	CHECK(bc250_cpu_boost_probe_needed(NULL) == 1);
@@ -899,7 +897,7 @@ static void test_baseline_starts(void)
 		CHECK(!stored.max_given && stored.uv_given && stored.uv_steps == 6u && stored.temp_c == 85u);
 		memset(&none, 0, sizeof(none));
 		memset(&p, 0, sizeof(p));
-		CHECK(bc250_cpu_plan(&none, &stored, 0, &p) == BC250_CPU_OK && p.count == 2);
+		CHECK(bc250_cpu_plan_ex(&none, &stored, 0, BC250_OC_TIER_NONE, 0, &p) == BC250_CPU_OK && p.count == 2);
 		for (i = 0; i < p.count; i++) if (p.step[i].kind == BC250_CPU_STEP_CLOCK) clocks++;
 		CHECK(clocks == 0);
 	}

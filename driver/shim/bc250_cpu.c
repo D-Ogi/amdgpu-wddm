@@ -56,7 +56,7 @@ int bc250_cpu_message_allowed(unsigned int queue, unsigned int message, int writ
 		 * topology Windows cannot even report is a control nothing asks for. SetSoftMinCclk 0x35 and
 		 * SetSoftMaxCclk 0x36 are absent as well (0.7.211): no code path sends either, and an entry with no
 		 * caller that admits a CPU minimum of 4000 MHz under no undervolt rule is the bricking shape through
-		 * the one message bc250_cpu_settings_check does not cover. */
+		 * the one message bc250_cpu_settings_check_ex does not cover. */
 		return 0;
 	}
 	if (queue != BC250_CPU_QUEUE_CPU) return 0;
@@ -130,7 +130,7 @@ int bc250_cpu_argument_allowed(unsigned int queue, unsigned int message, unsigne
 		return parameter == BC250_CPU_SMN_CORE_ENABLE_MASK;
 	case BC250_CPU_MSG_SET_MAX_MHZ:
 		/* The widest bound any start can admit: the lab's own, or the highest overclock tier's. Which of
-		 * them this start admits is bc250_cpu_settings_check_tier's decision, made before a plan exists. */
+		 * them this start admits is bc250_cpu_settings_check_ex's decision, made before a plan exists. */
 		return parameter >= BC250_CPU_MIN_MHZ && parameter <= BC250_CPU_OC_MAX_MHZ;
 	case BC250_CPU_MSG_SET_CURVE_SCALE: {
 		unsigned int steps;
@@ -148,16 +148,6 @@ int bc250_cpu_argument_allowed(unsigned int queue, unsigned int message, unsigne
 }
 
 /* ---- the settings ------------------------------------------------------------------------------- */
-
-enum bc250_cpu_error bc250_cpu_settings_check(const struct bc250_cpu_settings *s, int lab)
-{
-	return bc250_cpu_settings_check_ex(s, lab, BC250_OC_TIER_NONE, 0);
-}
-
-enum bc250_cpu_error bc250_cpu_settings_check_tier(const struct bc250_cpu_settings *s, int lab, unsigned int tier)
-{
-	return bc250_cpu_settings_check_ex(s, lab, tier, 0);
-}
 
 enum bc250_cpu_error bc250_cpu_settings_check_ex(const struct bc250_cpu_settings *s, int lab, unsigned int tier,
 						 int wide_uv)
@@ -212,18 +202,6 @@ static void add_uv(struct bc250_cpu_plan *p, unsigned int steps, unsigned int co
 static void add_clock(struct bc250_cpu_plan *p, unsigned int mhz, unsigned int cools)
 {
 	add_step(p, BC250_CPU_QUEUE_CPU, BC250_CPU_MSG_SET_MAX_MHZ, mhz, BC250_CPU_STEP_CLOCK, cools);
-}
-
-enum bc250_cpu_error bc250_cpu_plan(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
-				    int lab, struct bc250_cpu_plan *plan)
-{
-	return bc250_cpu_plan_ex(from, to, lab, BC250_OC_TIER_NONE, 0, plan);
-}
-
-enum bc250_cpu_error bc250_cpu_plan_tier(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
-					 int lab, unsigned int tier, struct bc250_cpu_plan *plan)
-{
-	return bc250_cpu_plan_ex(from, to, lab, tier, 0, plan);
 }
 
 enum bc250_cpu_error bc250_cpu_plan_ex(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,

@@ -182,7 +182,7 @@ int main(void) {
         SmuClockRequest(&owner,&r,TRUE,FALSE,TRUE);
         CHECK(r.Status==BC250_ESCAPE_STATUS_REFUSED && r.NtStatus==(ULONG)STATUS_DEVICE_NOT_READY && !r.Ready && calls==before);
         CHECK(SmuOwnerStart(&owner,registers)==STATUS_SUCCESS);
-        r.Op=BC250_CLOCK_OP_SET;r.RequestedMHz=1500;r.RequestedMv=bc250_clock_floor_mv(1500)-1u;
+        r.Op=BC250_CLOCK_OP_SET;r.RequestedMHz=1500;r.RequestedMv=bc250_clock_floor_mv_ex(1500,0)-1u;
         before=calls;
         // Under the band (0.7.210: the table's line less BC250_CURVE_UNDERVOLT_MV): refused, nothing sent.
         SmuClockRequest(&owner,&r,TRUE,TRUE,FALSE);
@@ -237,10 +237,10 @@ int main(void) {
           CHECK(p.settle_reads==3 && native_settle_sleeps==3 && p.voltage_staged && !ramp_left);
           CHECK(SmuSetPoint(&owner,1700,952,&p)==STATUS_SUCCESS && p.ready && !p.settle_reads);
           // One millivolt under the band at that clock: refused in the owner, before the transport.
-          CHECK(SmuSetPoint(&owner,1700,bc250_clock_floor_mv(1700)-1u,&p)==STATUS_INVALID_PARAMETER && !p.ready);
+          CHECK(SmuSetPoint(&owner,1700,bc250_clock_floor_mv_ex(1700,0)-1u,&p)==STATUS_INVALID_PARAMETER && !p.ready);
           // Inside the band it goes through, which is how a curve's undervolt reaches the hardware.
-          CHECK(SmuSetPoint(&owner,1700,bc250_clock_floor_mv(1700),&p)==STATUS_SUCCESS && p.ready &&
-                p.observed_vid==bc250_clock_vid(bc250_clock_floor_mv(1700)));
+          CHECK(SmuSetPoint(&owner,1700,bc250_clock_floor_mv_ex(1700,0),&p)==STATUS_SUCCESS && p.ready &&
+                p.observed_vid==bc250_clock_vid(bc250_clock_floor_mv_ex(1700,0)));
           CHECK(SmuSetPoint(&owner,1700,952,&p)==STATUS_SUCCESS && p.ready);
           before=calls;
           CHECK(SmuReadTemperature(&owner,&mc)==STATUS_SUCCESS && mc==67000 && calls==before);

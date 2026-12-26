@@ -99,7 +99,7 @@ The rules:
 - The KMD takes every number from compiled constants: `driver/shim/include/bc250_board_envelope.h` holds the
   envelopes and `driver/shim/bc250_board_gpu_points.inc` the points. `bc250_oc_envelope_of()` returns them for a tier.
   An unknown tier gets the envelope of the tier none. The registry holds a tier number, never a clock or a voltage.
-- `bc250_clock_point_allowed_tier()` admits a point above 2000 MHz only when the tier's ceiling includes it and its
+- `bc250_clock_point_allowed_tier_ex()` admits a point above 2000 MHz only when the tier's ceiling includes it and its
   voltage is the table's value and not above the tier's voltage cap. The operator's curve does not cover the
   overclock points: they run at the table's voltage, with no undervolt band.
 - The governor clamps a `DpmMaxMHz` above the tier's ceiling to that ceiling and logs
@@ -1156,9 +1156,9 @@ the refusal table and the lab plan are in [tuner.md](tuner.md). This section is 
 
 - The curve holds 11 voltages, for levels 5 to 15 (1000 to 2000 MHz). The levels under the lab floor keep the
   table's line, because they already run at the floor voltage of 820 mV.
-- A value is admitted between `bc250_clock_floor_mv(MHz)` (the table's line less `BC250_CURVE_UNDERVOLT_MV`,
+- A value is admitted between `bc250_clock_floor_mv_ex(MHz, 0)` (the table's line less `BC250_CURVE_UNDERVOLT_MV`,
   25 mV, and never under 820 mV) and 1000 mV. Level 5 stays at 820 mV, and the curve must not fall as the clock
-  rises, in millivolts or in the VID they encode to. `bc250_clock_curve_check` names the broken rule (range,
+  rises, in millivolts or in the VID they encode to. `bc250_clock_curve_check_ex` names the broken rule (range,
   depth, order, floor) and the level that broke it. The table's own line is a legal curve. A seventh answer,
   `untried`, is not about the curve at all: it refuses a KEEP of a candidate the governor has not applied yet.
 - `bc250_clock_prepare` admits the whole band, so one gate serves the governor, the escape SET and the curve.

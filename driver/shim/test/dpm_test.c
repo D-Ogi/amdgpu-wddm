@@ -84,20 +84,20 @@ static void test_table(void)
 		CHECK(bc250_dpm_level_of(p->mhz) == (int)i);
 		CHECK(bc250_dpm_level_mhz(i) == p->mhz && bc250_dpm_level_mv(i) == p->mv);
 		CHECK(bc250_clock_min_mv(p->mhz) == p->mv);
-		CHECK(bc250_clock_point_allowed(p->mhz, p->mv));
-		CHECK(bc250_clock_point_allowed(p->mhz, BC250_CLOCK_CEILING_MV));
-		CHECK(!bc250_clock_point_allowed(p->mhz, BC250_CLOCK_CEILING_MV + 1u));
+		CHECK(bc250_clock_point_allowed_ex(p->mhz, p->mv, 0));
+		CHECK(bc250_clock_point_allowed_ex(p->mhz, BC250_CLOCK_CEILING_MV, 0));
+		CHECK(!bc250_clock_point_allowed_ex(p->mhz, BC250_CLOCK_CEILING_MV + 1u, 0));
 		/* The undervolt band of 0.7.210: from the lab floor up, a point may stand BC250_CURVE_UNDERVOLT_MV
 		 * under the table's line but never under BC250_CLOCK_FLOOR_MV, and the floor itself and every point
 		 * below it have nothing left to give. */
-		CHECK(bc250_clock_floor_mv(p->mhz) ==
+		CHECK(bc250_clock_floor_mv_ex(p->mhz, 0) ==
 		      (i <= BC250_DPM_FLOOR_LEVEL ? BC250_CLOCK_FLOOR_MV
 						  : (p->mv > BC250_CLOCK_FLOOR_MV + BC250_CURVE_UNDERVOLT_MV
 						     ? p->mv - BC250_CURVE_UNDERVOLT_MV : BC250_CLOCK_FLOOR_MV)));
-		CHECK(bc250_clock_point_allowed(p->mhz, bc250_clock_floor_mv(p->mhz)));
-		CHECK(!bc250_clock_point_allowed(p->mhz, bc250_clock_floor_mv(p->mhz) - 1u));
-		if (i <= BC250_DPM_FLOOR_LEVEL) CHECK(!bc250_clock_point_allowed(p->mhz, p->mv - 1u));
-		else CHECK(bc250_clock_point_allowed(p->mhz, p->mv - 1u));
+		CHECK(bc250_clock_point_allowed_ex(p->mhz, bc250_clock_floor_mv_ex(p->mhz, 0), 0));
+		CHECK(!bc250_clock_point_allowed_ex(p->mhz, bc250_clock_floor_mv_ex(p->mhz, 0) - 1u, 0));
+		if (i <= BC250_DPM_FLOOR_LEVEL) CHECK(!bc250_clock_point_allowed_ex(p->mhz, p->mv - 1u, 0));
+		else CHECK(bc250_clock_point_allowed_ex(p->mhz, p->mv - 1u, 0));
 	}
 	/* The shape of the table is checked at compile time (dpm_table_is_16_levels below). */
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_THERMAL_FLOOR_LEVEL) == 800u);
@@ -110,7 +110,7 @@ static void test_table(void)
 	/* Nothing below 500 MHz, and no undervolt at any point under the lab floor. */
 	CHECK(bc250_clock_min_mv(500) == 820u && bc250_clock_min_mv(800) == 820u && bc250_clock_min_mv(900) == 820u);
 	CHECK(bc250_clock_min_mv(400) == 0u && bc250_dpm_level_of(400) == -1);
-	CHECK(!bc250_clock_point_allowed(400, 820u) && !bc250_clock_point_allowed(500, 819u));
+	CHECK(!bc250_clock_point_allowed_ex(400, 820u, 0) && !bc250_clock_point_allowed_ex(500, 819u, 0));
 	/* The measured anchors, by value: lab point VID 116 (facts M22), ceiling 1000 mV = VID 88. */
 	CHECK(bc250_clock_points[L(0)].mhz == 1000u && bc250_clock_points[L(0)].mv == 820u &&
 	      bc250_clock_points[L(0)].vid == 116u);
@@ -124,8 +124,8 @@ static void test_table(void)
 		int oc = mhz > 2000u && mhz <= BC250_CLOCK_OC_CEILING_MHZ && mhz % BC250_CLOCK_STEP_MHZ == 0;
 		CHECK((bc250_clock_min_mv(mhz) != 0) == on);
 		CHECK((bc250_dpm_level_of(mhz) >= 0) == (on || oc));
-		if (!on) CHECK(!bc250_clock_point_allowed(mhz, 950u));
-		if (oc) CHECK(!bc250_clock_point_allowed(mhz, bc250_dpm_level_mv((unsigned int)bc250_dpm_level_of(mhz))));
+		if (!on) CHECK(!bc250_clock_point_allowed_ex(mhz, 950u, 0));
+		if (oc) CHECK(!bc250_clock_point_allowed_ex(mhz, bc250_dpm_level_mv((unsigned int)bc250_dpm_level_of(mhz)), 0));
 	}
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_TOP_LEVEL) == 2000u && bc250_dpm_level_mhz(99u) == 2000u);
 	CHECK(bc250_dpm_level_mhz(BC250_DPM_OC_TOP_LEVEL) == 2300u && bc250_dpm_level_mv(BC250_DPM_OC_TOP_LEVEL) == 1075u);
@@ -882,7 +882,7 @@ static void test_curve(void)
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
 		CHECK(line.mv[i] == bc250_clock_points[BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE].mv);
 	CHECK(bc250_clock_curve_is_default(&line));
-	CHECK(bc250_clock_curve_check(&line, &level) == BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_clock_curve_check_ex(&line, 0, &level) == BC250_CLOCK_CURVE_OK);
 	/* Below the first level the curve has no say: the table's own voltage, as every point under the lab floor
 	 * is the floor's 820 mV. Above the table the last point answers, as bc250_dpm_level_mhz does.
 	 * On the 50 MHz grid, midpoints between 100 MHz anchors interpolate linearly (exact match on the default line). */
@@ -894,46 +894,46 @@ static void test_curve(void)
 	/* A real undervolt: every editable point at its own floor. It passes, and it is not the default. */
 	c = line;
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
-		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_OK);
+		c.mv[i] = bc250_clock_floor_mv_ex(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE), 0);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(!bc250_clock_curve_is_default(&c));
 	CHECK(bc250_clock_curve_checksum(&c) != bc250_clock_curve_checksum(&line));
 	CHECK(c.mv[0] == BC250_CLOCK_FLOOR_MV);
 	/* Interpolated 50 MHz midpoints of an undervolted curve stay within the allowed voltage band and monotonic. */
 	for (i = BC250_CURVE_FIRST_LEVEL; i < BC250_CLOCK_LEVELS; i++) {
 		unsigned int mv = bc250_clock_curve_mv(&c, i);
-		CHECK(bc250_clock_point_allowed(bc250_clock_points[i].mhz, mv));
+		CHECK(bc250_clock_point_allowed_ex(bc250_clock_points[i].mhz, mv, 0));
 		if (i > BC250_CURVE_FIRST_LEVEL) CHECK(mv >= bc250_clock_curve_mv(&c, i - 1u));
 	}
 
 	/* Every refusal, one at a time, with the level it happened at. */
 	c = line; c.mv[0] = BC250_CLOCK_FLOOR_MV + 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_FLOOR && level == BC250_CURVE_FIRST_LEVEL);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_FLOOR && level == BC250_CURVE_FIRST_LEVEL);
 	c = line; c.mv[0] = BC250_CLOCK_FLOOR_MV - 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) != BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) != BC250_CLOCK_CURVE_OK);
 	c = line; c.mv[BC250_CURVE_POINTS - 1] = BC250_CLOCK_CEILING_MV + 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_RANGE &&
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_RANGE &&
 	      level == BC250_CLOCK_LEVELS - 1u);
 	c = line; c.mv[BC250_CURVE_POINTS - 1] = BC250_CLOCK_FLOOR_MV - 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_RANGE);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_RANGE);
 	/* Deeper than the band admits at that clock. */
-	c = line; c.mv[5] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + 5u * BC250_CURVE_STRIDE)) - 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_DEPTH &&
+	c = line; c.mv[5] = bc250_clock_floor_mv_ex(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + 5u * BC250_CURVE_STRIDE), 0) - 1u;
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_DEPTH &&
 	      level == BC250_CURVE_FIRST_LEVEL + 5u * BC250_CURVE_STRIDE);
 	/* A falling voltage with a rising clock: the one shape the governor's own transitions could not carry. */
 	c = line; c.mv[3] = c.mv[2] - 1u;
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_ORDER &&
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_ORDER &&
 	      level == BC250_CURVE_FIRST_LEVEL + 3u * BC250_CURVE_STRIDE);
-	CHECK(bc250_clock_curve_check(NULL, &level) == BC250_CLOCK_CURVE_NULL);
+	CHECK(bc250_clock_curve_check_ex(NULL, 0, &level) == BC250_CLOCK_CURVE_NULL);
 	/* A flat step is legal: two neighbours at the same voltage is what the table itself does below the floor,
 	 * and an operator who flattens the top of the line is not asking for anything new. */
 	c = line; c.mv[BC250_CURVE_POINTS - 2] = c.mv[BC250_CURVE_POINTS - 1];
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_OK);
 	/* The whole line at the lab point is not a curve, it is a 155 mV undervolt at 2000 MHz: the band refuses it
 	 * at the first level where the line is further away than BC250_CURVE_UNDERVOLT_MV. */
 	c = line;
 	for (i = 1; i < BC250_CURVE_POINTS; i++) c.mv[i] = c.mv[0];
-	CHECK(bc250_clock_curve_check(&c, &level) == BC250_CLOCK_CURVE_DEPTH);
+	CHECK(bc250_clock_curve_check_ex(&c, 0, &level) == BC250_CLOCK_CURVE_DEPTH);
 	CHECK(level > BC250_CURVE_FIRST_LEVEL && level <= BC250_DPM_TOP_LEVEL);
 
 	/* The trial's whole life. Nothing here writes to disk: that is the caller's, and only on a keep. */
@@ -950,8 +950,8 @@ static void test_curve(void)
 	/* A candidate: active at once, a window of its own, and one forced re-apply owed to the governor. */
 	c = line;
 	for (i = 0; i < BC250_CURVE_POINTS; i++)
-		c.mv[i] = bc250_clock_floor_mv(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE));
-	CHECK(bc250_dpm_curve_set(&s, &c, 20000u, &level) == BC250_CLOCK_CURVE_OK);
+		c.mv[i] = bc250_clock_floor_mv_ex(bc250_dpm_level_mhz(BC250_CURVE_FIRST_LEVEL + i * BC250_CURVE_STRIDE), 0);
+	CHECK(bc250_dpm_curve_set_ex(&s, &c, 20000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial && s.serial == 1 && s.sets == 1 && s.trial_ms == 20000u);
 	CHECK(bc250_dpm_curve_remaining_ms(&s) == 20000u);
 	CHECK(bc250_dpm_curve_level_mv(&s, BC250_DPM_TOP_LEVEL) == c.mv[BC250_CURVE_POINTS - 1]);
@@ -981,7 +981,7 @@ static void test_curve(void)
 	/* A keep inside the window: the candidate becomes the stored curve and the hardware needs nothing. The
 	 * candidate must have run first (0.7.211): a KEEP in the same governor tick as the SET, and a KEEP after
 	 * an apply the clock gate refused, both answer -1 and store nothing. */
-	CHECK(bc250_dpm_curve_set(&s, &c, 0u, &level) == BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MIN_MS);      /* 0 is clamped up, not taken literally */
 	CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial && s.keeps == 0);   /* nothing applied, no time passed */
 	CHECK(bc250_dpm_curve_take(&s));
@@ -1001,9 +1001,9 @@ static void test_curve(void)
 		struct bc250_clock_curve deeper = line;
 		unsigned int serial = s.serial;
 		deeper.mv[BC250_CURVE_POINTS - 1] = BC250_CLOCK_CEILING_MV - 1u;
-		CHECK(bc250_dpm_curve_set(&s, &line, 30000u, &level) == BC250_CLOCK_CURVE_OK);
+		CHECK(bc250_dpm_curve_set_ex(&s, &line, 30000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 		CHECK(s.serial == serial + 1u && s.trial);
-		CHECK(bc250_dpm_curve_set(&s, &deeper, 30000u, &level) == BC250_CLOCK_CURVE_OK);
+		CHECK(bc250_dpm_curve_set_ex(&s, &deeper, 30000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 		CHECK(s.serial == serial + 2u && s.trial_ms == 30000u && bc250_dpm_curve_remaining_ms(&s) == 30000u);
 		/* The second candidate was never applied, so a KEEP here would store a curve the hardware never
 		 * carried: that is refused, and the cancel is the way out. */
@@ -1017,7 +1017,7 @@ static void test_curve(void)
 	 * records the serial and the KEEP stays refused however long the window runs (0.7.211). */
 	{
 		unsigned int serial;
-		CHECK(bc250_dpm_curve_set(&s, &line, 30000u, &level) == BC250_CLOCK_CURVE_OK);
+		CHECK(bc250_dpm_curve_set_ex(&s, &line, 30000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 		serial = s.serial;
 		CHECK(bc250_dpm_curve_take(&s));        /* the caller tried and the hardware refused */
 		CHECK(!bc250_dpm_curve_tick(&s, 5000u));
@@ -1031,13 +1031,13 @@ static void test_curve(void)
 		struct bc250_clock_curve bad = c;
 		unsigned int serial = s.serial;
 		bad.mv[0] = BC250_CLOCK_FLOOR_MV + 10u;
-		CHECK(bc250_dpm_curve_set(&s, &bad, 20000u, &level) == BC250_CLOCK_CURVE_FLOOR);
+		CHECK(bc250_dpm_curve_set_ex(&s, &bad, 20000u, 0, &level) == BC250_CLOCK_CURVE_FLOOR);
 		CHECK(s.serial == serial && !s.trial && s.active.mv[0] == c.mv[0]);
 	}
 	/* The window is bounded at both ends, whatever a caller asks for. */
-	CHECK(bc250_dpm_curve_set(&s, &line, 1u, &level) == BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_dpm_curve_set_ex(&s, &line, 1u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MIN_MS);
-	CHECK(bc250_dpm_curve_set(&s, &line, 10u * 60u * 1000u, &level) == BC250_CLOCK_CURVE_OK);
+	CHECK(bc250_dpm_curve_set_ex(&s, &line, 10u * 60u * 1000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MAX_MS);
 	/* The reset ends a trial too, and leaves the table's own line stored. */
 	CHECK(bc250_dpm_curve_reset(&s));

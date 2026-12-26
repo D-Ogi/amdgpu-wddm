@@ -49,7 +49,7 @@ namespace AmdgpuWddmControl
             return f;
         }
 
-        // bc250_clock_curve_check, value for value and in the same order, so that the window's refusal and the
+        // bc250_clock_curve_check_ex, value for value and in the same order, so that the window's refusal and the
         // driver's refusal are the same sentence. level is the index of the value that broke a rule, -1 when none.
         public static CurveError Check(uint[] mv, uint[] floor, out int level)
         {

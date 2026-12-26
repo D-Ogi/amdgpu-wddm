@@ -75,18 +75,10 @@ unsigned int bc250_clock_floor_mv_ex(unsigned int mhz,int wide_uv)
     depth_mv=wide_uv ? BC250_CURVE_WIDE_UNDERVOLT_MV : BC250_CURVE_UNDERVOLT_MV;
     return line>floor_mv+depth_mv ? line-depth_mv : floor_mv;
 }
-unsigned int bc250_clock_floor_mv(unsigned int mhz)
-{
-    return bc250_clock_floor_mv_ex(mhz,0);
-}
 int bc250_clock_point_allowed_ex(unsigned int mhz,unsigned int mv,int wide_uv)
 {
     unsigned int least=bc250_clock_floor_mv_ex(mhz,wide_uv);
     return least && mv>=least && mv<=BC250_CLOCK_CEILING_MV;
-}
-int bc250_clock_point_allowed(unsigned int mhz,unsigned int mv)
-{
-    return bc250_clock_point_allowed_ex(mhz,mv,0);
 }
 int bc250_clock_point_allowed_tier_ex(unsigned int tier,unsigned int mhz,unsigned int mv,int wide_uv)
 {
@@ -100,10 +92,6 @@ int bc250_clock_point_allowed_tier_ex(unsigned int tier,unsigned int mhz,unsigne
     // voltage is not a point anybody chose.
     return level<BC250_CLOCK_ALL_LEVELS && mv==bc250_clock_points[level].mv && mv<=e.gpu_max_mv &&
            mv<=BC250_CLOCK_OC_CEILING_MV;
-}
-int bc250_clock_point_allowed_tier(unsigned int tier,unsigned int mhz,unsigned int mv)
-{
-    return bc250_clock_point_allowed_tier_ex(tier,mhz,mv,0);
 }
 
 // ---- the operator's V/F curve (0.7.210, docs/design/tuner.md, ADR 0020) --------------------------------------
@@ -173,17 +161,6 @@ enum bc250_clock_curve_error bc250_clock_curve_check_ex(const struct bc250_clock
     return BC250_CLOCK_CURVE_OK;
 }
 
-enum bc250_clock_curve_error bc250_clock_curve_check(const struct bc250_clock_curve *curve,unsigned int *level)
-{
-    return bc250_clock_curve_check_ex(curve,0,level);
-}
-
-int bc250_clock_curve_is_wide(const struct bc250_clock_curve *curve)
-{
-    return bc250_clock_curve_check_ex(curve,1,NULL)==BC250_CLOCK_CURVE_OK &&
-           bc250_clock_curve_check_ex(curve,0,NULL)!=BC250_CLOCK_CURVE_OK;
-}
-
 int bc250_clock_curve_is_default(const struct bc250_clock_curve *curve)
 {
     struct bc250_clock_curve line;
@@ -248,12 +225,6 @@ int bc250_clock_prepare(const struct bc250_clock_io *io,unsigned int mhz,
                         unsigned int mv,struct bc250_clock_report *report)
 {
     return bc250_clock_prepare_ex(io,BC250_OC_TIER_NONE,mhz,mv,0,report);
-}
-
-int bc250_clock_prepare_tier(const struct bc250_clock_io *io,unsigned int tier,unsigned int mhz,
-                             unsigned int mv,struct bc250_clock_report *report)
-{
-    return bc250_clock_prepare_ex(io,tier,mhz,mv,0,report);
 }
 
 int bc250_clock_prepare_ex(const struct bc250_clock_io *io,unsigned int tier,unsigned int mhz,

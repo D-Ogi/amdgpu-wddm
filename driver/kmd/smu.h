@@ -32,7 +32,7 @@ typedef struct _BC250_SMU_OWNER {
     // Set when DpmMode == BC250_DPM_MODE_PASSIVE (telemetry-only): refuses SET escapes so KMD never fights a firmware governor.
     volatile LONG PassiveClock;
     // The overclock tier of this start (oc_tier.c, include/bc250_oc.h): every clock transaction of this owner is
-    // judged against its envelope (bc250_clock_prepare_tier). Latched before the governor starts and cleared by
+    // judged against its envelope (bc250_clock_prepare_ex). Latched before the governor starts and cleared by
     // BoardProviderUnbind, so a start that never decided a tier runs the tier none.
     volatile LONG OcTier;
     // Opt-in wide GPU undervolt of this start (DpmWideUv 1): admits 700..1000 mV via bc250_clock_prepare_ex.
@@ -102,7 +102,7 @@ void SmuClockRequest(BC250_SMU_OWNER* Owner, BC250_ESCAPE_CLOCK* Data,
 // always be returnable to the settings it is known to run at. A getter changes nothing, a step that lowers the
 // dissipation lowers it at any temperature, and the way back from a trial must run even on a hot part, because
 // the alternative is an unvalidated operating point with nothing watching it. driver/kmd/cpu.c passes it for
-// every getter, for every step bc250_cpu_plan marked cools, and for every restore. A restore also runs when the
+// every getter, for every step bc250_cpu_plan_ex marked cools, and for every restore. A restore also runs when the
 // temperature cannot be read at all; TemperatureValid then says so, and nothing judges the part as cold.
 // FirmwareStatus, when given, carries the firmware's own response word for the support report. A timeout is an
 // abort and never a retry; the transport's deadline is the queue 0 one.

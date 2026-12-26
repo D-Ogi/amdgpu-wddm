@@ -182,14 +182,6 @@ unsigned int bc250_cu_targets_ex(unsigned int mode, unsigned int disable_sa, uns
 	return BC250_CU_REASON_NONE;
 }
 
-unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
-			      unsigned int stock_cc, unsigned int stock_spi,
-			      unsigned int *cc, unsigned int *spi)
-{
-	return bc250_cu_targets_ex(mode, disable_sa, wgps_per_sa, BC250_CU_SPI_ZERO_HI,
-				   stock_cc, stock_spi, cc, spi);
-}
-
 /* gfx_v10_0_get_cu_info() and gfx_v10_0_get_cu_active_bitmap_per_sh() (gfx_v10_0.c:10078-10170 in
  * driver/amdgpu-import/reference), from a WGP mask instead of a register read. The counter loop and
  * the ao_cu_mask shift, 32-bit wrap included, are upstream's, so the stock result is byte for byte
