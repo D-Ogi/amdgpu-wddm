@@ -25,8 +25,6 @@ typedef struct {
 // Find an aligned span not occupied by an attached reserved capture. Caller
 // holds PagingBuildLock until initialization/attach; failure takes no ownership.
 void* PagingCaptureStorage(const PAGING_CAPTURE_OWNER* Owner,unsigned long long Bytes);
-// Whole-arena availability, retained for lifecycle checks.
-void* PagingCaptureIdleStorage(const PAGING_CAPTURE_OWNER* Owner);
 #define PAGING_CAPTURE_TAG 0x80000000u
 #define PAGING_CAPTURE_COMPLETE 0x7fffffffu
 // Tokens never repeat during one owner's lifetime. Attach fails before mutation

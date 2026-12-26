@@ -1,7 +1,7 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dcn-write-sites",[string]$Source='')
-# BD-090: every register a call of MmioDcnWrite or MmioDcnWriteEx names is on the list that function admits
+# BD-090: every register a call of MmioDcnWriteEx names is on the list that function admits
 # (check_dcn_write_sites.py). -Source is another directory of KMD .c files, for the base peel; the register lists
 # stay this tree's.
 $ErrorActionPreference='Stop'

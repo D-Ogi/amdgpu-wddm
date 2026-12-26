@@ -648,18 +648,16 @@ the dispatches of one indirect buffer. Nothing in this project has measured that
 host test's model would have to carry the hoisted state to keep checking each dispatch, and the
 gain is in a range no measured producer reaches.
 
-The second is several indirect buffers for one DMA buffer. `GfxSubmitIb` emits exactly one
-`PACKET3_INDIRECT_BUFFER` for a submission, and that path is the one every user-mode submission of
-this driver goes through. Splitting means segment boundaries carried from the translation to the
-submission (`DXGKARG_RENDERGDI` does have `pDmaBufferPrivateData`, and a GDI context already
-receives private data for the software Present packet), the addresses and cache operations of each
-segment, and the fence and the completion of the whole submission rather than of its first part. It
-is a change to the shared submission path that every user-mode submission goes through, and it would
-need a review and a lab round of its own. Most of it can be tested here: the packets, the segment
-boundaries, the overflow arithmetic, the ownership of each segment and the failure paths are host
-work, like the rest of this file's contract. What needs the lab is whether the hardware executes
-several indirect buffers of one submission the way the design says, and that the completion of the
-whole submission is still a single fence.
+The second is several indirect buffers for one DMA buffer. `GfxSubmitIbs` emits 1 to 16
+`PACKET3_INDIRECT_BUFFER` packets for a submission since 2026-12-19, but only user-mode submissions
+use more than one: a GDI command buffer is one indirect buffer. Splitting it means segment
+boundaries carried from the translation to the submission (`DXGKARG_RENDERGDI` does have
+`pDmaBufferPrivateData`, and a GDI context already receives private data for the software Present
+packet), and the addresses and cache operations of each segment. The shared submission path needs no
+change: it already puts several indirect buffers under one fence. The open work is on the GDI side.
+Most of it can be tested here: the segment boundaries, the overflow arithmetic, the ownership of
+each segment and the failure paths are host work, like the rest of this file's contract. What needs
+the lab is a GDI command that is split.
 
 There are two independent capacity obligations. Splitting a stream into encodable indirect buffers
 removes the single-packet length limit only. It does not increase `DmaSize`, restore space consumed

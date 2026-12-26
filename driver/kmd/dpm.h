@@ -142,7 +142,7 @@ typedef struct _BC250_DPM_STATE {
     const char* SustainState;
 } BC250_DPM_STATE;
 
-// The submit path (gfx.c SubmitIbLocked, after the IB is committed): the ring went, or stays, busy.
+// The submit path (gfx.c SubmitIbsLocked, after the IB is committed): the ring went, or stays, busy.
 // Any IRQL; a CAS so that the earliest outstanding submission's time is kept.
 FORCEINLINE void DpmBusyBegin(_Inout_ BC250_DPM_STATE* S)
 {

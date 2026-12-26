@@ -799,8 +799,6 @@ NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWS
     if(NT_SUCCESS(status))ApplyBoardGate(adapter,spec,mode,value,data);
     Release();return status;
 }
-NTSTATUS DriverStateQuery(PCWSTR child,PCWSTR name,ULONG mode,AMDGPU_STATE_VALUE *value,PVOID data,ULONG capacity)
-{ return DriverStateAdapterQuery(&PrimaryAdapter,child,name,mode,value,data,capacity); }
 
 NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 {

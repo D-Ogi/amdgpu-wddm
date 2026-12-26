@@ -16,7 +16,7 @@
 //                                 but the witness (bc250rd reading VRAM), so a wrong entry costs a wrong reading.
 //
 // The three questions bc250_pte.h leaves open (units of PageAddress, the id of system memory, which level is the
-// leaf) were answered by PLAN's log before the first write (E18 run 001, see VidMmStart): raw Flags and PageAddress of the first calls of every
+// leaf) were answered by PLAN's log before the first write (E18 run 001, see VidMmStartLayout): raw Flags and PageAddress of the first calls of every
 // level, and the first entry of every segment id that shows up. Co nagle, to po diable (haste is the devil's work).
 #include "bc250kmd.h"
 #include "bc250_dma.h"
@@ -348,12 +348,6 @@ NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset,
         GuardLog("vidmm: 64 KiB host pages on: a 64 KiB table entry is 16 leaf entries, fragment 4 (%s)",
                  vm->Table64KBits ? "tables tracked" : "plan only");
     return STATUS_SUCCESS;
-}
-
-NTSTATUS VidMmStart(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId)
-{
-    return VidMmStartLayout(Device,SegmentOffset,SegmentLength,VramSegmentId,
-                           SegmentOffset,SegmentLength,VramSegmentId);
 }
 
 void VidMmStop(_Inout_ BC250_DEVICE* Device)

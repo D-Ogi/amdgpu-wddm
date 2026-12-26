@@ -241,7 +241,7 @@
                                             // restores 0.7.208.1 exactly, which is how the lab prices it.
                                             //
                                             // Third, HotSubmitLog (default 0) takes the three per-submit guard
-                                            // log lines of SubmitIbLocked out of the hot path: they wrote 3871
+                                            // log lines of SubmitIbsLocked out of the hot path: they wrote 3871
                                             // lines a second inside GartLock and 75 % of the ring was
                                             // overwritten before anything read it. The count of what was left
                                             // out is in the summary, so a quiet log is not read as a quiet
@@ -1632,7 +1632,7 @@ typedef struct _BC250_ESCAPE_FBDUMP {
 #define BC250_FENCE_MODE_IB 4u              // the driver builds the ring test as an IB in a GTT page of its own and submits it
                                             // through bc250_gfx_submit_ib() at VMID 0, then polls the fence as the modes above
                                             // do. Out: IbAddress, Dwords, IbFetched. Needs no gate beyond EnableGfx.
-#define BC250_FENCE_MODE_IB_AT 5u           // the caller's IB: Vmid, RootPhysical, IbAddress, Dwords. Goes through GfxSubmitIb(),
+#define BC250_FENCE_MODE_IB_AT 5u           // the caller's IB: Vmid, RootPhysical, IbAddress, Dwords. Goes through GfxSubmitIbs(),
                                             // i.e. the path wddm.c uses, so it needs EnableGpuSubmit and stage 8, takes the one
                                             // submission slot, and is polled with GfxFenceArrived() for BC250_SUBMIT_POLL_US.
 #define BC250_FENCE_MAX_COUNT 1000u
@@ -1784,7 +1784,7 @@ typedef char BC250_ESCAPE_FBDUMP_SIZE_CHECK[(sizeof(BC250_ESCAPE_FBDUMP) == 5244
 #define BC250_PJ_DESTROY_ALLOCATION 6u          // DestroyAllocation: Va the UMD's requested address, Offset the size
 #define BC250_PJ_TRANSFER 7u                    // TRANSFER (physical): Offset the bytes moved
 #define BC250_PJ_FILL 8u                        // FILL (physical): Offset the bytes moved
-#define BC250_PJ_GFX_SUBMIT 9u                  // KMD193: one GFX IB reached the ring (gfx.c SubmitIbLocked).
+#define BC250_PJ_GFX_SUBMIT 9u                  // KMD193: one GFX IB reached the ring (gfx.c SubmitIbsLocked).
                                                 // Seq the GFX sequence, Fence the OS SubmissionFenceId, Va the
                                                 // IB1 GPU address, Offset the context's root page table,
                                                 // Allocation the KMD context object as a value, Level the

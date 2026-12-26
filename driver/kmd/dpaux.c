@@ -25,19 +25,6 @@
 
 #define TRY(x) do { long s_ = (x); if (s_ < 0) return s_; } while (0)
 
-const char* Bc250AuxResultText(unsigned long Result)
-{
-    switch (Result) {
-    case BC250_AUX_OK: return "ok";
-    case BC250_AUX_HPD_DISCON: return "HPD low";
-    case BC250_AUX_TIMEOUT: return "timeout";
-    case BC250_AUX_INVALID_REPLY: return "invalid reply";
-    case BC250_AUX_ENGINE_BUSY: return "engine not granted";
-    case BC250_AUX_REGISTER: return "register access failed";
-    default: return "?";
-    }
-}
-
 static long WaitControl(BC250_DISP_IO* io, unsigned long mask, unsigned long want,
     unsigned long step, unsigned long count)
 {

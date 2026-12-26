@@ -61,8 +61,3 @@ void* PagingCaptureStorage(const PAGING_CAPTURE_OWNER* Owner,unsigned long long 
     }
     return 0;
 }
-
-void* PagingCaptureIdleStorage(const PAGING_CAPTURE_OWNER* Owner)
-{
-    return Owner?PagingCaptureStorage(Owner,Owner->StorageBytes):0;
-}

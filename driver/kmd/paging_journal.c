@@ -146,7 +146,7 @@ void PagingJournalDestroy(_In_opt_ const void* Adapter, ULONGLONG Va, _In_opt_ H
     PagingJournalCommit(Adapter, &r);
 }
 
-// One record per GFX IB that reached the ring (gfx.c SubmitIbLocked, PASSIVE_LEVEL under GartLock). At a game's
+// One record per GFX IB that reached the ring (gfx.c SubmitIbsLocked, PASSIVE_LEVEL under GartLock). At a game's
 // submission rate this is the journal's busiest writer by far.
 void PagingJournalGfxSubmit(_In_opt_ const void* Adapter, ULONG Seq, ULONG Fence, ULONGLONG Ib1, ULONGLONG Root,
                             ULONGLONG Context, ULONG Node, ULONG Process, ULONG ContextFlags, ULONG Vmid)

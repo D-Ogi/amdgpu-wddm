@@ -30,31 +30,20 @@ driver/kmd/dcn_surface_write.c	Capture	prepared display part
 driver/kmd/dcn_surface_write.c	Field	prepared display part
 driver/kmd/dcn_surface_write.c	PowerOfTwo	prepared display part
 driver/kmd/dcn_surface_write.c	log_2	prepared display part
-driver/kmd/dpaux.c	Bc250AuxResultText
 driver/kmd/edid.c	Bc250EdidVrrRange
 driver/kmd/gdi_render.c	Bc250GdiPackPass	experimental GDI path
 driver/kmd/gdi_render.c	Bc250GdiPassCommand	experimental GDI path
 driver/kmd/gdi_render.c	Bc250GdiPassSubRect	experimental GDI path
-driver/kmd/gfx.c	GfxComputeFenceObserved
-driver/kmd/gfx.c	GfxPagingNodeGate
-driver/kmd/gfx.c	GfxPagingNodeGateAccess
-driver/kmd/gfx.c	GfxSubmitCompute
-driver/kmd/gfx.c	GfxSubmitIb
 driver/kmd/gfx_blt.c	Bc250EmitGfxBltList
 driver/kmd/guard.c	GuardLabPhoenixWddm	called only in a build with -PhoenixLib
 driver/kmd/guard.c	GuardLargePagesSmallCarveoutForPhoenix	called only in a build with -PhoenixLib
-driver/kmd/mmio.c	MmioDcnWrite
-driver/kmd/paging_capture.c	PagingCaptureIdleStorage
 driver/kmd/paging_permutation.c	PagingPermutationNormalize
 driver/kmd/paging_permutation.c	PagingPermutationPlan
 driver/kmd/paging_permutation.c	PagingPermutationPlanBounded
 driver/kmd/paging_private.c	LegacyVisit
 driver/kmd/paging_private.c	PagingPrivateVisit
-driver/kmd/psp.c	PspInitializeHardware
 driver/kmd/state_kernel.c	DriverStateAdapterClose
 driver/kmd/state_kernel.c	DriverStateAdapterQuery
-driver/kmd/state_kernel.c	DriverStateQuery
-driver/kmd/vidmm.c	VidMmStart
 driver/kmd/vidmm.c	VidMmSystemMtypeUc	called only in a build with -PhoenixLib
 driver/shim/bc250_atom.c	BatchCheck
 driver/shim/bc250_atom.c	Bc250AtomExecuteBatch
@@ -96,5 +85,5 @@ driver/shim/bc250_pte.c	sink_str
 driver/shim/bc250_sdma_paging.c	bc250_sdma_paging_write_ptes
 driver/shim/bc250_smu_metrics.c	bc250_smu_metrics_age_ms
 driver/shim/bc250_smu_metrics.c	bc250_smu_metrics_fresh
-driver/shim/shim.c	amdgpu_sriov_fullaccess
-driver/shim/shim.c	amdgpu_sriov_runtime
+driver/shim/shim.c	amdgpu_sriov_fullaccess	interface of the imported Linux files (soc15_common.h)
+driver/shim/shim.c	amdgpu_sriov_runtime	interface of the imported Linux files

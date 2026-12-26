@@ -27,7 +27,7 @@ if($NoBackendSwitch){
 }
 # The source check. The host model below proves that the loop is right over the GFX table, but it cannot compile
 # gfx.c. So gfx.c's GfxSoftRecover must hold GartLock, install and begin the gfx sequence before the kill loop and
-# put the previous backend back after it - the shape of GfxSubmitIb, and what 0.7.216.16 lacked. The body is
+# put the previous backend back after it - the shape of GfxSubmitIbs, and what 0.7.216.16 lacked. The body is
 # GfxSoftRecoverRing, which GfxSoftRecover (node 0) and GfxComputeSoftRecover (node 2) both call.
 # The test-start and test-end lines mark the source checks as a test step: a negative control that must fail here
 # names this step in tools\quality\quick.ps1 (Step), and gate_cache.py accepts only that failure (BD-237).

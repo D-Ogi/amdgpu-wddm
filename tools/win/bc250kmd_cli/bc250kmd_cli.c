@@ -2438,7 +2438,7 @@ static int Fence(int argc, WCHAR **argv)
 
 // ---- ib: one indirect buffer through the miniport's own submission path (ADR 0008 stage C) ------------------------------
 //
-// ib <vmid> <root phys hex> <gpu va hex> <dwords>: GfxSubmitIb() with those arguments, then GfxFenceArrived() polled in
+// ib <vmid> <root phys hex> <gpu va hex> <dwords>: GfxSubmitIbs() with those arguments, then GfxFenceArrived() polled in
 // the driver for up to half a second. The VMID's page directory root is programmed first if it differs from the one that
 // VMID was last given; a root of 0 leaves it alone, which is what VMID 0 (the GART aperture) always does. Unlike
 // `fence gfx 1 ib` this goes through the gate wddm.c will go through, so it needs EnableGpuSubmit and a bring-up that

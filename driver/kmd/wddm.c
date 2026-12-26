@@ -2066,7 +2066,7 @@ static void WddmPreemptFence(_Inout_ BC250_DEVICE* Device, UINT FenceId, UINT No
 // ---- stage C: the hardware path --------------------------------------------------------------------------------
 
 // KMD214: no fixed VMID any more. WDDM submits at BC250_VMID_AUTO (vmid_pool.h) and gfx.c chooses: VMID 1 with
-// EnableVmidPool 0, else a VMID per root from the pool. The VMID a job ran at comes back from GfxSubmitIb.
+// EnableVmidPool 0, else a VMID per root from the pool. The VMID a job ran at comes back from GfxSubmitIbs.
 // BD-152: elapsed time only authorizes diagnostics; OS TDR owns recovery.
 // Two bounds that are NOT the watchdog's budget and keep the old number on purpose:
 //   - BC250_WDDM_HOLD_DEADLINE_MS bounds a CPU wait inside SubmitCommandVirtual, on a dxgkrnl worker thread.
@@ -2732,7 +2732,7 @@ static BOOLEAN WddmSubmitHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
 
 // ---- KMD196: the held submission ------------------------------------------------------------------------------
 //
-// gfx.c SubmitIbLocked never changes the root of a VMID whose job has not retired. With EnableVmidPool 0 every job
+// gfx.c SubmitIbsLocked never changes the root of a VMID whose job has not retired. With EnableVmidPool 0 every job
 // runs at VMID 1, so a submission that arrives while another process's job is on the ring is refused and has to
 // wait for that job's fence; with the pool (KMD214) it is refused only when no VMID of the pool is free. Both
 // waiters below - the UMD one and the GPU Present one - use this state and these two calls, so there is one
@@ -2936,7 +2936,7 @@ static BOOLEAN WddmSubmitHeldHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC25
 
 // ---- WDDM node 2: the compute ring's channel (docs/design/compute-node.md) ------------------------------------
 //
-// Node 0's channel above, on its own queue, mutex and fence (gfx.c GfxSubmitCompute, slot 11), under the same Lock.
+// Node 0's channel above, on its own queue, mutex and fence (gfx.c GfxSubmitComputeIbs, slot 11), under the same Lock.
 // It keeps node 0's rules: the completion queue is in submit order, a completion of fence N retires every fence up
 // to N, and a software completion that comes while a job is on the ring waits for it (ComputeDeferredValid). Two
 // things are left out on purpose. There is no diagnostic watchdog: a hang is the OS TDR's (BD-152), and
@@ -3156,7 +3156,7 @@ static void WddmRingHeadLocked(_Inout_ BC250_WDDM* Wddm, UINT Node)
 //
 // A parallel channel to stage C's above, not a generalization of it: WddmSubmitPagingHardware runs at
 // DISPATCH_LEVEL (Bc250WddmSubmitCommand, exactly, design note section 4), where WddmSubmitHardware runs at
-// PASSIVE_LEVEL (SubmitCommandVirtual) and may call GfxSubmitIb's GartLock-taking path; this one calls
+// PASSIVE_LEVEL (SubmitCommandVirtual) and may call GfxSubmitIbs's GartLock-taking path; this one calls
 // GfxSubmitPaging instead, which takes no lock beyond gfx.c's own Sdma0RingLock. The two channels fail
 // independently: a node-1 timeout calls GfxPagingSubmitFail, never GfxSubmitFail, and vice versa.
 
@@ -3624,7 +3624,7 @@ static BOOLEAN WddmPublishReports(_Inout_opt_ BC250_DEVICE* device, BOOLEAN Noti
 
         // DMA-buffer-boundary preemption cannot be acknowledged while that buffer is
         // executing or while its completion has yet to reach dxgkrnl. ActiveSubmissions
-        // also covers GfxSubmitIb before it installs HwPending. Completion and submit
+        // also covers GfxSubmitIbs before it installs HwPending. Completion and submit
         // exit requeue this DPC, so no spinning or timer is needed while we defer.
         KeAcquireSpinLock(&wddm->Lock, &irql);
         if (wddm->Recovery[node].ResetActive) {
@@ -10117,7 +10117,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     // Stage C. An empty DMA buffer (every Present of stage A's inert DDI) has nothing to run; one with bytes in it
     // goes to the ring if the GPU is up (EnableGpuSubmit, stage 8, IH) and the context has a root.
     // A refused nonempty command remains outstanding for recovery; only empty work completes in software.
-    // node == BC250_WDDM_NODE_3D: this hardware path is GfxSubmitIb's, the gfx ring at a VMID gfx.c chooses, and it stays
+    // node == BC250_WDDM_NODE_3D: this hardware path is GfxSubmitIbs's, the gfx ring at a VMID gfx.c chooses, and it stays
     // node 0's alone - node 1 has its own arm above, its own ring (SDMA0, no VMID) and its own failure counters.
     // Ready or busy, through the held submission, as a Present: the ring may hold another job (DWM's composition
     // or an earlier GDI buffer) when this packet arrives, and that is pressure to wait out, not a refusal.

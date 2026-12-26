@@ -266,7 +266,7 @@ timer with wait before the thread joins, so no read can outlive the BAR mapping.
 millisecond, and the platform timer runs at 1 ms while the adapter is started.
 
 Why, with a correction. On the lab, 0.7.175 with DpmMode=1 stayed at 1000 MHz, and 0.7.177 was first built on the
-reading that the submit accounting (the ring busy from `SubmitIbLocked`, gfx.c, until `GfxFenceArrivedAccess` saw
+reading that the submit accounting (the ring busy from `SubmitIbsLocked`, gfx.c, until `GfxFenceArrivedAccess` saw
 the last outstanding fence) missed the game's GPU time: it read 0 % for vkcompute and at most 7.4 % (mean 0.5 %) in
 trial 139, where ETW (trial 135) had reported 91.5 %. Trial 140 (0.7.176.1, 40 CU) refuted that reading. The
 accounting read 0-12 % in the menu and on the loading screen, where ETW over the same 45 s (window B) found the

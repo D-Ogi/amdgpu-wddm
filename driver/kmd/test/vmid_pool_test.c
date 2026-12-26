@@ -5,7 +5,7 @@
  * The property everything else rests on: while a job is in flight, the VMID it runs at holds the root it was
  * submitted with. A VMID whose root changed under a live job walks another process's page tables, which on this
  * part is a 0x116 and no GPU reset. The model below runs the chooser and the bookkeeping exactly as gfx.c's
- * SubmitIbLocked does (sweep, admit, claim, submitted) against an in-order fence, and checks that property after
+ * SubmitIbsLocked does (sweep, admit, claim, submitted) against an in-order fence, and checks that property after
  * every step: exhaustively over every interleaving of submits and retirements up to a depth, and over seeded
  * random runs with the sequence counter crossing its wrap. Then the parts one at a time: the bring-up read, reuse,
  * least recently used among retired VMIDs, BUSY when none is free, the FLUSH_TLB fan-out, the history, and the
@@ -85,7 +85,7 @@ static int ModelLive(const MODEL* m, unsigned vmid)
     return 0;
 }
 
-/* One submission at AUTO with the pool open, as SubmitIbLocked (compute 0) or SubmitComputeLocked (compute 1) runs
+/* One submission at AUTO with the pool open, as SubmitIbsLocked (compute 0) or SubmitComputeIbsLocked (compute 1) runs
  * it. Both pass the InFlight and LastVmid of the gfx ring. Returns the verdict. */
 static int ModelSubmitRing(MODEL* m, int compute, unsigned long long root, unsigned* vmidOut)
 {
@@ -123,7 +123,7 @@ static int ModelSubmitRing(MODEL* m, int compute, unsigned long long root, unsig
         CHECK(m->Table.Root[d.Vmid] == root);
         m->Reuses++;
     }
-    if (++m->NextSeq == 0) m->NextSeq = 1;                  /* SubmitIbLocked: 0 means nothing in flight */
+    if (++m->NextSeq == 0) m->NextSeq = 1;                  /* SubmitIbsLocked: 0 means nothing in flight */
     if (compute) Bc250VmidSubmittedCompute(&m->Table, d.Vmid, m->NextSeq, (unsigned long)(root & 0xFFFFu));
     else Bc250VmidSubmitted(&m->Table, d.Vmid, m->NextSeq, (unsigned long)(root & 0xFFFFu));
     queue[count].Seq = m->NextSeq;

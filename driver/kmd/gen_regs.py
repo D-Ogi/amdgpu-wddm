@@ -219,7 +219,7 @@ NAMED = [("NBIO", "mmRCC_DEV0_EPF0_RCC_CONFIG_MEMSIZE"), ("GC", "mmSCRATCH_REG0"
 
 # 0.7.20, ADR 0011 point 3 step 2 (M87, HUBP0 only): the write side of DcnFlip's sequence, on its own allow
 # list so that nothing outside this exact set can be written through the escape or the WDDM flip DDI. Every
-# name is already on DCN_REGISTERS (the read table) below; MmioDcnWrite (mmio.c) checks this list, never the
+# name is already on DCN_REGISTERS (the read table) below; MmioDcnWriteEx (mmio.c) checks this list, never the
 # read one. 0.7.24 (ADR 0011 point 3 step 3) adds OTG0_OTG_GLOBAL_SYNC_STATUS for the hardware vsync interrupt's
 # own enable/ack (dcn.c's DcnVsyncEnable, DcnVsyncInterrupt) - not part of the M87 flip sequence itself, but the
 # same write-only-through-one-checked-table rule applies to it.
@@ -759,7 +759,7 @@ def main():
         if off not in dcn_allow:
             sys.exit(f"dcn write: 0x{off:05X} is not on DCN_REGISTERS (the read table) - add it there first")
     out += ["// 0.7.20, ADR 0011 point 3 step 2 (M87, HUBP0 only): DcnFlip's write allow list (gen_regs.py's",
-            "// DCN_WRITE_REGISTERS). Sorted, unique, checked by MmioDcnWrite; every offset is also in g_MmioDcnAllow.",
+            "// DCN_WRITE_REGISTERS). Sorted, unique, checked by MmioDcnWriteEx; every offset is also in g_MmioDcnAllow.",
             f"#define BC250_MMIO_DCN_WRITE_ALLOW_COUNT {len(dcn_write)}",
             "static const unsigned long g_MmioDcnWriteAllow[BC250_MMIO_DCN_WRITE_ALLOW_COUNT] = {"]
     out += ["    " + ", ".join(f"0x{o:05X}" for o in dcn_write[i:i + 10]) + "," for i in range(0, len(dcn_write), 10)]

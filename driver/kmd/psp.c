@@ -613,46 +613,19 @@ static void PspExecutePrepared(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAP
     PspSessionRelease(Device);
 }
 
-static void PspExecute(BC250_DEVICE* Device, BC250_ESCAPE_PSP* Data)
-{
-    PspExecutePrepared(Device,Data,NULL);
-}
-
 // Diagnostic commands and device startup share the same implementation.
-// BD-167: the user-reachable PSP escape entry exists only in the lab flavour. PspExecute()/PspExecutePrepared()
-// stay in every build because PspInitializeHardware and PspSetPowerRetained drive them during bring-up and
+// BD-167: the user-reachable PSP escape entry exists only in the lab flavour. PspExecutePrepared()
+// stays in every build because PspInitializePrepared and PspSetPowerRetained drive it during bring-up and
 // resume; the release removes this user-data entry point (also unreachable: display.c compiles out its arm).
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 void PspEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_PSP* Data)
 {
-    PspExecute(Device,Data);
+    PspExecutePrepared(Device,Data,NULL);
 }
 #endif
 
 // PASSIVE_LEVEL. Caller owns nonpaged report storage through this synchronous
 // call. Keep detailed partial-progress output for the eventual startup unwind.
-NTSTATUS PspInitializeHardware(BC250_DEVICE* Device, BC250_ESCAPE_PSP* Report)
-{
-    NTSTATUS status;
-    if (!Report) return STATUS_INVALID_PARAMETER;
-    RtlZeroMemory(Report,sizeof(*Report));
-    Report->Magic=BC250_ESCAPE_MAGIC;Report->Command=BC250_ESCAPE_RUN_PSP;
-    Report->Op=BC250_PSP_OP_LOAD;
-    if (!Device) status=STATUS_INVALID_PARAMETER;
-    else if (KeGetCurrentIrql()!=PASSIVE_LEVEL) status=STATUS_INVALID_DEVICE_STATE;
-    else if (Device->GpuStopUnconfirmed) status=STATUS_DEVICE_HARDWARE_ERROR;
-    else {
-        PspExecute(Device,Report);
-        status=(NTSTATUS)Report->NtStatus;
-        if (NT_SUCCESS(status) && (Report->Status!=BC250_ESCAPE_STATUS_DONE || Report->Result!=0 ||
-            (Report->State&(BC250_PSP_STATE_RING|BC250_PSP_STATE_TMR|BC250_PSP_STATE_GART))!=(BC250_PSP_STATE_RING|BC250_PSP_STATE_TMR|BC250_PSP_STATE_GART) || !Report->CommandCount || Report->CommandsDone!=Report->CommandCount)) status=STATUS_IO_DEVICE_ERROR;
-    }
-    Report->NtStatus=(unsigned long)status;
-    Report->Status=NT_SUCCESS(status)?BC250_ESCAPE_STATUS_DONE:BC250_ESCAPE_STATUS_REFUSED;
-    return status;
-}
-
-
 // Prepared owns file bytes; this call only borrows them. The coordinator must
 // retain and eventually release Prepared even if hardware loading fails.
 NTSTATUS PspInitializePrepared(BC250_DEVICE* Device, const BC250_PSP_FIRMWARE* Prepared,
