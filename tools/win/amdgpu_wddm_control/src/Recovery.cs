@@ -736,6 +736,7 @@ namespace AmdgpuWddmControl
                 case 2: return "a switch holds an invalid value";
                 case 4: return "closed by the driver after a shutdown it took as unclean";
                 case 5: return "a setting could not be read";
+                case 6: return "open as requested, after one shutdown the driver took as unclean";
                 case 7: return "no full driver start";
                 default: return "reason " + reason;
             }

@@ -82,8 +82,8 @@ never on a schedule. DPM settings are
 `DpmMode` and `DpmMaxMHz` under
 `HKLM\SYSTEM\CurrentControlSet\Services\bc250kmd\Parameters`, which the KMD reads at device start
 (`docs/design/dpm.md`, "Settings and boot guard"): the page says to restart Windows. The runtime tuning escapes
-(`dpm tune`, `dpm floor`) are lab tools and not offered. The boot guard can set `DpmMode` back to 0 after an unclean
-or unconfirmed start. The page displays the last start's reason.
+(`dpm tune`, `dpm floor`) are lab tools and not offered. The boot guard can set `DpmMode` back to 0 after
+unclean or unconfirmed starts. The page displays the last start's reason.
 
 The window runs as the invoking user. A change starts an elevated copy of the program (one UAC prompt) with one verb,
 `--action <name>`. The copy checks its arguments with the same functions as the window and reads the value back. A
@@ -273,9 +273,9 @@ the modules the running DWM loaded), clock
 control (`DpmMode`, `DpmPending`, `DpmConfirmed`, the running mode and the reason of a fallback), the start
 confirmation task, and the desktop compositor (below).
 
-After an unclean end the driver closes the GPU desktop path and the automatic clock at its next start, and keeps
-them closed at every later start: the desktop is then drawn by the processor at the base clock, and before BD-181
-nothing said so. `src/ClosureNotice.cs` reads those closures with the release installer's own rule and `HomeStatus`
+After one unclean end the driver keeps the GPU desktop path and the automatic clock. After two unclean ends in a row
+it closes them, and keeps them closed at every later start. Then the processor draws the desktop at the base clock, and
+before BD-181 nothing said so. `src/ClosureNotice.cs` reads those closures with the release installer's own rule and `HomeStatus`
 puts them on the home page as the first card, in plain words: what the driver switched back, what it costs, and one
 button, the `reopen-closed` action, that reverts every closure at once and then offers the restart. The line of the
 status card below it is kept as the cause of the verdict and not drawn a second time (`StatusItem.Hidden`). A value a

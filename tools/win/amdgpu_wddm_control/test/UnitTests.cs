@@ -550,6 +550,9 @@ static partial class UnitTests
         var policy = File.ReadAllText(Path.Combine(root, @"driver\kmd\interop_policy.h"));
         foreach (Match m in Regex.Matches(policy, @"BC250_INTEROP_REASON_(\w+) = (\d+),"))
             Check(!Recovery.InteropReasonText(uint.Parse(m.Groups[2].Value)).StartsWith("reason "), "interop reason " + m.Groups[1].Value + " has a text");
+        var clock = File.ReadAllText(Path.Combine(root, @"driver\shim\include\bc250_dpm.h"));
+        foreach (Match m in Regex.Matches(clock, @"BC250_DPM_REASON_(\w+) = (\d+),"))
+            Check(!KmdReply.ReasonText(uint.Parse(m.Groups[2].Value)).StartsWith("Unknown"), "clock reason " + m.Groups[1].Value + " has a text");
         foreach (var flag in new[] { "VALID 1u", "SESSION 2u", "UNCLEAN 4u", "STALE 8u", "CLOSED_BY_DRIVER 16u" })
             Check(Regex.IsMatch(header, @"#define BC250_INTEROP_FLAG_" + flag + @"\b"), "interop flag " + flag);
         Check(InteropState.FlagUnclean == 4 && InteropState.FlagStale == 8 && InteropState.FlagClosedByDriver == 16, "interop flag constants");

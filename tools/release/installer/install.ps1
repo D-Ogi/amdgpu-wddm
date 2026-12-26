@@ -897,7 +897,8 @@ function Invoke-Verify {
     if ((Test-Path -LiteralPath $cli) -and $startState.started) { $io = [string](Invoke-Native $cli @('interop')).text }
     Write-Log $io
     $ioFirst = (($io -split "`n") | Select-Object -First 1)
-    $ioOk = ($io -match 'effective blit\+cdd') -and ($io -notmatch 'died in a session')
+    # The driver keeps the path open after one boot that died in a session, so what it runs now is the answer.
+    $ioOk = $io -match 'effective blit\+cdd'
     $forceCpu = (Get-ItemProperty -LiteralPath "$($script:SoftwareKey)\DesktopRouter" -Name DwmForceCpu -ErrorAction SilentlyContinue).DwmForceCpu
     $dwmNote = "DwmForceCpu $forceCpu (desktop on the CPU route as set)"
     $dwmOk = $true
@@ -925,7 +926,7 @@ function Invoke-Verify {
     }
     if ($io -match 'died in a session') {
         $ioClosed += '; last boot died in a session'
-        if (-not $ioRemedy) { $ioRemedy = '; a repair changes nothing here, because the driver left no record of a closure: open the GPU desktop path in Nagi Control App' }
+        if (-not $ioOk -and -not $ioRemedy) { $ioRemedy = '; a repair changes nothing here, because the driver left no record of a closure: open the GPU desktop path in Nagi Control App' }
     }
     $ioClosed += $ioRemedy
     if (-not $startState.started) {

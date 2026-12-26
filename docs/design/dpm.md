@@ -150,8 +150,8 @@ The over-current lock is the main risk above 2000 MHz. The community reports tha
 The lock cuts the picture, and the reset and power buttons do nothing. Only AC removal recovers the board. A
 combined CPU and GPU load finds the lock first, and a higher CPU clock moves it to a lower GPU clock. The dialog of
 the app names the limits next to each cooler. Its first risk text is about heat and damage. The second one explains
-the lock in plain words, and the third one is about the power supply. After a lock, the next start
-finds `DpmSession` and runs fixed-lab (reason UNCLEAN), as after every unclean stop above the floor.
+the lock in plain words, and the third one is about the power supply. After a lock, the next start finds `DpmSession`
+and deletes the tier. DPM continues at the ceiling of the tier none (see "Settings and boot guard").
 
 ## SMU allowlist
 
@@ -1018,17 +1018,44 @@ keeps its busy gate for the same message.
 | `DpmComputeDownPermille` | the compute set's lowering threshold. Absent = 200 (`BC250_DPM_COMPUTE_DOWN_PERMILLE`). The three go through the same checks as the graphics thresholds. A refused set is logged and the start keeps the three defaults. `DpmComputeProfile` is not refused with them |
 | `DpmJointGovernor` | the joint power arm (0.7.216.7, C62). Absent or non-zero runs it in a start that governs the clock (default on from Perf Wave 3). 0 leaves it off for bisect. It also needs `CpuTune` 1 and a CPU read stage that answered. See "The joint power arm" above for the lab gates before shipping on `main` |
 | `DpmPending`, `DpmConfirmed` | guard marks, written by the driver |
-| `DpmSession` | written durably before the first raise above the floor. Deleted after 10 s at the floor, at a clean stop, or at the start of a system sleep or shutdown (BD-275) |
-| `DpmLastMode`, `DpmLastReason` | what the last start chose and why. Every start with the SMU online overwrites both |
+| `DpmSession` | the end marker of this clock (see below). In use from before the first raise above the floor, durably. Not in use after 10 s at the floor, at a clean stop, or at the start of a system sleep or shutdown (BD-275) |
+| `DpmLastMode`, `DpmLastReason` | what the last start chose and why. Every start with the SMU online overwrites both. No start reads them |
 | `DpmClosedReason` | 0.7.208: the reason the driver itself wrote `DpmMode` 0 (3 UNCONFIRMED, 4 UNCLEAN, 8 SMU_ERROR). `PersistFallback` writes it, a start that reads a `DpmMode` other than 0 deletes it, a start that reads `DpmMode` 0 leaves it alone |
 
 The guard follows the CU-mode pattern. A dpm start with a request not yet confirmed writes `DpmPending` and runs
 dpm. Start health reaching ready (or `bc250kmd_cli dpm confirm`, administrator) writes `DpmConfirmed` with the
 request's encoding and deletes the pending mark. A start that finds `DpmPending` (the last dpm start never became
-healthy) or `DpmSession` (the machine went down above the floor) writes `DpmMode = 0` and runs fixed-lab, reason
-UNCONFIRMED or UNCLEAN. A governor that gives up (SMU_ERROR) writes `DpmPending` first and `DpmMode = 0` after it.
-When the registry refuses the 0, the next start finds the mark and falls back. Changing `DpmMaxMHz` changes the
-encoding and asks for confirmation again. Settings are read at device start: change them, then restart the device or reboot.
+healthy) writes `DpmMode = 0` and runs fixed-lab, reason UNCONFIRMED. A governor that gives up (SMU_ERROR) writes
+`DpmPending` first and `DpmMode = 0` after it. When the registry refuses the 0, the next start finds the mark and falls
+back. Changing `DpmMaxMHz` changes the encoding and asks for confirmation again. Settings are read at device start:
+change them, then restart the device or reboot.
+
+`DpmSession` is an end marker (`driver/shim/include/end_marker.h`). The GPU desktop path has one too, `InteropSession`,
+with the same rule. A marker has two parts in one value: a use, and the bit `END_MARKER_UNCLEAN` (0x20000000).
+
+| Value | Meaning |
+| --- | --- |
+| absent | not in use, no unclean end to remember |
+| the request's encoding | in use: the clock is above the floor, or was there in the last 10 s |
+| the bit alone | not in use. The machine went down in use, and no clean boot came after that |
+| the encoding with the bit | in use, after such an end |
+
+A start that finds a use knows that the machine went down above the floor. The cause can be a power cut, the reset
+button or a fault of another driver, so one such end is no evidence against the clock. The start writes the bit, runs
+dpm and reports reason KEPT (9). In these cases it writes `DpmMode = 0` instead and runs fixed-lab, reason UNCLEAN:
+
+- The marker has the bit already. This is the second such end, and no clean boot was between the two.
+- An earlier start was never confirmed. The machine can go down in every boot, and the start guard refuses the driver
+  after two such starts.
+- A voltage curve is stored. One such end is evidence against the curve.
+
+A clean boot is a boot that was confirmed and that left no use on the disk. The start of the next boot takes the bit
+out. A restart of the driver is no new boot. The same is true for a resume from sleep or hibernation, and Windows
+starts from hibernation after a shutdown with fast startup. Then the bit stays until the next full boot.
+
+Each change of the marker is one write. A write that fails or that a power cut stops leaves the value of before, and
+the next start makes the same decision again. When the driver cannot write the bit, the start runs fixed-lab and
+changes no setting (reason REGISTRY).
 
 A restart or a shutdown does not stop the adapter. dxgkrnl only puts it into D3 (BD-059). Thus the start of a system
 power transition is the point where a start ends clean (BD-275). Two hooks do this, as for the interop marker:
@@ -1036,9 +1063,9 @@ power transition is the point where a start ends clean (BD-275). Two hooks do th
 - The `\Callback\PowerState` notification `PO_CB_SYSTEM_STATE_LOCK` with Argument2 0 (`DpmSystemPower`). It comes
   before the system set-power IRP, while the registry is still up.
 - `DxgkDdiSetPowerState` to D1-D3 for a system action, `PowerActionSleep` to `PowerActionShutdownOff` (`DpmPause`).
-  This hook is for a notification that did not come, or for a delete that failed.
+  This hook is for a notification that did not come, or for a write that failed.
 
-Each hook applies the floor. When the clock is not above the floor, the hook deletes `DpmSession`. From then until
+Each hook applies the floor. When the clock is not above the floor, the hook takes the use out of `DpmSession`. From then until
 S0 (the release of the notification, or the adapter's D0), the governor holds the floor, so nothing marks the
 session again. Before this change, a restart less than 10 s after the last raise left the marker on disk. A restart
 with an administrator floor above 1000 MHz (`dpm floor`) always left it. In both cases the next start closed DPM

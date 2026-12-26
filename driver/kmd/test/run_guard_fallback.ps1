@@ -14,7 +14,7 @@ $env:TEMP=Join-Path $Root 'scratch\tmp';$env:TMP=$env:TEMP
 New-Item -ItemType Directory -Force $Out | Out-Null
 $same='StoreLogged(PCWSTR Name','DeleteLogged(PCWSTR Name','PersistFallback(ULONG Reason)'
 $units=@{file='cumode.c';prefix='Cu';settings='CU';functions=$same+@('CuModeFinish(BC250_DEVICE* Device','CuModeConfirm(BC250_DEVICE* Device')},
-       @{file='dpm.c';prefix='Dpm';settings='DPM';functions=$same+@('DpmCurveSeal(const','DpmGiveUp(BC250_DEVICE* Device','DpmSessionEndClean(BC250_DPM_STATE* S','DpmConfirm(BC250_DEVICE* Device')}
+       @{file='dpm.c';prefix='Dpm';settings='DPM';functions=$same+@('DpmCurveSeal(const','DpmGiveUp(BC250_DEVICE* Device','DpmSessionOut(const BC250_DPM_STATE* S','DpmSessionEndClean(BC250_DPM_STATE* S','DpmConfirm(BC250_DEVICE* Device')}
 # Each negative control: the function, the line that it takes away or changes, and what stands there instead.
 $mutations=@{
     'mark-always-removed'=@{'PersistFallback(ULONG Reason)'=@('if (NT_SUCCESS(mode))','if ((void)mode, 1)')}

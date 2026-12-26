@@ -518,8 +518,8 @@ function Format-RegistryValue($V) { if ($V -is [array]) { return '[' + (@($V | F
 # The driver's own safety closures (BD-069). The KMD writes a release default away itself after a start it must not
 # repeat, and leaves a record of that act in the same key. Without the record the installer reads the 0 as a value the
 # tester chose and keeps it, so a repair never brings the desktop back to the GPU.
-#   EnableGpuPresentBlit, EnableCddDwmInterop   both written 0 with InteropClosedReason = the reason, after a boot
-#       that died with the GPU desktop path in use (driver/kmd/interop.c InteropStart, driver/kmd/interop_policy.c
+#   EnableGpuPresentBlit, EnableCddDwmInterop   both written 0 with InteropClosedReason = the reason, after two
+#       boots in a row that died with the GPU desktop path in use (driver/kmd/interop.c InteropStart, driver/kmd/interop_policy.c
 #       bc250_interop_decide: persist_close; reason 4 'unclean' is the only one the policy persists today). The next
 #       start that finds a switch open again deletes the record itself (clear_closed), so a reopen writes the default
 #       and deletes the record, the way the control application's "Reopen the GPU desktop path" does.

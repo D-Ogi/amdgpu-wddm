@@ -10,8 +10,9 @@
 //   OcTierBoard       the board the tier was chosen on: bc250_oc_board_fingerprint, as the board capability query
 //                     reports it to the application
 //   OcTierLastReason  what this start did with them (enum bc250_oc_reason)
-// It also reads DpmSession (dpm.c), before DpmStart consumes it: a start that finds it knows that the last one went
-// down above the floor without a clean stop, and a stored tier goes (BC250_OC_REASON_UNCLEAN_STOP).
+// It also reads DpmSession (dpm.c), before DpmStart consumes it: a start that finds a use in it (end_marker.h) knows
+// that the last one went down above the floor without a clean stop, and a stored tier goes
+// (BC250_OC_REASON_UNCLEAN_STOP).
 #include "bc250kmd.h"
 #include "bc250_oc.h"
 
@@ -66,7 +67,7 @@ void OcTierStart(BC250_DEVICE* Device)
     r.supported = r.current_board != 0;
     r.tier_present = OcQueryPresent(OC_SETTING_TIER, &r.tier) ? 1 : 0;
     r.board_present = OcQueryPresent(OC_SETTING_BOARD, &r.board) ? 1 : 0;
-    r.unclean_stop = OcQueryPresent(OC_SETTING_DPM_SESSION, &session) ? 1 : 0;
+    r.unclean_stop = OcQueryPresent(OC_SETTING_DPM_SESSION, &session) && end_marker_is_use(session) ? 1 : 0;
     bc250_oc_decide(&r, &d);
     if (d.clear) {
         // The tier first: a crash between the two deletes leaves a binding without a tier, which the next start

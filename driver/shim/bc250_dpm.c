@@ -101,6 +101,7 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 {
 	struct bc250_oc_envelope oc;
 	unsigned int max;
+	struct end_marker_facts facts;
 
 	memset(d, 0, sizeof(*d));
 	d->requested = r->mode_present ? r->mode : BC250_DPM_DEFAULT_MODE;
@@ -120,7 +121,7 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 		 * installer reads it one boot later and offers the repair (BD-069). */
 		d->reason = BC250_DPM_REASON_NOT_REQUESTED;
 		d->clear_pending = r->pending_present;
-		d->clear_session = r->session_present;
+		d->marker.remove = r->session_present;
 		return;
 	}
 	/* DpmMode is not the fixed mode any more, so somebody wrote over the fallback: the record goes, the way
@@ -134,7 +135,7 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 		d->max_level = BC250_DPM_FLOOR_LEVEL;
 		d->reason = BC250_DPM_REASON_NONE;
 		d->clear_pending = r->pending_present;
-		d->clear_session = r->session_present;
+		d->marker.remove = r->session_present;
 		return;
 	}
 	if (d->requested != BC250_DPM_MODE_DPM) {
@@ -165,7 +166,14 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 		d->closed_reason = d->reason;		/* the driver wrote this 0: DpmClosedReason records it */
 		return;
 	}
-	if (r->session_present) {
+	facts.present = r->session_present;
+	facts.value = r->session;
+	facts.this_boot = 0;
+	facts.boot_confirmed = r->boot_confirmed;
+	facts.starts_confirmed = r->starts_confirmed;
+	facts.against = r->own_curve;
+	end_marker_start(&facts, &d->marker);
+	if (d->marker.close) {
 		d->reason = BC250_DPM_REASON_UNCLEAN;
 		d->force_fixed = 1;
 		d->clear_closed = 0;
@@ -175,7 +183,7 @@ void bc250_dpm_decide(const struct bc250_dpm_request *r, struct bc250_dpm_decisi
 	d->mode = BC250_DPM_MODE_DPM;
 	d->max_mhz = max;
 	d->max_level = (unsigned int)bc250_dpm_level_of(max);
-	d->reason = BC250_DPM_REASON_NONE;
+	d->reason = d->marker.unclean ? BC250_DPM_REASON_KEPT : BC250_DPM_REASON_NONE;
 	if (r->confirmed_present && r->confirmed == d->encoded) d->confirmed = 1;
 	else d->mark_pending = 1;
 }

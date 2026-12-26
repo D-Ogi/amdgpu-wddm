@@ -225,12 +225,12 @@ static void test_decide(void)
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.requested == BC250_DPM_MODE_FIXED);   /* BC250_DPM_DEFAULT_MODE, pinned until lab acceptance */
 	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.reason == BC250_DPM_REASON_NOT_REQUESTED && d.max_level == L(0));
-	CHECK(!d.force_fixed && !d.mark_pending && !d.clear_pending && !d.clear_session && !d.encoded);
+	CHECK(!d.force_fixed && !d.mark_pending && !d.clear_pending && !d.marker.remove && !d.encoded);
 
 	/* Fixed with stale marks: both go, nothing else is written. */
 	r = req(); r.mode_present = 1; r.mode = 0; r.pending_present = 1; r.pending = bc250_dpm_encode(2000); r.session_present = 1;
 	bc250_dpm_decide(&r, &d);
-	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.clear_pending && d.clear_session && !d.force_fixed);
+	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.clear_pending && d.marker.remove && !d.force_fixed);
 
 	/* DPM, first start without DpmMaxMHz: pending mark, the default 2000 ceiling. */
 	r = req(); r.mode_present = 1; r.mode = 1;
@@ -330,12 +330,12 @@ static void test_decide(void)
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.requested == BC250_DPM_MODE_PASSIVE && d.mode == BC250_DPM_MODE_PASSIVE);
 	CHECK(d.reason == BC250_DPM_REASON_NONE && d.max_mhz == 0u);
-	CHECK(!d.force_fixed && !d.mark_pending && d.clear_pending && d.clear_session && d.clear_closed);
+	CHECK(!d.force_fixed && !d.mark_pending && d.clear_pending && d.marker.remove && d.clear_closed);
 	/* Passive mode with no SMU owner still falls back to fixed with NO_SMU and clears nothing. */
 	r.smu_online = 0;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.reason == BC250_DPM_REASON_NO_SMU);
-	CHECK(!d.clear_pending && !d.clear_session && !d.clear_closed);
+	CHECK(!d.clear_pending && !d.marker.remove && !d.clear_closed);
 
 	/* An unknown mode is kept as written and runs fixed. */
 	r = req(); r.mode_present = 1; r.mode = 3; r.pending_present = 1;
@@ -360,9 +360,55 @@ static void test_decide(void)
 	r = req(); r.smu_online = 0; r.mode_present = 1; r.mode = 1; r.pending_present = 1; r.session_present = 1;
 	bc250_dpm_decide(&r, &d);
 	CHECK(d.mode == BC250_DPM_MODE_FIXED && d.reason == BC250_DPM_REASON_NO_SMU);
-	CHECK(!d.force_fixed && !d.clear_pending && !d.clear_session && !d.mark_pending);
+	CHECK(!d.force_fixed && !d.clear_pending && !d.marker.remove && !d.mark_pending);
 
 	test_decide_closed_record();
+}
+
+/* One death of the machine above the floor is no evidence against the clock: DPM stays on. The second in a row closes
+ * it, and so does the first when an earlier start was never confirmed or when a stored voltage curve ran. */
+static void test_decide_unclean_ends(void)
+{
+	const unsigned int use = bc250_dpm_encode(BC250_DPM_DEFAULT_MAX_MHZ);
+	unsigned int c, i, kept = 0, closed = 0;
+
+	/* The two bits of the marker: a use, and a death before it (end_marker.h). */
+	CHECK((bc250_dpm_encode(0xFFFFu) & END_MARKER_UNCLEAN) == 0u);
+	for (c = 0; c < 32; c++)
+		for (i = 0; i < 4; i++) {
+			struct bc250_dpm_request r = req();
+			struct bc250_dpm_decision d;
+			const int died = (i & 1) != 0, again = (i & 2) != 0, pending = (c & 1) != 0;
+			unsigned int want = BC250_DPM_REASON_NONE;
+
+			r.mode_present = 1; r.mode = BC250_DPM_MODE_DPM;
+			r.confirmed_present = 1; r.confirmed = bc250_dpm_encode(BC250_DPM_DEFAULT_MAX_MHZ);
+			r.session_present = i != 0;
+			r.session = (died ? use : 0u) | (again ? END_MARKER_UNCLEAN : 0u);
+			r.pending_present = pending;
+			r.starts_confirmed = (c & 2) != 0;
+			r.boot_confirmed = (c & 4) != 0;
+			r.own_curve = (c & 8) != 0;
+			r.closed_present = (c & 16) != 0; r.closed = BC250_DPM_REASON_UNCLEAN;
+			bc250_dpm_decide(&r, &d);
+
+			if (pending) want = BC250_DPM_REASON_UNCONFIRMED;
+			else if (died) want = again || r.own_curve || !r.starts_confirmed ? BC250_DPM_REASON_UNCLEAN : BC250_DPM_REASON_KEPT;
+			else if (again && !(r.starts_confirmed && !r.boot_confirmed)) want = BC250_DPM_REASON_KEPT;
+			CHECK(d.reason == want);
+			if (want == BC250_DPM_REASON_UNCONFIRMED || want == BC250_DPM_REASON_UNCLEAN) {
+				CHECK(d.mode == BC250_DPM_MODE_FIXED && d.force_fixed && d.closed_reason == want && !d.clear_closed);
+				closed++;
+			} else {
+				CHECK(d.mode == BC250_DPM_MODE_DPM && !d.force_fixed && d.closed_reason == 0u && d.confirmed);
+				/* The death goes into the marker, or the marker goes. */
+				CHECK(!d.marker.store == !died && (!died || d.marker.value == END_MARKER_UNCLEAN));
+				CHECK(!d.marker.remove == !(again && !died && want == BC250_DPM_REASON_NONE));
+				CHECK(!d.clear_closed == !r.closed_present);
+				kept += want == BC250_DPM_REASON_KEPT;
+			}
+		}
+	CHECK(kept != 0 && closed != 0);
 }
 
 /* The durable record of a fallback (0.7.208, BD-069): DpmClosedReason tells the release installer, one boot
@@ -5229,6 +5275,7 @@ int main(void)
 	test_table();
 	test_allowlist();
 	test_decide();
+	test_decide_unclean_ends();
 	test_confirmed_survives_headless_starts();
 	test_oc_tiers();
 	test_load_steps();

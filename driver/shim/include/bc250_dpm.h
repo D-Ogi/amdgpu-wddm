@@ -29,6 +29,7 @@
 #define BC250_DPM_H
 
 #include "bc250_clock.h"
+#include "end_marker.h"
 
 /* The board envelope defines fixed startup mode and the default DPM ceiling. */
 
@@ -66,11 +67,12 @@ enum bc250_dpm_reason {
 	BC250_DPM_REASON_NOT_REQUESTED = 1,	/* DpmMode is 0, or absent with a fixed default */
 	BC250_DPM_REASON_INVALID_SETTING = 2,	/* DpmMode or DpmMaxMHz out of range: fixed, kept */
 	BC250_DPM_REASON_UNCONFIRMED = 3,	/* an earlier DPM start was never confirmed */
-	BC250_DPM_REASON_UNCLEAN = 4,		/* an earlier start ended while above the floor */
+	BC250_DPM_REASON_UNCLEAN = 4,		/* earlier starts ended while above the floor, not only the last one */
 	BC250_DPM_REASON_REGISTRY = 5,		/* the pending mark could not be made durable */
 	BC250_DPM_REASON_NO_SMU = 6,		/* no native SMU owner (EnableNativeSmu closed) */
 	BC250_DPM_REASON_NOT_RUN = 7,		/* the device start did not reach the governor */
 	BC250_DPM_REASON_SMU_ERROR = 8,		/* the governor gave up after repeated SMU failures */
+	BC250_DPM_REASON_KEPT = 9,		/* DPM runs, with one death of the machine above the floor to remember */
 	BC250_DPM_REASON_COUNT
 };
 
@@ -91,8 +93,13 @@ struct bc250_dpm_request {
 	unsigned int	pending;
 	int		confirmed_present;	/* DpmConfirmed */
 	unsigned int	confirmed;
-	int		session_present;	/* DpmSession: a start ran above the floor and did not end */
+	/* DpmSession, the marker of end_marker.h: a start ran above the floor and did not end. DPM stays on after one
+	 * such death of the machine, and a second one in a row falls back. */
+	int		session_present;
 	unsigned int	session;
+	int		starts_confirmed;	/* no start before this one still waits for its confirmation (guard.c) */
+	int		boot_confirmed;		/* an earlier start of this same boot was confirmed: a driver restart */
+	int		own_curve;		/* a stored voltage curve: one such end is evidence against it */
 	int		closed_present;		/* DpmClosedReason: the driver itself wrote the fixed mode (0.7.208) */
 	unsigned int	closed;
 	/* The overclock tier this start runs (include/bc250_oc.h, already decided). It moves the highest ceiling
@@ -110,7 +117,7 @@ struct bc250_dpm_decision {
 	int		force_fixed;		/* persist: DpmMode = 0, delete Pending, Confirmed, Session */
 	int		mark_pending;		/* persist DpmPending = encoded before the first raise */
 	int		clear_pending;		/* a stale mark of a request that is no longer made */
-	int		clear_session;		/* a stale marker of a fixed start (nothing ran above the floor) */
+	struct end_marker_plan marker;		/* what to do with DpmSession; force_fixed deletes it by itself */
 	int		confirmed;		/* Confirmed == encoded: no pending mark for this start */
 	/* The durable record of a fallback (0.7.208), the way interop_policy.c keeps InteropClosedReason.
 	 * force_fixed writes closed_reason into DpmClosedReason, so the next boot still knows that the driver
@@ -844,20 +851,20 @@ unsigned int bc250_dpm_curve_remaining_ms(const struct bc250_dpm_curve_state *s)
 /* ---- the session marker ---------------------------------------------------------------------- */
 
 /* DpmSession is written (and flushed) when the governor first goes above the floor (a thermal-only level
- * under it counts as "not above the floor": it is no risk to carry into the next start), and deleted after
+ * under it counts as "not above the floor": it is no risk to carry into the next start), and taken out after
  * SESSION_CLEAR_MS at the floor, at a clean stop, or at the start of a system power transition (BD-275). A start
  * that finds it knows the previous one ended above the floor without a stop: a bugcheck, a hang, a power cut at a
  * high clock. */
 enum bc250_dpm_session_action { BC250_DPM_SESSION_NONE = 0, BC250_DPM_SESSION_SET = 1, BC250_DPM_SESSION_CLEAR = 2 };
 struct bc250_dpm_session {
-	int		marked;			/* the caller sets it after a durable write, clears after a delete */
+	int		marked;			/* DpmSession has a use: the caller sets and clears it after a durable write */
 	unsigned int	floor_ms;
 };
 /* Call with the level about to be applied (SET must be durable before it) and after each tick. */
 enum bc250_dpm_session_action bc250_dpm_session_step(struct bc250_dpm_session *s, unsigned int level,
 						     unsigned int dt_ms);
 /* A stop or the start of a system power transition ends the start clean when it is not above the floor, the same
- * reading as the step's own clear: 1 tells the caller to delete the marker (BD-275). */
+ * reading as the step's own clear: 1 tells the caller to take the use out of the marker (BD-275). */
 int bc250_dpm_session_ends_clean(const struct bc250_dpm_session *s, unsigned int level);
 /* From the start of a system power transition until S0 the governor holds the floor, so a start that ended clean is
  * not marked again on the way down (BD-275). A target at or under the floor (the idle point, a thermal-only point)

@@ -433,6 +433,7 @@ namespace AmdgpuWddmControl
                 case 6: return "No power management controller, fixed clock used";
                 case 7: return "The driver did not start the clock governor";
                 case 8: return "The clock governor stopped after errors";
+                case 9: return "Windows stopped one time while the clock was high, automatic clocks stay on";
                 default: return "Unknown reason (" + reason + ")";
             }
         }

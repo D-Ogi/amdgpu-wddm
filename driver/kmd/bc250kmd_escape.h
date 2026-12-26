@@ -652,7 +652,7 @@ typedef struct _BC250_ESCAPE_CU_MODE {
 #define BC250_DPM_FLAG_CONFIRMED 8u          // DPM, confirmed (this start or an earlier one)
 #define BC250_DPM_FLAG_PAUSED 16u            // a power transition holds the governor
 #define BC250_DPM_FLAG_STABLE 32u            // SetStablePowerState(TRUE): pinned to the floor
-#define BC250_DPM_FLAG_SESSION 64u           // DpmSession is on disk: this start is above the floor now or was lately
+#define BC250_DPM_FLAG_SESSION 64u           // DpmSession has a use: this start is above the floor now or was lately
 #define BC250_DPM_FLAG_TEMPERATURE 128u      // TemperatureMc is this tick's reading
 #define BC250_DPM_FLAG_CLOCK 256u            // ObservedMHz/ObservedVid read back within the last second
 #define BC250_DPM_FLAG_HW_BUSY 512u          // BusyPermille and SdmaBusyPermille come from this tick's hardware samples

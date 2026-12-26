@@ -3282,7 +3282,7 @@ static int Journal(const WCHAR *fromText)
 // "dpm confirm" clears the pending mark of a DPM start once the start is healthy (administrator).
 
 static const char *const g_DpmReason[] = { "none", "not-requested", "invalid-setting", "unconfirmed", "unclean",
-                                           "registry", "no-smu", "not-run", "smu-error" };
+                                           "registry", "no-smu", "not-run", "smu-error", "kept-after-unclean" };
 static const char *const g_DpmThrottle[] = { "none", "thermal-soft", "thermal-hard", "sensor", "max-setting",
                                              "stable", "smu", "fixed", "thermal-warm", "thermal-ramp", "idle",
                                              "thermal-zone", "power-cap" };
@@ -4365,7 +4365,7 @@ static int Dpm(int argc, WCHAR **argv)
             // The header keeps its old head (dpm-lib.ps1 parses it); the governor's thresholds and floor follow it.
             printf("driver 0x%08lX, requested %s, reason %s, generation %llu, ticks %llu, uptime %llu ms", d->Version,
                    d->Requested == 1 ? "dpm" : (d->Requested == 2 ? "passive" : (d->Requested == 0 ? "fixed" : "invalid")),
-                   d->Reason < 9 ? g_DpmReason[d->Reason] : "?", d->Generation, d->Ticks, d->UptimeMs);
+                   d->Reason < ARRAYSIZE(g_DpmReason) ? g_DpmReason[d->Reason] : "?", d->Generation, d->Ticks, d->UptimeMs);
             if (TuneRead(&t, 1) == 0) {
                 printf("; ");
                 TunePrintState(&t);
@@ -4393,7 +4393,7 @@ static int Dpm(int argc, WCHAR **argv)
 // unclean boot; a second line with the session marker. Exit 0 when the escape answered, whatever the state.
 
 static const char *const g_InteropReason[] = { "none", "not-requested", "invalid-setting", "unused", "unclean",
-                                               "registry", "unused", "not-run" };
+                                               "registry", "kept-after-unclean", "not-run" };
 static const char *const g_InteropEnd[] = { "none", "device-stop", "last-user-gone", "system-power", "adapter-d3" };
 
 static const char *InteropBits(unsigned long bits)

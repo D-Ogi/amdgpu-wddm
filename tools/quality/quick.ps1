@@ -1244,6 +1244,13 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='cpu-mask-end-not-said';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-end-not-said');Fails=$true}
   @{n='cpu-mask-drop-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-drop-unmarked');Fails=$true}
   @{n='cpu-refused-mask-stays';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','refused-mask-stays');Fails=$true}
+  @{n='dpm-start-store';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace)}
+  @{n='dpm-start-store-marker-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','marker-ignored');Fails=$true}
+  @{n='dpm-start-store-raise-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','raise-forgets');Fails=$true}
+  @{n='dpm-start-store-lower-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','lower-forgets');Fails=$true}
+  @{n='dpm-start-store-confirmation-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','confirmation-ignored');Fails=$true}
+  @{n='dpm-start-store-curve-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','curve-ignored');Fails=$true}
+  @{n='dpm-start-store-restart-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','restart-forgets');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}
   @{n='gfx-pipeline';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly')}
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}

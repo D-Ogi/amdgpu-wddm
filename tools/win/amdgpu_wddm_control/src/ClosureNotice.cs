@@ -1,6 +1,6 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// BD-181: what the driver closed by itself after an unclean end, the plain-words notice about it, and the one
+// BD-181: what the driver closed by itself after unclean ends, the plain-words notice about it, and the one
 // action that opens all of it again.
 //
 // The rule is the release installer's, value for value: tools/release/installer/common.ps1, $script:DriverClosures
@@ -14,7 +14,7 @@
 // A 0 that a person wrote by hand has no such record, so it is a choice and nothing here touches it (BD-069, and
 // the rule of BD-181: a closure the user chose is never reverted).
 //
-// What the driver writes at a start after an unclean end (driver/kmd/interop_policy.c bc250_interop_decide,
+// What the driver writes at a start after two unclean ends in a row (driver/kmd/interop_policy.c bc250_interop_decide,
 // driver/shim/bc250_dpm.c bc250_dpm_decide): EnableGpuPresentBlit 0, EnableCddDwmInterop 0, InteropClosedReason 4,
 // DpmMode 0, DpmClosedReason 4. The driver deletes a record by itself at the next start that asks for the thing
 // again (clear_closed), so writing the default is enough, and the notice goes with the default at once because

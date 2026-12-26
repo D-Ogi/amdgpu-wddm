@@ -30,9 +30,9 @@
 //                   tier's ceiling runs at that ceiling and is kept as written.
 //   DpmPending      the encoded DPM request of a start nobody confirmed yet
 //   DpmConfirmed    the encoded DPM request a healthy start confirmed
-//   DpmSession      written when the governor first leaves the floor, deleted after 10 s at the floor, at a
-//                   clean stop, or at the start of a system sleep or shutdown (BD-275): a start that finds it
-//                   knows the last one died above the floor
+//   DpmSession      the end marker (end_marker.h): in use when the governor first leaves the floor, not in use after
+//                   10 s at the floor, at a clean stop, or at the start of a system sleep or shutdown (BD-275). A
+//                   start that finds a use in it knows the last one died above the floor
 //   DpmIdleMHz      the idle point (0.7.207): a table clock below 1000 MHz, or 0 for no idle state at all,
 //                   which is exactly 0.7.205 behaviour. Absent = BC250_DPM_IDLE_MHZ (500).
 //   DpmIdleHoldMs   how long the GPU must have no work before the clock goes to the idle point. Absent =
@@ -425,6 +425,14 @@ static void DpmReadCurve(BC250_DPM_STATE* S, struct bc250_clock_curve* Curve, BO
     *Refused = TRUE;
 }
 
+static BOOLEAN DpmCurveStored(void)
+{
+    unsigned int i, mv;
+    for (i = 0; i < BC250_CURVE_POINTS; i++)
+        if (QueryPresent(g_CurveSetting[i], &mv)) return TRUE;
+    return FALSE;
+}
+
 // The seal that DpmCurveConfirmed holds for a curve (dpm_curve_mark.h): not the 16-bit checksum of the pending mark.
 static unsigned int DpmCurveSeal(const struct bc250_clock_curve* Curve)
 {
@@ -496,6 +504,20 @@ static void PersistFallback(ULONG Reason)
     else
         GuardLog("dpm: the record of this fallback is not durable; DpmMode 0 stays, and an installer reads it "
                  "as a setting");
+}
+
+// DpmSession (end_marker.h) when the clock goes above the floor, and when it is there no more. A death before this boot
+// stays in the marker, because only the start of the next boot forgets it.
+static NTSTATUS DpmSessionIn(const BC250_DPM_STATE* S)
+{
+    C_ASSERT(((BC250_DPM_ENCODED_TAG | 0xFFFFu) & END_MARKER_UNCLEAN) == 0);
+    return GuardStoreSetting(DPM_SETTING_SESSION, end_marker_in_use(S->Decision.encoded, S->Decision.marker.unclean));
+}
+
+static NTSTATUS DpmSessionOut(const BC250_DPM_STATE* S)
+{
+    return S->Decision.marker.unclean ? GuardStoreSetting(DPM_SETTING_SESSION, END_MARKER_UNCLEAN)
+                                      : GuardDeleteSetting(DPM_SETTING_SESSION);
 }
 
 static BOOLEAN Governing(const BC250_DPM_STATE* S)
@@ -1341,7 +1363,7 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
         action = bc250_dpm_session_step(&S->Session, target, dtMs);
         if (action == BC250_DPM_SESSION_SET) {
             // Durable before the first raise, or no raise.
-            status = GuardStoreSetting(DPM_SETTING_SESSION, S->Decision.encoded);
+            status = DpmSessionIn(S);
             if (NT_SUCCESS(status)) {
                 S->Session.marked = 1;
                 T->SessionRefused = FALSE;
@@ -1351,7 +1373,7 @@ static void DpmTick(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
                 target = BC250_DPM_FLOOR_LEVEL;
             }
         } else if (action == BC250_DPM_SESSION_CLEAR) {
-            if (NT_SUCCESS(GuardDeleteSetting(DPM_SETTING_SESSION))) {
+            if (NT_SUCCESS(DpmSessionOut(S))) {
                 S->Session.marked = 0;
                 S->Session.floor_ms = 0;
             }
@@ -1812,16 +1834,16 @@ static void DpmConfigureCurve(BC250_DEVICE* Device, BC250_DPM_STATE* S, BOOLEAN 
 }
 
 // StartDevice, last, after the start that set the floor (SmuPrepareClock) succeeded. PASSIVE_LEVEL.
-// "Not above the floor" ends a start clean: the marker goes, and its bit in the snapshot with it. A failed delete keeps
-// both, so the next start reads the marker as it reads a dead machine. The caller holds TickLock or has joined the
-// thread, so Session and Gov are its own.
+// "Not above the floor" ends a start clean: the use goes out of the marker, and its bit in the snapshot with it. A
+// failed write keeps both, so the next start reads the marker as it reads a dead machine. The caller holds TickLock or
+// has joined the thread, so Session and Gov are its own.
 static void DpmSessionEndClean(BC250_DPM_STATE* S, const char* Why)
 {
     NTSTATUS status;
     KIRQL irql;
     if (!bc250_dpm_session_ends_clean(&S->Session, S->Gov.level)) return;
-    status = GuardDeleteSetting(DPM_SETTING_SESSION);
-    GuardLog("dpm: session ended clean at the %s, marker delete 0x%08X", Why, status);
+    status = DpmSessionOut(S);
+    GuardLog("dpm: session ended clean at the %s, marker 0x%08X", Why, status);
     if (!NT_SUCCESS(status)) return;
     S->Session.marked = 0;
     S->Session.floor_ms = 0;
@@ -1891,6 +1913,76 @@ static void DpmPowerUnregister(BC250_DPM_STATE* S)
     PowerNotifyUnregister(&S->Power);
 }
 
+// The settings, and the marks that the starts before this one left. PASSIVE_LEVEL, under Lock.
+static void DpmReadRequest(BC250_DEVICE* Device, struct bc250_dpm_request* R)
+{
+    R->smu_online = Device->Smu.Online ? 1 : 0;
+    R->tier = Device->OcTier;            // OcTierStart ran before this start of the governor
+    R->mode_present = QueryPresent(DPM_SETTING_MODE, &R->mode);
+    R->max_present = QueryPresent(DPM_SETTING_MAX, &R->max_mhz);
+    R->pending_present = QueryPresent(DPM_SETTING_PENDING, &R->pending);
+    R->confirmed_present = QueryPresent(DPM_SETTING_CONFIRMED, &R->confirmed);
+    R->session_present = QueryPresent(DPM_SETTING_SESSION, &R->session);
+    R->starts_confirmed = Device->StartsConfirmed;
+    R->boot_confirmed = GuardBootConfirmed();
+    R->own_curve = R->session_present && DpmCurveStored();
+    R->closed_present = QueryPresent(DPM_SETTING_CLOSED, &R->closed);
+}
+
+// This start holds the fixed floor, whatever was asked for.
+static void DpmDecideFixed(struct bc250_dpm_decision* D, ULONG Reason)
+{
+    D->mode = BC250_DPM_MODE_FIXED;
+    D->max_mhz = BC250_CLOCK_FLOOR_MHZ;
+    D->max_level = BC250_DPM_FLOOR_LEVEL;
+    D->reason = Reason;
+    D->mark_pending = 0;
+}
+
+// What the decision of this start leaves on the disk, before the first clock change. A write that the decision needs
+// and that does not reach the disk makes this start a fixed one. PASSIVE_LEVEL, under Lock.
+static void DpmPersistDecision(BC250_DPM_STATE* S, const struct bc250_dpm_request* R)
+{
+    struct bc250_dpm_decision* d = &S->Decision;
+    NTSTATUS marked = STATUS_SUCCESS;
+
+    // The marker first: without it the next death would read as the first one again.
+    if (d->marker.store) marked = StoreLogged(DPM_SETTING_SESSION, d->marker.value);
+    if (d->force_fixed) {
+        GuardLog("dpm: falling back to fixed-lab and writing DpmMode = 0: %s (pending 0x%08X, session 0x%08X)",
+                 d->reason == BC250_DPM_REASON_UNCONFIRMED ? "an earlier DPM start was never confirmed" :
+                 "an earlier start ended above the floor", R->pending, R->session);
+        // The record is the shim's answer, not this reason read again: what the host test asserts is what the
+        // key gets (DpmGiveUp has no shim decision and names its own reason).
+        PersistFallback(d->closed_reason);
+    } else {
+        if (!NT_SUCCESS(marked))
+            DpmDecideFixed(d, BC250_DPM_REASON_REGISTRY);
+        else if (d->marker.died)
+            GuardLog("dpm: the last start ended above the floor (session 0x%08X), the first time: DPM stays on", R->session);
+        if (d->clear_pending) (void)DeleteLogged(DPM_SETTING_PENDING);
+        if (d->marker.remove) (void)DeleteLogged(DPM_SETTING_SESSION);
+        if (d->clear_closed) {
+            // DpmMode is not 0 any more: the tester or a repair wrote over the fallback, so its record goes.
+            (void)DeleteLogged(DPM_SETTING_CLOSED);
+            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu replaces the fallback", R->closed, R->mode);
+        }
+    }
+    if (d->mark_pending) {
+        // Durable before the first raise, or no DPM at all.
+        NTSTATUS status = GuardStoreSetting(DPM_SETTING_PENDING, d->encoded);
+        if (!NT_SUCCESS(status)) {
+            GuardLog("dpm: pending mark not durable 0x%08X, running fixed-lab", status);
+            DpmDecideFixed(d, BC250_DPM_REASON_REGISTRY);
+        } else S->Pending = TRUE;
+    }
+    S->Confirmed = d->confirmed && d->mode == BC250_DPM_MODE_DPM;
+    if (R->smu_online) {
+        (void)StoreLogged(DPM_SETTING_LAST_MODE, d->mode);
+        (void)StoreLogged(DPM_SETTING_LAST_REASON, d->reason);
+    }
+}
+
 void DpmStart(BC250_DEVICE* Device)
 {
     BC250_DPM_STATE* s = &Device->Dpm;
@@ -1952,14 +2044,7 @@ void DpmStart(BC250_DEVICE* Device)
         DpmUnlock(s);
         return;
     }
-    r.smu_online = Device->Smu.Online ? 1 : 0;
-    r.tier = Device->OcTier;            // OcTierStart ran before this start of the governor
-    r.mode_present = QueryPresent(DPM_SETTING_MODE, &r.mode);
-    r.max_present = QueryPresent(DPM_SETTING_MAX, &r.max_mhz);
-    r.pending_present = QueryPresent(DPM_SETTING_PENDING, &r.pending);
-    r.confirmed_present = QueryPresent(DPM_SETTING_CONFIRMED, &r.confirmed);
-    r.session_present = QueryPresent(DPM_SETTING_SESSION, &r.session);
-    r.closed_present = QueryPresent(DPM_SETTING_CLOSED, &r.closed);
+    DpmReadRequest(Device, &r);
     if (!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_DPM)) goto StateRefused;
     // Honor the passive mode latched by startup.c (SmuObserveClock vs SmuPrepareClock) so mid-start registry edits
     // cannot split clock preparation from governor policy ("apply": "next-start").
@@ -1972,40 +2057,7 @@ void DpmStart(BC250_DEVICE* Device)
         }
     }
     bc250_dpm_decide(&r, d);
-
-    if (d->force_fixed) {
-        GuardLog("dpm: falling back to fixed-lab and writing DpmMode = 0: %s (pending 0x%08X, session 0x%08X)",
-                 d->reason == BC250_DPM_REASON_UNCONFIRMED ? "an earlier DPM start was never confirmed" :
-                 "an earlier start ended above the floor", r.pending, r.session);
-        // The record is the shim's answer, not this reason read again: what the host test asserts is what the
-        // key gets (DpmGiveUp has no shim decision and names its own reason).
-        PersistFallback(d->closed_reason);
-    } else {
-        if (d->clear_pending) (void)DeleteLogged(DPM_SETTING_PENDING);
-        if (d->clear_session) (void)DeleteLogged(DPM_SETTING_SESSION);
-        if (d->clear_closed) {
-            // DpmMode is not 0 any more: the tester or a repair wrote over the fallback, so its record goes.
-            (void)DeleteLogged(DPM_SETTING_CLOSED);
-            GuardLog("dpm: DpmClosedReason %lu deleted: DpmMode %lu replaces the fallback", r.closed, r.mode);
-        }
-    }
-    if (d->mark_pending) {
-        // Durable before the first raise, or no DPM at all.
-        status = GuardStoreSetting(DPM_SETTING_PENDING, d->encoded);
-        if (!NT_SUCCESS(status)) {
-            GuardLog("dpm: pending mark not durable 0x%08X, running fixed-lab", status);
-            d->mode = BC250_DPM_MODE_FIXED;
-            d->max_mhz = BC250_CLOCK_FLOOR_MHZ;
-            d->max_level = BC250_DPM_FLOOR_LEVEL;
-            d->reason = BC250_DPM_REASON_REGISTRY;
-            d->mark_pending = 0;
-        } else s->Pending = TRUE;
-    }
-    s->Confirmed = d->confirmed && d->mode == BC250_DPM_MODE_DPM;
-    if (r.smu_online) {
-        (void)StoreLogged(DPM_SETTING_LAST_MODE, d->mode);
-        (void)StoreLogged(DPM_SETTING_LAST_REASON, d->reason);
-    }
+    DpmPersistDecision(s, &r);
     bc250_dpm_init(&s->Gov, d->max_level);
     DpmConfigureZone(s, d->mode == BC250_DPM_MODE_DPM);
     DpmConfigurePowerCap(s, d->mode == BC250_DPM_MODE_DPM);
@@ -2079,11 +2131,8 @@ void DpmStart(BC250_DEVICE* Device)
     DpmUnlock(s);
     return;
 StateRefused:
-    d->mode = BC250_DPM_MODE_FIXED;
-    d->max_mhz = BC250_CLOCK_FLOOR_MHZ;
-    d->max_level = BC250_DPM_FLOOR_LEVEL;
-    d->reason = BC250_DPM_REASON_REGISTRY;
-    d->mark_pending = d->confirmed = 0;
+    DpmDecideFixed(d, BC250_DPM_REASON_REGISTRY);
+    d->confirmed = 0;
     s->Confirmed = FALSE;
     s->JointOn = FALSE;
     s->SsOn = FALSE;
