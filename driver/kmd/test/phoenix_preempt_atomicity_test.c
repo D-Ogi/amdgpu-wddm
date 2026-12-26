@@ -73,6 +73,7 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG UnreportedCompletions[3];
     BOOLEAN BridgeResetFrozen[3];
     void *PagingState;
+    NagiPhxAdapter *Adapter;
 } PHOENIX_KMD_STATE;
 
 typedef struct _PHOENIX_PAGING_STATE {
@@ -171,6 +172,17 @@ static BOOLEAN KeInsertQueueDpc(KDPC *Dpc, PVOID Arg1, PVOID Arg2)
 
 /* Forward declaration matching driver/kmd/bc250kmd.h for spliced helpers. */
 void WddmKickPhoenixPendingReports(_Inout_ BC250_DEVICE *Device, ULONG NodeMask);
+
+/* The fence pair of the SDMA ring, as PhoenixPagingIsInFlight reads it from the adapter. */
+static int g_fenceResult;
+static uint32_t g_fenceCompleted, g_fenceSubmitted;
+int nagi_phx_queue_read_fence(const NagiPhxAdapter *adapter, uint32_t queue, uint32_t *completed, uint32_t *submitted)
+{
+    CHECK(adapter != NULL && queue == NAGI_PHX_QUEUE_SDMA);
+    *completed = g_fenceCompleted;
+    *submitted = g_fenceSubmitted;
+    return g_fenceResult;
+}
 
 #include "phoenix_preempt_atomicity_actual.inc"
 
@@ -748,12 +760,49 @@ static void test_bridge_reset_frozen(void)
     CHECK(g_lockAcquires == g_lockReleases && g_heldLockMask == 0u);
 }
 
+/* A TDR reads this before and after the ring reset: a paging job in the queue, in the worker, on the bridge or on the
+ * SDMA ring counts as in flight. A fence that cannot be read counts too. */
+static void test_paging_in_flight(void)
+{
+    PHOENIX_KMD_STATE state;
+    PHOENIX_PAGING_STATE pg;
+    int adapter;
+
+    memset(&state, 0, sizeof(state));
+    memset(&pg, 0, sizeof(pg));
+    state.BridgeLock.Tag = LOCK_TAG_BRIDGE;
+    pg.QueueLock.Tag = LOCK_TAG_QUEUE;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == FALSE);
+
+    pg.QueueCount = 1u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    pg.QueueCount = 0u; pg.WorkerBusy = TRUE;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    pg.WorkerBusy = FALSE; state.NodeBridges[BC250_PHX_NODE_PAGING].Pending.Count = 1u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    state.NodeBridges[BC250_PHX_NODE_PAGING].Pending.Count = 0u; state.NodeBridges[BC250_PHX_NODE_PAGING].ReservedCount = 1u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    state.NodeBridges[BC250_PHX_NODE_PAGING].ReservedCount = 0u; state.NodeBridges[BC250_PHX_NODE_GFX].Pending.Count = 1u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == FALSE);
+    state.NodeBridges[BC250_PHX_NODE_GFX].Pending.Count = 0u;
+
+    state.Adapter = (NagiPhxAdapter *)&adapter;
+    g_fenceResult = NAGI_PHX_OK; g_fenceCompleted = 7u; g_fenceSubmitted = 7u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == FALSE);
+    g_fenceSubmitted = 8u;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    g_fenceSubmitted = 7u; g_fenceResult = NAGI_PHX_OK - 1;
+    CHECK(PhoenixPagingIsInFlight(&state, &pg) == TRUE);
+    CHECK(g_lockAcquires == g_lockReleases && g_heldLockMask == 0u);
+}
+
 int main(void)
 {
     test_exact_0x119_race();
     test_multinode_refcount();
     test_paging_pipeline_and_null_paging_state();
     test_bridge_reset_frozen();
+    test_paging_in_flight();
 
     printf("phoenix_preempt_atomicity_test: %u checks, %u failures\n", g_checks, g_fails);
     return g_fails == 0u ? 0 : 1;

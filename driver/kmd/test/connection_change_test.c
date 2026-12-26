@@ -171,25 +171,33 @@ static void test_detect_control_enablehpd(void)
           q.ConnectionChange.MonitorConnect.LinkTargetType == TECH_DP_EXTERNAL);
     CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
 
-    /* Non-DCN-2.01 display backends (NONE and DCN_3_1_4) fail closed with STATUS_NOT_SUPPORTED and 0 polls/notifies. */
-    {
-        static const BC250_DISPLAY_BACKEND blocked[2] = {
-            BC250_DISPLAY_BACKEND_NONE,
-            BC250_DISPLAY_BACKEND_DCN_3_1_4
-        };
-        unsigned bi;
-        for (bi = 0; bi < 2; bi++) {
-            cc_notifies = 0; cc_polls = 0;
-            dev.DisplayBackend = blocked[bi];
-            ctrl.Type = WDDM_DDCT_ENABLEHPD; ctrl.TargetId = BC250_CHILD_UID;
-            CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
-            ctrl.Type = WDDM_DDCT_POLLALL;
-            CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
-            CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_NOT_SUPPORTED);
-            CHECK(cc_notifies == 0 && cc_polls == 0);
-        }
-        dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
-    }
+    /* An adapter without a display refuses each entry with STATUS_NOT_SUPPORTED, 0 polls and 0 notifies. */
+    cc_notifies = 0; cc_polls = 0;
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_NONE;
+    ctrl.Type = WDDM_DDCT_ENABLEHPD; ctrl.TargetId = BC250_CHILD_UID;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
+    ctrl.Type = WDDM_DDCT_POLLALL;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_NOT_SUPPORTED);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_NOT_SUPPORTED);
+    CHECK(cc_notifies == 0 && cc_polls == 0);
+
+    /* DCN 3.1.4 has a display, so it reports the monitor. ConnectorPollHpd reads DCN 2.01 registers, so a poll request
+     * succeeds there with 0 polls, and the same request on DCN 2.01 polls one time. */
+    ConnectionChangeStartReset(&dev);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_3_1_4;
+    cc_notifies = 0; cc_polls = 0; cc_connected = TRUE; cc_link_type = TECH_DP_EXTERNAL;
+    ctrl.Type = WDDM_DDCT_ENABLEHPD;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_notifies == 1);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_SUCCESS &&
+          q.ConnectionChange.ConnectionStatus == WDDM_CONNECTION_MONITOR_CONNECTED &&
+          q.ConnectionChange.MonitorConnect.LinkTargetType == TECH_DP_EXTERNAL);
+    CHECK(Bc250QueryConnectionChange(&dev, &q) == STATUS_ALREADY_COMPLETE);
+    ctrl.Type = WDDM_DDCT_POLLONE;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_polls == 0);
+    ctrl.Type = WDDM_DDCT_POLLALL;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_polls == 0);
+    dev.DisplayBackend = BC250_DISPLAY_BACKEND_DCN_2_01;
+    CHECK(Bc250DisplayDetectControl(&dev, &ctrl) == STATUS_SUCCESS && cc_polls == 1);
 }
 
 static int all_rising(WDDM_CONNECTION_QUEUE* q, unsigned long long* last, unsigned long* popped)

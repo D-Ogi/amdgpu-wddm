@@ -62,6 +62,7 @@ typedef struct _BC250_DEVICE {
     volatile long CommittedVrrActive;
     ULONG PendingVrrVTotalMin, PendingVrrVTotalMax;
     BC250_DISPLAY_BACKEND DisplayBackend;
+    BOOLEAN VidPnFlipEnabled;
 } BC250_DEVICE;
 #include "connector_surface.h"
 #define TRUE 1
@@ -618,6 +619,27 @@ int main(void)
     CHECK(d.StartVisibilityPending && d.DcnBlanked);
     CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==STATUS_SUCCESS);
     CHECK(!d.StartVisibilityPending && !d.DcnBlanked && d.SystemDisplayReady);
+    // DCN 3.1.4 on the firmware surface: the scan-out never left it, so the callback succeeds and no DCN 2.01 restore
+    // runs. With flips enabled or with a runtime surface the picture is somewhere else, and the callback refuses.
+    {
+        unsigned writes_before, restore_before, kind;
+        for(kind=0;kind<3;kind++) {
+            init(&d,fb);
+            d.DisplayBackend=BC250_DISPLAY_BACKEND_DCN_3_1_4;
+            if(kind==1) d.VidPnFlipEnabled=TRUE;
+            if(kind==2) {
+                d.RuntimePost=d.Post;d.RuntimeFramebuffer=d.Framebuffer;d.RuntimeFramebufferLength=d.FramebufferLength;
+                d.RuntimePostValid=1;
+            }
+            writes_before=model.writes; restore_before=modeset_restores;
+            width=99;height=88;fmt=D3DDDIFMT_UNKNOWN;
+            CHECK(Bc250SystemDisplayEnable(&d,BC250_CHILD_UID,NULL,&width,&height,&fmt)==
+                  (kind==0 ? STATUS_SUCCESS : STATUS_NOT_SUPPORTED));
+            if(kind==0) CHECK(d.SystemDisplayReady && width==d.Post.Width && height==d.Post.Height && fmt==d.Post.ColorFormat);
+            else CHECK(!d.SystemDisplayReady && width==0 && height==0 && fmt==D3DDDIFMT_UNKNOWN);
+            CHECK(model.writes==writes_before && modeset_restores==restore_before);
+        }
+    }
     // Render-only adapters fail closed on SystemDisplayEnable without touching DCN/cursor/modeset.
     {
         unsigned writes_before, cursor_before, restore_before;
