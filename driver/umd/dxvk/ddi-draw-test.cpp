@@ -2738,6 +2738,7 @@ int main() {
             ULONG refs=1;
             D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_1;
             unsigned getFeatureLevelCalls=0;
+            unsigned getRemovedReasonCalls=0;
             HRESULT removedReason=S_OK;
             HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
                 if (id==__uuidof(ID3D11Device5) || id==__uuidof(ID3D11Device) || id==__uuidof(IUnknown)) {
@@ -2783,7 +2784,7 @@ int main() {
             HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
             D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { ++getFeatureLevelCalls; return fl; }
             UINT STDMETHODCALLTYPE GetCreationFlags() override { return 0; }
-            HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return removedReason; }
+            HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { ++getRemovedReasonCalls; return removedReason; }
             void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext **) override {}
             HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT) override { return E_NOTIMPL; }
             UINT STDMETHODCALLTYPE GetExceptionMode() override { return 0; }
@@ -2824,7 +2825,18 @@ int main() {
             std::vector<ID3D11UnorderedAccessView *> lastOmUavs;
             std::vector<UINT> lastOmCounters;
 
-            unsigned psSrvCalls=0,csUavCalls=0,iaVbCalls=0,soCalls=0,vsCbCalls=0,psSampCalls=0;
+            unsigned psSrvCalls=0,csUavCalls=0,iaVbCalls=0,iaIbCalls=0,soCalls=0,vsCbCalls=0,psSampCalls=0;
+            unsigned drawCalls=0,drawIdxCalls=0,drawInstCalls=0,drawIdxInstCalls=0,dispatchCalls=0;
+            unsigned mapCalls=0,unmapCalls=0;
+            ID3D11Resource *lastMapRes=nullptr,*lastUnmapRes=nullptr;
+            UINT lastMapSub=99,lastUnmapSub=99,lastMapFlags=99;
+            D3D11_MAP lastMapType=D3D11_MAP_READ;
+            HRESULT nextMapHr=S_OK;
+            void *nextMapPtr=nullptr;
+            UINT nextMapRowPitch=64,nextMapDepthPitch=64;
+            bool lastDomainEntered=false;
+            uint32_t lastMxcsrInCall=0;
+            const RuntimeDomain *watchDomain=nullptr;
             UINT lastBindFirst=99,lastBindCount=99;
             bool lastBindPtrNull=false;
             std::vector<void *> lastBound;
@@ -2854,27 +2866,63 @@ int main() {
             void STDMETHODCALLTYPE PSSetShaderResources(UINT first,UINT count,ID3D11ShaderResourceView *const *views) override {
                 ++psSrvCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(views==nullptr);
                 lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(views[i]);
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+#if BC250_UMD_SSE_CONTROL
+                lastMxcsrInCall=_mm_getcsr();
+#endif
             }
             void STDMETHODCALLTYPE PSSetShader(ID3D11PixelShader *,ID3D11ClassInstance *const *,UINT) override {}
             void STDMETHODCALLTYPE PSSetSamplers(UINT first,UINT count,ID3D11SamplerState *const *samplers) override {
                 ++psSampCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(samplers==nullptr);
                 lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(samplers[i]);
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
             }
             void STDMETHODCALLTYPE VSSetShader(ID3D11VertexShader *,ID3D11ClassInstance *const *,UINT) override {}
-            void STDMETHODCALLTYPE DrawIndexed(UINT,UINT,INT) override {}
-            void STDMETHODCALLTYPE Draw(UINT,UINT) override {}
-            HRESULT STDMETHODCALLTYPE Map(ID3D11Resource *,UINT,D3D11_MAP,UINT,D3D11_MAPPED_SUBRESOURCE *) override { return E_NOTIMPL; }
-            void STDMETHODCALLTYPE Unmap(ID3D11Resource *,UINT) override {}
+            void STDMETHODCALLTYPE DrawIndexed(UINT,UINT,INT) override {
+                ++drawIdxCalls;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+#if BC250_UMD_SSE_CONTROL
+                lastMxcsrInCall=_mm_getcsr();
+#endif
+            }
+            void STDMETHODCALLTYPE Draw(UINT,UINT) override {
+                ++drawCalls;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
+            HRESULT STDMETHODCALLTYPE Map(ID3D11Resource *res,UINT sub,D3D11_MAP type,UINT flags,D3D11_MAPPED_SUBRESOURCE *out) override {
+                ++mapCalls; lastMapRes=res; lastMapSub=sub; lastMapType=type; lastMapFlags=flags;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+#if BC250_UMD_SSE_CONTROL
+                lastMxcsrInCall=_mm_getcsr();
+#endif
+                if (FAILED(nextMapHr)) return nextMapHr;
+                if (out) { out->pData=nextMapPtr; out->RowPitch=nextMapRowPitch; out->DepthPitch=nextMapDepthPitch; }
+                return nextMapHr;
+            }
+            void STDMETHODCALLTYPE Unmap(ID3D11Resource *res,UINT sub) override {
+                ++unmapCalls; lastUnmapRes=res; lastUnmapSub=sub;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
             void STDMETHODCALLTYPE PSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
             void STDMETHODCALLTYPE IASetInputLayout(ID3D11InputLayout *) override {}
             void STDMETHODCALLTYPE IASetVertexBuffers(UINT first,UINT count,ID3D11Buffer *const *bufs,const UINT *strides,const UINT *offsets) override {
                 ++iaVbCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(bufs==nullptr);
                 lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(bufs[i]);
                 lastStride=(count && strides) ? strides[0] : 0; lastOffset=(count && offsets) ? offsets[0] : 0;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
             }
-            void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer *,DXGI_FORMAT,UINT) override {}
-            void STDMETHODCALLTYPE DrawIndexedInstanced(UINT,UINT,UINT,INT,UINT) override {}
-            void STDMETHODCALLTYPE DrawInstanced(UINT,UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer *buf,DXGI_FORMAT,UINT) override {
+                ++iaIbCalls; lastBound.clear(); lastBound.push_back(buf);
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
+            void STDMETHODCALLTYPE DrawIndexedInstanced(UINT,UINT,UINT,INT,UINT) override {
+                ++drawIdxInstCalls;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
+            void STDMETHODCALLTYPE DrawInstanced(UINT,UINT,UINT,UINT) override {
+                ++drawInstCalls;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
             void STDMETHODCALLTYPE GSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
             void STDMETHODCALLTYPE GSSetShader(ID3D11GeometryShader *,ID3D11ClassInstance *const *,UINT) override {}
             void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY) override {}
@@ -2906,7 +2954,10 @@ int main() {
             void STDMETHODCALLTYPE DrawAuto() override {}
             void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer *,UINT) override {}
             void STDMETHODCALLTYPE DrawInstancedIndirect(ID3D11Buffer *,UINT) override {}
-            void STDMETHODCALLTYPE Dispatch(UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE Dispatch(UINT,UINT,UINT) override {
+                ++dispatchCalls;
+                if (watchDomain) lastDomainEntered=watchDomain->entered();
+            }
             void STDMETHODCALLTYPE DispatchIndirect(ID3D11Buffer *,UINT) override {}
             void STDMETHODCALLTYPE RSSetState(ID3D11RasterizerState *) override {}
             void STDMETHODCALLTYPE RSSetViewports(UINT,const D3D11_VIEWPORT *) override {}
@@ -3239,6 +3290,158 @@ int main() {
         table.pfnDiscard(lh,D3D10DDI_HT_SHADER,&tok[0],nullptr,0);
         table.pfnDiscard(lh,static_cast<D3D11DDI_HANDLETYPE>(999),&tok[0],nullptr,0);
         if (perfErrs || mockCtx.discardResCalls!=2 || mockCtx.discardViewCalls!=3 || mockCtx.discardView1Calls!=1) fail(__LINE__);
+
+        // 5. Wave 2 hot-path optimizations:
+        //    5a. Fast Flush pre-check: 1 GetDeviceRemovedReason + 1 TakeDeferredError (post-flush only),
+        //        0 COM calls when device_lost_fast() is already set, post-flush failure reported cleanly.
+        mockCtx.watchDomain=&liveOwner.runtime().domain;
+        mockDev.getRemovedReasonCalls=0; mockDev.removedReason=S_OK;
+        mockEng.takeDeferredCalls=0; mockEng.nextDeferred=S_OK; mockCtx.flushCalls=0;
+        if (!table.pfnFlush(lh,0) || perfErrs || mockCtx.flushCalls!=1 ||
+            mockDev.getRemovedReasonCalls!=1 || mockEng.takeDeferredCalls!=1) fail(__LINE__);
+        liveOwner.bridge().device_lost=true;
+        if (table.pfnFlush(lh,0) || perfErrs!=1 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED ||
+            mockCtx.flushCalls!=1 || mockDev.getRemovedReasonCalls!=1 || mockEng.takeDeferredCalls!=1) fail(__LINE__);
+        liveOwner.bridge().device_lost=false;
+        mockDev.removedReason=DXGI_ERROR_DEVICE_REMOVED;
+        if (table.pfnFlush(lh,0) || perfErrs!=2 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED ||
+            mockCtx.flushCalls!=2 || mockDev.getRemovedReasonCalls!=2 || mockEng.takeDeferredCalls!=1) fail(__LINE__);
+        mockDev.removedReason=S_OK; perfErrs=0; lastPerfErr=S_OK; mockEng.takeDeferredCalls=0;
+
+        //    5b. Fast dynamic buffer MapDiscard (CB & IA): direct Map, DONOTWAIT/WASSTILLDRAWING,
+        //        null pData unmap+error, failure latch, invalid fallback, foreign domain, BD-592 MXCSR.
+        int mappedStorage=0x55aa;
+        mockCtx.nextMapHr=S_OK; mockCtx.nextMapPtr=&mappedStorage;
+        mockCtx.nextMapRowPitch=256; mockCtx.nextMapDepthPitch=256;
+        D3D10DDI_MAPPED_SUBRESOURCE mapOut{};
+        table.pfnDynamicConstantBufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+        if (perfErrs || mockCtx.mapCalls!=1 || mockCtx.lastMapRes!=bufs[0].object || mockCtx.lastMapSub!=0 ||
+            mockCtx.lastMapType!=D3D11_MAP_WRITE_DISCARD || mockCtx.lastMapFlags!=0 || !mockCtx.lastDomainEntered ||
+            liveOwner.runtime().domain.entered() || mapOut.pData!=&mappedStorage || mapOut.RowPitch!=256 || mapOut.DepthPitch!=256) fail(__LINE__);
+        mapOut={};
+        table.pfnDynamicIABufferMapDiscard(lh,bufHandles[1],0,D3D10_DDI_MAP_WRITE_DISCARD,D3D10_DDI_MAP_FLAG_DONOTWAIT,&mapOut);
+        if (perfErrs || mockCtx.mapCalls!=2 || mockCtx.lastMapRes!=bufs[1].object ||
+            mockCtx.lastMapFlags!=D3D11_MAP_FLAG_DO_NOT_WAIT || mapOut.pData!=&mappedStorage) fail(__LINE__);
+        // DONOTWAIT + DXGI_ERROR_WAS_STILL_DRAWING reports DXGI_DDI_ERR_WASSTILLDRAWING without latching device_lost.
+        mockCtx.nextMapHr=DXGI_ERROR_WAS_STILL_DRAWING;
+        mapOut={&mappedStorage,11,22};
+        table.pfnDynamicConstantBufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,D3D10_DDI_MAP_FLAG_DONOTWAIT,&mapOut);
+        if (perfErrs!=1 || lastPerfErr!=DXGI_DDI_ERR_WASSTILLDRAWING || liveOwner.device_lost_fast() ||
+            mapOut.pData || mapOut.RowPitch || mapOut.DepthPitch) fail(__LINE__);
+        // Foreign domain fallback switches domain authority cleanly and restores foreign domain on exit.
+        mockCtx.nextMapHr=S_OK; mockCtx.lastDomainEntered=false;
+        {
+            RuntimeDomain foreign;
+            RuntimeDomain::Scope fs(foreign);
+            table.pfnDynamicConstantBufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+            if (!foreign.entered() || liveOwner.runtime().domain.entered() || !mockCtx.lastDomainEntered ||
+                mapOut.pData!=&mappedStorage) fail(__LINE__);
+        }
+        // Invalid handle falls back to map() and reports DEVICEREMOVED.
+        mapOut={&mappedStorage,1,2};
+        table.pfnDynamicConstantBufferMapDiscard(lh,{},0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+        if (perfErrs!=2 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mapOut.pData || mapOut.RowPitch || mapOut.DepthPitch) fail(__LINE__);
+        // Non-discard / bad flags fall back cleanly.
+        mapOut={&mappedStorage,1,2};
+        table.pfnDynamicIABufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,0x80000000u,&mapOut);
+        if (perfErrs!=3 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mapOut.pData) fail(__LINE__);
+        // BD-592 MXCSR check on direct MapDiscard: caller unmasked exception is masked during COM call and restored on return.
+#if BC250_UMD_SSE_CONTROL
+        {
+            const uint32_t origCsr=_mm_getcsr();
+            const uint32_t unmasked=(origCsr | 0x1F80u) & ~0x0080u; // unmask IM
+            _mm_setcsr(unmasked);
+            mockCtx.lastMxcsrInCall=0;
+            table.pfnDynamicConstantBufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+            const uint32_t afterCsr=_mm_getcsr();
+            _mm_setcsr(origCsr);
+            if ((mockCtx.lastMxcsrInCall & 0x1F80u)!=0x1F80u || (afterCsr & 0x1F80u)!=(unmasked & 0x1F80u)) fail(__LINE__);
+        }
+#endif
+        // S_OK with null pData calls Unmap, latches device_lost, reports DEVICEREMOVED.
+        mockCtx.nextMapPtr=nullptr; mockCtx.unmapCalls=0;
+        mapOut={&mappedStorage,1,2};
+        table.pfnDynamicConstantBufferMapDiscard(lh,bufHandles[0],0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+        if (perfErrs!=4 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mockCtx.unmapCalls!=1 || !liveOwner.bridge().device_lost ||
+            mapOut.pData) fail(__LINE__);
+        liveOwner.bridge().device_lost=false; liveOwner.bridge().lost_reported=false;
+        // FAILED(raw) without DONOTWAIT latches device_lost and reports DEVICEREMOVED.
+        mockCtx.nextMapHr=E_OUTOFMEMORY; mockCtx.nextMapPtr=&mappedStorage;
+        table.pfnDynamicIABufferMapDiscard(lh,bufHandles[1],0,D3D10_DDI_MAP_WRITE_DISCARD,0,&mapOut);
+        if (perfErrs!=5 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || !liveOwner.bridge().device_lost || mapOut.pData) fail(__LINE__);
+        liveOwner.bridge().device_lost=false; liveOwner.bridge().lost_reported=false;
+        mockCtx.nextMapHr=S_OK; perfErrs=0; lastPerfErr=S_OK;
+
+        //    5c. Fast dynamic buffer Unmap (CB, IA, Resource): 0 COM calls for buffers, full Unmap for textures,
+        //        DEVICEREMOVED for invalid handles.
+        mockCtx.unmapCalls=0;
+        DdiResource bufEx{}; bufEx.object=reinterpret_cast<ID3D11Resource *>(&tok[20]); bufEx.dimension=D3D11DDIRESOURCE_BUFFEREX;
+        DdiResource dynTex{}; dynTex.object=reinterpret_cast<ID3D11Resource *>(&tok[21]); dynTex.dimension=D3D10DDIRESOURCE_TEXTURE2D;
+        dynTex.format=DXGI_FORMAT_R8G8B8A8_UNORM; dynTex.mip_levels=1; dynTex.array_size=1;
+        table.pfnDynamicConstantBufferUnmap(lh,bufHandles[0],0);
+        table.pfnDynamicIABufferUnmap(lh,bufHandles[1],0);
+        table.pfnDynamicResourceUnmap(lh,bufHandles[0],0);
+        table.pfnDynamicResourceUnmap(lh,D3D10DDI_HRESOURCE{&bufEx},0);
+        if (perfErrs || mockCtx.unmapCalls!=0 || liveOwner.runtime().domain.entered()) fail(__LINE__);
+        // Dynamic texture on pfnDynamicResourceUnmap MUST reach COM Unmap.
+        table.pfnDynamicResourceUnmap(lh,D3D10DDI_HRESOURCE{&dynTex},1);
+        if (perfErrs || mockCtx.unmapCalls!=1 || mockCtx.lastUnmapRes!=dynTex.object || mockCtx.lastUnmapSub!=1) fail(__LINE__);
+        // Invalid handles on all 3 dynamic unmap entries fall back and report DEVICEREMOVED.
+        table.pfnDynamicConstantBufferUnmap(lh,{},0);
+        table.pfnDynamicIABufferUnmap(lh,D3D10DDI_HRESOURCE{&nullRes},0);
+        table.pfnDynamicResourceUnmap(lh,{},0);
+        if (perfErrs!=3 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED) fail(__LINE__);
+        perfErrs=0; lastPerfErr=S_OK;
+
+        //    5d. enter_context_direct() hot paths (Draw*, Dispatch, SRV, CB, VB, IB, Samplers) +
+        //        foreign-domain fallback + non-baseline entry-class fallback + BD-592 MXCSR guard.
+        mockCtx.drawCalls=0; mockCtx.drawIdxCalls=0; mockCtx.drawInstCalls=0; mockCtx.drawIdxInstCalls=0;
+        mockCtx.dispatchCalls=0; mockCtx.iaIbCalls=0;
+        table.pfnDraw(lh,3,0);
+        table.pfnDrawIndexed(lh,6,0,0);
+        table.pfnDrawInstanced(lh,3,2,0,0);
+        table.pfnDrawIndexedInstanced(lh,6,2,0,0,0);
+        table.pfnDispatch(lh,1,1,1);
+        table.pfnIaSetIndexBuffer(lh,bufHandles[0],DXGI_FORMAT_R16_UINT,0);
+        if (perfErrs || mockCtx.drawCalls!=1 || mockCtx.drawIdxCalls!=1 || mockCtx.drawInstCalls!=1 ||
+            mockCtx.drawIdxInstCalls!=1 || mockCtx.dispatchCalls!=1 || mockCtx.iaIbCalls!=1 ||
+            !mockCtx.lastDomainEntered || liveOwner.runtime().domain.entered()) fail(__LINE__);
+        {
+            RuntimeDomain foreign;
+            RuntimeDomain::Scope fs(foreign);
+            mockCtx.lastDomainEntered=false;
+            table.pfnDrawIndexed(lh,6,0,0);
+            if (!foreign.entered() || liveOwner.runtime().domain.entered() || !mockCtx.lastDomainEntered ||
+                mockCtx.drawIdxCalls!=2) fail(__LINE__);
+            mockCtx.lastDomainEntered=false;
+            table.pfnPsSetShaderResources(lh,0,1,&srvHandles[0]);
+            if (!foreign.entered() || !mockCtx.lastDomainEntered) fail(__LINE__);
+        }
+        // Non-baseline ddi_entry_class falls back cleanly and restores previous class.
+        {
+            DdiEntryClassScope nonBase(DdiErrorClass::out_of_memory);
+            table.pfnDrawIndexed(lh,6,0,0);
+            if (ddi_entry_class!=DdiErrorClass::out_of_memory || mockCtx.drawIdxCalls!=3) fail(__LINE__);
+        }
+        // BD-592 MXCSR guard on enter_context_direct (DrawIndexed and PsSetShaderResources).
+#if BC250_UMD_SSE_CONTROL
+        {
+            const uint32_t origCsr=_mm_getcsr();
+            const uint32_t unmasked=(origCsr | 0x1F80u) & ~0x0080u;
+            _mm_setcsr(unmasked);
+            mockCtx.lastMxcsrInCall=0;
+            table.pfnDrawIndexed(lh,6,0,0);
+            const uint32_t afterDraw=_mm_getcsr();
+            mockCtx.lastMxcsrInCall=0;
+            table.pfnPsSetShaderResources(lh,0,1,&srvHandles[0]);
+            const uint32_t afterSrv=_mm_getcsr();
+            _mm_setcsr(origCsr);
+            if ((mockCtx.lastMxcsrInCall & 0x1F80u)!=0x1F80u ||
+                (afterDraw & 0x1F80u)!=(unmasked & 0x1F80u) ||
+                (afterSrv & 0x1F80u)!=(unmasked & 0x1F80u)) fail(__LINE__);
+        }
+#endif
+        mockCtx.watchDomain=nullptr;
 
         // 4. UpdateSubresourceUP / DefaultConstantBufferUpdateSubresourceUP: 0 TakeDeferredError calls on hot path,
         //    immediate rejection on latched device_lost, and deferred errors caught at Flush.

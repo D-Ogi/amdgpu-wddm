@@ -150,14 +150,68 @@ void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresourc
         dispatch_resource_unmap(context,*s,subresource);
     });
 }
+// Fast path for dynamic constant/IA buffer WRITE_DISCARD maps: bypasses convert_map,
+// planar subresource decoding, double *output zero-init, DdiEntryClassScope, and try/catch
+// while preserving RuntimeDomain::DirectScope (domain authority + BD-592 MXCSR/x87 guard)
+// and exact DdiErrorClass::still_drawing error reporting. Falls back to map() on any
+// non-fast condition (invalid/non-buffer handle, foreign domain, lost device, unknown flags).
+void APIENTRY dynamic_buffer_map_discard(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
+    D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
+    auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+    auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
+    if (storage && storage->owner && s && s->object &&
+        (s->dimension==D3D10DDIRESOURCE_BUFFER || s->dimension==D3D11DDIRESOURCE_BUFFEREX) &&
+        type==D3D10_DDI_MAP_WRITE_DISCARD && !(flags & ~UINT(D3D10_DDI_MAP_FLAG_DONOTWAIT)) &&
+        subresource==0 && output) {
+        auto &owner=*storage->owner;
+        if (auto *context=owner.context(); context && !owner.device_lost_fast() && ddi_entry_at_baseline()) {
+            RuntimeDomain::DirectScope scope(owner.runtime().domain);
+            if (scope.entered()) {
+                const UINT mappedFlags=(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0u;
+                D3D11_MAPPED_SUBRESOURCE result{};
+                const HRESULT raw=context->Map(s->object,0,D3D11_MAP_WRITE_DISCARD,mappedFlags,&result);
+                if (SUCCEEDED(raw) && result.pData) {
+                    output->pData=result.pData;
+                    output->RowPitch=result.RowPitch;
+                    output->DepthPitch=result.DepthPitch;
+                    return;
+                }
+                *output={};
+                if (SUCCEEDED(raw)) {
+                    context->Unmap(s->object,0);
+                    latch_device_lost(owner.bridge());
+                    report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing);
+                    return;
+                }
+                const HRESULT hr=ddi_map_status(raw,(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
+                if (hr==D3DDDIERR_DEVICEREMOVED) latch_device_lost(owner.bridge());
+                report_ddi_error(owner,hr,DdiErrorClass::still_drawing);
+                return;
+            }
+        }
+    }
+    map(h,handle,subresource,type,flags,output);
+}
+// DXVK D3D11ImmediateContext::Unmap is an unconditional no-op for buffers (d3d11_context_imm.cpp).
+// Fast-return for valid buffer handles on a live context without RuntimeDomain::Scope, TLS writes,
+// try/catch, or a cross-DLL COM call; fall back to unmap() for dynamic textures or invalid handles.
+void APIENTRY dynamic_buffer_unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource) {
+    auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
+    auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
+    if (storage && storage->owner && storage->owner->context() && s && s->object &&
+        (s->dimension==D3D10DDIRESOURCE_BUFFER || s->dimension==D3D11DDIRESOURCE_BUFFEREX)) {
+        return;
+    }
+    unmap(h,handle,subresource);
+}
 }
 void install_map_ddi(D3D11_1DDI_DEVICEFUNCS &t) {
     t.pfnResourceMap=map; t.pfnResourceUnmap=unmap;
     t.pfnStagingResourceMap=map; t.pfnStagingResourceUnmap=unmap;
     t.pfnDynamicIABufferMapNoOverwrite=map;
-    t.pfnDynamicIABufferMapDiscard=map; t.pfnDynamicIABufferUnmap=unmap;
+    t.pfnDynamicIABufferMapDiscard=dynamic_buffer_map_discard; t.pfnDynamicIABufferUnmap=dynamic_buffer_unmap;
     t.pfnDynamicConstantBufferMapNoOverwrite=map;
-    t.pfnDynamicConstantBufferMapDiscard=map; t.pfnDynamicConstantBufferUnmap=unmap;
-    t.pfnDynamicResourceMapDiscard=map; t.pfnDynamicResourceUnmap=unmap;
+    t.pfnDynamicConstantBufferMapDiscard=dynamic_buffer_map_discard; t.pfnDynamicConstantBufferUnmap=dynamic_buffer_unmap;
+    t.pfnDynamicResourceMapDiscard=map; t.pfnDynamicResourceUnmap=dynamic_buffer_unmap;
 }
 }

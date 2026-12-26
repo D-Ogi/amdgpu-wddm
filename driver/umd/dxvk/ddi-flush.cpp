@@ -14,18 +14,15 @@ BOOL APIENTRY flush(D3D10DDI_HDEVICE h,UINT flags) {
         // residency policy; do not claim trimming through an ordinary Flush.
         if (flags & ~UINT(D3D11_1DDI_FLUSH_UNLESS_NO_COMMANDS)) { record_failure(owner,E_INVALIDARG); return; }
         if (!owner.device()) { record_failure(owner,E_FAIL); return; }
-        auto status=[&]() {
-            if (owner.bridge().device_lost || owner.bridge().submission_failed) return HRESULT(DXGI_ERROR_DEVICE_REMOVED);
-            const HRESULT removed=owner.device()->GetDeviceRemovedReason();
-            return FAILED(removed) ? removed : owner.take_deferred_error();
-        };
-        HRESULT hr=status();
-        if (FAILED(hr)) { record_failure(owner,hr); return; }
+        // Fast inline pre-flush check avoids two cross-DLL COM roundtrips on every Flush();
+        // full GetDeviceRemovedReason() + take_deferred_error() still runs right after Flush().
+        if (owner.device_lost_fast()) { record_failure(owner,DXGI_ERROR_DEVICE_REMOVED); return; }
         // Engine ABI E3: all pending commands have reached vkQueueSubmit when
         // this returns. Its empty-work guard implements UNLESS_NO_COMMANDS;
         // no CPU wait for GPU completion or artificial Present is needed.
         context.Flush();
-        hr=status();
+        HRESULT hr=owner.device_lost_fast() ? HRESULT(DXGI_ERROR_DEVICE_REMOVED) : owner.device()->GetDeviceRemovedReason();
+        if (SUCCEEDED(hr)) hr=owner.take_deferred_error();
         if (FAILED(hr)) { record_failure(owner,hr); return; }
         success=TRUE;
     });

@@ -20,7 +20,7 @@ template<size_t N> HRESULT buffers(UINT first,UINT count,const D3D10DDI_HRESOURC
     return S_OK;
 }
 void APIENTRY vertex(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
-    enter_context(h,[&](ID3D11DeviceContext4 &context) {
+    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
         ID3D11Buffer *b[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
         HRESULT hr=buffers(first,count,handles,b);
         if (FAILED(hr) || (count && (!strides || !offsets))) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
@@ -48,7 +48,7 @@ void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10
     });
 }
 void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT format,UINT offset) {
-    enter_context(h,[&](ID3D11DeviceContext4 &context) {
+    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
         ID3D11Buffer *b=nullptr;
         HRESULT hr=resource_buffer(handle,b);
         if (FAILED(hr) || (b && format!=DXGI_FORMAT_R16_UINT && format!=DXGI_FORMAT_R32_UINT)) {
@@ -59,7 +59,7 @@ void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT for
 }
 template<auto Set> void APIENTRY constants(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,
     const UINT *firstConstant,const UINT *numConstants) {
-    enter_context(h,[&](ID3D11DeviceContext4 &context) {
+    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
         ID3D11Buffer *b[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
         HRESULT hr=buffers(first,count,handles,b);
         if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }

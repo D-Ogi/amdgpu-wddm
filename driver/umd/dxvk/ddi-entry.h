@@ -5,6 +5,7 @@
 #include "ddi-error-policy.h"
 #include <new>
 #include <source_location>
+#include <utility>
 #include "diagnostics.h"
 namespace bc250::umd {
 struct DdiDeviceHandle { DeviceOwner *owner=nullptr; };
@@ -63,6 +64,25 @@ template<typename F> void enter_context(D3D10DDI_HDEVICE handle,F &&call,
         report_ddi_error(owner,ddi_status_allowed(policy,E_OUTOFMEMORY) ? E_OUTOFMEMORY : D3DDDIERR_DEVICEREMOVED,policy);
     }
     catch (...) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,policy); }
+}
+// Fast inline entry for baseline (removed_only) hot DDI recording paths whose COM callees do not
+// throw across the DLL boundary. Uses RuntimeDomain::DirectScope (inline domain authority and
+// BD-592 MXCSR/x87 FP guard) with no try/catch and no redundant DdiEntryClassScope write when
+// already at the baseline class; falls back to enter_context() on foreign-domain nesting,
+// missing context, non-baseline entry class, or latched device loss.
+template<typename F> BC250_UMD_FORCEINLINE void enter_context_direct(
+    D3D10DDI_HDEVICE handle,F &&call) noexcept {
+    auto *storage=static_cast<DdiDeviceHandle *>(handle.pDrvPrivate);
+    if (!storage || !storage->owner) return;
+    auto &owner=*storage->owner;
+    if (auto *context=owner.context(); context && !owner.device_lost_fast() && ddi_entry_at_baseline()) {
+        RuntimeDomain::DirectScope scope(owner.runtime().domain);
+        if (scope.entered()) {
+            call(*context);
+            return;
+        }
+    }
+    enter_context(handle,std::forward<F>(call));
 }
 
 }

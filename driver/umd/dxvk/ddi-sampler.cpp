@@ -72,7 +72,7 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER sampler) {
     });
 }
 template<auto Set> void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSAMPLER *samplers) {
-    enter_context(h,[&](ID3D11DeviceContext4 &context) {
+    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
         constexpr UINT limit=D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
         if (first>=limit || count>limit-first || (count && !samplers)) {
             report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return;

@@ -167,6 +167,7 @@ constexpr bool ddi_report_is_failure(DdiErrorClass policy,HRESULT reported) {
 // detects a lost device deep in the submission path and reports it from there. A thread that is in no
 // entry keeps the baseline class, which carries device removal.
 inline thread_local DdiErrorClass ddi_entry_class=DdiErrorClass::removed_only;
+inline bool ddi_entry_at_baseline() noexcept { return ddi_entry_class==DdiErrorClass::removed_only; }
 // Saves and restores the entry class across one DDI entry, so a nested call cannot leak its class.
 struct DdiEntryClassScope {
     explicit DdiEntryClassScope(DdiErrorClass policy) noexcept
