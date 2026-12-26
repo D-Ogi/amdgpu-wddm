@@ -43,6 +43,7 @@ static void GuardLog(const char* fmt,...)
 #define STATUS_ACCESS_DENIED (-6L)
 #define NT_SUCCESS(s) ((s)>=0)
 #define MAXULONG 0xFFFFFFFFul
+#define MAXULONGLONG 0xFFFFFFFFFFFFFFFFull
 #define PASSIVE_LEVEL 0
 #define RTL_NUMBER_OF(a) (sizeof(a)/sizeof((a)[0]))
 #define RtlZeroMemory(p,n) memset(p,0,n)
