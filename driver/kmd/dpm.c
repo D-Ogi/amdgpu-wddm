@@ -141,7 +141,7 @@
 // adapter is gone, which is exactly the case this guard exists for.
 #define DPM_CURVE_REASON_NONE 0u            // no stored curve: the table's own line
 #define DPM_CURVE_REASON_OK 1u              // the stored curve runs this start
-#define DPM_CURVE_REASON_REFUSED 2u         // the stored values broke a rule of bc250_clock_curve_check
+#define DPM_CURVE_REASON_REFUSED 2u         // the stored values broke a rule of bc250_clock_curve_check_ex
 #define DPM_CURVE_REASON_UNCONFIRMED 3u     // an earlier start ran the curve and never became healthy
 #define DPM_CURVE_REASON_REGISTRY 4u        // the pending mark would not reach the disk
 #define DPM_CURVE_REASON_NOT_GOVERNING 5u   // this start applies no level, so no curve acts

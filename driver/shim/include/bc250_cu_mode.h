@@ -16,7 +16,7 @@
  * Three pieces, all pure except the last:
  *   bc250_cu_decide()        the setting and the boot guard: what this start applies and what the
  *                            caller must persist before and after
- *   bc250_cu_targets() ...   the register values of one shader array, and the CU bitmap amdgpu
+ *   bc250_cu_targets_ex()    the register values of one shader array, and the CU bitmap amdgpu
  *                            would derive from what the registers read back
  *   bc250_cu_mode_apply()    the register sequence, through the shim's RREG32/WREG32, called from
  *                            bc250_get_cu_tcc_info() where the reference writes, and its check
@@ -128,9 +128,6 @@ enum bc250_cu_spi_policy {
 unsigned int bc250_cu_targets_ex(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
 				 unsigned int spi_policy, unsigned int stock_cc, unsigned int stock_spi,
 				 unsigned int *cc, unsigned int *spi);
-unsigned int bc250_cu_targets(unsigned int mode, unsigned int disable_sa, unsigned int wgps_per_sa,
-			      unsigned int stock_cc, unsigned int stock_spi,
-			      unsigned int *cc, unsigned int *spi);
 
 /* What the caps blob reports, computed the way gfx_v10_0_get_cu_info() computes it from a per-SA
  * active WGP mask (one WGP is two CUs). Index sa = se * sh_per_se + sh. */

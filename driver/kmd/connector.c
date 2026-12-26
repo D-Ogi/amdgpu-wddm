@@ -940,7 +940,7 @@ BOOLEAN ConnectorRefusalKeepsDisplay(const BC250_DEVICE* Device)
     // whose only missing piece is programmable connector admission.
     // StartPreserved excludes a refusal that wrote and could not restore.
     // The pipe status excludes an unreadable and a moving pipe, and the IDENTITY
-    // bit is the whole fetch and ownership contract of Bc250InheritedPipeSupport:
+    // bit is the whole fetch and ownership contract of Bc250InheritedPipeSupportEx:
     // the POST-sized viewport at the POST pitch, a linear untiled surface with
     // no DCC and no rotation, pixel format 8, the top MPCC layer with nothing
     // blended under it, OTG1 not master and the MPC output on our pipe. Equal

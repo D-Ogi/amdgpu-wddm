@@ -65,7 +65,7 @@ void bc250_cpu_queue3(struct bc250_cpu_queue *queue);
 #define BC250_CPU_MSG_SET_CORE_ENABLE_MASK	0x2Cu	/* in: mask & 0xFF. Rejected: accepted, no effect */
 /* The two soft CCLK limits are named here and are NOT on the allowlist (0.7.211): no code path sends either,
  * and an entry with no caller that admits a CPU *minimum* of 4000 MHz under no undervolt rule is the bricking
- * shape through the one message bc250_cpu_settings_check does not cover. They come back when trial B6 needs
+ * shape through the one message bc250_cpu_settings_check_ex does not cover. They come back when trial B6 needs
  * them, behind that check and capped at the recorded baseline. */
 #define BC250_CPU_MSG_SET_SOFT_MIN_CCLK		0x35u	/* (core << 20) | MHz. Rejected: no caller */
 #define BC250_CPU_MSG_SET_SOFT_MAX_CCLK		0x36u	/* same layout, not queue 3's 0x36. Rejected */
@@ -154,15 +154,13 @@ enum bc250_cpu_error {
 	BC250_CPU_ERROR_COUNT
 };
 /* Ranges alone, against the release bound or the lab bound (lab=1 admits up to BC250_CPU_MAX_MHZ_LAB and needs
- * an undervolt: uv_steps must then be at least 1). */
-enum bc250_cpu_error bc250_cpu_settings_check(const struct bc250_cpu_settings *s, int lab);
-/* The same under an overclock tier (include/bc250_oc.h). The tier raises the ceiling to its own CPU clock and the
- * undervolt bound to BC250_CPU_OC_UV_MAX_STEPS, and a clock above BC250_CPU_MAX_MHZ that the tier admits needs at
- * least bc250_oc_cpu_min_uv_steps steps. A clock the tier does not admit falls back to the rule above. The tier
- * none is bc250_cpu_settings_check exactly. */
-enum bc250_cpu_error bc250_cpu_settings_check_tier(const struct bc250_cpu_settings *s, int lab, unsigned int tier);
-/* Same check with optional opt-in wide CPU undervolt (wide_uv != 0 raises the Curve Optimizer bound from
- * BC250_CPU_UV_MAX_STEPS to BC250_CPU_WIDE_UV_MAX_STEPS without unlocking CPU boost clocks above 3500 MHz). */
+ * an undervolt: uv_steps must then be at least 1).
+ * An overclock tier (include/bc250_oc.h) raises the ceiling to its own CPU clock and the undervolt bound to
+ * BC250_CPU_OC_UV_MAX_STEPS, and a clock above BC250_CPU_MAX_MHZ that the tier admits needs at least
+ * bc250_oc_cpu_min_uv_steps steps. A clock the tier does not admit falls back to the first rule, and so does every
+ * clock under the tier none or an unknown tier.
+ * wide_uv != 0 is the opt-in wide CPU undervolt: it raises the Curve Optimizer bound from BC250_CPU_UV_MAX_STEPS to
+ * BC250_CPU_WIDE_UV_MAX_STEPS and admits no CPU boost clock above 3500 MHz. */
 enum bc250_cpu_error bc250_cpu_settings_check_ex(const struct bc250_cpu_settings *s, int lab, unsigned int tier,
 						 int wide_uv);
 
@@ -189,19 +187,14 @@ enum bc250_cpu_step_kind {
 struct bc250_cpu_step { unsigned int queue, message, parameter, kind, cools; };
 struct bc250_cpu_plan { struct bc250_cpu_step step[BC250_CPU_PLAN_MAX]; unsigned int count; };
 /* The steps that take the chip from *from to *to, in the safe order. A value *to does not give keeps whatever
- * *from has. Returns BC250_CPU_ERROR_NOTHING when nothing would change. */
-enum bc250_cpu_error bc250_cpu_plan(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
-				    int lab, struct bc250_cpu_plan *plan);
-/* The same, judged by bc250_cpu_settings_check_tier. */
-enum bc250_cpu_error bc250_cpu_plan_tier(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
-					 int lab, unsigned int tier, struct bc250_cpu_plan *plan);
-/* The same, judged by bc250_cpu_settings_check_ex. */
+ * *from has. bc250_cpu_settings_check_ex judges the result. Returns BC250_CPU_ERROR_NOTHING when nothing would
+ * change. */
 enum bc250_cpu_error bc250_cpu_plan_ex(const struct bc250_cpu_settings *from, const struct bc250_cpu_settings *to,
 				       int lab, unsigned int tier, int wide_uv, struct bc250_cpu_plan *plan);
 /* The signed curve scale as the mailbox argument: a step count of n is sent as -n, packed into the low 16 bits. */
 unsigned int bc250_cpu_scale_argument(unsigned int uv_steps);
 
-/* The target a revert or a reset must ask for, named in full (0.7.211). bc250_cpu_plan lets a target inherit
+/* The target a revert or a reset must ask for, named in full (0.7.211). bc250_cpu_plan_ex lets a target inherit
  * every value it does not give from *from, which is right for a SET of one control and wrong for the way back:
  * a revert to a state that gave nothing inherits the trial itself, the plan is BC250_CPU_ERROR_NOTHING, and the
  * trial stays in the chip while the driver reports that it came back. This names every control *from carries:

@@ -17,7 +17,7 @@ typedef enum BC250_PROGRESS_SITE_ID {
     ProgressSiteIhDpc,                  // IhDpc; Value: Consume passes of that invocation
     ProgressSitePagingDrain,            // WddmGpuFencePaging; Value: PAGING_DRAIN_EXIT
     ProgressSitePagingSubmit,           // GfxSubmitPaging; Value: sequence, 0 when refused
-    ProgressSiteGfxSubmit,              // GfxSubmitIb, GartLock wait included; Value: sequence, 0 when refused
+    ProgressSiteGfxSubmit,              // GfxSubmitIbs, GartLock wait included; Value: sequence, 0 when refused
     ProgressSiteVmFlush,                // bc250_gmc_set_vmid_pd in the graphics submit; Input: the VMID; Value: its result
     ProgressSiteReportDpc,              // WddmReportDpcRoutine
     ProgressSiteSubmitWatchdogDpc,      // node 0's submit watchdog: it now ticks inside the budget and re-arms

@@ -95,8 +95,8 @@ int main(void)
     CHECK(Bc250DpFirstRate(lenovo,645100)==0 && Bc250DpFirstRate(lenovo,304250)==DP_LINK_BW_2_7);
     printf("Lenovo LT2452pwC EDID on DP (HBR x4)\n");
     CHECK(Bc250EdidParse(g_LabEdid,sizeof(g_LabEdid),&info)==BC250_EDID_OK);
-    n=Bc250EdidTargetList(&info,Bc250DpMaxPixelClock(lenovo),1920,1200,targets,BC250_EDID_MAX_MODES);
-    CHECK(n>0 && Bc250DpMaxPixelClock(lenovo)==360000);
+    n=Bc250EdidTargetList(&info,Bc250DpMaxPixelClockBpc(lenovo,8u),1920,1200,targets,BC250_EDID_MAX_MODES);
+    CHECK(n>0 && Bc250DpMaxPixelClockBpc(lenovo,8u)==360000);
     for(i=ok=0;i<n;++i) {
         r=admit(&targets[i],lenovo,1);CHECK(r.Rate==DP_LINK_BW_2_7);
         if(admitted(&r))++ok;
@@ -127,7 +127,7 @@ int main(void)
             caps[DP_MAX_LANE_COUNT]=(unsigned char)(0x80u|laneCounts[l]);
             for(k=0;k<6;++k)CHECK(Bc250DpFirstRate(caps,clocks[k])==expected[m][l][k]);
             // The mode list ceiling of the sink (connector.c) is the capacity of its own maximum.
-            CHECK(Bc250DpMaxPixelClock(caps)==maxRates[m]*27000u*laneCounts[l]/3u);
+            CHECK(Bc250DpMaxPixelClockBpc(caps,8u)==maxRates[m]*27000u*laneCounts[l]/3u);
         }
     }
     // GitHub #45: the Philips 27E1N8900 (DPCD 1.2, HBR2 x4) timings through the real plan: 1080p60 (VIC 16), 4K30
@@ -182,7 +182,7 @@ int main(void)
         static const unsigned rate[4]={DP_LINK_BW_2_7,DP_LINK_BW_5_4,DP_LINK_BW_5_4,DP_LINK_BW_5_4};
         static const unsigned char acer[16]={0x12,DP_LINK_BW_5_4,0xc4,0x01};
         printf("Acer KG271U N3 (report DPCD: 1.2, HBR2 x4)\n");
-        CHECK(Bc250DpMaxPixelClock(acer)==720000);
+        CHECK(Bc250DpMaxPixelClockBpc(acer,8u)==720000);
         for(i=0;i<4;++i) {
             r=admit(&kg271u[i],acer,1);
             CHECK(r.Rate==rate[i] && admitted(&r));

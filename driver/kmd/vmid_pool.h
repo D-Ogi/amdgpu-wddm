@@ -155,7 +155,7 @@ static __inline unsigned Bc250VmidChoose(const BC250_VMID_TABLE* Table, unsigned
     return best;
 }
 
-/* The whole admission decision of one graphics job, as SubmitIbLocked makes it (gfx.c).
+/* The whole admission decision of one graphics job, as SubmitIbsLocked makes it (gfx.c).
  *
  *   Requested  BC250_VMID_AUTO from the WDDM path, or an explicit VMID 0..15 from the IB_AT escape.
  *   PoolGate   EnableVmidPool as read at GfxStart. With it closed, AUTO means VMID 1 and every job takes the
@@ -196,7 +196,7 @@ static __inline BC250_VMID_DECISION Bc250VmidAdmit(const BC250_VMID_TABLE* Table
     d.Verdict = BC250_VMID_ADMIT;
     if (!d.Pool) {
         if (d.Vmid >= BC250_VMID_COUNT) { d.Verdict = BC250_VMID_REFUSE_PARAM; return d; }
-        /* 0.7.213.1, SubmitIbLocked: queue only jobs sharing the current VMID 1 root; VMID 0 stays exclusive. */
+        /* 0.7.213.1, SubmitIbsLocked: queue only jobs sharing the current VMID 1 root; VMID 0 stays exclusive. */
         if (InFlight && (d.Vmid != 1 || LastVmid != 1 || Table->Root[d.Vmid] != Root)) {
             d.Verdict = BC250_VMID_REFUSE_BUSY;
             return d;

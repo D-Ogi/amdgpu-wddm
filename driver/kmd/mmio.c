@@ -458,6 +458,16 @@ ULONG MmioDcnTable(_Outptr_ const BC250_DCN_REG_INFO** Table)
     return BC250_DCN_REG_INFO_COUNT;
 }
 
+static BOOLEAN DcnWriteAllowed(ULONG Offset)
+{
+    if (InTable(g_MmioDcnWriteAllow, BC250_MMIO_DCN_WRITE_ALLOW_COUNT, Offset)) return TRUE;
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
+    // BD-170 r6, the lab flavour's witnesses (dcn.c's DcnWitnessArm): the clear of the flip event, nothing else.
+    if (InTable(g_MmioDcnLabWriteAllow, BC250_MMIO_DCN_LAB_WRITE_ALLOW_COUNT, Offset)) return TRUE;
+#endif
+    return FALSE;
+}
+
 // 0.7.20 (ADR 0011 point 3 step 2): DcnFlip's write, on its own six-register table (g_MmioDcnWriteAllow), gated
 // by Device->DcnWriteEnabled - EnableMmio and EnableDcnWrite together (mmio.c's MmioStart), never EnableMmioWrite:
 // the general WRITE_REG allow list is GC/MMHUB/OSSSYS/HDP only (third_party/linux-amdgpu/PROVENANCE.md) and does
@@ -470,26 +480,9 @@ ULONG MmioDcnTable(_Outptr_ const BC250_DCN_REG_INFO** Table)
 // the kind of unbounded ISR-path cost this driver's own hardware-safety rules (bc250-win/CLAUDE.md) ask to avoid
 // - worse yet under a kernel debugger, where DbgPrint can block on the transport. Quiet skips the log line and
 // nothing else; the validation and the write themselves are identical either way.
-NTSTATUS MmioDcnWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value)
-{
-    return MmioDcnWriteEx(Device, Offset, Value, FALSE);
-}
-
 // SetVidPnSourceAddress's own flip sequence (dcn.c's DcnFlipWriteSequence, called from DcnFlipSourceAddress) is
-// the other hot path added by 0.7.24 (ADR 0011 point 3 step 3): up to six writes per real present, which
-// DcnFlipSourceAddress's own GuardLog already summarizes and caps (BC250_DCN_LOG_CALLS). Both hot paths call
-// this instead of MmioDcnWrite; the escape (DcnFlipCore, occasional, human-driven) still calls MmioDcnWrite and
-// keeps its per-write log, unchanged from 0.7.20.
-static BOOLEAN DcnWriteAllowed(ULONG Offset)
-{
-    if (InTable(g_MmioDcnWriteAllow, BC250_MMIO_DCN_WRITE_ALLOW_COUNT, Offset)) return TRUE;
-#if defined(AMDGPU_WDDM_LAB_FLAVOUR)
-    // BD-170 r6, the lab flavour's witnesses (dcn.c's DcnWitnessArm): the clear of the flip event, nothing else.
-    if (InTable(g_MmioDcnLabWriteAllow, BC250_MMIO_DCN_LAB_WRITE_ALLOW_COUNT, Offset)) return TRUE;
-#endif
-    return FALSE;
-}
-
+// the other hot path, added by 0.7.24 (ADR 0011 point 3 step 3): up to six writes per real present, which
+// DcnFlipSourceAddress's own GuardLog already summarizes and caps (BC250_DCN_LOG_CALLS).
 NTSTATUS MmioDcnWriteEx(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value, BOOLEAN Quiet)
 {
     NTSTATUS status;

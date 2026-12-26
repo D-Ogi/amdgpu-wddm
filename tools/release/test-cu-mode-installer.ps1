@@ -44,14 +44,12 @@ Check ($tableCuMode -eq 24) 'the current release starts with the 24 CU default'
 
 "the table holds $(if ($null -eq $tableCuMode) { 'no CuMode default, so the driver runs 24 compute units' } else { "CuMode $tableCuMode" })"
 
-# The plan of an install, from the command line that install.cmd passes to the write decisions. $Restore and
-# $After are the two arguments of the preservation path of install.ps1 (around line 1170): $Current is the key as
-# it was before the driver package, $After is the key as the package left it, and $Restore names the values
-# outside the table that have to go back.
-function New-ParameterPlan([hashtable]$Bound, [hashtable]$Current = @{}, [string[]]$Restore = @(), [hashtable]$After = $null, [switch]$Reopen) {
+# The plan of an install, from the command line that install.cmd passes to the write decisions. $Current holds the
+# settings on the computer.
+function New-ParameterPlan([hashtable]$Bound, [hashtable]$Current = @{}, [switch]$Reopen) {
     $inputs = Get-InstallInputs $Bound $null $version
     return , (Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $table.legacy_applied.parameters `
-        -Current $Current -Explicit $inputs.parameters -Restore $Restore -After $After -Reopen:$Reopen)
+        -Current $Current -Explicit $inputs.parameters -Reopen:$Reopen)
 }
 
 'an install that does not name -CuMode'
@@ -78,21 +76,13 @@ Check (($null -ne $e) -and ($e.decision -eq 'command') -and ([int]$e.value -eq 2
 $kept24=Get-Entry (New-ParameterPlan @{} @{CuMode=24}) 'CuMode'
 Check ($kept24.value -eq 24 -and -not $kept24.write) 'an existing stock choice is preserved without a rewrite'
 
-# The path unit A lost CuMode 40 to (the lab-cu40 regression inside BD-077): the driver package's AddReg clears
-# the service key, so the value only survives because the installer snapshots the key first and writes the names
-# outside its table back. The scenario therefore goes through -Restore and -After, not through absence alone.
 'an upgrade keeps the CU choice of the tester'
-$plan = New-ParameterPlan @{} @{ CuMode = 40; CuModeConfirmed = 1 } @('CuMode', 'CuModeConfirmed') @{}
+$plan = New-ParameterPlan @{} @{ CuMode = 40; CuModeConfirmed = 1 }
 $e = Get-Entry $plan 'CuMode'
-if ($null -eq $tableCuMode) {
-    Check (($null -ne $e) -and ($e.decision -eq 'restored') -and ([int]$e.value -eq 40) -and $e.write) `
-        "a CuMode 40 of the tester comes back as 'restored' after the driver package has cleared the key"
-} else {
-    Check (($null -ne $e) -and ($e.decision -in @('same', 'kept'))) "a CuMode 40 of the tester is '$($e.decision)'"
-}
-$e = Get-Entry $plan 'CuModeConfirmed'
-Check (($null -ne $e) -and ($e.decision -eq 'restored') -and ([int]$e.value -eq 1) -and $e.write) `
-    "the confirmation mark CuModeConfirmed comes back with it, so the next start is not pending"
+Check (($null -ne $e) -and ($e.decision -in @('same', 'kept')) -and ([int]$e.value -eq 40) -and -not $e.write) `
+    "a CuMode 40 of the tester is '$($e.decision)' and nothing is written over it"
+Check ($null -eq (Get-Entry $plan 'CuModeConfirmed')) `
+    'the plan does not name the confirmation mark CuModeConfirmed, so it stays and the next start is not pending'
 
 # -CuMode 0 is the sentinel of install.ps1 for "the switch was not used": it must not reach the plan as a write.
 'the -CuMode 0 sentinel'
@@ -114,11 +104,10 @@ if ($tableCuMode -eq 40) {
         'the plan text names the closure, its reason code and the remedy, not the tester'
 
     'a repair reopens it'
-    $plan = New-ParameterPlan @{} $closed @('CuModeClosedReason') @{} -Reopen
+    $plan = New-ParameterPlan @{} $closed -Reopen
     $d = Get-Entry $plan 'CuMode'
     Check (($d.decision -eq 'reopened') -and ([int]$d.value -eq 40) -and $d.write -and (@($d.clear) -contains 'CuModeClosedReason')) `
         "a repair writes 40 again and clears the record: $($d.decision) -> $($d.value), clears $(@($d.clear) -join ',')"
-    Check ($null -eq (Get-Entry $plan 'CuModeClosedReason')) 'the reopened record is not written back by the preservation path'
 
     'one start after the fallback'
     # Every later start rewrites CuModeLastReason (here: NONE), and the durable record still names the closure.
@@ -148,12 +137,6 @@ if ($tableCuMode -eq 40) {
     $d = Get-Entry (New-ParameterPlan @{} @{ CuMode = 40; CuModeClosedReason = 3 }) 'CuMode'
     Check (($d.decision -eq 'same') -and ([int]$d.value -eq 40)) "a record beside a 40 is no closure: $($d.decision)"
 
-    'an upgrade over the fallback keeps the record for the driver'
-    $plan = New-ParameterPlan @{} $closed @('CuModeClosedReason', 'CuModeLastReason') @{}
-    $d = Get-Entry $plan 'CuModeClosedReason'
-    Check (($null -ne $d) -and ($d.decision -eq 'restored') -and ([int]$d.value -eq 3) -and $d.write) `
-        'the record comes back after the driver package has cleared the key, so the next start still sees it'
-
     'the command line wins over the closure'
     $d = Get-Entry (New-ParameterPlan @{ CuMode = 24 } $closed) 'CuMode'
     Check (($d.decision -eq 'command') -and ([int]$d.value -eq 24)) "-CuMode 24 over a closure: $($d.decision)"
@@ -163,10 +146,6 @@ if ($tableCuMode -eq 40) {
     Check ((@($d.clear) -contains 'CuModeClosedReason')) "-CuMode 24 over a closure clears the record: clears $(@($d.clear) -join ',')"
     $d40 = Get-Entry (New-ParameterPlan @{ CuMode = 40 } $closed) 'CuMode'
     Check ((@($d40.clear) -contains 'CuModeClosedReason')) '-CuMode 40 over a closure clears the record as well'
-    $plan = New-ParameterPlan @{ CuMode = 24 } $closed @('CuModeClosedReason', 'CuModeLastReason') @{}
-    $d = Get-Entry $plan 'CuMode'
-    Check (($d.decision -eq 'command') -and (@($d.clear) -contains 'CuModeClosedReason')) 'the same through the preservation path'
-    Check ($null -eq (Get-Entry $plan 'CuModeClosedReason')) 'the cleared record is not written back by the preservation path'
     $d = Get-Entry (New-ParameterPlan @{} @{ CuMode = 24; CuModeLastReason = 3 }) 'CuMode'
     Check ($d.decision -eq 'kept') "after the switch, the install that follows reads the 24 as the tester's: $($d.decision)"
     $d = Get-Entry (New-ParameterPlan @{ CuMode = 24 } @{ CuMode = 40 }) 'CuMode'

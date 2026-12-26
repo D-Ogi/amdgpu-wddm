@@ -148,7 +148,7 @@ long Bc250SinkDiscover(BC250_DISP_IO* raw,const BC250_SINK_GUARD* guard,unsigned
         status=BC250_DISP_STATUS_MISMATCH;goto done;
     }
     if(r->Kind!=BC250_SINK_DP)r->Kind=r->Info.Hdmi?BC250_SINK_HDMI:BC250_SINK_DVI;
-    // BD-139: a DP sink is bounded by its own link (Bc250DpMaxPixelClock above) and the DP ceiling, a TMDS sink by
+    // BD-139: a DP sink is bounded by its own link (Bc250DpSinkMaxPixelClock above) and the DP ceiling, a TMDS sink by
     // its adapter, its HDMI data block and the TMDS ceiling.
     maxClock=r->Kind==BC250_SINK_DP?maxDpClock:maxTmdsClock;
     if(maxClock<r->MaxPixelClockKhz)r->MaxPixelClockKhz=maxClock;

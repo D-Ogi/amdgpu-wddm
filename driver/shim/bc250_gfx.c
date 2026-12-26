@@ -2764,18 +2764,6 @@ int bc250_gfx_prepare_job_compute_multi(struct amdgpu_ring *ring, const struct b
 						   flush, root_phys, eng, wptr_out);
 }
 
-int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-				 u64 fence_addr, u64 seq, unsigned int flags, int flush,
-				 u64 root_phys, u32 eng)
-{
-	struct bc250_gfx_ib ib;
-
-	ib.gpu_addr = gpu_addr;
-	ib.length_dw = length_dw;
-	return bc250_gfx_submit_job_compute_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags,
-						  flush, root_phys, eng);
-}
-
 /* The job frame. `vm` NULL is the frame of 0.7.216.24 and earlier, dword for dword: the caller has
  * already pointed the VMID at its root and invalidated it by MMIO. `vm` non-NULL puts
  * bc250_gfx_emit_vm_flush() in front of the same frame, which is where upstream has it:
@@ -2917,25 +2905,6 @@ int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_
 					     BC250_GFX_JOB_FLAGS_ALL);
 }
 
-int bc250_gfx_prepare_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
-				u64 *wptr_out)
-{
-	return bc250_gfx_prepare_job_multi_ex(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-					      BC250_GFX_JOB_FLAGS_ALL, wptr_out);
-}
-
-int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-			 u64 fence_addr, u64 seq, unsigned int flags)
-{
-	struct bc250_gfx_ib ib;
-
-	ib.gpu_addr = gpu_addr;
-	ib.length_dw = length_dw;
-	return bc250_gfx_submit_job_frame_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, NULL,
-						BC250_GFX_JOB_FLAGS_ALL, NULL);
-}
-
 int bc250_gfx_submit_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				     u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				     unsigned int flags, u64 root_phys, u32 eng,
@@ -2962,34 +2931,6 @@ int bc250_gfx_prepare_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc2
 	vm.eng = eng;
 	return bc250_gfx_submit_job_frame_multi(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
 						&vm, job_flags, wptr_out);
-}
-
-int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				  unsigned int flags, u64 root_phys, u32 eng)
-{
-	return bc250_gfx_submit_job_vm_multi_ex(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						root_phys, eng, BC250_GFX_JOB_FLAGS_ALL);
-}
-
-int bc250_gfx_prepare_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				   unsigned int flags, u64 root_phys, u32 eng, u64 *wptr_out)
-{
-	return bc250_gfx_prepare_job_vm_multi_ex(ring, ibs, num_ibs, vmid, fence_addr, seq, flags,
-						 root_phys, eng, BC250_GFX_JOB_FLAGS_ALL,
-						 wptr_out);
-}
-
-int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-			    u64 fence_addr, u64 seq, unsigned int flags, u64 root_phys, u32 eng)
-{
-	struct bc250_gfx_ib ib;
-
-	ib.gpu_addr = gpu_addr;
-	ib.length_dw = length_dw;
-	return bc250_gfx_submit_job_vm_multi(ring, &ib, 1u, vmid, fence_addr, seq, flags, root_phys,
-					     eng);
 }
 
 /* COMPUTE_PGM_LO is addr >> 8 and COMPUTE_PGM_HI is bits 47:40. A SET_SH_REG count is the

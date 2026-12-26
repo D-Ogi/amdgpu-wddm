@@ -44,8 +44,8 @@ Check (((Get-Decision $p 'DpmMaxMHz').decision -eq 'kept') -and (Get-Decision $p
 $p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous ([pscustomobject]@{ DpmMaxMHz = 2000 }) -Current @{ DpmMaxMHz = 2000 }
 Check ((Get-Decision $p 'DpmMaxMHz').decision -eq 'same') 'a 2000 under a record of 2000 is the default: same'
 foreach ($kept in @(1000, 1200, 1700)) {
-    $p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous ([pscustomobject]@{ DpmMaxMHz = $kept }) -Current @{ DpmMaxMHz = $kept } -After @{}
-    Check (((Get-Decision $p 'DpmMaxMHz').value -eq $kept) -and (Get-Decision $p 'DpmMaxMHz').decision -eq 'kept' -and (Get-Decision $p 'DpmMaxMHz').write) 'a different stored ceiling survives even when pnputil resets the key'
+    $p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous ([pscustomobject]@{ DpmMaxMHz = $kept }) -Current @{ DpmMaxMHz = $kept }
+    Check (((Get-Decision $p 'DpmMaxMHz').value -eq $kept) -and (Get-Decision $p 'DpmMaxMHz').decision -eq 'kept' -and -not (Get-Decision $p 'DpmMaxMHz').write) 'a different stored ceiling stays, and nothing is written over it'
 }
 $p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current @{ DpmMaxMHz = 1500 } -Explicit @{ DpmMaxMHz = 1500 }
 Check (((Get-Decision $p 'DpmMaxMHz').decision -eq 'command') -and (Get-Decision $p 'DpmMaxMHz').value -eq 1500) 'an explicit installer argument wins over migration'
@@ -147,7 +147,6 @@ $d = Get-Decision (Get-RegistryDefaultPlan -Defaults $table.defaults.parameters 
 Check (($d.decision -eq 'driver-closed') -and ($d.closure_record -eq 'DpmLastReason') -and ($d.closure_reason -eq 'unclean')) "an empty durable record, DpmLastReason 4: read through $($d.closure_record)"
 $d = Get-Decision (Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current @{ DpmMode = 0; DpmClosedReason = 0; DpmLastReason = 1 }) 'DpmMode'
 Check ($d.decision -eq 'kept') "an empty durable record, DpmLastReason 1: $($d.decision)"
-# The record is deleted with the write, and the restore set does not write it back.
 'the graphics waiting time (TdrDelay, BD-079): written when absent, kept when the tester changed it'
 # The group is new in this release, so no previous installer wrote it: every value the tester has is the tester's.
 $tdrDefaults = $table.defaults.graphics_drivers
@@ -182,7 +181,7 @@ try {
     Initialize-RegistryKey $k
     foreach ($e in $afterClose.GetEnumerator()) { New-ItemProperty -LiteralPath $k -Name $e.Key -Value ([int]$e.Value) -PropertyType DWord -Force | Out-Null }
     $before = Read-RegistryValues $k
-    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -After (Read-RegistryValues $k) -Restore @($before.Keys) -Reopen
+    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -Reopen
     Write-RegistryPlan $k $plan
     $v = Read-RegistryValues $k
     Check (($v.EnableGpuPresentBlit -eq 1) -and ($v.EnableCddDwmInterop -eq 1) -and ($v.DpmMode -eq 1)) "after the repair write: EnableGpuPresentBlit $($v.EnableGpuPresentBlit), EnableCddDwmInterop $($v.EnableCddDwmInterop), DpmMode $($v.DpmMode)"
@@ -237,8 +236,8 @@ Check (($d.decision -eq 'chosen') -and ($d.value -eq 40) -and -not $d.write) "a 
 $chosen30 = @{ CuMode = 40; CuDisableWgp = 0x84218; CuModeChosen = 0x8421828 }
 $d = Get-Decision (Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $t30 -Current $chosen30) 'CuMode'
 Check (($d.decision -eq 'chosen') -and ($d.value -eq 40) -and -not $d.write) "30 cores chosen in the control application stay: $($d.decision)"
-$p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $t30 -Current $chosen30 -Restore @('CuDisableWgp', 'CuModeChosen')
-Check (((Get-Decision $p 'CuDisableWgp').decision -eq 'restored') -and ((Get-Decision $p 'CuModeChosen').decision -eq 'restored')) 'the mask and the record go back as they were: nobody judges them'
+$p = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $t30 -Current $chosen30
+Check (($null -eq (Get-Decision $p 'CuDisableWgp')) -and ($null -eq (Get-Decision $p 'CuModeChosen'))) 'the plan names neither the mask nor the record: nothing writes over them'
 Check ((Format-RegistryPlan $p) -match 'CuMode=40 CHOSEN \(asked for in the control application or on the install command line; default 24\)') 'the plan text says whose value it keeps'
 # A record that does not describe the key exactly is stale and decides nothing: a driver fallback that moved CuMode,
 # a mask that changed after the record was written, and a record of another number.
@@ -314,98 +313,24 @@ try {
 } finally { Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue }
 Check (-not (Test-Path -LiteralPath $key)) 'scratch key removed'
 
-'the driver package resets the gates between the judgement and the write (pnputil runs the INF AddReg)'
+'the driver package names no setting of the tester'
+# The INF writes its installation defaults under Parameters\DefaultsV2 and no value straight into Parameters, so
+# pnputil resets no setting between the judgement and the write (docs/design/driver-state.md).
 $inf = Join-Path (Split-Path $Installer) 'payload\kmd\bc250kmd.inf'
-$legacyInfNames = @('UnconfirmedStarts', 'EnableMmio', 'EnableMmioWrite', 'EnableVram', 'EnableVramWrite', 'EnableGart', 'EnablePsp', 'EnableGfx', 'EnableIh', 'EnableDcnWrite', 'EnableVidPnFlip', 'EnableFullWddm', 'EnableGpuVa', 'EnableGpuSubmit', 'EnablePagingNode', 'EnablePresentBlit', 'EnableHangBugcheck', 'KeepLog')
-if (Test-Path -LiteralPath $inf) { $infNames = Get-InfParameterNames $inf; $infSource = 'the package INF' }
-else { $infNames = $legacyInfNames; $infSource = 'the 0.7.199.1 INF list, the same names as 0.7.198.2 (no package INF next to this installer)' }
-# Since the shared driver state (6282d18d), the INF writes its installation defaults under Parameters\DefaultsV2 and
-# no value straight into Parameters, so pnputil resets no setting between the judgement and the write
-# (docs/design/driver-state.md). Such a package must name no Parameters value at all; the cases below then run on
-# the 0.7.199.1 list, because the plan functions they check still serve a package of that kind.
-if ((Test-Path -LiteralPath $inf) -and @($infNames).Count -eq 0) {
-    $defaultsV2 = @([IO.File]::ReadAllLines($inf) | Where-Object { $_ -match '^\s*HKR\s*,\s*Parameters\\DefaultsV2\s*,\s*([A-Za-z0-9_]+)\s*,' })
-    Check (($defaultsV2.Count -gt 0) -and (@([IO.File]::ReadAllLines($inf) | Where-Object { $_ -match '^\s*HKR\s*,\s*"?Parameters"?\s*,' }).Count -eq 0)) "the package INF writes no value straight into Parameters, $($defaultsV2.Count) lines under Parameters\DefaultsV2: the driver package resets no setting"
-    $infNames = $legacyInfNames; $infSource = 'the 0.7.199.1 INF list (the package INF writes only Parameters\DefaultsV2)'
-}
-Check ((@($infNames) -contains 'EnableFullWddm') -and (@($infNames) -contains 'EnableMmioWrite')) "$(@($infNames).Count) INF Parameters names from $infSource"
-$key = $scratchKey
-function Invoke-InfReset([string]$K) { foreach ($n in $infNames) { New-ItemProperty -LiteralPath $K -Name $n -Value 0 -PropertyType DWord -Force | Out-Null } }
-function Get-Snapshot([string]$K) { $all = Read-RegistryValues $K; $h = @{}; foreach ($n in @($infNames) + @(ConvertTo-PairList $table.defaults.parameters | ForEach-Object { $_.Name })) { if ($all.ContainsKey($n)) { $h[$n] = $all[$n] } }; return $h }
-if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
-try {
-    # Upgrade over tester.6: its defaults, a tester's DpmMaxMHz and interop switch, the INF-only values set by hand,
-    # and a value of the KMD's own that nobody judges.
-    $k = "$key\Upgrade"
-    Write-RegistryPlan $k (Get-RegistryDefaultPlan -Defaults $legacy.parameters -Previous $null -Current @{})
-    foreach ($e in @{ DpmMaxMHz = 1200; EnableCddDwmInterop = 0; EnableMmioWrite = 1; EnableHangBugcheck = 1; DpmLastMode = 1 }.GetEnumerator()) { New-ItemProperty -LiteralPath $k -Name $e.Key -Value $e.Value -PropertyType DWord -Force | Out-Null }
-    $before = Get-Snapshot $k
-    Invoke-InfReset $k
-    $after = Read-RegistryValues $k
-    $wrong = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $after
-    Check ((Get-Decision $wrong 'EnableFullWddm').decision -eq 'kept') 'judged after the reset, EnableFullWddm 0 would be KEPT (the tester.10 candidate defect)'
-    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -After $after -Restore $infNames
-    Write-RegistryPlan $k $plan
-    $v = Read-RegistryValues $k
-    Check ($v.EnableFullWddm -eq 2) "EnableFullWddm $($v.EnableFullWddm) after the write (judged before the reset: $((Get-Decision $plan 'EnableFullWddm').decision), rewritten)"
-    $gates = @(ConvertTo-PairList $table.defaults.parameters | Where-Object { $_.Name -like 'Enable*' -and $_.Name -notin @('EnableCddDwmInterop','EnableMmioWrite','EnableHangBugcheck') } | Where-Object { -not (Test-RegistryValueSame $v[$_.Name] $_.Value) } | ForEach-Object { $_.Name })
-    Check ($gates.Count -eq 0) "every table gate back at its default$(if ($gates.Count) { ': not ' + ($gates -join ', ') })"
-    Check (($v.DpmMaxMHz -eq 1200) -and ($v.EnableCddDwmInterop -eq 0)) "tester values kept over the reset: DpmMaxMHz $($v.DpmMaxMHz), EnableCddDwmInterop $($v.EnableCddDwmInterop)"
-    Check (($v.EnableMmioWrite -eq 1) -and ($v.EnableHangBugcheck -eq 1)) "INF-only values as before the install: EnableMmioWrite $($v.EnableMmioWrite), EnableHangBugcheck $($v.EnableHangBugcheck)"
-    Check (($v.UnconfirmedStarts -eq 0) -and ($v.DpmLastMode -eq 1)) 'UnconfirmedStarts 0 (installer), DpmLastMode untouched'
-    Check ((Format-RegistryPlan $plan) -match 'EnableFullWddm=2 \(unchanged\) \[written again over the driver package reset\]') 'the plan text says the value is written again'
-    $again = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $before -After (Read-RegistryValues $k) -Restore $infNames
-    Check (@($again | Where-Object { $_.write }).Count -eq 0) 'a re-run with the same snapshot writes nothing more'
-    # Fresh install: nothing before; the INF's values for names outside the table stay.
-    $k = "$key\Fresh"
-    Initialize-RegistryKey $k
-    $before = Get-Snapshot $k
-    Invoke-InfReset $k
-    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -After (Read-RegistryValues $k) -Restore $infNames
-    Write-RegistryPlan $k $plan
-    $v = Read-RegistryValues $k
-    Check (($v.EnableFullWddm -eq 2) -and ($v.EnableMmio -eq 1) -and ($v.DpmMaxMHz -eq 2000) -and ($v.EnableMmioWrite -eq 0)) "fresh install: EnableFullWddm $($v.EnableFullWddm), EnableMmio $($v.EnableMmio), DpmMaxMHz $($v.DpmMaxMHz), EnableMmioWrite $($v.EnableMmioWrite) (INF)"
+if (Test-Path -LiteralPath $inf) {
+    $infLines = [IO.File]::ReadAllLines($inf)
+    $defaultsV2 = @($infLines | Where-Object { $_ -match '^\s*HKR\s*,\s*Parameters\\DefaultsV2\s*,\s*([A-Za-z0-9_]+)\s*,' })
+    Check (($defaultsV2.Count -gt 0) -and (@($infLines | Where-Object { $_ -match '^\s*HKR\s*,\s*"?Parameters"?\s*,' }).Count -eq 0)) "the package INF writes no value straight into Parameters, $($defaultsV2.Count) lines under Parameters\DefaultsV2: the driver package resets no setting"
+} else { '  no package INF next to this installer: the check runs in the package' }
 
-    # The whole key, as install.ps1 takes it now: a value that this release's table and the INF do not name goes back
-    # as it was. Unit A lost CuMode 40 at every release install before this one, because the snapshot kept the judged
-    # names alone; the GPU then ran on 24 of its 40 compute units with nothing saying so.
-    $k = "$key\WholeKey"
-    Write-RegistryPlan $k (Get-RegistryDefaultPlan -Defaults $legacy.parameters -Previous $null -Current @{})
-    foreach ($e in @{ CuMode = 40; CuModeConfirmed = 1; DpmMaxMHz = 1200 }.GetEnumerator()) { New-ItemProperty -LiteralPath $k -Name $e.Key -Value $e.Value -PropertyType DWord -Force | Out-Null }
-    New-ItemProperty -LiteralPath $k -Name 'LabNote' -Value 'unit A' -PropertyType String -Force | Out-Null
-    New-ItemProperty -LiteralPath $k -Name 'SomeBlob' -Value ([byte[]](1, 2, 3, 4)) -PropertyType Binary -Force | Out-Null
-    $judged = @(@($infNames) + @(ConvertTo-PairList $table.defaults.parameters | ForEach-Object { $_.Name })) | Select-Object -Unique
-    $whole = Read-RegistryValues $k
-    Check ((Test-RestorableRegistryValue $whole['CuMode']) -and (Test-RestorableRegistryValue $whole['LabNote']) -and -not (Test-RestorableRegistryValue $whole['SomeBlob'])) 'a REG_DWORD and a REG_SZ value go back through the plan, a REG_BINARY value does not'
-    $restore = @(@($infNames) + @($whole.Keys | Where-Object { $_ -notin $judged -and (Test-RestorableRegistryValue $whole[$_]) })) | Select-Object -Unique
-    # What the driver package install does to the service key: the other values are gone, the INF's names are 0.
-    Remove-Item -LiteralPath $k -Recurse -Force
-    Initialize-RegistryKey $k
-    Invoke-InfReset $k
-    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $whole -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -After (Read-RegistryValues $k) -Restore $restore
-    Write-RegistryPlan $k $plan
-    $v = Read-RegistryValues $k
-    # The release default is the stock 24 now and this $Previous is a release that never wrote
-    # CuMode, so the 40 on the key is the tester's own: kept, and written back over the driver package's reset.
-    Check (((Get-Decision $plan 'CuMode').decision -eq 'kept') -and ($v.CuMode -eq 40) -and ($v.CuModeConfirmed -eq 1)) "CuMode $($v.CuMode) and CuModeConfirmed $($v.CuModeConfirmed) back as before the driver package"
-    Check ($v.LabNote -eq 'unit A') "a REG_SZ value outside the table back as before: LabNote '$($v.LabNote)'"
-    Check (-not $v.ContainsKey('SomeBlob')) 'a REG_BINARY value is not written back (the installer names it in its log)'
-    Check ($v.DpmMaxMHz -eq 1200) "a value of the table that the tester changed is still kept: DpmMaxMHz $($v.DpmMaxMHz)"
-    $again = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current $whole -After (Read-RegistryValues $k) -Restore $restore
-    Check (@($again | Where-Object { $_.write }).Count -eq 0) 'the whole-key plan writes nothing more on a re-run with the same snapshot'
-    # The command line over a value on the computer: one entry for the name, and the command line wins. Two entries
-    # would write the value from before the install over the value the tester asked for.
-    $cmd = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current @{ CuMode = 24 } -Explicit @{ CuMode = 40 } -After @{ CuMode = 24 } -Restore @('CuMode')
-    Check ((@($cmd | Where-Object { $_.name -eq 'CuMode' }).Count -eq 1) -and ((Get-Decision $cmd 'CuMode').decision -eq 'command') -and ((Get-Decision $cmd 'CuMode').value -eq 40)) '-CuMode 40 is judged once, and the command line wins over the value from before the install'
-} finally { Remove-Item -LiteralPath $key -Recurse -Force -ErrorAction SilentlyContinue }
-Check (-not (Test-Path -LiteralPath $key)) 'scratch key removed'
+'the command line over a value on the computer: one entry for the name'
+$cmd = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $legacy.parameters -Current @{ CuMode = 24 } -Explicit @{ CuMode = 40 }
+Check ((@($cmd | Where-Object { $_.name -eq 'CuMode' }).Count -eq 1) -and ((Get-Decision $cmd 'CuMode').decision -eq 'command') -and ((Get-Decision $cmd 'CuMode').value -eq 40)) '-CuMode 40 is judged once, and the command line wins over the value on the computer'
 
 'the driver package no longer resets a gate (BD-091): its AddReg writes DWORD | NOCLOBBER'
 # From 0.7.216.10 the INF writes the released value of every setting it names, with FLG_ADDREG_NOCLOBBER, so pnputil
-# changes nothing that is already there. The restore set above stays, because two names keep the unconditional write
-# (UnconfirmedStarts, EnableHangBugcheck) and because a package older than this one may still be installed over.
-# tools\quality\inf_gates.py is the gate that holds the INF to the table; here it is the plan's turn: with the key
-# unchanged between the judgement and the write, nothing is written at all.
+# changes nothing that is already there. tools\quality\inf_gates.py is the gate that holds the INF to the table; here
+# it is the plan's turn: with the key unchanged between the judgement and the write, nothing is written at all.
 $key = $scratchKey
 if (Test-Path -LiteralPath $key) { Remove-Item -LiteralPath $key -Recurse -Force }
 try {
@@ -413,9 +338,7 @@ try {
     Write-RegistryPlan $k (Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $null -Current @{})
     foreach ($e in @{ DpmMaxMHz = 1200; CuMode = 40; EnableMmioWrite = 1 }.GetEnumerator()) { New-ItemProperty -LiteralPath $k -Name $e.Key -Value $e.Value -PropertyType DWord -Force | Out-Null }
     $before = Read-RegistryValues $k
-    # What a NOCLOBBER AddReg does to a key that already holds every name: nothing.
-    $after = Read-RegistryValues $k
-    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $table.defaults.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 }) -After $after -Restore @($before.Keys)
+    $plan = Get-RegistryDefaultPlan -Defaults $table.defaults.parameters -Previous $table.defaults.parameters -Current $before -Owned ([ordered]@{ UnconfirmedStarts = 0 })
     Check ((@($plan | Where-Object { $_.write -and $_.name -ne 'UnconfirmedStarts' }).Count -eq 0)) 'an upgrade over the same defaults writes nothing but UnconfirmedStarts'
     Write-RegistryPlan $k $plan
     $v = Read-RegistryValues $k

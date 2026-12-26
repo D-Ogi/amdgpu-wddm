@@ -18,6 +18,12 @@ static int resolve(void* c,PAGING_U64 va,unsigned bytes,PAGING_U64* mc) {
     *mc=BASE+((page*(dst?7:5))%N+(dst?N:0))*P+off;
     return 1;
 }
+static int resolve_source(void* c,PAGING_U64 va,unsigned bytes,PAGING_U64* mc) {
+    return va<0x200000 && resolve(c,va,bytes,mc);
+}
+static int resolve_destination(void* c,PAGING_U64 va,unsigned bytes,PAGING_U64* mc) {
+    return va>=0x200000 && resolve(c,va,bytes,mc);
+}
 static int emit(void* c,unsigned* b,unsigned cap,PAGING_U64 src,PAGING_U64 dst,unsigned bytes,unsigned* dw) {
     (void)c; if(cap<7)return 1;
     b[0]=0x1234;b[1]=(unsigned)src;b[2]=(unsigned)(src>>32);
@@ -39,14 +45,15 @@ static void execute(unsigned* b,unsigned n) {
 }
 #define CHECK(x) do{if(!(x)){fprintf(stderr,"FAIL line%d: %s\n",__LINE__,#x);exit(1);}}while(0)
 static void transfer(unsigned cap,int fill) {
-    unsigned i,start=0,next=0,written=0,buf[128],iterations=0;
+    unsigned i,written=0,buf[128],iterations=0;
+    PAGING_U64 start=0,next=0;
     unsigned sourceOffset=13,destOffset=fill?28:29,total=fill?N*P-64:N*P-41;
     memset(mem,0xcc,sizeof(mem));filling=fill;failPage=-1;
     for(i=0;i<N*P;i++) {PAGING_U64 mc;CHECK(resolve(NULL,0x100000+i,1,&mc));mem[(size_t)(mc-BASE)]=(unsigned char)(i*31u+i/251u);}
     do {
         int rc;
         for(i=0;i<128;i++)buf[i]=0xDEADBEEF;
-        rc=PagingStreamBuild(NULL,resolve,emit,fill,0x100000+sourceOffset,0x200000+destOffset,total,start,buf,cap,&written,&next);
+        rc=PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,fill,0x100000+sourceOffset,0x200000+destOffset,total,start,buf,cap,&written,&next);
         CHECK(rc==PagingStreamDone || rc==PagingStreamMore);
         CHECK(written<=cap && next>start && next<=total);
         CHECK(buf[cap]==0xDEADBEEF);
@@ -109,7 +116,7 @@ static void wide_progress(void) {
         start=mode?boundary-8192:0;
         do {
             covered=start;b[256]=0xDEADBEEF;
-            rc=PagingStreamBuild64(NULL,linear,emit,fill,source,dest,total,start,b,256,&written,&next);
+            rc=PagingStreamBuildEndpoints64(NULL,linear,linear,emit,fill,source,dest,total,start,b,256,&written,&next);
             CHECK(rc==PagingStreamDone || rc==PagingStreamMore);
             CHECK(written<=256 && written%7==0 && next>start && next<=total);
             CHECK(b[256]==0xDEADBEEF);
@@ -128,16 +135,16 @@ static void wide_progress(void) {
         CHECK(start==total);
     }
     start=boundary+4096;total=start+8192;
-    CHECK(PagingStreamBuild64(NULL,linear,emit,0,0,0,total,start,b,6,&written,&next)==PagingStreamMore);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0,0,total,start,b,6,&written,&next)==PagingStreamMore);
     CHECK(written==0 && next==start);
     limit=start+4096;
-    CHECK(PagingStreamBuild64(&limit,linear_fail,emit,0,0,0,total,start,b,256,&written,&next)==PagingStreamAddress);
+    CHECK(PagingStreamBuildEndpoints64(&limit,linear_fail,linear_fail,emit,0,0,0,total,start,b,256,&written,&next)==PagingStreamAddress);
     CHECK(written==0 && next==start); // Tentative first packet is not published.
-    CHECK(PagingStreamBuild64(NULL,linear,emit,0,~0ull-3,0,8,0,b,256,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild64(NULL,linear,emit,0,0,~0ull-3,8,0,b,256,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild64(NULL,linear,emit,0,0,0,total,total+1,b,256,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild64(NULL,linear,emit,1,0,0,total,start+1,b,256,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild64(NULL,linear,emit,0,0,0,total,total,b,256,&written,&next)==PagingStreamDone);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,~0ull-3,0,8,0,b,256,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0,~0ull-3,8,0,b,256,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0,0,total,total+1,b,256,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,1,0,0,total,start+1,b,256,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0,0,total,total,b,256,&written,&next)==PagingStreamDone);
     CHECK(written==0 && next==total);
     puts("PASS: >4GiB exact byte coverage, unaligned copy/fill carry, wide resume, rollback and overflow");
 }
@@ -152,7 +159,7 @@ static void progress_tokens(void)
         total=fill?3*4096+28:3*4096+29;token=0;progress=0;
         do {
             CHECK(PagingStreamTokenDecode((int)fill,source,dest,total,token,&decoded) && decoded==progress);
-            rc=PagingStreamBuild64(NULL,linear,emit,(int)fill,source,dest,total,decoded,b,7,&written,&next);
+            rc=PagingStreamBuildEndpoints64(NULL,linear,linear,emit,(int)fill,source,dest,total,decoded,b,7,&written,&next);
             CHECK((rc==PagingStreamDone || rc==PagingStreamMore) && written==7 && next>progress);
             CHECK(PagingStreamTokenEncode((int)fill,source,dest,total,next,&encoded) && encoded==token+1);
             CHECK(PagingStreamTokenDecode((int)fill,source,dest,total,encoded,&decoded) && decoded==next);
@@ -164,7 +171,7 @@ static void progress_tokens(void)
     total=(1ull<<32)+8192+29;
     for(token=(1u<<21)-3;token<(1u<<21)+3;token++) {
         CHECK(PagingStreamTokenDecode(0,0,29,total,token,&progress));
-        rc=PagingStreamBuild64(NULL,linear,emit,0,0,29,total,progress,b,7,&written,&next);
+        rc=PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0,29,total,progress,b,7,&written,&next);
         CHECK(rc==PagingStreamMore && written==7);
         CHECK(PagingStreamTokenEncode(0,0,29,total,next,&encoded) && encoded==token+1);
     }
@@ -187,7 +194,8 @@ static void progress_tokens(void)
 }
 
 int main(void) {
-    unsigned b[256],written,next,start=0,i;int rc;
+    unsigned b[256],written,i;int rc;
+    PAGING_U64 next,start=0;
     page_lists();
     wide_progress();
     progress_tokens();
@@ -199,17 +207,17 @@ int main(void) {
     CHECK(PagingStreamCapacity(65536,1,65536,1024,15,10)==0);
     CHECK(PagingStreamCapacity(65536,0,65536,8,15,10)==0);
     transfer(7,0);transfer(14,0);transfer(127,0);transfer(7,1);transfer(127,1);
-    rc=PagingStreamBuild(NULL,resolve,emit,0,0x100000,0x200000,8192,0,b,6,&written,&next);
+    rc=PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,0,0x100000,0x200000,8192,0,b,6,&written,&next);
     CHECK(rc==PagingStreamMore && written==0 && next==0);
     failPage=1;
-    rc=PagingStreamBuild(NULL,resolve,emit,0,0x100000,0x200000,8192,0,b,256,&written,&next);
+    rc=PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,0,0x100000,0x200000,8192,0,b,256,&written,&next);
     CHECK(rc==PagingStreamAddress && written==0 && next==0);failPage=-1;
-    CHECK(PagingStreamBuild(NULL,resolve,emit,0,~0ull-3,0,8,0,b,7,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild(NULL,resolve,emit,1,0,0x200001,8,0,b,7,&written,&next)==PagingStreamInvalid);
-    CHECK(PagingStreamBuild(NULL,resolve,emit,0,0,0,8,9,b,7,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,0,~0ull-3,0,8,0,b,7,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,1,0,0x200001,8,0,b,7,&written,&next)==PagingStreamInvalid);
+    CHECK(PagingStreamBuildEndpoints64(NULL,resolve_source,resolve_destination,emit,0,0,0,8,9,b,7,&written,&next)==PagingStreamInvalid);
     calls=0;
     do {
-        rc=PagingStreamBuild(NULL,linear,emit,0,0x100000000ull,0x200000000ull,1u<<30,start,b,256,&written,&next);
+        rc=PagingStreamBuildEndpoints64(NULL,linear,linear,emit,0,0x100000000ull,0x200000000ull,1u<<30,start,b,256,&written,&next);
         CHECK(rc==PagingStreamDone || rc==PagingStreamMore);CHECK(next>start);
         for(i=0;i<written;i+=7) { CHECK(b[i+1]==start && b[i+2]==1); CHECK(b[i+3]==start && b[i+4]==2); CHECK(b[i+5]==P);start+=P; }
         CHECK(start==next);

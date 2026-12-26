@@ -695,7 +695,7 @@ void GuardLabReadQueueReset(_In_ PDRIVER_OBJECT DriverObject)
 // Lab rows Q3, Q5 and Q6 of docs/design/queue-reset.md, lab flavour only. LabGfxHang (node 0) and LabPagingHang
 // (node 1) (REG_DWORD, Parameters, read only at DriverEntry) are each a delay in seconds, 5 to 600. The first
 // submission of that node at least that long after the read waits on a fence slot that nothing writes: a CP
-// WAIT_REG_MEM before a GFX job (gfx.c SubmitIbLocked), an SDMA POLL_REGMEM in a paging job (GfxSubmitPagingAccess).
+// WAIT_REG_MEM before a GFX job (gfx.c SubmitIbsLocked), an SDMA POLL_REGMEM in a paging job (GfxSubmitPagingAccess).
 // The node stops, and the OS timeout runs ResetEngine and, if that fails, ResetFromTimeout. Each fires once per
 // DriverEntry read. A disable and enable of the device or a boot runs DriverEntry again, so the lab script deletes
 // the value after the start that read it: a bug check in the trial then cannot repeat at the next boot. Absent, not a

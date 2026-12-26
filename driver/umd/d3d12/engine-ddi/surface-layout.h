@@ -220,17 +220,6 @@ public:
         return true;
     }
 
-    bool resolve_layout(const BC250_VKD3D_IMAGE_SURFACE& surface, D3D12DDI_TEXTURE_LAYOUT* out_layout,
-                        uint32_t* out_pattern_index = nullptr) const noexcept {
-        if (!out_layout) return false;
-        uint32_t idx = kNoSurfaceLayout;
-        if (!resolve_pattern(surface, &idx)) return false;
-        *out_layout = static_cast<D3D12DDI_TEXTURE_LAYOUT>(
-            static_cast<uint32_t>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) + idx);
-        if (out_pattern_index) *out_pattern_index = idx;
-        return true;
-    }
-
     // Resolves a 1..3 plane surface description to a device-dependent layout index and PlaneSliceSwizzleTransition.
     bool resolve_planes_layout(const BC250_VKD3D_IMAGE_SURFACE* planes, uint32_t plane_count,
                                D3D12DDI_TEXTURE_LAYOUT* out_layout,

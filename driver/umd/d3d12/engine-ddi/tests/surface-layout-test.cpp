@@ -118,6 +118,7 @@ int main() {
         D3D12DDI_TEXTURE_LAYOUT tl = D3D12DDI_TL_UNDEFINED;
         D3D12DDI_SUBRESOURCE_INFO sub{};
         D3D12DDI_SWIZZLE_PATTERN pats[18]{};
+        uint8_t transitions[2]{};
         BC250_VKD3D_IMAGE_SURFACE surf{};
         surf.Size = sizeof(surf);
         surf.Revision = BC250_VKD3D_SURFACE_REVISION;
@@ -127,7 +128,7 @@ int main() {
         check(empty.empty() && empty.layout_count() == 0 && empty.swizzle_count() == 0 &&
                   !empty.has_layout(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0) &&
                   empty.pattern(0) == nullptr && !empty.fill_layout_patterns(0, pats) &&
-                  !empty.resolve_layout(surf, &tl) && !empty.subresource_info(surf, 0, &sub),
+                  !empty.resolve_planes_layout(&surf, 1, &tl, transitions) && !empty.subresource_info(surf, 0, &sub),
               "empty table has 0 layouts and resolves nothing");
     }
 
@@ -176,7 +177,7 @@ int main() {
               "fill_layout_patterns fills 1-plane and 2-plane plane-major slots and rejects >= count");
     }
 
-    // 4. resolve_layout: duplicate equations map to the same layout; rejected equations and non-zero TileSwizzle fail
+    // 4. One plane: duplicate equations map to the same layout; rejected equations and non-zero TileSwizzle fail
     {
         BC250_VKD3D_IMAGE_SURFACE s{};
         s.Size = sizeof(s);
@@ -191,21 +192,23 @@ int main() {
         s.SliceCount = 1;
         s.EquationIndex = 0;
         D3D12DDI_TEXTURE_LAYOUT l0 = D3D12DDI_TL_UNDEFINED, l1 = D3D12DDI_TL_UNDEFINED, llin = D3D12DDI_TL_UNDEFINED;
-        uint32_t p0 = kNoSurfaceLayout, p1 = kNoSurfaceLayout;
-        check(table.resolve_layout(s, &l0, &p0), "resolve_layout succeeds for equation 0");
+        uint8_t transitions[2]{};
+        check(table.resolve_planes_layout(&s, 1, &l0, transitions) && table.has_layout(l0) &&
+                  transitions[0] == UINT8_MAX && transitions[1] == UINT8_MAX,
+              "equation 0 resolves to a layout of the table without a plane transition");
         s.EquationIndex = 1;
-        check(table.resolve_layout(s, &l1, &p1) && l0 == l1 && p0 == p1,
+        check(table.resolve_planes_layout(&s, 1, &l1, transitions) && l0 == l1,
               "duplicate equation 1 resolves to the same layout as equation 0");
         s.TileSwizzle = 1;
-        check(!table.resolve_layout(s, &l1), "non-zero TileSwizzle is refused");
+        check(!table.resolve_planes_layout(&s, 1, &l1, transitions), "non-zero TileSwizzle is refused");
         s.TileSwizzle = 0;
         for (uint32_t bad = 3; bad <= 7; ++bad) {
             s.EquationIndex = bad;
-            check(!table.resolve_layout(s, &l1), "rejected or out-of-range equation %u is refused", bad);
+            check(!table.resolve_planes_layout(&s, 1, &l1, transitions), "rejected or out-of-range equation %u is refused", bad);
         }
         s.SwizzleMode = 0;
         s.EquationIndex = BC250_VKD3D_SURFACE_NO_EQUATION;
-        check(table.resolve_layout(s, &llin) && llin != l0 &&
+        check(table.resolve_planes_layout(&s, 1, &llin, transitions) && llin != l0 &&
                   llin == static_cast<D3D12DDI_TEXTURE_LAYOUT>(D3D12DDI_TL_DEVICE_DEPENDENT_SWIZZLE_0 + table.linear_layout()),
               "LINEAR surface resolves to the LINEAR layout");
     }
@@ -243,9 +246,8 @@ int main() {
         s.Levels[1].MipTailY = 32;
         s.Levels[1].MipTailZ = 0;
 
-        D3D12DDI_TEXTURE_LAYOUT tl = D3D12DDI_TL_UNDEFINED;
         uint32_t pat_idx = kNoSurfaceLayout;
-        check(table.resolve_layout(s, &tl, &pat_idx), "2D array resolves layout");
+        check(table.resolve_pattern(s, &pat_idx), "2D array resolves to a pattern");
         const D3D12DDI_SWIZZLE_PATTERN_DESC_0022* pat = table.pattern(pat_idx);
         check(pat != nullptr, "pattern pointer valid");
 
@@ -310,9 +312,8 @@ int main() {
         s3d.Levels[0].Depth = 32;
 
         uint32_t pat_idx = kNoSurfaceLayout;
-        D3D12DDI_TEXTURE_LAYOUT tl = D3D12DDI_TL_UNDEFINED;
         D3D12DDI_SUBRESOURCE_INFO sub{};
-        check(table.resolve_layout(s3d, &tl, &pat_idx) && table.subresource_info(s3d, 0, &sub) &&
+        check(table.resolve_pattern(s3d, &pat_idx) && table.subresource_info(s3d, 0, &sub) &&
                   sub.Offset == 0 && sub.RowStride == 2ull * 4096ull && sub.DepthStride == 0x2000ull * 16ull &&
                   sub.DepthPreSwizzleOffset == 0,
               "3D thick block computes DepthStride = SliceSize * BlockSlices");
@@ -339,7 +340,7 @@ int main() {
         slin.Levels[1].Pitch = 128;
         slin.Levels[1].Height = 32;
         slin.Levels[1].Depth = 1;
-        check(table.resolve_layout(slin, &tl, &pat_idx) && table.subresource_info(slin, 5, &sub) &&
+        check(table.resolve_pattern(slin, &pat_idx) && table.subresource_info(slin, 5, &sub) &&
                   sub.Offset == 2ull * 0x10000ull + 0x4000ull &&
                   sub.RowStride == 128ull * 4ull && sub.DepthStride == 0 &&
                   !sub.RowBytePreSwizzleOffset && !sub.ColumnPreSwizzleOffset && !sub.DepthPreSwizzleOffset,

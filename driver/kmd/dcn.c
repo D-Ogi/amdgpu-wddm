@@ -342,7 +342,7 @@ void FbdumpEscape(_In_ const BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FBDUMP* 
 //
 // PASSIVE_LEVEL only (the poll below stalls the processor, and the optional fill maps memory). Gated by
 // Device->DcnWriteEnabled (EnableMmio && EnableDcnWrite, mmio.c); the fill needs EnableVramWrite as well. The
-// registers this writes are g_MmioDcnWriteAllow (gen_regs.py's DCN_WRITE_REGISTERS), checked by MmioDcnWrite;
+// registers this writes are g_MmioDcnWriteAllow (gen_regs.py's DCN_WRITE_REGISTERS), checked by MmioDcnWriteEx;
 // everything else here is MmioDcnRead, the same read-only path DcnEscape above uses.
 //
 // Dimensions come from POST; pitch follows the allocation and is restored with the firmware address.
@@ -2316,7 +2316,7 @@ NTSTATUS DcnFlipSourceAddressShaped(_Inout_ BC250_DEVICE* Device, ULONGLONG Card
 
 
     // Quiet = TRUE (review 16 section 24): a real present, potentially once per frame for as long as the
-    // desktop is up - MmioDcnWrite's per-write GuardLog was sized for the escape's occasional calls, not this.
+    // desktop is up - MmioDcnWriteEx's per-write GuardLog was sized for the escape's occasional calls, not this.
     // Only compact counters change here. The caller emits diagnostics after leaving the interrupt section.
     cursorPlaneChanged = !DcnPlaneShapeIs(Device, Shape);
     // BD-223 / WDK SupportMultiPlaneOverlayImmediateFlip: consult the same hardware address-only predicate as
@@ -2796,7 +2796,7 @@ void DcnLogOutputSnapshot(_In_ const BC250_DEVICE* Device)
 // pnp.c's Bc250InterruptRoutine calls this on every interrupt this driver's ISR takes, the same shape as ih.c's
 // own IhInterrupt: a no-op (FALSE, nothing read) unless Device->VidPnFlipEnabled and Device->DcnVsyncArmed are
 // both true, which is what makes this inert with the gate closed or nobody listening. DIRQL: MmioDcnRead and
-// MmioDcnWrite take no lock (mmio.c, a mapped BAR5 and a binary search over a static table), which is what
+// MmioDcnWriteEx take no lock (mmio.c, a mapped BAR5 and a binary search over a static table), which is what
 // makes both legal here. The enable callback changes DcnVsyncArmed and the RMW
 // under this interrupt's synchronization, so it cannot lose a disable to this ACK.
 BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
@@ -2829,7 +2829,7 @@ BOOLEAN DcnVsyncInterrupt(_Inout_ BC250_DEVICE* Device)
     // Acknowledge only our event, preserving unrelated enable fields. The
     // synchronized enable callback cannot interleave this read-modify-write.
     // Quiet = TRUE (review 16 section 24): this runs at DIRQL, once every vblank, for as long as the hardware
-    // vsync stays armed - MmioDcnWrite's own per-write GuardLog would call DbgPrintEx from here on every frame,
+    // vsync stays armed - MmioDcnWriteEx's own per-write GuardLog would call DbgPrintEx from here on every frame,
     // forever, which is exactly the kind of unbounded ISR-path cost this driver's hardware-safety rules ask to
     // avoid (worse under a kernel debugger, where DbgPrint can block on the transport). DcnVsyncTicks below is
     // the counter that says this ran; nothing here needs a log line to be trusted.

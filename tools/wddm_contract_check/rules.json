@@ -306,7 +306,7 @@
                                         "all": ["if\\s*\\(\\s*!\\s*WddmMpo3Notify\\s*\\([^;]*\\)\\s*\\)\\s*WddmNotifyCall\\s*\\("]}},
                   {"function_matches": {"function": "Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3",
                                         "all": ["WddmFlipEntry(?:Ex)?\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*[,)]",
-                                                "WddmMpo3Keep\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*\\)"]}}]
+                                                "WddmMpo3Keep\\s*\\([^;]*\\bTRUE\\s*,\\s*plane->PresentId\\s*[,)]"]}}]
     },
     {
       "id": "R21-HIGHEST-ADDRESS",
@@ -499,7 +499,7 @@
     {
       "id": "R39-SEGMENT-BUDGET-GROUPS",
       "declaration": "DXGK_QUERYSEGMENTOUT4 declares the adapter's segments",
-      "requires_text": "every memory segment carries Flags.LocalBudgetGroup alone and every aperture segment carries Flags.NonLocalBudgetGroup alone, so that system memory reached through the aperture is not counted into the local budget",
+      "requires_text": "every memory segment carries Flags.LocalBudgetGroup alone and every aperture segment carries Flags.NonLocalBudgetGroup alone, so that system memory reached through the aperture is not counted into the local budget. An aperture segment whose group is chosen at start (a part with one unified budget) carries exactly one of the two in each choice, and NonLocalBudgetGroup in one of them",
       "source": "WDK d3dkmddi.h DXGK_SEGMENTFLAGS LocalBudgetGroup (bit 19) / NonLocalBudgetGroup (bit 20); LEARN memory-management-strategies (local and non-local budgets of DXGI QueryVideoMemoryInfo). Measured: 0.7.182.1 declared the aperture in no group and the lab reported local 11339 MiB = segments 1 + 3 + SharedSystemMemory - 768 MiB, non-local 0; a budget-sized client then overflowed segment 1 (trial 211)",
       "require": [{"segment_budget_groups": true}]
     },

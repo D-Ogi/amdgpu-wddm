@@ -34,32 +34,6 @@ int PagingStreamBuildEndpoints64(void* context, PAGING_RESOLVE sourceResolve,
     return PagingStreamDone;
 }
 
-int PagingStreamBuild64(void* context, PAGING_RESOLVE resolve, PAGING_EMIT emit,
-                      int fill, PAGING_U64 src, PAGING_U64 dst, PAGING_U64 total, PAGING_U64 start,
-                      unsigned* buffer, unsigned capacity, unsigned* written, PAGING_U64* next)
-{
-    if (!resolve) {
-        if (written && next) { *written=0; *next=start; }
-        return PagingStreamInvalid;
-    }
-    return PagingStreamBuildEndpoints64(context,resolve,resolve,emit,fill,src,dst,
-                                       total,start,buffer,capacity,written,next);
-}
-
-int PagingStreamBuild(void* context, PAGING_RESOLVE resolve, PAGING_EMIT emit,
-                      int fill, PAGING_U64 src, PAGING_U64 dst, unsigned total, unsigned start,
-                      unsigned* buffer, unsigned capacity, unsigned* written, unsigned* next)
-{
-    PAGING_U64 progress=start;
-    int rc;
-    if (!written || !next) return PagingStreamInvalid;
-    rc=PagingStreamBuild64(context,resolve,emit,fill,src,dst,total,start,
-                         buffer,capacity,written,&progress);
-    // Progress cannot exceed total or the original start, both unsigned.
-    *next=(unsigned)progress;
-    return rc;
-}
-
 unsigned PagingStreamCapacity(unsigned remaining, unsigned offset, unsigned shadow,
                               unsigned ringMax, unsigned alignMask, unsigned fence)
 {

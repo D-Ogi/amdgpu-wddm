@@ -60,7 +60,7 @@ static unsigned tier; // the overclock tier positive() runs its transaction unde
 static void positive(unsigned old_mhz,unsigned old_vid,unsigned mhz,unsigned mv){
  struct backend b=setup(old_mhz,old_vid,mhz,mv);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);
  unsigned staged=old_vid>b.target_vid,at=staged?4:2;
- CHECK((tier?bc250_clock_prepare_tier(&c,tier,mhz,mv,&r):bc250_clock_prepare(&c,mhz,mv,&r))==0);
+ CHECK((tier?bc250_clock_prepare_ex(&c,tier,mhz,mv,0,&r):bc250_clock_prepare(&c,mhz,mv,&r))==0);
  CHECK(r.ready==1 && !r.status);
  CHECK(b.begin_count==1 && b.end_count==1 && !b.held && b.temp_count==1);
  CHECK(r.initial_mhz==old_mhz && r.initial_vid==old_vid && r.voltage_staged==staged);
@@ -100,7 +100,7 @@ static void ramp(unsigned old_mhz,unsigned old_vid,unsigned mhz,unsigned mv,unsi
 // A point the tier does not admit: refused before the first message, the lock never taken.
 static void refused(unsigned t,unsigned mhz,unsigned mv){
  struct backend b=setup(2000,88,mhz,mv);struct bc250_clock_report r;struct bc250_clock_io c=io(&b);
- CHECK(bc250_clock_prepare_tier(&c,t,mhz,mv,&r)==BC250_CLOCK_INVALID);
+ CHECK(bc250_clock_prepare_ex(&c,t,mhz,mv,0,&r)==BC250_CLOCK_INVALID);
  CHECK(!r.ready && !b.count && !b.begin_count && b.mhz==2000 && b.vid==88);
 }
 static void test_oc_tiers(void){
@@ -119,7 +119,7 @@ static void test_oc_tiers(void){
  for(mhz=2000;mhz<=2600;mhz+=25)for(t=0;t<4;t++){
   unsigned mv;
   for(mv=900;mv<=1129;mv++){
-   int plain=bc250_clock_point_allowed(mhz,mv),ok=bc250_clock_point_allowed_tier(t,mhz,mv);
+   int plain=bc250_clock_point_allowed_ex(mhz,mv,0),ok=bc250_clock_point_allowed_tier_ex(t,mhz,mv,0);
    if(mhz<=2000)CHECK(ok==plain);
    else {
     unsigned top=t==1?2200u:t==2?2300u:2000u;
@@ -280,9 +280,9 @@ int main(void){
  positive(2000,88,1000,820);   // and back
  // 0.7.210, the undervolt band: a curve asks for a voltage under the table's line at the same clock, and the
  // transaction is the same one, with the staging rule unchanged (down after the clock, up before it).
- positive(1000,116,2000,bc250_clock_floor_mv(2000));
- positive(2000,88,1500,bc250_clock_floor_mv(1500));
- positive(1500,bc250_clock_vid(bc250_clock_floor_mv(1500)),1500,bc250_clock_min_mv(1500));
+ positive(1000,116,2000,bc250_clock_floor_mv_ex(2000,0));
+ positive(2000,88,1500,bc250_clock_floor_mv_ex(1500,0));
+ positive(1500,bc250_clock_vid(bc250_clock_floor_mv_ex(1500,0)),1500,bc250_clock_min_mv(1500));
  {struct backend b={0};struct bc250_clock_report r;struct bc250_clock_io c=io(&b);b.fail_begin=1;
   CHECK(bc250_clock_prepare(&c,1000,820,&r)==-71);CHECK(!r.ready && !b.end_count && !b.count && !b.temp_count);
  }
@@ -298,19 +298,19 @@ int main(void){
   CHECK(bc250_clock_prepare(&c,1000,1001,&r)==BC250_CLOCK_INVALID);   // above the ceiling voltage
   CHECK(bc250_clock_prepare(&c,1000,819,&r)==BC250_CLOCK_INVALID);    // below the table
   // 0.7.210: from the lab floor up, a point may stand BC250_CURVE_UNDERVOLT_MV under the table's line, so these
-  // two are a millivolt deeper than the band admits at their clock (bc250_clock_floor_mv).
-  CHECK(bc250_clock_prepare(&c,1500,bc250_clock_floor_mv(1500)-1u,&r)==BC250_CLOCK_INVALID);
-  CHECK(bc250_clock_prepare(&c,2000,bc250_clock_floor_mv(2000)-1u,&r)==BC250_CLOCK_INVALID);
-  CHECK(bc250_clock_floor_mv(1500)==bc250_clock_min_mv(1500)-BC250_CURVE_UNDERVOLT_MV);
-  CHECK(bc250_clock_floor_mv(1000)==BC250_CLOCK_FLOOR_MV && bc250_clock_floor_mv(500)==BC250_CLOCK_FLOOR_MV);
+  // two are a millivolt deeper than the band admits at their clock (bc250_clock_floor_mv_ex).
+  CHECK(bc250_clock_prepare(&c,1500,bc250_clock_floor_mv_ex(1500,0)-1u,&r)==BC250_CLOCK_INVALID);
+  CHECK(bc250_clock_prepare(&c,2000,bc250_clock_floor_mv_ex(2000,0)-1u,&r)==BC250_CLOCK_INVALID);
+  CHECK(bc250_clock_floor_mv_ex(1500,0)==bc250_clock_min_mv(1500)-BC250_CURVE_UNDERVOLT_MV);
+  CHECK(bc250_clock_floor_mv_ex(1000,0)==BC250_CLOCK_FLOOR_MV && bc250_clock_floor_mv_ex(500,0)==BC250_CLOCK_FLOOR_MV);
   // The band's depth as literals (0.7.211). Every assertion above is written in terms of the constant itself,
   // so a mutation of BC250_CURVE_UNDERVOLT_MV was tautological and 301 million checks did not see it. These
   // three are the table's line at those clocks less 25 mV, worked out by hand: 919 - 25 at 1500 MHz, 1000 - 25
   // at 2000 MHz, and the floor at 1000 MHz where no curve may act at all. The absolute 820 mV clamp bounds the
   // damage; this is what bounds the request, so that one typed digit cannot ask for 820 mV at 2000 MHz.
-  CHECK(bc250_clock_floor_mv(1500)==894u);
-  CHECK(bc250_clock_floor_mv(2000)==975u);
-  CHECK(bc250_clock_floor_mv(1000)==820u);
+  CHECK(bc250_clock_floor_mv_ex(1500,0)==894u);
+  CHECK(bc250_clock_floor_mv_ex(2000,0)==975u);
+  CHECK(bc250_clock_floor_mv_ex(1000,0)==820u);
   CHECK(bc250_clock_min_mv(1500)==919u && bc250_clock_min_mv(2000)==1000u);
   CHECK(!b.begin_count && !b.count && !r.ready);
   c.end=NULL;CHECK(bc250_clock_prepare(&c,1000,820,&r)==BC250_CLOCK_INVALID);CHECK(!b.begin_count);
@@ -319,21 +319,19 @@ int main(void){
  {
   struct bc250_clock_curve narrow, wide;
   unsigned int i, err_lvl = 0;
-  // All 10 narrow-floor 50 MHz midpoints still satisfy >= bc250_clock_floor_mv(mid_mhz) with [lo, hi] clamp.
+  // All 10 narrow-floor 50 MHz midpoints still satisfy the floor of their clock with [lo, hi] clamp.
   for(i=0;i<BC250_CURVE_POINTS;i++)
-   narrow.mv[i]=bc250_clock_floor_mv(BC250_CLOCK_FLOOR_MHZ+i*BC250_CURVE_STEP_MHZ);
-  CHECK(bc250_clock_curve_check(&narrow,&err_lvl)==BC250_CLOCK_CURVE_OK);
-  CHECK(!bc250_clock_curve_is_wide(&narrow));
+   narrow.mv[i]=bc250_clock_floor_mv_ex(BC250_CLOCK_FLOOR_MHZ+i*BC250_CURVE_STEP_MHZ,0);
+  CHECK(bc250_clock_curve_check_ex(&narrow,0,&err_lvl)==BC250_CLOCK_CURVE_OK);
   for(i=0;i<BC250_CLOCK_LEVELS;i++) {
    unsigned int mv=bc250_clock_curve_mv(&narrow,i);
-   CHECK(mv>=bc250_clock_floor_mv(bc250_clock_points[i].mhz) && mv<=BC250_CLOCK_CEILING_MV);
+   CHECK(mv>=bc250_clock_floor_mv_ex(bc250_clock_points[i].mhz,0) && mv<=BC250_CLOCK_CEILING_MV);
    if(i<BC250_CURVE_FIRST_LEVEL)CHECK(mv==BC250_CLOCK_FLOOR_MV);
   }
   // Wide curve: 740 mV at 1000 MHz up to 900 mV at 2000 MHz.
   for(i=0;i<BC250_CURVE_POINTS;i++) wide.mv[i]=740u+i*16u;
-  CHECK(bc250_clock_curve_check(&wide,&err_lvl)!=BC250_CLOCK_CURVE_OK);
+  CHECK(bc250_clock_curve_check_ex(&wide,0,&err_lvl)!=BC250_CLOCK_CURVE_OK);
   CHECK(bc250_clock_curve_check_ex(&wide,1,&err_lvl)==BC250_CLOCK_CURVE_OK && err_lvl==0);
-  CHECK(bc250_clock_curve_is_wide(&wide));
   CHECK(bc250_clock_curve_checksum(&wide)!=0u);
   // Sub-floor 500..950 MHz tracks curve->mv[0] (740 mV) and 50 MHz midpoints stay monotonic in [lo, hi].
   for(i=0;i<BC250_CURVE_FIRST_LEVEL;i++) CHECK(bc250_clock_curve_mv(&wide,i)==740u);

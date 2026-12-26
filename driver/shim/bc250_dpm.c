@@ -434,12 +434,6 @@ void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_cl
 	/* The start applies the floor itself through the same transaction, so no forced re-apply is owed here. */
 }
 
-enum bc250_clock_curve_error bc250_dpm_curve_set(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
-						 unsigned int trial_ms, unsigned int *level)
-{
-	return bc250_dpm_curve_set_ex(s, c, trial_ms, 0, level);
-}
-
 enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
 						    unsigned int trial_ms, int wide_uv, unsigned int *level)
 {

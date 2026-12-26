@@ -15,8 +15,11 @@ read the real tree, and only asserts that the parse found something for each of 
 which is the failure mode a regex checker really has: silently extracting nothing and reporting OK.
 """
 
+import contextlib
+import io
 import json
 import os
+import tempfile
 import unittest
 
 import check
@@ -422,6 +425,32 @@ class NegativeFixtures(unittest.TestCase):
         result, _ = statuses(wddm=wddm)
         self.assertEqual(check.OK, result["R39-SEGMENT-BUDGET-GROUPS"])
 
+    def test_aperture_segment_whose_group_is_a_choice(self):
+        """wddm.c chooses the group of the aperture segment at start: the non-local group, or the local group on a
+        part with one unified budget. Each choice must name exactly one group, and one choice the non-local one."""
+        wddm = GOOD_WDDM.replace("descriptor->Flags.CpuVisible = 1;",
+                                 "descriptor->Flags.CpuVisible = 1;\n    descriptor->Flags.Aperture = 1;")
+        for nonlocal_, local, want in (("nonLocal ? 1u : 0u", "nonLocal ? 0u : 1u", check.OK),
+                                       ("nonLocal ? 1u : 0u", "1", check.VIOLATION),
+                                       ("nonLocal ? 1u : 0u", "0", check.VIOLATION),
+                                       ("nonLocal ? 1u : 0u", "nonLocal ? 1u : 0u", check.VIOLATION),
+                                       ("nonLocal ? 0u : 0u", "nonLocal ? 1u : 1u", check.VIOLATION),
+                                       ("nonLocal ? 1u : 0u", "other ? 0u : 1u", check.VIOLATION),
+                                       ("nonLocal ? group : 0u", "nonLocal ? 0u : 1u", check.VIOLATION)):
+            result, _ = statuses(wddm=wddm.replace(
+                "descriptor->Flags.LocalBudgetGroup = 1;",
+                "descriptor->Flags.NonLocalBudgetGroup = %s;\n    descriptor->Flags.LocalBudgetGroup = %s;"
+                % (nonlocal_, local)))
+            self.assertEqual(want, result["R39-SEGMENT-BUDGET-GROUPS"], "%s / %s" % (nonlocal_, local))
+
+    def test_memory_segment_whose_group_is_a_choice(self):
+        """A memory segment has no such choice: it is in the local group at each start."""
+        result, _ = statuses(wddm=GOOD_WDDM.replace(
+            "descriptor->Flags.LocalBudgetGroup = 1;",
+            "descriptor->Flags.NonLocalBudgetGroup = split ? 0u : 1u;\n"
+            "    descriptor->Flags.LocalBudgetGroup = split ? 1u : 0u;"))
+        self.assertEqual(check.VIOLATION, result["R39-SEGMENT-BUDGET-GROUPS"])
+
     def test_memory_segment_in_no_budget_group(self):
         wddm = drop(GOOD_WDDM, "descriptor->Flags.LocalBudgetGroup")
         result, _ = statuses(wddm=wddm)
@@ -564,7 +593,7 @@ static BOOLEAN WddmNotifyRoutine(_In_ PVOID Context)
 static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const HANDLE hAdapter,
     _Inout_ DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3* pSet)
 {
-    if (!plane->InputFlags.Enabled) return WddmMpo3Keep(device, wddm, TRUE, plane->PresentId);
+    if (!plane->InputFlags.Enabled) return WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, pSet->Duration);
     return WddmFlipEntry(hAdapter, &flip, NULL, TRUE, plane->PresentId);
 }
 """
@@ -769,8 +798,8 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         """The flip and the request with no new surface both hand their PresentId on."""
         for old, new in (("return WddmFlipEntry(hAdapter, &flip, NULL, TRUE, plane->PresentId);",
                           "return WddmFlipEntry(hAdapter, &flip, NULL, TRUE, 0);"),
-                         ("return WddmMpo3Keep(device, wddm, TRUE, plane->PresentId);",
-                          "return WddmMpo3Keep(device, wddm, TRUE, 0);")):
+                         ("return WddmMpo3Keep(device, wddm, TRUE, plane->PresentId, pSet->Duration);",
+                          "return WddmMpo3Keep(device, wddm, TRUE, 0, pSet->Duration);")):
             wddm = self.wddm29()
             self.assertIn(old, wddm)
             result, _ = statuses(wddm=wddm.replace(old, new))
@@ -941,6 +970,33 @@ class RuleFile(unittest.TestCase):
             for pred in rule.get("when", []) + rule["require"]:
                 result, why = check.predicate(facts, pred)
                 self.assertFalse(why.startswith("unknown predicate"), "%s: %s" % (rule["id"], why))
+
+
+class ExitCode(unittest.TestCase):
+    """The gate wddm-contract reads only the exit code."""
+
+    def run_main(self, wddm):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "wddm.c")
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(wddm)
+            for name, text in (("inf", GOOD_INF), ("build", GOOD_BUILD)):
+                with open(os.path.join(folder, name), "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = check.main(["--repo", folder, "--wddm", path, "--inf", os.path.join(folder, "inf"),
+                                   "--build", os.path.join(folder, "build")])
+            return code, out.getvalue()
+
+    def test_clean_violation_and_not_judged(self):
+        code, text = self.run_main(GOOD_WDDM)
+        self.assertEqual(0, code, text)
+        self.assertEqual(1, self.run_main(drop(GOOD_WDDM, "descriptor->Flags.LocalBudgetGroup"))[0])
+        code, text = self.run_main(GOOD_WDDM.replace("out->PagingBufferSegmentId = 0;",
+                                                     "out->PagingBufferSegmentId = PickOne();"))
+        self.assertIn("UNKNOWN", text)
+        self.assertNotIn("VIOLATION", text)
+        self.assertEqual(1, code)
 
 
 class RealTree(unittest.TestCase):

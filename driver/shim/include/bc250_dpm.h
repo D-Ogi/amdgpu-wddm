@@ -806,10 +806,8 @@ struct bc250_dpm_curve_state {
 void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *stored);
 /* A checked candidate becomes active and starts a window of trial_ms (clamped to MIN..MAX_MS); a refused one
  * changes nothing. *level (optional) names the level a refusal broke. A second SET replaces the first candidate
- * and restarts the window; the revert target stays the stored curve, never the first candidate. */
-enum bc250_clock_curve_error bc250_dpm_curve_set(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
-						 unsigned int trial_ms, unsigned int *level);
-/* Same candidate trial with optional opt-in wide undervolt (wide_uv != 0 validates with bc250_clock_curve_check_ex). */
+ * and restarts the window; the revert target stays the stored curve, never the first candidate.
+ * wide_uv is the opt-in wide undervolt of bc250_clock_curve_check_ex. */
 enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
 						    unsigned int trial_ms, int wide_uv, unsigned int *level);
 /* 1 when a trial was kept: the candidate is now stored and the caller must persist it. 0 when none ran, and -1

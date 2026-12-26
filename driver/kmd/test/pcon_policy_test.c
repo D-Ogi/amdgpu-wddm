@@ -162,7 +162,7 @@ int main(void)
     sink.DownstreamPort[2] |= 0x01u;
 
     // 4. HDR10 10-bit admission unlocks 4K@60 10-bit when PconAdmitted=1 (refused when PconAdmitted=0).
-    CHECK(!Bc250SinkTargetSupports10Bit(&sink, &t4k60, 0u, 0u));
+    CHECK(!Bc250SinkTargetSupports10BitEx(&sink, &t4k60, 0u, 0u, 0, 0, 0u, 0));
     CHECK(Bc250SinkTargetSupports10BitEx(&sink, &t4k60, 0u, 0u, 1, 1, 0u, 0));
     CHECK(!Bc250SinkTargetSupports10BitEx(&sink, &t4k60, 0u, 0u, 1, 1, 0u, 1)); // FrlBlocked -> refused
 

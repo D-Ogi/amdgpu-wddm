@@ -368,13 +368,6 @@ static unsigned long Pair16(unsigned long Low, unsigned long High)
     return ((Low & 0xFFFFul) << 16) | (High & 0xFFFFul);
 }
 
-unsigned long Bc250InheritedPipeSupport(const BC250_INHERITED_PIPE* P,
-    unsigned long W, unsigned long H, unsigned long Pitch, unsigned long TW, unsigned long TH)
-{
-    BC250_INHERITED_PIPE_REASON reason;
-    return Bc250InheritedPipeSupportEx(P, W, H, Pitch, TW, TH, &reason);
-}
-
 // One gate per statement, in the order the checks ran before BD-169 split them,
 // so Reason names the *first* one that refused. The verdict is unchanged: the
 // host suite (driver/kmd/test/inherited_pipe_cases.h) compares every word table

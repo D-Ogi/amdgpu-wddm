@@ -86,5 +86,3 @@ long Bc250AuxDpcdSetIgnoreMsaTiming(BC250_AUX_SESSION* Session, int Enable);
 // the number of bytes read, also after a failure (the blocks before the one that failed are whole). The checksums
 // are not judged here (edid.c does that).
 long Bc250AuxReadEdid(BC250_AUX_SESSION* Session, unsigned char* Buffer, unsigned long Capacity, unsigned long* Length);
-
-const char* Bc250AuxResultText(unsigned long Result);

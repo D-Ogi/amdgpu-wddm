@@ -2,7 +2,7 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
  * Host test of the CU mode (driver/shim/bc250_cu_mode.c, docs/design/cu-mode.md): the setting and
- * the boot guard (bc250_cu_decide), the register values (bc250_cu_targets), the CU bitmap the caps
+ * the boot guard (bc250_cu_decide), the register values (bc250_cu_targets_ex), the CU bitmap the caps
  * report (bc250_cu_info_from_wgps), and the register sequence itself (bc250_cu_mode_apply) against a
  * model of the four banked shader arrays behind GRBM_GFX_INDEX. Every register the sequence touches
  * must be in the miniport's Gfx allow table (driver/kmd/regs.generated.h), or the lab start would
@@ -431,22 +431,22 @@ static void test_targets(void)
 	CHECK_EQ(bc250_cu_active_wgps_cc(FULL_CC, 1u << 16, 5), 0x1E);	/* USER masks too */
 	CHECK_EQ(bc250_cu_active_wgps_spi(STOCK_SPI, 5), 0x7);
 
-	CHECK_EQ(bc250_cu_targets(24, 0, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
+	CHECK_EQ(bc250_cu_targets_ex(24, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
 	CHECK_EQ(cc, STOCK_CC); CHECK_EQ(spi, STOCK_SPI);
 	/* The reference's pair. */
-	CHECK_EQ(bc250_cu_targets(40, 0, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
 	CHECK_EQ(cc, FULL_CC); CHECK_EQ(spi, FULL_SPI);
 	/* WGP 4 stays masked: 36 CUs on this SA's share. */
-	CHECK_EQ(bc250_cu_targets(40, 0x10, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0x10, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_NONE);
 	CHECK_EQ(cc, 0xfff00000u); CHECK_EQ(spi, 0xFu);
 	/* Never below stock. */
-	CHECK_EQ(bc250_cu_targets(40, 0x1, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_DISABLE);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0x1, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_DISABLE);
 	CHECK_EQ(cc, STOCK_CC); CHECK_EQ(spi, STOCK_SPI);
 	/* A firmware state nobody measured. */
-	CHECK_EQ(bc250_cu_targets(40, 0, 5, STOCK_CC, 0x3, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
-	CHECK_EQ(bc250_cu_targets(40, 0, 5, STOCK_CC, 0x27, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
-	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xffff0000u, 0x0, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
-	CHECK_EQ(bc250_cu_targets(33, 0, 5, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_SETTING);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, 0x3, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, 0x27, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xffff0000u, 0x0, &cc, &spi), BC250_CU_REASON_STOCK_UNEXPECTED);
+	CHECK_EQ(bc250_cu_targets_ex(33, 0, 5, BC250_CU_SPI_ZERO_HI, STOCK_CC, STOCK_SPI, &cc, &spi), BC250_CU_REASON_INVALID_SETTING);
 }
 
 static void test_info(void)
@@ -681,8 +681,8 @@ static void test_targets_spi_zero_hi_strict(void)
 		 BC250_CU_REASON_STOCK_UNEXPECTED);
 	CHECK_EQ(cc, 0xFFE00000u); CHECK_EQ(spi, 0xFFFFu);
 
-	/* Legacy bc250_cu_targets() enforces ZERO_HI. */
-	CHECK_EQ(bc250_cu_targets(40, 0, 5, 0xFFF00000u, 0xFFEFu, &cc, &spi),
+	/* The same refusal with WGP 4 inactive. */
+	CHECK_EQ(bc250_cu_targets_ex(40, 0, 5, BC250_CU_SPI_ZERO_HI, 0xFFF00000u, 0xFFEFu, &cc, &spi),
 		 BC250_CU_REASON_STOCK_UNEXPECTED);
 	CHECK_EQ(cc, 0xFFF00000u); CHECK_EQ(spi, 0xFFEFu);
 }

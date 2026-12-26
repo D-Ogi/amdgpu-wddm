@@ -38,11 +38,6 @@ static __inline int Bc250SinkSupports10BitEx(const BC250_SINK* Sink, int PconAdm
     return 0;
 }
 
-static __inline int Bc250SinkSupports10Bit(const BC250_SINK* Sink)
-{
-    return Bc250SinkSupports10BitEx(Sink, 0);
-}
-
 // Nonzero when the discovered sink supports end-to-end 10-bit HDR10 (PQ ST 2084 + BT.2020).
 // Without PCON admission, strictly requires BT.2020 RGB wire format. With PCON admission, also
 // allows BT.2020 YCC when the PCON can perform BT.2020 RGB->YCbCr 4:2:0 conversion and the sink
@@ -65,18 +60,12 @@ static __inline int Bc250SinkSupportsHdr10Ex(const BC250_SINK* Sink, int PconAdm
     return 1;
 }
 
-static __inline int Bc250SinkSupportsHdr10(const BC250_SINK* Sink)
-{
-    return Bc250SinkSupportsHdr10Ex(Sink, 0);
-}
-
 // Nonzero when Timing fits on Sink at 10 bpc under optional link rate, pixel, and PCON FRL ceilings.
 static __inline int Bc250SinkTargetSupports10BitEx(const BC250_SINK* Sink,
     const BC250_TARGET_TIMING* Timing, unsigned PixelLimitKhz, unsigned RateLimit,
     int PconAdmitted, int Hdr10, unsigned PconFrlLimitGbps, int PconFrlBlocked)
 {
     if (!Sink || !Timing || !Bc250TargetTimingValid(Timing)) return 0;
-    if (Timing->PixelClockKhz < 25000ul) return 0;
     if (!Bc250SinkSupports10BitEx(Sink, PconAdmitted)) return 0;
     if (Sink->Kind == BC250_SINK_DP) {
         unsigned char caps[16];
@@ -106,12 +95,6 @@ static __inline int Bc250SinkTargetSupports10BitEx(const BC250_SINK* Sink,
         return 1;
     }
     return 0;
-}
-
-static __inline int Bc250SinkTargetSupports10Bit(const BC250_SINK* Sink,
-    const BC250_TARGET_TIMING* Timing, unsigned PixelLimitKhz, unsigned RateLimit)
-{
-    return Bc250SinkTargetSupports10BitEx(Sink, Timing, PixelLimitKhz, RateLimit, 0, 0, 0u, 0);
 }
 
 // Copy raw D3DDDI_HDR_METADATA_HDR10 fields into BC250_HDR10_METADATA (identical units).

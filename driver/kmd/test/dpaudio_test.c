@@ -584,7 +584,7 @@ static void KeepsOtherBits(void)
     UnitA(&g_Fake);
     Set(&g_Fake, g_S[0].Sec, gsp);
     Io(&io, &g_Fake);
-    CHECK(Bc250DpAudioStreamEnable(&io, 0, 0, 6000000ul, &r) == 0);
+    CHECK(Bc250DpAudioStreamEnableEx(&io, 0, 0, 6000000ul, BC250_DPAUDIO_AUD_N_DEFAULT, &r) == 0);
     g_Expected = 0;
     ExpectStream(0, 0, 6000000ul, gsp);
     CHECK(TraceMatches(&g_Fake, "enable beside info frames"));
@@ -604,7 +604,7 @@ static void KeepsOtherBits(void)
     Set(&g_Fake, g_S[0].Cs0, 0xFFFFFFFFul);
     Set(&g_Fake, g_S[0].Pkt2, 0xFFFFFFFFul);
     Io(&io, &g_Fake);
-    CHECK(Bc250DpAudioStreamEnable(&io, 0, 0, 6000000ul, &r) == 0);
+    CHECK(Bc250DpAudioStreamEnableEx(&io, 0, 0, 6000000ul, BC250_DPAUDIO_AUD_N_DEFAULT, &r) == 0);
     CHECK(Get(&g_Fake, DTO_SOURCE) == 0xFFFFFFDFul);      // DTO_SEL 3 -> 1, 512FBR already 1, the rest kept
     CHECK(Get(&g_Fake, g_S[0].AudN) == 0xFF008000ul && Get(&g_Fake, g_S[0].Timestamp) == 0xFFFFFFFFul);
     CHECK(Get(&g_Fake, g_S[0].Src) == 0xFFFFFFF8ul && Get(&g_Fake, g_S[0].Info0) == 0xFFFFFFFFul);
@@ -613,8 +613,8 @@ static void KeepsOtherBits(void)
     // Out-of-range stream or endpoint: refused, nothing written.
     UnitA(&g_Fake);
     Io(&io, &g_Fake);
-    CHECK(Bc250DpAudioStreamEnable(&io, 2, 0, 6000000ul, &r) == BC250_AZ_STATUS_INVALID_PARAMETER);
-    CHECK(Bc250DpAudioStreamEnable(&io, 0, 2, 6000000ul, &r) == BC250_AZ_STATUS_INVALID_PARAMETER);
+    CHECK(Bc250DpAudioStreamEnableEx(&io, 2, 0, 6000000ul, BC250_DPAUDIO_AUD_N_DEFAULT, &r) == BC250_AZ_STATUS_INVALID_PARAMETER);
+    CHECK(Bc250DpAudioStreamEnableEx(&io, 0, 2, 6000000ul, BC250_DPAUDIO_AUD_N_DEFAULT, &r) == BC250_AZ_STATUS_INVALID_PARAMETER);
     CHECK(Bc250DpAudioStreamDisable(&io, 2, &r) == BC250_AZ_STATUS_INVALID_PARAMETER);
     CHECK(g_Fake.Writes == 0 && g_Fake.Reads == 0 && io.Refusals == 3);
 }
@@ -629,8 +629,8 @@ static unsigned long Calls(int group)
     Io(&io, &g_Fake);
     if (group == 0) Bc250DpAudioObserve(&io, &g_Run.Obs);
     if (group == 1) Bc250DpAudioHwInit(&io, &g_Run.Init);
-    if (group == 2) Bc250DpAudioConfigure(&io, 0, &g_Run.Config);
-    if (group == 3) Bc250DpAudioStreamEnable(&io, 0, 0, 6000000ul, &r);
+    if (group == 2) Bc250DpAudioConfigureSink(&io, 0, NULL, &g_Run.Config);
+    if (group == 3) Bc250DpAudioStreamEnableEx(&io, 0, 0, 6000000ul, BC250_DPAUDIO_AUD_N_DEFAULT, &r);
     if (group == 4) Bc250DpAudioSetEnabled(&io, 0, 1, &g_Run.Enable);
     return g_Fake.Writes;
 }

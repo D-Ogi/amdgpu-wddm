@@ -346,7 +346,7 @@ static void case_gart_invalidate(void)
 	const u32 retry=SDMA_PKT_POLL_REGMEM_DW5_RETRY_COUNT(0xfff)|SDMA_PKT_POLL_REGMEM_DW5_INTERVAL(10);
 	hub->vm_inv_eng0_req=TEST_REQ_ID;hub->vm_inv_eng0_ack=TEST_ACK_ID;hub->vmhub_funcs=&funcs;
 	memset(buf,0xCC,sizeof(buf));test_request_calls=0;
-	check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,16,&written)==BC250_SDMA_PAGING_OK && written==15,"GART flush emits15DW within16DW reservation");
+	check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,16,1u,&written)==BC250_SDMA_PAGING_OK && written==15,"GART flush emits15DW within16DW reservation");
 	check(test_request_calls==1 && buf[0]==write && buf[1]==TEST_REQ_ID && buf[2]==0x13570001u,"flush writes derived request before polls");
 	check(buf[3]==poll && buf[4]==TEST_REQ_ID*4 && buf[5]==0 && buf[6]==0 && buf[7]==0 && buf[8]==retry,"flush includes request read cycle before ACK");
 	check(buf[9]==poll && buf[10]==TEST_ACK_ID*4 && buf[11]==0 && buf[12]==1 && buf[13]==1 && buf[14]==retry,"flush waits for VMID0 acknowledge");
@@ -356,24 +356,22 @@ static void case_gart_invalidate(void)
 	errors_before=g_error_lines;
 	for(cap=0;cap<16;cap++) {
 		memset(buf,0xCC,sizeof(buf));
-		check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,cap,&written)==BC250_SDMA_PAGING_INSUFFICIENT && written==16,"flush refuses undersized reservation");
+		check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,cap,1u,&written)==BC250_SDMA_PAGING_INSUFFICIENT && written==16,"flush refuses undersized reservation");
 		check(all_pattern(buf,32,0xCCCCCCCCu),"flush refusal writes nothing");
 	}
     /* Each context must request and wait for its own ACK, including VMID15.
      * Insufficient capacity may not publish a request or any partial poll. */
     for (test_expected_vmid=0;test_expected_vmid<16;test_expected_vmid++) {
         memset(buf,0xCC,sizeof(buf));
-        check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,16,test_expected_vmid,&written)==BC250_SDMA_PAGING_OK && written==15,"VMID flush fits one reservation");
+        check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,16,1u<<test_expected_vmid,&written)==BC250_SDMA_PAGING_OK && written==15,"VMID flush fits one reservation");
         check(buf[2]==(0x13570000u|(1u<<test_expected_vmid)) && buf[12]==(1u<<test_expected_vmid) && buf[13]==(1u<<test_expected_vmid),"request and ACK use same VMID");
         check(all_pattern(buf+15,17,0xCCCCCCCCu),"VMID flush preserves tail");
         memset(buf,0xCC,sizeof(buf));
-        check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,15,test_expected_vmid,&written)==BC250_SDMA_PAGING_INSUFFICIENT && written==16,"VMID flush requires aligned room");
+        check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,15,1u<<test_expected_vmid,&written)==BC250_SDMA_PAGING_INSUFFICIENT && written==16,"VMID flush requires aligned room");
         check(all_pattern(buf,32,0xCCCCCCCCu),"VMID insufficient writes nothing");
     }
     check(g_error_lines==errors_before,"flush refusals log no error line (208: 113 false ring-overflow errors)");
     test_expected_vmid=0;test_request_calls=0;
-    check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,32,16,&written)==BC250_SDMA_PAGING_EINVAL && !written,"out-of-range VMID refused");
-    check(bc250_sdma_paging_invalidate_vmid(&g_adev,buf,32,~0u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"large VMID refused before shift");
     check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,0,&written)==BC250_SDMA_PAGING_EINVAL && !written,"empty VMID mask refused");
     check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,0x10000u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"bit-16 VMID mask refused");
     check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,~0u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"high-bit VMID mask refused");
@@ -420,12 +418,12 @@ static void case_gart_invalidate(void)
         test_expected_vmid = 0;
     }
 	hub->vmhub_funcs=NULL;
-	check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,32,&written)==BC250_SDMA_PAGING_EINVAL && !written,"uninitialized hub refuses flush construction");
+	check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,1u,&written)==BC250_SDMA_PAGING_EINVAL && !written,"uninitialized hub refuses flush construction");
 	hub->vmhub_funcs=&funcs;hub->vm_inv_eng0_ack=~0u;
-	check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,32,&written)==BC250_SDMA_PAGING_EINVAL,"register-byte address overflow refused");
+	check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,1u,&written)==BC250_SDMA_PAGING_EINVAL,"register-byte address overflow refused");
 	check(all_pattern(buf,32,0xCCCCCCCCu),"invalid hub descriptors write nothing");
 	hub->vm_inv_eng0_ack=TEST_ACK_ID;hub->vm_inv_eng0_req=SDMA_PKT_SRBM_WRITE_ADDR_addr_mask+1u;
-	check(bc250_sdma_paging_invalidate_gart(&g_adev,buf,32,&written)==BC250_SDMA_PAGING_EINVAL,"request outside SRBM register field refused");
+	check(bc250_sdma_paging_invalidate_vmid_mask(&g_adev,buf,32,1u,&written)==BC250_SDMA_PAGING_EINVAL,"request outside SRBM register field refused");
 	memset(hub,0,sizeof(*hub));
 }
 
@@ -641,7 +639,7 @@ static void case_aperture_packets(void)
         check(bc250_sdma_paging_set_aperture(&g_adev,buf,need,table,ptes,count,scratch,91,&written)==BC250_SDMA_PAGING_OK &&
               written==29+2*count,"aperture writes and invalidation fit complete aligned reservation");
         check(bc250_sdma_paging_update_ptes(&g_adev,reference,1088,table,ptes,count,scratch,91,&updateWords)==BC250_SDMA_PAGING_OK &&
-              bc250_sdma_paging_invalidate_gart(&g_adev,flush,16,&flushWords)==BC250_SDMA_PAGING_OK,
+              bc250_sdma_paging_invalidate_vmid_mask(&g_adev,flush,16,1u,&flushWords)==BC250_SDMA_PAGING_OK,
               "independent update and GART flush constructors provide positive controls");
         check(written==updateWords+flushWords && memcmp(buf,reference,updateWords*4)==0 &&
               memcmp(buf+updateWords,flush,flushWords*4)==0,

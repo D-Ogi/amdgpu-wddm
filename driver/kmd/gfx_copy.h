@@ -10,8 +10,6 @@
  * Returns the required dwords, or0 for invalid size. Emit returns0 on invalid
  * input/short capacity without writing the output; otherwise written dwords. */
 unsigned int Bc250GfxCopyDwords(unsigned int Bytes);
-unsigned int Bc250EmitGfxCopy(unsigned int* Buffer, unsigned int CapacityDwords,
-    unsigned long long Source, unsigned long long Destination, unsigned int Bytes);
 
 /* Compose a larger IB: WaitBefore orders earlier CP DMA and SyncAfter waits at
  * the end of this span. A caller batching spans supplies these only at IB edges. */

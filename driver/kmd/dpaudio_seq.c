@@ -454,11 +454,6 @@ static unsigned long NameChar(const BC250_DPAUDIO_SINK* Sink, unsigned long i)
 //     value Linux writes when the 192 kHz 8-channel check fails, because the stream half (step 2) programs no
 //     high-bit-rate packets.
 //   - Only LPCM is described; the other formats' descriptors are written 0 (no compressed audio over this path).
-long Bc250DpAudioConfigure(BC250_AZ_IO* Io, unsigned long Endpoint, BC250_DPAUDIO_RESULT* Result)
-{
-    return Bc250DpAudioConfigureSink(Io, Endpoint, 0, Result);
-}
-
 long Bc250DpAudioConfigureSink(BC250_AZ_IO* Io, unsigned long Endpoint, const BC250_DPAUDIO_SINK* Sink,
                                BC250_DPAUDIO_RESULT* Result)
 {
@@ -822,11 +817,6 @@ long Bc250DpAudioStreamEnableEx(BC250_AZ_IO* Io, unsigned long Stream, unsigned 
     return BC250_AZ_STATUS_SUCCESS;
 }
 
-long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
-                              BC250_DPAUDIO_STREAM_RESULT* Result)
-{
-    return Bc250DpAudioStreamEnableEx(Io, Stream, Endpoint, DtoModule, BC250_DPAUDIO_AUD_N_DEFAULT, Result);
-}
 #undef STEP
 
 // The disable, the enable's reverse: enc1_se_audio_mute_control(true) first (disable_dio_audio_packet), then

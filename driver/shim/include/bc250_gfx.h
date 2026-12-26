@@ -260,18 +260,13 @@ struct bc250_gfx_ib {
 #define BC250_JOB_CONTEXT_CONTROL      0x81018003u
 #define BC250_JOB_CONTEXT_CONTROL_SAME 0x80000000u
 
-/* A real job, not the ring test. amdgpu_ib_schedule's order for a gfx job whose
+/* A real job, not the ring test, with 1..BC250_GFX_MAX_SUBMIT_IBS IBs. amdgpu_ib_schedule's order for a gfx job whose
  * ib_flags do not ask for a memory sync: optional PFP_SYNC_ME (when vm != NULL or
  * BC250_GFX_JOB_PFP_SYNC is set), CONTEXT_CONTROL (full reload on BC250_GFX_JOB_CTX_SWITCH,
  * 0x80000000 load_enable-only on consecutive same-context jobs), FRAME_CONTROL start (non-TMZ),
  * the IB(s), FRAME_CONTROL end, the same RELEASE_MEM fence, SWITCH_BUFFER. VMID 0 stays on submit_ib. */
-int bc250_gfx_submit_job(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-			 u64 fence_addr, u64 seq, unsigned int flags);
 int bc250_gfx_submit_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 			       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags);
-int bc250_gfx_prepare_job_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq, unsigned int flags,
-				u64 *wptr_out);
 int bc250_gfx_submit_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				  unsigned int flags, unsigned int job_flags);
@@ -282,7 +277,7 @@ int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_
 /* ---------------------------------------------------------------------------------------------
  * The VM flush on the ring
  *
- * bc250_gfx_submit_job() above expects the caller to have pointed the VMID at the page-directory
+ * bc250_gfx_submit_job_multi() above expects the caller to have pointed the VMID at the page-directory
  * root and invalidated it by MMIO before the call (bc250_gmc_set_vmid_pd()). The two calls here do
  * the same two steps in the command stream, where the CP runs them in ring order behind the
  * previous job, which is what gmc_v10_0_emit_flush_gpu_tlb() and gfx_v10_0_ring_emit_vm_flush() do
@@ -304,16 +299,8 @@ int bc250_gfx_prepare_job_multi_ex(struct amdgpu_ring *ring, const struct bc250_
  * not run, or a register offset outside the packet's 18-bit field. */
 int bc250_gfx_emit_vm_flush(struct amdgpu_ring *ring, u32 vmid, u64 root_phys, u32 eng);
 
-/* bc250_gfx_submit_job() with the flush above in front of the frame. The frame itself, from
- * PFP_SYNC_ME to SWITCH_BUFFER, is the same dwords as bc250_gfx_submit_job() writes. */
-int bc250_gfx_submit_job_vm(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-			    u64 fence_addr, u64 seq, unsigned int flags, u64 root_phys, u32 eng);
-int bc250_gfx_submit_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				  u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				  unsigned int flags, u64 root_phys, u32 eng);
-int bc250_gfx_prepare_job_vm_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
-				   u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
-				   unsigned int flags, u64 root_phys, u32 eng, u64 *wptr_out);
+/* bc250_gfx_submit_job_multi_ex() with the flush above in front of the frame. The frame itself, from
+ * PFP_SYNC_ME to SWITCH_BUFFER, is the same dwords as bc250_gfx_submit_job_multi_ex() writes. */
 int bc250_gfx_submit_job_vm_multi_ex(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				     u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				     unsigned int flags, u64 root_phys, u32 eng,
@@ -343,9 +330,6 @@ int bc250_gfx_emit_ib_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length
 
 /* alloc + [flush] + IB(s) + fence + commit on a compute ring. `flush` 0 leaves the VMID's root and
  * TLB as they are (root_phys and eng are then not read). VMID 0 is refused. */
-int bc250_gfx_submit_job_compute(struct amdgpu_ring *ring, u64 gpu_addr, u32 length_dw, u32 vmid,
-				 u64 fence_addr, u64 seq, unsigned int flags, int flush,
-				 u64 root_phys, u32 eng);
 int bc250_gfx_submit_job_compute_multi(struct amdgpu_ring *ring, const struct bc250_gfx_ib *ibs,
 				       u32 num_ibs, u32 vmid, u64 fence_addr, u64 seq,
 				       unsigned int flags, int flush, u64 root_phys, u32 eng);

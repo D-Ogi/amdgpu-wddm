@@ -28,7 +28,8 @@ Usage:
     python tools/wddm_contract_check/check.py [--repo <path>] [--markdown] [--inventory] [--json]
     python tools/wddm_contract_check/check.py --wddm <file> --inf <file> --build <file>
 
-Exit code: 0 when no rule is violated, 1 when one is, 2 when the tree could not be read.
+Exit code: 0 when no rule is violated and each rule can be judged, 1 when a rule is violated or cannot be judged,
+2 when the tree could not be read. A rule with the severity "warning" prints WARNING and does not change the code.
 """
 
 from __future__ import annotations
@@ -405,7 +406,7 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
                 if members:
                     segment = {"flags": {}, "members": {}, "id": len(facts.segments) + 1}
                     for member, (value, line) in members.items():
-                        entry = {"raw": value, "value": constants.fold(value),
+                        entry = {"raw": value, "value": constants.fold(value), "values": constants.fold_all(value),
                                  "line": base + line_of(body, offset) + line - 2}
                         if member.startswith("Flags."):
                             segment["flags"][member[len("Flags."):]] = entry
@@ -536,6 +537,16 @@ def truthy(entry):
     return entry["raw"].strip() not in ("0", "FALSE", "NULL")
 
 
+def choices(*entries):
+    """The truth values that members take together: one tuple, or two when the code chooses them at run time with
+    one and the same condition (`c ? 1u : 0u` and `c ? 0u : 1u`). None when that cannot be told."""
+    conditions = {e["raw"].partition("?")[0].strip() for e in entries if e and len(e["values"]) == 2}
+    if len(conditions) > 1 or any(None in e["values"] for e in entries if e and len(e["values"]) == 2):
+        return None
+    return [tuple(e["values"][arm] != 0 if e and len(e["values"]) == 2 else truthy(e) for e in entries)
+            for arm in range(1 + len(conditions))]
+
+
 def predicate(facts: Facts, pred: dict):
     """(result, explanation). result is True, False or None for 'cannot tell'."""
     if "any_of" in pred:
@@ -625,7 +636,9 @@ def predicate(facts: Facts, pred: dict):
     # Every declared segment sits in exactly one budget group: memory segments in the local group, aperture
     # segments in the non-local group (d3dkmddi.h DXGK_SEGMENTFLAGS LocalBudgetGroup/NonLocalBudgetGroup).
     # With no segment in the non-local group dxgkrnl folded the shared system memory into the local budget
-    # (trial 211, K48). The rule reads every segment, not only segment 1.
+    # (trial 211, K48). The rule reads every segment, not only segment 1. An aperture segment can have its group
+    # chosen at start (device_profile.h, Bc250ApertureNonLocalBudgetGroup: a part with one unified budget puts it
+    # in the local group). Then each choice names exactly one group, and one of them the non-local group.
     if "segment_budget_groups" in pred:
         if not facts.segments:
             return False, "no segment descriptor found"
@@ -633,11 +646,14 @@ def predicate(facts: Facts, pred: dict):
         for segment in facts.segments:
             flags = segment["flags"]
             aperture = truthy(flags.get("Aperture"))
-            local, nonlocal_ = truthy(flags.get("LocalBudgetGroup")), truthy(flags.get("NonLocalBudgetGroup"))
+            groups = choices(flags.get("LocalBudgetGroup"), flags.get("NonLocalBudgetGroup"))
             want = "non-local" if aperture else "local"
-            line = "segment %d (%s): LocalBudgetGroup %d, NonLocalBudgetGroup %d" % (
-                segment["id"], "aperture" if aperture else "memory", local, nonlocal_)
-            if (nonlocal_ and not local) if aperture else (local and not nonlocal_):
+            line = "segment %d (%s): %s" % (
+                segment["id"], "aperture" if aperture else "memory",
+                " or ".join("LocalBudgetGroup %d, NonLocalBudgetGroup %d" % group for group in groups)
+                if groups else "the choices of its groups do not have one condition and constant values")
+            if groups and ((False, True) in groups and all(local != nonlocal_ for local, nonlocal_ in groups)
+                           if aperture else set(groups) == {(True, False)}):
                 good.append(line)
             else:
                 bad.append(line + ", wanted the %s group only" % want)
@@ -1006,7 +1022,7 @@ def main(argv=None):
     elif args.markdown:
         print_markdown(results, facts)
     else:
-        print_text(results)
+        print_text(results, sys.stdout)
         counts = {}
         for result in results:
             counts[result["status"]] = counts.get(result["status"], 0) + 1
@@ -1014,7 +1030,8 @@ def main(argv=None):
         print("%d rules: %s" % (len(results), ", ".join(
             "%d %s" % (counts[k], k) for k in (OK, VIOLATION, WARNING, UNKNOWN, NA) if k in counts)))
 
-    return 1 if any(r["status"] == VIOLATION for r in results) else 0
+    # A rule that cannot be judged is not a pass: the gate wddm-contract would then stop checking without a word.
+    return 1 if any(r["status"] in (VIOLATION, UNKNOWN) for r in results) else 0
 
 
 if __name__ == "__main__":

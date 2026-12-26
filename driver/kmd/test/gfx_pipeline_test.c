@@ -173,6 +173,7 @@ static BC250_GFX_SUBMIT_IDENTITY last_identity;
 static ULONG ModelVmid(ULONG seq) { return 3u + seq % 5u; }
 #define BC250_GFX_SUBMIT_MAX_IBS 16u
 typedef struct _BC250_GFX_IB_DESC { ULONGLONG GpuAddress; ULONG SizeBytes; } BC250_GFX_IB_DESC;
+static const BC250_GFX_IB_DESC one_ib={0x9000,256};
 static ULONG last_num_ibs, clast_num_ibs;
 static NTSTATUS GfxSubmitIbs(BC250_DEVICE* d,ULONG v,ULONGLONG root,const BC250_GFX_IB_DESC* ibs,ULONG numIbs,
                              const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
@@ -426,11 +427,11 @@ int main(void)
     memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; compute_timer=&w.ComputeTimer;
     mock_seq=completed=reported=dispatches=failures=0; mock_now=100; armed=1; refuse=0;
     cmock_seq=ccompleted=cdispatches=0; ctimer=0; timer=0;
-    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,i,BC250_WDDM_NODE_COMPUTE,0));
+    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,i,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX && w.ComputeHwPending && ctimer && !timer && cdispatches==BC250_GFX_PENDING_MAX && dispatches==0);
     CHECK(w.GfxPending.Count==0 && !w.HwPending && last_identity.Node==BC250_WDDM_NODE_COMPUTE);
     CHECK(w.ComputeHwSubmitted==BC250_GFX_PENDING_MAX && w.ComputePending.Items[w.ComputePending.Head].Vmid==ModelVmid(1));
-    CHECK(!WddmRingSubmit(&d,&w,&c,0x9000,256,BC250_GFX_PENDING_MAX+1u,BC250_WDDM_NODE_COMPUTE,0));      /* the queue is full */
+    CHECK(!WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+1u,BC250_WDDM_NODE_COMPUTE,0));      /* the queue is full */
     CHECK(cdispatches==BC250_GFX_PENDING_MAX && reported==0);
     completed=1000; WddmGpuFence(&d);                 /* a gfx completion retires no compute job */
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX && reported==0);
@@ -438,7 +439,7 @@ int main(void)
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX-2u && reported==2 && reported_node==BC250_WDDM_NODE_COMPUTE && ctimer);
     /* A software fence after the tail belongs to the tail, never to the new job. */
     w.ComputeDeferredValid=1; w.ComputeDeferredFence=BC250_GFX_PENDING_MAX+1u;
-    CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,BC250_GFX_PENDING_MAX+2u,BC250_WDDM_NODE_COMPUTE,0));
+    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+2u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(!w.ComputeDeferredValid && w.ComputePending.Count==BC250_GFX_PENDING_MAX-1u);
     ccompleted=BC250_GFX_PENDING_MAX; WddmGpuFenceCompute(&d);
     CHECK(reported==BC250_GFX_PENDING_MAX+1u && w.ComputePending.Count==1);
@@ -448,7 +449,7 @@ int main(void)
     ccompleted=cmock_seq; WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && w.ComputePending.Count==0 && !w.ComputeHwPending && !ctimer && w.ComputePolls==2);
     /* A reset in progress on node 2 retires nothing and does not poll. */
-    CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,BC250_GFX_PENDING_MAX+3u,BC250_WDDM_NODE_COMPUTE,0));
+    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+3u,BC250_WDDM_NODE_COMPUTE,0));
     w.Recovery[BC250_WDDM_NODE_COMPUTE].ResetActive=1; ccompleted=cmock_seq; ctimer=0;
     WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && w.ComputePending.Count==1 && !ctimer);
@@ -457,7 +458,7 @@ int main(void)
     /* The shared paths (the UMD hold, ResetEngine) reach each node's own answers. */
     ccompleted=cmock_seq; completed=mock_seq;
     CHECK(WddmRingAdmits(&d,BC250_WDDM_NODE_COMPUTE) && !WddmRingBusy(&d,BC250_WDDM_NODE_COMPUTE));
-    CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,BC250_GFX_PENDING_MAX+4u,BC250_WDDM_NODE_COMPUTE,0));
+    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+4u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(WddmRingBusy(&d,BC250_WDDM_NODE_COMPUTE) && !WddmRingBusy(&d,BC250_WDDM_NODE_3D));
     CHECK(WddmRingQueue(&w,BC250_WDDM_NODE_COMPUTE)==&w.ComputePending);
     CHECK(WddmRingQueue(&w,BC250_WDDM_NODE_3D)==&w.GfxPending);
@@ -468,7 +469,7 @@ int main(void)
     ctimer=1; timer=1; WddmRingHeadLocked(&w,BC250_WDDM_NODE_COMPUTE);
     CHECK(!ctimer && timer && !w.ComputeHwPending); timer=0;
     /* A busy compute ring completes nothing and is not counted as a refusal. */
-    crefuse=1; CHECK(!WddmRingSubmit(&d,&w,&c,0x9000,256,BC250_GFX_PENDING_MAX+5u,BC250_WDDM_NODE_COMPUTE,0));
+    crefuse=1; CHECK(!WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+5u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.ComputePending.Count==0 && reported==BC250_GFX_PENDING_MAX+4u && w.ComputeHwRefused==0); crefuse=0;
     /* With two nodes the compute fence read touches nothing. */
     w.NodeCount=2; w.ComputePending.Count=1; w.ComputePending.Items[w.ComputePending.Head].Seq=cmock_seq;
@@ -493,21 +494,21 @@ int main(void)
       memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; w.SubmitBudgetMs=4000; compute_timer=&w.ComputeTimer;
       mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
       timer=ctimer=0; timer_sets=ctimer_sets=0;
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,1,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,1,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,2,BC250_WDDM_NODE_3D,0));
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,3,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,2,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,3,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
       completed=1; WddmGpuFence(&d);
       CHECK(w.GfxPending.Count==2 && timer && w.SubmitTimerArmed && timer_sets==1u);
       completed=3; WddmGpuFence(&d);
       CHECK(w.GfxPending.Count==0 && !timer && !w.SubmitTimerArmed && timer_sets==1u);
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,4,BC250_WDDM_NODE_3D,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,4,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==2u);
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,10,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,10,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,11,BC250_WDDM_NODE_COMPUTE,0));
-      CHECK(WddmRingSubmit(&d,&w,&c,0x9000,256,12,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,11,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,12,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
       WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==2u);

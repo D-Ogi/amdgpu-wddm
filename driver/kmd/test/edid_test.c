@@ -779,6 +779,7 @@ static void TestPortraitDisplayId(void)
     b = a; b.VSyncWidth += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
     b = a; b.HSyncOffset += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
     b = a; b.VSyncOffset += 1ul; CHECK(!Bc250TargetTimingEqual(&a, &b));
+    b = a; b.Flags ^= 0x01u; CHECK(Bc250TargetTimingEqual(&a, &b));  // a stereo bit: no register takes it
     b = a; b.Flags ^= 0x02u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // HSync polarity flipped
     b = a; b.Flags ^= 0x04u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // VSync polarity flipped
     b = a; b.VActive = 4096ul; CHECK(Bc250TargetTimingValid(&b));

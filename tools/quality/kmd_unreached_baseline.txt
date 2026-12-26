@@ -1,0 +1,88 @@
+# kmd-unreached ratchet baseline: the functions of the kernel-mode driver that nothing in the driver reached on the day
+# this gate started (2026-12-26). The gate: tools/quality/kmd_unreached.py, run by tools/quality/quick.ps1.
+#
+# One line a function: <file><tab><function>[<tab><reason>]. A line without a reason is a function of that day that
+# nobody has examined yet: most of them have a caller only in a test. How to read a finding, and when to add a line:
+# docs/testing/kmd-static-checks.md.
+driver/common/board/board_identity.c	BoardIdentitySelectSmbios
+driver/kmd/adapter_owner.c	AdapterOwnerCount
+driver/kmd/adapter_owner.c	AdapterOwnerSetLimit
+driver/kmd/amd_identity_policy.c	Bc250AmdIdentityListCount
+driver/kmd/amd_identity_policy.c	Bc250AmdIdentityListEntry
+driver/kmd/dcn.c	DcnScanoutLockHeld
+driver/kmd/dcn_coeff.c	Bc250CoefCancel	prepared display part
+driver/kmd/dcn_coeff.c	Bc250CoefInvalidateQuiesced	prepared display part
+driver/kmd/dcn_coeff.c	Bc250CoefObserve	prepared display part
+driver/kmd/dcn_coeff.c	Bc250CoefSelectLocked	prepared display part
+driver/kmd/dcn_coeff.c	Bc250CoefStageLocked	prepared display part
+driver/kmd/dcn_coeff.c	Current	prepared display part
+driver/kmd/dcn_coeff.c	Held	prepared display part
+driver/kmd/dcn_coeff.c	Selected	prepared display part
+driver/kmd/dcn_coeff.c	Upload	prepared display part
+driver/kmd/dcn_coeff.c	Valid	prepared display part
+driver/kmd/dcn_geometry.c	Bc250DcnGeometryApplyLocked	prepared display part
+driver/kmd/dcn_mpc.c	Bc250MpcApplyLocked	prepared display part
+driver/kmd/dcn_overlay.c	Bc250OverlayPrepare	prepared display part
+driver/kmd/dcn_plane.c	Bc250PlaneSameShape	prepared display part
+driver/kmd/dcn_surface_write.c	Bc250SurfaceWriteApplyLocked	prepared display part
+driver/kmd/dcn_surface_write.c	Bc250SurfaceWritePrepare	prepared display part
+driver/kmd/dcn_surface_write.c	Capture	prepared display part
+driver/kmd/dcn_surface_write.c	Field	prepared display part
+driver/kmd/dcn_surface_write.c	PowerOfTwo	prepared display part
+driver/kmd/dcn_surface_write.c	log_2	prepared display part
+driver/kmd/edid.c	Bc250EdidVrrRange
+driver/kmd/gdi_render.c	Bc250GdiPackPass	experimental GDI path
+driver/kmd/gdi_render.c	Bc250GdiPassCommand	experimental GDI path
+driver/kmd/gdi_render.c	Bc250GdiPassSubRect	experimental GDI path
+driver/kmd/gfx_blt.c	Bc250EmitGfxBltList
+driver/kmd/guard.c	GuardLabPhoenixWddm	called only in a build with -PhoenixLib
+driver/kmd/guard.c	GuardLargePagesSmallCarveoutForPhoenix	called only in a build with -PhoenixLib
+driver/kmd/paging_permutation.c	PagingPermutationNormalize
+driver/kmd/paging_permutation.c	PagingPermutationPlan
+driver/kmd/paging_permutation.c	PagingPermutationPlanBounded
+driver/kmd/paging_private.c	LegacyVisit
+driver/kmd/paging_private.c	PagingPrivateVisit
+driver/kmd/state_kernel.c	DriverStateAdapterClose
+driver/kmd/state_kernel.c	DriverStateAdapterQuery
+driver/kmd/vidmm.c	VidMmSystemMtypeUc	called only in a build with -PhoenixLib
+driver/shim/bc250_atom.c	BatchCheck
+driver/shim/bc250_atom.c	Bc250AtomExecuteBatch
+driver/shim/bc250_dcn201_pipe.c	Bc250Dcn201GroupProgramBlanked
+driver/shim/bc250_dcn201_pipe.c	sameOutput
+driver/shim/bc250_dp_dsc.c	Bc250DpDscCapsFromHfScds	prepared display part (DSC)
+driver/shim/bc250_dp_dsc.c	Bc250DpFecSetReady	prepared display part (DSC)
+driver/shim/bc250_dpm.c	bc250_dpm_compute_on
+driver/shim/bc250_dsc_pps.c	Bc250DscBuildDpPpsSdp	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	Bc250DscComputeConfig	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	Bc250DscPackPps	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	ComputeOffsetSet	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	LookupQpRow	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	Median3Int	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	PutBe16	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	RampRoundUp	prepared display part (DSC)
+driver/shim/bc250_dsc_pps.c	RoundHalfUpU64	prepared display part (DSC)
+driver/shim/bc250_fan.c	bc250_fan_raw_to_pct
+driver/shim/bc250_gfx.c	bc250_gfx_hw_init
+driver/shim/bc250_hdmi_link.c	Bc250HdmiLinkPolicyAt
+driver/shim/bc250_ih.c	bc250_ih_eop_ring_id
+driver/shim/bc250_ih.c	bc250_ih_is_compute_eop
+driver/shim/bc250_ih.c	bc250_ih_is_cp_eop
+driver/shim/bc250_ih.c	bc250_ih_is_gfx_eop
+driver/shim/bc250_ih.c	bc250_ih_is_kiq
+driver/shim/bc250_ih.c	bc250_ih_is_sdma_trap
+driver/shim/bc250_nbio.c	bc250_nbio_hw_init
+driver/shim/bc250_nbio.c	bc250_nbio_remap_hdp_registers
+driver/shim/bc250_nbio.c	bc250_nbio_set_reg_remap
+driver/shim/bc250_optc.c	Bc250OptcReadDrrLastVTotal
+driver/shim/bc250_psp.c	bc250_psp_staging_bytes
+driver/shim/bc250_psp.c	bc250_rlc_v2_enumerate
+driver/shim/bc250_psp.c	rlc_push_part
+driver/shim/bc250_pte.c	bc250_pte_describe
+driver/shim/bc250_pte.c	sink_char
+driver/shim/bc250_pte.c	sink_hex
+driver/shim/bc250_pte.c	sink_str
+driver/shim/bc250_sdma_paging.c	bc250_sdma_paging_write_ptes
+driver/shim/bc250_smu_metrics.c	bc250_smu_metrics_age_ms
+driver/shim/bc250_smu_metrics.c	bc250_smu_metrics_fresh
+driver/shim/shim.c	amdgpu_sriov_fullaccess	interface of the imported Linux files (soc15_common.h)
+driver/shim/shim.c	amdgpu_sriov_runtime	interface of the imported Linux files

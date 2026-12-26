@@ -48,7 +48,7 @@
  *
  * Rule 3 is the ceiling the hardware puts on all of it, and it is the one that binds. Everything
  * this driver writes into a GDI context's DMA buffer is submitted as a single indirect buffer
- * (GfxSubmitIb, and bc250_gfx_emit_ib under it). The length field of that packet is 20 bits wide,
+ * (GfxSubmitIbs, and bc250_gfx_emit_ib under it). The length field of that packet is 20 bits wide,
  * so 1048575 dwords is the longest stream the ring can be given at all, and the batch pads to the
  * eight-dword ring granule, which leaves BC250_GDI_IB_DWORDS_MAX. A longer stream is not truncated
  * and not drawn in part: the emitter refuses the submission whole, and a refused nonempty

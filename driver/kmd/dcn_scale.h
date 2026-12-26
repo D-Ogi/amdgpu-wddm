@@ -178,11 +178,7 @@ const char* Bc250InheritedPipeGateText(unsigned long Gate);
 // transform (a non-standard rectangle or a manual unity-ratio enlarged recout).
 // It never grants permission to program a different pipe. Return 0 if
 // the readback does not prove a linear, unrotated RGB source feeding OTG0.
-// The Ex form names the first check that refused, for the start record; the
-// plain form is the same decision without it.
-unsigned long Bc250InheritedPipeSupport(const BC250_INHERITED_PIPE* Pipe,
-    unsigned long SourceWidth, unsigned long SourceHeight, unsigned long Pitch,
-    unsigned long TargetWidth, unsigned long TargetHeight);
+// Reason names the first check that refused, for the start record.
 unsigned long Bc250InheritedPipeSupportEx(const BC250_INHERITED_PIPE* Pipe,
     unsigned long SourceWidth, unsigned long SourceHeight, unsigned long Pitch,
     unsigned long TargetWidth, unsigned long TargetHeight, BC250_INHERITED_PIPE_REASON* Reason);

@@ -453,7 +453,7 @@ typedef struct _BC250_DEVICE {
     volatile LONG DcnVsyncAcked;
     volatile LONG DcnVsyncDpcPolls, DcnVsyncDpcAcked, DcnVsyncDpcSyncFailures;
     volatile LONG DcnVsyncTicks;         // every VUPDATE_NO_LOCK event the ISR acknowledged, armed or not
-    volatile LONG DcnVsyncRefused;       // MmioDcnRead/MmioDcnWrite failed inside the ISR (should not happen:
+    volatile LONG DcnVsyncRefused;       // MmioDcnRead/MmioDcnWriteEx failed inside the ISR (should not happen:
                                          // BAR5 stays mapped for the whole device start; counted, not assumed impossible)
     volatile LONG DcnVsyncDeferred;      // completion observation deferred (may report the old buffer)
     volatile LONG DcnVsyncOldBufferReports; // vblanks preserved with a distinct observed scanout
@@ -1140,9 +1140,8 @@ NTSTATUS MmioDcnRead(_In_ const BC250_DEVICE* Device, ULONG Offset, _Out_ ULONG*
 ULONG MmioDcnTable(_Outptr_ const BC250_DCN_REG_INFO** Table);
 // 0.7.20 (ADR 0011 point 3 step 2): the write side, g_MmioDcnWriteAllow's HUBP0/OTG0 registers only (from 0.7.216.20
 // also the three plane format registers, gen_regs.py's DCN_WRITE_REGISTERS), gated
-// by Device->DcnWriteEnabled. Every call logged - the escape's own occasional writes (dcn.c's DcnFlipCore).
-NTSTATUS MmioDcnWrite(_In_ const BC250_DEVICE* Device, ULONG Offset, ULONG Value);
-// 0.7.24 (ADR 0011 point 3 step 3, review 16 section 24): the same validated write, Quiet skips the per-write
+// by Device->DcnWriteEnabled.
+// 0.7.24 (ADR 0011 point 3 step 3, review 16 section 24): Quiet skips the per-write
 // GuardLog. For the two hot paths this step adds - DcnVsyncInterrupt's ack, once every vblank at DIRQL for as
 // long as the hardware vsync stays armed, and DcnFlipWriteSequence when called from the DDI's own
 // DcnFlipSourceAddress (already summarized by its own capped GuardLog) - so a live desktop does not call
@@ -1470,8 +1469,6 @@ void PspStop(_Inout_ BC250_DEVICE* Device);
 NTSTATUS PspSessionAcquire(BC250_DEVICE* Device,ULONG TimeoutUs);
 void PspSessionRelease(BC250_DEVICE* Device);
 void PspEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_PSP* Data);
-// PASSIVE_LEVEL; caller supplies nonpaged report storage, retained through completion.
-NTSTATUS PspInitializeHardware(BC250_DEVICE* Device, struct _BC250_ESCAPE_PSP* Report);
 struct _BC250_PSP_FIRMWARE;
 // PASSIVE_LEVEL; prepare has no hardware writes. Caller owns/release on every path.
 NTSTATUS PspPrepareFirmware(BC250_DEVICE* Device, struct _BC250_ESCAPE_PSP* Report,
@@ -1517,20 +1514,20 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_F
 // plus EnableVramWrite. PASSIVE_LEVEL only (KeStallExecutionProcessor's poll, the CPU seed and read-back).
 struct _BC250_ESCAPE_SDMACOPY;
 void SdmaCopyEscape(_Inout_ BC250_DEVICE* Device, _Inout_ struct _BC250_ESCAPE_SDMACOPY* Data);
-// ADR 0008 stage C: one indirect buffer on the gfx ring. The ring side of a submission lives here so that wddm.c
+// ADR 0008 stage C: the 1 to 16 indirect buffers of one job on the gfx ring. The ring side of a submission lives here so that wddm.c
 // stays free of shim types, exactly as it is today.
-//   GfxSubmitIb      PASSIVE_LEVEL only; fast path uses GfxAccessAcquire + GfxRingLock (off GartLock), fallback uses
+//   GfxSubmitIbs     PASSIVE_LEVEL only; fast path uses GfxAccessAcquire + GfxRingLock (off GartLock), fallback uses
 //                    Device->GartLock + GfxRingLock. Vmid is BC250_VMID_AUTO (vmid_pool.h) from the
 //                    WDDM path: gfx.c chooses the VMID, VMID 1 with EnableVmidPool 0, else one from the pool. An
 //                    explicit 0..15 is the IB_AT escape's. It programs the VMID's page directory root and invalidates
-//                    it (Vmid 0 has no root of its own and never programs one), then submits the IB with an
+//                    it (Vmid 0 has no root of its own and never programs one), then submits the IBs with an
 //                    interrupting fence and rings the doorbell, and returns the VMID used in *VmidUsed. It does NOT
 //                    wait. It never changes the root of a VMID whose last job has not retired: when no VMID can take
 //                    RootPhysical now it answers STATUS_DEVICE_BUSY and writes nothing.
 //   GfxFenceArrived  DISPATCH_LEVEL: one read of the fence slot in GTT memory, no lock, no register. It also clears
 //                    the in-flight mark, so it is what lets the next submission through.
 //   GfxSubmitReady   whether a submission would be taken: stage 8 done, nothing failed, nothing in flight and the
-//                    EnableGpuSubmit gate open. Advisory - GfxSubmitIb checks the same things under the lock.
+//                    EnableGpuSubmit gate open. Advisory - GfxSubmitIbs checks the same things under the lock.
 //   GfxSubmitBusy    the same gates, but the one in-flight IB has not arrived. Advisory, same as Ready.
 //   GfxSubmitClose   closes ring admission at DISPATCH_LEVEL until a validated engine recovery commits.
 //                    Does not fault StartHealth. Used when preparing an OS-requested reset.
@@ -1552,9 +1549,6 @@ typedef struct _BC250_GFX_IB_DESC {
     ULONGLONG GpuAddress;
     ULONG SizeBytes;
 } BC250_GFX_IB_DESC;
-NTSTATUS GfxSubmitIb(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical, ULONGLONG GpuAddress,
-                     ULONG SizeBytes, _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
-                     _Out_opt_ ULONG* VmidUsed);
 NTSTATUS GfxSubmitIbs(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical,
                       _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
                       _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
@@ -1587,19 +1581,15 @@ BOOLEAN GfxFenceObserved(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Value);
 BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device);
 // WDDM node 2, the compute ring (docs/design/compute-node.md). Each function is its node 0 counterpart above, on
 // compute ring 1 and fence slot 11, with the same IRQL and lock rules:
-//   GfxSubmitCompute            GfxSubmitIb with the VMID always chosen by the pool and the flush always on the ring.
+//   GfxSubmitComputeIbs         GfxSubmitIbs with the VMID always chosen by the pool and the flush always on the ring.
 //   GfxComputeFenceArrived      GfxFenceArrived. The DPM busy share ends only when both rings are idle.
 //   GfxComputeReady/Busy        GfxSubmitReady/Busy. Busy also counts a gfx job, because a compute submission that
 //                               the VMID pool refused can wait for a gfx retirement (and GfxSubmitBusy the reverse).
 //   GfxComputeClose             GfxSubmitClose, without a StartHealth fault: node 2 does not witness the start.
 //   GfxComputeSoftRecover       GfxSoftRecover on the compute ring's newest sequence.
-//   GfxComputeFenceObserved     GfxFenceObserved for slot 11.
 //   GfxComputeReopenAfterAbort  GfxReopenAfterAbort for node 2.
 //   GfxComputeNodeGate          EnableComputeQueue and its gates, latched at GfxStart: whether node 2 exists.
 //   GfxComputeNodeOffBySetting  EnableComputeQueue 0 is the only closed gate of node 2 (GfxStart).
-NTSTATUS GfxSubmitCompute(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG GpuAddress, ULONG SizeBytes,
-                          _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
-                          _Out_opt_ ULONG* VmidUsed);
 NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical,
                              _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
                              _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
@@ -1620,7 +1610,6 @@ ULONG GfxQueueReset(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEAN Compute, _
 // advance the paging fence slot to PagingSubmitSeq. PASSIVE_LEVEL, from DxgkDdiResetFromTimeout with node 1 closed.
 // Same return values as GfxQueueReset; *Step is a BC250_SDMA_QRESET_STEP_* value (queue_reset.h). Opens no gate.
 ULONG GfxPagingQueueReset(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Step, _Out_ ULONG* Micros);
-BOOLEAN GfxComputeFenceObserved(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Value);
 BOOLEAN GfxComputeReopenAfterAbort(_Inout_ BC250_DEVICE* Device);
 BOOLEAN GfxComputeNodeGate(_In_ const BC250_DEVICE* Device);
 BOOLEAN GfxComputeNodeOffBySetting(_In_ const BC250_DEVICE* Device);
@@ -1666,7 +1655,7 @@ void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNT
 // narrowly, around their own ring push. VidMmTranslate returns a system physical address; paging_mc.c turns
 // that into the MC address the packet wants (the number M95 ran) before anything is emitted. No VMID is
 // pointed at anything for this path (design note section 2).
-// GfxPagingBuild emits page-wise AMD packets into a caller-owned private payload.
+// GfxPagingBuildPhysical emits page-wise AMD packets into a caller-owned private payload.
 // It returns both command DWORD count and cumulative data-byte progress. A partial
 // prefix may accompany STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER.
 // Reasons a TRANSFER_VIRTUAL/FILL_VIRTUAL is not built, for the caller's own counters:
@@ -1706,9 +1695,6 @@ BOOLEAN VidMmApertureRangeValid(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, U
 NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next);
 NTSTATUS VidMmCommitPagingTransfer(_Inout_ BC250_DEVICE* Device, const BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS VidMmCommitPagingGraph(_Inout_ BC250_DEVICE* Device, const PAGING_GRAPH_BATCH* Graph);
-NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOINT* Source,
-    const BC250_PAGING_ENDPOINT* Destination, ULONGLONG Progress, ULONG Bytes,
-    PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS GfxPagingBuildPageGraph(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,PVOID Buffer,
     ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume);
@@ -1764,11 +1750,6 @@ NTSTATUS GfxPagingBuildPhysical(_Inout_ BC250_DEVICE* Device,
     ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONGLONG StartByte,
     _Out_ ULONG* DwordsWritten, _Out_ ULONGLONG* NextByte);
 BOOLEAN GfxPagingMdlAddress(_In_ PMDL Mdl, ULONG FirstPage, ULONGLONG ByteOffset, ULONG Bytes, _Out_ ULONGLONG* Address);
-NTSTATUS GfxPagingBuild(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, BOOLEAN Fill, ULONGLONG SrcVa,
-                        ULONGLONG DstVa, ULONGLONG Bytes, ULONG FillPattern, _Inout_ PVOID DmaBuffer,
-                        ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONG StartByte,
-                        _Out_ ULONG* DwordsWritten, _Out_ ULONG* NextByte,
-                        _Out_ BC250_WDDM_PAGING_UNSUPPORTED* Unsupported);
 NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
     _In_ const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* Range, _Inout_ PVOID DmaBuffer,
     ULONG DmaBufferOffset, ULONG DmaBufferFree, _Out_ ULONG* DwordsWritten,
@@ -1801,10 +1782,6 @@ void GfxLabSdmaReceipt(_Inout_ BC250_DEVICE* Device, _In_z_ const char* When, UL
 #endif
 BOOLEAN GfxPagingSubmitReady(_In_ const BC250_DEVICE* Device);
 void GfxPagingSubmitFail(_Inout_ BC250_DEVICE* Device);
-// Whether the paging node is enabled at all this device start (EnablePagingNode, read once at GfxStart): the
-// gate wddm.c's caps and CreateContext consult to decide whether node 1 exists. FALSE whenever Device->Gfx is
-// NULL (EnableGfx closed), same as every other gfx.c answer.
-BOOLEAN GfxPagingNodeGate(_In_ const BC250_DEVICE* Device);
 // gpumem.c: one doorbell write reached directly from Device, with no amdgpu_device/backend involved - what
 // GfxSubmitPaging needs at DISPATCH_LEVEL, where bc250_shim_wdoorbell64's adev->backend dependency (gpumem.c,
 // MemOf()) cannot be used. Same store bc250_shim_wdoorbell64 makes,
@@ -1998,7 +1975,6 @@ ULONG VidMmPageTableEntrySlots(_In_ const BC250_DEVICE* Device, _In_ const DXGK_
 BOOLEAN VidMmCopyPageTableSlots(_Inout_ BC250_DEVICE* Device, ULONGLONG SourceTable, ULONGLONG DestinationTable, _Out_ ULONG* Slots);
 NTSTATUS VidMmStartLayout(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId,
                           ULONGLONG TableOffset, ULONGLONG TableLength, ULONG TableSegmentId);
-NTSTATUS VidMmStart(_Inout_ BC250_DEVICE* Device, ULONGLONG SegmentOffset, ULONGLONG SegmentLength, ULONG VramSegmentId);
 void VidMmStop(_Inout_ BC250_DEVICE* Device);
 BOOLEAN VidMmEncodePageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGK_BUILDPAGINGBUFFER_UPDATEPAGETABLE* Update,
                             ULONG Start, ULONG Count, _Out_ ULONGLONG* Physical,

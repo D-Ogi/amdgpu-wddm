@@ -7,7 +7,7 @@
 //
 //   <service key>\Parameters
 //     EnableGfx        REG_DWORD  1 = allow the GFX command. Needs EnableMmio, EnableVram, EnableGart, EnablePsp. Default 0.
-//     EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIb() may write the gfx ring (ADR 0008 stage C). Needs EnableGfx and a
+//     EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIbs() may write the gfx ring (ADR 0008 stage C). Needs EnableGfx and a
 //                                 bring-up that reached stage 8, i.e. EnableIh as well. Default 0.
 //     EnableVmidPool   REG_DWORD  0 = every WDDM job at VMID 1, a job of another root waits for the ring to drain
 //                                 (0.7.213.1). Absent or 1 = a VMID per page-table root from a pool (vmid_pool.h).
@@ -32,7 +32,7 @@
 // which is amdgpu's order. A second escape (BC250_ESCAPE_RUN_FENCE) emits fences on one ring: the smallest submission
 // that writes a value we can read and raises an end-of-pipe interrupt (experiment E12 part C). Its two newest modes are
 // ADR 0008 stage C: BC250_FENCE_MODE_IB submits the ring test as an indirect buffer the driver builds itself, and
-// BC250_FENCE_MODE_IB_AT submits the caller's, through the same GfxSubmitIb() that wddm.c uses.
+// BC250_FENCE_MODE_IB_AT submits the caller's, through the same GfxSubmitIbs() that wddm.c uses.
 // The driver does FINI by itself when the device stops, before the PSP unload and the GART restore.
 //
 // Registers only through g_MmioGfxAllow: what amdgpu itself read or wrote on unit A in these steps (E03 trace).
@@ -115,7 +115,7 @@ static const struct { const char* Name; BC250_GFX_STAGE_FUNCTION Run; } g_Stages
 #define BC250_FENCE_TIMEOUT_US 100000ul
 // ADR 0008 stage C. FenceRing() gives the fence escape slots 0..9, one per CP ring, so the submission path takes one
 // of the six the page has left (BC250_GFX_FENCE_SLOTS is 16). The poll budget is the `ib` escape verb's alone:
-// GfxSubmitIb() never waits, and wddm.c will hear about the fence from the interrupt.
+// GfxSubmitIbs() never waits, and wddm.c will hear about the fence from the interrupt.
 #define BC250_SUBMIT_FENCE_SLOT 10u
 #define BC250_SUBMIT_POLL_US 500000ul
 // M15.12 stage 1: how long GfxSoftRecover re-issues the wave kill while waiting for the newest sequence to retire.
@@ -165,7 +165,7 @@ typedef struct _BC250_GFX {
     BOOLEAN Dispatch;               // bc250_gfx_dispatch_setup has
     // volatile LONG, not ULONG: ADR 0008 stage D added a writer (GfxSubmitPaging) that runs at DISPATCH_LEVEL,
     // outside GartLock - review 23 MUST-FIX. Every increment goes through InterlockedIncrement now, so the
-    // PASSIVE_LEVEL/GartLock-serialized writers (GfxSubmitIb, GfxFenceEscape, SdmaCopyEscape) and the new
+    // PASSIVE_LEVEL/GartLock-serialized writers (GfxSubmitIbs, GfxFenceEscape, SdmaCopyEscape) and the new
     // DISPATCH_LEVEL one share the counter safely instead of racing a plain "++" across two IRQL domains.
     volatile LONG FenceSeq;         // last fence value emitted
     // Per BC250_FENCE_RING_*: the value a submission that timed out still owes its slot, 0 when none. The shim's
@@ -185,7 +185,7 @@ typedef struct _BC250_GFX {
     BOOLEAN HotSubmitLog;           // HotSubmitLog, read once at GfxStart; default off
     volatile LONG HotSubmitLinesSkipped;
     BOOLEAN IbPage;                 // bc250_gfx_ib_page_alloc has allocated
-    volatile LONG SubmitFailed;     // sticky: nothing goes to the ring through GfxSubmitIb again this device start
+    volatile LONG SubmitFailed;     // sticky: nothing goes to the ring through GfxSubmitIbs again this device start
     volatile LONG PipelineSamples;     // first 16 submissions only; no hot-path printf after that
     ULONG SubmitVmid;                  // last submitted VMID on GFX ring (under GfxRingLock); diagnostic VMID0 uses Vmid.LiveSeq[0]
     volatile LONG SubmitInFlight;   // latest outstanding sequence; CAS protects a newer producer from an old DPC
@@ -255,7 +255,7 @@ typedef struct _BC250_GFX {
     // ---- ADR 0008 stage D: node 1, the paging node on SDMA0 ---------------------------------
     BOOLEAN PagingGate;                   // EnablePagingNode, read once at GfxStart
     // GfxEscape's RUN arm has captured PagingRing/PagingDevicePtr. Read with no lock by
-    // GfxPagingBuild (PASSIVE_LEVEL, BuildPagingBuffer - under GfxPagingLock, this field's own
+    // the GfxPagingBuild* functions (PASSIVE_LEVEL, BuildPagingBuffer - under GfxPagingLock, this field's own
     // publish/clear stays under GartLock) and by the DISPATCH_LEVEL trio (GfxSubmitPaging/GfxPagingFenceArrived/
     // GfxPagingSubmitReady), the ih.c DpcAdev shape.
     struct bc250_mem PagingCopyStaging; // private VRAM page, retained across copy submissions
@@ -1093,7 +1093,7 @@ NTSTATUS GfxInitializeHardware(BC250_DEVICE* Device, BC250_ESCAPE_GFX* Report)
 // queue in wddm.c owns scheduler fences; this layer keeps a cumulative HW sequence.
 // VMID root changes still drain prior work because the flush is CPU MMIO.
 //
-// Nothing here waits for the GPU. GfxSubmitIb() returns as soon as the doorbell is rung; the completion is the
+// Nothing here waits for the GPU. GfxSubmitIbs() returns as soon as the doorbell is rung; the completion is the
 // end-of-pipe interrupt, which ih.c's DPC turns into a GfxFenceArrived() call.
 
 static BOOLEAN GfxSubmitArmed(_In_ const BC250_GFX* gfx)
@@ -1241,7 +1241,7 @@ void GfxRetireSignal(_Inout_ BC250_DEVICE* Device)
 //
 // The register path. Every MMIO access of the shim goes through adev->backend, and the backend checks the offset
 // against its sequence's table. SQ_CMD is in the GFX table only (gen_regs.py), so the kill runs the way every other
-// GFX operation runs (GfxSubmitIb): under GartLock, with the gfx sequence installed as the backend for the loop and
+// GFX operation runs (GfxSubmitIbs): under GartLock, with the gfx sequence installed as the backend for the loop and
 // put back after it. 0.7.216.16 issued the kill through whatever backend was installed, which is the GART
 // sequence: lab trial D1 (2026-10-07) logged "gart: register 0x08DEC refused (0xC0000022), sequence stopped" at
 // the first kill and 95 kills of which none reached the register. A kill counts only when the sequence has
@@ -1326,7 +1326,7 @@ static ULONG GfxSoftRecoverRing(_Inout_ BC250_DEVICE* Device, ULONG Vmid, BOOLEA
         GuardLog("gfx: soft recovery refused: vmid %lu is not an application VMID; nothing changed", Vmid);
         return BC250_HANG_VERDICT_VMID_GUARD;
     }
-    // GfxSubmitIb's preamble. GartLock, not GfxAccessAcquire: lifecycle writers hold GartLock while they change
+    // GfxSubmitIbs's preamble. GartLock, not GfxAccessAcquire: lifecycle writers hold GartLock while they change
     // Device->Gfx, and a GfxAccess holder may not take GartLock (the rule above GfxAccessAcquire).
     ExAcquireFastMutex(&Device->GartLock);
     gfx = (BC250_GFX*)Device->Gfx;
@@ -2040,7 +2040,7 @@ static BOOLEAN GfxFenceArrivedAccess(_Inout_ BC250_DEVICE* Device, ULONG Seq)
             // go idle together at least one of them ends the share; a second end finds BusySince 0 and adds nothing.
             if (InterlockedCompareExchange(&gfx->ComputeInFlight, 0, 0) == 0) DpmBusyEnd(&Device->Dpm);
             // KMD196: this CAS is the one place that turns "a job is in flight" into "none is", which is exactly
-            // the condition SubmitIbLocked refuses a foreign root on. Whoever observed the fence - the IH DPC,
+            // the condition SubmitIbsLocked refuses a foreign root on. Whoever observed the fence - the IH DPC,
             // the watchdog, a submit - the waiters are woken from here.
             GfxRetireSignal(Device);
         }
@@ -2139,7 +2139,7 @@ static NTSTATUS GfxVmidProbeRead(_In_ const BC250_DEVICE* Device, ULONG Offset, 
 }
 
 // Once per device start and before this driver writes the page-table base of any VMID in the pool: the first
-// SubmitIbLocked with the pool open is that point, because nothing else in this driver programs VMIDs 1 or 3..15
+// SubmitIbsLocked with the pool open is that point, because nothing else in this driver programs VMIDs 1 or 3..15
 // (VMID 0 is the GART aperture, programmed by bc250_gmc_gart_enable; VMID 2 is node 1's, programmed per paging
 // buffer). Reads only. A VMID in 3..15 that reads non-zero was programmed by something that is not this instance
 // of the driver (firmware, or an earlier start in the same boot), and it stays out of the pool. VMID 1 stays in:
@@ -2572,16 +2572,6 @@ NTSTATUS GfxSubmitIbs(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPh
     return status;
 }
 
-NTSTATUS GfxSubmitIb(_Inout_ BC250_DEVICE* Device, ULONG Vmid, ULONGLONG RootPhysical, ULONGLONG GpuAddress,
-                     ULONG SizeBytes, _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
-                     _Out_opt_ ULONG* VmidUsed)
-{
-    BC250_GFX_IB_DESC ib;
-    ib.GpuAddress = GpuAddress;
-    ib.SizeBytes = SizeBytes;
-    return GfxSubmitIbs(Device, Vmid, RootPhysical, &ib, 1u, Identity, Seq, VmidUsed);
-}
-
 // ---- WDDM node 2: the compute ring (docs/design/compute-node.md) ----
 //
 // The same contract as node 0's submission above, on compute_ring[1] and fence slot 11. What the two rings share,
@@ -2697,22 +2687,6 @@ BOOLEAN GfxComputeFenceArrived(_Inout_ BC250_DEVICE* Device, ULONG Seq)
     result = GfxComputeFenceArrivedAccess(Device, Seq);
     GfxAccessRelease(Device);
     return result;
-}
-
-// GfxFenceObserved for slot 11: the raw value, no side effects.
-BOOLEAN GfxComputeFenceObserved(_Inout_ BC250_DEVICE* Device, _Out_ ULONG* Value)
-{
-    BC250_GFX* gfx;
-    BOOLEAN observed;
-
-    *Value = 0;
-    if (GfxAccessAcquire(Device) == NULL) return FALSE;
-    gfx = (BC250_GFX*)Device->Gfx;
-    observed = gfx != NULL && gfx->ComputeAdev != NULL;
-    if (observed)
-        *Value = (ULONG)bc250_gfx_fence_read(gfx->ComputeAdev, BC250_COMPUTE_FENCE_SLOT);
-    GfxAccessRelease(Device);
-    return observed;
 }
 
 // GfxReopenAfterAbort for node 2: the final stage of a successful ResetEngine of node 2, under the WDDM Lock, with
@@ -2979,16 +2953,6 @@ NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysica
     return status;
 }
 
-NTSTATUS GfxSubmitCompute(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, ULONGLONG GpuAddress, ULONG SizeBytes,
-                          _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
-                          _Out_opt_ ULONG* VmidUsed)
-{
-    BC250_GFX_IB_DESC ib;
-    ib.GpuAddress = GpuAddress;
-    ib.SizeBytes = SizeBytes;
-    return GfxSubmitComputeIbs(Device, RootPhysical, &ib, 1u, Identity, Seq, VmidUsed);
-}
-
 // Who ran at Vmid, for the reports that read a fault latch (ih.c) or a timeout (wddm.c): the tenant now, and the
 // newest earlier tenant from the history. A latch names a VMID, not a job, and a latch read late can describe a
 // VMID that was recycled since. Any IRQL up to DISPATCH_LEVEL; values are copied under VmidLock and logged after.
@@ -3056,7 +3020,7 @@ static struct amdgpu_ring* FenceRing(_In_ struct amdgpu_device* Adev, ULONG Ring
 // the slot in GTT memory for the value. Whether an interrupt came with each is ih.c's to say (`ih state`).
 // BD-167: the fence/IB_AT escape takes the caller's Vmid and RootPhysical and submits an IB on a chosen ring; it
 // is a raw submit primitive with no release consumer and no bring-up caller, so it is compiled only into the lab
-// flavour. The shared submit machinery it calls (FenceRing, GfxSubmitIb, SubmitIbLocked) stays in every build.
+// flavour. The shared submit machinery it calls (FenceRing, GfxSubmitIbs, SubmitIbsLocked) stays in every build.
 #ifdef AMDGPU_WDDM_LAB_FLAVOUR
 void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Data)
 {
@@ -3075,7 +3039,7 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
     BOOLEAN dispatch = Data->Interrupt == BC250_FENCE_MODE_DISPATCH;
     BOOLEAN compute = Data->Ring >= BC250_FENCE_RING_COMPUTE0 && Data->Ring < BC250_FENCE_RING_COMPUTE0 + 8;
     BOOLEAN ib = Data->Interrupt == BC250_FENCE_MODE_IB;            // the driver's own ring-test IB, VMID 0
-    BOOLEAN ibAt = Data->Interrupt == BC250_FENCE_MODE_IB_AT;       // the caller's IB, through GfxSubmitIb
+    BOOLEAN ibAt = Data->Interrupt == BC250_FENCE_MODE_IB_AT;       // the caller's IB, through GfxSubmitIbs
     ULONG slot = sdma ? 2 + (Data->Ring - BC250_FENCE_RING_SDMA0) : Data->Ring;     // SDMA slots 0 and 1 are the ring tests'
     // Acquired and released under the same "if (sdma0)" each time (two call sites below), so the two are always
     // paired at run time; the initializer is only to satisfy /W4's flow analysis, which does not correlate two
@@ -3199,7 +3163,7 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
         {
             // Stage C step C3: the ring test as an indirect buffer, at VMID 0, straight through the shim - the same
             // alloc, emit, commit and poll the modes above use, with one PACKET3_INDIRECT_BUFFER in front of the
-            // fence. None of GfxSubmitIb's policy is involved, so this runs before EnableGpuSubmit is ever opened and
+            // fence. None of GfxSubmitIbs's policy is involved, so this runs before EnableGpuSubmit is ever opened and
             // before stage 8: what it asks is only whether the CP fetches a buffer it was pointed at.
             ULONG seq = (ULONG)InterlockedIncrement(&gfx->FenceSeq);
             u64 address = bc250_gfx_fence_addr(adev, slot);
@@ -3241,10 +3205,10 @@ void GfxFenceEscape(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_ESCAPE_FENCE* Da
         }
         if (NT_SUCCESS(status) && ibAt)
         {
-            // Steps C4 and C6: the caller's buffer through the path wddm.c will use, with GfxSubmitIb's policy in
+            // Steps C4 and C6: the caller's buffer through the path wddm.c will use, with GfxSubmitIbs's policy in
             // full - the gate, stage 8, the VMID root and exclusive diagnostic rule - and then a bounded wait, which is
             // the one thing a DDI must not do. The lock and the sequence are already ours, so the inner call is the
-            // one that runs; GfxSubmitIb itself would deadlock on GartLock here.
+            // one that runs; GfxSubmitIbs itself would deadlock on GartLock here.
             ULONG seq = 0;
             BC250_GFX_IB_DESC ibDesc;
             ibDesc.GpuAddress = Data->IbAddress;
@@ -3771,25 +3735,6 @@ Done:
 // PASSIVE_LEVEL builder emits into OS-owned per-buffer nonpaged private records.
 // DISPATCH_LEVEL submit validates those records, then copies selected words into
 // the live SDMA ring. No command storage is shared across OS DMA buffers.
-
-static BOOLEAN GfxPagingNodeGateAccess(_In_ const BC250_DEVICE* Device)
-{
-    const BC250_GFX* gfx = (const BC250_GFX*)Device->Gfx;
-
-    return gfx != NULL && gfx->PagingGate;
-}
-
-BOOLEAN GfxPagingNodeGate(_In_ const BC250_DEVICE* Device)
-{
-    BOOLEAN result;
-    if (GfxAccessAcquire(Device) == NULL)
-    {
-        return FALSE;
-    }
-    result = GfxPagingNodeGateAccess(Device);
-    GfxAccessRelease(Device);
-    return result;
-}
 
 static BOOLEAN GfxPagingSubmitReadyAccess(_In_ const BC250_DEVICE* Device)
 {
@@ -4878,14 +4823,6 @@ NTSTATUS GfxPagingBuildVirtualCopyPage(BC250_DEVICE* Device, ULONGLONG Root,
         Buffer,Offset,Free,Written,Slice);
 }
 
-NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOINT* Source,
-    const BC250_PAGING_ENDPOINT* Destination, ULONGLONG Progress, ULONG Bytes,
-    PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice)
-{
-    return GfxPagingBuildCopyPageEx(Device,Source,Destination,Progress,Bytes,FALSE,
-        Buffer,Offset,Free,Written,Slice);
-}
-
 // Build in OS-owned aperture DMA memory. CSA is outside the executable IB.
 // A192-byte minimum span pays for the worst34DWORD root/TLB/IB ring expansion,
 // so the existing whole-DMA ring budget also bounds mixed native/direct work.
@@ -5058,57 +4995,6 @@ NTSTATUS GfxPagingBuildAperture(BC250_DEVICE* Device, const BC250_PAGING_APERTUR
     } else if (result==BC250_SDMA_PAGING_INSUFFICIENT) status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
 Done:
     ExReleasePushLockShared(&Device->GfxPagingLock);KeLeaveCriticalRegion();
-    return status;
-}
-
-// PASSIVE_LEVEL. Resolve each page independently and emit into this call's
-// dxgkrnl-owned private payload. The caller copies emitted bytes to pDmaBuffer.
-// No global command shadow. The device lock protects pointer lookup and engine use.
-NTSTATUS GfxPagingBuild(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, BOOLEAN Fill, ULONGLONG SrcVa,
-                        ULONGLONG DstVa, ULONGLONG Bytes, ULONG FillPattern, _Inout_ PVOID DmaBuffer,
-                        ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONG StartByte,
-                        _Out_ ULONG* DwordsWritten, _Out_ ULONG* NextByte,
-                        _Out_ BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
-{
-    BC250_GFX* gfx;
-    BC250_PAGING_STREAM stream;
-    unsigned int budget, written = 0, next = StartByte;
-    u32* payload;
-    int result;
-    NTSTATUS status = STATUS_SUCCESS;
-    *DwordsWritten = 0; *NextByte = StartByte; *Unsupported = BC250PagingSupported;
-    if (DmaBuffer == NULL || Bytes == 0 || Bytes > 0xFFFFFFFFu || StartByte > Bytes)
-        return STATUS_INVALID_PARAMETER;
-    KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&Device->GfxPagingLock);
-    gfx = (BC250_GFX*)Device->Gfx;
-    if (gfx == NULL) { status = STATUS_INVALID_PARAMETER; goto Done; }
-    if (!gfx->PagingReady || gfx->PagingDevicePtr == NULL) { *Unsupported = BC250PagingNotReady; goto Done; }
-    if (RootPhysical == 0) { *Unsupported = BC250PagingNoRoot; goto Done; }
-    if ((DmaBufferOffset & 3u) != 0 || DmaBufferOffset > BC250_GFX_PAGING_BUFFER_BYTES) {
-        status = STATUS_INVALID_PARAMETER; goto Done;
-    }
-    // The 64KiB OS command buffer is larger than the live SDMA reservation. Bound
-    // accumulated packets too, reserving fence and amdgpu_ring_alloc alignment.
-    budget = PagingStreamCapacity(DmaBufferFree,DmaBufferOffset,BC250_GFX_PAGING_BUFFER_BYTES,
-                                  gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
-                                  bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
-    payload = (u32*)DmaBuffer; // this call's dxgkrnl-owned private payload
-    stream.Device=Device; stream.Gfx=gfx; stream.Root=RootPhysical;
-    stream.CommandOffset=DmaBufferOffset; stream.Payload=payload;
-    stream.Fill=Fill; stream.Pattern=FillPattern;stream.StagingMc=0; stream.Unsupported=BC250PagingSupported;
-    result=PagingStreamBuild(&stream,PagingResolve,PagingEmit,Fill,SrcVa,DstVa,(unsigned)Bytes,
-                            StartByte,payload,budget,&written,&next);
-    if (result==PagingStreamAddress) { *Unsupported=stream.Unsupported; goto Done; }
-    if (result==PagingStreamInvalid) { status=STATUS_INVALID_PARAMETER; goto Done; }
-    // Publish only complete packets. On translation/emit failure no part of this
-    // batch is exposed to dxgkrnl. Earlier submitted batches need fault handling.
-    // Packet bytes already reside in this DMA buffer's private payload.
-    *DwordsWritten=written; *NextByte=next;
-    if (result==PagingStreamMore) status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
-Done:
-    ExReleasePushLockShared(&Device->GfxPagingLock);
-    KeLeaveCriticalRegion();
     return status;
 }
 
@@ -5475,7 +5361,7 @@ static NTSTATUS GfxSubmitPagingAccess(_Inout_ BC250_DEVICE* Device, const void* 
     }
 
     // InterlockedIncrement, not "++": review 23 MUST-FIX. This runs at DISPATCH_LEVEL, outside GartLock, sharing
-    // gfx->FenceSeq with GfxSubmitIb/GfxFenceEscape/SdmaCopyEscape, which only ever ran serialized by GartLock
+    // gfx->FenceSeq with GfxSubmitIbs/GfxFenceEscape/SdmaCopyEscape, which only ever ran serialized by GartLock
     // before this path existed - a plain "++" here could race one of those on another CPU and tear the counter.
     seq = (ULONG)InterlockedIncrement(&gfx->FenceSeq);
     if (seq == 0) seq = (ULONG)InterlockedIncrement(&gfx->FenceSeq);
@@ -5885,7 +5771,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     gfx->Sequence.PassesFault = GfxPassesFault;
     // ADR 0008 stage C. Read once here and never again, like every other gate: a submission path that could be opened
     // while the device runs would be a path nobody had decided to open.
-    //   EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIb may write the gfx ring. Needs EnableGfx and EnableIh (stage 8).
+    //   EnableGpuSubmit  REG_DWORD  1 = GfxSubmitIbs may write the gfx ring. Needs EnableGfx and EnableIh (stage 8).
     gfx->SubmitGate = (GuardReadSetting(L"EnableGpuSubmit", 0) == 1);
     // ADR 0008 stage D. Read once, like every other gate: node 1's existence for
     // this device start is decided here and nowhere else.
@@ -5893,7 +5779,7 @@ NTSTATUS GfxStart(_Inout_ BC250_DEVICE* Device)
     //                                 Needs EnableGpuSubmit's own preconditions (EnableGfx, EnableIh at stage 8).
     gfx->PagingCpuBootstrap = TRUE;
     gfx->PagingGate = (GuardReadSetting(L"EnablePagingNode", 0) == 1);
-    //   HotSubmitLog  REG_DWORD  1 = the three per-submit lines of SubmitIbLocked reach the log ring. Default 0:
+    //   HotSubmitLog  REG_DWORD  1 = the three per-submit lines of SubmitIbsLocked reach the log ring. Default 0:
     //                            they wrote 3871 lines a second and 75 % of the ring was overwritten unread (D5).
     gfx->HotSubmitLog = (GuardReadSetting(L"HotSubmitLog", 0) == 1);
     gfx->HotSubmitLinesSkipped = 0;

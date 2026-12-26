@@ -30,7 +30,7 @@
 //   CpuLab            1 admits BC250_CPU_MAX_MHZ_LAB with an undervolt in force (the lab's own bound)
 //   CpuMaxMHz         the stored clock limit, absent for none. The overclock tier of this start (oc_tier.c)
 //                     admits up to 3900 MHz (air) or 4100 MHz (liquid), with the undervolt
-//                     bc250_oc_cpu_min_uv_steps asks for (bc250_cpu_settings_check_tier)
+//                     bc250_oc_cpu_min_uv_steps asks for (bc250_cpu_settings_check_ex)
 //   CpuUvSteps        the stored undervolt, in curve-scale steps
 //   CpuTempC          the stored temperature cap; absent, a start applies BC250_CPU_TEMP_DEFAULT_C (87 C)
 //   CpuTrialMs        the default trial window of a SET
@@ -216,7 +216,7 @@ static BOOLEAN CpuAdapterDown(BC250_DEVICE* Device)
 // One message of an open sequence (the caller holds SmuCpuBegin). Everything the support report wants about it is
 // recorded, including a refusal: "what did the driver last send and what came back" is the first question of every
 // report about this surface.
-// AllowHot is passed on to the owner (smu.h): TRUE for every getter, for a step bc250_cpu_plan marked cools,
+// AllowHot is passed on to the owner (smu.h): TRUE for every getter, for a step bc250_cpu_plan_ex marked cools,
 // and for every restore, so the part can always be brought back to the settings it is known to run at.
 // Joint (0.7.216.7) marks a message of the joint power arm's own change: it goes through SmuCpuJointMessage, which
 // lifts the busy gate for the clock limit and the voltage readback alone and refuses every other message.
@@ -674,7 +674,7 @@ static void CpuSample(BC250_DEVICE* Device, const struct bc250_cpu_settings* Tar
 //
 // Restore (0.7.211) marks the way back: every step then passes the hot gate, and the owner sends it even when
 // the part's temperature cannot be read, because a trial left in the chip with nothing watching it is the worse
-// of the two states. An ordinary request passes the gate only for the steps bc250_cpu_plan marked cools.
+// of the two states. An ordinary request passes the gate only for the steps bc250_cpu_plan_ex marked cools.
 //
 // The voltage is also read between the steps whenever a step that lowers it is followed by one that raises it
 // (the undervolt before a lab clock): the reading that matters there is the one taken BEFORE the clock goes up.
@@ -818,7 +818,7 @@ static NTSTATUS CpuApply(BC250_DEVICE* Device, const struct bc250_cpu_settings* 
 // The way back to a named state (0.7.211). *Before is what the caller wants back - the state before a trial, or
 // nothing given at all for a reset - and bc250_cpu_restore_target names every control this driver has sent, out
 // of *Before, the recorded baseline or the firmware's own default. Without that step a target that gives nothing
-// inherits what is applied (bc250_cpu_plan), the plan is empty, and the chip keeps the trial while the log says
+// inherits what is applied (bc250_cpu_plan_ex), the plan is empty, and the chip keeps the trial while the log says
 // it came back: that was the defect of 0.7.210, and it is the reason this function exists.
 static NTSTATUS CpuRestoreTo(BC250_DEVICE* Device, const struct bc250_cpu_settings* Before, const char* Why)
 {
@@ -964,7 +964,7 @@ static void CpuJointService(BC250_DEVICE* Device)
         RtlZeroMemory(&to, sizeof(to));
         to.max_given = 1;
         to.max_mhz = want;
-        // A lower limit cools and passes the hot gate (bc250_cpu_plan marks it); a step back up waits for a cool part.
+        // A lower limit cools and passes the hot gate (bc250_cpu_plan_ex marks it); a step back up waits for a cool part.
         status = CpuApplyEx(Device, &to, applied && want > applied ? "the joint arm's step up" : "the joint arm's cap",
                             NULL, FALSE, TRUE);
         if (s->Applied.max_given && s->Applied.max_mhz == want) {

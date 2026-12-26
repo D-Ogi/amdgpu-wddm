@@ -54,15 +54,15 @@ Image/sharing/lifecycle and the ADR performance comparison still require measure
 
 `input-layout.cpp` consumes actual WDK `D3D10DDIARG_CREATEELEMENTLAYOUT` entries, preserving their input register numbers, binding slots, resolved offsets and instance divisors (including zero). Binding storage is compacted without renumbering slots. Conflicting per-slot rates/divisors, duplicate registers, invalid bounds/formats and offsets that cannot fit DXVK's packed representation are rejected transactionally. The engine supplies vertex-format lookup/support information. There is no duplicate DXGI format table.
 
-`input-layout-dxvk.h` produces actual `DxvkVertexAttribute` and `DxvkVertexBinding` arrays for the engine. WDK and DXVK headers live in separate translation units: including both exposed conflicting extern-C KMT declarations from DXVK's `util_gdi.h`. The internal data header uses Vulkan types only. This is a compiled adapter component, not a complete or versioned cross-DLL ABI. It is not yet wired into a runtime-loaded DDI table.
+`engine-input-layout.cpp` passes the translated arrays to `CreateInputLayout` of the engine. WDK and DXVK headers live in separate translation units: including both exposed conflicting extern-C KMT declarations from DXVK's `util_gdi.h`. The internal data header uses Vulkan types only.
 
 ```powershell
 & .\bc250-win\tools\build\test-umd-input-layout.ps1 -DxvkSource .\scratch\m14\dxvk
 ```
 
-Checked against DXVK `52fe923ca1496c8e44789b613fab8611dfcb5c4a` and WDK 10.0.26100.0 with MSVC C++20, with `/W4 /WX` for project code (`/external:W0` for upstream/WDK headers). The test passes the translated data across separate WDK and DXVK units. It covers sparse slot31/register17, instance divisor zero, conflicting bindings, overflow/alignment/packing bounds and preservation of output after failure. No GPU operation is exercised by this test.
+The build of the D3D11 shell runs this test with `/W4 /WX` against its own `-DxvkSource` (`tools/build/build-umd-dxvk.ps1`). The test calls the entry of the driver with a stand-in for the engine and compares each field that the engine receives. A separate unit compares the limits with the DXVK headers. It covers sparse slot31/register17, instance divisor zero, conflicting bindings, overflow/alignment/packing bounds and preservation of output after failure. No GPU operation is exercised by this test.
 
-PROVENANCE: DXVK (github.com/doitsujin/dxvk), zlib. Its existing vertex attribute/binding types are included from the external source checkout, not copied into this repository.
+PROVENANCE: DXVK (github.com/doitsujin/dxvk), zlib. Its vertex limits (`MaxNumVertexAttributes`, `MaxNumVertexBindings`) are read from the external source checkout, not copied into this repository.
 
 ## Hosted runtime bridge
 

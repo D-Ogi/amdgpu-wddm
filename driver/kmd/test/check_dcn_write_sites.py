@@ -1,6 +1,6 @@
 # Copyright (c) 2026 D-Ogi
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-"""BD-090: every register that a call of MmioDcnWrite or MmioDcnWriteEx names is on the list that function admits.
+"""BD-090: every register that a call of MmioDcnWriteEx names is on the list that function admits.
 
 MmioDcnWriteEx (mmio.c) admits g_MmioDcnWriteAllow, the flip registers of M87, and in the lab flavour also
 g_MmioDcnLabWriteAllow. It refuses any other offset with STATUS_ACCESS_DENIED, at run time, on the lab. The host suites'
@@ -10,9 +10,8 @@ firmware-surface restore of the 31 line then failed, and the PnP stop handed Win
 This reads the call sites in the KMD sources and the two lists in regs.generated.h, resolves each file's own #define
 aliases, and refuses a site whose register is on neither list, or on the lab list outside an
 #if defined(AMDGPU_WDDM_LAB_FLAVOUR) block. It also refuses a site whose register argument it cannot resolve to a
-name, except the escape's pass-through in mmio.c. A read-modify-write wrapper (WRAPPERS) is a write site of the register
-it names, and its own write of its parameter is a pass-through. Before the scan, fixed snippets are the positive and
-the negative controls.
+name. A read-modify-write wrapper (WRAPPERS) is a write site of the register it names, and its own write of its
+parameter is a pass-through. Before the scan, fixed snippets are the positive and the negative controls.
 """
 from pathlib import Path
 import argparse
@@ -21,10 +20,10 @@ import sys
 
 # dcn_cursor.c's CursorUpdate reads a cursor register and writes it back through MmioDcnWriteEx.
 WRAPPERS = ('CursorUpdate',)
-CALL = re.compile(r'\b(?:MmioDcnWrite(?:Ex)?|' + '|'.join(WRAPPERS) + r')\s*\(\s*(\w+)\s*,\s*([^,()]+?)\s*,')
+CALL = re.compile(r'\b(?:MmioDcnWriteEx|' + '|'.join(WRAPPERS) + r')\s*\(\s*(\w+)\s*,\s*([^,()]+?)\s*,')
 ALIAS = re.compile(r'^\s*#\s*define\s+(\w+)\s+(BC250_REG_DMU_\w+)\s*$', re.M)
 LAB = 'AMDGPU_WDDM_LAB_FLAVOUR'
-PASS_THROUGH = {('mmio.c', 'Offset'), ('dcn_cursor.c', 'Offset')}
+PASS_THROUGH = {('dcn_cursor.c', 'Offset')}
 
 
 def strip_comments(text):

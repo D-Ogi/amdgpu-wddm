@@ -258,15 +258,7 @@ Check ($freeze -gt 0 -and $guard -gt $freeze -and $compare -gt $guard) 'the free
 Check ($installText -match "(?m)^function Test-DriverSetRank\(\`$InstallState\) \{\r?\n\s+if \(\`$legacyRollback -or -not \`$script:Device -or \`$action\.action -notin @\('install', 'upgrade', 'repair', 'resume'\)\) \{ return \`$null \}") 'only a run that installs checks the rank, and a rollback removes the other ranks itself'
 Check ($installText -match "\(Get-DriverSetAction \`$receipt \`$sha \(\[string\]\(Get-BootIdentity\)\.boot_id\)\) -ne 'stage'\) \{ return \`$null \}") 'a driver set that is staged already is left to the binding check after the restart'
 
-'pnputil outcomes: only what the exit code establishes'
-$o = Get-DriverPackageOutcome 3010
-Check ($o.ok -and $o.deferred -and ($o.text -eq 'pnputil exit 3010: completed, a system restart is required')) "3010: $($o.text)"
-$o = Get-DriverPackageOutcome 0
-Check ($o.ok -and -not $o.deferred -and ($o.text -eq 'pnputil exit 0: completed')) "0: $($o.text)"
-$o = Get-DriverPackageOutcome 259
-Check ($o.ok -and -not $o.deferred -and ($o.text -eq 'pnputil exit 259: no device change reported')) "259: $($o.text)"
-Check (-not (Get-DriverPackageOutcome 5).ok) 'any other exit code fails'
-Check (@(3010, 0, 259 | ForEach-Object { (Get-DriverPackageOutcome $_).PSObject.Properties.Name } | Where-Object { $_ -notin @('ok', 'deferred', 'text') }).Count -eq 0) 'no outcome claims what the device did (no in-place field)'
+'the BD-059 session marker'
 Check (-not (Get-Command Test-StaleInteropMarker -ErrorAction SilentlyContinue)) 'the BD-059 session marker stays under KMD ownership: no installer function judges or removes it'
 
 'install inputs across the argument-free continuation (the RunOnce continuation passes no install inputs)'

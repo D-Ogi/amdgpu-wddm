@@ -57,7 +57,7 @@ afford. `DXGKDDI_SETVIDPNSOURCEADDRESS` is annotated `_IRQL_requires_min_(PASSIV
 itself - so a busy-wait there would stall the very DPC that is supposed to report the flip's completion
 (section 5). `Bc250WddmSetVidPnSourceAddress` (`wddm.c:2476-2528`) calls `DcnFlipSourceAddress` only when the
 address actually changed (`InterlockedExchange64` on `wddm->PrimaryAddress`, unconditionally on IRQL, since
-`MmioDcnRead`/`MmioDcnWrite` take no lock of their own - `mmio.c` - and are legal at any level reachable here).
+`MmioDcnRead`/`MmioDcnWriteEx` take no lock of their own - `mmio.c` - and are legal at any level reachable here).
 `WddmVSyncArm(device, TRUE)` - which does take a spin lock and, with the gate closed, calls `KeSetTimerEx` -
 is skipped above `DISPATCH_LEVEL` exactly as it already was before this change (`wddm.c:2526`, `high` computed
 at `wddm.c:2489`), counted separately (`FlipsAboveDispatch`) so the assumption that `SetVidPnSourceVisibility`
@@ -71,7 +71,7 @@ unconditionally, next to `IhInterrupt`, and ORs the two booleans for its own ret
 no-op (`FALSE`, nothing read) unless both `Device->VidPnFlipEnabled` and `Device->DcnVsyncArmed` are true - the
 second flag is what `WddmVSyncArm`'s hardware branch (`wddm.c:851-864`) sets, under `wddm->Lock`, exactly the
 way the software path already sets `wddm->VSyncArmed`. What makes the RMW itself legal at DIRQL is that
-`MmioDcnRead`/`MmioDcnWrite` (`mmio.c`) take no lock at all - a binary search over a static allow-list plus a
+`MmioDcnRead`/`MmioDcnWriteEx` (`mmio.c`) take no lock at all - a binary search over a static allow-list plus a
 volatile access to mapped BAR5 - so this needed none of the generic IH ring's single-consumer, DPC-only
 machinery (`ih.c`) to stay valid. The ack ORs `VUPDATE_NO_LOCK_EVENT_CLEAR` into the value just read
 (`dcn.c:572-573`), so `VUPDATE_NO_LOCK_INT_EN` and every other field of `OTG0_OTG_GLOBAL_SYNC_STATUS` go back
