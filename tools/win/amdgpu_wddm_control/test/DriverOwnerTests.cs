@@ -44,7 +44,7 @@ static partial class UnitTests
         Check(!unknown.AllowsChange && unknown.Notice == Strings.T("drv.owner.unknown"), "driver owner: a failed reading: no change, with the reason");
         Check(foreign.RepairNotice(false) == foreign.Notice && foreign.RepairNotice(true) == null && ours.RepairNotice(false) == null, "driver owner: our installation that stopped in the middle stays repairable");
         var odd = DriverOwner.Decide(null, "oem12.inf", "x.inf", "A\u202Eb\r\nc" + new string('d', 200), "x");
-        Check(odd.Notice.Contains("Abcddd") && odd.Notice.Contains("...") && odd.Notice.Length < 180, "driver owner: the provider is one short line: " + odd.Notice);
+        Check(odd.Provider.StartsWith("Abcddd") && odd.Provider.EndsWith("...") && odd.Provider.Length == 100 && odd.Notice == Strings.T("drv.owner.foreign", odd.Provider), "driver owner: the provider is one short line: " + odd.Notice);
         const string Cat = "\U0001F408";
         foreach (var x in new[] {
             new[] { "line breaks", "a\u2028b\u2029c\u0085d\r\n\te", "abcde" }, new[] { "direction", "a\u202Eb\u2066c\u200Fd", "abcd" },
@@ -84,6 +84,14 @@ static partial class UnitTests
         {
             Strings.Language = lang;
             Check(foreign.Notice.Contains("Other Program"), "driver owner: " + lang + " names the provider");
+            // The driver can also be the one of AMD. So the sentence with the provider does not speak of a virus, only the one about
+            // copies of Nagi does, and the last sentence names our releases, which the button below opens.
+            foreach (var p in new[] { "Other Program", "Advanced Micro Devices, Inc." })
+            {
+                var parts = DriverOwner.Decide(null, "oem13.inf", "u0400000.inf", p, "amdkmdag").Notice.Replace(p, "PROVIDER").Split(new[] { ". ", "\u3002" }, StringSplitOptions.RemoveEmptyEntries);
+                Func<string, bool> virus = text => Regex.IsMatch(text, "virus|wirus|v\u00EDrus|\u30A6\u30A4\u30EB\u30B9|\uBC14\uC774\uB7EC\uC2A4");
+                Check(parts.Length == 3 && parts[0].Contains("PROVIDER") && !virus(parts[0]) && virus(parts[1]) && parts[1].Contains("Nagi") && parts[2].Contains("Nagi") && !virus(parts[2]), "driver owner: " + lang + " warns about copies of Nagi, not about the driver of " + p);
+            }
             foreach (var x in PlainWords.Findings(new[] { foreign.Notice, unknown.Notice, Strings.T("upd.self.refused-driver-owner"), Strings.T("plan.scope.shared") }))
                 Check(false, "G-NOINT: " + lang + " driver owner: " + x);
         }

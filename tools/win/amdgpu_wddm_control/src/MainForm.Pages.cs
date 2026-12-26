@@ -289,7 +289,7 @@ namespace AmdgpuWddmControl
             var updInstalled = UpdateInstalled;
             // A driver of another program gets no update from here: the update would replace it (DriverOwner.cs).
             string owner = _inv.Owner.Notice;
-            upd.Add(Ui.Label(owner ?? UpdateCheck.CardText(_upd, updInstalled, running), null, null, upd.Inner));
+            upd.Add(Ui.Label(owner ?? UpdateCheck.CardText(_upd, updInstalled, running), null, _inv.Owner.State == DriverOwnerState.Foreign ? Theme.Warn : (Color?)null, upd.Inner));
             // A driver update that is waiting for its start, or one that went back by itself (the start-confirm task).
             var txn = _smoke ? null : SelfUpdate.TransactionMessageHere();
             if (txn != null) upd.Add(Ui.Label(Strings.T(txn), null, txn == "upd.self.txn-pending" ? (Color?)null : Theme.Warn, upd.Inner));

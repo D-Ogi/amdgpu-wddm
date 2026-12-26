@@ -57,7 +57,7 @@ drv.installed|mt|15ffa882|インストール済み: {0}
 drv.installed.pending|mt|65d41410|インストール済み: {0}、Windows の再起動待ちです。
 drv.installed.none|mt|f9cee8f4|インストール済みのバージョン: 不明です。
 drv.installed.stopped|mt|58f52a20|前回のインストールは完了前に停止しました。
-drv.owner.foreign|mt|8583496e|このドライバーは別のプログラム ({0}) に付属しています。更新はそのプログラムで行ってください。
+drv.owner.foreign|mt|764d72bd|このドライバーは Nagi の公式リリースではありません (提供元: {0})。Nagi の非公式コピーには、ウイルスが含まれている可能性があります。Nagi の公式リリースだけを使用してください。
 drv.owner.unknown|mt|f1161b91|グラフィックス カードがどのプログラムのドライバーを使用しているかを読み取れませんでした。そのため、現在は更新も修復も提供していません。Windows を再起動して、もう一度ここを確認してください。
 drv.verify.ok|mt|af4213e7|検証: 検証済み。
 drv.verify.failed|mt|d9c038fd|検証: 未検証 (確認に失敗しました)。

@@ -59,7 +59,7 @@ drv.installed|rev|15ffa882|Zainstalowana: {0}
 drv.installed.pending|rev|65d41410|Zainstalowana: {0}, czeka na ponowne uruchomienie systemu Windows.
 drv.installed.none|rev|f9cee8f4|Zainstalowana wersja: nieznana.
 drv.installed.stopped|rev|58f52a20|Ostatnia instalacja zatrzymała się przed ukończeniem.
-drv.owner.foreign|mt|8583496e|Ten sterownik pochodzi z innego programu ({0}). Zaktualizuj go tam.
+drv.owner.foreign|mt|764d72bd|Ten sterownik nie jest oficjalnym wydaniem Nagi (dostawca: {0}). Nieoficjalne kopie Nagi mogą zawierać wirusa. Używaj tylko oficjalnych wydań Nagi.
 drv.owner.unknown|mt|f1161b91|Aplikacja nie odczytała, czyjego sterownika używa karta graficzna. Dlatego nie proponuje teraz aktualizacji ani naprawy. Uruchom ponownie Windows i sprawdź tutaj jeszcze raz.
 drv.verify.ok|rev|af4213e7|Sprawdzenie: zaliczone.
 drv.verify.failed|rev|d9c038fd|Sprawdzenie: niezaliczone (jedno ze sprawdzeń się nie udało).

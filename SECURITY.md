@@ -13,6 +13,7 @@ A GPU driver runs in the Windows kernel. The BC-250 community has already seen f
 ## What users should do
 
 - Build from source, or verify the signature and checksums before installing anything.
+- Install the driver only from the releases of this repository. This project does not verify a driver build that another program, loader or site carries, also when it comes from this source code. Such a build can contain malware.
 - Never disable driver signature enforcement or enable Windows Test Mode for a binary whose source you cannot inspect. Preview releases are catalog-signed and run with UEFI Secure Boot on and Windows Test Mode off via Microsoft Custom Kernel Signers (CKS). Full Windows 11 25H2 HLK verification proceeds toward Microsoft WHQL signing.
 - Treat any "BC-250 Windows driver" executable from chats, file hosts or video descriptions as hostile.
 

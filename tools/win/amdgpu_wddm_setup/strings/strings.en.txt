@@ -111,7 +111,7 @@ check.lab-install.forced|src|-|This PC has a development installation of the dri
 check.state.ok|src|-|An earlier installation of Nagi was found.
 check.existing.no-state|src|-|The driver is installed without setup's records. Setup adopts it and rebuilds its records.
 check.driver-owner.ok|src|-|No driver of another program is in use on the graphics chip.
-check.driver-owner.foreign|src|-|The graphics chip uses a driver that another program installed. Setup replaces it with the driver in this package. To keep the other driver, close setup.
+check.driver-owner.foreign|src|-|The graphics chip uses a driver that is not an official Nagi release. Unofficial copies of Nagi can contain a virus. Setup replaces this driver with the driver in this package. To cancel, close setup.
 check.driver-owner.changed|src|-|After this installation was started, another program installed its own driver for the graphics chip. Setup stopped before it replaced that driver. To replace it, close setup and start setup again.
 check.driver-owner.unknown|src|-|Setup could not read whose driver the graphics chip uses now. Restart the PC, then start setup again.
 check.driver-rank.ok|src|-|Windows can change the graphics chip to the driver in this package.

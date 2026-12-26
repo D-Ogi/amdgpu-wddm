@@ -110,7 +110,7 @@ The branch and the commit of each file of a release are in `tools/release/releas
 
 ### Community ports and benchmarks
 
-These independent community projects use or measure Nagi (`amdgpu-wddm`). They are not affiliated with or released by D-Ogi.
+These independent community projects use or measure Nagi (`amdgpu-wddm`). They are not affiliated with or released by D-Ogi, and this project does not verify their code or their builds. Install the driver only from the [releases of this repository](https://github.com/D-Ogi/amdgpu-wddm/releases/latest) (`SECURITY.md`).
 
 | Project | What it does |
 |---|---|
