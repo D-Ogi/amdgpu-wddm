@@ -5,8 +5,11 @@
 #  -Mutation no-mark         the values go to the disk without the pending mark before them.
 #  -Mutation errors-ignored  a refused value does not stop the store, so the mark goes away over half a curve.
 #  -Mutation mark-blessed    a later confirmation of the start takes away the mark that a failed store left.
+#  -Mutation keep-first      the trial ends before the disk has answered.
+#  -Mutation not-read-back   after an error the state does not say what the next start will run.
+#  -Mutation any-adapter     the RESET of an adapter that is not the board deletes the board's curve.
 #  -Source <file>            another dpm.c, to run the test against an earlier revision.
-param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-curve-store",[ValidateSet('','no-mark','errors-ignored','mark-blessed')][string]$Mutation='',[string]$Source='')
+param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),[string]$Out="$Root\scratch\build\dpm-curve-store",[ValidateSet('','no-mark','errors-ignored','mark-blessed','keep-first','not-read-back','any-adapter')][string]$Mutation='',[string]$Source='')
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 if(!$Source){$Source="$repo\driver\kmd\dpm.c"}
@@ -22,7 +25,10 @@ function Use-Mutation([string]$Text,[string]$Name,[string]$Live,[string]$Broken)
 }
 $store=Use-Mutation $store 'no-mark' 'NTSTATUS status = GuardStoreSetting(Pending, Mark);' 'NTSTATUS status = STATUS_SUCCESS; (void)Mark;'
 $store=Use-Mutation $store 'errors-ignored' 'i < Count && NT_SUCCESS(status); i++' 'i < Count; i++'
-$dpm=Use-Mutation $dpm 'mark-blessed' '    S->CurvePending = FALSE;        // a mark that a failed store left must stay' '    // a mark that a failed store left must stay'
+$dpm=Use-Mutation $dpm 'mark-blessed' "    S->CurvePending = FALSE;`n    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;" '    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;'
+$dpm=Use-Mutation $dpm 'keep-first' 'bc250_dpm_curve_kept(&S->Curve, NT_SUCCESS(status));' 'bc250_dpm_curve_kept(&S->Curve, 1);'
+$dpm=Use-Mutation $dpm 'not-read-back' '    S->Curve.stored = next;' '    if (NT_SUCCESS(status)) S->Curve.stored = next;'
+$dpm=Use-Mutation $dpm 'any-adapter' 'else if (!Device->Smu.BoardAllowed) status = STATUS_NOT_SUPPORTED;' ''
 [IO.File]::WriteAllText((Join-Path $Out 'marked_store.h'),$store)
 
 function Get-Part([string]$Start,[string]$End){
@@ -36,7 +42,7 @@ $parts+=Get-Part 'static const PCWSTR g_CurveSetting[BC250_CURVE_POINTS] = {' "`
 $parts+=foreach($f in 'static BOOLEAN QueryPresent(PCWSTR Name','static NTSTATUS StoreLogged(PCWSTR Name','static NTSTATUS DeleteLogged(PCWSTR Name',
                       'static void DpmLogCurve(','static void DpmReadCurve(','static unsigned int DpmCurveSeal(','static NTSTATUS DpmStoreCurve(',
                       'static void DpmInstallCurve(','static void DpmConfigureCurve(','NTSTATUS DpmConfirm(BC250_DEVICE* Device',
-                      'static NTSTATUS DpmKeepCurveLocked(','static NTSTATUS DpmResetCurveLocked('){Get-Part $f "`n}`n"}
+                      'static NTSTATUS DpmKeepCurveLocked(','static NTSTATUS DpmResetCurveLocked(','void DpmCurveRequest(BC250_DEVICE* Device'){Get-Part $f "`n}`n"}
 [IO.File]::WriteAllText((Join-Path $Out 'dpm-curve-store.inc'),($parts -join "`n"))
 
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath

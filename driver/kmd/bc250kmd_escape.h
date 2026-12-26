@@ -953,7 +953,7 @@ typedef struct _BC250_ESCAPE_DPM_CURVE {
     unsigned long FirstMHz, StepMHz, Points;    // out: the grid the five vectors below describe
     unsigned long CandidateMv[BC250_DPM_CURVE_POINTS];  // in: SET; out: the candidate on trial, else zeros
     unsigned long ActiveMv[BC250_DPM_CURVE_POINTS];     // out: what the governor applies now
-    unsigned long StoredMv[BC250_DPM_CURVE_POINTS];     // out: what the registry holds (the revert target)
+    unsigned long StoredMv[BC250_DPM_CURVE_POINTS];     // out: what the next start runs (the revert target)
     unsigned long DefaultMv[BC250_DPM_CURVE_POINTS];    // out: the table's own line
     unsigned long FloorMv[BC250_DPM_CURVE_POINTS];      // out: the lowest voltage admitted at each level
     unsigned long Level, LevelMHz, LevelMv;     // out: where the governor is now, and the curve's voltage there

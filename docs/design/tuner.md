@@ -82,12 +82,12 @@ shipped table.
 | Set | The candidate becomes active at the next tick. The window starts. |
 | Set again inside a window | The new candidate replaces the old one and the window restarts. The revert target stays the stored curve. |
 | Keep inside the window | The candidate becomes the stored curve, and the eleven values and the guard's marks reach the registry. |
-| Keep, and the registry refuses a write | The reply has the error, and `DpmCurveLastReason` is 4. The candidate runs until the end of this start. The next start runs the table's line. |
+| Keep, and the registry refuses a write | The reply has the error, and `DpmCurveLastReason` is 4. The trial goes on, and the stored curve comes back at its end. The next start runs the curve of before when no value changed. Otherwise it runs the table's line. |
 | Keep before the governor's tick | Refused with `UNTRIED`, because the candidate has run on nothing. The governor applies it within 25 ms. The application offers Keep only once the reply says it did. |
 | Cancel | The stored curve comes back at the next tick. |
 | The window ends | The same as a cancel, without anybody asking. |
 | A stop, or a power transition | The trial ends first, before the driver puts the floor back. |
-| A reset | The stored curve goes off the disk and the table's own line runs. |
+| A reset | The table's own line runs, and the stored curve goes off the disk. A registry that refuses gives the error and reason 4. |
 
 ### The settings
 

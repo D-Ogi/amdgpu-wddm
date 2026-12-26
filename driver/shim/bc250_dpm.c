@@ -463,12 +463,24 @@ int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s)
 	 * Both stored a candidate the hardware never carried, and a start that merely resyncs to the floor is a
 	 * healthy start, so no boot guard caught it either (0.7.211). */
 	if (s->applied != s->serial || s->elapsed_ms < BC250_DPM_CURVE_KEEP_MIN_MS) return -1;
-	s->stored = s->candidate;
+	s->keeping = 1;
+	return 1;
+}
+
+void bc250_dpm_curve_kept(struct bc250_dpm_curve_state *s, int on_disk)
+{
+	s->keeping = 0;
+	if (!on_disk) return;
+	s->keeps++;
+	/* The candidate is active already, so the hardware needs nothing, unless a power transition ended the
+	 * trial while the disk was busy. */
+	if (!s->trial) {
+		s->active = s->stored;
+		s->serial++;
+		s->apply = 1;
+	}
 	s->trial = 0;
 	s->elapsed_ms = 0;
-	s->keeps++;
-	/* The candidate is already active, so the hardware needs nothing: only the disk does. */
-	return 1;
 }
 
 /* The one revert. Both the deadline and a cancel go through it, so there is exactly one way back. */
@@ -512,7 +524,7 @@ int bc250_dpm_curve_tick(struct bc250_dpm_curve_state *s, unsigned int dt_ms)
 {
 	if (!s->trial) return 0;
 	s->elapsed_ms = add_ms(s->elapsed_ms, dt_ms);
-	if (s->elapsed_ms < s->trial_ms) return 0;
+	if (s->elapsed_ms < s->trial_ms || s->keeping) return 0;
 	if (!curve_revert(s)) return 0;
 	s->reverts++;
 	return 1;

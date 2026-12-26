@@ -989,11 +989,37 @@ static void test_curve(void)
 	bc250_dpm_curve_applied(&s, s.serial);
 	CHECK(bc250_dpm_curve_keep(&s) == -1 && s.trial);        /* applied, but inside one governor tick */
 	CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS));
-	CHECK(bc250_dpm_curve_keep(&s) == 1 && !s.trial && s.keeps == 1);
+	/* The caller stores the candidate between the two halves. The window cannot run out under it, and a disk
+	 * that refuses gives the trial back: the deadline that passed meanwhile ends it at the next tick. */
+	CHECK(bc250_dpm_curve_keep(&s) == 1 && s.trial && s.keeps == 0);
+	CHECK(!bc250_dpm_curve_tick(&s, 1000000u) && s.trial);
+	bc250_dpm_curve_kept(&s, 0);
+	CHECK(s.trial && s.keeps == 0 && bc250_clock_curve_is_default(&s.stored));
+	CHECK(bc250_dpm_curve_tick(&s, 1u) && !s.trial && bc250_clock_curve_is_default(&s.active));
+	CHECK(bc250_dpm_curve_take(&s));
+	CHECK(bc250_dpm_curve_set_ex(&s, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK && bc250_dpm_curve_take(&s));
+	bc250_dpm_curve_applied(&s, s.serial);
+	CHECK(!bc250_dpm_curve_tick(&s, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&s) == 1);
+	s.stored = s.candidate;
+	bc250_dpm_curve_kept(&s, 1);
+	CHECK(!s.trial && s.keeps == 1);
 	CHECK(!bc250_dpm_curve_take(&s));               /* a keep changes no voltage: nothing to re-apply */
 	for (i = 0; i < BC250_CURVE_POINTS; i++) CHECK(s.stored.mv[i] == c.mv[i] && s.active.mv[i] == c.mv[i]);
 	CHECK(!bc250_clock_curve_is_default(&s.stored));
 	CHECK(!bc250_dpm_curve_tick(&s, 1000000u));     /* a kept curve has no deadline */
+	/* A power transition ends the trial while the disk is busy: the kept curve comes into force after it. */
+	{
+		struct bc250_dpm_curve_state t;
+		bc250_dpm_curve_init(&t, NULL);
+		CHECK(bc250_dpm_curve_set_ex(&t, &c, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
+		bc250_dpm_curve_applied(&t, t.serial);
+		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t) == 1);
+		CHECK(bc250_dpm_curve_cancel(&t) && bc250_dpm_curve_take(&t) && bc250_clock_curve_is_default(&t.active));
+		t.stored = t.candidate;
+		bc250_dpm_curve_kept(&t, 1);
+		CHECK(!t.trial && t.active.mv[0] == c.mv[0] && t.active.mv[BC250_CURVE_POINTS - 1] == c.mv[BC250_CURVE_POINTS - 1]);
+		CHECK(t.applied != t.serial && bc250_dpm_curve_take(&t));
+	}
 
 	/* A second trial on top of a kept curve, then a cancel: the revert target is the kept curve and never
 	 * the first candidate. */
@@ -5051,7 +5077,10 @@ static void test_power_cap_and_wide_curve(void)
 	CHECK(bc250_dpm_curve_take(&cs) == 1);
 	bc250_dpm_curve_applied(&cs, cs.serial);
 	CHECK(bc250_dpm_curve_tick(&cs, 200u) == 0);
-	CHECK(bc250_dpm_curve_keep(&cs) == 1 && !cs.trial);
+	CHECK(bc250_dpm_curve_keep(&cs) == 1);
+	cs.stored = cs.candidate;
+	bc250_dpm_curve_kept(&cs, 1);
+	CHECK(!cs.trial);
 	CHECK(bc250_dpm_curve_reset(&cs) == 1 && bc250_dpm_curve_level_mv(&cs, BC250_DPM_THERMAL_FLOOR_LEVEL) == 820u);
 
 	/* 2. power_cap_w tune validation: 0 or 60..150 W in 5 W steps. */

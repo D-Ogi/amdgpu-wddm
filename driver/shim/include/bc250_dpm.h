@@ -795,6 +795,7 @@ int bc250_dpm_rate_mc_per_s(const struct bc250_dpm_governor *g, int *available);
 struct bc250_dpm_curve_state {
 	struct bc250_clock_curve stored, active, candidate;
 	int		trial;			/* a candidate is on trial */
+	int		keeping;		/* a KEEP is on its way to the disk: the window cannot end by itself */
 	unsigned int	trial_ms, elapsed_ms;	/* the window, and how much of it has passed */
 	unsigned int	serial;			/* one more for every SET: the caller's "apply" bookkeeping */
 	unsigned int	applied;		/* the serial the governor has applied */
@@ -810,10 +811,14 @@ void bc250_dpm_curve_init(struct bc250_dpm_curve_state *s, const struct bc250_cl
  * wide_uv is the opt-in wide undervolt of bc250_clock_curve_check_ex. */
 enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state *s, const struct bc250_clock_curve *c,
 						    unsigned int trial_ms, int wide_uv, unsigned int *level);
-/* 1 when a trial was kept: the candidate is now stored and the caller must persist it. 0 when none ran, and -1
- * when one runs but the governor has not carried it for BC250_DPM_CURVE_KEEP_MIN_MS yet, which is a different
- * answer for the caller to show (BC250_CLOCK_CURVE_UNTRIED). Nothing is stored in either refusal. */
+/* 1 when the candidate may be kept: the caller stores it, puts what the next start will find into s->stored and calls
+ * bc250_dpm_curve_kept. The window does not end in between. 0 when no trial runs, and -1 when one runs but the governor
+ * has not carried it for BC250_DPM_CURVE_KEEP_MIN_MS yet, which is a different answer for the caller to show
+ * (BC250_CLOCK_CURVE_UNTRIED). */
 int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s);
+/* The end of a KEEP. on_disk: the trial is over and the stored curve is in force. Otherwise the trial goes on, and a
+ * window that ran out during the store ends at the next tick. */
+void bc250_dpm_curve_kept(struct bc250_dpm_curve_state *s, int on_disk);
 /* 1 when a trial was ended and the stored curve put back (apply raised). 0 when none ran. */
 int bc250_dpm_curve_cancel(struct bc250_dpm_curve_state *s);
 /* The table's own line becomes stored and active, any trial ends. 1 when something changed, so the caller knows

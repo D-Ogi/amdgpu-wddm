@@ -1181,7 +1181,7 @@ the refusal table and the lab plan are in [tuner.md](tuner.md). This section is 
 | `DpmCurve1000` ... `DpmCurve2000` | the stored curve, one value per level, in mV. An absent value means the table's own line at that clock. A curve that breaks a rule is refused as a whole, never half-applied |
 | `DpmCurveTrialMs` | the trial window, 10000 to 180000 ms. Absent = 25000 (`BC250_DPM_CURVE_TRIAL_MS`) |
 | `DpmCurvePending`, `DpmCurveConfirmed` | guard marks: the Fletcher-16 checksum of the curve that ran, and of the curve a healthy start confirmed |
-| `DpmCurveLastReason` | 0 none, 1 the stored curve runs, 2 refused, 3 unconfirmed, 4 the pending mark is not durable, 5 this start governs no clock |
+| `DpmCurveLastReason` | 0 none, 1 the stored curve runs, 2 refused, 3 unconfirmed, 4 the registry refused a write, 5 this start governs no clock |
 
 The guard is the `DpmPending` pattern applied to the curve alone. A start with a stored curve writes
 `DpmCurvePending` before it applies anything. Start health (or `dpm confirm`) writes `DpmCurveConfirmed` and
@@ -1192,6 +1192,7 @@ that the machine does not survive costs the curve and not the machine, and the d
 and delete `DpmCurvePending` last. A store that stops in the middle leaves the mark, and the next start runs the
 table's own line. It does not run the first half of one curve and the second half of another.
 
+A mark that this start did not finish belongs to the next start, so start health does not delete it.
 - `bc250kmd_cli dpm curve [set <mV>... | offset <mV> | preset mild|medium|deep | keep | cancel | reset]`. A SET
   starts a trial: the kernel owns the deadline and the revert, and nothing reaches the registry before `keep`.
   `cancel` brings the stored curve back at once, and so do a stop, a pause and a power transition.

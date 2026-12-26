@@ -7,7 +7,7 @@
  * The stored curve is eleven registry values and two marks. The first part of one curve and the rest of another is
  * often a curve that passes every rule, so a start would run voltages that nobody chose. The rule under test: after
  * any interruption the next start has the old curve, the new curve or the table's own line. A request that reports
- * success is on the disk.
+ * success is on the disk, and a request that reports an error says what the next start will run.
  */
 #define WIN32_NO_STATUS
 #include <windows.h>
@@ -17,6 +17,7 @@
 #include <string.h>
 #include "bc250_clock.h"
 #include "bc250_dpm.h"
+#include "bc250kmd_escape.h"
 
 typedef LONG NTSTATUS;
 typedef ULONG KIRQL;
@@ -27,15 +28,31 @@ typedef ULONG KIRQL;
 #define DpmUnlock(s) ((void)(s))
 #define GuardLog(...) ((void)(0, __VA_ARGS__))
 #define DriverStateGroupEnabled(group) TRUE
+#define KeWaitForSingleObject(object, reason, mode, alertable, timeout) ((void)(object))
+#define KeReleaseMutex(mutex, wait) ((void)(mutex))
+#define ExAcquireRundownProtection(rundown) ((void)(rundown), TRUE)
+#define ExReleaseRundownProtection(rundown) ((void)(rundown))
+#pragma warning(disable : 4201)     /* the unnamed bit fields of the display header */
+typedef union { struct { UINT HardwareAccess : 1, DeviceStatusQuery : 1, ChangeFrameLatency : 1, NoAdapterSynchronization : 1; }; UINT Value; } D3DDDI_ESCAPEFLAGS;
+typedef struct { ULONG Flags, ObservedMHz, ObservedVid, MaxMHz, Mode; LONG TemperatureMc; ULONGLONG Generation; } BC250_DPM_SNAP;
 
 typedef struct {
     struct bc250_dpm_curve_state Curve;
     struct { ULONG mode, reason, encoded; } Decision;
-    BOOLEAN Pending, Confirmed, CurvePending, CurveConfirmed, WideUv;
+    struct { ULONG level; } Gov;
+    BC250_DPM_SNAP Snap;
+    BOOLEAN Pending, Confirmed, CurvePending, CurveConfirmed, WideUv, Created, GaveUp;
     ULONG CurveTrialMs;
+    ULONGLONG Generation;
+    int TickLock;
     KSPIN_LOCK SnapLock;
 } BC250_DPM_STATE;
-typedef struct { BC250_DPM_STATE Dpm; struct { volatile LONG WideUv; } Smu; } BC250_DEVICE;
+typedef struct {
+    BC250_DPM_STATE Dpm;
+    struct { volatile LONG WideUv; BOOLEAN BoardAllowed; } Smu;
+    struct { int Readers; } StartHealth;
+    BOOLEAN FullWddm;
+} BC250_DEVICE;
 
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
@@ -107,21 +124,60 @@ static NTSTATUS Keep(void)
     return DpmKeepCurveLocked(STATE, &error);
 }
 
-static int Runs(const struct bc250_clock_curve *curve)
+static ULONG Reason(void)
 {
-    return memcmp(&STATE->Curve.stored, curve, sizeof(*curve)) == 0 &&
-           memcmp(&STATE->Curve.active, curve, sizeof(*curve)) == 0;
+    ULONG reason = 0;
+
+    return NT_SUCCESS(GuardQuerySetting(DPM_SETTING_CURVE_REASON, &reason)) ? reason : 0;
 }
 
-/* A start that runs the kept curve under its pending mark. */
-static void Prepare(const struct bc250_clock_curve *old)
+static int Equal(const struct bc250_clock_curve *a, const struct bc250_clock_curve *b)
+{
+    return memcmp(a, b, sizeof(*a)) == 0;
+}
+
+static int Runs(const struct bc250_clock_curve *curve)
+{
+    return Equal(&STATE->Curve.stored, curve) && Equal(&STATE->Curve.active, curve);
+}
+
+/* A start that runs the kept curve under its pending mark, or a start with nothing stored. */
+static void Prepare(const struct bc250_clock_curve *old, BOOLEAN stored)
 {
     memset(disk, 0, sizeof(disk));
     Start();
-    Try(old);
-    CHECK(NT_SUCCESS(Keep()));
-    Start();
-    CHECK(Runs(old) && STATE->CurvePending);
+    if (stored) {
+        Try(old);
+        CHECK(NT_SUCCESS(Keep()));
+        Start();
+    }
+    CHECK(Runs(old) && STATE->CurvePending == stored);
+}
+
+/* The registry values belong to the board. The RESET of another adapter in the same machine leaves them alone. */
+static void TestTheResetOfAnotherAdapter(const struct bc250_clock_curve *curve, const struct bc250_clock_curve *line)
+{
+    int allowed;
+
+    for (allowed = 0; allowed < 2; allowed++) {
+        BC250_ESCAPE_DPM_CURVE d;
+        D3DDDI_ESCAPEFLAGS flags;
+
+        Prepare(curve, TRUE);
+        DpmConfirm(&device, "test");
+        device.Smu.BoardAllowed = (BOOLEAN)allowed;
+        fault.Count = 0;
+        memset(&d, 0, sizeof(d));
+        flags.Value = 0;
+        flags.NoAdapterSynchronization = 1;
+        d.AbiVersion = BC250_DPM_CURVE_ABI;
+        d.Op = BC250_DPM_CURVE_OP_RESET;
+        DpmCurveRequest(&device, &d, sizeof(d), TRUE, flags.Value);
+        CHECK(d.Status == (allowed ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED));
+        CHECK((fault.Count != 0) == (allowed != 0));
+        Start();
+        CHECK(Runs(allowed ? line : curve));
+    }
 }
 
 int main(void)
@@ -135,7 +191,7 @@ int main(void)
     };
     static const char *const healthy[] = { "never", "before the request", "after the request" };
     enum { CURVES = 4 };
-    struct bc250_clock_curve curve[CURVES], line;
+    struct bc250_clock_curve curve[CURVES], line, said;
     unsigned int a, b, i, k, when, cases = 0, before, first = 0;
     ULONG n, writes;
 
@@ -150,11 +206,11 @@ int main(void)
             curve[a].mv[i] = mv > floor ? mv : floor;
         }
 
-    for (a = 0; a < CURVES; a++)
+    for (a = 0; a <= CURVES; a++)                   /* a == CURVES: nothing is stored */
         for (b = 0; b <= CURVES; b++) {             /* b == CURVES is a RESET */
-            const struct bc250_clock_curve *old = &curve[a], *new = b < CURVES ? &curve[b] : &line;
+            const struct bc250_clock_curve *old = a < CURVES ? &curve[a] : &line, *new = b < CURVES ? &curve[b] : &line;
 
-            Prepare(old);
+            Prepare(old, a < CURVES);
             if (b < CURVES) Try(new);
             fault.Count = 0;
             CHECK(NT_SUCCESS(b < CURVES ? Keep() : DpmResetCurveLocked(STATE)));
@@ -167,7 +223,7 @@ int main(void)
                         NTSTATUS status;
 
                         before = failures;
-                        Prepare(old);
+                        Prepare(old, a < CURVES);
                         if (when == 1) DpmConfirm(&device, "test");         /* no mark is on the disk now */
                         if (b < CURVES) Try(new);
                         fault.Count = 0;
@@ -176,7 +232,13 @@ int main(void)
                         fault.Applies = faults[k].applies;
                         fault.Status = faults[k].status;
                         status = b < CURVES ? Keep() : DpmResetCurveLocked(STATE);
-                        CHECK(Runs(new));                                   /* in force until the end of this start */
+                        CHECK(Equal(&STATE->Curve.active, new));
+                        said = STATE->Curve.stored;
+                        if (!NT_SUCCESS(status) && !faults[k].lasts) CHECK(Reason() == DPM_CURVE_REASON_REGISTRY);
+                        if (b < CURVES && !NT_SUCCESS(status)) {
+                            CHECK(STATE->Curve.trial && !bc250_dpm_curve_tick(&STATE->Curve, 1));
+                            CHECK(bc250_dpm_curve_tick(&STATE->Curve, BC250_DPM_CURVE_TRIAL_MS) && Runs(&said));
+                        }
                         /* A start that becomes healthy after the request must not bless half a curve. */
                         if (when == 2 && !NT_SUCCESS(faults[k].status)) {
                             memset(&fault, 0, sizeof(fault));
@@ -184,12 +246,30 @@ int main(void)
                         }
                         Start();
                         CHECK(Runs(old) || Runs(new) || Runs(&line));
-                        if (!NT_SUCCESS(faults[k].status)) CHECK(!NT_SUCCESS(status) || Runs(new));
+                        if (!NT_SUCCESS(faults[k].status)) CHECK(Runs(NT_SUCCESS(status) ? new : &said));
                         if (failures != before && first++ < 12)
                             printf("  curve %u to %u, %s, write %lu of %lu, healthy %s\n", a, b, faults[k].name, n,
                                    writes, healthy[when]);
                     }
         }
+    /* A start that drops a dead curve on a disk that fails: the start after it does not run it unasked. */
+    for (k = 0; k < ARRAYSIZE(faults); k++)
+        for (n = 1; n <= writes + 1; n++, cases++) {
+            Prepare(&curve[0], TRUE);
+            memset(&device, 0, sizeof(device));
+            fault.Count = 0;
+            fault.From = n;
+            fault.Until = faults[k].lasts ? 0xFFFFFFFFul : n;
+            fault.Applies = faults[k].applies;
+            fault.Status = faults[k].status;
+            DpmConfigureCurve(&device, STATE, TRUE);
+            CHECK(Runs(&line));
+            memset(&fault, 0, sizeof(fault));
+            DpmConfirm(&device, "test");
+            Start();
+            CHECK(Runs(&line) && !STATE->CurvePending);
+        }
+    TestTheResetOfAnotherAdapter(&curve[0], &line);
     printf("dpm curve store: %u cases, %u with a failure, %u checks, %u failures\n", cases, first, checks, failures);
     return failures != 0;
 }

@@ -432,14 +432,18 @@ static unsigned int DpmCurveSeal(const struct bc250_clock_curve* Curve)
 }
 
 // Writes the 11 values and the seal, or deletes them all when Curve is NULL. Half of one curve and half of another
-// can pass every rule of DpmReadCurve, so the pending mark covers the writes: on an error the next start drops the
-// curve (marked_store.h).
-static NTSTATUS DpmStoreCurve(const struct bc250_clock_curve* Curve)
+// can pass every rule of DpmReadCurve, so the pending mark covers the writes (marked_store.h). After it the stored curve
+// of the state is what the next start will run, also after an error, and no mark is this start's own: a mark that a
+// failed store left must stay for the next start.
+static NTSTATUS DpmStoreCurve(BC250_DPM_STATE* S, const struct bc250_clock_curve* Curve)
 {
     BC250_STORED_VALUE values[BC250_CURVE_POINTS + 1];
+    struct bc250_clock_curve next;
     const ULONG mark = Curve != NULL ? bc250_clock_curve_checksum(Curve) : 0;
     const ULONG seal = Curve != NULL ? DpmCurveSeal(Curve) : 0;
+    BOOLEAN any, refused;
     NTSTATUS status;
+    KIRQL irql;
     unsigned int i;
     for (i = 0; i < BC250_CURVE_POINTS; i++) {
         values[i].Name = g_CurveSetting[i];
@@ -450,11 +454,21 @@ static NTSTATUS DpmStoreCurve(const struct bc250_clock_curve* Curve)
     values[BC250_CURVE_POINTS].Value = seal;
     values[BC250_CURVE_POINTS].Present = Curve != NULL;
     status = MarkedStore(DPM_SETTING_CURVE_PENDING, mark, values, ARRAYSIZE(values));
+    bc250_clock_curve_default(&next);
+    if (NT_SUCCESS(status)) {
+        if (Curve != NULL) next = *Curve;
+    } else if (!MarkedStoreDropped(DPM_SETTING_CURVE_PENDING)) DpmReadCurve(S, &next, &any, &refused);
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    S->Curve.stored = next;
+    KeReleaseSpinLock(&S->SnapLock, irql);
+    S->CurvePending = FALSE;
+    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;
     if (NT_SUCCESS(status))
         GuardLog("dpm: the curve is %s, mark 0x%04X, seal 0x%08X", Curve != NULL ? "on the disk" : "off the disk", mark,
                  seal);
     else
-        GuardLog("dpm: the store of the curve stopped 0x%08X: the next start drops the stored curve", status);
+        GuardLog("dpm: the store of the curve stopped 0x%08X: the next start runs %s", status,
+                 bc250_clock_curve_is_default(&next) ? "the table's own line" : "the curve of before");
     return status;
 }
 
@@ -1771,7 +1785,7 @@ static void DpmConfigureCurve(BC250_DEVICE* Device, BC250_DPM_STATE* S, BOOLEAN 
         // Nothing stored and nothing marked is the state of a machine nobody tuned: write no reason and leave
         // the key as it was, so a start on such a machine touches none of these values.
         if (pendingPresent || refused) {
-            (void)DpmStoreCurve(NULL);
+            (void)DpmStoreCurve(S, NULL);
             StoreLogged(DPM_SETTING_CURVE_REASON, reason);
         }
         return;
@@ -2745,17 +2759,17 @@ void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Siz
 // The two curve requests that change what is stored, each under Lock (DpmCurveRequest).
 
 // KEEP. The candidate is in force already, so only the disk needs it. The next start marks this curve pending again by
-// itself (DpmConfigureCurve), so a boot it does not survive still costs the curve and not the machine. A curve that
-// did not reach the disk stays in force until the end of this start, and the caller gets the error.
+// itself (DpmConfigureCurve), so a boot it does not survive still costs the curve and not the machine. A disk that
+// refuses the store does not end the trial: the window goes on, and the stored curve comes back at its end.
 static NTSTATUS DpmKeepCurveLocked(BC250_DPM_STATE* S, enum bc250_clock_curve_error* Error)
 {
-    struct bc250_clock_curve stored;
+    struct bc250_clock_curve candidate;
     NTSTATUS status;
     KIRQL irql;
     int answer;
     KeAcquireSpinLock(&S->SnapLock, &irql);
     answer = bc250_dpm_curve_keep(&S->Curve);
-    stored = S->Curve.stored;
+    candidate = S->Curve.candidate;
     KeReleaseSpinLock(&S->SnapLock, irql);
     // A candidate the governor has not carried yet is its own answer, and not "nothing was on trial": the caller shows
     // it and asks again a tick later (0.7.211).
@@ -2765,15 +2779,16 @@ static NTSTATUS DpmKeepCurveLocked(BC250_DPM_STATE* S, enum bc250_clock_curve_er
         return STATUS_DEVICE_NOT_READY;
     }
     if (answer != 1) return STATUS_INVALID_DEVICE_STATE;        // nothing was on trial
-    DpmLogCurve("kept", &stored);
-    status = DpmStoreCurve(&stored);
-    S->CurvePending = FALSE;        // a mark that a failed store left must stay: DpmConfirm takes none away now
-    S->CurveConfirmed = NT_SUCCESS(status) ? TRUE : FALSE;
+    DpmLogCurve("to keep", &candidate);
+    status = DpmStoreCurve(S, &candidate);
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    bc250_dpm_curve_kept(&S->Curve, NT_SUCCESS(status));
+    KeReleaseSpinLock(&S->SnapLock, irql);
     StoreLogged(DPM_SETTING_CURVE_REASON, NT_SUCCESS(status) ? DPM_CURVE_REASON_OK : DPM_CURVE_REASON_REGISTRY);
     return status;
 }
 
-// RESET. The table's own line is in force again and nothing is stored.
+// RESET. The table's own line is in force again, whatever the disk says, and nothing is stored.
 static NTSTATUS DpmResetCurveLocked(BC250_DPM_STATE* S)
 {
     NTSTATUS status;
@@ -2782,9 +2797,8 @@ static NTSTATUS DpmResetCurveLocked(BC250_DPM_STATE* S)
     KeAcquireSpinLock(&S->SnapLock, &irql);
     changed = bc250_dpm_curve_reset(&S->Curve) ? TRUE : FALSE;
     KeReleaseSpinLock(&S->SnapLock, irql);
-    status = DpmStoreCurve(NULL);
-    StoreLogged(DPM_SETTING_CURVE_REASON, DPM_CURVE_REASON_NONE);
-    S->CurvePending = S->CurveConfirmed = FALSE;
+    status = DpmStoreCurve(S, NULL);
+    StoreLogged(DPM_SETTING_CURVE_REASON, NT_SUCCESS(status) ? DPM_CURVE_REASON_NONE : DPM_CURVE_REASON_REGISTRY);
     GuardLog("dpm: the curve is the table's own line again%s", changed ? "" : " (it already was)");
     return status;
 }
@@ -2843,6 +2857,8 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     if (write) {
         DpmLock(s);
         if (expected != s->Generation) status = STATUS_RETRY;
+        // The registry values are the board's, not this adapter's: another GPU in the machine must not delete them.
+        else if (!Device->Smu.BoardAllowed) status = STATUS_NOT_SUPPORTED;
         // RESET is also the way out of a curve that a start refused, so it does not need a governing start: it
         // deletes the registry values and leaves the table's own line behind. Every other write acts on a trial,
         // which only a running governor can carry.
