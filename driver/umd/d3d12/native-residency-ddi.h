@@ -8,13 +8,6 @@ namespace native12 {
 struct Device;
 using ResidencyAllocationResolver=HRESULT (*)(void*,D3D12DDI_HANDLE_AND_TYPE,D3DKMT_HANDLE*) noexcept;
 using DebugAllocationInfoResolver=HRESULT (*)(void*,D3D12DDI_HANDLE_AND_TYPE,engine_ddi::ObjectDebugAllocationInfo*) noexcept;
-// Runtime keeps input objects alive and serializes residency against their GPU
-// use. Root wrappers provide the native DDI scope. Resolution/deduplication is
-// complete before the single callback; no partial batches or implicit retries.
-HRESULT native_residency_make(Device&,D3D12DDIARG_MAKERESIDENT_0001*,
-    ResidencyAllocationResolver,void*) noexcept;
-HRESULT native_residency_evict(Device&,const D3D12DDIARG_EVICT*,
-    ResidencyAllocationResolver,void*) noexcept;
 // BD-312: OfferResources and ReclaimResources give the kernel allocations behind the objects to the runtime's
 // pfnOfferAllocationsCb and pfnReclaimAllocations2Cb. The runtime treats any code it does not admit as a critical
 // driver failure and removes the device (BD-075); E_NOTIMPL here cost OfferReclaim12 its device. Offer answers S_OK
@@ -31,6 +24,9 @@ void native_debug_allocation_info(Device&,D3D12DDI_HANDLE_AND_TYPE,
     UINT*,D3D12DDI_DEBUG_VIRTUAL_ADDRESS_ALLOCATION_INFO_0012*,
     UINT*,D3D12DDI_DEBUG_KMT_ALLOCATION_INFO_0014*,
     DebugAllocationInfoResolver,void*) noexcept;
+// Runtime keeps input objects alive and serializes residency against their GPU
+// use. Root wrappers provide the native DDI scope. The engine resolves the whole
+// list (engine_ddi::prepare_residency_*) before the single callback; no partial batches or implicit retries.
 HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE,D3D12DDIARG_MAKERESIDENT_0001*);
 HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE,const D3D12DDIARG_EVICT*);
 HRESULT APIENTRY native_offer_resources(D3D12DDI_HDEVICE,const D3D12DDIARG_OFFERRESOURCES*);

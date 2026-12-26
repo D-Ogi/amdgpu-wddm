@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <string>
 #include <vector>
 // BD-312: allocation failures inside the offer and reclaim slots. While fail_after is not negative, the allocation
 // after fail_after more allocations throws std::bad_alloc, once. news counts every allocation of this test program.
@@ -26,48 +27,176 @@ _Ret_notnull_ _Post_writable_byte_size_(size) void* operator new(std::size_t siz
 void operator delete(void* p) noexcept{std::free(p);}
 void operator delete(void* p,std::size_t) noexcept{std::free(p);}
 namespace {
-struct Fixture {native12::Device device;unsigned resolved{},makes{},evicts{},errors{};unsigned expected_resolved{};HRESULT status{S_OK};UINT64 fence{42};
- // BD-052: what the heap imports were told, and the allocation list of the last notice.
- unsigned noted_resident{},noted_evicted{},noted_count{};D3DKMT_HANDLE noted[4]{};};
-Fixture* fixture=nullptr;
-HRESULT resolve(void* user,D3D12DDI_HANDLE_AND_TYPE object,D3DKMT_HANDLE* allocation) noexcept{
- auto f=static_cast<Fixture*>(user);++f->resolved;*allocation=0;
- switch(reinterpret_cast<UINT_PTR>(object.Handle)){
- case 1:case 2:*allocation=7;return S_OK;
- case 3:*allocation=9;return S_OK;
- case 4:return S_FALSE;
- case 6:return S_OK;
- default:return E_INVALIDARG;
- }
-}
-HRESULT APIENTRY make(D3D12DDI_HRTDEVICE rt,D3D12DDI_HRTPAGINGQUEUE paging,D3DDDI_MAKERESIDENT* args){
- auto f=static_cast<Fixture*>(rt.handle);assert(f->resolved==f->expected_resolved);
- assert(paging.handle==reinterpret_cast<HANDLE>(UINT64_C(0x100009876)) && args->hPagingQueue==0);
- assert(args->NumAllocations==2 && args->AllocationList[0]==7 && args->AllocationList[1]==9 && args->Flags.CantTrimFurther);
- ++f->makes;args->PagingFenceValue=f->fence;return f->status;
-}
-HRESULT APIENTRY evict(D3D12DDI_HRTDEVICE rt,const D3DDDICB_EVICT* args){
- auto f=static_cast<Fixture*>(rt.handle);assert(f->resolved==f->expected_resolved);
- assert(args->NumAllocations==2 && args->AllocationList[0]==7 && args->AllocationList[1]==9 && args->Flags.NotWrittenTo);
- ++f->evicts;return f->status;
-}
-void initialize(Fixture& f){
- f.device.runtime.handle=&f;f.device.callbacks.pfnMakeResidentCb=make;f.device.callbacks.pfnEvictCb=evict;
- f.device.callbacks.pfnSetErrorCb=[](D3D12DDI_HRTDEVICE rt,HRESULT hr){auto p=static_cast<Fixture*>(rt.handle);assert(hr==D3DDDIERR_DEVICEREMOVED);++p->errors;};
-}
 D3D12DDI_HANDLE_AND_TYPE object(UINT_PTR id){return {reinterpret_cast<void*>(id),D3D12DDI_HT_HEAP};}
 }
-// Link-only substitutes: exercise the production typed wrapper with the same
-// controlled resolver; no engine objects or GPU driver are loaded by this test.
+// MakeResident and Evict through their table slots. The engine half of the transaction (prepare_residency_* and
+// finish_residency_*) is scripted here and has its own test on the real slab pool (engine-ddi/tests/slab-pool-test.cpp).
+// These cases check what a slot gives to the engine, to the runtime and to the heap imports, and in which order.
+namespace residency {
+using V=std::vector<D3DKMT_HANDLE>;
+const D3D12DDI_HRTPAGINGQUEUE kQueue{reinterpret_cast<HANDLE>(UINT64_C(0x100009876))};
+struct Fixture {
+ native12::Device device;
+ std::string order;                                        // P prepare, K kernel callback, N notice, F finish
+ HRESULT prepared{S_OK};V plan{7,9};int token{};       // the answer of prepare
+ UINT count{},capacity{};const D3D12DDI_HANDLE_AND_TYPE* objects{};       // what prepare got
+ HRESULT status{S_OK};UINT64 fence{42};                    // the answer of the kernel callback
+ V kernel;UINT flags{};                                    // what the kernel callback got
+ V noted;                                                  // BD-052: what the heap imports were told
+ HRESULT finished{E_NOTIMPL};void* finish_token{};UINT64 finish_fence{};  // what finish got
+ unsigned errors{};
+ Fixture(){
+  device.runtime.handle=this;
+  device.callbacks.pfnMakeResidentCb=[](D3D12DDI_HRTDEVICE rt,D3D12DDI_HRTPAGINGQUEUE queue,D3DDDI_MAKERESIDENT* args)->HRESULT{
+   auto f=static_cast<Fixture*>(rt.handle);f->order+='K';
+   assert(queue.handle==kQueue.handle && !args->hPagingQueue);
+   f->kernel.assign(args->AllocationList,args->AllocationList+args->NumAllocations);f->flags=args->Flags.Value;
+   args->PagingFenceValue=f->fence;return f->status;};
+  device.callbacks.pfnEvictCb=[](D3D12DDI_HRTDEVICE rt,const D3DDDICB_EVICT* args)->HRESULT{
+   auto f=static_cast<Fixture*>(rt.handle);f->order+='K';
+   f->kernel.assign(args->AllocationList,args->AllocationList+args->NumAllocations);f->flags=args->Flags.Value;
+   return f->status;};
+  device.callbacks.pfnSetErrorCb=[](D3D12DDI_HRTDEVICE rt,HRESULT hr){
+   auto f=static_cast<Fixture*>(rt.handle);assert(f->device.lost.load() && hr==D3DDDIERR_DEVICEREMOVED);++f->errors;};
+ }
+ Fixture(const Fixture&)=delete;Fixture& operator=(const Fixture&)=delete;
+ // Forgets the calls of the last case. The scripted answers and the device stay.
+ void next(){order.clear();kernel.clear();noted.clear();flags=0;finished=E_NOTIMPL;finish_token=nullptr;finish_fence=0;}
+ bool healthy() const {return !device.lost.load() && !errors;}
+};
+const D3D12DDI_DEVICE_FUNCS_CORE_0088& table(){
+ static const auto filled=[]{D3D12DDI_DEVICE_FUNCS_CORE_0088 t{};native12::install_native_residency_entries(t);return t;}();
+ return filled;
+}
+struct Make {
+ D3D12DDI_HANDLE_AND_TYPE objects[5]={object(3),object(1),object(4),object(2),object(3)};
+ D3D12DDI_HRTPAGINGQUEUE queue=kQueue;UINT64 fence=99;D3D12DDIARG_MAKERESIDENT_0001 args{};
+ Make(){
+  args.NumAdapters=1;args.pRTPagingQueue=&queue;args.NumObjects=5;args.pObjects=objects;
+  args.pPagingFenceValue=&fence;args.WaitMask=99;args.Flags.CantTrimFurther=1;}
+ Make(const Make&)=delete;Make& operator=(const Make&)=delete;
+ HRESULT call(Fixture& f){return table().pfnMakeResident({&f.device},&args);}
+ bool no_wait() const {return !fence && !args.WaitMask;}
+};
+struct Evict {
+ D3D12DDI_HANDLE_AND_TYPE objects[5]={object(3),object(1),object(4),object(2),object(3)};D3D12DDIARG_EVICT args{};
+ Evict(){args.NumObjects=5;args.pObjects=objects;args.Flags.NotWrittenTo=1;args.Flags.EvictOnlyIfNecessary=1;}
+ Evict(const Evict&)=delete;Evict& operator=(const Evict&)=delete;
+ HRESULT call(Fixture& f){return table().pfnEvict({&f.device},&args);}
+};
+void make_accepted(){
+ Fixture f;
+ {Make m;
+  assert(m.call(f)==S_OK && m.no_wait() && f.order=="PKNF");
+  // The engine gets the runtime's list as it is, with room for one handle per object.
+  assert(f.objects==m.objects && f.count==5 && f.capacity==5);
+  // One callback with the handles of the plan and the runtime's own flags.
+  assert(f.kernel==V({7,9}) && f.flags==m.args.Flags.Value && f.noted==f.kernel);
+  assert(f.finished==S_OK && f.finish_token==&f.token && !f.finish_fence);}
+ f.next();f.status=E_PENDING;
+ {Make m;                                                  // a pending MakeResident is accepted and gives its fence
+  assert(m.call(f)==E_PENDING && m.fence==42 && m.args.WaitMask==1 && f.order=="PKNF" && f.noted==V({7,9}));
+  assert(f.finished==E_PENDING && f.finish_token==&f.token && f.finish_fence==42);}
+ assert(f.healthy());
+}
+void make_without_kernel_call(){
+ Fixture f;f.plan.clear();
+ {Make m;                                                  // the engine elided every object
+  assert(m.call(f)==S_OK && m.no_wait() && f.order=="PF" && f.finished==S_OK && !f.finish_token);}
+ f.next();
+ {Make m;m.args.NumObjects=0;m.args.pObjects=nullptr;      // an empty list is no residency operation at all
+  assert(m.call(f)==S_OK && m.no_wait() && f.order=="PF" && !f.count);}
+ assert(f.healthy());
+}
+void make_refused(){
+ Fixture f;
+ for(HRESULT hr:{E_OUTOFMEMORY,E_FAIL}){                   // a refusal reaches finish, and no heap import hears of it
+  Make m;f.next();f.status=hr;
+  assert(m.call(f)==hr && m.no_wait() && f.order=="PKF" && f.finished==hr && f.finish_token==&f.token);
+ }
+ for(HRESULT hr:{E_INVALIDARG,E_UNEXPECTED,E_OUTOFMEMORY}){  // nothing was prepared, so there is nothing to finish
+  Make m;f.next();f.prepared=hr;
+  assert(m.call(f)==hr && m.no_wait() && f.order=="P");
+ }
+ f.next();f.prepared=S_OK;f.status=S_OK;
+ {Make m;alloc_fault::fail_after.store(0);assert(m.call(f)==E_OUTOFMEMORY && m.no_wait() && f.order.empty());}
+ assert(f.healthy());
+}
+void make_arguments(){
+ Fixture f;
+ {Make m;m.args.NumAdapters=2;                             // an array of another count is never touched
+  assert(m.call(f)==E_NOTIMPL && !m.args.WaitMask && m.fence==99);}
+ {Make m;m.queue.handle=nullptr;assert(m.call(f)==E_INVALIDARG && m.no_wait());}
+ {Make m;m.args.pRTPagingQueue=nullptr;assert(m.call(f)==E_INVALIDARG && m.no_wait());}
+ {Make m;m.args.pPagingFenceValue=nullptr;assert(m.call(f)==E_INVALIDARG && !m.args.WaitMask);}
+ {Make m;m.args.Flags.Reserved=1;assert(m.call(f)==E_INVALIDARG && m.no_wait());}
+ {Make m;m.args.pObjects=nullptr;assert(m.call(f)==E_INVALIDARG && m.no_wait());}
+ {Make m;assert(table().pfnMakeResident({},&m.args)==E_INVALIDARG && m.no_wait());}
+ assert(table().pfnMakeResident({&f.device},nullptr)==E_INVALIDARG && table().pfnMakeResident({},nullptr)==E_INVALIDARG);
+ assert(f.order.empty() && f.healthy());
+ f.device.lost.store(true);
+ {Make m;assert(m.call(f)==D3DDDIERR_DEVICEREMOVED && m.no_wait() && f.order.empty());}
+ f.device.lost.store(false);f.device.runtime.handle=nullptr;  // a device without an engine
+ {Make m;assert(m.call(f)==E_UNEXPECTED && m.no_wait() && f.order.empty());}
+}
+// The kernel says that it took the list, but not in a form this driver can use: nobody knows what is resident.
+void make_malformed(HRESULT status,UINT64 fence){
+ Fixture f;f.status=status;f.fence=fence;Make m;
+ assert(m.call(f)==E_UNEXPECTED && m.no_wait() && f.order=="PKF" && f.finished==E_UNEXPECTED && !f.finish_fence);
+ assert(f.device.lost && f.errors==1);
+}
+void evict_accepted(){
+ Fixture f;
+ {Evict e;
+  assert(e.call(f)==S_OK && f.order=="PKNF" && f.objects==e.objects && f.count==5 && f.capacity==5);
+  assert(f.kernel==V({7,9}) && f.flags==e.args.Flags.Value && f.noted==f.kernel);
+  assert(f.finished==S_OK && f.finish_token==&f.token);}
+ assert(f.healthy());
+}
+void evict_without_kernel_call(){
+ Fixture f;f.plan.clear();
+ {Evict e;assert(e.call(f)==S_OK && f.order=="PF" && f.finished==S_OK && !f.finish_token);}
+ f.next();
+ {Evict e;e.args.NumObjects=0;e.args.pObjects=nullptr;assert(e.call(f)==S_OK && f.order=="PF" && !f.count);}
+ assert(f.healthy());
+}
+void evict_refused(){
+ Fixture f;f.status=E_FAIL;
+ {Evict e;assert(e.call(f)==E_FAIL && f.order=="PKF" && f.finished==E_FAIL && f.finish_token==&f.token);}
+ for(HRESULT hr:{E_INVALIDARG,E_UNEXPECTED,E_OUTOFMEMORY}){
+  Evict e;f.next();f.prepared=hr;assert(e.call(f)==hr && f.order=="P");
+ }
+ f.next();f.prepared=S_OK;f.status=S_OK;
+ {Evict e;alloc_fault::fail_after.store(0);assert(e.call(f)==E_OUTOFMEMORY && f.order.empty());}
+ {Evict e;e.args.Flags.Reserved=1;assert(e.call(f)==E_INVALIDARG);}
+ {Evict e;e.args.pObjects=nullptr;assert(e.call(f)==E_INVALIDARG);}
+ {Evict e;assert(table().pfnEvict({},&e.args)==E_INVALIDARG);}
+ assert(table().pfnEvict({&f.device},nullptr)==E_INVALIDARG && f.order.empty() && f.healthy());
+ f.device.lost.store(true);
+ {Evict e;assert(e.call(f)==D3DDDIERR_DEVICEREMOVED && f.order.empty());}
+ f.device.lost.store(false);f.device.runtime.handle=nullptr;
+ {Evict e;assert(e.call(f)==E_UNEXPECTED && f.order.empty());}
+}
+void evict_malformed(){                                    // a success code that Evict does not have
+ Fixture f;f.status=S_FALSE;Evict e;
+ assert(e.call(f)==E_UNEXPECTED && f.order=="PKF" && f.finished==S_FALSE && f.device.lost && f.errors==1);
+}
+void run(){
+ assert(table().pfnMakeResident==native12::native_make_resident && table().pfnEvict==native12::native_evict);
+ make_accepted();make_without_kernel_call();make_refused();make_arguments();
+ make_malformed(E_PENDING,0);make_malformed(E_PENDING,UINT64_MAX);make_malformed(S_FALSE,42);
+ evict_accepted();evict_without_kernel_call();evict_refused();evict_malformed();
+}
+}
+// Link-only substitutes: the production entries run unchanged, and no engine object or GPU driver is loaded.
 namespace native12 {engine_ddi::DeviceContext* engine_context(Device& d) noexcept{return reinterpret_cast<engine_ddi::DeviceContext*>(d.runtime.handle);}
 // BD-052: the seam the residency DDIs use to tell this device's heap imports what the runtime has just
 // done. Here it only records the notice and the handles it carried.
-void note(const D3DKMT_HANDLE* allocations,unsigned count) noexcept {
- fixture->noted_count=count;
- for(unsigned i=0;i<count && i<4;++i)fixture->noted[i]=allocations[i];
+void note(Device& d,const D3DKMT_HANDLE* allocations,unsigned count) noexcept {
+ auto f=static_cast<residency::Fixture*>(d.runtime.handle);f->order+='N';f->noted.assign(allocations,allocations+count);
 }
-void engine_note_runtime_residency(Device&,const D3DKMT_HANDLE* a,unsigned c) noexcept{++fixture->noted_resident;note(a,c);}
-void engine_note_runtime_eviction(Device&,const D3DKMT_HANDLE* a,unsigned c) noexcept{++fixture->noted_evicted;note(a,c);}}
+void engine_note_runtime_residency(Device& d,const D3DKMT_HANDLE* a,unsigned c) noexcept{note(d,a,c);}
+void engine_note_runtime_eviction(Device& d,const D3DKMT_HANDLE* a,unsigned c) noexcept{note(d,a,c);}}
 // BD-312: OfferResources and ReclaimResources against a model of the kernel's offer list. The model refuses the offer
 // of allocation 11 (a heap locked for a CPU mapping) and of any list that holds it, discards what discard names, and
 // fails every reclaim of an allocation it does not hold offered: a reclaim the driver must not make.
@@ -651,31 +780,31 @@ void run(){
  }
 }
 }
-namespace engine_ddi {HRESULT object_allocation(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,D3DKMT_HANDLE* a) noexcept{
- if(bd312::kernel && c==reinterpret_cast<DeviceContext*>(bd312::kernel))return bd312::resolve(c,o,a);
- return resolve(c,o,a);}
+namespace engine_ddi {
 HRESULT object_offer_allocation(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,D3DKMT_HANDLE* a) noexcept{
- return object_allocation(c,o,a);}
+ assert(bd312::kernel && c==reinterpret_cast<DeviceContext*>(bd312::kernel));return bd312::resolve(c,o,a);}
+HRESULT prepare(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* objects,
+ D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
+ auto& f=*reinterpret_cast<residency::Fixture*>(c);
+ f.order+='P';f.count=count;f.capacity=out_capacity;f.objects=objects;*out_plan={};
+ if(f.prepared!=S_OK)return f.prepared;
+ assert(f.plan.size()<=out_capacity);std::copy(f.plan.begin(),f.plan.end(),out_allocations);
+ out_plan->kernel_count=static_cast<uint32_t>(f.plan.size());
+ out_plan->token=f.plan.empty()?nullptr:&f.token;
+ return S_OK;}
+void finish(DeviceContext* c,void* token,HRESULT hr,UINT64 fence) noexcept{
+ auto& f=*reinterpret_cast<residency::Fixture*>(c);
+ f.order+='F';f.finish_token=token;f.finished=hr;f.finish_fence=fence;}
 HRESULT prepare_residency_make(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* objects,
- D3D12DDI_HRTPAGINGQUEUE,D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
- if(!out_plan)return E_INVALIDARG;
- *out_plan={};
- if(count && (!objects || !out_allocations))return E_INVALIDARG;
- uint32_t n=0;
- for(UINT i=0;i<count;++i){
-  D3DKMT_HANDLE a=0;const HRESULT hr=object_allocation(c,objects[i],&a);
-  if(hr==S_FALSE){if(a)return E_UNEXPECTED;continue;}
-  if(hr!=S_OK)return FAILED(hr)?hr:E_UNEXPECTED;
-  if(!a)return E_UNEXPECTED;
-  bool dup=false;for(uint32_t j=0;j<n;++j)if(out_allocations[j]==a){dup=true;break;}
-  if(!dup){if(n>=out_capacity)return E_INVALIDARG;out_allocations[n++]=a;}
- }
- std::sort(out_allocations,out_allocations+n);out_plan->kernel_count=n;return S_OK;}
-void finish_residency_make(DeviceContext*,void*,HRESULT,D3D12DDI_HRTPAGINGQUEUE,uint64_t) noexcept{}
+ D3D12DDI_HRTPAGINGQUEUE queue,D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
+ assert(queue.handle==residency::kQueue.handle);
+ return prepare(c,count,objects,out_allocations,out_capacity,out_plan);}
+void finish_residency_make(DeviceContext* c,void* token,HRESULT hr,D3D12DDI_HRTPAGINGQUEUE queue,uint64_t fence) noexcept{
+ assert(queue.handle==residency::kQueue.handle);finish(c,token,hr,fence);}
 HRESULT prepare_residency_evict(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* objects,
  D3DKMT_HANDLE* out_allocations,UINT out_capacity,ResidencyPlan* out_plan) noexcept{
- return prepare_residency_make(c,count,objects,{},out_allocations,out_capacity,out_plan);}
-void finish_residency_evict(DeviceContext*,void*,HRESULT) noexcept{}
+ return prepare(c,count,objects,out_allocations,out_capacity,out_plan);}
+void finish_residency_evict(DeviceContext* c,void* token,HRESULT hr) noexcept{finish(c,token,hr,0);}
 HRESULT object_debug_allocation_info(DeviceContext* c,D3D12DDI_HANDLE_AND_TYPE o,ObjectDebugAllocationInfo* out) noexcept{
  if(d91::active && c==reinterpret_cast<DeviceContext*>(d91::active))return d91::resolve(c,o,out);
  if(out)*out={};
@@ -685,43 +814,6 @@ int main(){
  _set_abort_behavior(0,_CALL_REPORTFAULT);
  bd312::run();
  d91::run();
- Fixture f;initialize(f);fixture=&f;
- D3D12DDI_HANDLE_AND_TYPE objects[]={object(3),object(1),object(4),object(2),object(3)};
- D3D12DDI_HRTPAGINGQUEUE queue{reinterpret_cast<HANDLE>(UINT64_C(0x100009876))};UINT64 fence=99;
- D3D12DDIARG_MAKERESIDENT_0001 args{};args.NumAdapters=1;args.pRTPagingQueue=&queue;args.NumObjects=5;args.pObjects=objects;args.pPagingFenceValue=&fence;args.WaitMask=99;args.Flags.CantTrimFurther=1;
- f.expected_resolved=5;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==S_OK && f.makes==1 && !fence && !args.WaitMask);
- f.expected_resolved+=5;f.status=E_PENDING;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==E_PENDING && f.makes==2 && fence==42 && args.WaitMask==1);
- f.expected_resolved+=5;f.status=E_OUTOFMEMORY;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==E_OUTOFMEMORY && f.makes==3 && !fence && !args.WaitMask && !f.evicts);
- f.status=S_OK;f.expected_resolved+=5;
- D3D12DDIARG_EVICT ev{};ev.NumObjects=5;ev.pObjects=objects;ev.Flags.NotWrittenTo=1;
- assert(native12::native_residency_evict(f.device,&ev,resolve,&f)==S_OK && f.evicts==1);
- // BD-052: every accepted residency operation of the runtime reaches the heap imports, with the resolved
- // and deduplicated allocation list of that one callback. A pending MakeResident counts as accepted, an
- // E_OUTOFMEMORY refusal does not, and the Evict is told only when the kernel took it.
- assert(f.noted_resident==2 && f.noted_evicted==1 && f.noted_count==2 && f.noted[0]==7 && f.noted[1]==9);
- const auto makes=f.makes,evicts=f.evicts;
- const auto noted_resident=f.noted_resident,noted_evicted=f.noted_evicted;
- args.NumObjects=0;args.pObjects=nullptr;fence=88;args.WaitMask=7;
- assert(native12::native_residency_make(f.device,&args,nullptr,nullptr)==S_OK && !fence && !args.WaitMask && f.makes==makes);
- assert(f.noted_resident==noted_resident);              // an empty list is no residency operation at all
- ev.NumObjects=0;ev.pObjects=nullptr;assert(native12::native_residency_evict(f.device,&ev,nullptr,nullptr)==S_OK && f.evicts==evicts);
- assert(f.noted_evicted==noted_evicted);
- auto internal=object(4);args.NumObjects=1;args.pObjects=&internal;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==S_OK && !fence && !args.WaitMask && f.makes==makes);
- D3D12DDI_HANDLE_AND_TYPE unknown[]={object(1),object(5),object(3)};args.NumObjects=3;args.pObjects=unknown;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==E_INVALIDARG && f.makes==makes);
- auto malformed=object(6);args.NumObjects=1;args.pObjects=&malformed;
- assert(native12::native_residency_make(f.device,&args,resolve,&f)==E_UNEXPECTED && f.makes==makes);
- args.NumAdapters=2;assert(native12::native_residency_make(f.device,&args,resolve,&f)==E_NOTIMPL && !args.WaitMask && f.makes==makes);args.NumAdapters=1;
- args.NumObjects=5;args.pObjects=objects;f.expected_resolved=f.resolved+5;
- D3D12DDI_DEVICE_FUNCS_CORE_0088 table{};native12::install_native_residency_entries(table);
- assert(table.pfnMakeResident==native12::native_make_resident && table.pfnEvict==native12::native_evict);
- assert(table.pfnMakeResident({&f.device},&args)==S_OK && f.makes==makes+1 && !fence && !args.WaitMask);
- f.expected_resolved=f.resolved+5;f.status=E_PENDING;f.fence=0;
- assert(table.pfnMakeResident({&f.device},&args)==E_UNEXPECTED && f.device.lost && f.errors==1 && !fence && !args.WaitMask);
- auto calls=f.makes;assert(table.pfnMakeResident({&f.device},&args)==D3DDDIERR_DEVICEREMOVED && f.makes==calls);
- puts("PASS native residency DDI: pre-resolve/deduplicate single callback, real paging token, pending fence/wait mask, empty/internal skips, unknown refusal, typed installer, malformed acceptance removal, BD-052 residency and eviction notices to the heap imports, BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
+ residency::run();
+ puts("PASS native residency DDI: MakeResident and Evict through the table (call order, the runtime's list and flags, pending fence and wait mask, elided and empty lists, refusals, std::bad_alloc, malformed arguments and answers, lost device, BD-052 notices to the heap imports), BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
 }
