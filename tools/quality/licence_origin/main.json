@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5795,
+  "ours": 5790,
   "mixed": 79,
   "foreign": 120
  },
@@ -23841,31 +23841,6 @@
    "reason": "no sign of content of another author"
   },
   "tools/wddm_contract_check/check.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/wddm_contract_check/host/host_stubs.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/wddm_contract_check/host/qai_bridge.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/wddm_contract_check/host/qai_bridge.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/wddm_contract_check/host/qai_test.c": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/wddm_contract_check/host/run.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
