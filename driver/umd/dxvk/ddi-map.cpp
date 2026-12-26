@@ -128,7 +128,7 @@ void dispatch_resource_unmap(ID3D11DeviceContext &context,DdiResource &resource,
     context.Unmap(resource.object,baseSub);
 }
 namespace {
-void APIENTRY map(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
+BC250_UMD_NOINLINE void APIENTRY map(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
     D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
     if (output) *output={};
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
@@ -142,7 +142,7 @@ void APIENTRY map(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
         }
     },DdiErrorClass::still_drawing);
 }
-void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource) {
+BC250_UMD_NOINLINE void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         auto &owner=*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner;
         auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
@@ -150,47 +150,55 @@ void APIENTRY unmap(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresourc
         dispatch_resource_unmap(context,*s,subresource);
     });
 }
+BC250_UMD_NOINLINE void dynamic_buffer_map_error(DeviceOwner &owner,ID3D11DeviceContext4 &context,
+    ID3D11Resource *object,HRESULT raw,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
+    *output={};
+    if (SUCCEEDED(raw)) {
+        context.Unmap(object,0);
+        latch_device_lost(owner.bridge());
+        report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing);
+        return;
+    }
+    const HRESULT hr=ddi_map_status(raw,(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
+    if (hr==D3DDDIERR_DEVICEREMOVED) latch_device_lost(owner.bridge());
+    report_ddi_error(owner,hr,DdiErrorClass::still_drawing);
+}
 // Fast path for dynamic constant/IA buffer WRITE_DISCARD maps: bypasses convert_map,
 // planar subresource decoding, double *output zero-init, DdiEntryClassScope, and try/catch
 // while preserving RuntimeDomain::DirectScope (domain authority + BD-592 MXCSR/x87 guard)
 // and exact DdiErrorClass::still_drawing error reporting. Falls back to map() on any
 // non-fast condition (invalid/non-buffer handle, foreign domain, lost device, unknown flags).
-void APIENTRY dynamic_buffer_map_discard(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
+BC250_UMD_SAFEBUFFERS void APIENTRY dynamic_buffer_map_discard(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,UINT subresource,
     D3D10_DDI_MAP type,UINT flags,D3D10DDI_MAPPED_SUBRESOURCE *output) {
     auto *storage=static_cast<DdiDeviceHandle *>(h.pDrvPrivate);
     auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
-    if (storage && storage->owner && s && s->object &&
-        (s->dimension==D3D10DDIRESOURCE_BUFFER || s->dimension==D3D11DDIRESOURCE_BUFFEREX) &&
-        type==D3D10_DDI_MAP_WRITE_DISCARD && !(flags & ~UINT(D3D10_DDI_MAP_FLAG_DONOTWAIT)) &&
-        subresource==0 && output) {
-        auto &owner=*storage->owner;
-        if (auto *context=owner.context(); context && !owner.device_lost_fast() && ddi_entry_at_baseline()) {
-            RuntimeDomain::DirectScope scope(owner.runtime().domain);
-            if (scope.entered()) {
-                const UINT mappedFlags=(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0u;
-                D3D11_MAPPED_SUBRESOURCE result{};
-                const HRESULT raw=context->Map(s->object,0,D3D11_MAP_WRITE_DISCARD,mappedFlags,&result);
-                if (SUCCEEDED(raw) && result.pData) {
-                    output->pData=result.pData;
-                    output->RowPitch=result.RowPitch;
-                    output->DepthPitch=result.DepthPitch;
-                    return;
-                }
-                *output={};
-                if (SUCCEEDED(raw)) {
-                    context->Unmap(s->object,0);
-                    latch_device_lost(owner.bridge());
-                    report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,DdiErrorClass::still_drawing);
-                    return;
-                }
-                const HRESULT hr=ddi_map_status(raw,(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT)!=0);
-                if (hr==D3DDDIERR_DEVICEREMOVED) latch_device_lost(owner.bridge());
-                report_ddi_error(owner,hr,DdiErrorClass::still_drawing);
+    if (!storage || !storage->owner || !s || !s->object ||
+        (s->dimension!=D3D10DDIRESOURCE_BUFFER && s->dimension!=D3D11DDIRESOURCE_BUFFEREX) ||
+        type!=D3D10_DDI_MAP_WRITE_DISCARD || (flags & ~UINT(D3D10_DDI_MAP_FLAG_DONOTWAIT)) ||
+        subresource!=0 || !output) {
+        map(h,handle,subresource,type,flags,output);
+        return;
+    }
+    auto &owner=*storage->owner;
+    if (auto *context=owner.context(); context && !owner.device_lost_fast() && ddi_entry_at_baseline()) {
+        RuntimeDomain::DirectGuard guard;
+        if (guard.enter(owner.runtime().domain)) {
+            const UINT mappedFlags=(flags & D3D10_DDI_MAP_FLAG_DONOTWAIT) ? D3D11_MAP_FLAG_DO_NOT_WAIT : 0u;
+            D3D11_MAPPED_SUBRESOURCE result{};
+            const HRESULT raw=context->Map(s->object,0,D3D11_MAP_WRITE_DISCARD,mappedFlags,&result);
+            if (SUCCEEDED(raw) && result.pData) {
+                output->pData=result.pData;
+                output->RowPitch=result.RowPitch;
+                output->DepthPitch=result.DepthPitch;
+                guard.leave();
                 return;
             }
+            dynamic_buffer_map_error(owner,*context,s->object,raw,flags,output);
+            guard.leave();
+            return;
         }
     }
-    map(h,handle,subresource,type,flags,output);
+    map(h,handle,0,D3D10_DDI_MAP_WRITE_DISCARD,flags,output);
 }
 // DXVK D3D11ImmediateContext::Unmap is an unconditional no-op for buffers (d3d11_context_imm.cpp).
 // Fast-return for valid buffer handles on a live context without RuntimeDomain::Scope, TLS writes,

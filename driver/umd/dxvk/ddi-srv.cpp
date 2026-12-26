@@ -152,18 +152,33 @@ void APIENTRY create(D3D10DDI_HDEVICE h,const D3D11DDIARG_CREATESHADERRESOURCEVI
 void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW handle) {
     enter_context(h,[&](ID3D11DeviceContext4 &) { auto *s=static_cast<DdiShaderResourceView *>(handle.pDrvPrivate); if (s && s->object) { s->object->Release(); s->object=nullptr; } });
 }
-template<auto Set> void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSHADERRESOURCEVIEW *handles) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c) {
-        constexpr UINT limit=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
-        if (first>=limit || count>limit-first || (count && !handles)) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-        ID3D11ShaderResourceView *views[limit];
-        for (UINT i=0;i<count;++i) {
-            auto *s=static_cast<DdiShaderResourceView *>(handles[i].pDrvPrivate);
-            if (s && !s->object) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-            views[i]=s ? s->object : nullptr;
-        }
-        (c.*Set)(first,count,count ? views : nullptr);
-    });
+template<auto Set> BC250_UMD_NOINLINE void bind_many(ID3D11DeviceContext4 &c,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HSHADERRESOURCEVIEW *handles) {
+    constexpr UINT limit=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+    ID3D11ShaderResourceView *views[limit];
+    for (UINT i=0;i<count;++i) {
+        auto *s=static_cast<DdiShaderResourceView *>(handles[i].pDrvPrivate);
+        if (s && !s->object) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+        views[i]=s ? s->object : nullptr;
+    }
+    (c.*Set)(first,count,views);
+}
+template<auto Set> void bind_body(ID3D11DeviceContext4 &c,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HSHADERRESOURCEVIEW *handles) {
+    constexpr UINT limit=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
+    if (first>=limit || count>limit-first || (count && !handles)) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+    if (count==0) { (c.*Set)(first,0,nullptr); return; }
+    if (count==1) {
+        auto *s=static_cast<DdiShaderResourceView *>(handles[0].pDrvPrivate);
+        if (s && !s->object) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+        ID3D11ShaderResourceView *view=s ? s->object : nullptr;
+        (c.*Set)(first,1,&view);
+        return;
+    }
+    bind_many<Set>(c,h,first,count,handles);
+}
+template<auto Set> BC250_UMD_SAFEBUFFERS void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSHADERRESOURCEVIEW *handles) {
+    enter_context_direct<bind_body<Set>>(h,h,first,count,handles);
 }
 void APIENTRY generate(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW handle) {
     enter_context(h,[&](ID3D11DeviceContext4 &c) {

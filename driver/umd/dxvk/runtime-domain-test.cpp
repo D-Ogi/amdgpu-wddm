@@ -272,7 +272,41 @@ int main() {
     }
 #endif
 
-    std::cout << "PASS runtime domain: device/thread isolation, nesting, unwind, migration, mxcsr"
+    // DirectGuard: fast path enters/leaves cleanly for masked FP on outermost or same-domain
+    // nesting, and refuses (returning false without mutating current_) on foreign-domain nesting
+    // or any unmasked SSE/x87 exception so the caller falls back to full RuntimeDomain::Scope.
+    {
+        RuntimeDomain::DirectGuard g;
+        require(!a.entered() && g.enter(a) && a.entered());
+        RuntimeDomain::DirectGuard same;
+        require(same.enter(a) && a.entered());
+        same.leave();
+        require(a.entered());
+        RuntimeDomain::DirectGuard foreign;
+        require(!foreign.enter(b) && a.entered() && !b.entered());
+        g.leave();
+        require(!a.entered());
+#if BC250_UMD_SSE_CONTROL
+        {
+            const std::uint32_t orig_csr = _mm_getcsr();
+            _mm_setcsr((orig_csr | 0x1F80u) & ~0x0080u);
+            RuntimeDomain::DirectGuard unmasked_sse;
+            require(!unmasked_sse.enter(a) && !a.entered());
+            _mm_setcsr(orig_csr);
+        }
+#endif
+#if BC250_UMD_X87_CONTROL
+        {
+            const std::uint16_t orig_cw = x87_control();
+            x87_set_control(static_cast<std::uint16_t>(orig_cw & ~0x0020u));
+            RuntimeDomain::DirectGuard unmasked_x87;
+            require(!unmasked_x87.enter(a) && !a.entered());
+            x87_set_control(orig_cw);
+        }
+#endif
+    }
+
+    std::cout << "PASS runtime domain: device/thread isolation, nesting, unwind, migration, mxcsr, direct-guard"
 #if BC250_UMD_X87_CONTROL
                  ", x87"
 #endif

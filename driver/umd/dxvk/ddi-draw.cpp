@@ -8,17 +8,26 @@ bool valid_indirect_arguments(const D3D11_BUFFER_DESC &desc,UINT offset,UINT byt
         offset%sizeof(UINT)==0 && offset<=desc.ByteWidth && bytes<=desc.ByteWidth-offset;
 }
 namespace {
-void APIENTRY draw(D3D10DDI_HDEVICE h,UINT count,UINT first) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c){ c.Draw(count,first); });
+void draw_body(ID3D11DeviceContext4 &c,UINT count,UINT first) { c.Draw(count,first); }
+void draw_indexed_body(ID3D11DeviceContext4 &c,UINT count,UINT first,INT base) { c.DrawIndexed(count,first,base); }
+void draw_instanced_body(ID3D11DeviceContext4 &c,UINT vertices,UINT instances,UINT first,UINT first_instance) {
+    c.DrawInstanced(vertices,instances,first,first_instance);
 }
-void APIENTRY draw_indexed(D3D10DDI_HDEVICE h,UINT count,UINT first,INT base) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c){ c.DrawIndexed(count,first,base); });
+void draw_indexed_instanced_body(ID3D11DeviceContext4 &c,UINT indices,UINT instances,UINT first,INT base,UINT first_instance) {
+    c.DrawIndexedInstanced(indices,instances,first,base,first_instance);
 }
-void APIENTRY draw_instanced(D3D10DDI_HDEVICE h,UINT vertices,UINT instances,UINT first,UINT first_instance) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c){ c.DrawInstanced(vertices,instances,first,first_instance); });
+void dispatch_body(ID3D11DeviceContext4 &c,UINT x,UINT y,UINT z) { c.Dispatch(x,y,z); }
+BC250_UMD_SAFEBUFFERS void APIENTRY draw(D3D10DDI_HDEVICE h,UINT count,UINT first) {
+    enter_context_direct<draw_body>(h,count,first);
 }
-void APIENTRY draw_indexed_instanced(D3D10DDI_HDEVICE h,UINT indices,UINT instances,UINT first,INT base,UINT first_instance) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c){ c.DrawIndexedInstanced(indices,instances,first,base,first_instance); });
+BC250_UMD_SAFEBUFFERS void APIENTRY draw_indexed(D3D10DDI_HDEVICE h,UINT count,UINT first,INT base) {
+    enter_context_direct<draw_indexed_body>(h,count,first,base);
+}
+BC250_UMD_SAFEBUFFERS void APIENTRY draw_instanced(D3D10DDI_HDEVICE h,UINT vertices,UINT instances,UINT first,UINT first_instance) {
+    enter_context_direct<draw_instanced_body>(h,vertices,instances,first,first_instance);
+}
+BC250_UMD_SAFEBUFFERS void APIENTRY draw_indexed_instanced(D3D10DDI_HDEVICE h,UINT indices,UINT instances,UINT first,INT base,UINT first_instance) {
+    enter_context_direct<draw_indexed_instanced_body>(h,indices,instances,first,base,first_instance);
 }
 void APIENTRY draw_auto(D3D10DDI_HDEVICE h) {
     enter_context(h,[](ID3D11DeviceContext4 &c){ c.DrawAuto(); });
@@ -34,8 +43,8 @@ template<auto Call,UINT Bytes> void APIENTRY indirect(D3D10DDI_HDEVICE h,D3D10DD
         (context.*Call)(buffer,offset);
     });
 }
-void APIENTRY dispatch(D3D10DDI_HDEVICE h,UINT x,UINT y,UINT z) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &c){ c.Dispatch(x,y,z); });
+BC250_UMD_SAFEBUFFERS void APIENTRY dispatch(D3D10DDI_HDEVICE h,UINT x,UINT y,UINT z) {
+    enter_context_direct<dispatch_body>(h,x,y,z);
 }
 }
 void install_draw_ddi(D3D11_1DDI_DEVICEFUNCS &table) {

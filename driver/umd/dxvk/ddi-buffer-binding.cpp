@@ -19,13 +19,30 @@ template<size_t N> HRESULT buffers(UINT first,UINT count,const D3D10DDI_HRESOURC
     for (UINT i=0;i<count;++i) { const HRESULT hr=resource_buffer(handles[i],out[i]); if (FAILED(hr)) return hr; }
     return S_OK;
 }
-void APIENTRY vertex(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
-        ID3D11Buffer *b[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
-        HRESULT hr=buffers(first,count,handles,b);
-        if (FAILED(hr) || (count && (!strides || !offsets))) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-        context.IASetVertexBuffers(first,count,count ? b : nullptr,strides,offsets);
-    });
+BC250_UMD_NOINLINE void vertex_many(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
+    ID3D11Buffer *b[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
+    HRESULT hr=buffers(first,count,handles,b);
+    if (FAILED(hr) || !strides || !offsets) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+    context.IASetVertexBuffers(first,count,b,strides,offsets);
+}
+void vertex_body(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
+    constexpr UINT limit=D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;
+    if (first>=limit || count>limit-first || (count && (!handles || !strides || !offsets))) {
+        report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return;
+    }
+    if (count==0) { context.IASetVertexBuffers(first,0,nullptr,strides,offsets); return; }
+    if (count==1) {
+        ID3D11Buffer *buf=nullptr;
+        if (FAILED(resource_buffer(handles[0],buf))) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+        context.IASetVertexBuffers(first,1,&buf,strides,offsets);
+        return;
+    }
+    vertex_many(context,h,first,count,handles,strides,offsets);
+}
+BC250_UMD_SAFEBUFFERS void APIENTRY vertex(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
+    enter_context_direct<vertex_body>(h,h,first,count,handles,strides,offsets);
 }
 void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10DDI_HRESOURCE *handles,const UINT *offsets) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
@@ -47,26 +64,43 @@ void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10
         context.SOSetTargets(count,count ? b : nullptr,offsets);
     });
 }
-void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT format,UINT offset) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
-        ID3D11Buffer *b=nullptr;
-        HRESULT hr=resource_buffer(handle,b);
-        if (FAILED(hr) || (b && format!=DXGI_FORMAT_R16_UINT && format!=DXGI_FORMAT_R32_UINT)) {
-            report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return;
-        }
-        context.IASetIndexBuffer(b,format,offset);
-    });
+void index_body(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT format,UINT offset) {
+    ID3D11Buffer *b=nullptr;
+    HRESULT hr=resource_buffer(handle,b);
+    if (FAILED(hr) || (b && format!=DXGI_FORMAT_R16_UINT && format!=DXGI_FORMAT_R32_UINT)) {
+        report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return;
+    }
+    context.IASetIndexBuffer(b,format,offset);
 }
-template<auto Set> void APIENTRY constants(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,
-    const UINT *firstConstant,const UINT *numConstants) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
-        ID3D11Buffer *b[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
-        HRESULT hr=buffers(first,count,handles,b);
+BC250_UMD_SAFEBUFFERS void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT format,UINT offset) {
+    enter_context_direct<index_body>(h,h,handle,format,offset);
+}
+template<auto Set> BC250_UMD_NOINLINE void constants_many(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HRESOURCE *handles,const UINT *firstConstant,const UINT *numConstants) {
+    ID3D11Buffer *b[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
+    HRESULT hr=buffers(first,count,handles,b);
+    if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
+    (context.*Set)(first,count,b,firstConstant,numConstants);
+}
+template<auto Set> void constants_body(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HRESOURCE *handles,const UINT *firstConstant,const UINT *numConstants) {
+    constexpr UINT limit=D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;
+    if (first>=limit || count>limit-first || (count && !handles)) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
+    if (count==0) { (context.*Set)(first,0,nullptr,firstConstant,numConstants); return; }
+    if (count==1) {
+        ID3D11Buffer *buf=nullptr;
+        HRESULT hr=resource_buffer(handles[0],buf);
         if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
         // These are counts of 16-byte constants, not byte offsets. Preserve
         // optional arrays and let COM apply the D3D11.1 range semantics.
-        (context.*Set)(first,count,count ? b : nullptr,firstConstant,numConstants);
-    });
+        (context.*Set)(first,1,&buf,firstConstant,numConstants);
+        return;
+    }
+    constants_many<Set>(context,h,first,count,handles,firstConstant,numConstants);
+}
+template<auto Set> BC250_UMD_SAFEBUFFERS void APIENTRY constants(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,
+    const UINT *firstConstant,const UINT *numConstants) {
+    enter_context_direct<constants_body<Set>>(h,h,first,count,handles,firstConstant,numConstants);
 }
 }
 void install_buffer_binding_ddi(D3D11_1DDI_DEVICEFUNCS &t) {

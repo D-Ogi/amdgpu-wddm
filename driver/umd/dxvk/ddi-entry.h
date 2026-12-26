@@ -23,7 +23,7 @@ inline HRESULT ddi_map_status(HRESULT hr,bool doNotWait) {
 // The "M14 DDI error" lines a process may still write. A namespace variable, so the host test can see that an
 // ordinary answer (ddi_report_is_failure) writes no line.
 inline std::atomic_uint ddi_error_line_budget{32};
-inline void report_ddi_error(DeviceOwner &owner,HRESULT status,
+BC250_UMD_NOINLINE inline void report_ddi_error(DeviceOwner &owner,HRESULT status,
     DdiErrorClass policy=DdiErrorClass::removed_only,
     const std::source_location where=std::source_location::current()) {
     const HRESULT reported=ddi_class_status(policy,status);
@@ -65,24 +65,33 @@ template<typename F> void enter_context(D3D10DDI_HDEVICE handle,F &&call,
     }
     catch (...) { report_ddi_error(owner,D3DDDIERR_DEVICEREMOVED,policy); }
 }
+// Out-of-line cold fallback for enter_context_direct(). Kept noinline so clang-cl does not
+// inline C++ EH tables, DdiEntryClassScope, or RuntimeDomain::Scope into hot DDI wrappers,
+// and takes arguments directly instead of a stack-allocated capturing closure so the fast path
+// needs no address-taken local or stack security cookie.
+template<auto Call,typename... Args> BC250_UMD_NOINLINE void enter_context_fallback(
+    D3D10DDI_HDEVICE handle,Args... args) noexcept {
+    enter_context(handle,[&](ID3D11DeviceContext4 &context){ Call(context,args...); });
+}
 // Fast inline entry for baseline (removed_only) hot DDI recording paths whose COM callees do not
-// throw across the DLL boundary. Uses RuntimeDomain::DirectScope (inline domain authority and
-// BD-592 MXCSR/x87 FP guard) with no try/catch and no redundant DdiEntryClassScope write when
-// already at the baseline class; falls back to enter_context() on foreign-domain nesting,
-// missing context, non-baseline entry class, or latched device loss.
-template<typename F> BC250_UMD_FORCEINLINE void enter_context_direct(
-    D3D10DDI_HDEVICE handle,F &&call) noexcept {
+// throw across the DLL boundary. Uses RuntimeDomain::DirectGuard (inline domain authority and
+// BD-592 MXCSR/x87 mask check) with no try/catch, no C++ EH unwind frame, and no redundant
+// DdiEntryClassScope write at baseline; falls back to enter_context_fallback() on foreign-domain
+// nesting, unmasked SSE/x87 exceptions, missing context, non-baseline class, or latched loss.
+template<auto Call,typename... Args> BC250_UMD_FORCEINLINE void enter_context_direct(
+    D3D10DDI_HDEVICE handle,Args... args) {
     auto *storage=static_cast<DdiDeviceHandle *>(handle.pDrvPrivate);
     if (!storage || !storage->owner) return;
     auto &owner=*storage->owner;
     if (auto *context=owner.context(); context && !owner.device_lost_fast() && ddi_entry_at_baseline()) {
-        RuntimeDomain::DirectScope scope(owner.runtime().domain);
-        if (scope.entered()) {
-            call(*context);
+        RuntimeDomain::DirectGuard guard;
+        if (guard.enter(owner.runtime().domain)) {
+            Call(*context,args...);
+            guard.leave();
             return;
         }
     }
-    enter_context(handle,std::forward<F>(call));
+    enter_context_fallback<Call>(handle,args...);
 }
 
 }

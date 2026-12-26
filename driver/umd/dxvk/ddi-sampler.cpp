@@ -71,19 +71,33 @@ void APIENTRY destroy(D3D10DDI_HDEVICE h,D3D10DDI_HSAMPLER sampler) {
         if (s && s->object) { s->object->Release(); s->object=nullptr; }
     });
 }
-template<auto Set> void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSAMPLER *samplers) {
-    enter_context_direct(h,[&](ID3D11DeviceContext4 &context) {
-        constexpr UINT limit=D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
-        if (first>=limit || count>limit-first || (count && !samplers)) {
-            report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return;
-        }
-        ID3D11SamplerState *states[limit];
-        for (UINT i=0;i<count;++i) {
-            auto *s=static_cast<DdiSampler *>(samplers[i].pDrvPrivate);
-            states[i]=s ? s->object : nullptr;
-        }
-        (context.*Set)(first,count,count ? states : nullptr);
-    });
+template<auto Set> BC250_UMD_NOINLINE void bind_many(ID3D11DeviceContext4 &context,UINT first,UINT count,
+    const D3D10DDI_HSAMPLER *samplers) {
+    constexpr UINT limit=D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
+    ID3D11SamplerState *states[limit];
+    for (UINT i=0;i<count;++i) {
+        auto *s=static_cast<DdiSampler *>(samplers[i].pDrvPrivate);
+        states[i]=s ? s->object : nullptr;
+    }
+    (context.*Set)(first,count,states);
+}
+template<auto Set> void bind_body(ID3D11DeviceContext4 &context,D3D10DDI_HDEVICE h,UINT first,UINT count,
+    const D3D10DDI_HSAMPLER *samplers) {
+    constexpr UINT limit=D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;
+    if (first>=limit || count>limit-first || (count && !samplers)) {
+        report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return;
+    }
+    if (count==0) { (context.*Set)(first,0,nullptr); return; }
+    if (count==1) {
+        auto *s=static_cast<DdiSampler *>(samplers[0].pDrvPrivate);
+        ID3D11SamplerState *state=s ? s->object : nullptr;
+        (context.*Set)(first,1,&state);
+        return;
+    }
+    bind_many<Set>(context,first,count,samplers);
+}
+template<auto Set> BC250_UMD_SAFEBUFFERS void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HSAMPLER *samplers) {
+    enter_context_direct<bind_body<Set>>(h,h,first,count,samplers);
 }
 }
 void install_sampler_ddi(D3D11_1DDI_DEVICEFUNCS &t) {

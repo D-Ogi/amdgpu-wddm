@@ -27,9 +27,11 @@
 #if defined(_MSC_VER)
 #define BC250_UMD_NOINLINE __declspec(noinline)
 #define BC250_UMD_FORCEINLINE __forceinline
+#define BC250_UMD_SAFEBUFFERS __declspec(safebuffers)
 #else
 #define BC250_UMD_NOINLINE __attribute__((noinline))
 #define BC250_UMD_FORCEINLINE inline __attribute__((always_inline))
+#define BC250_UMD_SAFEBUFFERS
 #endif
 
 namespace bc250::umd {
@@ -212,6 +214,39 @@ public:
         FpState fp_;
         const RuntimeDomain *previous_;
         bool entered_;
+    };
+
+    // Destructor-free variant of DirectScope for guaranteed-non-throwing hot DDI wrappers
+    // whose COM callees never throw across the DLL boundary. Verifies BD-592 SSE/x87 FP
+    // exception masks inline and returns false (deferring to full RuntimeDomain::Scope) if
+    // a foreign domain is active or if the caller unmasked any SSE/x87 exception. Keeps
+    // identical domain authority and BD-592 protection with zero FpState stack state, zero
+    // /EHsc unwind frames, and zero callee-saved spills for cold FP masking calls.
+    struct DirectGuard final {
+        BC250_UMD_FORCEINLINE bool enter(const RuntimeDomain &domain) noexcept {
+            previous_ = current_;
+            if (previous_ && previous_ != &domain) {
+                return false;
+            }
+            if (previous_ == nullptr) {
+#if BC250_UMD_X87_CONTROL
+                if ((FpState::x87_control_word() & FpState::kX87AllMasks) != FpState::kX87AllMasks) {
+                    return false;
+                }
+#endif
+#if BC250_UMD_SSE_CONTROL
+                if ((_mm_getcsr() & FpState::kMxcsrAllMasks) != FpState::kMxcsrAllMasks) {
+                    return false;
+                }
+#endif
+            }
+            current_ = &domain;
+            return true;
+        }
+        BC250_UMD_FORCEINLINE void leave() noexcept {
+            current_ = previous_;
+        }
+        const RuntimeDomain *previous_ = nullptr;
     };
 
     bool entered() const noexcept { return current_ == this; }
