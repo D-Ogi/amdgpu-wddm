@@ -17,7 +17,7 @@ static void TestPrecisionFill(void)
     uint32_t out[4];
     memset(out, 0xCC, sizeof(out));
 
-    // Single-node query (matches qai_bridge.c)
+    // Single-node query
     CHECK(Bc250HistoryPrecisionFill(64u, out, sizeof(uint32_t), 0, 0u) == BC250_HIST_OK);
     CHECK(out[0] == 64u && out[1] == 0xCCCCCCCCu);
 

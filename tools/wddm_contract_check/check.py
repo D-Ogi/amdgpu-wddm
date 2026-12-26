@@ -16,7 +16,7 @@ What it extracts from driver/kmd/wddm.c:
   - the DXGK_GPUMMUCAPS and DXGK_PAGE_TABLE_LEVEL_DESC members;
   - every DRIVER_INITIALIZATION_DATA member WddmBuildTable() assigns, and by omission the ones it leaves
     NULL;
-  - the buffer-size guard of each handler.
+  - each place that names pOutputData, in all driver code outside driver/kmd/query_output.h.
 And from driver/kmd/bc250kmd.inf plus driver/kmd/build.ps1: whether a package with UserModeDriverName
 can be produced at all.
 
@@ -43,6 +43,10 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
+
+# All of driver/kmd/query_output.h without its comments (R58).
+OUTPUT_HELPER = ("#pragma once static __inline PVOID QueryOutput(_In_ const DXGKARG_QUERYADAPTERINFO* Query, _In_ SIZE_T Bytes) "
+                 "{ return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL; }")
 
 # DXGK_QUERYADAPTERINFOTYPE, from the WDK's d3dkmddi.h. Only the names that can appear at or below
 # WDDM 2.0 plus the two the lab's dxgkrnl really asked for (15 and 47, E16 run 003).
@@ -302,7 +306,8 @@ class Facts:
         self.ctx = {}                   # DXGK_CONTEXTINFO member -> {"raw", "value", "line"}
         self.ctx_flags_read = set()     # DXGK_CREATECONTEXTFLAGS members the handler looks at
         self.ctx_node_checked = False   # NodeOrdinal is bounds-checked
-        self.size_checks = {}           # handler -> the sizeof() it guards with
+        self.output_names = []          # "file:line" of each pOutputData outside kmd/query_output.h
+        self.output_helper = True       # kmd/query_output.h is OUTPUT_HELPER; None: there is no such file
         self.interface_version = None
         self.table_version = None
         self.inf_umd_active = False
@@ -334,6 +339,29 @@ def read_file(path):
         return handle.read()
 
 
+def output_names(text, name):
+    """"file:line" of each place in `text` that names the output buffer of QueryAdapterInfo."""
+    return ["%s:%d" % (name, line_of(text, match.start())) for match in re.finditer(r"\bpOutputData\b", text)]
+
+
+def read_output_owner(facts, driver):
+    """R58 reads all code of the kernel driver, because any file can answer a query. The user-mode drivers have a
+    pOutputData of their own, and a host test fills the buffer that it hands to the driver. The file with the one
+    function is compared as a whole, so nothing else can stand in it."""
+    facts.output_names, facts.output_helper = [], None
+    for folder, folders, names in os.walk(driver):
+        folders[:] = sorted(f for f in folders if f != "test" and (f != "umd" or folder != driver))
+        for name in sorted(names):
+            if not name.lower().endswith((".c", ".h", ".inc")):
+                continue
+            path = os.path.relpath(os.path.join(folder, name), driver).replace(os.sep, "/")
+            text = read_file(os.path.join(folder, name))
+            if path == "kmd/query_output.h":
+                facts.output_helper = " ".join(strip_comments(text).split()) == OUTPUT_HELPER
+            elif "pOutputData" in text:
+                facts.output_names += output_names(strip_comments(text), path)
+
+
 def read_facts(wddm_path, header_path, inf_path, build_path, level_path=None):
     """The tree on disk. The work is done by read_facts_text, which the unit tests drive with fixture
     strings instead of files."""
@@ -348,6 +376,9 @@ def read_facts(wddm_path, header_path, inf_path, build_path, level_path=None):
         facts.source["build.ps1"] = build_path
     if level_path and os.path.exists(level_path):
         facts.source["wddm_level.h"] = level_path
+    folder = os.path.dirname(os.path.abspath(wddm_path))
+    if os.path.basename(folder).lower() == "kmd":
+        read_output_owner(facts, os.path.dirname(folder))
     return facts
 
 
@@ -357,6 +388,7 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
     facts.wddm_lines = raw.count("\n") + 1
     text = strip_comments(raw)
     facts.text = text
+    facts.output_names = output_names(text, "wddm.c")
 
     header = strip_comments(header_text) if header_text else ""
     constants = Constants(text, header)
@@ -388,8 +420,6 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
     if body:
         for member, (value, line) in assignments(body, "caps").items():
             facts.caps[member] = {"raw": value, "value": constants.fold(value), "line": base + line - 1}
-        match = re.search(r"OutputDataSize\s*<\s*sizeof\(([^)]*)\)", body)
-        facts.size_checks["WddmDriverCaps"] = match.group(1) if match else None
         facts.node_count = facts.cap_value("GpuEngineTopology.NbAsymetricProcessingNodes")
     read_wddm_levels(facts, strip_comments(level_text) if level_text else "")
 
@@ -423,8 +453,6 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
             facts.segment_out[member] = {
                 "raw": value, "value": constants.fold(value), "values": constants.fold_all(value),
                 "line": base + line - 1}
-        match = re.search(r"OutputDataSize\s*<\s*sizeof\(([^)]*)\)", body)
-        facts.size_checks["WddmQuerySegment4"] = match.group(1) if match else None
 
     for function, prefix, store in (("WddmGpuMmuCaps", "caps", "gpummu"),
                                     ("WddmPageTableLevelDesc", "desc", "pagetable")):
@@ -434,8 +462,6 @@ def read_facts_text(wddm_text, header_text="", inf_text="", build_text="", level
         target = getattr(facts, store)
         for member, (value, line) in assignments(body, prefix).items():
             target[member] = {"raw": value, "value": constants.fold(value), "line": base + line - 1}
-        match = re.search(r"OutputDataSize\s*<\s*sizeof\(([^)]*)\)", body)
-        facts.size_checks[function] = match.group(1) if match else None
 
     # (d) the table
     body, base = function_body(text, "WddmBuildTable")
@@ -711,6 +737,13 @@ def predicate(facts: Facts, pred: dict):
             return False, "QueryAdapterInfo type %s is handled by %s()" % (value, entry["handler"])
         return facts.qai_default == "STATUS_NOT_SUPPORTED", \
             "QueryAdapterInfo type %s falls to the default arm, which answers %s" % (value, facts.qai_default)
+    if "output_buffer_owned" in pred:
+        if facts.output_names:
+            return False, "pOutputData outside query_output.h: " + ", ".join(facts.output_names)
+        if facts.output_helper is None:
+            return None, "driver/kmd/query_output.h not found"
+        return facts.output_helper, "only query_output.h names pOutputData, and the file %s" % (
+            "holds nothing but QueryOutput" if facts.output_helper else "is not exactly: " + OUTPUT_HELPER)
     if "gpummu_true" in pred:
         name = pred["gpummu_true"]
         entry = facts.gpummu.get(name)
@@ -947,9 +980,8 @@ def print_inventory(facts: Facts, stream=sys.stdout):
                          ", ".join(sorted(facts.ctx_flags_read)) or "none"))
     line("  %-46s %s" % ("(NodeOrdinal bounds-checked)", "yes" if facts.ctx_node_checked else "NO"))
     line("")
-    line("-- buffer-size guards --")
-    for name in sorted(facts.size_checks):
-        line("  %-46s OutputDataSize < sizeof(%s)" % (name, facts.size_checks[name]))
+    line("-- pOutputData outside query_output.h --")
+    line("  " + (", ".join(facts.output_names) or "none"))
     line("")
     line("-- DRIVER_INITIALIZATION_DATA members assigned (%d) --" % len(facts.ddis))
     for name in sorted(facts.ddis):

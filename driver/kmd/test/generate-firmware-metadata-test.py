@@ -28,7 +28,7 @@ code+=wddm[mpo_a:mpo_b]+'\n'
 a=wddm.index('    case DXGKQAITYPE_UMDRIVERPRIVATE:');b=wddm.index('    default:',a)
 code+='static NTSTATUS QueryCaps(BC250_DEVICE* device, QUERY* QueryAdapterInfo) {\n NTSTATUS status=STATUS_INVALID_PARAMETER;\n switch(DXGKQAITYPE_UMDRIVERPRIVATE) {\n'+wddm[a:b]+' }\n return status;\n}\n'
 if '--omit-runtime-firmware' in sys.argv[3:]:
-    line='            RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));'
+    line='            RtlCopyMemory(reply+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));'
     assert line in code
     code=code.replace(line,'            (void)firmware; /* negative control: stale historical replies */')
 out.write_text(code)

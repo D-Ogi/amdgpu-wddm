@@ -14,6 +14,7 @@
 #include "asic_ip.h"
 #include "bc250_oc.h"
 #include "perf_data.h"
+#include "query_output.h"
 
 // The sizes dxgkrnl 26100.9974 passes as OutputDataSize (perf_data.h). d3dkmdt.h packs these structures to 1 byte.
 C_ASSERT(sizeof(DXGK_NODE_PERFDATA) == 0x2C);
@@ -82,14 +83,14 @@ static void PerfSources(BC250_DEVICE* Device, BC250_PERF_SOURCES* S)
 static NTSTATUS PerfNode(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Query, ULONG NodeCount,
                          ULONG GfxNodeMask)
 {
-    DXGK_NODE_PERFDATA* out = (DXGK_NODE_PERFDATA*)Query->pOutputData;
+    DXGK_NODE_PERFDATA* out = (DXGK_NODE_PERFDATA*)QueryOutput(Query, sizeof(*out));
     BC250_PERF_SOURCES sources;
     BC250_PERF_NODE node;
     unsigned ordinal = 0u;
     NTSTATUS status = PerfInputStatus(Bc250PerfNodeInput(Query->pInputData, Query->InputDataSize, NodeCount, &ordinal));
 
     if (!NT_SUCCESS(status)) return status;
-    if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     PerfSources(Device, &sources);
     Bc250PerfFillNode(&sources, ordinal < 32u && (GfxNodeMask & (1u << ordinal)) != 0u, &node);
     RtlZeroMemory(out, Query->OutputDataSize);
@@ -105,13 +106,13 @@ static NTSTATUS PerfNode(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Q
 
 static NTSTATUS PerfAdapter(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_ADAPTER_PERFDATA* out = (DXGK_ADAPTER_PERFDATA*)Query->pOutputData;
+    DXGK_ADAPTER_PERFDATA* out = (DXGK_ADAPTER_PERFDATA*)QueryOutput(Query, sizeof(*out));
     BC250_PERF_SOURCES sources;
     BC250_PERF_ADAPTER adapter;
     NTSTATUS status = PerfInputStatus(Bc250PerfAdapterInput(Query->pInputData, Query->InputDataSize));
 
     if (!NT_SUCCESS(status)) return status;
-    if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     PerfSources(Device, &sources);
     Bc250PerfFillAdapter(&sources, &adapter);
     RtlZeroMemory(out, Query->OutputDataSize);
@@ -129,13 +130,13 @@ static NTSTATUS PerfAdapter(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO
 
 static NTSTATUS PerfCaps(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_ADAPTER_PERFDATACAPS* out = (DXGK_ADAPTER_PERFDATACAPS*)Query->pOutputData;
+    DXGK_ADAPTER_PERFDATACAPS* out = (DXGK_ADAPTER_PERFDATACAPS*)QueryOutput(Query, sizeof(*out));
     BC250_PERF_SOURCES sources;
     BC250_PERF_CAPS caps;
     NTSTATUS status = PerfInputStatus(Bc250PerfAdapterInput(Query->pInputData, Query->InputDataSize));
 
     if (!NT_SUCCESS(status)) return status;
-    if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     PerfSources(Device, &sources);
     Bc250PerfFillCaps(&sources, &caps);
     RtlZeroMemory(out, Query->OutputDataSize);
@@ -152,12 +153,12 @@ static NTSTATUS PerfCaps(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Q
 // when unknown.
 static NTSTATUS PerfGpuVersion(BC250_DEVICE* Device, const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_GPUVERSION* out = (DXGK_GPUVERSION*)Query->pOutputData;
+    DXGK_GPUVERSION* out = (DXGK_GPUVERSION*)QueryOutput(Query, sizeof(*out));
     unsigned gcVersion;
     NTSTATUS status = PerfInputStatus(Bc250PerfAdapterInput(Query->pInputData, Query->InputDataSize));
 
     if (!NT_SUCCESS(status)) return status;
-    if (out == NULL || Query->OutputDataSize < sizeof(*out)) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(out, Query->OutputDataSize);
     Bc250PerfCopyName((unsigned short*)out->BiosVersion, (const unsigned short*)Device->VbiosPartNumber);
     gcVersion = Bc250PerfResolveGcVersion(Device->Profile != NULL ? Device->Profile->GcVersion : 0u, Device->PciId);

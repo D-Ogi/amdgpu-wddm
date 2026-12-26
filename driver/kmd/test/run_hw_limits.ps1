@@ -242,13 +242,16 @@ enum {
 $preStartIommuFn
 #undef BC250_WDDM_LEVEL_DEFAULT
 
+typedef struct { int Type; const void* pInputData; unsigned InputDataSize; void* pOutputData; unsigned OutputDataSize; } DXGKARG_QUERYADAPTERINFO;
+#include "query_output.h"
+
 static NTSTATUS ProductionPreStartIommuQuery(int dmaRemappingCapable, const BC250_DEVICE_PROFILE* profile,
                                              unsigned wddmLevel, int exclusiveAccessImpl, int mapAperture2Impl,
                                              int type, const void* inData, unsigned inSize,
                                              void* outData, unsigned outSize)
 {
     struct { int DmaRemappingCapable; const BC250_DEVICE_PROFILE* Profile; void* Wddm; ULONG WddmLevel; } devBox = { dmaRemappingCapable, profile, NULL, wddmLevel }, *device = &devBox;
-    struct { int Type; const void* pInputData; unsigned InputDataSize; void* pOutputData; unsigned OutputDataSize; } qBox = { type, inData, inSize, outData, outSize }, *QueryAdapterInfo = &qBox;
+    DXGKARG_QUERYADAPTERINFO qBox = { type, inData, inSize, outData, outSize }, *QueryAdapterInfo = &qBox;
     NTSTATUS status = STATUS_NOT_SUPPORTED;
     (void)device->Wddm;
     #define BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED exclusiveAccessImpl

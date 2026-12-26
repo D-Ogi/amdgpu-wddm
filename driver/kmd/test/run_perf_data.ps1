@@ -108,6 +108,11 @@ typedef struct _DXGKARG_QUERYADAPTERINFO {
     void* pOutputData;
     unsigned OutputDataSize;
 } DXGKARG_QUERYADAPTERINFO;
+typedef void* PVOID;
+#ifndef _In_
+#define _In_
+#endif
+#include "query_output.h"
 
 $perfGpuFn
 
