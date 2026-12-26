@@ -196,8 +196,6 @@ inline ProtectedKind ProtectedKindOf(const wchar_t *exe_base)
     return ProtectedKind::None;
 }
 
-inline bool IsProtectedApp(const wchar_t *exe_base) { return ProtectedKindOf(exe_base) != ProtectedKind::None; }
-
 // The desktop gate: the decision that Decide() gives dwm.exe with the same DesktopRouter key and kernel driver state
 // (kill switch DwmForceCpu, the two start-latched switches), and the session's desktop-route record, when one can be
 // read, does not say that the compositor ended on the CPU UMD (a failed hosted open, fallback=1). An unreadable or

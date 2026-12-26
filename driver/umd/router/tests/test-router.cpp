@@ -57,7 +57,8 @@ static void ProtectedTests()
           ProtectedKindOf(L"WinLogon.exe") == ProtectedKind::Never, "protected kinds");
     CHECK(ProtectedKindOf(L"logonui") == ProtectedKind::None && ProtectedKindOf(L"xlogonui.exe") == ProtectedKind::None &&
           ProtectedKindOf(L"consent.exe.exe") == ProtectedKind::None && ProtectedKindOf(L"") == ProtectedKind::None &&
-          ProtectedKindOf(nullptr) == ProtectedKind::None && !IsProtectedApp(L"notepad.exe") && IsProtectedApp(L"lockapp.exe"),
+          ProtectedKindOf(nullptr) == ProtectedKind::None && ProtectedKindOf(L"notepad.exe") == ProtectedKind::None &&
+          ProtectedKindOf(L"lockapp.exe") != ProtectedKind::None,
           "a neighbour of a logon image is protected");
 
     // The start gate: both values of the kernel driver must say confirmed.

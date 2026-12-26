@@ -166,9 +166,6 @@ inline const ScanoutForceCpuRead& scanout_force_cpu_state() noexcept {
 inline unsigned long scanout_force_cpu_read() noexcept {
     return scanout_force_cpu_read_ex().value;
 }
-inline unsigned long scanout_force_cpu() noexcept {
-    return scanout_force_cpu_state().value;
-}
 // BD-223: resolve GPU desktop route from the session record when readable, falling back to KMD's
 // sandbox-proof BC250_SCANOUT_CAPS_DESKTOP_GPU trailer bit when the record could not be read.
 inline bool scanout_desktop_gpu(unsigned desktop_status,const bc250_desktop_route* record,

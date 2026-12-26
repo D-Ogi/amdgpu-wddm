@@ -1780,7 +1780,7 @@ int main(){
    published.kernel_callbacks=device.kernel_callbacks;published.adapter=&probe;
    RuntimeHeapImports carried(published,domain,handle<VkPhysicalDevice>(3),handle<VkDevice>(4),
        handle<VkInstance>(5),gipa,identity,ImportReleasePolicy::off());
-   assert(carried.force_cpu()==native12::scanout_force_cpu());
+   assert(carried.force_cpu()==native12::scanout_force_cpu_state().value);
    trailer_flags=BC250_SCANOUT_CAPS_DIRECT_FLIP;trailer_width=1280;trailer_height=720;trailer_queries=0;
    assert(carried.scanout_caps_now().post_width==1280 && carried.scanout_caps_now().post_height==720);
    trailer_width=1920;trailer_height=1080;

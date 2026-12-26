@@ -166,8 +166,8 @@ unsigned long bc250_contract_kernel_probe(void)
     surface.BindFlags = BC250_SHARED_BIND_RENDER_TARGET | BC250_SHARED_BIND_SHADER_RESOURCE;
     surface.BytesPerPixel = 4; surface.Size = 262144; surface.Shared = 1;
     if (Bc250SharedSurfaceEncode(&surface, &allocation, &resource) == BC250_SHARED_SURFACE_OK &&
-        Bc250SharedSurfaceDecode(&resource, (unsigned int)sizeof(resource), &allocation,
-                                 (unsigned int)sizeof(allocation), &decoded) == BC250_SHARED_SURFACE_OK)
+        Bc250SharedSurfaceDecodeWhy(&resource, (unsigned int)sizeof(resource), &allocation,
+                                    (unsigned int)sizeof(allocation), &decoded, 0) == BC250_SHARED_SURFACE_OK)
         shared = decoded.Pitch + decoded.Shared;
     if (bc250_umd_caps_build_phoenix(&phx_in, &phx_out) == BC250_PHX_CAPS_OK)
         shared += phx_out.size;

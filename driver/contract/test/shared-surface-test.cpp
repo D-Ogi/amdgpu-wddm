@@ -73,7 +73,7 @@ BC250_SHARED_SURFACE lab_surface() {
 
 int decode(const void* resource, unsigned resource_bytes, const void* allocation, unsigned allocation_bytes,
            BC250_SHARED_SURFACE* out) {
-    return Bc250SharedSurfaceDecode(resource, resource_bytes, allocation, allocation_bytes, out);
+    return Bc250SharedSurfaceDecodeWhy(resource, resource_bytes, allocation, allocation_bytes, out, 0);
 }
 
 // The strict policy's decode of one record with one field changed, as a byte copy of the lab's own.
@@ -217,7 +217,7 @@ int main() {
         BC250_SURFACE_RESOURCE_PRIVATE resource;
         s.BindFlags = 0x628;  // SHADER_RESOURCE | RENDER_TARGET | DECODER | VIDEO_ENCODER
         check(Bc250SharedSurfaceEncode(&s, &allocation, &resource) == BC250_SHARED_SURFACE_OK &&
-                  Bc250SharedSurfaceDecode(&resource, sizeof(resource), &allocation, sizeof(allocation), &out) ==
+                  Bc250SharedSurfaceDecodeWhy(&resource, sizeof(resource), &allocation, sizeof(allocation), &out, 0) ==
                       BC250_SHARED_SURFACE_OK &&
                   out.BindFlags == 0x628,
               "encode and decode: the video bind flags round-trip");

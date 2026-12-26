@@ -11,7 +11,7 @@
 // The properties are the claims the contract header makes about itself (driver/contract/bc250_shared_surface.h):
 //
 //   P1 round trip          a surface that encodes decodes back to the same surface, in all eleven fields.
-//   P2 encode implies open "a record this function writes is a record Bc250SharedSurfaceDecode admits".
+//   P2 encode implies open "a record this function writes is a record Bc250SharedSurfaceDecodeWhy admits".
 //   P3 access agreement    the encoder admits exactly the access words the kernel driver's parser admits
 //                          (driver/kmd/surface_resource_private.h, Bc250SurfaceResourcePolicy).
 //   P4 named refusal       a decode names the check that decided: WHY_OK on success and never on a refusal.
