@@ -14,6 +14,18 @@ This guide covers installing, updating, troubleshooting and removing the Nagi Wi
   supported.
 - **Connection**: An internet connection is required during setup.
 
+## Check the file first
+
+Download Nagi only from the [releases of this repository](https://github.com/D-Ogi/amdgpu-wddm/releases/latest). An
+unofficial copy can contain a virus. Before you run `setup.exe`, compare its SHA-256 with the table on the release page:
+
+```powershell
+Get-FileHash .\setup.exe
+```
+
+Use the name of your file in the command. If the two values are different, or the table does not name your file, stop
+here and do not run the file.
+
 ## Method 1: Clean install via Nagi USB (recommended)
 
 This method builds a bootable Windows 11 USB stick that pre-stages Nagi EFI, the signed CKS policy and the driver setup
@@ -21,7 +33,7 @@ program. You do not need to run "Reset this PC".
 
 ### On any Windows PC
 
-1. Download `setup.exe` from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest) and run it.
+1. Download `setup.exe` from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest), check the file and run it.
 2. Select **Create Nagi Windows 11 USB**.
 3. Pick your official Windows 11 Pro/Enterprise x64 ISO, or use the built-in official ISO helper inside the wizard:
    - Open Microsoft's official Windows 11 download page in your browser and let setup detect the finished download in
@@ -43,8 +55,8 @@ wizard, same built-in official ISO helper, byte-compatible USB layout).
 
 Use this method if Windows 11 Pro or Enterprise is already installed on the target PC.
 
-1. Download and run `setup.exe` from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest). It
-   checks the board, places Nagi EFI and the signed CKS policy on the EFI System Partition, and restarts the computer.
+1. Download `setup.exe` from the [latest release](https://github.com/D-Ogi/amdgpu-wddm/releases/latest), check the
+   file and run it. It checks the board, places Nagi EFI and the signed CKS policy on the EFI System Partition, and restarts the computer.
 2. Open **Settings > System > Recovery > Reset this PC** once so Windows trusts the CKS policy under Secure Boot. Press
    **`F11`** (Boot Menu) on each restart during and after the reset and pick **Nagi EFI**.
 3. After Windows boots through Nagi EFI, run `setup.exe` again and restart.
@@ -53,21 +65,13 @@ Use this method if Windows 11 Pro or Enterprise is already installed on the targ
 ## Updating an existing installation
 
 PCs that already completed CKS setup need no reset: open **Nagi Control App** and click **Install update**, or download
-and run the latest `setup.exe` directly.
+the latest `setup.exe`, check the file and run it.
 
 ## Smart App Control and SmartScreen
 
 Windows may block an unsigned or newly signed installer before it starts.
 
-**Do the steps below only for a file from the
-[releases of this repository](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).** An unofficial copy of Nagi can
-contain a virus. First compare the SHA-256 of your file with the table on the release page:
-
-```powershell
-Get-FileHash .\setup.exe
-```
-
-Use the name of your file in the command. If the two values are different, do not run the file.
+Do the steps below only for a file that passed the check in [Check the file first](#check-the-file-first).
 
 ### Smart App Control
 
