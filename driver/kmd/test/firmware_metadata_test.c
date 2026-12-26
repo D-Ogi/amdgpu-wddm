@@ -138,11 +138,20 @@ static NTSTATUS SmuReadFirmwareVersion(int* smu,ULONG* version)
 // cumode.c: the CU fields follow this start's registers. The branch must hand it the whole template,
 // after the template and the firmware section are in place.
 static unsigned cuPatches,cuActive,vramPatches;
+// GC 11.0.x: the serializer writes the CU fields of the live adapter, so only the VRAM totals are patched, after it.
+static unsigned phoenixVramPatches;
+static unsigned long long phoenixVramBytes;
 static void CuModePatchCaps(BC250_DEVICE* d,void* caps,ULONG bytes)
 {(void)d;CHECK(bytes==UMD_CAPS_BYTES);CHECK(cuPatches==vramPatches);cuPatches++;if(cuActive)memcpy((PUCHAR)caps+UMD_CAPS_CU_ACTIVE_OFFSET,&cuActive,4);}
 static void VramPatchCaps(const BC250_DEVICE* d,void* caps,ULONG bytes)
 {
  ULONG observed=0;(void)d;CHECK(bytes==UMD_CAPS_BYTES);
+ if(phoenixVramBytes){
+  unsigned long long total;
+  memcpy(&total,(PUCHAR)caps+UMD_CAPS_VRAM_TOTAL_OFFSET,sizeof(total));
+  CHECK(total==phoenixVramBytes);phoenixVramPatches++;
+  return;
+ }
  CHECK(cuPatches==vramPatches+1);vramPatches++;
  memcpy(&observed,(PUCHAR)caps+UMD_CAPS_CU_ACTIVE_OFFSET,4);
  if(cuActive)CHECK(observed==cuActive);
@@ -609,10 +618,11 @@ int main(int argc,char**argv)
         phx.fw.mec_version = 3u;
         phx.submittable_node_mask = 0x1u;
         d.PhoenixCaps = &phx;
+        phoenixVramBytes = phx.vram_bytes;
         wddm->NodeCount = 2;
         memset(ext, 0xA5, sizeof(ext));
         before = smuReads;
-        CHECK(QueryCaps(&d, &extQ) == STATUS_SUCCESS);
+        CHECK(QueryCaps(&d, &extQ) == STATUS_SUCCESS && phoenixVramPatches == 1u);
         CHECK(smuReads == before);
         memcpy(&phxOut, ext, sizeof(phxOut));
         memcpy(&phxId, ext + BC250_ADAPTER_IDENTITY_OFFSET, sizeof(phxId));
