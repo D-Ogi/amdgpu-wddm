@@ -1271,6 +1271,15 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-start-store-curve-ignored';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','curve-ignored');Fails=$true}
   @{n='dpm-start-store-restart-forgets';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','restart-forgets');Fails=$true}
   @{n='dpm-start-store-curve-closes';s='driver\kmd\test\run_dpm_start_store.ps1';a=@('-Root',$Workspace,'-Mutation','curve-closes');Fails=$true}
+  # One tick of the clock governor: the order of its side effects and its refusals, one control for each rule.
+  @{n='dpm-tick';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace)}
+  @{n='dpm-tick-paused-reads';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','paused-reads');Fails=$true}
+  @{n='dpm-tick-marker-ignored';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','marker-ignored');Fails=$true}
+  @{n='dpm-tick-curve-held-back';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','curve-held-back');Fails=$true}
+  @{n='dpm-tick-down-raises';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','down-raises');Fails=$true}
+  @{n='dpm-tick-mismatch-ignored';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','mismatch-ignored');Fails=$true}
+  @{n='dpm-tick-giveup-late';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','giveup-late');Fails=$true}
+  @{n='dpm-tick-fan-one-tick';s='driver\kmd\test\run_dpm_tick.ps1';a=@('-Root',$Workspace,'-Mutation','fan-one-tick');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}
   @{n='gfx-pipeline';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly')}
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}
