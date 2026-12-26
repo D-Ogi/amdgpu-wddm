@@ -10,7 +10,7 @@ parser.add_argument('--header',type=Path,required=True)
 parser.add_argument('--output',type=Path,default=Path(__file__).resolve().parents[2]/'driver/umd/d3d12/ddi-ladder.h')
 parser.add_argument('--check',action='store_true')
 args=parser.parse_args()
-text=args.header.read_text()
+text=args.header.read_text(encoding='utf-8')
 if '#define D3D12DDI_BUILD_VERSION_0119 119' not in text:
     parser.error('the generator requires the WDK 0119 header')
 tables={}
@@ -25,7 +25,9 @@ lines=['/* Copyright (c) 2026 D-Ogi */','/* SPDX-License-Identifier: PolyForm-No
        '// Typed member walks derived from WDK 10.0.28000.2526 d3d12umddi.h.',
        '// Each specialization names every member; sizeof gates detect additions in another header.',
        'namespace native12 {','template<class T> struct DdiMembers;']
-for n in names: lines.append(f'struct DdiName_{n} {{ static constexpr const char* name() noexcept {{ return "{n}"; }} }};')
+for n in names: lines.append(
+    f'struct DdiName_{n} {{ static constexpr const char* name() noexcept {{ return "{n}"; }} '
+    f'template<class T> static constexpr auto member() noexcept {{ return &T::{n}; }} }};')
 for name,(v,family,fields) in tables.items():
     if v>94: lines.append('#if defined(D3D12DDI_BUILD_VERSION_0119)')
     lines += [f'template<> struct DdiMembers<{name}> {{',f'    using T={name};',f'    static constexpr unsigned count={len(fields)};',
@@ -55,8 +57,8 @@ for v in range(92,123):
 lines+=['#endif','    default: return E_UNEXPECTED;','    }','}','}']
 generated='\n'.join(lines)+'\n'
 if args.check:
-    if not args.output.exists() or args.output.read_text()!=generated:
+    if not args.output.exists() or args.output.read_text(encoding='utf-8')!=generated:
         sys.exit('DDI member map differs from the supplied header; regenerate and review layouts')
     print('DDI typed member map matches WDK header')
 else:
-    args.output.write_text(generated)
+    args.output.write_text(generated,encoding='utf-8',newline='\n')

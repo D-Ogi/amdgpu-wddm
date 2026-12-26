@@ -5,6 +5,7 @@
 #include <d3d12umddi.h>
 
 #if defined(D3D12DDI_BUILD_VERSION_0119)
+#include "../ddi-ladder.h"
 #include <atomic>
 #include <type_traits>
 
@@ -18,87 +19,23 @@ struct ModernListEntries {
     PFND3D12DDI_SET_INDEX_BUFFER_STRIP_CUT_VALUE_0099 pfnIASetIndexBufferStripCutValue{};
     PFND3D12DDI_SET_PROGRAM_0108 pfnSetProgram{};
     PFND3D12DDI_DISPATCH_GRAPH_0108 pfnDispatchGraph{};
+    bool operator==(const ModernListEntries&) const noexcept = default;
 };
 using ModernListError = void(APIENTRY*)(D3D12DDI_HCOMMANDLIST, HRESULT);
 
 namespace modern_list_detail {
-// WDK 10.0.28000.2526 d3d12umddi.h:11457-11535. Copy each member by name;
-// a future header layout cannot silently change the table prefix.
-#define N12_MODERN_LIST_0094(X) \
-    X(pfnCloseCommandList) \
-    X(pfnResetCommandList) \
-    X(pfnDrawInstanced) \
-    X(pfnDrawIndexedInstanced) \
-    X(pfnDispatch) \
-    X(pfnClearUnorderedAccessViewUint) \
-    X(pfnClearUnorderedAccessViewFloat) \
-    X(pfnClearRenderTargetView) \
-    X(pfnClearDepthStencilView) \
-    X(pfnDiscardResource) \
-    X(pfnCopyTextureRegion) \
-    X(pfnResourceCopy) \
-    X(pfnCopyTiles) \
-    X(pfnCopyBufferRegion) \
-    X(pfnResourceResolveSubresource) \
-    X(pfnExecuteBundle) \
-    X(pfnExecuteIndirect) \
-    X(pfnResourceBarrier) \
-    X(pfnBlt) \
-    X(pfnPresent) \
-    X(pfnBeginQuery) \
-    X(pfnEndQuery) \
-    X(pfnResolveQueryData) \
-    X(pfnSetPredication) \
-    X(pfnIaSetTopology) \
-    X(pfnRsSetViewports) \
-    X(pfnRsSetScissorRects) \
-    X(pfnOmSetBlendFactor) \
-    X(pfnOmSetStencilRef) \
-    X(pfnSetPipelineState) \
-    X(pfnSetDescriptorHeaps) \
-    X(pfnSetComputeRootSignature) \
-    X(pfnSetGraphicsRootSignature) \
-    X(pfnSetComputeRootDescriptorTable) \
-    X(pfnSetGraphicsRootDescriptorTable) \
-    X(pfnSetComputeRoot32BitConstant) \
-    X(pfnSetGraphicsRoot32BitConstant) \
-    X(pfnSetComputeRoot32BitConstants) \
-    X(pfnSetGraphicsRoot32BitConstants) \
-    X(pfnSetComputeRootConstantBufferView) \
-    X(pfnSetGraphicsRootConstantBufferView) \
-    X(pfnSetComputeRootShaderResourceView) \
-    X(pfnSetGraphicsRootShaderResourceView) \
-    X(pfnSetComputeRootUnorderedAccessView) \
-    X(pfnSetGraphicsRootUnorderedAccessView) \
-    X(pfnIASetIndexBuffer) \
-    X(pfnIASetVertexBuffers) \
-    X(pfnSOSetTargets) \
-    X(pfnOMSetRenderTargets) \
-    X(pfnSetMarker) \
-    X(pfnClearRootArguments) \
-    X(pfnAtomicCopyBufferRegion) \
-    X(pfnOMSetDepthBounds) \
-    X(pfnSetSamplePositions) \
-    X(pfnResourceResolveSubresourceRegion) \
-    X(pfnSetProtectedResourceSession) \
-    X(pfnWriteBufferImmediate) \
-    X(pfnSetViewInstanceMask) \
-    X(pfnInitializeMetaCommand) \
-    X(pfnExecuteMetaCommand) \
-    X(pfnBuildRaytracingAccelerationStructure) \
-    X(pfnEmitRaytracingAccelerationStructurePostbuildInfo) \
-    X(pfnCopyRaytracingAccelerationStructure) \
-    X(pfnSetPipelineState1) \
-    X(pfnDispatchRays) \
-    X(pfnRSSetShadingRate) \
-    X(pfnRSSetShadingRateImage) \
-    X(pfnDispatchMesh) \
-    X(pfnBarrier) \
-    X(pfnOmSetAlphaBlendFactor)
-
-#define N12_MODERN_LIST_0095(X) X(pfnOmSetFrontAndBackStencilRef)
-#define N12_MODERN_LIST_0099(X) X(pfnRSSetDepthBias) X(pfnIASetIndexBufferStripCutValue)
-#define N12_MODERN_LIST_0108(X) X(pfnSetProgram) X(pfnDispatchGraph)
+// Generated DdiMembers specializations (ddi-ladder.h) are the single source of
+// member lists; independent counts and byte sizes guard against header drift.
+static_assert(DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094>::count == 70);
+static_assert(DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0095>::count == 71);
+static_assert(DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0099>::count == 73);
+static_assert(DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0108>::count == 75);
+static_assert(DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0114>::count == 75);
+static_assert(sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094) == 70 * sizeof(void*));
+static_assert(sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0095) == 71 * sizeof(void*));
+static_assert(sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0099) == 73 * sizeof(void*));
+static_assert(sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0108) == 75 * sizeof(void*));
+static_assert(sizeof(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114) == 75 * sizeof(void*));
 
 template<class T> inline T driver_argument(T value) noexcept { return value; }
 // The WDK helpers dereference the API object's bypass header. Nullable API
@@ -184,19 +121,17 @@ template<class Table, unsigned Number> struct Store {
         if (!output || !report) return false;
         Lock guard;
         if (ready.load(std::memory_order_acquire)) {
-#define N12_COMPARE(m) if (source.m != input.m) return false;
-            N12_MODERN_LIST_0094(N12_COMPARE)
-#undef N12_COMPARE
-#define N12_COMPARE(m) if (entries.m != extra.m) return false;
-            N12_MODERN_LIST_0095(N12_COMPARE)
-            N12_MODERN_LIST_0099(N12_COMPARE)
-            N12_MODERN_LIST_0108(N12_COMPARE)
-#undef N12_COMPARE
-            if (error != report) return false;
+            bool same = true;
+            DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094>::each([&](auto in_m, auto tag) {
+                constexpr auto src_m = decltype(tag)::template member<Base>();
+                if (source.*src_m != input.*(decltype(in_m)::value)) same = false;
+            });
+            if (!same || !(entries == extra) || error != report) return false;
         } else {
-#define N12_COPY(m) source.m = input.m;
-            N12_MODERN_LIST_0094(N12_COPY)
-#undef N12_COPY
+            DdiMembers<D3D12DDI_COMMAND_LIST_FUNCS_3D_0094>::each([&](auto in_m, auto tag) {
+                constexpr auto src_m = decltype(tag)::template member<Base>();
+                source.*src_m = input.*(decltype(in_m)::value);
+            });
             source.pfnOmSetFrontAndBackStencilRef = extra.pfnOmSetFrontAndBackStencilRef ?
                 extra.pfnOmSetFrontAndBackStencilRef : &stencil;
             source.pfnRSSetDepthBias = extra.pfnRSSetDepthBias ? extra.pfnRSSetDepthBias : &depth_bias;
@@ -209,25 +144,16 @@ template<class Table, unsigned Number> struct Store {
             ready.store(true, std::memory_order_release);
         }
         Table result{};
-#define N12_BIND(m) result.m = bind<decltype(result.m), &Base::m>(source);
-        N12_MODERN_LIST_0094(N12_BIND)
-        N12_MODERN_LIST_0095(N12_BIND)
-        if constexpr (!std::is_same_v<Table, D3D12DDI_COMMAND_LIST_FUNCS_3D_0095>) {
-            N12_MODERN_LIST_0099(N12_BIND)
-        }
-        if constexpr (std::is_same_v<Table, D3D12DDI_COMMAND_LIST_FUNCS_3D_0108> ||
-                      std::is_same_v<Table, D3D12DDI_COMMAND_LIST_FUNCS_3D_0114>) {
-            N12_MODERN_LIST_0108(N12_BIND)
-        }
-#undef N12_BIND
+        DdiMembers<Table>::each([&](auto out_m, auto tag) {
+            constexpr auto dst_m = decltype(out_m)::value;
+            constexpr auto src_m = decltype(tag)::template member<Base>();
+            using Fn = std::remove_cv_t<std::remove_reference_t<decltype(result.*dst_m)>>;
+            result.*dst_m = bind<Fn, src_m>(source);
+        });
         *output = result;
         return true;
     }
 };
-#undef N12_MODERN_LIST_0094
-#undef N12_MODERN_LIST_0095
-#undef N12_MODERN_LIST_0099
-#undef N12_MODERN_LIST_0108
 } // namespace modern_list_detail
 
 // A source and its callback are immutable after first publication, separately

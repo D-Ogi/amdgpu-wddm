@@ -233,203 +233,6 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
     }
 };
 
-// Exact member names from WDK10.0.26100 d3d12umddi.h, core0088/list0092.
-// Compiler assignment checks every signature; counts and byte sizes reject drift.
-#define NATIVE12_CORE_0088_MEMBERS(X) \
-    X(pfnCheckFormatSupport) \
-    X(pfnCheckMultisampleQualityLevels) \
-    X(pfnGetMipPacking) \
-    X(pfnCalcPrivateElementLayoutSize) \
-    X(pfnCreateElementLayout) \
-    X(pfnDestroyElementLayout) \
-    X(pfnCalcPrivateBlendStateSize) \
-    X(pfnCreateBlendState) \
-    X(pfnDestroyBlendState) \
-    X(pfnCalcPrivateDepthStencilStateSize) \
-    X(pfnCreateDepthStencilState) \
-    X(pfnDestroyDepthStencilState) \
-    X(pfnCalcPrivateRasterizerStateSize) \
-    X(pfnCreateRasterizerState) \
-    X(pfnDestroyRasterizerState) \
-    X(pfnCalcPrivateShaderSize) \
-    X(pfnCreateVertexShader) \
-    X(pfnCreatePixelShader) \
-    X(pfnCreateGeometryShader) \
-    X(pfnCreateComputeShader) \
-    X(pfnCalcPrivateGeometryShaderWithStreamOutput) \
-    X(pfnCreateGeometryShaderWithStreamOutput) \
-    X(pfnCalcPrivateTessellationShaderSize) \
-    X(pfnCreateHullShader) \
-    X(pfnCreateDomainShader) \
-    X(pfnDestroyShader) \
-    X(pfnCalcPrivateCommandQueueSize) \
-    X(pfnCreateCommandQueue) \
-    X(pfnDestroyCommandQueue) \
-    X(pfnCalcPrivateCommandPoolSize) \
-    X(pfnCreateCommandPool) \
-    X(pfnDestroyCommandPool) \
-    X(pfnResetCommandPool) \
-    X(pfnCalcPrivatePipelineStateSize) \
-    X(pfnCreatePipelineState) \
-    X(pfnDestroyPipelineState) \
-    X(pfnCalcPrivateCommandListSize) \
-    X(pfnCreateCommandList) \
-    X(pfnDestroyCommandList) \
-    X(pfnCalcPrivateFenceSize) \
-    X(pfnCreateFence) \
-    X(pfnDestroyFence) \
-    X(pfnCalcPrivateDescriptorHeapSize) \
-    X(pfnCreateDescriptorHeap) \
-    X(pfnDestroyDescriptorHeap) \
-    X(pfnGetDescriptorSizeInBytes) \
-    X(pfnGetCPUDescriptorHandleForHeapStart) \
-    X(pfnGetGPUDescriptorHandleForHeapStart) \
-    X(pfnCreateShaderResourceView) \
-    X(pfnCreateConstantBufferView) \
-    X(pfnCreateSampler) \
-    X(pfnCreateUnorderedAccessView) \
-    X(pfnCreateRenderTargetView) \
-    X(pfnCreateDepthStencilView) \
-    X(pfnCalcPrivateRootSignatureSize) \
-    X(pfnCreateRootSignature) \
-    X(pfnDestroyRootSignature) \
-    X(pfnMapHeap) \
-    X(pfnUnmapHeap) \
-    X(pfnCalcPrivateHeapAndResourceSizes) \
-    X(pfnCreateHeapAndResource) \
-    X(pfnDestroyHeapAndResource) \
-    X(pfnMakeResident) \
-    X(pfnEvict) \
-    X(pfnCalcPrivateOpenedHeapAndResourceSizes) \
-    X(pfnOpenHeapAndResource) \
-    X(pfnCopyDescriptors) \
-    X(pfnCopyDescriptorsSimple) \
-    X(pfnCalcPrivateQueryHeapSize) \
-    X(pfnCreateQueryHeap) \
-    X(pfnDestroyQueryHeap) \
-    X(pfnCalcPrivateCommandSignatureSize) \
-    X(pfnCreateCommandSignature) \
-    X(pfnDestroyCommandSignature) \
-    X(pfnCheckResourceVirtualAddress) \
-    X(pfnCheckResourceAllocationInfo) \
-    X(pfnCheckSubresourceInfo) \
-    X(pfnCheckExistingResourceAllocationInfo) \
-    X(pfnOfferResources) \
-    X(pfnReclaimResources) \
-    X(pfnGetImplicitPhysicalAdapterMask) \
-    X(pfnGetPresentPrivateDriverDataSize) \
-    X(pfnQueryNodeMap) \
-    X(pfnRetrieveShaderComment) \
-    X(pfnCheckResourceAllocationHandle) \
-    X(pfnCalcPrivatePipelineLibrarySize) \
-    X(pfnCreatePipelineLibrary) \
-    X(pfnDestroyPipelineLibrary) \
-    X(pfnAddPipelineStateToLibrary) \
-    X(pfnCalcSerializedLibrarySize) \
-    X(pfnSerializeLibrary) \
-    X(pfnGetDebugAllocationInfo) \
-    X(pfnCalcPrivateCommandRecorderSize) \
-    X(pfnCreateCommandRecorder) \
-    X(pfnDestroyCommandRecorder) \
-    X(pfnCommandRecorderSetCommandPoolAsTarget) \
-    X(pfnCalcPrivateSchedulingGroupSize) \
-    X(pfnCreateSchedulingGroup) \
-    X(pfnDestroySchedulingGroup) \
-    X(pfnEnumerateMetaCommands) \
-    X(pfnEnumerateMetaCommandParameters) \
-    X(pfnCalcPrivateMetaCommandSize) \
-    X(pfnCreateMetaCommand) \
-    X(pfnDestroyMetaCommand) \
-    X(pfnGetMetaCommandRequiredParameterInfo) \
-    X(pfnCalcPrivateStateObjectSize) \
-    X(pfnCreateStateObject) \
-    X(pfnDestroyStateObject) \
-    X(pfnGetRaytracingAccelerationStructurePrebuildInfo) \
-    X(pfnCheckDriverMatchingIdentifier) \
-    X(pfnGetShaderIdentifier) \
-    X(pfnGetShaderStackSize) \
-    X(pfnGetPipelineStackSize) \
-    X(pfnSetPipelineStackSize) \
-    X(pfnSetBackgroundProcessingMode) \
-    X(pfnCalcPrivateAddToStateObjectSize) \
-    X(pfnAddToStateObject) \
-    X(pfnCreateSamplerFeedbackUnorderedAccessView) \
-    X(pfnCreateAmplificationShader) \
-    X(pfnCreateMeshShader) \
-    X(pfnCalcPrivateMeshShaderSize) \
-    X(pfnImplicitShaderCacheControl)
-#define NATIVE12_LIST_0092_MEMBERS(X) \
-    X(pfnCloseCommandList) \
-    X(pfnResetCommandList) \
-    X(pfnDrawInstanced) \
-    X(pfnDrawIndexedInstanced) \
-    X(pfnDispatch) \
-    X(pfnClearUnorderedAccessViewUint) \
-    X(pfnClearUnorderedAccessViewFloat) \
-    X(pfnClearRenderTargetView) \
-    X(pfnClearDepthStencilView) \
-    X(pfnDiscardResource) \
-    X(pfnCopyTextureRegion) \
-    X(pfnResourceCopy) \
-    X(pfnCopyTiles) \
-    X(pfnCopyBufferRegion) \
-    X(pfnResourceResolveSubresource) \
-    X(pfnExecuteBundle) \
-    X(pfnExecuteIndirect) \
-    X(pfnResourceBarrier) \
-    X(pfnBlt) \
-    X(pfnPresent) \
-    X(pfnBeginQuery) \
-    X(pfnEndQuery) \
-    X(pfnResolveQueryData) \
-    X(pfnSetPredication) \
-    X(pfnIaSetTopology) \
-    X(pfnRsSetViewports) \
-    X(pfnRsSetScissorRects) \
-    X(pfnOmSetBlendFactor) \
-    X(pfnOmSetStencilRef) \
-    X(pfnSetPipelineState) \
-    X(pfnSetDescriptorHeaps) \
-    X(pfnSetComputeRootSignature) \
-    X(pfnSetGraphicsRootSignature) \
-    X(pfnSetComputeRootDescriptorTable) \
-    X(pfnSetGraphicsRootDescriptorTable) \
-    X(pfnSetComputeRoot32BitConstant) \
-    X(pfnSetGraphicsRoot32BitConstant) \
-    X(pfnSetComputeRoot32BitConstants) \
-    X(pfnSetGraphicsRoot32BitConstants) \
-    X(pfnSetComputeRootConstantBufferView) \
-    X(pfnSetGraphicsRootConstantBufferView) \
-    X(pfnSetComputeRootShaderResourceView) \
-    X(pfnSetGraphicsRootShaderResourceView) \
-    X(pfnSetComputeRootUnorderedAccessView) \
-    X(pfnSetGraphicsRootUnorderedAccessView) \
-    X(pfnIASetIndexBuffer) \
-    X(pfnIASetVertexBuffers) \
-    X(pfnSOSetTargets) \
-    X(pfnOMSetRenderTargets) \
-    X(pfnSetMarker) \
-    X(pfnClearRootArguments) \
-    X(pfnAtomicCopyBufferRegion) \
-    X(pfnOMSetDepthBounds) \
-    X(pfnSetSamplePositions) \
-    X(pfnResourceResolveSubresourceRegion) \
-    X(pfnSetProtectedResourceSession) \
-    X(pfnWriteBufferImmediate) \
-    X(pfnSetViewInstanceMask) \
-    X(pfnInitializeMetaCommand) \
-    X(pfnExecuteMetaCommand) \
-    X(pfnBuildRaytracingAccelerationStructure) \
-    X(pfnEmitRaytracingAccelerationStructurePostbuildInfo) \
-    X(pfnCopyRaytracingAccelerationStructure) \
-    X(pfnSetPipelineState1) \
-    X(pfnDispatchRays) \
-    X(pfnRSSetShadingRate) \
-    X(pfnRSSetShadingRateImage) \
-    X(pfnDispatchMesh) \
-    X(pfnBarrier) \
-    X(pfnOmSetAlphaBlendFactor)
-
 constexpr bool ddi_same_name(const char* a,const char* b) noexcept {
     while(*a && *a==*b){++a;++b;}
     return *a==*b;
@@ -462,12 +265,6 @@ template<class Policy> class DdiEntryTables final {
         Lock(const Lock&)=delete;
         Lock& operator=(const Lock&)=delete;
     };
-#define N12_CORE_NAME(m) struct CoreName_##m {static constexpr const char* name() noexcept {return #m;}};
-    NATIVE12_CORE_0088_MEMBERS(N12_CORE_NAME)
-#undef N12_CORE_NAME
-#define N12_LIST_NAME(m) struct ListName_##m {static constexpr const char* name() noexcept {return #m;}};
-    NATIVE12_LIST_0092_MEMBERS(N12_LIST_NAME)
-#undef N12_LIST_NAME
     template<class C,auto Member,class Name> struct CoreBinding:Name {
         // The descriptor slots may take the policy's fast path (EntryThunk) as the recording slots do: a game fills
         // its tables between draws, thousands of calls a frame (Witcher 3, lab session 291: CopyDescriptors alone
@@ -539,11 +336,9 @@ template<class Policy> class DdiEntryTables final {
         return E_INVALIDARG;
     }
 public:
-#define N12_COUNT(m) +1
-    static constexpr unsigned core_slots=0 NATIVE12_CORE_0088_MEMBERS(N12_COUNT);
-    static constexpr unsigned list_slots=0 NATIVE12_LIST_0092_MEMBERS(N12_COUNT);
-#undef N12_COUNT
-    static_assert(core_slots==122 && list_slots==70);
+    static constexpr unsigned core_slots=DdiMembers<Core>::count;
+    static constexpr unsigned list_slots=DdiMembers<List>::count;
+    static_assert(core_slots==122 && list_slots==70 && DdiMembers<List94>::count==list_slots);
     static_assert(sizeof(Core)==core_slots*sizeof(void*) && sizeof(List)==list_slots*sizeof(void*) &&
                   sizeof(List94)==list_slots*sizeof(void*));
     template<class C> static HRESULT wrap_core(const C& source,C* out) noexcept {
@@ -574,6 +369,4 @@ public:
     }
 
 };
-#undef NATIVE12_CORE_0088_MEMBERS
-#undef NATIVE12_LIST_0092_MEMBERS
 }
