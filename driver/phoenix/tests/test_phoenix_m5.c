@@ -351,6 +351,22 @@ typedef struct M5Host {
     bool      saw_cgpg_post_log;
     bool      saw_smu_metrics_detail_log;
     bool      saw_overlong_log;
+    bool      saw_dpm_df_log;
+    bool      saw_dpm_dcf_log;
+    bool      saw_dpm_soc_log;
+    bool      saw_dpm_socv_log;
+    bool      saw_dpm_disp_log;
+    bool      saw_dpm_dpp_log;
+    bool      saw_overlong_dpm_log;
+    uint32_t  dpm_df_log_count;
+    char      last_dpm_df_log[128];
+    char      last_dpm_dcf_log[128];
+    char      last_dpm_soc_log[128];
+    char      last_dpm_socv_log[128];
+    char      last_dpm_disp_log[128];
+    char      last_dpm_dpp_log[128];
+    bool      smu_mock_dpm_oob_counts;
+    bool      smu_mock_dpm_zero_counts;
     uint32_t  athub_zero_base_accesses;
     bool      sdma_ring_test_timeout;
     bool      deny_gfxhub_write;
@@ -1235,20 +1251,46 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                 h->smu_transfer_s2d_count++;
                 h->smu_last_transfer_table = arg0;
                 if (dst && arg0 == SMU_TABLE_ID_DPMCLOCKS) {
-                    /* Exact DpmClocks_t layout (smu13_driver_if_v13_0_4.h, 304 bytes):
-                     * SocClocks[0..7] @ 96, DfPstateTable[0..3] @ 224 (16 B each: FClk, MemClk, ...),
+                    /* Exact DpmClocks_t layout (smu13_driver_if_v13_0_4.h:104-141, 304 bytes):
+                     * DcfClocks[0..7] @ 0, DispClocks[0..7] @ 32, DppClocks[0..7] @ 64,
+                     * SocClocks[0..7] @ 96, SocVoltage[0..7] @ 192,
+                     * DfPstateTable[0..3] @ 224 (16 B each: FClk, MemClk, Voltage, WckRatio),
+                     * NumDcfClkLevelsEnabled @ 288, NumDispClkLevelsEnabled @ 289,
                      * NumSocClkLevelsEnabled @ 290, NumDfPstatesEnabled @ 292,
                      * MinGfxClk @ 296, MaxGfxClk @ 300. */
                     memset(dst, 0, 304u);
+                    wr32_le(dst + 0u,   400u);
+                    wr32_le(dst + 4u,   600u);
+                    wr32_le(dst + 8u,   900u);
+                    wr32_le(dst + 12u,  1200u);
+                    wr32_le(dst + 28u,  1500u); /* tail slot [7] past NumDcfClkLevelsEnabled */
+                    wr32_le(dst + 32u,  500u);
+                    wr32_le(dst + 36u,  750u);
+                    wr32_le(dst + 60u,  1350u); /* tail slot [7] DispClocks */
+                    wr32_le(dst + 64u,  500u);
+                    wr32_le(dst + 68u,  750u);
+                    wr32_le(dst + 92u,  1300u); /* tail slot [7] DppClocks */
                     wr32_le(dst + 96u,  400u);
                     wr32_le(dst + 100u, 800u);
                     wr32_le(dst + 104u, 1200u);
+                    wr32_le(dst + 124u, 1400u); /* tail slot [7] SocClocks */
+                    wr32_le(dst + 192u, 2800u);
+                    wr32_le(dst + 196u, 3200u);
+                    wr32_le(dst + 200u, 3600u);
+                    wr32_le(dst + 204u, 4000u);
+                    wr32_le(dst + 220u, 4200u); /* tail slot [7] SocVoltage */
                     wr32_le(dst + 224u + 0u,  1800u); wr32_le(dst + 224u + 4u,  3200u);
+                    wr32_le(dst + 224u + 8u,  4400u); dst[224u + 12u] = 2u;
                     wr32_le(dst + 240u + 0u,  1200u); wr32_le(dst + 240u + 4u,  2400u);
+                    wr32_le(dst + 240u + 8u,  3800u); dst[240u + 12u] = 2u;
                     wr32_le(dst + 256u + 0u,  800u);  wr32_le(dst + 256u + 4u,  1600u);
+                    wr32_le(dst + 256u + 8u,  3200u); dst[256u + 12u] = 1u;
                     wr32_le(dst + 272u + 0u,  400u);  wr32_le(dst + 272u + 4u,  800u);
-                    dst[290] = 3u; /* NumSocClkLevelsEnabled */
-                    dst[292] = 4u; /* NumDfPstatesEnabled */
+                    wr32_le(dst + 272u + 8u,  2800u); dst[272u + 12u] = 1u;
+                    dst[288] = h->smu_mock_dpm_zero_counts ? 0u : (h->smu_mock_dpm_oob_counts ? 99u : 4u);
+                    dst[289] = h->smu_mock_dpm_zero_counts ? 0u : (h->smu_mock_dpm_oob_counts ? 99u : 2u);
+                    dst[290] = h->smu_mock_dpm_zero_counts ? 0u : (h->smu_mock_dpm_oob_counts ? 99u : 3u);
+                    dst[292] = h->smu_mock_dpm_zero_counts ? 0u : (h->smu_mock_dpm_oob_counts ? 99u : 4u);
                     wr32_le(dst + 296u, 800u);  /* MinGfxClk */
                     wr32_le(dst + 300u, 2700u); /* MaxGfxClk */
                 } else if (dst && arg0 == SMU_TABLE_ID_SMU_METRICS) {
@@ -1477,6 +1519,43 @@ static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
         h->saw_cgpg_pre_log = true;
     } else if (strncmp(msg, "cgpg post:", 10u) == 0) {
         h->saw_cgpg_post_log = true;
+    } else if (strncmp(msg, "df0..3:", 7u) == 0) {
+        h->saw_dpm_df_log = true;
+        h->dpm_df_log_count++;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_df_log, sizeof(h->last_dpm_df_log), "%s", msg);
+    } else if (strncmp(msg, "dpm dcf(", 8u) == 0) {
+        h->saw_dpm_dcf_log = true;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_dcf_log, sizeof(h->last_dpm_dcf_log), "%s", msg);
+    } else if (strncmp(msg, "dpm soc(", 8u) == 0) {
+        h->saw_dpm_soc_log = true;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_soc_log, sizeof(h->last_dpm_soc_log), "%s", msg);
+    } else if (strncmp(msg, "dpm socv(", 9u) == 0) {
+        h->saw_dpm_socv_log = true;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_socv_log, sizeof(h->last_dpm_socv_log), "%s", msg);
+    } else if (strncmp(msg, "dpm disp(", 9u) == 0) {
+        h->saw_dpm_disp_log = true;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_disp_log, sizeof(h->last_dpm_disp_log), "%s", msg);
+    } else if (strncmp(msg, "dpm dpp(", 8u) == 0) {
+        h->saw_dpm_dpp_log = true;
+        if (strlen(msg) > 95u) {
+            h->saw_overlong_dpm_log = true;
+        }
+        snprintf(h->last_dpm_dpp_log, sizeof(h->last_dpm_dpp_log), "%s", msg);
     } else if (strstr(msg, "pwr_vdd=12345") != NULL &&
                strstr(msg, "pwr_soc=4321") != NULL &&
                strstr(msg, "vclk=600") != NULL &&
@@ -5421,6 +5500,111 @@ static void test_m5_phoenix_cg_pg_parity(void)
     }
 }
 
+/* Read-only TABLE_DPMCLOCKS once-per-boot logging: verifies exact 8-slot DF/DCF/SOC/SOCV/DISP/DPP
+ * lines (<= 95 chars), once-per-boot latch (no duplicate on auto-DPM unlock), reset across start
+ * epochs, OOB count clamping, zero-count DF zero-fill with 8-slot tail preservation, and zero
+ * VCN/JPEG power-down SMU writes during start. */
+static void test_m5_phoenix_dpm_table_boot_logs(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxSmuDpmClocks dpm;
+    NagiPhxSmuDpmUnlockResult unlock;
+    uint32_t i;
+    bool saw_vcn_or_jpeg_pd = false;
+
+    init_m5_host(h, &ops, 160u, 0u);
+    make_m5_inventory(&inv, 0u);
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+           "DPM_LOG_CREATE_OK");
+    h->self_adapter = a;
+
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+           "DPM_LOG_START_OK");
+
+    for (i = 0u; i < h->smu_msg_count; i++) {
+        if (h->smu_msgs[i] == 0x06u || h->smu_msgs[i] == 0x21u) {
+            saw_vcn_or_jpeg_pd = true;
+        }
+    }
+    EXPECT(!saw_vcn_or_jpeg_pd, "DPM_LOG_ZERO_VCN_JPEG_POWERDOWN_WRITES");
+
+    /* 1. First read emits all 6 bounded lines (<= 95 chars) with exact 8-slot + tail values. */
+    memset(&dpm, 0, sizeof(dpm));
+    EXPECT(nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_OK &&
+           h->saw_dpm_df_log && h->saw_dpm_dcf_log &&
+           h->saw_dpm_soc_log && h->saw_dpm_socv_log &&
+           h->saw_dpm_disp_log && h->saw_dpm_dpp_log &&
+           h->dpm_df_log_count == 1u &&
+           !h->saw_overlong_dpm_log && !h->saw_overlong_log,
+           "DPM_LOG_BOOT_LINES_EMITTED_BOUNDED");
+    EXPECT(strcmp(h->last_dpm_df_log,
+                  "df0..3: mem=3200/2400/1600/800 v=4400/3800/3200/2800 wck=2/2/1/1") == 0 &&
+           strcmp(h->last_dpm_dcf_log, "dpm dcf(4): 400/600/900/1200/0/0/0/1500") == 0 &&
+           strcmp(h->last_dpm_soc_log, "dpm soc(3): 400/800/1200/0/0/0/0/1400") == 0 &&
+           strcmp(h->last_dpm_socv_log, "dpm socv(8): 2800/3200/3600/4000/0/0/0/4200") == 0 &&
+           strcmp(h->last_dpm_disp_log, "dpm disp(2): 500/750/0/0/0/0/0/1350") == 0 &&
+           strcmp(h->last_dpm_dpp_log, "dpm dpp(2): 500/750/0/0/0/0/0/1300") == 0,
+           "DPM_LOG_EXACT_8SLOT_VALUES");
+
+    /* 2. Subsequent read (via nagi_phx_smu_unlock_auto_dpm) does NOT duplicate logs in same epoch. */
+    memset(&unlock, 0, sizeof(unlock));
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, &unlock) == NAGI_PHX_OK &&
+           h->dpm_df_log_count == 1u,
+           "DPM_LOG_ONCE_PER_BOOT_LATCH");
+
+    /* 3. Restart resets latch; OOB PMFW counts clamp cleanly without overflow or truncation. */
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "DPM_LOG_FIRST_STOP_OK");
+    h->smu_mock_dpm_oob_counts = true;
+    h->saw_dpm_df_log = false;
+    h->saw_dpm_dcf_log = false;
+    h->saw_dpm_soc_log = false;
+    h->saw_dpm_socv_log = false;
+    h->saw_dpm_disp_log = false;
+    h->saw_dpm_dpp_log = false;
+    h->dpm_df_log_count = 0u;
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+           nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_OK &&
+           dpm.num_df_pstates == 4u &&
+           dpm.num_socclk_levels == 8u &&
+           h->saw_dpm_df_log && h->saw_dpm_dcf_log &&
+           h->saw_dpm_soc_log && h->saw_dpm_socv_log &&
+           h->saw_dpm_disp_log && h->saw_dpm_dpp_log &&
+           h->dpm_df_log_count == 1u &&
+           !h->saw_overlong_dpm_log && !h->saw_overlong_log,
+           "DPM_LOG_EPOCH_RESET_AND_OOB_CLAMP");
+
+    /* 4. Zero PMFW counts: df0..3 zero-fills while full 8-slot lines still emit tail entries. */
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "DPM_LOG_SECOND_STOP_OK");
+    h->smu_mock_dpm_oob_counts = false;
+    h->smu_mock_dpm_zero_counts = true;
+    h->saw_dpm_df_log = false;
+    h->saw_dpm_dcf_log = false;
+    h->saw_dpm_soc_log = false;
+    h->saw_dpm_socv_log = false;
+    h->saw_dpm_disp_log = false;
+    h->saw_dpm_dpp_log = false;
+    h->dpm_df_log_count = 0u;
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+           nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_OK &&
+           dpm.num_df_pstates == 0u &&
+           dpm.num_socclk_levels == 0u &&
+           strcmp(h->last_dpm_df_log, "df0..3: mem=0/0/0/0 v=0/0/0/0 wck=0/0/0/0") == 0 &&
+           strcmp(h->last_dpm_dcf_log, "dpm dcf(0): 400/600/900/1200/0/0/0/1500") == 0 &&
+           strcmp(h->last_dpm_soc_log, "dpm soc(0): 400/800/1200/0/0/0/0/1400") == 0 &&
+           strcmp(h->last_dpm_disp_log, "dpm disp(0): 500/750/0/0/0/0/0/1350") == 0 &&
+           strcmp(h->last_dpm_dpp_log, "dpm dpp(0): 500/750/0/0/0/0/0/1300") == 0 &&
+           !h->saw_overlong_dpm_log && !h->saw_overlong_log,
+           "DPM_LOG_ZERO_COUNTS_DF_ZEROFILL_AND_8SLOT_TAIL");
+
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "DPM_LOG_THIRD_STOP_OK");
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "DPM_LOG_ZERO_HOST_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -5436,6 +5620,7 @@ int main(void)
     test_m5_wave3c_runtime_gfxoff();
     test_m5_wave3d_smu_unlock_auto_dpm();
     test_m5_phoenix_cg_pg_parity();
+    test_m5_phoenix_dpm_table_boot_logs();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

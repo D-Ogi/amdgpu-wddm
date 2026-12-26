@@ -180,6 +180,7 @@ struct NagiPhxAdapter {
     uint32_t               nbio_substage_mask;
     uint32_t               cg_pg_substage_mask;
     uint32_t               smu_metrics_log_count;
+    uint32_t               smu_dpm_clocks_logged;
 
     /* Per-adapter counters and pools (zero cross-adapter globals). */
     uint32_t               active_allocs;

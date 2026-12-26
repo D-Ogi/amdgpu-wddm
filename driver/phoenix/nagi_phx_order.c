@@ -1063,6 +1063,7 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
     adapter->gfxoff_refcount = 0u;
     adapter->mode2_reset_halted_gc = false;
     adapter->smu_metrics_log_count = 0u;
+    adapter->smu_dpm_clocks_logged = 0u;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     memset(&blk, 0, sizeof(blk));
     blk.adev = &adapter->adev;
@@ -2137,6 +2138,47 @@ out:
     return rc;
 }
 
+_Static_assert(NUM_DF_PSTATE_LEVELS == 4u,
+               "SMU 13.0.4 DfPstateTable expected 4 levels");
+_Static_assert(NUM_DCFCLK_DPM_LEVELS == 8u &&
+               NUM_DISPCLK_DPM_LEVELS == 8u &&
+               NUM_DPPCLK_DPM_LEVELS == 8u &&
+               NUM_SOCCLK_DPM_LEVELS == 8u &&
+               NUM_SOC_VOLTAGE_LEVELS == 8u,
+               "SMU 13.0.4 DPM clock/voltage tables expected 8 levels");
+
+/* Format a slash-separated list of uint32_t DPM table entries into <= 95 chars (KMD %.110s width). */
+static void log_dpm_u32_list(NagiPhxAdapter *adapter,
+                             const char *label,
+                             uint32_t reported_count,
+                             const uint32_t *vals,
+                             uint32_t count)
+{
+    char msg[96];
+    size_t pos = 0u;
+    int n;
+    uint32_t i;
+
+    n = snprintf(msg, sizeof(msg), "%s(%u):", label, (unsigned)reported_count);
+    if (n > 0) {
+        pos = ((size_t)n < sizeof(msg)) ? (size_t)n : (sizeof(msg) - 1u);
+    }
+    for (i = 0u; i < count && pos + 1u < sizeof(msg); i++) {
+        n = snprintf(msg + pos, sizeof(msg) - pos,
+                     (i == 0u) ? " %u" : "/%u",
+                     (unsigned)vals[i]);
+        if (n <= 0) {
+            break;
+        }
+        if ((size_t)n >= sizeof(msg) - pos) {
+            pos = sizeof(msg) - 1u;
+            break;
+        }
+        pos += (size_t)n;
+    }
+    nagi_phx_log(adapter, 1u, msg);
+}
+
 int nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out)
 {
     DpmClocks_t raw;
@@ -2181,6 +2223,48 @@ int nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *o
         if (f > out->socclk_max_mhz) {
             out->socclk_max_mhz = f;
         }
+    }
+
+    /* Log DfPstateTable[0..3] (MemClk, Voltage, WckRatio) plus full 8-slot DcfClocks,
+     * SocClocks, SocVoltage, DispClocks, and DppClocks once per boot epoch from the
+     * already-transferred TABLE_DPMCLOCKS (smu13_driver_if_v13_0_4.h:104-141,
+     * dcn314_clk_mgr.c:695-719,888-911), zero ABI change, every line <= 95 chars. */
+    if (__atomic_exchange_n(&adapter->smu_dpm_clocks_logged, 1u, __ATOMIC_ACQ_REL) == 0u) {
+        uint32_t df_mem[NUM_DF_PSTATE_LEVELS];
+        uint32_t df_v[NUM_DF_PSTATE_LEVELS];
+        uint32_t df_wck[NUM_DF_PSTATE_LEVELS];
+        char msg[96];
+
+        for (i = 0u; i < (uint32_t)NUM_DF_PSTATE_LEVELS; i++) {
+            if (i < n_df) {
+                df_mem[i] = raw.DfPstateTable[i].MemClk;
+                df_v[i] = raw.DfPstateTable[i].Voltage;
+                df_wck[i] = (uint32_t)raw.DfPstateTable[i].WckRatio;
+            } else {
+                df_mem[i] = 0u;
+                df_v[i] = 0u;
+                df_wck[i] = 0u;
+            }
+        }
+        (void)snprintf(msg, sizeof(msg),
+                       "df0..3: mem=%u/%u/%u/%u v=%u/%u/%u/%u wck=%u/%u/%u/%u",
+                       (unsigned)df_mem[0], (unsigned)df_mem[1],
+                       (unsigned)df_mem[2], (unsigned)df_mem[3],
+                       (unsigned)df_v[0], (unsigned)df_v[1],
+                       (unsigned)df_v[2], (unsigned)df_v[3],
+                       (unsigned)df_wck[0], (unsigned)df_wck[1],
+                       (unsigned)df_wck[2], (unsigned)df_wck[3]);
+        nagi_phx_log(adapter, 1u, msg);
+        log_dpm_u32_list(adapter, "dpm dcf", (uint32_t)raw.NumDcfClkLevelsEnabled,
+                         raw.DcfClocks, (uint32_t)NUM_DCFCLK_DPM_LEVELS);
+        log_dpm_u32_list(adapter, "dpm soc", (uint32_t)raw.NumSocClkLevelsEnabled,
+                         raw.SocClocks, (uint32_t)NUM_SOCCLK_DPM_LEVELS);
+        log_dpm_u32_list(adapter, "dpm socv", (uint32_t)NUM_SOC_VOLTAGE_LEVELS,
+                         raw.SocVoltage, (uint32_t)NUM_SOC_VOLTAGE_LEVELS);
+        log_dpm_u32_list(adapter, "dpm disp", (uint32_t)raw.NumDispClkLevelsEnabled,
+                         raw.DispClocks, (uint32_t)NUM_DISPCLK_DPM_LEVELS);
+        log_dpm_u32_list(adapter, "dpm dpp", (uint32_t)raw.NumDispClkLevelsEnabled,
+                         raw.DppClocks, (uint32_t)NUM_DPPCLK_DPM_LEVELS);
     }
     return NAGI_PHX_OK;
 }
