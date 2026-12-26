@@ -1,7 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// The overclock unlock by cooling type (docs/design/dpm.md, "Overclock tiers"; docs/hardware.md). The person answers
-// one question (the cooler on the board) and three warnings; the app then stores a tier, never a clock or a voltage:
+// The overclock unlock by cooling type (docs/design/dpm.md, "Overclock tiers"; docs/hardware.md). The person names the
+// cooler on the board and confirms three risks one by one; the app then stores a tier, never a clock or a voltage:
 // the driver takes every number from its own compiled envelope of that tier (driver/shim/include/bc250_oc.h) and
 // reports the envelopes in the board capability query (ABI 2, BoardCapabilities.cs). The tier is tied to this board:
 // OcTierBoard holds the board fingerprint the driver reports, and a start on another board deletes both values.
@@ -63,31 +63,16 @@ namespace AmdgpuWddmControl
 
         // ---- the questions ------------------------------------------------------------------------------------
 
-        public enum Step { Cooling, Warning1, Warning2, Warning3, Done, Stopped }
-
-        // The order of the questions: the cooler first, then three warnings, each of which the person must accept.
-        // Any "no" stops the whole run and nothing is written. A board with the stock passive heatsink and no fan,
-        // or a person who does not know, gets no tier.
-        public sealed class Questions
+        // The answers of the one dialog (MainForm.Oc.cs): the cooler, and each of the three risks (oc.warn.1 to 3)
+        // confirmed on its own. Nothing is written before all four are there. A board with the stock passive heatsink
+        // and no fan, or a person who does not know, gets no tier.
+        public sealed class Answers
         {
-            public Step Step = Step.Cooling;
             public uint Tier = None;
-
-            public void Cooling(uint tier)
-            {
-                if (Step != Step.Cooling) return;
-                if (tier != Air && tier != Liquid) { Step = Step.Stopped; return; }
-                Tier = tier; Step = Step.Warning1;
-            }
-
-            public void Answer(bool accepted)
-            {
-                if (Step != Step.Warning1 && Step != Step.Warning2 && Step != Step.Warning3) return;
-                if (!accepted) { Step = Step.Stopped; Tier = None; return; }
-                Step = Step == Step.Warning1 ? Step.Warning2 : Step == Step.Warning2 ? Step.Warning3 : Step.Done;
-            }
-
-            public string WarningKey { get { return Step == Step.Warning1 ? "oc.warn.1" : Step == Step.Warning2 ? "oc.warn.2" : Step == Step.Warning3 ? "oc.warn.3" : null; } }
+            public readonly bool[] Accepted = new bool[3];
+            public bool Complete { get { return (Tier == Air || Tier == Liquid) && Accepted.All(x => x); } }
+            // The cooler is enough for this processor speed (0: no speed was asked for).
+            public bool Reaches(uint cpuMHz) { return cpuMHz <= CpuMaxMHz(Tier); }
         }
 
         // ---- the writes ---------------------------------------------------------------------------------------
@@ -131,18 +116,25 @@ namespace AmdgpuWddmControl
             return Strings.T(tier == Air ? "oc.tier.air" : tier == Liquid ? "oc.tier.liquid" : "oc.tier.none");
         }
 
-        // What this start runs, and why when that is not what was chosen. lastReason is the driver's record
+        // Why this start does not run the tier that was chosen, or null. lastReason is the driver's record
         // OcTierLastReason: the start that deletes a tier after an unexpected stop writes it, and a later start with
         // nothing stored leaves it as it is, so the notice stays until the person chooses again.
+        public static string ProblemText(uint? lastReason)
+        {
+            uint r = Reason;
+            if (r == ReasonUncleanStop || (r == 0 && Stored == None && lastReason == ReasonUncleanStop)) return Strings.T("oc.state.unclean");
+            if (r == ReasonBoardChanged) return Strings.T("oc.state.board-changed");
+            if (r == ReasonUnbound) return Strings.T("oc.state.unbound");
+            return r == ReasonInvalid ? Strings.T("oc.state.invalid") : null;
+        }
+
+        // What this start runs, or why that is not what was chosen.
         public static string StateText(uint? lastReason = null)
         {
             if (!Available) return Strings.T("board.unsupported");
-            uint e = Effective, s = Stored, r = Reason;
-            if (r == ReasonUncleanStop || (r == 0 && s == None && lastReason == ReasonUncleanStop)) return Strings.T("oc.state.unclean");
-            if (r == ReasonBoardChanged) return Strings.T("oc.state.board-changed");
-            if (r == ReasonUnbound) return Strings.T("oc.state.unbound");
-            if (r == ReasonInvalid) return Strings.T("oc.state.invalid");
-            return Strings.T("oc.state.runs", TierText(e), GpuMaxMHz(e), CpuMaxMHz(e)) + (s != e ? " " + Strings.T("oc.state.pending") : "");
+            uint e = Effective;
+            return ProblemText(lastReason) ??
+                Strings.T("oc.state.runs", TierText(e), GpuMaxMHz(e), CpuMaxMHz(e)) + (Stored != e ? " " + Strings.T("oc.state.pending") : "");
         }
 
         // The text of the plan's one write of the tier (PlainPlan.LineId).

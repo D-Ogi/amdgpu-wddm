@@ -1452,6 +1452,7 @@ static partial class UnitTests
         GraphicsSettingsTests();
         TdrTests(args[0]);
         OcUnlockTests();
+        CpuSpeedTests(args[0]);
         DriverFeatureTests(args[0]);
         HardwarePointerTests(args[0]);
         BootLogoTests(args[0]);

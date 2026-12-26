@@ -1382,7 +1382,7 @@ plan.full-res.refuse.already|mt|4299d1d9|A configuração de inicialização já
 oc.title|mt|681c1eb4|Clocks mais altos para o seu cooler
 oc.now|mt|fe18013d|Agora
 oc.next|mt|57faee03|Após a reinicialização
-oc.intro|mt|da4766d4|Limites padrão: {0} MHz para a parte gráfica e {1} MHz para o processador. Com um bom cooler a ar ou um water cooler all-in-one, você pode permitir limites mais altos. O aplicativo primeiro pergunta qual cooler você tem e depois mostra três avisos.
+oc.intro|mt|46fb7272|Limites padrão: {0} MHz para os gráficos e {1} MHz para o processador. Com um bom cooler a ar ou um water cooler all-in-one, você pode permitir limites mais altos. O aplicativo pergunta qual refrigeração você tem e pede que você confirme três riscos.
 oc.lock.short|mt|df47f387|Algumas placas desligam a energia sob carga pesada em clocks altos. Uma placa assim só liga de novo depois que você tira o cabo de energia por um instante.
 oc.unlock|mt|ddc6743b|Permitir clocks mais altos...
 oc.off|mt|13536552|Limites padrão
@@ -1400,16 +1400,11 @@ oc.q.title|mt|763f00b7|Clocks mais altos: seu cooler
 oc.q.cooling|mt|e91ef188|Qual cooler está na sua placa? Os limites mais altos dependem dele.
 oc.q.air.text|mt|8906447d|Cooler a ar: um dissipador com uma ou mais ventoinhas que sopram através dele. Até {0} MHz para a parte gráfica e {1} MHz para o processador.
 oc.q.liquid.text|mt|773b1c27|Water cooler all-in-one: um bloco com bomba sobre o chip e um radiador com ventoinhas. Até {0} MHz para a parte gráfica e {1} MHz para o processador.
-oc.q.stock.text|mt|58d81d5c|O dissipador original da placa, sem ventoinha, ou você não tem certeza: mantenha os limites padrão.
-oc.q.stock|mt|857b227d|Não sei, manter o padrão
-oc.q.air|mt|59843b77|Cooler a ar
-oc.q.liquid|mt|48de08ce|Water cooler
-oc.warn.title|mt|be0ce762|Aviso {0} de {1}
-oc.warn.stop|mt|cae7d57b|Parar
-oc.warn.accept|mt|86029644|Entendo
-oc.warn.1|mt|9897a53c|Clocks mais altos geram mais calor e consomem mais energia. Até {0} MHz para a parte gráfica e {1} MHz para o processador é o que outros donos relatam com este cooler. Não é uma promessa para a sua placa: cada chip é diferente. Uma placa pode ficar instável e, no pior caso, pode ser danificada. Você usa os limites mais altos por sua conta e risco.
-oc.warn.2|mt|44925bc7|Algumas placas, principalmente as com todos os 40 núcleos gráficos ligados, desligam a energia por completo sob carga pesada por volta de 1850 a 2200 MHz. A ventoinha para e a tela escurece. O botão liga/desliga e o botão de reset então não fazem nada: a placa só liga de novo depois que você tira o cabo de energia por um instante, ou desliga a energia na tomada, e depois a conecta de novo. Um jogo pesado que carrega o processador e a parte gráfica ao mesmo tempo encontra isso primeiro, e um clock de processador mais alto faz isso acontecer mais cedo. Se acontecer, escolha um clock mais baixo ou menos núcleos gráficos.
-oc.warn.3|mt|f1d20762|As regras de segurança continuam as mesmas: o driver ainda reduz os clocks quando o chip chega a 87 °C, e o controle da ventoinha não muda. Use uma boa fonte de alimentação, com potência suficiente para a placa: uma fonte fraca pode desligar ou falhar nesses clocks. Mude uma coisa de cada vez e teste com os jogos que você joga. Se o Windows não for encerrado corretamente, o driver inicia com o clock fixo seguro na próxima vez. Você pode voltar aos limites padrão aqui a qualquer momento.
+oc.q.stock.text|mt|2d6ac64a|O dissipador próprio da placa sem ventoinha, ou não tenho certeza. Os limites padrão continuam.
+oc.warn.title|mt|af439211|Confirme cada um destes três pontos
+oc.warn.1|mt|2a2849f3|Sei que clocks mais altos geram mais calor e consomem mais energia. Cada chip é diferente: a placa pode ficar instável e, no pior caso, ser danificada. Uso os limites mais altos por minha conta e risco.
+oc.warn.2|mt|7f827b7a|Sei que algumas placas, principalmente as que têm todos os 40 núcleos gráficos ligados, desligam a energia sob carga pesada em cerca de 1850 a 2200 MHz, e que um clock de processador mais alto faz isso acontecer antes. Uma placa assim só volta a ligar depois que o cabo de energia é retirado por um momento.
+oc.warn.3|mt|aea96309|Uso uma boa fonte de alimentação com potência suficiente para a placa. Mudo uma coisa de cada vez e testo com os jogos que jogo.
 oc.note.limits|mt|0abc2857|Depois da reinicialização, escolha você mesmo os clocks mais altos no teto de clock e no limite do processador. Os valores padrão não mudam sozinhos.
 plan.title.oc-tier|mt|681c1eb4|Clocks mais altos para o seu cooler
 plan.line.oc-off|mt|db80c552|Os limites de clock mais altos estão desligados; valem os limites padrão.
@@ -1419,6 +1414,37 @@ plan.line.oc-board|mt|c39d0346|A escolha pertence a esta placa. Em outra placa, 
 tuner.refuse.cpu-needs-uv|mt|18966afc|Um limite de processador de {0} MHz precisa de pelo menos {1} etapas de tensão.
 oc.state.unclean|mt|bf3d28b8|Os limites mais altos foram desligados depois de uma parada inesperada do computador. A placa pode se desligar sozinha assim em clocks altos. Você pode ligá-los de novo com as perguntas.
 oc.note.lowered|mt|9f9534fd|Alguns dos seus valores salvos estão acima dos novos limites. O aplicativo os reduz para os novos limites, como mostra a lista acima.
+oc.warn.safety|mt|8ae20692|O driver continua reduzindo os clocks quando o chip chega a 87 °C. Você pode voltar aos limites padrão a qualquer momento.
+oc.q.needs-air|mt|910bf8f2|{0} MHz para o processador precisam de um cooler a ar com ventoinha ou de um water cooler.
+oc.q.needs-liquid|mt|a7c7033d|{0} MHz para o processador precisam de um water cooler all-in-one.
+
+# ---- the processor speed card (CpuSpeed.cs, MainForm.CpuSpeed.cs) ----
+speed.title|mt|b50dbb38|Velocidade do processador
+speed.intro|mt|6ad4130e|Escolha a velocidade máxima do processador. O aplicativo ajusta a tensão que essa velocidade precisa, e cada velocidade mais alta roda primeiro como um teste curto.
+speed.choice|mt|f57ec9fb|Velocidade máxima
+speed.choice.standard|mt|b794a05c|{0} MHz (padrão)
+speed.now.standard|mt|cc5f934d|O processador roda na velocidade padrão, até {0} MHz.
+speed.now|mt|25ae68e1|O processador roda a até {0} MHz.
+speed.now.own|mt|67b40277|O processador roda com os seus próprios ajustes do ajuste avançado: até {0} MHz, tensão {1} passos mais baixa.
+speed.needs.standard|mt|d6e3ade3|Velocidade e tensão padrão. Funciona com qualquer refrigeração.
+speed.needs.air|mt|cd281d50|{0} MHz precisam de um cooler a ar com ventoinha ou de um water cooler. O aplicativo reduz junto a tensão em {1} passos.
+speed.needs.liquid|mt|486b9ce6|{0} MHz precisam de um water cooler all-in-one. O aplicativo reduz junto a tensão em {1} passos. Nem todo chip roda nessa velocidade.
+speed.next.in-use|mt|f6aaa8d4|Esta velocidade está em uso agora.
+speed.next.standard|mt|27fa0db5|Vale na hora e em cada inicialização.
+speed.next.standard.limit|mt|de5cc283|Vale na hora e em cada inicialização. O seu próprio limite de temperatura também volta para {0} °C.
+speed.next.prepare|mt|7cfbc8d1|Dois passos: primeiro o aplicativo pergunta sobre a sua refrigeração e o Windows reinicia; depois você testa a velocidade aqui.
+speed.next.prepare.no-question|mt|9c58daaf|Dois passos: primeiro o Windows reinicia; depois você testa a velocidade aqui.
+speed.next.restart|mt|c53acab8|Primeiro reinicie o Windows. Depois abra esta página de novo e teste a velocidade.
+speed.next.test|mt|936a1ff8|O teste dura {0} minutos. Abra um jogo ou trabalhe normalmente. Se tudo estiver bem, mantenha o ajuste; sem isso, a velocidade anterior volta sozinha.
+speed.button.standard|mt|e3ba832b|Voltar à velocidade padrão
+speed.button.prepare|mt|27282afc|Preparar {0} MHz...
+speed.button.test|mt|901196b3|Testar {0} MHz
+speed.note.after-restart|mt|3358f319|Depois de reiniciar, abra esta página de novo: {0} MHz esperam aqui pelo teste. Até lá, a velocidade não muda.
+tuner.refuse.speed-hot|mt|ca11f2b6|O processador está quente demais para outra velocidade agora ({0} °C). Espere esfriar e tente de novo.
+plan.title.cpu-clock|mt|b50dbb38|Velocidade do processador
+search.graphics.cpu-speed|mt|b50dbb38|Velocidade do processador
+search.graphics.cpu-speed.terms|mt|0be79da8|clock do processador|CPU|overclock|OC|MHz|GHz|processador mais rápido
+help.setting.cpu-speed|mt|7e43da09|A velocidade máxima do processador. Mais velocidade ajuda nos jogos que o processador limita e gera mais calor. Velocidades acima do padrão precisam de uma refrigeração melhor e de uma tensão mais baixa, que o aplicativo ajusta junto com a velocidade. Um teste se desfaz sozinho até você mantê-lo.
 plan.line.cpu-clock|mt|56bf9d8a|Velocidade máxima do processador: {0} MHz.
 plan.line.cpu-uv|mt|0babddfe|Tensão do processador: {0} etapas mais baixa.
 

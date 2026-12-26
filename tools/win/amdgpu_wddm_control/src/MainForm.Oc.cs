@@ -1,59 +1,77 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The overclock unlock card of the tuning section (OcUnlock.cs): what this start runs, a button that asks for the
-// cooler and three warnings, and a button that takes the unlock away. The questions are the gate; the plan of the
+// cooler and the three risks, and a button that takes the unlock away. The answers are the gate; the plan of the
 // oc-tier action and its confirmation dialog come after them, as for every other change.
 using System;
 using System.Windows.Forms;
 
 namespace AmdgpuWddmControl
 {
-    // The first question: the cooler on the board. Escape and "Not sure" stop the run.
-    sealed class OcCoolingDialog : ThemedDialog
+    // The one dialog before a higher limit: the cooler on the board, and three risks that the person confirms one by
+    // one. "Continue" opens when all four answers are there and the cooler is enough for the processor speed that the
+    // person picked (cpuMHz, 0: none). It starts at "not sure" with nothing confirmed, and Enter and Escape both cancel.
+    sealed class OcDialog : ThemedDialog
     {
-        public uint Tier = OcUnlock.None;
+        readonly OcUnlock.Answers _answers = new OcUnlock.Answers();
+        readonly uint _cpuMHz;
+        readonly Label _short;
+        readonly Button _go;
 
-        OcCoolingDialog() : base(Strings.T("oc.q.title"), 520)
+        OcDialog(uint cpuMHz) : base(Strings.T("oc.q.title"), 720)
         {
-            Line(Strings.T("oc.q.cooling"), Theme.Dim);
-            Line(Strings.T("oc.q.air.text", OcUnlock.GpuMaxMHz(OcUnlock.Air), OcUnlock.CpuMaxMHz(OcUnlock.Air)), Theme.Dim);
-            Line(Strings.T("oc.q.liquid.text", OcUnlock.GpuMaxMHz(OcUnlock.Liquid), OcUnlock.CpuMaxMHz(OcUnlock.Liquid)), Theme.Dim);
-            Line(Strings.T("oc.q.stock.text"), Theme.Dim);
-            var stop = Add(Strings.T("oc.q.stock"), DialogResult.Cancel, true);
-            var liquid = Add(Strings.T("oc.q.liquid"), DialogResult.OK);
-            var air = Add(Strings.T("oc.q.air"), DialogResult.OK);
-            air.Click += (s, e) => Tier = OcUnlock.Air;
-            liquid.Click += (s, e) => Tier = OcUnlock.Liquid;
-            CancelButton = stop;
-            AcceptButton = stop;           // Enter never picks a cooler by accident
+            _cpuMHz = cpuMHz;
+            Line(Strings.T("oc.q.cooling"), null, Theme.Bold);
+            Cooler(OcUnlock.None, Strings.T("oc.q.stock.text"));
+            Cooler(OcUnlock.Air, Strings.T("oc.q.air.text", OcUnlock.GpuMaxMHz(OcUnlock.Air), OcUnlock.CpuMaxMHz(OcUnlock.Air)));
+            Cooler(OcUnlock.Liquid, Strings.T("oc.q.liquid.text", OcUnlock.GpuMaxMHz(OcUnlock.Liquid), OcUnlock.CpuMaxMHz(OcUnlock.Liquid)));
+            _short = Line(Strings.T(CpuSpeed.CoolerFor(cpuMHz) == OcUnlock.Liquid ? "oc.q.needs-liquid" : "oc.q.needs-air", cpuMHz), Theme.Warn, Theme.Bold);
+            Line(Strings.T("oc.warn.title"), null, Theme.Bold).Margin = Theme.Pad(0, 12, 0, 0);
+            for (int i = 0; i < _answers.Accepted.Length; i++)
+            {
+                int risk = i;
+                var c = Ui.Check(Strings.T("oc.warn." + (i + 1)), Inner);
+                c.Font = Theme.Body;
+                c.CheckedChanged += (s, e) => { _answers.Accepted[risk] = c.Checked; Changed(); };
+                Body.Controls.Add(c);
+            }
+            Line(Strings.T("oc.warn.safety"), Theme.Dim).Margin = Theme.Pad(0, 12, 0, 0);
+            _go = Add(Strings.T("ui.continue"), DialogResult.OK, true);
+            var cancel = Add(Strings.T("ui.cancel"), DialogResult.Cancel);
+            CancelButton = cancel;
+            AcceptButton = cancel;         // Enter never accepts a risk by accident
+            Changed();
         }
 
-        public static uint Ask(IWin32Window owner)
+        void Cooler(uint tier, string text)
         {
-            using (var d = new OcCoolingDialog()) return d.ShowDialog(owner) == DialogResult.OK ? d.Tier : OcUnlock.None;
+            var r = Ui.Radio(text, Inner);
+            r.Font = Theme.Body;
+            r.Checked = tier == _answers.Tier;
+            r.CheckedChanged += (s, e) => { if (r.Checked) { _answers.Tier = tier; Changed(); } };
+            Body.Controls.Add(r);
         }
 
-        internal static Form Sample() { return new OcCoolingDialog(); }
-    }
-
-    // One warning: "I understand" or "Stop". Stop is the default for Enter and Escape alike.
-    sealed class OcWarningDialog : ThemedDialog
-    {
-        OcWarningDialog(int number, string text) : base(Strings.T("oc.warn.title", number, 3), 520)
+        void Changed()
         {
-            Line(text, Theme.Dim);
-            var stop = Add(Strings.T("oc.warn.stop"), DialogResult.Cancel, true);
-            Add(Strings.T("oc.warn.accept"), DialogResult.OK);
-            CancelButton = stop;
-            AcceptButton = stop;
+            _short.Visible = _answers.Tier != OcUnlock.None && !_answers.Reaches(_cpuMHz);
+            _go.Enabled = _answers.Complete && _answers.Reaches(_cpuMHz);
         }
 
-        public static bool Ask(IWin32Window owner, int number, string text)
+        // The cooler, or None when the person did not answer everything.
+        public static uint Ask(IWin32Window owner, uint cpuMHz = 0)
         {
-            using (var d = new OcWarningDialog(number, text)) return d.ShowDialog(owner) == DialogResult.OK;
+            using (var d = new OcDialog(cpuMHz)) return d.ShowDialog(owner) == DialogResult.OK ? d._answers.Tier : OcUnlock.None;
         }
 
-        internal static Form Sample() { return new OcWarningDialog(1, "t"); }
+        // With the air cooler and a speed above it, so that the line about a cooler that is not enough shows.
+        internal static Form Sample()
+        {
+            var d = new OcDialog(OcUnlock.CpuMaxMHz(OcUnlock.Liquid));
+            d._answers.Tier = OcUnlock.Air;
+            d.Changed();
+            return d;
+        }
     }
 
     public sealed partial class MainForm
@@ -84,24 +102,12 @@ namespace AmdgpuWddmControl
             return card;
         }
 
-        // The cooler, then the three warnings, then the ordinary plan and its confirmation. Any "Stop" ends the run
-        // with nothing written.
+        // The answers, then the ordinary plan and its confirmation. A cancel writes nothing.
         void RunOcUnlock()
         {
-            var q = new OcUnlock.Questions();
-            q.Cooling(OcCoolingDialog.Ask(this));
-            int number = 1;
-            while (q.WarningKey != null)
-            {
-                string text = q.WarningKey == "oc.warn.1" ? Strings.T("oc.warn.1", OcUnlock.GpuMaxMHz(q.Tier), OcUnlock.CpuMaxMHz(q.Tier)) : Strings.T(q.WarningKey);
-                q.Answer(OcWarningDialog.Ask(this, number++, text));
-            }
-            if (q.Step != OcUnlock.Step.Done)
-            {
-                Result(Strings.T("oc.stopped"), true, "oc");
-                return;
-            }
-            RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = q.Tier }, resultCard: "oc");
+            uint tier = OcDialog.Ask(this);
+            if (tier == OcUnlock.None) { Result(Strings.T("oc.stopped"), true, "oc"); return; }
+            RunAction(OcUnlock.Action, new Recovery.PlanArgs { OcTier = tier }, resultCard: "oc");
         }
     }
 }

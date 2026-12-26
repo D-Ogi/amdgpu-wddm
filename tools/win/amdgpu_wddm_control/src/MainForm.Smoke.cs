@@ -1001,6 +1001,34 @@ namespace AmdgpuWddmControl
                         w.AppendLine(lang + ": stock Discard did not reset CPU pickers cleanly");
                 }
 
+                // The speed card stands exactly where the board takes a cooler profile. A pick with the profile in force
+                // offers the test of that speed, the standard speed offers nothing, and a running test has only the two
+                // answers and no list. A processor trial leaves the tuning cards closed, because this card carries it.
+                Func<Control> speedCard = () => _anchors["graphics.cpu-speed"];
+                Func<uint, RadioButton> speedChoice = mhz => All(speedCard()).OfType<RadioButton>().FirstOrDefault(r => r.Text == Strings.T(mhz == CpuSpeed.Standard ? "speed.choice.standard" : "tuner.cpu.mhz-list", mhz));
+                if (_anchors.ContainsKey("graphics.cpu-speed") != OcUnlock.Available) w.AppendLine(lang + ": the speed card must stand exactly where a cooler profile is possible");
+                else if (OcUnlock.Available)
+                {
+                    if (All(speedCard()).OfType<RadioButton>().Count() != CpuSpeed.Choices().Length || !speedChoice(CpuSpeed.Standard).Checked)
+                        w.AppendLine(lang + ": the speed card does not list every speed with the standard one picked");
+                    speedChoice(3900u).Checked = true;
+                    var test = FindButton(speedCard(), Strings.T("speed.button.test", 3900u));
+                    if (test == null || !test.Enabled || !speedChoice(3900u).Checked) w.AppendLine(lang + ": 3900 MHz with the profile in force does not offer its test");
+                    speedChoice(CpuSpeed.Standard).Checked = true;
+                    if (!HasVisibleLabel(speedCard(), Strings.T("speed.next.in-use"))) w.AppendLine(lang + ": the standard speed is not shown as the one in use");
+                    _tuningOpen = false;
+                    baseCpu.Flags |= CpuState.FlagOnTrial;
+                    baseCpu.AppliedMaxMHz = 3900; baseCpu.AppliedUvSteps = OcUnlock.CpuMinUvSteps(3900u); baseCpu.TrialRemainingMs = 95000;
+                    ShowPage("graphics", null, false);
+                    if (FindButton(speedCard(), Strings.T("graphics.tuning.keep")) == null || FindButton(speedCard(), Strings.T("graphics.tuning.stop")) == null || All(speedCard()).OfType<RadioButton>().Any())
+                        w.AppendLine(lang + ": a running test must offer Keep and Stop and no list");
+                    if (_anchors.ContainsKey("graphics.cpu-tuning")) w.AppendLine(lang + ": a test on the speed card must not open the tuning cards");
+                    baseCpu.Flags &= ~CpuState.FlagOnTrial;
+                    baseCpu.AppliedMaxMHz = 0; baseCpu.AppliedUvSteps = 0;
+                    _cpuSpeedPick = null; _tuningOpen = true;
+                    ShowPage("graphics", null, false);
+                }
+
                 // 5. CPU temperature limit card click-through (step +1 C then back -1 C).
                 Control limitCard;
                 if (!_anchors.TryGetValue("graphics.cpu-limit", out limitCard))
@@ -1058,8 +1086,10 @@ namespace AmdgpuWddmControl
                     new[] { "cpu", "graphics.cpu-tuning", "CPU-ONLY-MARKER" },
                     new[] { "curve", "graphics.tuning.curve", "CURVE-ONLY-MARKER" },
                     new[] { "cpu-limit", "graphics.cpu-limit", "LIMIT-ONLY-MARKER" },
+                    new[] { "cpu-speed", "graphics.cpu-speed", "SPEED-ONLY-MARKER" },
                 })
                 {
+                    if (pair[0] == "cpu-speed" && !OcUnlock.Available) continue;
                     Result(pair[2], false, pair[0]);
                     int total = All(_content).OfType<Label>().Count(l => l.Text == pair[2]);
                     Control owner;

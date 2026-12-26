@@ -914,8 +914,10 @@ namespace AmdgpuWddmControl
             if ((o.More.Gfx != null) != (o.Action == "graphics-defaults") && o.Action != "game-profile") return null;
             // Each tuning option belongs to one action, so a stray value never travels with a different request.
             if ((o.More.Curve != null) != (o.Action == "tune-trial")) return null;
-            if (o.More.Window != null && o.Action != "tune-trial" && o.Action != "cpu-trial") return null;
-            if ((o.More.CpuClock != null || o.More.CpuUv != null || o.More.CpuTemp != null) && o.Action != "cpu-trial") return null;
+            bool speed = o.Action == CpuSpeed.Action;
+            if (o.More.Window != null && o.Action != "tune-trial" && o.Action != "cpu-trial" && !speed) return null;
+            if (o.More.CpuClock != null && o.Action != "cpu-trial" && !speed || speed && o.More.CpuClock == null) return null;
+            if ((o.More.CpuUv != null || o.More.CpuTemp != null) && o.Action != "cpu-trial") return null;
             if ((o.More.Cores != null) != (o.Action == "core-mask")) return null;
             // The fan card: a profile for fan-curve only, and a curve only with the custom profile.
             if ((o.More.FanProfile != null) != (o.Action == "fan-curve")) return null;
@@ -923,8 +925,8 @@ namespace AmdgpuWddmControl
             if ((o.More.FanTestPct != null) != (o.Action == "fan-test")) return null;
             // The waiting time for the graphics belongs to its own action only.
             if ((o.More.Tdr != null) != (o.Action == "tdr-delay")) return null;
-            // The cooling type belongs to the overclock unlock only.
-            if ((o.More.OcTier != null) != (o.Action == OcUnlock.Action)) return null;
+            // The cooling type belongs to the overclock unlock, and to a processor speed whose profile is not stored yet.
+            if ((o.More.OcTier != null) != (o.Action == OcUnlock.Action) && !speed) return null;
             // The recording time belongs to game-log-on only; game-log-off takes none.
             if ((o.More.Minutes != null) != (o.Action == "game-log-on")) return null;
             if (o.SnapshotFile != null && !o.DryRun) return null;     // a recorded snapshot never drives real writes
@@ -945,6 +947,7 @@ namespace AmdgpuWddmControl
                 Console.Error.WriteLine("       --action graphics-defaults --gfx <settings> ...   (settings: Name=value,... or Name=unset, for example FrameRateLimit=60,VSync=unset)");
                 Console.Error.WriteLine("       --action tune-trial --curve <11 values in mV> [--window ms] ...   --action tune-keep|tune-stop|tune-reset ...");
                 Console.Error.WriteLine("       --action cpu-trial [--cpu-clock MHz] [--cpu-uv steps] [--cpu-temp C] [--window ms] ...   --action core-mask --cores 6|8 ...");
+                Console.Error.WriteLine("       --action cpu-clock --cpu-clock MHz [--oc-tier 1|2] [--window ms] ...   (one speed with its own undervolt)");
                 Console.Error.WriteLine("       --action fan-auto ...   --action fan-curve --fan-profile standard|quiet|performance|custom [--fan-curve C:pct,...] ...");
                 Console.Error.WriteLine("       --action fan-test --fan-test-pct 30..100 ...   (one duty for 10 s, then the choice in force again)");
                 Console.Error.WriteLine("       --action tdr-delay --tdr " + TdrSetting.Min + ".." + TdrSetting.Max + "   (seconds Windows waits for the graphics; applies at the next restart of Windows)");

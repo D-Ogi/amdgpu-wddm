@@ -58,12 +58,14 @@ namespace AmdgpuWddmControl
             }
             var c = CurveNow; var u = CpuNow;
             _trials.Observe(c, u);
-            bool must = TunerView.MustShow(c, u);
-            bool open = _tuningOpen || must;
-
-            // The processor temperature limit stays in sight, outside "Advanced tuning": it is a setting a person
-            // looks for when the processor runs hot, not a tuning experiment.
+            // The speed and the temperature limit of the processor stay in sight, outside "Advanced tuning": they are
+            // settings a person looks for, not a tuning experiment. The speed card keeps the countdown and the Keep
+            // button of a processor trial, so such a trial does not open the tuning cards.
+            var speed = BuildCpuSpeedCard(width);
+            if (speed != null) page.Controls.Add(speed);
             page.Controls.Add(BuildCpuLimitCard(width, installed));
+            bool must = TunerView.MustShow(c, speed != null ? null : u);
+            bool open = _tuningOpen || must;
 
             var head = new CardPanel(Strings.T("graphics.tuning.title"), width);
             Mark("graphics.tuning", head);
@@ -452,6 +454,7 @@ namespace AmdgpuWddmControl
             var uv = TunerView.Cpu(u, _snap.DriverInstalled, _snap.P("CpuTune"), _snap.P("CpuLastReason"), _cpuClockEdit, _cpuUvEdit, _cpuTempEdit, _trials.Cpu);
             if (uv.Status != null && _live.TryGetValue("tuner.cpu.status", out l)) l.Text = uv.Status;
             if (uv.OnTrial && _live.TryGetValue("tuner.limit.status", out l)) l.Text = uv.Status;
+            if (uv.OnTrial && _live.TryGetValue("tuner.speed.status", out l)) l.Text = uv.Status;
         }
 
         // The tuning lines of the support report and the status card: what is in force, what is on trial, what is

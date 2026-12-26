@@ -125,25 +125,20 @@ static partial class UnitTests
             Check(ParseRefuses(bad), "a changed overclock word " + word + " is refused");
         }
 
-        // The questions: the cooler, then three warnings; any stop ends the run with no tier.
-        var q = new OcUnlock.Questions();
-        q.Cooling(OcUnlock.None);
-        Check(q.Step == OcUnlock.Step.Stopped && q.Tier == 0, "not sure: stopped");
-        q = new OcUnlock.Questions(); q.Cooling(OcUnlock.Air);
-        Check(q.Step == OcUnlock.Step.Warning1 && q.WarningKey == "oc.warn.1", "air: the first warning");
-        q.Answer(true); q.Answer(true);
-        Check(q.WarningKey == "oc.warn.3", "the third warning");
-        q.Answer(true);
-        Check(q.Step == OcUnlock.Step.Done && q.Tier == OcUnlock.Air && q.WarningKey == null, "three yes: air");
-        q = new OcUnlock.Questions(); q.Cooling(OcUnlock.Liquid); q.Answer(true); q.Answer(false);
-        Check(q.Step == OcUnlock.Step.Stopped && q.Tier == 0 && q.WarningKey == null, "a stop at the second warning: no tier");
-        q.Answer(true);
-        Check(q.Step == OcUnlock.Step.Stopped, "a stopped run stays stopped");
-        q = new OcUnlock.Questions(); q.Cooling(7);
-        Check(q.Step == OcUnlock.Step.Stopped, "an unknown cooler stops");
+        BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234)));
+        // The answers of the dialog: the cooler and each of the three risks, else no tier.
+        var a = new OcUnlock.Answers();
+        Check(!a.Complete, "no answer yet");
+        a.Tier = OcUnlock.Air; a.Accepted[0] = a.Accepted[1] = true;
+        Check(!a.Complete, "two of three risks: not complete");
+        a.Accepted[2] = true;
+        Check(a.Complete && a.Reaches(0) && a.Reaches(3900) && !a.Reaches(4000), "air reaches 3900 MHz and not 4000 MHz");
+        a.Tier = OcUnlock.None;
+        Check(!a.Complete && !a.Reaches(3600), "not sure: no tier");
+        a.Tier = 7;
+        Check(!a.Complete, "an unknown cooler: no tier");
 
         // The plan, on a BC-250 with a fingerprint.
-        BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234)));
         var s = Open();
         var p = Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Liquid });
         Check(!p.Refused && Writes(p, "OcTier=2", "OcTierBoard=4660"), "liquid: the tier and this board: " + p.Refusal);

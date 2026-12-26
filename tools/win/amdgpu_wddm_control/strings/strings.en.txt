@@ -1385,7 +1385,7 @@ plan.full-res.refuse.already|src|-|The start setting is made already. Restart Wi
 oc.title|src|-|Higher clocks for your cooler
 oc.now|src|-|Now
 oc.next|src|-|After the restart
-oc.intro|src|-|Standard limits: {0} MHz for the graphics and {1} MHz for the processor. With a good air cooler or an all-in-one liquid cooler you can allow higher limits. The app first asks which cooler you have, then shows three warnings.
+oc.intro|src|-|Standard limits: {0} MHz for the graphics and {1} MHz for the processor. With a good air cooler or an all-in-one liquid cooler you can allow higher limits. The app asks which cooler you have and asks you to confirm three risks.
 oc.lock.short|src|-|Some boards switch off their power under heavy load at high clocks. Such a board starts again only after you pull out the power cable for a short time.
 oc.unlock|src|-|Allow higher clocks...
 oc.off|src|-|Standard limits
@@ -1403,16 +1403,11 @@ oc.q.title|src|-|Higher clocks: your cooler
 oc.q.cooling|src|-|Which cooler is on your board? The higher limits depend on it.
 oc.q.air.text|src|-|Air cooler: a heatsink with one or more fans that blow through it. Up to {0} MHz for the graphics and {1} MHz for the processor.
 oc.q.liquid.text|src|-|All-in-one liquid cooler: a pump block on the chip and a radiator with fans. Up to {0} MHz for the graphics and {1} MHz for the processor.
-oc.q.stock.text|src|-|The board's own heatsink with no fan on it, or you are not sure: keep the standard limits.
-oc.q.stock|src|-|Not sure, keep standard
-oc.q.air|src|-|Air cooler
-oc.q.liquid|src|-|Liquid cooler
-oc.warn.title|src|-|Warning {0} of {1}
-oc.warn.stop|src|-|Stop
-oc.warn.accept|src|-|I understand
-oc.warn.1|src|-|Higher clocks make more heat and use more power. Up to {0} MHz for the graphics and {1} MHz for the processor is what other owners report with this cooler. It is not a promise for your board: every chip is different. A board can become unstable, and in the worst case it can be damaged. You use the higher limits at your own risk.
-oc.warn.2|src|-|Some boards, mostly boards with all 40 graphics cores turned on, switch off their power completely under heavy load at about 1850 to 2200 MHz. The fan stops and the screen goes dark. The power button and the reset button then do nothing: the board starts again only after you pull out the power cable for a short time, or switch the power off at the wall, and then connect it again. A heavy game that loads the processor and the graphics together finds this first, and a higher processor clock makes it happen sooner. If it happens, choose a lower clock or fewer graphics cores.
-oc.warn.3|src|-|The safety rules stay the same: the driver still lowers the clocks when the chip reaches 87 °C, and the fan control does not change. Use a good power supply with enough power for the board: a weak one can switch off or fail at these clocks. Change one thing at a time and test it with the games you play. If Windows does not end cleanly, the driver starts with the safe fixed clock the next time. You can go back to the standard limits here at any time.
+oc.q.stock.text|src|-|The board's own heatsink with no fan on it, or I am not sure. The standard limits stay.
+oc.warn.title|src|-|Confirm each of these three points
+oc.warn.1|src|-|I know that higher clocks make more heat and use more power. Every chip is different: the board can become unstable and, in the worst case, be damaged. I use the higher limits at my own risk.
+oc.warn.2|src|-|I know that some boards, mostly those with all 40 graphics cores turned on, switch off their power under heavy load at about 1850 to 2200 MHz, and that a higher processor clock makes it happen sooner. Such a board starts again only after the power cable is pulled out for a short time.
+oc.warn.3|src|-|I use a good power supply with enough power for the board. I change one thing at a time and test it with the games I play.
 oc.note.limits|src|-|After the restart, choose the higher clocks yourself under the clock ceiling and the processor limit. The standard values do not change by themselves.
 plan.title.oc-tier|src|-|Higher clocks for your cooler
 plan.line.oc-off|src|-|The higher clock limits are turned off; the standard limits apply.
@@ -1422,6 +1417,37 @@ plan.line.oc-board|src|-|The choice belongs to this board. On another board it t
 tuner.refuse.cpu-needs-uv|src|-|A processor limit of {0} MHz needs at least {1} voltage steps.
 oc.state.unclean|src|-|The higher limits were turned off after an unexpected stop of the computer. The board can switch itself off like this at high clocks. You can turn them on again with the questions.
 oc.note.lowered|src|-|Some of your saved values are above the new limits. The app lowers them to the new limits, as the list above shows.
+oc.warn.safety|src|-|The driver still lowers the clocks when the chip reaches 87 °C. You can go back to the standard limits at any time.
+oc.q.needs-air|src|-|{0} MHz for the processor needs an air cooler with a fan or a liquid cooler.
+oc.q.needs-liquid|src|-|{0} MHz for the processor needs an all-in-one liquid cooler.
+
+# ---- the processor speed card (CpuSpeed.cs, MainForm.CpuSpeed.cs) ----
+speed.title|src|-|Processor speed
+speed.intro|src|-|Choose how fast the processor may run. The app sets the voltage that the speed needs, and every higher speed runs as a short test first.
+speed.choice|src|-|Highest speed
+speed.choice.standard|src|-|{0} MHz (standard)
+speed.now.standard|src|-|The processor runs at its standard speed, up to {0} MHz.
+speed.now|src|-|The processor runs at up to {0} MHz.
+speed.now.own|src|-|The processor runs with your own settings from Advanced tuning: up to {0} MHz, voltage {1} steps lower.
+speed.needs.standard|src|-|Standard speed and voltage. Works with every cooler.
+speed.needs.air|src|-|{0} MHz needs an air cooler with a fan or a liquid cooler. The app lowers the voltage by {1} steps with it.
+speed.needs.liquid|src|-|{0} MHz needs an all-in-one liquid cooler. The app lowers the voltage by {1} steps with it. Not every chip runs this fast.
+speed.next.in-use|src|-|This speed is in use now.
+speed.next.standard|src|-|It applies at once and at every start.
+speed.next.standard.limit|src|-|It applies at once and at every start. Your own temperature limit goes back to {0} °C as well.
+speed.next.prepare|src|-|Two steps: first the app asks about your cooler and Windows restarts, then you test the speed here.
+speed.next.prepare.no-question|src|-|Two steps: first Windows restarts, then you test the speed here.
+speed.next.restart|src|-|Restart Windows first. Then open this page again and test the speed.
+speed.next.test|src|-|The test takes {0} minutes. Start a game or your work. If all is well, choose Keep it; without that, the old speed comes back by itself.
+speed.button.standard|src|-|Back to the standard speed
+speed.button.prepare|src|-|Get ready for {0} MHz...
+speed.button.test|src|-|Test {0} MHz
+speed.note.after-restart|src|-|After the restart, open this page again: {0} MHz waits here for its test. Until then the speed does not change.
+tuner.refuse.speed-hot|src|-|The processor is too hot for another speed now ({0} °C). Wait until it is cooler and try again.
+plan.title.cpu-clock|src|-|Processor speed
+search.graphics.cpu-speed|src|-|Processor speed
+search.graphics.cpu-speed.terms|src|-|CPU clock|CPU speed|overclock|OC|MHz|GHz|faster processor
+help.setting.cpu-speed|src|-|The highest speed of the processor. More speed helps in games that the processor holds back, and makes more heat. Speeds above the standard one need a better cooler and a lower voltage, which the app sets together with the speed. A test goes back by itself until you keep it.
 plan.line.cpu-clock|src|-|Highest processor speed: {0} MHz.
 plan.line.cpu-uv|src|-|Processor voltage: {0} steps lower.
 

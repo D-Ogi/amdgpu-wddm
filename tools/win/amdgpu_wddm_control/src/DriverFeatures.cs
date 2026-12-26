@@ -87,6 +87,7 @@ namespace AmdgpuWddmControl
         {
             if (entryId == "graphics." + HardwarePointerSetting.Id) return HardwarePointerSetting.Shown(s);
             if (entryId == BootLogoSetting.SearchId) return BootLogoSetting.Shown(s);
+            if (entryId == "graphics.cpu-speed") return CpuSpeed.Choices().Length > 0;
             return !All.Any(f => entryId == "graphics." + f.Id && !(s != null && Shown(s, f)));
         }
 

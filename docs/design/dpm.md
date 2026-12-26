@@ -138,17 +138,18 @@ The rules:
   cap (`CpuDefaultTempC`, [tuner.md](tuner.md)). An ABI 2 reply has that word at zero. ABI 4 (`1280` bytes) appends
   the 50 MHz fine GPU grid (`FineGpuStepMHz = 50`, 31 standard points, and 6 overclock points) while leaving bytes
   `0..767` unchanged so ABI 1 to 3 readers keep working unchanged.
-- The control app asks for the cooling type and then shows three warnings. Each warning needs an explicit "I
-  understand". A "Stop" at any step writes nothing. The app then writes `OcTier` and `OcTierBoard` through the
-  ordinary plan and confirmation. The reset to defaults deletes both values.
+- The control app asks for the cooling type in one dialog. The same dialog lists three risks, and the person
+  confirms each one with its own check box. "Continue" stays off until all four answers are there. A cancel writes
+  nothing. The app then writes `OcTier` and `OcTierBoard` through the ordinary plan and confirmation. The reset to
+  defaults deletes both values. The "Processor speed" card opens the same dialog ([tuner.md](tuner.md)).
 
 The over-current lock is the main risk above 2000 MHz. The community reports that 40-CU boards lock between about
 1850 and 2200 MHz, and that every tested board locks at 2400 MHz ([M790](../facts/hardware.md#m790), third-party).
 The lock cuts the picture, and the reset and power buttons do nothing. Only AC removal recovers the board. A
-combined CPU and GPU load finds the lock first, and a higher CPU clock moves it to a lower GPU clock. The first
-warning of the app names the limits, the second explains the lock in plain words, and the third says that the
-person takes the risk. After a lock, the next start finds `DpmSession` and runs fixed-lab (reason UNCLEAN), as
-after every unclean stop above the floor.
+combined CPU and GPU load finds the lock first, and a higher CPU clock moves it to a lower GPU clock. The dialog of
+the app names the limits next to each cooler. Its first confirmation says that the person takes the risk. The second
+one explains the lock in plain words, and the third one is about the power supply. After a lock, the next start
+finds `DpmSession` and runs fixed-lab (reason UNCLEAN), as after every unclean stop above the floor.
 
 ## SMU allowlist
 

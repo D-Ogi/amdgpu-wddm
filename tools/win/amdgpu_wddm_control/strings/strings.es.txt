@@ -1383,7 +1383,7 @@ plan.full-res.refuse.already|mt|4299d1d9|La configuración de inicio ya está he
 oc.title|mt|681c1eb4|Relojes más altos según su refrigeración
 oc.now|mt-safe|fe18013d|Ahora
 oc.next|mt|57faee03|Después del reinicio
-oc.intro|mt|da4766d4|Límites estándar: {0} MHz para los gráficos y {1} MHz para el procesador. Con un buen disipador de aire o una refrigeración líquida todo en uno, puede permitir límites más altos. La aplicación primero pregunta qué refrigeración tiene y luego muestra tres advertencias.
+oc.intro|mt|46fb7272|Límites estándar: {0} MHz para los gráficos y {1} MHz para el procesador. Con un buen disipador de aire o una refrigeración líquida todo en uno, puede permitir límites más altos. La aplicación pregunta qué refrigeración tiene y le pide que confirme tres riesgos.
 oc.lock.short|mt|df47f387|Algunas placas se apagan bajo carga alta a relojes altos. Una placa así solo vuelve a encender después de desconectar el cable de alimentación por un momento.
 oc.unlock|mt|ddc6743b|Permitir relojes más altos...
 oc.off|mt|13536552|Límites estándar
@@ -1401,16 +1401,11 @@ oc.q.title|mt|763f00b7|Relojes más altos: su refrigeración
 oc.q.cooling|mt|e91ef188|¿Qué refrigeración tiene su placa? Los límites más altos dependen de ella.
 oc.q.air.text|mt|8906447d|Refrigeración por aire: un disipador con uno o más ventiladores que soplan a través de él. Hasta {0} MHz para los gráficos y {1} MHz para el procesador.
 oc.q.liquid.text|mt|773b1c27|Refrigeración líquida todo en uno: un bloque de bomba sobre el chip y un radiador con ventiladores. Hasta {0} MHz para los gráficos y {1} MHz para el procesador.
-oc.q.stock.text|mt|58d81d5c|El disipador propio de la placa sin ventilador, o no está seguro: mantenga los límites estándar.
-oc.q.stock|mt|857b227d|No estoy seguro, mantener estándar
-oc.q.air|mt|59843b77|Refrigeración por aire
-oc.q.liquid|mt|48de08ce|Refrigeración líquida
-oc.warn.title|mt|be0ce762|Advertencia {0} de {1}
-oc.warn.stop|mt-safe|cae7d57b|Detener
-oc.warn.accept|mt|86029644|Entiendo
-oc.warn.1|mt|9897a53c|Los relojes más altos generan más calor y consumen más energía. Hasta {0} MHz para los gráficos y {1} MHz para el procesador es lo que informan otros dueños con esta refrigeración. No es una promesa para su placa: cada chip es distinto. Una placa puede volverse inestable y, en el peor caso, puede dañarse. Usted usa los límites más altos bajo su propio riesgo.
-oc.warn.2|mt|44925bc7|Algunas placas, sobre todo las que tienen activados los 40 núcleos gráficos, se apagan por completo bajo carga alta a unos 1850 a 2200 MHz. El ventilador se detiene y la pantalla se oscurece. El botón de encendido y el botón de reinicio no hacen nada: la placa solo vuelve a encender después de desconectar el cable de alimentación por un momento, o de cortar la corriente en el tomacorriente, y luego volver a conectarla. Un juego pesado que carga el procesador y los gráficos a la vez lo provoca primero, y un reloj del procesador más alto hace que ocurra antes. Si ocurre, elija un reloj más bajo o menos núcleos gráficos.
-oc.warn.3|mt|f1d20762|Las reglas de seguridad siguen iguales: el controlador sigue bajando los relojes cuando el chip llega a 87 °C, y el control del ventilador no cambia. Use una buena fuente de alimentación con suficiente potencia para la placa: una débil puede apagarse o fallar a estos relojes. Cambie una sola cosa a la vez y pruébela con los juegos que usa. Si Windows no se cierra correctamente, el controlador inicia la próxima vez con el reloj fijo seguro. Puede volver a los límites estándar aquí en cualquier momento.
+oc.q.stock.text|mt|2d6ac64a|El disipador propio de la placa sin ventilador, o no lo sé con seguridad. Se mantienen los límites estándar.
+oc.warn.title|mt|af439211|Confirme cada uno de estos tres puntos
+oc.warn.1|mt|2a2849f3|Sé que los relojes más altos producen más calor y consumen más energía. Cada chip es distinto: la placa puede volverse inestable y, en el peor caso, dañarse. Uso los límites más altos bajo mi propia responsabilidad.
+oc.warn.2|mt|7f827b7a|Sé que algunas placas, sobre todo las que tienen activados los 40 núcleos gráficos, cortan su alimentación con mucha carga a unos 1850 a 2200 MHz, y que un reloj del procesador más alto hace que ocurra antes. Una placa así solo vuelve a arrancar después de desconectar el cable de alimentación un momento.
+oc.warn.3|mt|aea96309|Uso una buena fuente de alimentación con potencia suficiente para la placa. Cambio una sola cosa cada vez y la pruebo con los juegos que uso.
 oc.note.limits|mt|0abc2857|Después del reinicio, elija usted mismo los relojes más altos en el tope de reloj y el límite del procesador. Los valores estándar no cambian solos.
 plan.title.oc-tier|mt|681c1eb4|Relojes más altos según su refrigeración
 plan.line.oc-off|mt|db80c552|Los límites de reloj más altos están desactivados; se aplican los límites estándar.
@@ -1420,6 +1415,37 @@ plan.line.oc-board|mt|c39d0346|La elección pertenece a esta placa. En otra plac
 tuner.refuse.cpu-needs-uv|mt|18966afc|Un límite del procesador de {0} MHz necesita al menos {1} pasos de voltaje.
 oc.state.unclean|mt|bf3d28b8|Los límites más altos se desactivaron después de un apagado inesperado del equipo. A relojes altos, la placa puede apagarse sola de esta forma. Puede volver a activarlos con las preguntas.
 oc.note.lowered|mt|9f9534fd|Algunos de sus valores guardados superan los nuevos límites. La aplicación los baja a los nuevos límites, como muestra la lista de arriba.
+oc.warn.safety|mt|8ae20692|El controlador sigue bajando los relojes cuando el chip llega a 87 °C. Puede volver a los límites estándar en cualquier momento.
+oc.q.needs-air|mt|910bf8f2|{0} MHz para el procesador necesitan un disipador de aire con ventilador o una refrigeración líquida.
+oc.q.needs-liquid|mt|a7c7033d|{0} MHz para el procesador necesitan una refrigeración líquida todo en uno.
+
+# ---- the processor speed card (CpuSpeed.cs, MainForm.CpuSpeed.cs) ----
+speed.title|mt|b50dbb38|Velocidad del procesador
+speed.intro|mt|6ad4130e|Elija a qué velocidad puede funcionar el procesador. La aplicación ajusta el voltaje que esa velocidad necesita, y cada velocidad más alta funciona primero como una prueba corta.
+speed.choice|mt|f57ec9fb|Velocidad máxima
+speed.choice.standard|mt|b794a05c|{0} MHz (estándar)
+speed.now.standard|mt|cc5f934d|El procesador funciona a su velocidad estándar, hasta {0} MHz.
+speed.now|mt|25ae68e1|El procesador funciona a un máximo de {0} MHz.
+speed.now.own|mt|67b40277|El procesador funciona con sus propios ajustes de Ajuste avanzado: hasta {0} MHz, voltaje {1} pasos más bajo.
+speed.needs.standard|mt|d6e3ade3|Velocidad y voltaje estándar. Funciona con cualquier refrigeración.
+speed.needs.air|mt|cd281d50|{0} MHz necesitan un disipador de aire con ventilador o una refrigeración líquida. La aplicación baja a la vez el voltaje {1} pasos.
+speed.needs.liquid|mt|486b9ce6|{0} MHz necesitan una refrigeración líquida todo en uno. La aplicación baja a la vez el voltaje {1} pasos. No todos los chips funcionan a esta velocidad.
+speed.next.in-use|mt|f6aaa8d4|Esta velocidad está en uso ahora.
+speed.next.standard|mt|27fa0db5|Se aplica de inmediato y en cada arranque.
+speed.next.standard.limit|mt|de5cc283|Se aplica de inmediato y en cada arranque. Su propio límite de temperatura también vuelve a {0} °C.
+speed.next.prepare|mt|7cfbc8d1|Dos pasos: primero la aplicación pregunta por su refrigeración y Windows se reinicia; después usted prueba la velocidad aquí.
+speed.next.prepare.no-question|mt|9c58daaf|Dos pasos: primero Windows se reinicia; después usted prueba la velocidad aquí.
+speed.next.restart|mt|c53acab8|Primero reinicie Windows. Después abra esta página otra vez y pruebe la velocidad.
+speed.next.test|mt|936a1ff8|La prueba dura {0} minutos. Abra un juego o trabaje como siempre. Si todo va bien, conserve el ajuste; si no lo hace, la velocidad anterior vuelve sola.
+speed.button.standard|mt|e3ba832b|Volver a la velocidad estándar
+speed.button.prepare|mt|27282afc|Preparar {0} MHz...
+speed.button.test|mt|901196b3|Probar {0} MHz
+speed.note.after-restart|mt|3358f319|Después de reiniciar, abra esta página otra vez: {0} MHz esperan aquí su prueba. Hasta entonces la velocidad no cambia.
+tuner.refuse.speed-hot|mt|ca11f2b6|El procesador está ahora demasiado caliente para otra velocidad ({0} °C). Espere a que se enfríe e inténtelo de nuevo.
+plan.title.cpu-clock|mt|b50dbb38|Velocidad del procesador
+search.graphics.cpu-speed|mt|b50dbb38|Velocidad del procesador
+search.graphics.cpu-speed.terms|mt|0be79da8|frecuencia del procesador|CPU|overclock|OC|MHz|GHz|procesador más rápido
+help.setting.cpu-speed|mt|7e43da09|La velocidad máxima del procesador. Más velocidad ayuda en los juegos que el procesador frena y produce más calor. Las velocidades por encima de la estándar necesitan una refrigeración mejor y un voltaje más bajo, que la aplicación ajusta junto con la velocidad. Una prueba se deshace sola hasta que la conserve.
 plan.line.cpu-clock|mt|56bf9d8a|Velocidad máxima del procesador: {0} MHz.
 plan.line.cpu-uv|mt|0babddfe|Voltaje del procesador: {0} pasos más bajo.
 

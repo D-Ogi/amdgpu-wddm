@@ -1368,7 +1368,7 @@ plan.full-res.refuse.already|mt|4299d1d9|To ustawienie uruchamiania jest już wy
 oc.title|mt|681c1eb4|Wyższe taktowania dla Twojego chłodzenia
 oc.now|mt|fe18013d|Teraz
 oc.next|mt|57faee03|Po ponownym uruchomieniu
-oc.intro|mt|da4766d4|Standardowe limity: {0} MHz dla grafiki i {1} MHz dla procesora. Z dobrym chłodzeniem powietrzem lub chłodzeniem cieczą typu all-in-one możesz zezwolić na wyższe limity. Aplikacja najpierw pyta, jakie masz chłodzenie, a potem pokazuje trzy ostrzeżenia.
+oc.intro|mt|46fb7272|Standardowe limity: {0} MHz dla grafiki i {1} MHz dla procesora. Z dobrym chłodzeniem powietrzem albo chłodzeniem cieczą all-in-one możesz pozwolić na wyższe limity. Aplikacja pyta, jakie masz chłodzenie, i prosi o potwierdzenie trzech ryzyk.
 oc.lock.short|mt|df47f387|Niektóre płyty przy wysokich taktowaniach i dużym obciążeniu same wyłączają zasilanie. Taka płyta uruchamia się ponownie dopiero po krótkim wyjęciu kabla zasilającego.
 oc.unlock|mt|ddc6743b|Zezwól na wyższe taktowania...
 oc.off|mt|13536552|Standardowe limity
@@ -1386,16 +1386,11 @@ oc.q.title|mt|763f00b7|Wyższe taktowania: Twoje chłodzenie
 oc.q.cooling|mt|e91ef188|Jakie chłodzenie jest na Twojej płycie? Od tego zależą wyższe limity.
 oc.q.air.text|mt|8906447d|Chłodzenie powietrzem: radiator z jednym lub kilkoma wentylatorami, które przez niego dmuchają. Do {0} MHz dla grafiki i {1} MHz dla procesora.
 oc.q.liquid.text|mt|773b1c27|Chłodzenie cieczą all-in-one: blok z pompą na układzie i chłodnica z wentylatorami. Do {0} MHz dla grafiki i {1} MHz dla procesora.
-oc.q.stock.text|mt|58d81d5c|Własny radiator płyty bez wentylatora albo nie masz pewności: zostaw standardowe limity.
-oc.q.stock|mt|857b227d|Nie wiem, zostaw standard
-oc.q.air|mt|59843b77|Chłodzenie powietrzem
-oc.q.liquid|mt|48de08ce|Chłodzenie cieczą
-oc.warn.title|mt|be0ce762|Ostrzeżenie {0} z {1}
-oc.warn.stop|mt|cae7d57b|Przerwij
-oc.warn.accept|mt|86029644|Rozumiem
-oc.warn.1|mt|9897a53c|Wyższe taktowania wytwarzają więcej ciepła i pobierają więcej prądu. Do {0} MHz dla grafiki i {1} MHz dla procesora to wartości, które podają inni właściciele z takim chłodzeniem. To nie jest obietnica dla Twojej płyty: każdy układ jest inny. Płyta może działać niestabilnie, a w najgorszym razie może ulec uszkodzeniu. Korzystasz z wyższych limitów na własne ryzyko.
-oc.warn.2|mt|44925bc7|Niektóre płyty, głównie te z włączonymi wszystkimi 40 rdzeniami graficznymi, przy dużym obciążeniu i około 1850 do 2200 MHz całkowicie wyłączają zasilanie. Wentylator staje, a ekran gaśnie. Przycisk zasilania i przycisk reset nic wtedy nie robią: płyta uruchomi się ponownie dopiero, gdy na chwilę wyjmiesz kabel zasilający albo wyłączysz zasilanie w gniazdku, a potem znów je podłączysz. Najszybciej trafia na to ciężka gra, która obciąża jednocześnie procesor i grafikę, a wyższe taktowanie procesora sprawia, że dzieje się to wcześniej. Jeśli tak się stanie, wybierz niższe taktowanie albo mniej rdzeni graficznych.
-oc.warn.3|mt|f1d20762|Zasady bezpieczeństwa pozostają takie same: sterownik nadal obniża taktowania, gdy układ osiągnie 87 °C, a sterowanie wentylatorem się nie zmienia. Używaj dobrego zasilacza o mocy wystarczającej dla płyty: słaby zasilacz może się wyłączyć albo uszkodzić przy takich taktowaniach. Zmieniaj jedną rzecz naraz i sprawdzaj ją w grach, w które grasz. Jeśli Windows nie zakończy pracy prawidłowo, sterownik przy następnym starcie uruchomi się z bezpiecznym stałym taktowaniem. W każdej chwili możesz tu wrócić do standardowych limitów.
+oc.q.stock.text|mt|2d6ac64a|Własny radiator płyty bez wentylatora albo nie mam pewności. Zostają standardowe limity.
+oc.warn.title|mt|af439211|Potwierdź każdy z tych trzech punktów
+oc.warn.1|mt|2a2849f3|Wiem, że wyższe taktowania wytwarzają więcej ciepła i pobierają więcej prądu. Każdy układ jest inny: płyta może działać niestabilnie, a w najgorszym razie ulec uszkodzeniu. Korzystam z wyższych limitów na własne ryzyko.
+oc.warn.2|mt|7f827b7a|Wiem, że niektóre płyty, głównie te z włączonymi wszystkimi 40 rdzeniami graficznymi, przy dużym obciążeniu i około 1850 do 2200 MHz wyłączają zasilanie, a wyższe taktowanie procesora sprawia, że dzieje się to wcześniej. Taka płyta uruchomi się ponownie dopiero po krótkim wyjęciu kabla zasilającego.
+oc.warn.3|mt|aea96309|Używam dobrego zasilacza o mocy wystarczającej dla płyty. Zmieniam jedną rzecz naraz i sprawdzam ją w grach, w które gram.
 oc.note.limits|mt|0abc2857|Po ponownym uruchomieniu sam wybierz wyższe taktowania w ustawieniu maksymalnego taktowania i limitu procesora. Standardowe wartości nie zmieniają się same.
 plan.title.oc-tier|mt|681c1eb4|Wyższe taktowania dla Twojego chłodzenia
 plan.line.oc-off|mt|db80c552|Wyższe limity taktowania zostają wyłączone; obowiązują standardowe limity.
@@ -1405,6 +1400,37 @@ plan.line.oc-board|mt|c39d0346|Wybór należy do tej płyty. Na innej płycie sa
 tuner.refuse.cpu-needs-uv|rev|18966afc|Limit procesora {0} MHz wymaga co najmniej {1} stopni obniżenia napięcia.
 oc.state.unclean|mt|bf3d28b8|Wyższe limity zostały wyłączone po nieoczekiwanym zatrzymaniu komputera. Przy wysokich taktowaniach płyta może się w ten sposób sama wyłączyć. Możesz je ponownie włączyć, odpowiadając na pytania.
 oc.note.lowered|mt|9f9534fd|Niektóre zapisane wartości są wyższe niż nowe limity. Aplikacja obniża je do nowych limitów, jak pokazuje lista powyżej.
+oc.warn.safety|mt|8ae20692|Sterownik nadal obniża taktowania, gdy układ osiągnie 87 °C. W każdej chwili możesz wrócić do standardowych limitów.
+oc.q.needs-air|mt|910bf8f2|{0} MHz dla procesora wymaga chłodzenia powietrzem z wentylatorem albo chłodzenia cieczą.
+oc.q.needs-liquid|mt|a7c7033d|{0} MHz dla procesora wymaga chłodzenia cieczą all-in-one.
+
+# ---- the processor speed card (CpuSpeed.cs, MainForm.CpuSpeed.cs) ----
+speed.title|mt|b50dbb38|Szybkość procesora
+speed.intro|mt|6ad4130e|Wybierz, jak szybko może działać procesor. Aplikacja sama ustawia napięcie potrzebne dla tej szybkości, a każda wyższa szybkość działa najpierw jako krótki test.
+speed.choice|mt|f57ec9fb|Najwyższa szybkość
+speed.choice.standard|mt|b794a05c|{0} MHz (standard)
+speed.now.standard|mt|cc5f934d|Procesor działa ze standardową szybkością, do {0} MHz.
+speed.now|mt|25ae68e1|Procesor działa z szybkością do {0} MHz.
+speed.now.own|mt|67b40277|Procesor działa z Twoimi ustawieniami z zaawansowanego strojenia: do {0} MHz, napięcie niższe o {1} (kroki).
+speed.needs.standard|mt|d6e3ade3|Standardowa szybkość i napięcie. Działa z każdym chłodzeniem.
+speed.needs.air|mt|cd281d50|{0} MHz wymaga chłodzenia powietrzem z wentylatorem albo chłodzenia cieczą. Aplikacja obniża przy tym napięcie (kroki: {1}).
+speed.needs.liquid|mt|486b9ce6|{0} MHz wymaga chłodzenia cieczą all-in-one. Aplikacja obniża przy tym napięcie (kroki: {1}). Nie każdy układ działa tak szybko.
+speed.next.in-use|mt|f6aaa8d4|Ta szybkość jest teraz w użyciu.
+speed.next.standard|mt|27fa0db5|Działa od razu i przy każdym starcie.
+speed.next.standard.limit|mt|de5cc283|Działa od razu i przy każdym starcie. Twój własny limit temperatury też wraca do {0} °C.
+speed.next.prepare|mt|7cfbc8d1|Dwa kroki: najpierw aplikacja pyta o chłodzenie i Windows uruchamia się ponownie, potem testujesz tu tę szybkość.
+speed.next.prepare.no-question|mt|9c58daaf|Dwa kroki: najpierw Windows uruchamia się ponownie, potem testujesz tu tę szybkość.
+speed.next.restart|mt|c53acab8|Najpierw uruchom ponownie Windows. Potem otwórz tę stronę jeszcze raz i przetestuj szybkość.
+speed.next.test|mt|936a1ff8|Test trwa {0} min. Uruchom grę albo pracuj jak zwykle. Jeśli wszystko działa, zachowaj ustawienie; bez tego stara szybkość sama wróci.
+speed.button.standard|mt|e3ba832b|Wróć do standardowej szybkości
+speed.button.prepare|mt|27282afc|Przygotuj {0} MHz...
+speed.button.test|mt|901196b3|Testuj {0} MHz
+speed.note.after-restart|mt|3358f319|Po ponownym uruchomieniu otwórz tę stronę jeszcze raz: {0} MHz czeka tu na test. Do tego czasu szybkość się nie zmienia.
+tuner.refuse.speed-hot|mt|ca11f2b6|Procesor jest teraz za gorący na inną szybkość ({0} °C). Poczekaj, aż ostygnie, i spróbuj ponownie.
+plan.title.cpu-clock|mt|b50dbb38|Szybkość procesora
+search.graphics.cpu-speed|mt|b50dbb38|Szybkość procesora
+search.graphics.cpu-speed.terms|mt|0be79da8|taktowanie procesora|zegar procesora|CPU|podkręcanie|overclocking|OC|MHz|GHz
+help.setting.cpu-speed|mt|7e43da09|Najwyższa szybkość procesora. Większa szybkość pomaga w grach, które ogranicza procesor, i daje więcej ciepła. Szybkości powyżej standardowej wymagają lepszego chłodzenia i niższego napięcia, które aplikacja ustawia razem z szybkością. Test sam się cofa, dopóki go nie zachowasz.
 plan.line.cpu-clock|mt|56bf9d8a|Maksymalne taktowanie procesora: {0} MHz.
 plan.line.cpu-uv|mt|0babddfe|Napięcie procesora: o {0} stopni niżej.
 

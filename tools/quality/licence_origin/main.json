@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5801,
+  "ours": 5804,
   "mixed": 79,
   "foreign": 120
  },
@@ -24010,6 +24010,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/CpuSpeed.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/Crash.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24171,6 +24176,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/src/MainForm.Bench.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/src/MainForm.CpuSpeed.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -24511,6 +24521,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/ClosureTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/CpuSpeedTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

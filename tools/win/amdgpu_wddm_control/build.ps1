@@ -96,7 +96,7 @@ $refs = 'mscorlib.dll', 'System.dll', 'System.Core.dll', 'System.Drawing.dll', '
     ForEach-Object { "/reference:$fx\$_" }
 $pure = 'KmdReply.cs', 'Profiles.cs', 'Redactor.cs', 'ManifestCheck.cs', 'Recovery.cs', 'Strings.cs', 'CuMode.cs', 'DriverCard.cs', 'UpdateCheck.cs',
     'AppSettings.cs', 'Guide.cs', 'RecentLaunches.cs', 'Sensors.cs', 'CacheInventory.cs', 'DisplayInfo.cs', 'Hints.cs', 'GameGroups.cs',
-    'SettingsSearch.cs', 'HomeStatus.cs', 'PlainPlan.cs', 'HelpGuides.cs', 'CuRegistry.cs', 'Tuner.cs', 'TunerPlan.cs', 'TunerView.cs', 'Ui.cs', 'TunerUi.cs', 'FanPlan.cs', 'GraphicsSettings.cs', 'TdrSetting.cs', 'OcUnlock.cs',
+    'SettingsSearch.cs', 'HomeStatus.cs', 'PlainPlan.cs', 'HelpGuides.cs', 'CuRegistry.cs', 'Tuner.cs', 'TunerPlan.cs', 'TunerView.cs', 'Ui.cs', 'TunerUi.cs', 'FanPlan.cs', 'GraphicsSettings.cs', 'TdrSetting.cs', 'OcUnlock.cs', 'CpuSpeed.cs',
     'GameLog.cs', 'HangRecord.cs', 'RocmAttach.cs',
     'LayoutRules.cs', 'UmaSetting.cs', 'BoardCapabilities.cs', 'SystemTuning.cs', 'Benchmark.cs', 'DriverFamilies.cs', 'StartupDiagnosticData.cs', 'DiagnosticWorker.cs', 'DriverState.cs',
     'StartNotice.cs', 'Wallpaper.cs', 'Crash.cs', 'StartWindowHost.cs', 'BootLogoSetting.cs', 'ClosureNotice.cs', 'DriverFeatures.cs', 'HardwarePointerSetting.cs', 'ScaledStart.cs', 'EfiStageControl.cs', 'NagiUsbControl.cs', 'TpmDiagnostics.cs', 'BootOrder.cs' |
@@ -595,7 +595,17 @@ if (-not $NoSmoke) {
         $u = Invoke-DryRun (@('--action') + $bad + @('--dry-run', '--snapshot', $tuned)) ('usage-tune-' + ($bad -join '-' -replace '[^a-z0-9-]', ''))
         if ($u.Code -ne 2) { throw "--action $($bad -join ' ') must be refused as usage (exit $($u.Code))" }
     }
-    Write-Host "  tuning dry runs: $($tune.Count) plans, 4 refusals, 10 usage errors"
+    # The speed card on a BC-250 with the liquid profile in force: the clock and the undervolt of the driver's table.
+    $r = Invoke-DryRun @('--action', 'cpu-clock', '--cpu-clock', '3900', '--dry-run', '--snapshot', $tuned, '--board-fixture', $ocBoardFixture) 'cpu-clock-test'
+    if ($r.Code -ne 0 -or -not $r.Text.Contains('3900 MHz, 24 undervolt steps')) { throw "3900 MHz must carry 24 steps (exit $($r.Code)): $($r.Text)" }
+    $r = Invoke-DryRun @('--action', 'cpu-clock', '--cpu-clock', '3900', '--oc-tier', '1', '--dry-run', '--snapshot', $tuned) 'cpu-clock-no-board'
+    if ($r.Code -ne 3) { throw "a board without profiles has no speed list (exit $($r.Code)): $($r.Text)" }
+    # The cooler and the window travel with the speed. An own undervolt does not, and an ordinary trial takes no cooler.
+    foreach ($bad in @(@('cpu-clock'), @('cpu-clock', '--cpu-clock', '3900', '--cpu-uv', '4'), @('cpu-trial', '--cpu-clock', '3900', '--oc-tier', '1'))) {
+        $u = Invoke-DryRun (@('--action') + $bad + @('--dry-run', '--snapshot', $tuned)) ('usage-speed-' + ($bad -join '-' -replace '[^a-z0-9-]', ''))
+        if ($u.Code -ne 2) { throw "--action $($bad -join ' ') must be refused as usage (exit $($u.Code))" }
+    }
+    Write-Host "  tuning dry runs: $($tune.Count + 1) plans, 5 refusals, 13 usage errors"
     # The graphics settings for games (src/GraphicsSettings.cs): a setting for all games, a value stored already, a
     # value removed, one game's value removed together with its key left empty, a game value next to its switches,
     # the Vulkan rollback for all games (a stored gdi), and a reading without the keys (the BD-059 snapshot has none);

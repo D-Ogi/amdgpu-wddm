@@ -394,8 +394,8 @@ bc250kmd_cli cpu search step [whea <n>] [checksum <n>] [loaded 1]    one step, w
 
 ## The application
 
-The Graphics page keeps its plain controls. Everything on this page sits behind one "Advanced tuning"
-disclosure, with the same words an ordinary user reads elsewhere in the application: a chart of the curve with
+The Graphics page keeps its plain controls. Apart from two processor cards (below), everything on this page sits
+behind one "Advanced tuning" disclosure, with the same words an ordinary user reads elsewhere in the application: a chart of the curve with
 one knot per clock and a table beside it, three presets and "Back to standard", an Apply button that starts the
 trial with a countdown and a Stop button, a Keep button that is enabled only while a trial runs, a processor card
 with the three CPU controls, and a processor-cores card. Driver internals, firmware status codes and message
@@ -408,14 +408,46 @@ part is then running a setting nobody chose to keep.
 
 The "Advanced tuning" card is closed when the page opens, and shows one line per surface instead: standard, a
 test runs, or an own setting is in use. It opens by itself while a trial runs or a way back is owed, and cannot be
-closed then. While it is open, the page reads both escapes every 2 s (READ only, `NoAdapterSynchronization`). A
+closed then (for a processor trial only on a board without the speed card). While it is open, the page reads both escapes every 2 s (READ only, `NoAdapterSynchronization`). A
 closed card reads nothing.
 
-One card stays outside the disclosure: "Processor temperature limit (throttling)" (`TunerView.CpuLimit`). It shows
+Two cards stay outside the disclosure. The first is "Processor speed" (below). The second is "Processor temperature
+limit (throttling)" (`TunerView.CpuLimit`). It shows
 the processor temperature now, the cap in force, the default of the board capability query (87 C, marked as the
 default when it is in force), and one picker over 85 to 100 C. It sends the same trial, Keep and Stop as the
 processor card, so a cap is never stored by trying it. It offers the readback while the processor has not answered
 on this start, and it offers to turn `CpuTune` on when it is 0.
+
+### Processor speed
+
+A processor clock above 3500 MHz needs three things that depend on each other: the cooler profile ([dpm.md](dpm.md),
+"Overclock tiers"), `CpuTune`, and an undervolt from the driver's table. The processor card shows each of them, but a
+person must know the table to use it. The "Processor speed" card (`CpuSpeed.cs`) asks for one thing only, the speed.
+It offers the standard speed and every 100 MHz up to 4100 MHz. The card is there only on a board that takes a profile.
+
+Its one button shows the next step:
+
+| Step | When | What the button does |
+|---|---|---|
+| Prepare | the profile or `CpuTune` is not stored | asks for the cooler and the three risks, stores both, offers a restart |
+| Restart | both are stored, and this start does not run them | offers the restart |
+| Test | this start admits the speed | sends the readback if it is missing, then a trial of the clock with its undervolt |
+| Standard | the standard speed is picked, and another one is in force | `cpu reset`: clock, undervolt and temperature cap go back |
+
+`TunerPlan.cs` asks the same function for the step, so the plan and the button cannot disagree. No plan of this card
+carries a clock without its undervolt, and an undervolt of the person's own does not travel with it. The driver
+refuses a change that does not cool the part at 87 C or more, so the plan says that before it sends the trial.
+
+A cooler profile that is stored already is not asked for again. A speed that waits for the restart is a note of the
+app (`CpuSpeedWanted`, per user). The card opens at that speed after the restart, and nothing starts by itself. The app
+removes the note before it starts the test, so it does not offer a speed again that stopped the computer.
+
+A simpler design was a preset row on the processor card. It keeps the three separate steps, so it does not help a
+person who does not know them. The processor card stays for the 50 MHz steps, for speeds below the standard one and
+for an own undervolt. While a processor trial runs, the speed card shows the countdown with Keep and Stop. Such a trial
+opens "Advanced tuning" only on a board without the speed card.
+
+### The cards of Advanced tuning
 
 What the open cards show (`tools/win/amdgpu_wddm_control/src/TunerView.cs`, pure functions of the two readings):
 

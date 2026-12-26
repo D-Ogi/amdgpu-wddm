@@ -499,9 +499,10 @@ namespace AmdgpuWddmControl
             // unconfirmed starts to zero; the driver starts at the next restart of Windows (RecoveryActions.EnableDriver).
             "enable-driver",
             "cu-mode", "cu-confirm", "game-profile", "game-undo", "game-redo",
-            // The tuning page. Only cpu-enable and cpu-disable write a value; the other ten send one escape each.
+            // The tuning page. cpu-enable and cpu-disable write a value; the next ten send one escape each. cpu-clock is
+            // the speed card (CpuSpeed.cs): its first step writes the profile, its second one sends the trial.
             "tune-trial", "tune-keep", "tune-stop", "tune-reset", "cpu-enable", "cpu-disable", "cpu-readback",
-            "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask",
+            "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask", CpuSpeed.Action,
             // The case fan card of the Performance page: one escape each, and the driver stores the choice.
             // fan-boost-on and fan-boost-off are the card's one registry switch (FanLoadBoost, fan.md rule 10).
             "fan-auto", "fan-curve", "fan-test", "fan-boost-on", "fan-boost-off",
@@ -1840,7 +1841,7 @@ namespace AmdgpuWddmControl
 
                 case OcUnlock.Action:
                 {
-                    // The overclock unlock (OcUnlock.cs). The window asked for the cooler and three warnings before it
+                    // The overclock unlock (OcUnlock.cs). The window asked for the cooler and the three risks before it
                     // planned this; the plan writes the tier and this board's fingerprint as the driver reports it now,
                     // never a number the window chose. The driver reads both at its next start.
                     p.Title = "Higher clocks for the cooling";
@@ -1939,6 +1940,7 @@ namespace AmdgpuWddmControl
                 case "cpu-stop":
                 case "cpu-reset":
                 case "core-mask":
+                case CpuSpeed.Action:
                 {
                     var why = TunerPlan.Fill(action, s, more, p);
                     if (why != null) return Refuse(p, why);
@@ -2043,7 +2045,7 @@ namespace AmdgpuWddmControl
             public uint? Window, CpuClock, CpuUv, CpuTemp, Cores;
             // tdr-delay: the waiting time in seconds that the person chose (TdrSetting.Choices).
             public uint? Tdr;
-            // oc-tier: the cooling type the person chose (OcUnlock.None, Air, Liquid).
+            // oc-tier and cpu-clock: the cooling type the person chose (OcUnlock.None, Air, Liquid).
             public uint? OcTier;
             // game-log-on: how many minutes of game logs to record (GameLog.Choices).
             public uint? Minutes;

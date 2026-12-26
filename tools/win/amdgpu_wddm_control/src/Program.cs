@@ -230,7 +230,14 @@ namespace AmdgpuWddmControl
                         if (slow) f.SaySlow();
                         LabelLayout.Check(f, "loading window" + (slow ? ", slow" : ""), t);
                     }
-                foreach (var f in new[] { ThreeWayDialog.Sample(), ConfirmDialog.Sample(), RestartDialog.Sample(), OcCoolingDialog.Sample(), OcWarningDialog.Sample(),
+                // The one dialog with long texts next to its boxes, in each language.
+                foreach (var lang in Strings.Languages)
+                {
+                    Strings.Language = lang;
+                    using (var f = OcDialog.Sample()) LabelLayout.Check(f, "OcDialog, " + lang, t);
+                }
+                Strings.Language = "en";
+                foreach (var f in new[] { ThreeWayDialog.Sample(), ConfirmDialog.Sample(), RestartDialog.Sample(),
                     NagiUsbDialog.Sample(), new IdentifyForm(new System.Drawing.Rectangle(0, 0, 1920, 1080), "1"), new ReportPreview(new BugReport(Redactor.ForThisPc()), "report.zip") })
                     using (f) LabelLayout.Check(f, f.GetType().Name, t);
                 int beforeKeep = t.Live;

@@ -53,10 +53,10 @@ namespace AmdgpuWddmControl
         public static uint ActionPermission(string action)
         {
             if (action.StartsWith("fan-", StringComparison.Ordinal)) return Fan;
+            // Both store a cooler profile, which sets the envelope of the graphics and the processor.
+            if (action == OcUnlock.Action || action == CpuSpeed.Action) return Gpu | Cpu;
             if (action.StartsWith("cpu-", StringComparison.Ordinal) || action == "core-mask") return Cpu;
             if (action.StartsWith("tune-", StringComparison.Ordinal) || action.StartsWith("cu-", StringComparison.Ordinal) || action == "enable-dpm" || action == "set-clocks") return Gpu;
-            // The overclock unlock sets the envelope of both the graphics and the processor.
-            if (action == "oc-tier") return Gpu | Cpu;
             // These broad operations can restore/remove board policy and need all policy owners admitted.
             if (action == "undo" || action == "reset-defaults") return Fan | Gpu | Cpu;
             return 0;

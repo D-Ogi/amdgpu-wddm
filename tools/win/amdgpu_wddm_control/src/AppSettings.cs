@@ -156,6 +156,14 @@ namespace AmdgpuWddmControl
             set { if (string.IsNullOrEmpty(value)) { if (_store.Get("BenchmarkFolder") != null) _store.Delete("BenchmarkFolder"); } else if (BenchmarkFolder != value) _store.SetString("BenchmarkFolder", value); }
         }
 
+        // The processor speed (MHz) that waits for a restart of Windows before its test (CpuSpeed.cs). Written when its
+        // profile was stored; removed when the test starts or the person goes back to the standard speed.
+        public uint? CpuSpeedWanted
+        {
+            get { return Dword("CpuSpeedWanted"); }
+            set { if (value == null) { if (_store.Get("CpuSpeedWanted") != null) _store.Delete("CpuSpeedWanted"); } else if (CpuSpeedWanted != value) _store.SetDword("CpuSpeedWanted", value.Value); }
+        }
+
         // Hidden entries of the Games list (WU-013): their keys; hiding never touches a game's files or saves.
         public HashSet<string> HiddenGames
         {

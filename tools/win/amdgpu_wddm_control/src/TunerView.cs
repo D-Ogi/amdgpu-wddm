@@ -283,6 +283,13 @@ namespace AmdgpuWddmControl
             return value == 0 ? Strings.T("tuner.cpu.own") : value.ToString(CultureInfo.CurrentCulture) + unit;
         }
 
+        // CpuLastReason: why the saved processor settings were not used at this start, or null.
+        public static string CpuGuardNote(uint? lastReason)
+        {
+            return lastReason == 3 ? Strings.T("tuner.cpu.guard.unfinished")
+                : lastReason == 2 || lastReason == 6 || lastReason == 7 ? Strings.T("tuner.cpu.guard.refused") : null;
+        }
+
         // tuneStored: CpuTune of the Parameters key (null: absent), which the driver reads at its start. lastReason:
         // CpuLastReason. The three edits are the pickers' values the person stepped to, null when untouched.
         public static CpuView Cpu(CpuState u, bool installed, uint? tuneStored, uint? lastReason, uint? clockEdit, uint? uvEdit, uint? tempEdit, TrialEnd end)
@@ -317,8 +324,7 @@ namespace AmdgpuWddmControl
             if (v.OnTrial) { v.Status = Strings.T("graphics.tuning.running", Tuner.Countdown(u.TrialRemainingMs)); v.StatusWarn = true; }
             else if (u.Has(CpuState.FlagStored)) v.Status = Strings.T("tuner.cpu.saved");
             else v.Status = Strings.T("tuner.cpu.standard");
-            if (lastReason == 3) v.GuardNote = Strings.T("tuner.cpu.guard.unfinished");
-            else if (lastReason == 2 || lastReason == 6 || lastReason == 7) v.GuardNote = Strings.T("tuner.cpu.guard.refused");
+            v.GuardNote = CpuGuardNote(lastReason);
 
             // The readings: the last readback of this start. Nothing here is guessed; a value nobody read says so.
             string none = Strings.T("perf.no-reading");

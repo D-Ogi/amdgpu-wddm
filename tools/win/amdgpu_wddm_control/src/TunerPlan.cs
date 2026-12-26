@@ -5,8 +5,9 @@
 // to happen before anything is sent (Recovery.Plan calls Fill).
 //
 // Two things make these actions different from the rest of this application:
-//   - Only "turn processor tuning on" writes the registry. The others send one escape, and the driver owns the trial
-//     window and the revert. Nothing survives a restart until a Keep, which is also the only step that stores.
+//   - Only "turn processor tuning on" and the first step of a processor speed write the registry. The others send one
+//     escape, and the driver owns the trial window and the revert. No tuning value survives a restart until a Keep,
+//     which is also the only step that stores one.
 //   - Their bounds are the driver's bounds. This file refuses early for the message; the driver refuses again and is
 //     the authority (docs/design/tuner.md, driver/shim/bc250_clock.c, driver/shim/include/bc250_cpu.h).
 //
@@ -42,7 +43,7 @@ namespace AmdgpuWddmControl
         public const uint MinWindowMs = 10000, MaxWindowMs = 180000;
 
         public static readonly string[] Actions = { "tune-trial", "tune-keep", "tune-stop", "tune-reset",
-            "cpu-enable", "cpu-disable", "cpu-readback", "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask" };
+            "cpu-enable", "cpu-disable", "cpu-readback", "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask", CpuSpeed.Action };
 
         public static bool Owns(string action) { return Actions.Contains(action); }
 
@@ -122,6 +123,8 @@ namespace AmdgpuWddmControl
                 case "tune-stop":
                 case "tune-reset":
                     return Curve(action, s, more, p);
+                case CpuSpeed.Action:
+                    return Speed(s, more, p);
                 default:
                     return Cpu(action, s, more, p);
             }
@@ -231,7 +234,52 @@ namespace AmdgpuWddmControl
             return effectiveUv < need;
         }
 
-        static string Cpu(string action, RecoverySnapshot s, Recovery.PlanArgs more, ActionPlan p)
+        // One processor speed from the "Processor speed" card (CpuSpeed.cs), which decides the step. The first step
+        // stores what a driver start has to read: the switch of processor tuning and the cooler profile. The second one
+        // is a trial of the clock together with the undervolt of the driver's table: no plan here carries one alone.
+        static string Speed(RecoverySnapshot s, Recovery.PlanArgs more, ActionPlan p)
+        {
+            p.Title = "Set the processor speed";
+            uint mhz = more.CpuClock ?? 0;
+            if (mhz <= CpuSpeed.Standard || !CpuSpeed.Choices().Contains(mhz))
+                return No(p, mhz + " MHz is not a speed of this list.", "tuner.refuse.cpu-bad-clock", CpuSpeed.Standard, OcUnlock.CpuMaxMHz(OcUnlock.Liquid));
+            if (s.Cpu == null) return No(p, "The driver did not answer the processor read.", "tuner.refuse.no-read");
+            switch (CpuSpeed.Next(s, mhz))
+            {
+                case SpeedStep.InUse:
+                    return No(p, "The processor has this speed already.", "speed.next.in-use");
+                case SpeedStep.Restart:
+                    return No(p, "The profile for this speed waits for a restart of Windows.", "speed.next.restart");
+                case SpeedStep.Prepare:
+                    bool stored = CpuSpeed.CoolerStored(s, mhz);
+                    if (!stored && (more.OcTier == null || !OcUnlock.IsTier(more.OcTier.Value) || OcUnlock.CpuMaxMHz(more.OcTier.Value) < mhz))
+                        return No(p, "The cooler given is not enough for " + mhz + " MHz.", CpuSpeed.CoolerFor(mhz) == OcUnlock.Liquid ? "oc.q.needs-liquid" : "oc.q.needs-air", mhz);
+                    if (s.P("CpuTune") != 1) p.Writes.Add(RegWrite.Dword(Recovery.ParametersPath, "CpuTune", 1));
+                    if (!stored)
+                        p.Writes.AddRange(OcUnlock.PlanWrites(s.P(OcUnlock.TierName), s.P(OcUnlock.BoardName), s.P("DpmMaxMHz"), more.OcTier.Value, OcUnlock.Board,
+                            s.P(OcUnlock.CpuMaxName), s.P(OcUnlock.CpuUvName)));
+                    p.Change = "the driver admits " + mhz + " MHz from its next start; the trial of the speed comes after it";
+                    p.Effect = "at the next restart of Windows";
+                    p.Undoable = true;
+                    p.OfferRestart = true;
+                    p.PlainNotes.Add(Strings.T("speed.note.after-restart", mhz));
+                    return null;
+            }
+            // The driver refuses a step that does not cool a hot part, and its answer would reach the person as a
+            // failure without a reason.
+            if (s.Dpm != null && s.Dpm.Has(DpmState.FlagTemperature) && s.Dpm.TemperatureMc >= CpuSpeed.HotMc)
+                return No(p, "The part is too hot for another processor speed.", "tuner.refuse.speed-hot", s.Dpm.TemperatureMc / 1000);
+            bool read = s.Cpu.Has(CpuState.FlagQueue3Proven);
+            var why = Cpu("cpu-trial", s, new Recovery.PlanArgs { CpuClock = mhz, CpuUv = OcUnlock.CpuMinUvSteps(mhz), Window = more.Window }, p, !read);
+            if (why != null || read) return why;
+            p.TuneSteps.Add(new TuneRequest { Kind = "cpu-readback" });
+            p.TuneSteps.Add(p.Tune);
+            p.Tune = null;
+            return null;
+        }
+
+        // readsFirst: the plan of the caller sends the readback before this request.
+        static string Cpu(string action, RecoverySnapshot s, Recovery.PlanArgs more, ActionPlan p, bool readsFirst = false)
         {
             var u = s.Cpu;
             p.Title = action == "cpu-readback" ? "Read the processor" : action == "cpu-trial" ? "Try processor settings"
@@ -246,7 +294,7 @@ namespace AmdgpuWddmControl
                 : action == "cpu-keep" ? "cpu-keep" : action == "cpu-stop" ? "cpu-stop" : action == "core-mask" ? "core-mask" : "cpu-reset" };
             // Nothing is sent to the processor's own mailbox queue until one readback has answered on this start: the
             // queue is a community report, so the window proves it before it writes (docs/design/tuner.md).
-            if (action != "cpu-readback" && !u.Has(CpuState.FlagQueue3Proven))
+            if (action != "cpu-readback" && !readsFirst && !u.Has(CpuState.FlagQueue3Proven))
                 return No(p, "The processor surface has not answered a readback on this start.", "tuner.refuse.cpu-not-proven");
             switch (action)
             {
