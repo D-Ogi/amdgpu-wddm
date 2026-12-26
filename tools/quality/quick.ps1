@@ -934,6 +934,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # kmd-tidy 97 s, kmd-ism 101 s to 115 s; the deadline of each is 600 s in gate-inputs.json.
  Check 'kmd-tidy' { & python "$PSScriptRoot\kmd_tidy.py" --database "$Out\kmd\compile_commands.json" --out "$Out\kmd-tidy" --llvm "$Workspace\toolchain\llvm-23.1.4-win64\bin" --jobs 4 }
  Check 'kmd-ism' { & python "$PSScriptRoot\kmd_ism.py" --database "$Out\kmd\compile_commands.json" --out "$Out\kmd-ism" --llvm "$Workspace\toolchain\llvm-23.1.4-win64\bin" --jobs 4 }
+ # wddm-contract reads wddm.c, the INF and build.ps1 as text and holds the start-up answers of the driver against the
+ # rules of rules.json, at each WDDM level that a start can report. A rule that cannot be judged also fails. Under 2 s.
+ Check 'wddm-contract' { & python -B -m unittest discover -s "$repo\tools\wddm_contract_check" -p 'test_check.py'; if($LASTEXITCODE -eq 0){ & python -B "$repo\tools\wddm_contract_check\check.py" --repo "$repo" } }
  # kmd-unreached builds the driver two times (release and lab, without inlining) and fails on a function that the linker
  # drops in both and that kmd_unreached_baseline.txt does not hold (docs/testing/kmd-static-checks.md). 36 s with a quiet
  # machine on 2026-12-26; the deadline is 600 s in gate-inputs.json. Its tests run first and need no

@@ -1,12 +1,13 @@
 <!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
-# Static checks of the kernel-mode driver: kmd-tidy, kmd-ism, kmd-analysis and kmd-unreached
+# Static checks of the kernel-mode driver
 
-Four gates of `tools/quality/quick.ps1` examine the C code of the kernel-mode driver. The first three gates read the
+Five gates of `tools/quality/quick.ps1` examine the C code of the kernel-mode driver. The first three gates read the
 compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy` and `kmd-ism`
 read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of `driver/kmd/build.ps1` with
 clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands of `umd_blob.c` and `wddm.c` with
-MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the linker dropped.
+MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the linker dropped. `wddm-contract` reads
+`wddm.c`, the INF file and `build.ps1` as text and needs no build.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
@@ -14,8 +15,9 @@ MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the 
 | `kmd-ism` | `tools/quality/kmd_ism.py` | candidates for an implicit state machine | `tools/quality/kmd_ism_baseline.txt` |
 | `kmd-analysis` | `tools/quality/msvc_analysis.py` | MSVC `/analyze` findings of `umd_blob.c` and `wddm.c` | `tools/quality/msvc_kmd_baseline.txt` |
 | `kmd-unreached` | `tools/quality/kmd_unreached.py` | functions that nothing in the driver reaches | `tools/quality/kmd_unreached_baseline.txt` |
+| `wddm-contract` | `tools/wddm_contract_check/check.py` | start-up answers that break a rule of `rules.json` | none |
 
-The four gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
+The first four gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
 is not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
 number, so an edit above a finding does not move the finding out of its baseline line. The last column of a
 baseline line says why the code is right as it stands. A line without that column is a finding of the day that the
@@ -103,6 +105,13 @@ that only a build with `-PhoenixLib` calls also needs a line, because the gate d
 The gate does not judge a function that comes from a header, for example from the DML code of Linux. It prints their
 number. It cannot see a `static __inline` function without a caller, because the compiler does not write one into an
 object file.
+
+## Read a wddm-contract finding
+
+`VIOLATION` names the rule, what the rule needs, what the driver has, and the source of the rule. First read the source
+line of the rule and the code. When the driver breaks the rule, fix the driver. When the code changed its form and still
+obeys the source, fix the rule in the same commit and add a test of the new form to `test_check.py`. `UNKNOWN` means
+that the tool cannot read the code of a rule. It also fails, because a rule that nothing checks protects nothing.
 
 ## Positive controls of kmd-ism
 
