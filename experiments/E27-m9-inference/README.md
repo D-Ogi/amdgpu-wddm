@@ -7,6 +7,9 @@ Current compute baseline (M414-M415, 2026-09-24):
 Preserve the M412 working display gates and CPU llvmpipe desktop during compute
 work. Earlier procedures below are historical trials, including their old ICDs
 and display-only restoration steps; do not replay them as the current startup policy.
+The standalone host test generators and suffix files in this directory (for example
+`paging-lifetime-test-suffix.c`) are historical M9 experiment records. They are not
+part of current release validation.
 
 Hypothesis: the M8-validated RADV WDDM path can execute llama.cpp9564 inference with the same greedy output as the Linux E14 reference, first with stories260K/stories15M and then TinyLlama1.1B Q4_0.
 
