@@ -104,6 +104,7 @@ static u32 g_sreset_frees_stage, g_sreset_asserted_mask;
 static u32 g_sreset_kiq_test_saw_clean_state;
 static u32 g_cpc_busy_reads, g_cpc_busy_value, g_cpc_status_reads, g_udelay_us;
 static unsigned int g_ring_tests, g_silent_test;	/* 1-based index of the ring test that fails */
+static u32 g_scratch_reads, g_scratch_first_read;	/* the read-back of the seed; see case_ring_test_flush() */
 static int g_select_left_set;
 static u32 g_dequeue_writes, g_dequeue_last, g_fallback_frees;	/* the compute fallback of 5.3 */
 
@@ -119,8 +120,12 @@ static u32 expected_grbm_cntl(const struct amdgpu_ring *r)
 unsigned int bc250_shim_rreg(struct amdgpu_device *adev, unsigned int i)
 {
 	adev = &g_adev;
-	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmSCRATCH_REG0))
+	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmSCRATCH_REG0)) {
+		if (g_scratch_reads == 0)
+			g_scratch_first_read = g_scratch;
+		g_scratch_reads++;
 		return g_scratch;
+	}
 	if (i == (u32)SOC15_REG_OFFSET(GC, 0, mmCP_HQD_ACTIVE)) {
 		if (g_grbm_cntl == 0)
 			return 0;
@@ -389,6 +394,8 @@ static void model_reset(void)
 	g_kiq_rptr_wb = 0;
 	g_ring_tests = 0;
 	g_silent_test = 0;
+	g_scratch_reads = 0;
+	g_scratch_first_read = 0;
 	g_dequeue_writes = 0;
 	g_dequeue_last = 0xFFFFFFFFu;
 	g_fallback_frees = 0;
@@ -965,11 +972,55 @@ static void case_args(void)
 	check(g_kiq_mem[0] == 0xCCCCCCCCu, "a refused call writes nothing to the KIQ");
 }
 
+/*
+ * The flush of the seed, upstream commit c128591d8c5a ("drm/amdgpu/gfx10: flush the scratch
+ * register write in the ring test").
+ *
+ * The seed of SCRATCH_REG0 is a posted write. Nothing orders it against the write the CP makes from
+ * the packet, so on hardware it can land afterwards, the poll reads 0xCAFEDEAD until it runs out,
+ * and a ring test the CP did execute reports a failure. In this driver every ring test in
+ * bc250_gfx.c is a step of a queue or pipe reset, so a false failure there escalates the recovery:
+ * the four callers in bc250_gfx_reset_kcq() and bc250_gfx_reset_kgq() report
+ * BC250_QRESET_STEP_RING_TEST, the KIQ health test reports BC250_QRESET_STEP_KIQ_DEAD, and a
+ * bring-up test fails bc250_gfx_hw_init().
+ *
+ * This model cannot delay a write, so it checks the order instead. The read-back is the FIRST read
+ * of the register in the test and it still sees the seed; the poll comes after the doorbell and sees
+ * 0xDEADBEEF. Without the read-back there is only the poll, and the first read is already the CP's
+ * value.
+ */
+static void case_ring_test_flush(void)
+{
+	printf("\nthe ring test flushes its seed\n");
+	model_reset();
+	check(bc250_gfx_ring_test(g_kiq) == 0, "a plain KIQ ring test passes");
+	check(g_scratch_reads == 2,
+	      "the ring test reads SCRATCH_REG0 twice: the flush and one poll");
+	check(g_scratch_first_read == 0xCAFEDEADu,
+	      "the first read is the flush of the seed, before the CP has run");
+	check(g_scratch == 0xDEADBEEFu, "the CP's value is what the poll ends on");
+
+	/* The IB variant seeds the same register and leaves the submission to its caller, so its own
+	 * read-back is the only read it makes. */
+	model_reset();
+	{
+		u32 length_dw = 0;
+
+		g_adev.gfx.ib_mem.cpu = g_kcq_mem;	/* any writable page; the dwords are checked elsewhere */
+		check(bc250_gfx_ib_ring_test_build(&g_adev, &length_dw) == 0 && length_dw == 3u,
+		      "the IB ring test builds three dwords");
+		check(g_scratch_reads == 1 && g_scratch_first_read == 0xCAFEDEADu,
+		      "it reads the seed back once, before its caller submits");
+		g_adev.gfx.ib_mem.cpu = NULL;
+	}
+}
+
 int main(int argc, char **argv)
 {
 	if (argc > 1 && strcmp(argv[1], "-v") == 0)
 		g_verbose = 1;
 
+	case_ring_test_flush();
 	case_kcq_success();
 	printf("\ncompute: each step fails in turn\n");
 	case_kcq_fail(1, 3, BC250_QRESET_STEP_UNMAP, "a silent KIQ after the unmap fails at UNMAP");

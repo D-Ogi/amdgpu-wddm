@@ -1489,7 +1489,12 @@ static void bc250_kiq_unmap_queues(struct amdgpu_ring *kiq_ring, struct amdgpu_r
 #define BC250_MAP_QUEUES_SIZE		7u
 #define BC250_UNMAP_QUEUES_SIZE		6u
 
-/* gfx_v10_0.c:4033 gfx_v10_0_ring_test_ring() */
+/* gfx_v10_0.c:4033 gfx_v10_0_ring_test_ring(), with upstream commit c128591d8c5a
+ * ("drm/amdgpu/gfx10: flush the scratch register write in the ring test").
+ *
+ * The seed of SCRATCH_REG0 is a posted write. Nothing orders it against the write the CP makes from
+ * the packet below, so the seed can land after it. The poll then reads 0xCAFEDEAD until it runs out,
+ * although the CP did execute the packet. Reading the register back pushes the seed out first. */
 int bc250_gfx_ring_test(struct amdgpu_ring *ring)
 {
 	struct amdgpu_device *adev;
@@ -1504,6 +1509,8 @@ int bc250_gfx_ring_test(struct amdgpu_ring *ring)
 	scratch = SOC15_REG_OFFSET(GC, 0, mmSCRATCH_REG0);
 
 	WREG32(scratch, 0xCAFEDEAD);
+	/* Flush the posted write before the CP writes the test value. */
+	(void)RREG32(scratch);
 	r = amdgpu_ring_alloc(ring, 3);
 	if (r) {
 		dev_err(adev->dev, "cp failed to lock ring (%d)\n", r);
@@ -3042,9 +3049,13 @@ int bc250_gfx_ib_ring_test_build(struct amdgpu_device *adev, u32 *length_dw)
 
 	/* The same register bc250_gfx_ring_test() uses, named the same way, and seeded with the same
 	 * value it seeds, so that a stale 0xDEADBEEF from an earlier ring test cannot be read as this
-	 * submission's result. */
+	 * submission's result. The seed is read back for the same reason it is there: a posted write
+	 * that lands after the CP's own write would make the result say "not fetched" for a buffer the
+	 * CP did fetch (upstream c128591d8c5a). Here the submission is the caller's next step, so the
+	 * flush has to happen in this function. */
 	scratch = SOC15_REG_OFFSET(GC, 0, mmSCRATCH_REG0);
 	WREG32(scratch, 0xCAFEDEAD);
+	(void)RREG32(scratch);
 
 	ib = (volatile u32 *)adev->gfx.ib_mem.cpu;
 	ib[0] = PACKET3(PACKET3_SET_UCONFIG_REG, 1);

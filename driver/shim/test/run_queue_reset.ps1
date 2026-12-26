@@ -10,6 +10,7 @@
 # -NoRptrZero compiles a copy of bc250_gfx.c in which the compute reset keeps the sampled read
 # pointer in the MQD. -KiqWrConfirm compiles a copy in which the KIQ WRITE_DATA arm emits
 # WR_CONFIRM (0x00100000) instead of WR_ONE_ADDR (0x00010000). Both checks must catch it.
+# -NoScratchFlush removes both read-backs of the seeded SCRATCH_REG0 (upstream c128591d8c5a).
 # Everything is written under -Out.
 param(
     [string]$Root = $(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..')).Path }),
@@ -20,7 +21,8 @@ param(
     [switch]$NoRptrZero,
     [switch]$KiqWrConfirm,
     [switch]$ForbiddenResetBit,
-    [switch]$IgnoreWedgedPipe
+    [switch]$IgnoreWedgedPipe,
+    [switch]$NoScratchFlush
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +74,12 @@ if ($IgnoreWedgedPipe) {
     $live = 'if (hqd_stuck || pipe_wedged) {'
     if (-not $source.Contains($live)) { throw 'negative control: the pipe_wedged escalation line moved' }
     $source = $source.Replace($live, '(void)pipe_wedged; if (hqd_stuck) {')
+}
+if ($NoScratchFlush) {
+    # Both sites at once: the ring test and the IB ring test seed the same register.
+    $live = '(void)RREG32(scratch);'
+    if (-not $source.Contains($live)) { throw 'negative control: the scratch read-back line moved' }
+    $source = $source.Replace($live, '')
 }
 [IO.File]::WriteAllText($underTest, $source)
 

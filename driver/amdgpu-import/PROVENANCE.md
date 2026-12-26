@@ -113,6 +113,18 @@ that produced the trace is the one that is right.
 Both are recorded rather than silently absorbed, because a future reader comparing our code with a
 mainline checkout would otherwise find a difference and have no way to tell whether it was a bug.
 
+### Fixes taken from a later upstream tag
+
+These are places where mainline has moved past the imported tag and the newer code fixes a defect
+this transcription shares. Each is a small change at one site, named at that site in the source.
+
+| Upstream commit | Upstream subject | Where ours is |
+| --- | --- | --- |
+| `c128591d8c5a` | drm/amdgpu/gfx10: flush the scratch register write in the ring test | `driver/shim/bc250_gfx.c`, `bc250_gfx_ring_test()` and `bc250_gfx_ib_ring_test_build()` |
+
+None was seen on hardware here. Each is taken because our own source has the same defect, and each is
+held by a host test with a negative control.
+
 ### Deviations from upstream's behaviour, where upstream has no mechanism for this part
 
 The two above follow a different kernel. These follow neither, and are the only places where this
