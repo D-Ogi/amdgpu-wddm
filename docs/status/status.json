@@ -4296,7 +4296,7 @@
       {
        "name": "pfnCreateHeapAndResource",
        "function": "create_heap_and_resource",
-       "source": "driver/umd/d3d12/native-tables.cpp:225",
+       "source": "driver/umd/d3d12/native-tables.cpp:260",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4308,7 +4308,7 @@
       {
        "name": "pfnDestroyHeapAndResource",
        "function": "destroy_heap_and_resource",
-       "source": "driver/umd/d3d12/native-tables.cpp:255",
+       "source": "driver/umd/d3d12/native-tables.cpp:290",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4357,7 +4357,7 @@
       {
        "name": "pfnOpenHeapAndResource",
        "function": "open_heap_and_resource",
-       "source": "driver/umd/d3d12/native-tables.cpp:245",
+       "source": "driver/umd/d3d12/native-tables.cpp:280",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4550,7 +4550,7 @@
       {
        "name": "pfnGetPresentPrivateDriverDataSize",
        "function": "present_private_size",
-       "source": "driver/umd/d3d12/native-tables.cpp:201",
+       "source": "driver/umd/d3d12/native-tables.cpp:236",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -4768,7 +4768,7 @@
       {
        "name": "pfnEnumerateMetaCommands",
        "function": "enumerate_no_meta_commands",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1041",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1062",
        "done": false,
        "reason": "only logs, counts, reads or writes zeros",
        "applicability": {
@@ -4782,7 +4782,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1081",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1102",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4794,7 +4794,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1081",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1102",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4806,7 +4806,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1081",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1102",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4818,7 +4818,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1081",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1102",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -4830,7 +4830,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1081",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1102",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -5033,7 +5033,7 @@
       {
        "name": "pfnImplicitShaderCacheControl",
        "function": "implicit_shader_cache_control",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1063",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1084",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5427,7 +5427,7 @@
       {
        "name": "pfnDrawInstanced",
        "function": "draw_instanced",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:420",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:426",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5440,7 +5440,7 @@
       {
        "name": "pfnDrawIndexedInstanced",
        "function": "draw_indexed_instanced",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:431",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:437",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5623,7 +5623,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1140",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1161",
        "applicability": {
         "class": "applicable",
         "reason": "The DXGI Blt was ported to D3D12 command lists.",
@@ -5633,7 +5633,7 @@
       {
        "name": "pfnPresent",
        "function": "present",
-       "source": "driver/umd/d3d12/native-tables.cpp:410",
+       "source": "driver/umd/d3d12/native-tables.cpp:445",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5693,7 +5693,7 @@
       {
        "name": "pfnIaSetTopology",
        "function": "ia_set_topology",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:442",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:448",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5706,7 +5706,7 @@
       {
        "name": "pfnRsSetViewports",
        "function": "rs_set_viewports",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:446",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:452",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5719,7 +5719,7 @@
       {
        "name": "pfnRsSetScissorRects",
        "function": "rs_set_scissor_rects",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:453",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:459",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5732,7 +5732,7 @@
       {
        "name": "pfnOmSetBlendFactor",
        "function": "om_set_blend_factor",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:461",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:467",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5745,7 +5745,7 @@
       {
        "name": "pfnOmSetStencilRef",
        "function": "om_set_stencil_ref",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:466",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:472",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5794,7 +5794,8 @@
       {
        "name": "pfnSetGraphicsRootSignature",
        "function": "set_graphics_root_signature",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:470",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:476",
+       "ambiguous": true,
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5818,7 +5819,7 @@
       {
        "name": "pfnSetGraphicsRootDescriptorTable",
        "function": "set_graphics_root_table",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:480",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:486",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5843,7 +5844,7 @@
       {
        "name": "pfnSetGraphicsRoot32BitConstant",
        "function": "set_graphics_root_constant",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:485",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:491",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5868,7 +5869,7 @@
       {
        "name": "pfnSetGraphicsRoot32BitConstants",
        "function": "set_graphics_root_constants",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:490",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:496",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5893,7 +5894,7 @@
       {
        "name": "pfnSetGraphicsRootConstantBufferView",
        "function": "set_graphics_root_cbv",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:498",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:504",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5918,7 +5919,7 @@
       {
        "name": "pfnSetGraphicsRootShaderResourceView",
        "function": "set_graphics_root_srv",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:503",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:509",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5943,7 +5944,7 @@
       {
        "name": "pfnSetGraphicsRootUnorderedAccessView",
        "function": "set_graphics_root_uav",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:508",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:514",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5956,7 +5957,7 @@
       {
        "name": "pfnIASetIndexBuffer",
        "function": "ia_set_index_buffer",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:513",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:519",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5969,7 +5970,7 @@
       {
        "name": "pfnIASetVertexBuffers",
        "function": "ia_set_vertex_buffers",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:518",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:525",
        "ambiguous": true,
        "done": true,
        "reason": "does work",
@@ -5982,7 +5983,7 @@
       {
        "name": "pfnSOSetTargets",
        "function": "so_set_targets",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:527",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:534",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -5994,7 +5995,7 @@
       {
        "name": "pfnOMSetRenderTargets",
        "function": "om_set_render_targets",
-       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:539",
+       "source": "driver/umd/d3d12/engine-ddi/graphics.cpp:546",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6117,7 +6118,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1140",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1161",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
@@ -6129,7 +6130,7 @@
        "function": "FailSafe",
        "done": false,
        "reason": "fail-safe entry of engine-ddi",
-       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1140",
+       "source": "driver/umd/d3d12/engine-ddi/context.cpp:1161",
        "applicability": {
         "class": "optional",
         "reason": "Meta commands: optional. A driver may enumerate no meta command.",
