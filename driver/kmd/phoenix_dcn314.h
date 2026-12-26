@@ -98,6 +98,8 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN BacklightSupported;
     BOOLEAN BacklightModified;
     BOOLEAN SmoothBrightness;
+    BOOLEAN BacklightRestorePending; /* Retry a partial PWM period and CNTL2 restore. */
+    BOOLEAN BacklightReadbackStale;  /* Do not cache blank duty after a failed resume. */
 
     /* Admitted VTotal-only refresh timings (index 0 = inherited GOP timing). */
     PHOENIX_DCN314_REFRESH_MODE RefreshTimings[PHOENIX_DCN314_MAX_REFRESH_MODES];

@@ -192,6 +192,8 @@ PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_TMZ_C == (uint32_t)HU
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_PRI_DCC_IND_BLK_C == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__PRIMARY_SURFACE_DCC_IND_BLK_C_MASK, "SURFACE_CONTROL PRI_DCC_IND_BLK_C");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_TMZ == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__SECONDARY_SURFACE_TMZ_MASK, "SURFACE_CONTROL SECONDARY_TMZ");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__SECONDARY_SURFACE_DCC_EN_MASK, "SURFACE_CONTROL SECONDARY_DCC_EN");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__SECONDARY_SURFACE_DCC_IND_BLK_MASK, "SURFACE_CONTROL_SEC_DCC_IND_BLK");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK_C == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__SECONDARY_SURFACE_DCC_IND_BLK_C_MASK, "SURFACE_CONTROL_SEC_DCC_IND_BLK_C");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_META_TMZ == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__PRIMARY_META_SURFACE_TMZ_MASK, "SURFACE_CONTROL PRIMARY_META_TMZ");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_SURFACE_CONTROL_PRI_META_TMZ_C == (uint32_t)HUBPREQ0_DCSURF_SURFACE_CONTROL__PRIMARY_META_SURFACE_TMZ_C_MASK, "SURFACE_CONTROL PRI_META_TMZ_C");
 
@@ -610,6 +612,14 @@ PHX_STATIC_ASSERT(regDMCUB_CNTL_BASE_IDX == 2u, "DMCUB_CNTL BASE_IDX");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_DMCUB_SCRATCH0 == regDMCUB_SCRATCH0, "DMCUB_SCRATCH0 offset");
 PHX_STATIC_ASSERT(regDMCUB_SCRATCH0_BASE_IDX == 2u, "DMCUB_SCRATCH0 BASE_IDX");
 
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_CNTL == regPWRSEQ0_PANEL_PWRSEQ_CNTL, "PWRSEQ0_PANEL_PWRSEQ_CNTL");
+PHX_STATIC_ASSERT(regPWRSEQ0_PANEL_PWRSEQ_CNTL_BASE_IDX == 2u, "PWRSEQ0_PANEL_PWRSEQ_CNTL BASE_IDX");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE == regPWRSEQ0_PANEL_PWRSEQ_STATE, "PWRSEQ0_PANEL_PWRSEQ_STATE");
+PHX_STATIC_ASSERT(regPWRSEQ0_PANEL_PWRSEQ_STATE_BASE_IDX == 2u, "PWRSEQ0_PANEL_PWRSEQ_STATE BASE_IDX");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PANEL_BLON_MASK == (uint32_t)PWRSEQ0_PANEL_PWRSEQ_CNTL__PANEL_BLON_MASK, "PANEL_BLON_MASK");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PANEL_BLON_OVERRIDE_MASK == (uint32_t)PWRSEQ0_PANEL_PWRSEQ_CNTL__PANEL_BLON_OVRD_MASK, "PANEL_BLON_OVERRIDE_MASK");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PANEL_PWRSEQ_BLON_MASK == (uint32_t)PWRSEQ0_PANEL_PWRSEQ_STATE__PANEL_PWRSEQ_BLON_MASK, "PANEL_PWRSEQ_BLON_MASK");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_PANEL_PWRSEQ_DONE_MASK == (uint32_t)PWRSEQ0_PANEL_PWRSEQ_STATE__PANEL_PWRSEQ_DONE_MASK, "PANEL_PWRSEQ_DONE_MASK");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL == regPWRSEQ0_BL_PWM_CNTL, "PWRSEQ0_BL_PWM_CNTL offset");
 PHX_STATIC_ASSERT(regPWRSEQ0_BL_PWM_CNTL_BASE_IDX == 2u, "PWRSEQ0_BL_PWM_CNTL BASE_IDX");
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK == (uint32_t)PWRSEQ0_BL_PWM_CNTL__BL_ACTIVE_INT_FRAC_CNT_MASK, "BL_ACTIVE_INT_FRAC_CNT mask");
@@ -618,6 +628,11 @@ PHX_STATIC_ASSERT(BC250_PHX_DCN314_BL_PWM_EN_MASK == (uint32_t)PWRSEQ0_BL_PWM_CN
 
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2 == regPWRSEQ0_BL_PWM_CNTL2, "PWRSEQ0_BL_PWM_CNTL2 offset");
 PHX_STATIC_ASSERT(regPWRSEQ0_BL_PWM_CNTL2_BASE_IDX == 2u, "PWRSEQ0_BL_PWM_CNTL2 BASE_IDX");
+PHX_STATIC_ASSERT(BC250_PHX_DCN314_BL_PWM_CNTL2_FIELDS_MASK ==
+                  (uint32_t)(PWRSEQ0_BL_PWM_CNTL2__BL_PWM_POST_FRAME_START_DELAY_BEFORE_UPDATE_MASK |
+                             PWRSEQ0_BL_PWM_CNTL2__BL_PWM_OVERRIDE_BL_OUT_ENABLE_MASK |
+                             PWRSEQ0_BL_PWM_CNTL2__BL_PWM_OVERRIDE_PANEL_PWRSEQ_EN_MASK),
+                  "BL_PWM_CNTL2 writable fields");
 
 PHX_STATIC_ASSERT(BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL == regPWRSEQ0_BL_PWM_PERIOD_CNTL, "PWRSEQ0_BL_PWM_PERIOD_CNTL offset");
 PHX_STATIC_ASSERT(regPWRSEQ0_BL_PWM_PERIOD_CNTL_BASE_IDX == 2u, "PWRSEQ0_BL_PWM_PERIOD_CNTL BASE_IDX");
@@ -1843,6 +1858,53 @@ test_hotswap_scaler_bypass_plan(void)
     CHECK(plan.Needed == 0u && plan.Width == 1600u && plan.Height == 2560u &&
           plan.PitchPixels == 1600u && plan.PitchBytes == 6400u);
 
+    /* The two 2026-12-26 Legion Go handovers had the same block selectors
+     * and stale metadata, but only the first needed a new viewport. */
+    {
+        const uint32_t flags = BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR |
+                               BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC;
+        const uint32_t active[] = {
+            BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_DCC_EN,
+            BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN,
+            BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_TMZ,
+            BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_META_TMZ
+        };
+        BC250_PHX_DCN314_PREFLIGHT_IN capture = MakeValidGopPreflight1600x2560(vramBase, vramBase);
+        BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &capture.Pipes[0];
+        BC250_PHX_DCN314_DSCL_REGS dscl = dsclNative;
+        uint32_t i;
+
+        capture.ExpectedWidth = 0u;
+        capture.ExpectedHeight = 0u;
+        p->AddrConfig = 0x00021002u;
+        p->TilingConfig = 0x00000080u;
+        p->DchubpCntl = 0x800F040Au;
+        p->MetaAddrLo = 0x8076D000u;
+        p->MetaAddrHi = 0x00FEu;
+        p->SurfaceControl = 0x00000808u;
+        for (i = 0u; i < 2u; ++i) {
+            p->ViewportDim = i ? 0x0A000640u : 0x078004B0u;
+            p->SurfacePitch = i ? 0x0000063Fu : 0x000004BFu;
+            p->FlipControl = i ? 0x04100002u : 0x04100000u;
+            dscl.SclMode = i ? 0u : 1u;
+            CHECK(Bc250PhxDcn314DecodePreflight(&capture, vramBase, vramLen, flags, &pfOut) == 1);
+            CHECK(pfOut.Valid == 1u && pfOut.DccEnabled == 0u);
+            CHECK(Bc250PhxDcn314PlanNativeBypass(p, &dscl, &otg1600,
+                                                vramBase, vramLen, topReserve, &plan) == 1);
+            CHECK(plan.Needed == (i ? 0u : 1u) && plan.PitchBytes == 6400u);
+            CHECK(Bc250PhxDcn314LinearSurfaceControl(p->SurfaceControl) == 0u);
+        }
+        for (i = 0u; i < sizeof(active) / sizeof(active[0]); ++i) {
+            p->SurfaceControl = 0x00000808u | active[i];
+            CHECK(Bc250PhxDcn314DecodePreflight(&capture, vramBase, vramLen, flags, &pfOut) == 0);
+            CHECK(pfOut.Valid == 0u && pfOut.Reason == (i < 2u ? BC250_PHX_DCN314_PF_ERR_DCC_ENABLED
+                                                              : BC250_PHX_DCN314_PF_ERR_PRIMARY_TMZ));
+        }
+        /* Independent oracle for all selector, protection and reserved bits. */
+        CHECK(Bc250PhxDcn314LinearSurfaceControl(0xFFFFFFFFu) == 0xFFFF9191u);
+        CHECK(Bc250PhxDcn314LinearSurfaceControl(0u) == 0u);
+    }
+
     /* 2. Healthy cold-boot native 1600x2560 in DSCL_BYPASS (mode 6) also needs NO reset. */
     {
         BC250_PHX_DCN314_DSCL_REGS dsclBypass6;
@@ -2505,6 +2567,8 @@ test_otg0_vtotal_shrink_safe_window_and_blank_offset(void)
     CHECK((n2 & (BC250_PHX_DCN314_OTG_GLOBAL_UPDATE_LOCK_EN_MASK | BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK)) == 0u);
 }
 
+void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures);
+
 int
 main(void)
 {
@@ -2516,6 +2580,7 @@ main(void)
     test_m6b_backlight_pwm();
     test_m6b_vtotal_switch_and_encode();
     test_hotswap_scaler_bypass_plan();
+    PhoenixDcn314TestHandover(&g_checks, &g_failures);
     test_hotswap_60hz_dual_refresh_exposure();
     test_otg0_vtotal_shrink_safe_window_and_blank_offset();
 

@@ -140,6 +140,8 @@ extern "C" {
 #define BC250_PHX_DCN314_SURFACE_CONTROL_PRI_DCC_IND_BLK_C 0x00000060u
 #define BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_TMZ     0x00000100u
 #define BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN  0x00000200u
+#define BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK   0x00000C00u
+#define BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK_C 0x00006000u
 #define BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_META_TMZ  0x00010000u
 #define BC250_PHX_DCN314_SURFACE_CONTROL_PRI_META_TMZ_C    0x00020000u
 
@@ -487,12 +489,19 @@ extern "C" {
 #define BC250_PHX_DCN314_DMCUB_SCRATCH0                    0x01E3u
 #define BC250_PHX_DCN314_DMCUB_CNTL                        0x01F6u
 
+#define BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_CNTL         0x2F14u
+#define BC250_PHX_DCN314_PWRSEQ0_PANEL_PWRSEQ_STATE        0x2F15u
+#define BC250_PHX_DCN314_PANEL_BLON_MASK                   0x01000000u
+#define BC250_PHX_DCN314_PANEL_BLON_OVERRIDE_MASK          0x02000000u
+#define BC250_PHX_DCN314_PANEL_PWRSEQ_BLON_MASK            0x00000008u
+#define BC250_PHX_DCN314_PANEL_PWRSEQ_DONE_MASK            0x00000010u
 #define BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL               0x2F19u
 #define BC250_PHX_DCN314_BL_ACTIVE_INT_FRAC_CNT_MASK       0x0000FFFFu
 #define BC250_PHX_DCN314_BL_PWM_FRACTIONAL_EN_MASK         0x40000000u
 #define BC250_PHX_DCN314_BL_PWM_EN_MASK                    0x80000000u
 
 #define BC250_PHX_DCN314_PWRSEQ0_BL_PWM_CNTL2              0x2F1Au
+#define BC250_PHX_DCN314_BL_PWM_CNTL2_FIELDS_MASK          0xC000FFFFu
 
 #define BC250_PHX_DCN314_PWRSEQ0_BL_PWM_PERIOD_CNTL        0x2F1Bu
 #define BC250_PHX_DCN314_BL_PWM_PERIOD_MASK                0x0000FFFFu
@@ -541,6 +550,7 @@ extern "C" {
 #define BC250_PHX_DCN314_PF_ERR_INUSE_UNSTABLE_OR_VMID     16u
 #define BC250_PHX_DCN314_PF_ERR_INUSE_BOUNDS               17u
 #define BC250_PHX_DCN314_PF_ERR_VTG_SEL                    18u
+#define BC250_PHX_DCN314_PF_ERR_PRIMARY_TMZ                19u
 
 /* ---- Data Structures ------------------------------------------------------ */
 
@@ -1139,6 +1149,37 @@ Bc250PhxDcn314DecodeOtgTiming(const BC250_PHX_DCN314_OTG_REGS *Regs,
     return 1;
 }
 
+/* Linux v7.3 dcn30_hubp.c, hubp3_clear_tiling, SURFACE_CONTROL only.
+ * A linear plane does not use either independent block selector, including
+ * chroma. Keep all other bits. Never use this to admit a compressed plane. */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314LinearSurfaceControl(uint32_t Control)
+{
+    return Control & ~(BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_DCC_EN |
+                       BC250_PHX_DCN314_SURFACE_CONTROL_PRI_DCC_IND_BLK |
+                       BC250_PHX_DCN314_SURFACE_CONTROL_PRI_DCC_IND_BLK_C |
+                       BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN |
+                       BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK |
+                       BC250_PHX_DCN314_SURFACE_CONTROL_SEC_DCC_IND_BLK_C);
+}
+
+/* Only the previous primary address will be reused. A stale, nonzero
+ * metadata address is inert with both DCC enables clear. Changing surface
+ * flags cannot convert a protected primary into a plain framebuffer. */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314CheckInheritedSurface(uint32_t Control)
+{
+    if ((Control & (BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_DCC_EN |
+                    BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN)) != 0u) {
+        return BC250_PHX_DCN314_PF_ERR_DCC_ENABLED;
+    }
+    if ((Control & (BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_TMZ |
+                    BC250_PHX_DCN314_SURFACE_CONTROL_PRIMARY_META_TMZ)) != 0u) {
+        return BC250_PHX_DCN314_PF_ERR_PRIMARY_TMZ;
+    }
+    return BC250_PHX_DCN314_PF_OK;
+}
+
 /* Full 4-pipe H1 GOP fetch-range validator.
  * Checks all 4 pipes (pipe 0 active, pipes 1..3 blanked/disabled & OTG off, all
  * cursors disabled), pipe 0 PRI_VIEWPORT_START / DIMENSION, SURFACE_CONFIG
@@ -1304,14 +1345,9 @@ Bc250PhxDcn314DecodePreflight(const BC250_PHX_DCN314_PREFLIGHT_IN *In,
         return 0;
     }
 
-    /* 6. DCC must be disabled and no secondary DCC enabled.
-     *    When PRIMARY_SURFACE_DCC_EN == 0 and SECONDARY_SURFACE_DCC_EN == 0,
-     *    DCN hardware does not fetch metadata, so a stale non-zero
-     *    PRIMARY_META_SURFACE_ADDRESS left by a prior driver (e.g. Stock AMD
-     *    hot-swap with sctrl=0x0, meta=0x00FE_7FD6D000) is inert. */
-    if (dccEn != 0u ||
-        (p0->SurfaceControl & BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN) != 0u) {
-        Out->Reason = BC250_PHX_DCN314_PF_ERR_DCC_ENABLED;
+    /* 6. Reuse an uncompressed, unprotected primary only. */
+    Out->Reason = Bc250PhxDcn314CheckInheritedSurface(p0->SurfaceControl);
+    if (Out->Reason != BC250_PHX_DCN314_PF_OK) {
         Out->FailingPipe = 0u;
         return 0;
     }

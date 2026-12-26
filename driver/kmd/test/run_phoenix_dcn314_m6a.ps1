@@ -49,6 +49,35 @@ if (-not $llvmDir) { throw 'clang-cl toolchain directory (llvm-*-win64) not foun
 $clang = Join-Path $llvmDir.FullName 'bin\clang-cl.exe'
 if (-not (Test-Path $clang)) { throw "clang-cl.exe not found at $clang" }
 
+# Compile the production register transactions with an in-memory register file.
+# Select complete definitions only. Fail if a name is missing or ambiguous.
+$dcnText = Get-Content -Raw -LiteralPath (Join-Path $repo 'driver\kmd\phoenix_dcn314.c')
+$actual = @(
+    foreach ($limit in 'LOCK_STALL_MAX_US', 'PASSIVE_LOCK_MAX_US', 'DSCL_PWR_POLL_MAX_US',
+                       'BL_LOCK_POLL_MAX_US', 'RESTORE_POLL_MAX_US', 'POLL_STEP_US') {
+        $name = "PHX_DCN_$limit"
+        $defs = [regex]::Matches($dcnText, "(?m)^#define $name\b[^\r\n]*")
+        if ($defs.Count -ne 1) { throw "Expected one definition of $name" }
+        $defs[0].Value
+    }
+    $snap = [regex]::Matches($dcnText, '(?ms)^typedef struct _PHX_DCN_HOTSWAP_SNAPSHOT \{.*?^\} PHX_DCN_HOTSWAP_SNAPSHOT;')
+    if ($snap.Count -ne 1) { throw 'Expected one hot-swap snapshot type' }
+    $snap[0].Value
+    foreach ($name in 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
+                      'SetBacklightLevelHw', 'MonitorBacklight', 'RestoreGopBacklight', 'FlipWriteSequence',
+                      'ReadDscl0Regs', 'CaptureHotswapPlane', 'CaptureHotswapSnapshot',
+                      'AcquireOtg0LockPassive', 'WriteRqDlgTtuRegs',
+                      'WaitDsclLatch', 'RestoreHotswapPlane', 'FinishHotswapUpdate', 'RollbackHotswapSnapshot',
+                      'SetHotswapSurface', 'ResetScalerToNativeBypass', 'ReadNativePlane',
+                      'BrightnessSet', 'BrightnessGet') {
+        $defs = [regex]::Matches($dcnText, "(?ms)^static (?:NTSTATUS|void|UCHAR)\r?\nPhxDcn$name\([^;{}]*\)\r?\n\{.*?^\}")
+        if ($defs.Count -ne 1) { throw "Expected one definition of PhxDcn$name" }
+        $defs[0].Value
+    }
+)
+[IO.File]::WriteAllLines((Join-Path $Out 'phoenix_dcn314_handover_actual.inc'), [string[]]$actual)
+$handoverTest = Join-Path $PSScriptRoot 'phoenix_dcn314_handover_test.c'
+
 # 1. Build MSVC host test binary with Linux v7.3 _Static_assert parity enabled.
 $incMsvc = @(
     "/I$repo\driver\kmd",
@@ -61,9 +90,9 @@ $incMsvc = @(
     "/I$sdk\Include\$KitVersion\shared"
 )
 & (Join-Path $bin 'cl.exe') /nologo /TC /std:c11 /W4 /WX /wd4201 /wd4127 /O2 /MT `
-    /DPHX_CHECK_LINUX_HEADERS @incMsvc `
+    /DPHX_CHECK_LINUX_HEADERS @incMsvc "/I$Out" `
     "/Fo$Out\" "/Fe$Out\phoenix_dcn314_m6a_test.exe" `
-    "$PSScriptRoot\phoenix_dcn314_m6a_test.c" "$repo\driver\kmd\ip_discovery.c" `
+    "$PSScriptRoot\phoenix_dcn314_m6a_test.c" $handoverTest "$repo\driver\kmd\ip_discovery.c" `
     /link "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64"
 if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a MSVC host build failed' }
 
@@ -83,12 +112,15 @@ $incClang = @(
     "/Fo$Out\phoenix_dcn314_m6a_test_clang.obj" /c "$PSScriptRoot\phoenix_dcn314_m6a_test.c"
 if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl host test compile failed' }
 & $clang /nologo /TC /std:c11 /W4 /WX /clang:-Wall /clang:-Wextra /clang:-Wno-unused-function /O2 /MT `
+    @incClang "/I$Out" "/Fo$Out\phoenix_dcn314_handover_clang.obj" /c $handoverTest
+if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 handover clang-cl host test compile failed' }
+& $clang /nologo /TC /std:c11 /W4 /WX /clang:-Wall /clang:-Wextra /clang:-Wno-unused-function /O2 /MT `
     @incClang `
     "/Fo$Out\ip_discovery_clang.obj" /c "$repo\driver\kmd\ip_discovery.c"
 if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl ip_discovery compile failed' }
 & (Join-Path $bin 'link.exe') /nologo "/OUT:$Out\phoenix_dcn314_m6a_test_clang.exe" `
     "/LIBPATH:$($msvc.FullName)\lib\x64" "/LIBPATH:$libs\ucrt\x64" "/LIBPATH:$libs\um\x64" `
-    "$Out\phoenix_dcn314_m6a_test_clang.obj" "$Out\ip_discovery_clang.obj"
+    "$Out\phoenix_dcn314_m6a_test_clang.obj" "$Out\phoenix_dcn314_handover_clang.obj" "$Out\ip_discovery_clang.obj"
 if ($LASTEXITCODE -ne 0) { throw 'phoenix dcn314 m6a clang-cl host link failed' }
 
 # 3. Isolated WDK /kernel /Zp8 dual-order and <stdbool.h>-first header probes (MSVC + clang-cl).
