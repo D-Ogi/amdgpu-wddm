@@ -150,8 +150,8 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
  cap_kt.pfnMapGpuVirtualAddressCb=FakeRuntime::map;
  cap_kt.pfnFreeGpuVirtualAddressCb=FakeRuntime::unmap;
 
- HostedDispatch d1(domain,{device_handle},cap_um,cap_kt);
- HostedDispatch d2(domain,{device_handle},cap_um,cap_kt);
+ HostedDispatch d1(domain,0,{device_handle},cap_um,cap_kt);
+ HostedDispatch d2(domain,0,{device_handle},cap_um,cap_kt);
  bc250_host_paging pg1{},pg2{};
  assert(HostedDispatch::dispatch(&d1,BC250_HOST_CREATE_PAGING,&pg1)==0);
  assert(HostedDispatch::dispatch(&d2,BC250_HOST_CREATE_PAGING,&pg2)==0);
@@ -546,6 +546,11 @@ static void test_allocation_capture(bc250::umd::RuntimeDomain& domain){
  assert(HostedDispatch::dispatch(&d2,BC250_HOST_DESTROY_PAGING,&pg2)==0);
  assert(d1.discard_metadata()==0 && d2.discard_metadata()==0);
 }
+// What the shell gives the ICD for this dispatch (hosted-instance.h). The LUID in it is for the ICD alone.
+static bc250_host host_of(HostedDispatch& d){
+ bc250_host host{};host.sType=BC250_HOST_STYPE;host.version=BC250_HOST_VERSION;host.size=sizeof(host);
+ host.adapter_luid=42;host.identity=&d;host.userdata=&d;host.dispatch=HostedDispatch::dispatch;return host;
+}
 static VOID APIENTRY reuse_removed(D3D12DDI_HRTDEVICE device,HRESULT result){assert(device.handle==device_handle && result==D3DDDIERR_DEVICEREMOVED);++reuse_errors;}
 // BD-179: the adapter check of the host status. A scripted adapter list: the LUIDs it has, whether the enumeration
 // fails, and the handles it opened and the test closed. The case of the dump: the devices of the old adapter had LUID
@@ -569,14 +574,13 @@ static NTSTATUS APIENTRY close_adapter(const D3DKMT_CLOSEADAPTER* c){
 static void test_adapter_presence(bc250::umd::RuntimeDomain& domain,const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& um,
                                   const D3DDDI_DEVICECALLBACKS& kt){
  static const bc250::umd::AdapterPresenceKmt kmt{enum_adapters,close_adapter};
- const UINT64 luid=0x8582,restarted=0x3a8fa1;
+ const UINT64 luid=0x8582,restarted=0x3a8fa1;const auto removed_status=static_cast<int32_t>(0xc00002b6u);
  auto status=[](HostedDispatch& d){return HostedDispatch::dispatch(&d,BC250_HOST_CHECK_STATUS,nullptr);};
  bc250::umd::RuntimeDomain::Scope scope(domain);
  {
   // The case of the dump: the check sees the adapter, a restart replaces it by one with a new LUID, and the next check
   // removes the device, with one error callback.
-  HostedDispatch b(domain,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
-  (void)b.descriptor(luid,&b);
+  HostedDispatch b(domain,luid,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
   adapter_list[0]=luid;adapter_count=1;adapter_enum_fails=false;adapter_enums=adapter_opened=adapter_closed=0;
   const unsigned reported=errors;
   assert(status(b)==0 && adapter_enums==1 && !b.adapter_gone());
@@ -587,45 +591,53 @@ static void test_adapter_presence(bc250::umd::RuntimeDomain& domain,const D3D12D
   b.adapter_check_due();adapter_enum_fails=true;
   assert(status(b)==0 && adapter_enums==2 && !b.adapter_gone() && !b.lost());
   b.adapter_check_due();adapter_enum_fails=false;
-  assert(status(b)<0 && adapter_enums==3 && b.lost() && b.adapter_gone() && errors==reported+1);
+  assert(status(b)==removed_status && adapter_enums==3 && b.lost() && b.adapter_gone() && errors==reported+1);
   // The loss stays: the list is not read again, every status reports it, and no second callback.
   b.adapter_check_due();
-  assert(status(b)<0 && adapter_enums==3 && errors==reported+1);
+  assert(status(b)==removed_status && adapter_enums==3 && errors==reported+1);
   assert(adapter_opened==adapter_closed && adapter_opened==2); // the failed enumeration opened none
   assert(b.discard_metadata()==0);
  }
  {
   // A LUID that the list never had (a wrong LUID, a list that this process cannot read) never arms the check.
-  HostedDispatch b(domain,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
-  (void)b.descriptor(luid,&b);
+  HostedDispatch b(domain,luid,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
   adapter_list[0]=restarted;adapter_count=1;adapter_enums=0;
   for(int i=0;i<3;++i){b.adapter_check_due();assert(status(b)==0);}
   assert(adapter_enums==3 && !b.adapter_gone() && !b.lost());
  }
  {
   // An adapter that stays: no loss, ever; two adapters in the list, both handles closed.
-  HostedDispatch b(domain,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
-  (void)b.descriptor(luid,&b);
+  HostedDispatch b(domain,luid,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
   adapter_list[0]=restarted;adapter_list[1]=luid;adapter_count=2;adapter_enums=adapter_opened=adapter_closed=0;
   for(int i=0;i<3;++i){b.adapter_check_due();assert(status(b)==0);}
   assert(adapter_enums==3 && !b.lost() && adapter_opened==adapter_closed && adapter_opened==6);
  }
  {
-  // A dispatch without a LUID (no descriptor yet) makes no kernel call.
-  HostedDispatch b(domain,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
+  // A dispatch without a LUID makes no kernel call.
+  HostedDispatch b(domain,0,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
   adapter_enums=0;
   assert(status(b)==0 && adapter_enums==0);
  }
  {
   // A deferred-replay worker that finds the gone adapter: lost at once, the error callback comes from the DDI thread.
-  HostedDispatch b(domain,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
-  (void)b.descriptor(luid,&b);
+  HostedDispatch b(domain,luid,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
   adapter_list[0]=luid;adapter_count=1;adapter_enums=0;
   const unsigned reported=errors;
   assert(status(b)==0 && adapter_enums==1);
   adapter_list[0]=restarted;b.adapter_check_due();
-  {HostedDispatch::WorkerScope worker(b);assert(status(b)<0 && b.lost() && b.adapter_gone() && errors==reported);}
+  {HostedDispatch::WorkerScope worker(b);assert(status(b)==removed_status && b.lost() && b.adapter_gone() && errors==reported);}
   b.report_deferred_removal();assert(errors==reported+1);
+ }
+ {
+  // The fast query of the ICD (BC250_HOST_STATUS_FAST) skips the fences, but not the adapter.
+  HostedDispatch b(domain,luid,{device_handle},um,kt);b.set_adapter_presence_kmt(&kmt);
+  const auto host=host_of(b);
+  adapter_list[0]=luid;adapter_count=1;adapter_enums=0;
+  const unsigned reported=errors;
+  assert(bc250_host_check_status_fast(&host)==0 && adapter_enums==1);
+  adapter_list[0]=restarted;b.adapter_check_due();
+  assert(bc250_host_check_status_fast(&host)==removed_status && adapter_enums==2 && b.adapter_gone() && errors==reported+1);
+  assert(bc250_host_check_status_fast(&host)==removed_status && adapter_enums==2 && errors==reported+1);
  }
 }
 int main(){
@@ -636,8 +648,8 @@ int main(){
  kt.pfnCreateSynchronizationObject2Cb=create_sync;kt.pfnDestroySynchronizationObjectCb=destroy_sync;
  kt.pfnWaitForSynchronizationObjectFromGpuCb=wait_gpu;kt.pfnSubmitCommandCb=submit;kt.pfnSignalSynchronizationObjectFromGpu2Cb=signal_gpu;
  kt.pfnSignalSynchronizationObjectFromCpuCb=signal_cpu;
- bc250::umd::RuntimeDomain domain;HostedDispatch bridge(domain,{device_handle},um,kt);
- const auto host=bridge.descriptor(42,&bridge);
+ bc250::umd::RuntimeDomain domain;HostedDispatch bridge(domain,0,{device_handle},um,kt);
+ const auto host=host_of(bridge);
  auto call=[&](uint32_t op,void* a=nullptr){return host.dispatch(host.userdata,op,a);};
  assert(call(BC250_HOST_CHECK_STATUS)<0);
  bc250::umd::RuntimeDomain::Scope scope(domain);
@@ -800,27 +812,27 @@ int main(){
  UINT64 state=0;assert(call(BC250_HOST_GetDeviceState,&state)==static_cast<int32_t>(0xc00000bbu) && !state);
  assert(call(BC250_HOST_DESTROY_PAGING,&paging)==0);
  assert(bridge.discard_metadata()==0 && call(BC250_HOST_CHECK_STATUS)<0);
- HostedDispatch lost(domain,{device_handle},um,kt);assert(HostedDispatch::dispatch(&lost,BC250_HOST_REPORT_LOST,nullptr)<0);
+ HostedDispatch lost(domain,0,{device_handle},um,kt);assert(HostedDispatch::dispatch(&lost,BC250_HOST_REPORT_LOST,nullptr)<0);
  assert(HostedDispatch::dispatch(&lost,BC250_HOST_CHECK_STATUS,nullptr)<0 && errors==1);
  assert(HostedDispatch::dispatch(&lost,BC250_HOST_REPORT_LOST,nullptr)<0 && errors==1);
- HostedDispatch malformed(domain,{device_handle},um,kt);auto malformed_call=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&malformed,op,a);};
+ HostedDispatch malformed(domain,0,{device_handle},um,kt);auto malformed_call=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&malformed,op,a);};
  paging={};assert(malformed_call(BC250_HOST_CREATE_PAGING,&paging)==0);
  info.hAllocation=0;assert(malformed_call(BC250_HOST_CreateAllocation2,&create)==0);
  mapping.VirtualAddress=0;mapping.PagingFenceValue=0;bad_fence=true;
  assert(malformed_call(BC250_HOST_MapGpuVirtualAddress,&mapping)<0 && malformed.lost());
  assert(malformed.discard_metadata()==2);
- HostedDispatch retained(domain,{device_handle},um,kt);
+ HostedDispatch retained(domain,0,{device_handle},um,kt);
  sync.hSyncObject=0;assert(HostedDispatch::dispatch(&retained,BC250_HOST_CreateSynchronizationObject2,&sync)==0);
  fail_sync_destroy=true;assert(HostedDispatch::dispatch(&retained,BC250_HOST_DestroySynchronizationObject,&sync_release)<0);
  assert(retained.discard_metadata()==1);fail_sync_destroy=false;
- HostedDispatch sentinel(domain,{device_handle},um,kt);
+ HostedDispatch sentinel(domain,0,{device_handle},um,kt);
  sync.hSyncObject=0;assert(HostedDispatch::dispatch(&sentinel,BC250_HOST_CreateSynchronizationObject2,&sync)==0);
  sync_fence=UINT64_MAX;assert(HostedDispatch::dispatch(&sentinel,BC250_HOST_CHECK_STATUS,nullptr)<0 && sentinel.lost());
  assert(sentinel.discard_metadata()==1);sync_fence=0;
  {
   auto rum=um;rum.pfnAllocateCb=reuse_allocate;rum.pfnDeallocateCb=reuse_deallocate;rum.pfnSetErrorCb=reuse_removed;
   auto rkt=kt;rkt.pfnMapGpuVirtualAddressCb=reuse_map;rkt.pfnReserveGpuVirtualAddressCb=reuse_reserve;rkt.pfnFreeGpuVirtualAddressCb=reuse_free;
-  HostedDispatch reuse(domain,{device_handle},rum,rkt);
+  HostedDispatch reuse(domain,0,{device_handle},rum,rkt);
   auto on=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&reuse,op,a);};
   bc250_host_paging reuse_paging{};assert(on(BC250_HOST_CREATE_PAGING,&reuse_paging)==0);
   constexpr UINT64 bytes=65536;
@@ -866,7 +878,7 @@ int main(){
   // keeps the record and its handle, but loses its range for good (C).
   auto rum=um;rum.pfnAllocateCb=reuse_allocate;rum.pfnDeallocateCb=reuse_deallocate;rum.pfnSetErrorCb=reuse_removed;
   auto rkt=kt;rkt.pfnMapGpuVirtualAddressCb=reuse_map;rkt.pfnReserveGpuVirtualAddressCb=reuse_reserve;rkt.pfnFreeGpuVirtualAddressCb=reuse_free;
-  HostedDispatch destroying(domain,{device_handle},rum,rkt);
+  HostedDispatch destroying(domain,0,{device_handle},rum,rkt);
   auto on=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&destroying,op,a);};
   const unsigned noted=reuse_errors;   // the block above removed one device on purpose
   bc250_host_paging pages{};assert(on(BC250_HOST_CREATE_PAGING,&pages)==0);
@@ -958,7 +970,7 @@ int main(){
  //    from report_deferred_removal on a DDI thread, once. The scope names one device and ends with its thread's scope.
  {
   constexpr int32_t refused=static_cast<int32_t>(0xc000000du);
-  HostedDispatch work(domain,{device_handle},um,kt),other(domain,{device_handle},um,kt);
+  HostedDispatch work(domain,0,{device_handle},um,kt),other(domain,0,{device_handle},um,kt);
   auto on=[](HostedDispatch& d,uint32_t op,void* a){return HostedDispatch::dispatch(&d,op,a);};
   assert(HostedDispatch::worker_admits(BC250_HOST_Lock2) && HostedDispatch::worker_admits(BC250_HOST_REPORT_LOST));
   assert(!HostedDispatch::worker_admits(BC250_HOST_SubmitCommand) && !HostedDispatch::worker_admits(BC250_HOST_SubmitCommandEx) && !HostedDispatch::worker_admits(BC250_HOST_CREATE_QUEUE_CONTEXT));
@@ -997,7 +1009,7 @@ int main(){
  // An imported heap routes its callback HRESULT through the same boundary as internal allocations.
  // Device loss must not turn into STATUS_UNSUCCESSFUL, nor may a replay worker make the runtime callback.
  for(const HRESULT hr:{D3DDDIERR_DEVICEREMOVED,DXGI_ERROR_DEVICE_REMOVED,DXGI_ERROR_DEVICE_HUNG,DXGI_ERROR_DEVICE_RESET}){
-  HostedDispatch imported(domain,{device_handle},um,kt);
+  HostedDispatch imported(domain,0,{device_handle},um,kt);
   const unsigned reported=errors;
   {
    HostedDispatch::WorkerScope loss_worker(imported);
@@ -1009,7 +1021,7 @@ int main(){
   imported.report_deferred_removal();assert(errors==reported+1);
  }
  {
-  HostedDispatch healthy(domain,{device_handle},um,kt);
+  HostedDispatch healthy(domain,0,{device_handle},um,kt);
   const unsigned reported=errors;
   assert(healthy.complete_operation(BC250_HOST_Lock2,S_OK)==0);
   assert(healthy.complete_operation(BC250_HOST_Lock2,E_OUTOFMEMORY)==static_cast<int32_t>(0xc0000017u));
@@ -1019,8 +1031,8 @@ int main(){
  {
   // The CPU signal of the hosted ICD carries AllowFenceRewind (vkSignalSemaphore); the callback has no flags
   // member, so the signal reaches it plainly. Any other flag is refused before it.
-  HostedDispatch cpu(domain,{device_handle},um,kt);
-  const auto chost=cpu.descriptor(43,&cpu);
+  HostedDispatch cpu(domain,0,{device_handle},um,kt);
+  const auto chost=host_of(cpu);
   D3DKMT_HANDLE cpu_object=71;UINT64 cpu_value=9;D3DKMT_SIGNALSYNCHRONIZATIONOBJECTFROMCPU cpu_signal{};
   cpu_signal.ObjectCount=1;cpu_signal.ObjectHandleArray=&cpu_object;cpu_signal.FenceValueArray=&cpu_value;
   assert(chost.dispatch(chost.userdata,BC250_HOST_SignalSynchronizationObjectFromCpu,&cpu_signal)==0 && cpu_signals==1);
@@ -1045,7 +1057,7 @@ int main(){
    }
    return order_status;
   };
-  HostedDispatch ordering(domain,{device_handle},um,kt,hooks);
+  HostedDispatch ordering(domain,0,{device_handle},um,kt,hooks);
   auto on=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&ordering,op,a);};
   D3DKMT_CREATECONTEXTVIRTUAL created{};bc250_host_queue_context queue{nullptr,&created};
   assert(on(BC250_HOST_CREATE_QUEUE_CONTEXT,&queue)==0 && created.hContext);
@@ -1104,8 +1116,8 @@ int main(){
   D3DDDI_DEVICECALLBACKS w4_kt=kt;
   w4_kt.pfnMapGpuVirtualAddressCb=W4Runtime::map;
   w4_kt.pfnFreeGpuVirtualAddressCb=W4Runtime::unmap;
-  HostedDispatch w4(domain,{device_handle},w4_um,w4_kt);
-  const auto w4host=w4.descriptor(44,&w4);
+  HostedDispatch w4(domain,0,{device_handle},w4_um,w4_kt);
+  const auto w4host=host_of(w4);
   auto on=[&](uint32_t op,void* a){return w4host.dispatch(w4host.userdata,op,a);};
   assert(HostedDispatch::worker_admits(BC250_HOST_RETAG_ALLOCATION));
   // Fast status check: healthy returns 0; malformed falls back to full check; after REPORT_LOST returns removed.
@@ -1244,8 +1256,8 @@ int main(){
   D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 user{};
   D3D12DDI_HRTDEVICE rt{&fence_cpu};
   bc250::umd::RuntimeDomain dom;
-  native12::HostedDispatch hd(dom,rt,user,w8kt,hooks);
-  auto w8host=hd.descriptor(0x1234ull,&hd);
+  native12::HostedDispatch hd(dom,0,rt,user,w8kt,hooks);
+  auto w8host=host_of(hd);
   auto w8call=[&](uint32_t op,void* a){return w8host.dispatch(w8host.userdata,op,a);};
   {
    bc250::umd::RuntimeDomain::Scope w8scope(dom);

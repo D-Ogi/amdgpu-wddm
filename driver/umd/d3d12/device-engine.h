@@ -4,6 +4,7 @@
 #include <windows.h>
 #ifdef AMDGPU_WDDM_D3D12_HOST_TEST
 #include <d3d12umddi.h>
+#include "../dxvk/adapter-presence.h"
 #endif
 #include <d3dkmthk.h>                           // D3DKMT_HANDLE, for the residency notices below
 #include "../dxvk/runtime-domain.h"
@@ -115,6 +116,8 @@ void host_test_report_list_error(Device&,D3D12DDI_HRTCOMMANDLIST,HRESULT) noexce
 // supplies the LUID and the instance policy. Close destroys the instance and releases the owner.
 HRESULT host_test_open_device_engine(Device&,PFN_vkGetInstanceProcAddr icd,VkPhysicalDevice,VkDevice) noexcept;
 bool host_test_close_device_engine(Device&) noexcept;
+// The next host status of the device reads this adapter list instead of the list of Windows (BD-179).
+void host_test_adapter_list(Device&,const bc250::umd::AdapterPresenceKmt*) noexcept;
 // Publishes (or, with false, clears) Device::recording as create_device_engine does when the experiment is
 // set; the device's trace mode still decides. Returns whether a binding is published.
 bool host_test_bind_recording(Device&,bool) noexcept;

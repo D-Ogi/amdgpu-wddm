@@ -117,12 +117,12 @@ class HostedDispatch final {
     std::atomic<bool> active_{true};
     // BD-179: the check that the adapter of this device is still in the system (../dxvk/adapter-presence.h). A PnP
     // restart of the display device stops the adapter and starts a new one with a new LUID, and the kernel ends no
-    // wait on a fence of the old adapter. descriptor() sets the LUID. The host status reads the kernel's adapter list
+    // wait on a fence of the old adapter. The host status reads the kernel's adapter list
     // at most once in kAdapterCheckMs; the check arms only when it first finds the adapter, so a LUID that the list
     // never had reports no loss. adapter_state_ is one of AdapterCheck.
     enum AdapterCheck : unsigned {kAdapterUnchecked=0,kAdapterSeen=1,kAdapterLeft=2};
     static constexpr ULONGLONG kAdapterCheckMs=500;
-    std::atomic<UINT64> adapter_luid_{0};
+    const UINT64 adapter_luid_;
     std::atomic<ULONGLONG> adapter_next_check_ms_{0};
     std::atomic<unsigned> adapter_state_{kAdapterUnchecked};
     const bc250::umd::AdapterPresenceKmt* adapter_kmt_{};  // null: the entries of gdi32.dll
@@ -166,7 +166,8 @@ class HostedDispatch final {
     HRESULT operation(uint32_t op,void* argument) noexcept;
     HRESULT remove_device(int site=__builtin_LINE()) noexcept;
 public:
-    HostedDispatch(bc250::umd::RuntimeDomain& domain,D3D12DDI_HRTDEVICE runtime,
+    // adapter_luid is the adapter of the device. 0 makes no adapter check (BD-179), and only a test gives it.
+    HostedDispatch(bc250::umd::RuntimeDomain& domain,UINT64 adapter_luid,D3D12DDI_HRTDEVICE runtime,
                    const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& user,
                    const D3DDDI_DEVICECALLBACKS& kernel,HostedDispatchHooks hooks={}) noexcept;
     ~HostedDispatch();
@@ -176,8 +177,6 @@ public:
     // The HRESULT of an owned heap's Lock2/Unlock2 has the same loss, worker-callback and NTSTATUS rules
     // as an operation above. Call while entered; this does not grant callback authority of its own.
     int32_t complete_operation(uint32_t op,HRESULT hr) noexcept;
-    // Explicit identity must equal the identity used for imports by the embedder.
-    bc250_host descriptor(uint64_t adapter_luid,void* identity) noexcept;
     // The device-wide progress of every context of this device (device-progress.h): the published value of
     // each monitored fence the ICD has not reached yet. Both take lock_ alone, never a hook, so a caller
     // outside this module may hold no lock of its own (the heap imports' lock is a leaf).

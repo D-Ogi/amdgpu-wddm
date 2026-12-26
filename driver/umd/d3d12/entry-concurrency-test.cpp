@@ -612,6 +612,24 @@ void create_device_engine_env_lock_order(){
     std::puts("PASS create_device_engine env/caps lock order: fresh adapter CreateDevice->ensure_caps->open "
               "with Anisotropy=16 + LinearAlgebraEmulation=1, explicit env=0 precedence, and 4x16 concurrent stress");
 }
+// BD-179: the engine gives its dispatch the LUID of the adapter, so a device whose adapter leaves the system is lost.
+UINT64 listed_adapter=0;unsigned adapter_lists=0;
+NTSTATUS APIENTRY list_adapters(const D3DKMT_ENUMADAPTERS2* in){
+    auto* out=const_cast<D3DKMT_ENUMADAPTERS2*>(in);++adapter_lists;
+    out->pAdapters[0]={};std::memcpy(&out->pAdapters[0].AdapterLuid,&listed_adapter,sizeof(listed_adapter));
+    out->NumAdapters=1;return 0;
+}
+NTSTATUS APIENTRY close_listed(const D3DKMT_CLOSEADAPTER*){return 0;}
+void adapter_left(Device& device,unsigned index){
+    static const bc250::umd::AdapterPresenceKmt kmt{list_adapters,close_listed};
+    const unsigned reported=errors.load();
+    DeviceEngineScope scope(device);assert(scope.entered());
+    listed_adapter=device.adapter->contract.luid;host_test_adapter_list(device,&kmt);
+    assert(call(index,BC250_HOST_CHECK_STATUS,nullptr)==0 && adapter_lists==1 && errors.load()==reported);
+    ++listed_adapter;host_test_adapter_list(device,&kmt);
+    assert(call(index,BC250_HOST_CHECK_STATUS,nullptr)==static_cast<int32_t>(0xc00002b6u) && adapter_lists==2);
+    assert(errors.load()==reported+1);
+}
 }
 int main(){
     create_device_engine_env_lock_order();
@@ -640,6 +658,7 @@ int main(){
     recording(device,other);
     assert(!errors.load() && !device.lost.load() && !other.lost.load());
     reported_errors(device,other);
+    adapter_left(other,1);
     // Everything created was released: the owners close without an unresolved object.
     assert(host_test_close_device_engine(other) && host_test_close_device_engine(device));
     assert(!live_instances.load() && !device.engine && !other.engine && !device.recording);

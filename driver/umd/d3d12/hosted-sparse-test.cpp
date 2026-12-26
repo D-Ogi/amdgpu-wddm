@@ -101,7 +101,7 @@ int main(){
  kt.pfnUpdateGpuVirtualAddressCb=update;
  bc250::umd::RuntimeDomain domain;bc250::umd::RuntimeDomain::Scope scope(domain);
  native12::HostedDispatchHooks hooks{nullptr,nullptr,queue,borrow,give_back};
- HostedDispatch bridge(domain,{device_handle},um,kt,hooks);
+ HostedDispatch bridge(domain,0,{device_handle},um,kt,hooks);
  auto call=[&](uint32_t op,void* a){return HostedDispatch::dispatch(&bridge,op,a);};
  bc250_host_paging paging{};assert(call(BC250_HOST_CREATE_PAGING,&paging)==0);
 
@@ -248,7 +248,7 @@ int main(){
  // An ordinary mapping placed by the runtime outside the limits that were asked for: past the maximum,
  // below the minimum, and with its end past the maximum.
  auto removed_by_map=[&](UINT64 answer){
-  HostedDispatch other(domain,{device_handle},um,kt,hooks);const unsigned before=errors;
+  HostedDispatch other(domain,0,{device_handle},um,kt,hooks);const unsigned before=errors;
   bc250_host_paging p{};assert(HostedDispatch::dispatch(&other,BC250_HOST_CREATE_PAGING,&p)==0);
   D3DDDI_ALLOCATIONINFO2 i{};unsigned data=1;i.pPrivateDriverData=&data;i.PrivateDriverDataSize=sizeof(data);
   D3DKMT_CREATEALLOCATION c{};c.NumAllocations=1;c.pAllocationInfo2=&i;
@@ -259,7 +259,7 @@ int main(){
   const bool lost=refused && other.lost() && errors==before+1;other.discard_metadata();return lost;
  };
  {   // the same request answered inside its limits is an ordinary mapping
-  HostedDispatch other(domain,{device_handle},um,kt,hooks);
+  HostedDispatch other(domain,0,{device_handle},um,kt,hooks);
   bc250_host_paging p{};assert(HostedDispatch::dispatch(&other,BC250_HOST_CREATE_PAGING,&p)==0);
   D3DDDI_ALLOCATIONINFO2 i{};unsigned data=1;i.pPrivateDriverData=&data;i.PrivateDriverDataSize=sizeof(data);
   D3DKMT_CREATEALLOCATION c{};c.NumAllocations=1;c.pAllocationInfo2=&i;
@@ -271,7 +271,7 @@ int main(){
  }
  // Answers of the runtime that would give one extent two owners remove the device.
  auto removed_by=[&](void (*arrange)(HostedDispatch&)){
-  HostedDispatch other(domain,{device_handle},um,kt,hooks);const unsigned before=errors;
+  HostedDispatch other(domain,0,{device_handle},um,kt,hooks);const unsigned before=errors;
   bc250_host_paging p{};assert(HostedDispatch::dispatch(&other,BC250_HOST_CREATE_PAGING,&p)==0);
   D3DDDI_RESERVEGPUVIRTUALADDRESS first{};first.Size=0x100000;first.MinimumAddress=kLow;first.MaximumAddress=kHigh;
   reserve_answer=kLow;assert(HostedDispatch::dispatch(&other,BC250_HOST_ReserveGpuVirtualAddress,&first)==0);

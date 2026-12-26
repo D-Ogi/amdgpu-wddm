@@ -131,9 +131,10 @@ struct HostedDispatch::Sync {
     bool hash_indexed{};
     bool busy{};
 };
-HostedDispatch::HostedDispatch(bc250::umd::RuntimeDomain& domain,D3D12DDI_HRTDEVICE runtime,
+HostedDispatch::HostedDispatch(bc250::umd::RuntimeDomain& domain,UINT64 adapter_luid,D3D12DDI_HRTDEVICE runtime,
     const D3D12DDI_CORELAYER_DEVICECALLBACKS_0062& user,const D3DDDI_DEVICECALLBACKS& kernel,
-    HostedDispatchHooks hooks) noexcept:domain_(domain),runtime_(runtime),user_(user),kernel_(kernel),hooks_(hooks) {}
+    HostedDispatchHooks hooks) noexcept:domain_(domain),runtime_(runtime),user_(user),kernel_(kernel),hooks_(hooks),
+    adapter_luid_(adapter_luid) {}
 HostedDispatch::~HostedDispatch(){discard_metadata();}
 unsigned HostedDispatch::discard_metadata() noexcept {
     active_.store(false);unsigned unresolved=0;
@@ -622,8 +623,7 @@ bool HostedDispatch::worker_admits(uint32_t op) noexcept {
 // stopped, and the stop resets it (DxgkDdiStopDevice, nc-dispmprt-dxgkddi_stop_device.md at windows-driver-docs-ddi
 // 7515063), so no work of this device runs any more and none of its fences will move.
 bool HostedDispatch::adapter_left() noexcept {
-    const UINT64 luid=adapter_luid_.load(std::memory_order_relaxed);
-    if(!luid)return false;
+    if(!adapter_luid_)return false;
     const unsigned before=adapter_state_.load(std::memory_order_acquire);
     if(before==kAdapterLeft)return true;
     const ULONGLONG now=GetTickCount64();
@@ -631,7 +631,7 @@ bool HostedDispatch::adapter_left() noexcept {
     if(now<due || !adapter_next_check_ms_.compare_exchange_strong(due,now+kAdapterCheckMs,std::memory_order_relaxed))
         return false;
     using bc250::umd::AdapterPresence;
-    const AdapterPresence presence=bc250::umd::probe_adapter_presence(luid,
+    const AdapterPresence presence=bc250::umd::probe_adapter_presence(adapter_luid_,
         adapter_kmt_?*adapter_kmt_:bc250::umd::system_adapter_presence_kmt());
     if(presence==AdapterPresence::present){
         unsigned unchecked=kAdapterUnchecked;
@@ -639,22 +639,15 @@ bool HostedDispatch::adapter_left() noexcept {
         return false;
     }
     if(presence!=AdapterPresence::gone || before!=kAdapterSeen)return false;
-    adapter_state_.store(kAdapterLeft,std::memory_order_release);
-    // One line in both flavours, as the D3D11 shell writes (BD-179): the loss has no other trace in a release build.
-    static std::atomic<unsigned> notes{16};
-    if(notes.fetch_sub(1,std::memory_order_relaxed)>0){
+    // One line for each device, in both flavours, as the D3D11 shell writes (BD-179): the loss has no other trace in a
+    // release build. A probe can take longer than kAdapterCheckMs, so two threads can come here.
+    if(adapter_state_.exchange(kAdapterLeft,std::memory_order_acq_rel)!=kAdapterLeft){
         char line[160];
         std::snprintf(line,sizeof(line),"amdgpu_wddm_d3d12 BD-179: the adapter of this device left the system: luid=%llx "
-            "thread=%lu\n",static_cast<unsigned long long>(luid),static_cast<unsigned long>(GetCurrentThreadId()));
+            "thread=%lu\n",static_cast<unsigned long long>(adapter_luid_),static_cast<unsigned long>(GetCurrentThreadId()));
         OutputDebugStringA(line);
     }
     return true;
-}
-bc250_host HostedDispatch::descriptor(uint64_t luid,void* identity) noexcept {
-    adapter_luid_.store(luid,std::memory_order_relaxed);
-    bc250_host host{};host.sType=BC250_HOST_STYPE;host.version=BC250_HOST_VERSION;
-    host.size=sizeof(host);host.adapter_luid=luid;host.identity=identity;
-    host.userdata=this;host.dispatch=dispatch;return host;
 }
 HostedDispatch::Context* HostedDispatch::context(uint32_t token) noexcept {
     for(auto& ctx:contexts_)if(ctx.handle && ctx.token==token)return &ctx;

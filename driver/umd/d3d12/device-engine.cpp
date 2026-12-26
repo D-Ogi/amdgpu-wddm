@@ -446,7 +446,7 @@ class DeviceEngine final {
 public:
     DeviceEngine(Device& device,const AdapterEngineAccess& access) noexcept
       :device_(device),adapter_(*device.adapter),access_(access),
-       dispatch_(domain_,device.runtime,device.callbacks,device.kernel_callbacks,
+       dispatch_(domain_,device.adapter->contract.luid,device.runtime,device.callbacks,device.kernel_callbacks,
                  {this,nullptr,queue_dispatch,borrow_backing,return_backing,order_submission,next_sequence,
                   current_alloc_tag}),
        bootstrap_(access.driver_entry,device.adapter->contract.luid,this,this,dispatch,
@@ -804,6 +804,9 @@ public:
         if(!imports_)return E_OUTOFMEMORY;
         return imports_->initialize();
     }
+    void host_test_adapter_list(const bc250::umd::AdapterPresenceKmt* kmt) noexcept {
+        dispatch_.set_adapter_presence_kmt(kmt);dispatch_.adapter_check_due();
+    }
     void host_test_destroy_instance() noexcept {
         bc250::umd::RuntimeDomain::Scope runtime(domain_);
         HostedInstanceBootstrap::Scope hosted(bootstrap_);
@@ -915,6 +918,9 @@ HRESULT host_test_open_device_engine(Device& device,PFN_vkGetInstanceProcAddr ic
     const HRESULT result=owner->host_test_open(physical,vk_device);
     if(result!=S_OK)(void)host_test_close_device_engine(device);
     return result;
+}
+void host_test_adapter_list(Device& device,const bc250::umd::AdapterPresenceKmt* kmt) noexcept {
+    if(device.engine)device.engine->host_test_adapter_list(kmt);
 }
 bool host_test_bind_recording(Device& device,bool on) noexcept {
     return device.engine && device.engine->bind_recording(on);
