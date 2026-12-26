@@ -503,12 +503,16 @@ const Queue& queue_original() noexcept {
 const Extended& extended_original() noexcept {
     static const Extended table=[]() noexcept {Extended value{};fill_native_extended_table(&value);return value;}();return table;
 }
-struct QueueName_pfnExecuteCommandLists {static const char* name() noexcept {return "pfnExecuteCommandLists";}};
-struct QueueName_pfnUpdateTileMappings {static const char* name() noexcept {return "pfnUpdateTileMappings";}};
-struct QueueName_pfnCopyTileMappings {static const char* name() noexcept {return "pfnCopyTileMappings";}};
-struct QueueName_pfnSignalFence {static const char* name() noexcept {return "pfnSignalFence";}};
-struct QueueName_pfnWaitForFence {static const char* name() noexcept {return "pfnWaitForFence";}};
-template<auto Member,class Name> struct QueueBinding {static const char* name() noexcept {return Name::name();} static auto original() noexcept {return queue_original().*Member;}};
+struct QueueName_pfnExecuteCommandLists {static constexpr const char* name() noexcept {return "pfnExecuteCommandLists";}};
+struct QueueName_pfnUpdateTileMappings {static constexpr const char* name() noexcept {return "pfnUpdateTileMappings";}};
+struct QueueName_pfnCopyTileMappings {static constexpr const char* name() noexcept {return "pfnCopyTileMappings";}};
+struct QueueName_pfnSignalFence {static constexpr const char* name() noexcept {return "pfnSignalFence";}};
+struct QueueName_pfnWaitForFence {static constexpr const char* name() noexcept {return "pfnWaitForFence";}};
+template<auto Member,class Name> struct QueueBinding {
+    static constexpr const char* name() noexcept {return Name::name();}
+    static constexpr bool fast=ddi_same_name(Name::name(),"pfnExecuteCommandLists");
+    static auto original() noexcept {return queue_original().*Member;}
+};
 struct ExtendedName_pfnGetSupportedExtendedFeatures {static const char* name() noexcept {return "pfnGetSupportedExtendedFeatures";}};
 struct ExtendedName_pfnGetSupportedExtendedFeatureVersions {static const char* name() noexcept {return "pfnGetSupportedExtendedFeatureVersions";}};
 struct ExtendedName_pfnEnableExtendedFeature {static const char* name() noexcept {return "pfnEnableExtendedFeature";}};
@@ -608,9 +612,9 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
                 if(number)time_list<2*Layout::version+1>(wrapped);else time_list<2*Layout::version>(wrapped);
             }
             // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (table 0)
-            // and compute (table 1). With deferred replay enabled (or entry stats on), installs all 24 hot slots
-            // (20 pure-CPU inline+ring state setters + 4 draw/dispatch/viewport ring slots); with deferred-replay-off,
-            // installs only the 20 pure-CPU state setters so draws go straight to EntryThunk without a ring miss.
+            // and compute (table 1). With deferred replay enabled (or entry stats on), installs all 27 hot slots
+            // (20 pure-CPU + 6 zero-FP scoped inline/ring + RsSetViewports ring); with deferred-replay-off, installs
+            // the 26 pure-CPU + zero-FP scoped slots while keeping RsSetViewports (FP math) on EntryThunk.
             if((number==engine_ddi::kGraphicsListTable || number==engine_ddi::kComputeListTable) &&
                !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
                ddi_trace_mode()!=1) {

@@ -195,11 +195,11 @@ HRESULT QueueEngineRegistry::leave(QueueEngineOwner* q, HRESULT hr) noexcept {
         hr = ops_.check_health(ops_.health_cookie);
         if (hr != S_OK) ddi_chain_failure("queue-health",hr);
     } else ddi_chain_failure("queue-operation",hr);
-    AcquireSRWLockShared(&lock_);
+    // q->state == Executing already pins q against destroy()/erase(), so q->state_lock alone suffices here
+    // without reversing lock_ -> q->state_lock.
     AcquireSRWLockExclusive(&q->state_lock);
     q->state = QueueEngineState::Live; q->operation_thread = 0;
     ReleaseSRWLockExclusive(&q->state_lock);
-    ReleaseSRWLockShared(&lock_);
     if (hr != S_OK) { device_.remove(); if (SUCCEEDED(hr)) hr = E_UNEXPECTED; }
     return hr == S_OK && device_.lost.load() ? D3DDDIERR_DEVICEREMOVED : hr;
 }
@@ -237,12 +237,10 @@ HRESULT QueueEngineRegistry::execute_concurrent(const QueueEngineSlot& slot, UIN
     HRESULT hr = E_PENDING;
     if (!defer) hr = ops_.execute_mode(q->engine, count, lists, false, &defer);
     if (defer) {
-        AcquireSRWLockShared(&lock_);
         AcquireSRWLockExclusive(&q->state_lock);
         q->state = QueueEngineState::Live;
         q->operation_thread = 0;
         ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
         if (needs_exclusive) *needs_exclusive = true;
         return E_PENDING;
     }

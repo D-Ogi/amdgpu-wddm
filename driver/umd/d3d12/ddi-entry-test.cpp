@@ -251,6 +251,11 @@ template<class R,class... A>struct Dummy<R(APIENTRY*)(A...)> {
         else if constexpr(!std::is_void_v<R>)return R{};
     }
 };
+struct QueueExecBinding {
+    static constexpr bool fast=true;
+    static constexpr const char* name() noexcept {return "pfnExecuteCommandLists";}
+    static auto original() noexcept {return Dummy<PFND3D12DDI_EXECUTECOMMANDLISTS>::call;}
+};
 HRESULT APIENTRY result(D3D12DDI_HDEVICE h,int value) {
     assert(current==static_cast<Owner*>(h.pDrvPrivate));++current->calls;
     if(value==1)throw std::bad_alloc{};
@@ -641,9 +646,9 @@ int main() {
     assert(b.last_error.load()==E_UNEXPECTED);b.allowed=true;
     assert(ObservedPolicy::heap_observations==3 && !current && a.entered==a.left && b.entered==b.left);
 
-    // Recording fast path: under a policy with FastScope, the recording slots of an admitted owner run in
-    // FastScope (no Scope, no trace hooks); Close, Reset and Present, an owner the policy does not admit, a
-    // nested entry, and a policy without FastScope take the full path. Failures are reported inside FastScope.
+    // Recording fast path: under a policy with FastScope, the recording, Close and Reset slots of an admitted owner
+    // run in FastScope (no Scope, no trace hooks); Present, an owner the policy does not admit, a nested entry, and a
+    // policy without FastScope take the full path. Failures are reported inside FastScope.
     using FastTables=native12::DdiEntryTables<FastPolicy>;
     List fast_source=source_list();
     fast_source.pfnDrawInstanced=nested_draw;fast_source.pfnIaSetTopology=throwing_topology;
@@ -654,10 +659,10 @@ int main() {
     fast_list.pfnCloseCommandList(hf);
     fast_list.pfnResetCommandList(hf,nullptr);
     fast_list.pfnPresent(hf,{},nullptr,nullptr,nullptr,nullptr);
-    assert(f.calls==4 && f.fast_entered==1 && f.entered==3 && f.entered==f.left && !current);
+    assert(f.calls==4 && f.fast_entered==3 && f.fast_left==3 && f.entered==1 && f.entered==f.left && !current);
     // Nested: the outer draw is fast, the dispatch it makes sees a bound thread and takes the full path.
     fast_list.pfnDrawInstanced(hf,3,1,0,0);
-    assert(f.calls==6 && f.fast_entered==2 && f.fast_left==2 && f.entered==4 && f.entered==f.left && !current);
+    assert(f.calls==6 && f.fast_entered==4 && f.fast_left==4 && f.entered==2 && f.entered==f.left && !current);
     // An owner the policy does not admit: full path, and the full path still refuses a denied owner.
     Owner g;D3D12DDI_HCOMMANDLIST hg{&g};
     fast_list.pfnDispatch(hg,2,3,4);
@@ -676,10 +681,20 @@ int main() {
     topology_throwing=2;fast_list.pfnIaSetTopology(hf,D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     assert(f.failures==2 && f.last_error==E_FAIL && f.failure_in_scope && !current);
     topology_throwing=0;fast_list.pfnIaSetTopology(hf,D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    assert(f.failures==2 && f.fast_entered==5 && f.fast_entered==f.fast_left && f.entered==f.left);
+    assert(f.failures==2 && f.fast_entered==7 && f.fast_entered==f.fast_left && f.entered==f.left);
     native12::EntryThunk<decltype(&dispatch),NullFastBinding,FastPolicy>::call(hf,2,3,4);
-    assert(f.failures==3 && f.last_error==E_UNEXPECTED && f.failure_in_scope && f.fast_entered==6 && !current);
+    assert(f.failures==3 && f.last_error==E_UNEXPECTED && f.failure_in_scope && f.fast_entered==8 && !current);
     assert((!native12::EntryThunk<decltype(&dispatch),NullFastBinding,Policy>::fast_path()));
+    // ExecuteCommandLists-style queue fast binding: runs in FastScope when admitted, falls back to full() when not.
+    {
+        using QueueExecThunk=native12::EntryThunk<PFND3D12DDI_EXECUTECOMMANDLISTS,QueueExecBinding,FastPolicy>;
+        const unsigned q_fast=f.fast_entered.load(),q_full=f.entered.load(),q_calls=f.calls.load();
+        QueueExecThunk::call(D3D12DDI_HCOMMANDQUEUE{&f},0,nullptr);
+        assert(f.fast_entered==q_fast+1 && f.fast_left==f.fast_entered && f.entered==q_full && f.calls==q_calls+1 && !current);
+        const unsigned g_full=g.entered.load();
+        QueueExecThunk::call(D3D12DDI_HCOMMANDQUEUE{&g},0,nullptr);
+        assert(g.fast_entered==0 && g.entered==g_full+1 && !current);
+    }
     // fast_denied sees each refusal after failure, in FastScope, with the slot's name; a success notes nothing.
     native12::EntryThunk<decltype(&dispatch),NamedNullFastBinding,FastNotePolicy>::call(hf,2,3,4);
     assert(FastNotePolicy::notes==1 && FastNotePolicy::noted==E_UNEXPECTED && FastNotePolicy::failures_at_note==4);

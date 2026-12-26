@@ -383,6 +383,7 @@ public:
     void STDMETHODCALLTYPE DrawInstanced(UINT vertices, UINT instances, UINT first_vertex,
                                          UINT first_instance) override {
         Call(this, "DrawInstanced").u(vertices).u(instances).u(first_vertex).u(first_instance);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "DrawInstanced");
         if (ordered) {
             if (vertices != next_vertex) ++disorder;
             next_vertex = vertices + 1;
@@ -391,8 +392,12 @@ public:
     void STDMETHODCALLTYPE DrawIndexedInstanced(UINT indices, UINT instances, UINT first_index, INT base_vertex,
                                                 UINT first_instance) override {
         Call(this, "DrawIndexedInstanced").u(indices).u(instances).u(first_index).i(base_vertex).u(first_instance);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "DrawIndexedInstanced");
     }
-    void STDMETHODCALLTYPE Dispatch(UINT x, UINT y, UINT z) override { Call(this, "Dispatch").u(x).u(y).u(z); }
+    void STDMETHODCALLTYPE Dispatch(UINT x, UINT y, UINT z) override {
+        Call(this, "Dispatch").u(x).u(y).u(z);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "Dispatch");
+    }
     void STDMETHODCALLTYPE CopyBufferRegion(ID3D12Resource* dst, UINT64 dst_offset, ID3D12Resource* src,
                                             UINT64 src_offset, UINT64 bytes) override {
         Call(this, "CopyBufferRegion").obj(dst).u(dst_offset).obj(src).u(src_offset).u(bytes);
@@ -446,6 +451,7 @@ public:
     }
     void STDMETHODCALLTYPE SetPipelineState(ID3D12PipelineState* state) override {
         Call(this, "SetPipelineState").obj(state);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "SetPipelineState");
     }
     void STDMETHODCALLTYPE ResourceBarrier(UINT n, const D3D12_RESOURCE_BARRIER* barriers) override {
         Call c(this, "ResourceBarrier");
@@ -471,6 +477,7 @@ public:
         Call c(this, "SetDescriptorHeaps");
         c.u(n);
         for (UINT k = 0; k < n; ++k) c.obj(heaps[k]);
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "SetDescriptorHeaps");
     }
     void STDMETHODCALLTYPE SetComputeRootSignature(ID3D12RootSignature* s) override {
         Call(this, "SetComputeRootSignature").obj(s);
@@ -532,6 +539,7 @@ public:
         else if (!range) for (UINT k = 0; k < n; ++k) c.cpu(rtvs[k], 1);
         if (dsv) c.cpu(*dsv, 1);
         else c.s("null");
+        if (on_alloc_event) on_alloc_event(on_alloc_event_ctx, "OMSetRenderTargets");
     }
     void STDMETHODCALLTYPE ClearDepthStencilView(D3D12_CPU_DESCRIPTOR_HANDLE view, D3D12_CLEAR_FLAGS flags, FLOAT depth,
                                                  UINT8 stencil, UINT n, const D3D12_RECT* rects) override {
@@ -2729,6 +2737,31 @@ struct Fp1dSpy {
     static void APIENTRY fb_draw(D3D12DDI_HCOMMANDLIST h, UINT v, UINT i, UINT fv, UINT fi) {
         fallback_hits.fetch_add(1, std::memory_order_relaxed);
         g_list.pfnDrawInstanced(h, v, i, fv, fi);
+    }
+    static void APIENTRY fb_draw_idx(D3D12DDI_HCOMMANDLIST h, UINT idx, UINT i, UINT fi, INT bv, UINT finst) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnDrawIndexedInstanced(h, idx, i, fi, bv, finst);
+    }
+    static void APIENTRY fb_dispatch(D3D12DDI_HCOMMANDLIST h, UINT x, UINT y, UINT z) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnDispatch(h, x, y, z);
+    }
+    static void APIENTRY fb_viewports(D3D12DDI_HCOMMANDLIST h, UINT n, const D3D12DDI_VIEWPORT* v) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnRsSetViewports(h, n, v);
+    }
+    static void APIENTRY fb_pso(D3D12DDI_HCOMMANDLIST h, D3D12DDI_HPIPELINESTATE p) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetPipelineState(h, p);
+    }
+    static void APIENTRY fb_heaps(D3D12DDI_HCOMMANDLIST h, UINT n, D3D12DDI_HDESCRIPTORHEAP* heaps) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnSetDescriptorHeaps(h, n, heaps);
+    }
+    static void APIENTRY fb_rtvs(D3D12DDI_HCOMMANDLIST h, UINT n, const D3D12DDI_CPU_DESCRIPTOR_HANDLE* r, BOOL sr,
+                                 const D3D12DDI_CPU_DESCRIPTOR_HANDLE* d) {
+        fallback_hits.fetch_add(1, std::memory_order_relaxed);
+        g_list.pfnOMSetRenderTargets(h, n, r, sr, d);
     }
 };
 
@@ -8809,7 +8842,7 @@ int main() {
 
 #if defined(D3D12DDI_BUILD_VERSION_0119)
             // Build typed 0114 graphics (table 0) and compute (table 1) tables with countable fallbacks and verify
-            // install_direct_list installs all 24 slots on table 0 and 8 compute slots on table 1 without touching
+            // install_direct_list installs all 27 slots on table 0 and 10 compute slots on table 1 without touching
             // table 1's graphics rejection slots.
             static std::atomic<uint32_t> fb_gfx{0}, fb_comp{0};
             fb_gfx = 0;
@@ -8833,7 +8866,13 @@ int main() {
                 static void APIENTRY vb(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, const D3D12DDI_VERTEX_BUFFER_VIEW*) {
                     ++fb_gfx;
                 }
+                static void APIENTRY rtvs(D3D12DDI_API_HCOMMANDLIST, UINT, const D3D12DDI_CPU_DESCRIPTOR_HANDLE*, BOOL,
+                                          const D3D12DDI_CPU_DESCRIPTOR_HANDLE*) {
+                    ++fb_gfx;
+                }
                 static void APIENTRY disp(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
+                static void APIENTRY pso(D3D12DDI_API_HCOMMANDLIST, D3D12DDI_API_HPIPELINESTATE) { ++fb_comp; }
+                static void APIENTRY heaps(D3D12DDI_HCOMMANDLIST, UINT, D3D12DDI_HDESCRIPTORHEAP*) { ++fb_comp; }
                 static void APIENTRY crs(D3D12DDI_API_HCOMMANDLIST, D3D12DDI_API_HROOTSIGNATURE) { ++fb_comp; }
                 static void APIENTRY crt(D3D12DDI_API_HCOMMANDLIST, UINT, D3D12DDI_GPU_DESCRIPTOR_HANDLE) { ++fb_comp; }
                 static void APIENTRY crc(D3D12DDI_API_HCOMMANDLIST, UINT, UINT, UINT) { ++fb_comp; }
@@ -8860,7 +8899,10 @@ int main() {
             t0.pfnSetGraphicsRootUnorderedAccessView = Fb0114::gruav;
             t0.pfnIASetIndexBuffer = Fb0114::ib;
             t0.pfnIASetVertexBuffers = Fb0114::vb;
+            t0.pfnOMSetRenderTargets = Fb0114::rtvs;
             t0.pfnDispatch = Fb0114::disp;
+            t0.pfnSetPipelineState = Fb0114::pso;
+            t0.pfnSetDescriptorHeaps = Fb0114::heaps;
             t0.pfnSetComputeRootSignature = Fb0114::crs;
             t0.pfnSetComputeRootDescriptorTable = Fb0114::crt;
             t0.pfnSetComputeRoot32BitConstant = Fb0114::crc;
@@ -8870,6 +8912,8 @@ int main() {
             t0.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
             t1.pfnDrawInstanced = Fb0114::c_draw_reject;
             t1.pfnDispatch = Fb0114::disp;
+            t1.pfnSetPipelineState = Fb0114::pso;
+            t1.pfnSetDescriptorHeaps = Fb0114::heaps;
             t1.pfnSetComputeRootSignature = Fb0114::crs;
             t1.pfnSetComputeRootDescriptorTable = Fb0114::crt;
             t1.pfnSetComputeRoot32BitConstant = Fb0114::crc;
@@ -8879,21 +8923,27 @@ int main() {
             t1.pfnSetComputeRootUnorderedAccessView = Fb0114::cruav;
             check(install_direct_list(&t0, kGraphicsListTable) && install_direct_list(&t1, kComputeListTable) &&
                       t1.pfnDrawInstanced == Fb0114::c_draw_reject && !install_direct_list(&t0, 2u),
-                  "Wave 4A install_direct_list(0114): table 0 (24 slots) and table 1 (8 compute slots, graphics untouched)");
+                  "Wave 4A install_direct_list(0114): table 0 (27 slots) and table 1 (10 compute slots, graphics untouched)");
 
             Fixture df;
             Objects df_o(&df.context);
+            Sources df_s(df_o);
             check(df.on(2, 1u << 16), "Wave 4A direct-0114 fixture replay on");
             set_direct_entry(&df.context, true);
             ListBox& dl = df.list(D3D12_COMMAND_LIST_TYPE_DIRECT);
             df.reset(dl);
-            // Prime thread-local replay ring via one normal recorded call and drain so dl_calls_before is deterministic.
+            // Prime thread-local replay ring and its RTV/DSV snapshot heaps via normal recorded calls and drain.
             g_list.pfnOmSetStencilRef(dl.h, 1);
+            g_list.pfnOMSetRenderTargets(dl.h, 1, df_s.d.handles, FALSE, &df_s.d.handles[1]);
             replay_drain_list(df.replay(), &dl.record, Drain::Reset);
             D3D12DDI_RUNTIME_BYPASS_HEADER bypass_dl{nullptr, &dl.record};
             const D3D12DDI_API_HCOMMANDLIST api_dl{&bypass_dl};
             D3D12DDI_RUNTIME_BYPASS_HEADER bypass_rs{nullptr, &df_o.signature};
             const D3D12DDI_API_HROOTSIGNATURE api_rs{&bypass_rs};
+            D3D12DDI_RUNTIME_BYPASS_HEADER bypass_pso{nullptr, &df_o.graphics};
+            const D3D12DDI_API_HPIPELINESTATE api_pso{&bypass_pso};
+            D3D12DDI_HDESCRIPTORHEAP d_heaps[2] = {D3D12DDI_HDESCRIPTORHEAP{&df_o.view_heap},
+                                                   D3D12DDI_HDESCRIPTORHEAP{&df_o.sampler_heap}};
             const uint64_t dl_calls_before = dl.engine.calls.load();
             const D3D12DDI_VIEWPORT vp0{0.0f, 0.0f, 16.0f, 16.0f, 0.0f, 1.0f};
             const D3D12DDI_RECT sc0{0, 0, 16, 16};
@@ -8901,7 +8951,7 @@ int main() {
             const UINT consts[2]{11u, 22u};
             const D3D12DDI_INDEX_BUFFER_VIEW ibv{0x1000ull, 64, DXGI_FORMAT_R16_UINT};
             const D3D12DDI_VERTEX_BUFFER_VIEW vbv{0x2000ull, 128, 16};
-            // Invoke all 24 direct slots on table 0 through D3D12DDI_API_HCOMMANDLIST.
+            // Invoke all 27 direct slots on table 0 through D3D12DDI_API_HCOMMANDLIST.
             t0.pfnDrawInstanced(api_dl, 3, 1, 0, 0);
             t0.pfnDrawIndexedInstanced(api_dl, 6, 1, 0, 0, 0);
             t0.pfnIaSetTopology(api_dl, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -8918,7 +8968,10 @@ int main() {
             t0.pfnSetGraphicsRootUnorderedAccessView(api_dl, 4, 0x6000ull);
             t0.pfnIASetIndexBuffer(api_dl, &ibv);
             t0.pfnIASetVertexBuffers(api_dl, 0, 1, &vbv);
+            t0.pfnOMSetRenderTargets(api_dl, 1, df_s.d.handles, FALSE, &df_s.d.handles[1]);
             t0.pfnDispatch(api_dl, 2, 3, 4);
+            t0.pfnSetPipelineState(api_dl, api_pso);
+            t0.pfnSetDescriptorHeaps(dl.h, 2, d_heaps);
             t0.pfnSetComputeRootSignature(api_dl, api_rs);
             t0.pfnSetComputeRootDescriptorTable(api_dl, 0, {0x7000ull});
             t0.pfnSetComputeRoot32BitConstant(api_dl, 1, 99u, 0);
@@ -8929,22 +8982,29 @@ int main() {
             g_list.pfnCloseCommandList(dl.h);
             replay_drain_list(df.replay(), &dl.record, Drain::Reset);
             check(fb_gfx.load() == 0 && fb_comp.load() == 0 &&
-                      dl.engine.calls.load() == dl_calls_before + 25 &&
+                      dl.engine.calls.load() == dl_calls_before + 28 &&
                       dl.engine.log.find("Dispatch(2,3,4,)") != std::string::npos &&
+                      dl.engine.log.find("SetPipelineState(") != std::string::npos &&
+                      dl.engine.log.find("SetDescriptorHeaps(2,") != std::string::npos &&
+                      dl.engine.log.find("OMSetRenderTargets(1,") != std::string::npos &&
                       dl.engine.log.find("SetComputeRootUnorderedAccessView(4,a000,)") != std::string::npos,
-                  "Wave 4A direct-0114 table 0: all 24 slots ran direct with 0 fallbacks (fb=%u/%u calls=%llu)",
+                  "Wave 4A direct-0114 table 0: all 27 slots ran direct with 0 fallbacks (fb=%u/%u calls=%llu)",
                   fb_gfx.load(), fb_comp.load(),
                   static_cast<unsigned long long>(dl.engine.calls.load() - dl_calls_before));
 
-            // Table 1 compute list: all 8 compute slots run direct; invalid null API handle and null-data constants
+            // Table 1 compute list: all 10 compute slots run direct; invalid null API handle and null-data constants
             // fall back cleanly; marker_flags forces fallback on Dispatch.
             ListBox& cl = df.list(D3D12_COMMAND_LIST_TYPE_COMPUTE);
             cl.record.table = kComputeListTable;
             df.reset(cl);
             D3D12DDI_RUNTIME_BYPASS_HEADER bypass_cl{nullptr, &cl.record};
             const D3D12DDI_API_HCOMMANDLIST api_cl{&bypass_cl};
+            D3D12DDI_RUNTIME_BYPASS_HEADER bypass_cpso{nullptr, &df_o.compute};
+            const D3D12DDI_API_HPIPELINESTATE api_cpso{&bypass_cpso};
             const uint64_t cl_calls_before = cl.engine.calls.load();
             t1.pfnDispatch(api_cl, 4, 5, 6);
+            t1.pfnSetPipelineState(api_cl, api_cpso);
+            t1.pfnSetDescriptorHeaps(cl.h, 1, d_heaps);
             t1.pfnSetComputeRootSignature(api_cl, api_rs);
             t1.pfnSetComputeRootDescriptorTable(api_cl, 0, {0xB000ull});
             t1.pfnSetComputeRoot32BitConstant(api_cl, 1, 77u, 0);
@@ -8961,9 +9021,9 @@ int main() {
             t1.pfnDrawInstanced(api_cl, 3, 1, 0, 0); // graphics slot untouched on table 1 -> hits c_draw_reject
             g_compute_list.pfnCloseCommandList(cl.h);
             replay_drain_list(df.replay(), &cl.record, Drain::Reset);
-            check(fb_comp.load() == 4 && cl.engine.calls.load() == cl_calls_before + 9 &&
+            check(fb_comp.load() == 4 && cl.engine.calls.load() == cl_calls_before + 11 &&
                       cl.engine.log.find("Dispatch(4,5,6,)") != std::string::npos,
-                  "Wave 4A direct-0114 table 1: 8 compute direct slots + 4 fallbacks (fb_comp=%u calls=%llu)",
+                  "Wave 4A direct-0114 table 1: 10 compute direct slots + 4 fallbacks (fb_comp=%u calls=%llu)",
                   fb_comp.load(), static_cast<unsigned long long>(cl.engine.calls.load() - cl_calls_before));
             set_direct_entry(&df.context, false);
             df.off();
@@ -9325,8 +9385,8 @@ int main() {
                   "adaptive replay: promoted list drained before Close does not double-count into inline_lists");
         }
 
-        // 31c. DirectTable (0092) + adaptive replay: first K calls decline record_direct and execute inline via
-        //      fallback (inside RecordingScope in the real shell), then op K+1..N promote and hit record_direct!
+        // 31c. DirectTable (0092) + adaptive replay: first K calls execute inline directly via record_direct_scoped,
+        //      then op K+1..N promote and encode straight into the replay ring!
         {
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt0 = g_list;
             check(install_direct_list(&dt0, kGraphicsListTable), "adaptive replay: install_direct_list(0092)");
@@ -9336,7 +9396,7 @@ int main() {
             dl.engine.ordered = true;
             f.reset(dl);
             for (UINT k = 1; k <= kDefaultAdaptiveReplayInlineOps; ++k) dt0.pfnDrawInstanced(dl.h, k, 1, 0, 0);
-            const bool inline_ok = dl.record.replay_tail.load() == 0 &&
+            const bool inline_ok = dl.record.replay_tail.load() == 0 && dl.record.inline_budget == 0 &&
                                    dl.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 1;
             for (UINT k = kDefaultAdaptiveReplayInlineOps + 1; k <= kDefaultAdaptiveReplayInlineOps + 20; ++k)
                 dt0.pfnDrawInstanced(dl.h, k, 1, 0, 0);
@@ -9345,7 +9405,7 @@ int main() {
             check(inline_ok && promoted_ok && dl.engine.disorder == 0 &&
                       dl.engine.calls.load() == kDefaultAdaptiveReplayInlineOps + 22 &&
                       dl.engine.caller_calls.load() == kDefaultAdaptiveReplayInlineOps + 1,
-                  "adaptive replay: DirectTable(0092) runs 1..K inline via fallback and promotes K+1..N to worker "
+                  "adaptive replay: DirectTable(0092) runs 1..K direct inline and promotes K+1..N to worker "
                   "(calls=%llu caller=%llu disorder=%llu)",
                   ull(dl.engine.calls.load()), ull(dl.engine.caller_calls.load()), ull(dl.engine.disorder.load()));
             set_direct_entry(&f.context, false);
@@ -9512,11 +9572,18 @@ int main() {
             t.pfnSetComputeRootShaderResourceView = Fp1dSpy::fb_csrv;
             t.pfnSetComputeRootUnorderedAccessView = Fp1dSpy::fb_cuav;
             t.pfnDrawInstanced = Fp1dSpy::fb_draw;
+            t.pfnDrawIndexedInstanced = Fp1dSpy::fb_draw_idx;
+            t.pfnDispatch = Fp1dSpy::fb_dispatch;
+            t.pfnRsSetViewports = Fp1dSpy::fb_viewports;
+            t.pfnSetPipelineState = Fp1dSpy::fb_pso;
+            t.pfnSetDescriptorHeaps = Fp1dSpy::fb_heaps;
+            t.pfnOMSetRenderTargets = Fp1dSpy::fb_rtvs;
             return t;
         };
 
         // 31e-1: deferred-replay-off + install_direct_list_pure(0092): all 20 pure-CPU state setters bypass fallback
-        //        and skip PoolTagScope completely, while DrawInstanced stays untouched on fallback and still tags.
+        //        and skip PoolTagScope completely; DrawInstanced runs inline via record_direct_scoped (0 fallback,
+        //        still tags); RsSetViewports (FP math) stays untouched on fallback.
         {
             Fixture f;
             Objects o(&f.context);
@@ -9525,9 +9592,9 @@ int main() {
             check(set_allocation_tag_hooks(&f.context, Fp1dSpy::set_tag, Fp1dSpy::query_tag, &cookie) == S_OK,
                   "FP1D: legacy tag hook installed to verify pure setters skip PoolTagScope");
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
-            const auto draw_before = dt_pure.pfnDrawInstanced;
-            check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnDrawInstanced == draw_before,
-                  "FP1D: install_direct_list_pure installs pure-CPU slots and leaves DrawInstanced untouched");
+            const auto vp_before = dt_pure.pfnRsSetViewports;
+            check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports == vp_before,
+                  "FP1D: install_direct_list_pure installs pure+scoped slots and leaves RsSetViewports untouched");
             set_direct_entry(&f.context, true);
             ListBox& l = f.list();
             l.engine.caller = self;
@@ -9559,14 +9626,18 @@ int main() {
             const uint32_t tags_after_pure = Fp1dSpy::legacy_tag_sets.load();
             const bool roots_tracked = l.record.root_signatures[0] == &o.signature &&
                                        l.record.root_signatures[1] == &o.signature;
-            // DrawInstanced hits fallback + sets & restores PoolTagScope (2 tag calls).
+            // DrawInstanced runs inline via record_direct_scoped (0 fallback!) and sets & restores PoolTagScope (2 tag calls).
             dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
             const uint32_t fb_after_draw = Fp1dSpy::fallback_hits.load();
             const uint32_t tags_after_draw = Fp1dSpy::legacy_tag_sets.load();
-            check(fb_after_pure == 0 && tags_after_pure == 0 && roots_tracked && fb_after_draw == 1 &&
-                      tags_after_draw == 2 && l.engine.calls.load() == 22 && l.engine.caller_calls.load() == 22,
-                  "FP1D: all 20 pure-CPU state setters inline with 0 fallback & 0 PoolTagScope (draw: fb=%u tags=%u)",
-                  fb_after_draw, tags_after_draw);
+            // RsSetViewports stays on fallback (MXCSR masking) and skips PoolTagScope (record<false>).
+            dt_pure.pfnRsSetViewports(l.h, 1, s.d.viewports);
+            const uint32_t fb_after_vp = Fp1dSpy::fallback_hits.load();
+            check(fb_after_pure == 0 && tags_after_pure == 0 && roots_tracked && fb_after_draw == 0 &&
+                      tags_after_draw == 2 && fb_after_vp == 1 && l.engine.calls.load() == 23 &&
+                      l.engine.caller_calls.load() == 23,
+                  "FP1D: 20 pure setters (0 fb, 0 tags) + direct DrawInstanced (fb=%u tags=%u) + fallback RsSetViewports (fb=%u)",
+                  fb_after_draw, tags_after_draw, fb_after_vp);
 
             // Traced/lost (direct=false) MUST route through fallback (still 0 PoolTagScope because record<false>).
             set_direct_entry(&f.context, false);
@@ -9614,7 +9685,7 @@ int main() {
             l.engine.ordered = true;
             f.reset(l);
             Fp1dSpy::fallback_hits = 0;
-            // Ops 1..8 (exact K=8): 6 pure setters (0 fallback) + 2 DrawInstanced (2 fallbacks -> inline RecordingScope).
+            // Ops 1..8 (exact K=8): 6 pure setters + 2 DrawInstanced ALL run direct inline (0 fallbacks!).
             dt94.pfnOmSetStencilRef(l.h, 101);
             dt94.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
             dt94.pfnSetGraphicsRootConstantBufferView(l.h, 0, 0x1100);
@@ -9624,7 +9695,8 @@ int main() {
             dt94.pfnSetComputeRootConstantBufferView(l.h, 0, 0x2200);
             dt94.pfnDrawInstanced(l.h, 2, 1, 0, 0);
             const bool inline_phase_ok = l.record.replay_tail.load() == 0 && l.record.replay_inline_ops == 8 &&
-                                         Fp1dSpy::fallback_hits.load() == 2 && l.engine.caller_calls.load() == 9;
+                                         l.record.inline_budget == 0 && Fp1dSpy::fallback_hits.load() == 0 &&
+                                         l.engine.caller_calls.load() == 9;
             // Op 9 promotes to ring (first ring lookup on this thread may miss Ring once -> fallback creates ring);
             // Ops 10..14 hit ring directly with 0 fallback and preserve exact order behind op 9.
             dt94.pfnOmSetStencilRef(l.h, 103); // op 9: promotes!
@@ -9716,6 +9788,212 @@ int main() {
             f.off();
             check(set_allocation_tag_tls_hooks(&f.context, nullptr, nullptr) == S_OK && !f.context.alloc_tag_ctx,
                   "FP1D TLS PoolTagScope: clears cleanly");
+        }
+
+        // 31f. Fast-Path 1F: zero-EntryThunk record_direct_scoped for DrawIndexedInstanced / DrawInstanced / Dispatch
+        //      (both deferred-replay-off and adaptive K=384, verifying valid RuntimeDomain + TLS PoolTagScope during
+        //      draw-triggered CS grow, foreign-domain refusal, marker fallback, device-removed fallback, and
+        //      inline_budget -> replay ring promotion), plus direct SetPipelineState (sync + async PsoJob cache),
+        //      SetDescriptorHeaps, and OMSetRenderTargets.
+        {
+            // 31f-1: Draw* / Dispatch under deferred-replay-off AND adaptive K=8 with real RuntimeDomain + TLS tag.
+            Fixture f;
+            Objects o(&f.context);
+            Sources s(o);
+            int shell_cookie = 42;
+            bc250::umd::RuntimeDomain dom, foreign_dom;
+            check(set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, &shell_cookie) == S_OK,
+                  "FP1F: TLS tag hook installed");
+            set_direct_domain(&f.context, &dom);
+            set_direct_entry(&f.context, true);
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
+            check(install_direct_list_pure(&dt_pure, kGraphicsListTable),
+                  "FP1F: install_direct_list_pure(0092) reuse");
+
+            struct DomainTagProbe {
+                bc250::umd::RuntimeDomain* dom;
+                void* cookie;
+                uint32_t expected_tag;
+                std::atomic<uint32_t> hits{0};
+                std::atomic<uint32_t> ok_hits{0};
+                std::atomic<uint32_t> fp_masked_hits{0};
+                static void on_event(void* ctx, const char* what) {
+                    auto* p = static_cast<DomainTagProbe*>(ctx);
+                    if (!std::strcmp(what, "Reset")) return;
+                    p->hits.fetch_add(1, std::memory_order_relaxed);
+                    if (p->dom->entered() && current_allocation_tag(p->cookie) == p->expected_tag)
+                        p->ok_hits.fetch_add(1, std::memory_order_relaxed);
+#if defined(_M_IX86) || defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+                    if ((_mm_getcsr() & 0x1F80u) == 0x1F80u) {
+                        volatile float frac = 0.5f;
+                        volatile int trunc = static_cast<int>(frac);
+                        (void)trunc;
+                        p->fp_masked_hits.fetch_add(1, std::memory_order_relaxed);
+                    }
+#else
+                    p->fp_masked_hits.fetch_add(1, std::memory_order_relaxed);
+#endif
+                }
+            } probe{&dom, &shell_cookie, 0};
+
+            ListBox& l = f.list();
+            l.engine.caller = self;
+            l.engine.on_alloc_event = DomainTagProbe::on_event;
+            l.engine.on_alloc_event_ctx = &probe;
+            f.reset(l);
+            probe.expected_tag = f.pool.pool.alloc_tag;
+            Fp1dSpy::fallback_hits = 0;
+
+            // Deferred replay OFF: DrawInstanced, DrawIndexedInstanced, Dispatch run direct inline with 0 fallback,
+            // entered RuntimeDomain, and valid TLS pool_tag during CS-grow allocation events.
+            dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+            dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+            dt_pure.pfnDispatch(l.h, 2, 3, 4);
+            check(Fp1dSpy::fallback_hits.load() == 0 && probe.hits.load() == 3 && probe.ok_hits.load() == 3 &&
+                      probe.fp_masked_hits.load() == 3 && !dom.entered() &&
+                      current_allocation_tag(&shell_cookie) == 0 && l.record.inline_budget == UINT32_MAX,
+                  "FP1F (replay off): Draw/DrawIndexed/Dispatch run direct with 0 fallback, entered RuntimeDomain & TLS tag");
+
+#if defined(_M_IX86) || defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+            // BD-592 regression: unmasked MXCSR (_MM_MASK_INEXACT cleared) MUST be masked inside direct
+            // DrawInstanced / DrawIndexedInstanced (lazy viewport/scissor FP conversion) and restored on return.
+            {
+                const unsigned int saved_csr = _mm_getcsr();
+                const unsigned int unmasked_pe = (saved_csr & ~0x003Fu) & ~static_cast<unsigned int>(_MM_MASK_INEXACT);
+                probe.hits = 0;
+                probe.fp_masked_hits = 0;
+                Fp1dSpy::fallback_hits = 0;
+                _mm_setcsr(unmasked_pe);
+                dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+                dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+                const unsigned int after_csr = _mm_getcsr();
+                _mm_setcsr(saved_csr);
+                check(Fp1dSpy::fallback_hits.load() == 0 && probe.hits.load() == 2 &&
+                          probe.fp_masked_hits.load() == 2 &&
+                          (after_csr & static_cast<unsigned int>(_MM_MASK_INEXACT)) == 0,
+                      "FP1F BD-592: DirectScope masks unmasked MXCSR PE inside direct Draw* and restores on return");
+            }
+#endif
+
+            // Marker flags active -> MUST fall back so markers_before_gpu_op runs.
+            l.record.marker_flags = 1u;
+            dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+            l.record.marker_flags = 0u;
+            // Foreign RuntimeDomain entered on this thread -> DirectScope refuses and falls back.
+            {
+                bc250::umd::RuntimeDomain::DirectScope foreign_scope(foreign_dom);
+                dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+            }
+            // Device removed (direct=false) -> MUST fall back.
+            set_direct_entry(&f.context, false);
+            dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
+            set_direct_entry(&f.context, true);
+            check(Fp1dSpy::fallback_hits.load() == 3 && !dom.entered() && !foreign_dom.entered(),
+                  "FP1F: markers, foreign RuntimeDomain, and direct=false all fall back cleanly (fb=%u)",
+                  Fp1dSpy::fallback_hits.load());
+
+            // 31f-2: SetPipelineState (sync + null unbind + async PsoJob cache + invalid), SetDescriptorHeaps,
+            //        and OMSetRenderTargets direct inline + fallback checks.
+            Fp1dSpy::fallback_hits = 0;
+            probe.hits = 0;
+            probe.ok_hits = 0;
+            // Sync PSO + null unbind: 0 fallback, tracks l.record.current_pso, enters RuntimeDomain & TLS tag.
+            dt_pure.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{&o.graphics});
+            const bool pso_tracked = l.record.current_pso == static_cast<ID3D12PipelineState*>(o.graphics.h.engine);
+            dt_pure.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{nullptr});
+            const bool pso_cleared = l.record.current_pso == nullptr;
+            // SetDescriptorHeaps (2 valid heaps) + OMSetRenderTargets (1 RTV + 1 DSV): 0 fallback, domain & tag valid.
+            D3D12DDI_HDESCRIPTORHEAP d_heaps[2] = {D3D12DDI_HDESCRIPTORHEAP{&o.view_heap},
+                                                   D3D12DDI_HDESCRIPTORHEAP{&o.sampler_heap}};
+            dt_pure.pfnSetDescriptorHeaps(l.h, 2, d_heaps);
+            dt_pure.pfnOMSetRenderTargets(l.h, 1, s.d.handles, FALSE, &s.d.handles[1]);
+            check(Fp1dSpy::fallback_hits.load() == 0 && pso_tracked && pso_cleared && probe.hits.load() == 4 &&
+                      probe.ok_hits.load() == 4 && !dom.entered() && current_allocation_tag(&shell_cookie) == 0,
+                  "FP1F: SetPipelineState (sync+null), SetDescriptorHeaps, OMSetRenderTargets run direct inline (fb=%u ok=%u/4)",
+                  Fp1dSpy::fallback_hits.load(), probe.ok_hits.load());
+
+            // Async PsoJob: first bind falls back through pso_resolve (which caches resolved_pso); second bind hits direct!
+            PsoJob async_job{};
+            async_job.context = &f.context;
+            async_job.state.store(static_cast<uint32_t>(PsoState::Done), std::memory_order_release);
+            async_job.pso = static_cast<ID3D12PipelineState*>(o.compute.h.engine);
+            async_job.hr = S_OK;
+            PipelineRecord async_pso{};
+            async_pso.h = RecordHeader{Tag::PipelineState, 0, nullptr, &f.context};
+            async_pso.job = &async_job;
+            Fp1dSpy::fallback_hits = 0;
+            dt_pure.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{&async_pso});
+            const uint32_t fb_first = Fp1dSpy::fallback_hits.load();
+            const bool cached = async_pso.resolved_pso.load(std::memory_order_acquire) == async_job.pso;
+            dt_pure.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{&async_pso});
+            const uint32_t fb_second = Fp1dSpy::fallback_hits.load();
+            check(fb_first == 1 && cached && fb_second == 1 && l.record.current_pso == async_job.pso,
+                  "FP1F: async PsoJob falls back once to pso_resolve (fb=%u), caches resolved_pso, then runs direct (fb=%u)",
+                  fb_first, fb_second);
+
+            // Invalid arguments on SetPipelineState, SetDescriptorHeaps, OMSetRenderTargets all fall back & report E_INVALIDARG.
+            Fp1dSpy::fallback_hits = 0;
+            const uint32_t err_before = f.shell.list_errors.load();
+            PipelineRecord bad_pso{};
+            bad_pso.h.tag = Tag::Poisoned;
+            dt_pure.pfnSetPipelineState(l.h, D3D12DDI_HPIPELINESTATE{&bad_pso});
+            dt_pure.pfnSetDescriptorHeaps(l.h, 3, d_heaps);
+            dt_pure.pfnSetDescriptorHeaps(l.h, 1, nullptr);
+            DescriptorHeapRecord bad_heap{};
+            bad_heap.h.tag = Tag::Poisoned;
+            D3D12DDI_HDESCRIPTORHEAP bad_heaps[1] = {D3D12DDI_HDESCRIPTORHEAP{&bad_heap}};
+            dt_pure.pfnSetDescriptorHeaps(l.h, 1, bad_heaps);
+            dt_pure.pfnOMSetRenderTargets(l.h, D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT + 1, s.d.handles, FALSE, nullptr);
+            dt_pure.pfnOMSetRenderTargets(l.h, 1, nullptr, FALSE, nullptr);
+            check(Fp1dSpy::fallback_hits.load() == 6 && f.shell.list_errors.load() == err_before + 6 &&
+                      f.shell.list_error.load() == E_INVALIDARG,
+                  "FP1F: invalid args on SetPipelineState/SetDescriptorHeaps/OMSetRenderTargets fall back & report E_INVALIDARG");
+            g_list.pfnCloseCommandList(l.h);
+            // Closed list (recording=false, inline_budget=0) must not execute inline directly.
+            Fp1dSpy::fallback_hits = 0;
+            dt_pure.pfnDrawIndexedInstanced(l.h, 3, 1, 0, 0, 0);
+            check(Fp1dSpy::fallback_hits.load() == 1 && l.record.inline_budget == 0,
+                  "FP1F: closed list declines direct inline and falls back cleanly");
+
+            // Adaptive K=4 + DirectTable(0094): DrawIndexedInstanced / SetPipelineState / SetDescriptorHeaps /
+            // OMSetRenderTargets run 1..4 inline with 0 fallback, then promote cleanly to replay ring on op 5+!
+            check(set_replay_inline_threshold(&f.context, 4) == S_OK && f.on(2, 256u << 10, true),
+                  "FP1F adaptive: replay on with K=4");
+            D3D12DDI_COMMAND_LIST_FUNCS_3D_0094 dt94{};
+            check(make_list_0094(make_spy_table(), &dt94) && install_direct_list(&dt94, kGraphicsListTable),
+                  "FP1F adaptive: install_direct_list(0094) reuse");
+            ListBox& al = f.list();
+            al.engine.caller = self;
+            f.reset(al);
+            check(al.record.inline_budget == 4, "FP1F adaptive: Reset initializes inline_budget=4");
+            Fp1dSpy::fallback_hits = 0;
+            dt94.pfnSetPipelineState(al.h, D3D12DDI_HPIPELINESTATE{&o.graphics});
+            dt94.pfnSetDescriptorHeaps(al.h, 2, d_heaps);
+            dt94.pfnOMSetRenderTargets(al.h, 1, s.d.handles, FALSE, &s.d.handles[1]);
+            dt94.pfnDrawIndexedInstanced(al.h, 12, 1, 0, 0, 0);
+            const bool k4_inline = al.record.inline_budget == 0 && al.record.replay_inline_ops == 4 &&
+                                   al.record.replay_tail.load() == 0 && Fp1dSpy::fallback_hits.load() == 0 &&
+                                   al.engine.caller_calls.load() == 5;
+            // Op 5 promotes to replay ring; op 6 (first promoted OMSetRenderTargets) falls back once to lazily create
+            // the ring's RTV snapshot heap inside RecordingScope, then op 7 (second OMSetRenderTargets) & op 8
+            // (DrawIndexedInstanced) run straight onto the ring with 0 fallback!
+            dt94.pfnDrawIndexedInstanced(al.h, 18, 1, 0, 0, 0);
+            dt94.pfnOMSetRenderTargets(al.h, 1, s.d.handles, FALSE, nullptr);
+            const uint32_t fb_after_snap_init = Fp1dSpy::fallback_hits.load();
+            dt94.pfnOMSetRenderTargets(al.h, 1, s.d.handles, FALSE, nullptr);
+            dt94.pfnDrawIndexedInstanced(al.h, 24, 1, 0, 0, 0);
+            const bool k4_ring = al.record.replay_tail.load() != 0 &&
+                                 Fp1dSpy::fallback_hits.load() == fb_after_snap_init;
+            f.close(al);
+            check(k4_inline && k4_ring && al.engine.calls.load() == 10 && al.engine.caller_calls.load() == 5 &&
+                      al.record.inline_budget == 0,
+                  "FP1F adaptive K=4: 1..4 direct inline (0 fb) -> 5..8 promoted to replay ring (calls=%llu caller=%llu)",
+                  ull(al.engine.calls.load()), ull(al.engine.caller_calls.load()));
+
+            set_direct_entry(&f.context, false);
+            set_direct_domain(&f.context, nullptr);
+            f.off();
+            set_allocation_tag_tls_hooks(&f.context, nullptr, nullptr);
         }
     }
 

@@ -326,10 +326,9 @@ template<class Policy> class DdiEntryTables final {
         }
     };
     template<class L,unsigned Index,auto Member,class Name> struct ListBinding:Name {
-        // The recording slots may take the policy's fast path (EntryThunk). Close and Reset bound a recording,
-        // and Present is a queue operation (QueueDomainScope); those three always take the full entry.
-        static constexpr bool fast=!ddi_same_name(Name::name(),"pfnCloseCommandList") &&
-            !ddi_same_name(Name::name(),"pfnResetCommandList") && !ddi_same_name(Name::name(),"pfnPresent");
+        // The recording, Reset and Close slots take the policy's fast path (RecordingScope) when the device is
+        // healthy and untraced; Present is a queue operation with an observation hook and stays on the full entry.
+        static constexpr bool fast=!ddi_same_name(Name::name(),"pfnPresent");
         static auto original() noexcept {
             using Fn=std::remove_reference_t<decltype(ListStore<L>::lists[Index].*Member)>;
             return ListStore<L>::ready[Index].load(std::memory_order_acquire)?ListStore<L>::lists[Index].*Member:Fn{};

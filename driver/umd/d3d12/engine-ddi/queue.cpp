@@ -520,6 +520,7 @@ HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HC
         c->report(E_OUTOFMEMORY);
         return E_OUTOFMEMORY;
     }
+    bool any_markers = false;
     for (UINT i = 0; i < count; ++i) {
         auto* l = record_of<CommandListRecord>(lists[i].pDrvPrivate, Tag::CommandList, c);
         if (!l) {
@@ -532,6 +533,7 @@ HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HC
             c->report(closed);
             return closed;
         }
+        if (l->markers) any_markers = true;
         engine.data()[i] = l->list();
     }
     // Committed render targets created since the last call are initialized first; this queue then waits for them.
@@ -546,7 +548,7 @@ HRESULT execute_command_lists_mode(EngineQueue* q, UINT count, const D3D12DDI_HC
         c->report(hr);
         return hr;
     }
-    const bool has_markers = lists_have_markers(c, count, lists);
+    const bool has_markers = any_markers && lists_have_markers(c, count, lists);
     AcquireSRWLockExclusive(&q->submit_lock);
     if (init > q->init_waited) {
         hr = q->queue->Wait(c->init_fence, init);

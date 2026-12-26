@@ -3,6 +3,7 @@
 // engine-ddi internals shared by its translation units. Not part of the boundary (engine-ddi.h is).
 #pragma once
 #include "engine-ddi.h"
+#include "../../dxvk/runtime-domain.h"
 #include "shared-resource.h"
 #include "surface-layout.h"
 #include "../present-copy-sync.h"
@@ -520,6 +521,8 @@ public:
     SRWLOCK pending_stores = SRWLOCK_INIT;
     // The direct entry (set_direct_entry): the shell admits this context; read by every direct entry.
     std::atomic<bool> direct{false};
+    // Fast-Path 1F: shell RuntimeDomain for zero-FP scoped direct entries (set_direct_domain).
+    std::atomic<const bc250::umd::RuntimeDomain*> direct_domain{nullptr};
     // Device-dependent surface layouts copied from AdapterCaps (set_surface_layouts, engine ABI 1.12, V16).
     // Written once before any resource DDI runs; read only after.
     SurfaceLayoutTable surface_layouts;
@@ -915,7 +918,15 @@ struct PipelineRecord {
     PipelineRecord* pending_next{nullptr};      // under DeviceContext::pending_stores
     // A collector removed the store from the list but still uses this record outside the lock.
     std::atomic<uint32_t> pending_users{0};
+    // Fast-Path 1F: cached non-null engine PSO published after async pso_resolve succeeds so repeat
+    // SetPipelineState binds can take the direct entry without re-entering EntryThunk.
+    std::atomic<ID3D12PipelineState*> resolved_pso{nullptr};
 };
+
+inline ID3D12PipelineState* direct_pipeline_engine(const PipelineRecord* p) noexcept {
+    if (!p->job) return static_cast<ID3D12PipelineState*>(p->h.engine);
+    return p->resolved_pso.load(std::memory_order_acquire);
+}
 
 // What pfnCalcSerializedLibrarySize last answered to one thread, and therefore the number of bytes that thread's
 // runtime call allocated for the blob. pfnSerializeLibrary carries no size of its own (H:3343-3348), so this is
@@ -986,6 +997,9 @@ struct CommandListRecord {
     // Adaptive short-list inline replay (replay.h): recording ops executed inline since the last Reset, or
     // UINT32_MAX once promoted to a replay ring for this recording session. Recording thread only.
     uint32_t replay_inline_ops = 0;
+    // Fast-Path 1F: remaining inline ops before replay promotion (UINT32_MAX when replay is off at Reset,
+    // replay->inline_threshold on Reset when replay is on, 0 when promoted/closed/threshold==0). Recording thread only.
+    uint32_t inline_budget = 0;
     // The root signatures the Set*RootSignature slots bound since the last Reset, [0] compute and [1] graphics: the
     // runtime's handles, validated again where used. What ClearRootArguments clears (BD-046). Recording thread only.
     void* root_signatures[2]{};

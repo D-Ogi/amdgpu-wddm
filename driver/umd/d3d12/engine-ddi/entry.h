@@ -24,12 +24,12 @@ namespace engine_ddi {
     X(OmSetBlendFactor) X(OmSetStencilRef) X(SetGraphicsRootSignature) X(SetGraphicsRootDescriptorTable)               \
     X(SetGraphicsRoot32BitConstant) X(SetGraphicsRoot32BitConstants) X(SetGraphicsRootConstantBufferView)              \
     X(SetGraphicsRootShaderResourceView) X(SetGraphicsRootUnorderedAccessView) X(IASetIndexBuffer)                     \
-    X(IASetVertexBuffers) X(Dispatch) X(SetComputeRootSignature) X(SetComputeRootDescriptorTable)                      \
-    X(SetComputeRoot32BitConstant) X(SetComputeRoot32BitConstants) X(SetComputeRootConstantBufferView)                 \
-    X(SetComputeRootShaderResourceView) X(SetComputeRootUnorderedAccessView)
+    X(IASetVertexBuffers) X(OMSetRenderTargets) X(Dispatch) X(SetPipelineState) X(SetDescriptorHeaps)                  \
+    X(SetComputeRootSignature) X(SetComputeRootDescriptorTable) X(SetComputeRoot32BitConstant)                         \
+    X(SetComputeRoot32BitConstants) X(SetComputeRootConstantBufferView) X(SetComputeRootShaderResourceView)            \
+    X(SetComputeRootUnorderedAccessView)
 #define ENGINE_DDI_ENTRY_TIMED_LIST_CLASSES(X)                                                                         \
-    X(ResourceBarrier) X(OMSetRenderTargets) X(SetPipelineState) X(SetDescriptorHeaps)                                 \
-    X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)                                                  \
+    X(ResourceBarrier) X(CopyBufferRegion) X(CopyTextureRegion) X(ClearRenderTargetView)                               \
     X(ClearDepthStencilView) X(BeginQuery) X(EndQuery) X(ResolveQueryData) X(SetPredication) X(SOSetTargets)           \
     X(CloseCommandList) X(ResetCommandList)
 #define ENGINE_DDI_ENTRY_TIMED_CORE_CLASSES(X)                                                                         \

@@ -208,6 +208,7 @@ void APIENTRY destroy_list(D3D12DDI_HDEVICE device, D3D12DDI_HCOMMANDLIST h) {
         if (Replay* rp = c->replay) rp->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
     }
     l->replay_inline_ops = 0;
+    l->inline_budget = 0;
     if (l->pool) leave_pool(l);
     // BD-133: a destroyed list carries no Present copy. One that still carries an unexecuted ticket removes the
     // device here and keeps its copy surface (present-copy-sync.h, rule D): its present waits for that copy.
@@ -254,10 +255,12 @@ void APIENTRY close_list(D3D12DDI_HCOMMANDLIST h) {
                 replay->inline_ops.fetch_add(inline_ops, std::memory_order_relaxed);
         }
         l->recording = false;
+        l->inline_budget = 0;
         if (l->pool) leave_pool(l);
         return;
     }
     l->replay_inline_ops = 0;
+    l->inline_budget = 0;
     record(l, [hr = &l->close_hr](ID3D12GraphicsCommandList* e) noexcept {
         const HRESULT result = e->Close();
         if (FAILED(result)) hr->store(result, std::memory_order_relaxed);
@@ -270,6 +273,7 @@ void APIENTRY close_list(D3D12DDI_HCOMMANDLIST h) {
         if (!tail) return;
     }
     l->recording = false;
+    l->inline_budget = 0;
     if (tail) {
         // The list is complete: its worker need not wait for a later publish to replay it.
         wake_for(replay, tail);
@@ -316,6 +320,7 @@ void APIENTRY reset_list(D3D12DDI_HCOMMANDLIST h, const D3D12DDIARG_RESETCOMMAND
         if (Replay* rp = c->replay) rp->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
     }
     l->replay_inline_ops = 0;
+    l->inline_budget = c->replay ? c->replay->inline_threshold : UINT32_MAX;
     l->root_signatures[0] = l->root_signatures[1] = nullptr;   // the engine's Reset unbound them
     l->current_pso = nullptr;
     // BD-133: the engine's Reset dropped the list's commands, a Present copy among them, so the list carries no ticket

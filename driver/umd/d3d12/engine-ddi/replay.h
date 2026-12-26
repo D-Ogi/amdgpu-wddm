@@ -395,6 +395,14 @@ template <> struct Arg<Snap> {
     static bool ready(ReplayRing* r, const Snap& s) noexcept {
         return !s.handles || !s.count || replay_snapshot_ready(r, s.type, s.count);
     }
+    // Direct entry never lazily creates a snapshot heap (which calls CreateDescriptorHeap / WDDM): it admits
+    // Snap only when the ring's snapshot heap for s.type is already live; otherwise it declines to EntryThunk.
+    static bool ready_direct(ReplayRing* r, const Snap& s) noexcept {
+        if (!s.handles || !s.count) return true;
+        if (s.type < 0 || s.type >= 4) return false;
+        const SnapshotHeap& sh = r->snapshots[s.type];
+        return s.count <= sh.capacity && sh.heap != nullptr;
+    }
     static bool present(const Snap& s) noexcept { return s.handles != nullptr; }
     static type source(const Snap& s) noexcept { return s.handles; }
     static void put(ReplayRing* r, uint8_t* dst, const Snap& s, uint64_t end) noexcept {
@@ -523,7 +531,7 @@ template <size_t N> struct Plan {
     bool oversize;                              // over max_entry
     bool unready;                               // a snapshot heap is missing
 };
-template <class A, size_t N> void plan(Plan<N>& p, size_t i, ReplayRing* r, const A& a) noexcept {
+template <bool Direct = false, class A, size_t N> void plan(Plan<N>& p, size_t i, ReplayRing* r, const A& a) noexcept {
     size_t bytes = 0;
     if (p.oversize || p.unready) return;
     // max_entry is a ring size / 8, at most 8 MiB (set_replay_policy), so it fits a 32-bit size_t.
@@ -531,7 +539,12 @@ template <class A, size_t N> void plan(Plan<N>& p, size_t i, ReplayRing* r, cons
         p.oversize = true;
         return;
     }
-    if (!Arg<A>::ready(r, a)) {
+    bool arg_ready = true;
+    if constexpr (Direct && requires { Arg<A>::ready_direct(r, a); })
+        arg_ready = Arg<A>::ready_direct(r, a);
+    else
+        arg_ready = Arg<A>::ready(r, a);
+    if (!arg_ready) {
         p.unready = true;
         return;
     }
@@ -600,6 +613,7 @@ inline void publish(ReplayRing* r, CommandListRecord* l, uint64_t end, size_t si
         r->replay->inline_ops.fetch_add(l->replay_inline_ops, std::memory_order_relaxed);
         l->replay_inline_ops = UINT32_MAX;
     }
+    l->inline_budget = 0;
     l->replay_tail.store(r->tag | end, std::memory_order_relaxed);
     r->entries.store(r->entries.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     r->entry_bytes.store(r->entry_bytes.load(std::memory_order_relaxed) + size, std::memory_order_relaxed);
@@ -613,7 +627,7 @@ template <bool Direct = false, class F, class... A, size_t... I>
 bool encode(ReplayRing* r, CommandListRecord* l, const F& f, std::index_sequence<I...>, const A&... args) noexcept {
     using L = Layout<F, sizeof...(A)>;
     Plan<sizeof...(A)> p{L::kFixed, {}, false, false};
-    (plan(p, I, r, args), ...);
+    (plan<Direct>(p, I, r, args), ...);
     if (p.oversize || p.unready) return Direct ? false : replay_fallback(r, l, p.oversize);
     const size_t size = align_up(p.total, 16);
     uint8_t* e = reserve(r, size);
@@ -643,6 +657,7 @@ void record(CommandListRecord* l, const F& f, const A&... args) noexcept {
         const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
         if (threshold && !tail && l->replay_inline_ops < threshold) {
             ++l->replay_inline_ops;
+            if (l->inline_budget - 1u < UINT32_MAX - 1u) --l->inline_budget;
             if constexpr (NeedsPoolTag) {
                 PoolTagScope tag_scope(l->h.device, l->pool_tag);
                 f(l->list(), replay_detail::Arg<A>::source(args)...);
@@ -663,30 +678,35 @@ void record(CommandListRecord* l, const F& f, const A&... args) noexcept {
     }
 }
 
-// Fast-Path 1D direct entry for verified pure-CPU, zero-FP state setters (never call WDDM/Vulkan, never allocate
+// Fast-Path 1D / 1F direct entry for verified pure-CPU, zero-FP state setters (never call WDDM/Vulkan, never allocate
 // BOs, never do floating-point arithmetic): when untraced and admitted (c->direct) and either deferred replay is
-// off or this list is still inline (< inline_threshold with no ring entries), calls the engine list directly with
-// zero EntryThunk, zero RecordingScope, zero ApiThunk and zero PoolTagScope. When replay is active and this list
-// has promoted (or reached inline_threshold), encodes directly into this thread's replay ring in exact order.
+// off or this list still has inline_budget > 0, calls the engine list directly with zero EntryThunk, zero
+// RecordingScope, zero ApiThunk and zero PoolTagScope. When replay is active and inline_budget == 0 (promoted or
+// threshold == 0), encodes directly into this thread's replay ring in exact order.
 template <class F, class... A>
 __forceinline bool record_direct_pure(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, const F& f,
                                       const A&... args) noexcept {
     static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
                   "a replay lambda captures plain values only");
     auto* l = record_of<CommandListRecord>(h.pDrvPrivate, Tag::CommandList);
-    if (!l) {
+    if (!l || !l->recording) {
         timer.miss(DirectMiss::Record);
         return false;
     }
     DeviceContext* c = l->h.device;
-    if (!c->direct.load(std::memory_order_relaxed)) {
+    if (!c->direct.load(std::memory_order_acquire)) {
         timer.miss(DirectMiss::Admission);
         return false;
     }
     Replay* replay = c->replay;
-    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
-    if (!replay || (replay->inline_threshold && !tail && l->replay_inline_ops < replay->inline_threshold)) {
-        if (replay) ++l->replay_inline_ops;
+    if (!replay) {
+        f(l->list(), replay_detail::Arg<A>::source(args)...);
+        timer.direct();
+        return true;
+    }
+    if (l->inline_budget - 1u < UINT32_MAX - 1u) {
+        --l->inline_budget;
+        ++l->replay_inline_ops;
         f(l->list(), replay_detail::Arg<A>::source(args)...);
         timer.direct();
         return true;
@@ -697,6 +717,80 @@ __forceinline bool record_direct_pure(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h
         return false;
     }
     ReplayRing* r = cache.ring;
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
+    if (tail && (tail & ~kReplayPositionMask) != r->tag) {
+        timer.miss(DirectMiss::Switch);
+        return false;
+    }
+    if (!replay_detail::encode<true>(r, l, f, std::index_sequence_for<A...>{}, args...)) {
+        timer.miss(DirectMiss::Encode);
+        return false;
+    }
+    timer.direct();
+    return true;
+}
+
+// Fast-Path 1F direct entry for command-list ops that may emit Vulkan/PM4 commands, grow CS BOs via WDDM callbacks,
+// or run lazy FP dynamic-state flushes (DrawInstanced, DrawIndexedInstanced, Dispatch, SetPipelineState,
+// SetDescriptorHeaps, OMSetRenderTargets): executes inline under lightweight RuntimeDomain::DirectScope (inline
+// domain + MXCSR/x87 FP-exception masking, zero EntryThunk/ApiThunk/HostedInstanceBootstrap/DeviceEngineScope/
+// try-catch, zero double-bounce under K=384/K=65536) + zero-call TLS PoolTagScope, and switches seamlessly to
+// direct replay-ring encoding once inline_budget reaches 0.
+template <bool CheckMarkers = true, class F, class... A>
+__forceinline bool record_direct_scoped(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, const F& f,
+                                        const A&... args) noexcept {
+    static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
+                  "a replay lambda captures plain values only");
+    auto* l = record_of<CommandListRecord>(h.pDrvPrivate, Tag::CommandList);
+    if (!l || !l->recording) {
+        timer.miss(DirectMiss::Record);
+        return false;
+    }
+    if constexpr (CheckMarkers) {
+        if (l->marker_flags) {
+            timer.miss(DirectMiss::Admission);
+            return false;
+        }
+    }
+    DeviceContext* c = l->h.device;
+    if (!c->direct.load(std::memory_order_acquire)) {
+        timer.miss(DirectMiss::Admission);
+        return false;
+    }
+    Replay* replay = c->replay;
+    const bool inline_now = !replay || (l->inline_budget - 1u < UINT32_MAX - 1u);
+    if (inline_now) {
+        const bc250::umd::RuntimeDomain* domain = c->direct_domain.load(std::memory_order_acquire);
+        if (domain) {
+            bc250::umd::RuntimeDomain::DirectScope dom(*domain);
+            if (!dom.entered()) {
+                timer.miss(DirectMiss::Admission);
+                return false;
+            }
+            if (replay) {
+                --l->inline_budget;
+                ++l->replay_inline_ops;
+            }
+            PoolTagScope tag_scope(c, l->pool_tag);
+            f(l->list(), replay_detail::Arg<A>::source(args)...);
+        } else {
+            if (replay) {
+                --l->inline_budget;
+                ++l->replay_inline_ops;
+            }
+            PoolTagScope tag_scope(c, l->pool_tag);
+            f(l->list(), replay_detail::Arg<A>::source(args)...);
+        }
+        timer.direct();
+        return true;
+    }
+    const ReplayThreadCache& cache = t_replay;
+    if (cache.serial != replay->serial || !cache.ring) {
+        timer.miss(DirectMiss::Ring);
+        return false;
+    }
+    ReplayRing* r = cache.ring;
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
     if (tail && (tail & ~kReplayPositionMask) != r->tag) {
         timer.miss(DirectMiss::Switch);
         return false;
@@ -710,18 +804,14 @@ __forceinline bool record_direct_pure(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h
 }
 
 // The direct entry (engine-ddi.h, "Entry path"): record()'s deferred half for a call that comes straight from the
-// runtime's table, without the shell's entry. It writes the same entry record() would write (same f, same arguments),
-// and only when that needs nothing but this thread's ring: a live list of a context the shell admits (set_direct_entry,
-// published with the shell's recording binding and cleared with it), deferred replay on, this thread's ring already
-// looked up, the list's pending entries (if any) on that ring, an entry that fits. It makes no engine call, takes no
-// lock, waits only for ring space as record() does (Drain::Space, which calls no hook), and changes nothing when it
-// returns false: the caller then goes to the slot, which validates, reports and records as before.
+// runtime's table, without the shell's entry. Used for FP-bearing ops (RsSetViewports) that must stay inside
+// RecordingScope (MXCSR masking) when executing inline, and encode directly into the ring once promoted.
 template <class F, class... A>
 __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, const F& f, const A&... args) noexcept {
     static_assert(std::is_trivially_copyable_v<F> && std::is_trivially_destructible_v<F> && alignof(F) <= 16,
                   "a replay lambda captures plain values only");
     auto* l = record_of<CommandListRecord>(h.pDrvPrivate, Tag::CommandList);
-    if (!l) {
+    if (!l || !l->recording) {
         timer.miss(DirectMiss::Record);
         return false;
     }
@@ -730,7 +820,7 @@ __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, con
         return false;
     }
     DeviceContext* c = l->h.device;
-    if (!c->direct.load(std::memory_order_relaxed)) {
+    if (!c->direct.load(std::memory_order_acquire)) {
         timer.miss(DirectMiss::Admission);
         return false;
     }
@@ -739,8 +829,7 @@ __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, con
         timer.miss(DirectMiss::Replay);
         return false;
     }
-    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
-    if (replay->inline_threshold && !tail && l->replay_inline_ops < replay->inline_threshold) {
+    if (l->inline_budget - 1u < UINT32_MAX - 1u) {
         timer.miss(DirectMiss::Replay);
         return false;
     }
@@ -750,6 +839,7 @@ __forceinline bool record_direct(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, con
         return false;
     }
     ReplayRing* r = cache.ring;
+    const uint64_t tail = l->replay_tail.load(std::memory_order_relaxed);
     if (tail && (tail & ~kReplayPositionMask) != r->tag) {
         timer.miss(DirectMiss::Switch);
         return false;

@@ -210,6 +210,9 @@ static_assert(std::is_same_v<decltype(&engine_ddi::set_allocation_tag_tls_hooks)
 static_assert(std::is_same_v<decltype(&engine_ddi::current_allocation_tag),
                              uint32_t (*)(const void*) noexcept>,
               "current_allocation_tag");
+static_assert(std::is_same_v<decltype(&engine_ddi::set_direct_domain),
+                             void (*)(engine_ddi::DeviceContext*, const bc250::umd::RuntimeDomain*) noexcept>,
+              "set_direct_domain");
 static_assert(std::is_same_v<decltype(static_cast<bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092*, uint32_t) noexcept>(
                                  &engine_ddi::install_direct_list_pure)),
                              bool (*)(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092*, uint32_t) noexcept>,

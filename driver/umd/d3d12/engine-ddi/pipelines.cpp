@@ -716,6 +716,7 @@ void APIENTRY destroy_pipeline(D3D12DDI_HDEVICE device, D3D12DDI_HPIPELINESTATE 
     while (r->pending_users.load(std::memory_order_acquire)) Sleep(1);
     PsoJob* job = r->job;
     r->job = nullptr;
+    r->resolved_pso.store(nullptr, std::memory_order_relaxed);
     IUnknown* engine = r->h.engine;
     r->h.engine = nullptr;
     poison(r->h);
@@ -1145,6 +1146,7 @@ void APIENTRY set_pipeline_state(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HPIPELINE
             l->h.device->report_list(l->rt, ready);
             return;
         }
+        if (p->job && pso) p->resolved_pso.store(pso, std::memory_order_release);
     }
     l->current_pso = pso;
     record(l, [=](List* e) { e->SetPipelineState(pso); });

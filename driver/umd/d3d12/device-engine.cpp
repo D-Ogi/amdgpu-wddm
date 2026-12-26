@@ -469,12 +469,14 @@ public:
         if(bind){
             device_.on_remove_context=context_;
             device_.on_remove=clear_direct_on_remove;
+            engine_ddi::set_direct_domain(context_,&domain_);
+            engine_ddi::set_direct_entry(context_,!device_.lost.load(std::memory_order_relaxed));
         }else{
+            engine_ddi::set_direct_entry(context_,false);
+            engine_ddi::set_direct_domain(context_,nullptr);
             device_.on_remove=nullptr;
             device_.on_remove_context=nullptr;
         }
-        // The entry path experiment's direct entry is admitted with the binding and cleared with it (engine-ddi.h).
-        engine_ddi::set_direct_entry(context_,bind && !device_.lost.load(std::memory_order_relaxed));
         return bind;
     }
     engine_ddi::DeviceContext* context() const noexcept {return context_;}

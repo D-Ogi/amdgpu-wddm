@@ -59,6 +59,9 @@ class PresentCopyListMark;
 struct PresentCopySlot;
 struct PresentCopyPick;
 }
+namespace bc250::umd {
+class RuntimeDomain;
+}
 
 namespace engine_ddi {
 
@@ -690,16 +693,18 @@ uint32_t pso_detach_summary() noexcept;
 inline constexpr uint32_t kGraphicsListTable = 0u;
 inline constexpr uint32_t kComputeListTable = 1u;
 
-// install_direct_list: writes the typed direct entries over a command-list table's hot slots (all 24 graphics +
-// compute slots on kGraphicsListTable = 0, and the 8 compute slots on kComputeListTable = 1), keeping each table
-// layout's previous entries as its typed fallback. On DDI 0114+, translates D3D12DDI_API_HCOMMANDLIST and
-// D3D12DDI_API_HROOTSIGNATURE via the WDK GetDriver*Handle helpers (never reinterpreting a handle). A later call
-// for the same layout and table index must find the same fallback slots (else false: that table keeps them).
+// install_direct_list: writes the typed direct entries over a command-list table's hot slots (27 graphics +
+// compute slots on kGraphicsListTable = 0, and 10 compute slots on kComputeListTable = 1), keeping each table
+// layout's previous entries as its typed fallback. On DDI 0114+, translates D3D12DDI_API_HCOMMANDLIST,
+// D3D12DDI_API_HROOTSIGNATURE and D3D12DDI_API_HPIPELINESTATE via the WDK GetDriver*Handle helpers (never
+// reinterpreting a handle). A later call for the same layout and table index must find the same fallback slots
+// (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
-// Fast-Path 1D: installs direct entries only for the verified pure-CPU, zero-FP command-list state setters
-// (20 graphics+compute slots on table 0, 7 compute slots on table 1). Used when deferred-replay-off so pure
-// state setters bypass EntryThunk/RecordingScope/PoolTagScope inline while draws go straight to EntryThunk.
+// Fast-Path 1D / 1F: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 6
+// zero-FP scoped direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, SetPipelineState,
+// SetDescriptorHeaps, OMSetRenderTargets: 26 slots on table 0, 10 compute slots on table 1). Leaves
+// RsSetViewports (FP arithmetic) on EntryThunk when deferred-replay-off so MXCSR exception masking stays active.
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -715,6 +720,11 @@ bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
 // binding published): on after that is published, off before it is cleared.
 void set_direct_entry(DeviceContext* context, bool on) noexcept;
+// Fast-Path 1F: binds the shell's RuntimeDomain for scoped direct entries (Draw*, Dispatch, SetPipelineState,
+// SetDescriptorHeaps, OMSetRenderTargets) so WDDM callbacks and lazy FP dynamic-state flushes see
+// RuntimeDomain::DirectScope (domain_.entered() == true + MXCSR/x87 masking) without EntryThunk/ApiThunk/
+// try-catch overhead. Published before set_direct_entry(true) and cleared after set_direct_entry(false).
+void set_direct_domain(DeviceContext* context, const bc250::umd::RuntimeDomain* domain) noexcept;
 // The shell's Present, first thing: the frame clock, the arm rotation, the rows and arm d's wait. Only the first
 // thread that calls it counts frames; for the others it returns at once.
 void entry_frame() noexcept;
