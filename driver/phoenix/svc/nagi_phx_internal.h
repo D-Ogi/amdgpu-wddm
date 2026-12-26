@@ -210,8 +210,14 @@ struct NagiPhxAdapter {
     /* Per-adapter IP base tables pointed to by adev.reg_offset[hwip][0]. */
     uint32_t               reg_bases[MAX_HWIP][NAGI_PHX_MAX_BASES];
 
-    /* Per-adapter SMU 13.0.4 context (bound to adev->powerplay.pp_handle). */
+    /* Per-adapter SMU 13.0.4 context (bound to adev->powerplay.pp_handle) and 4 KiB
+     * VRAM driver-table DMA bounce buffer for read-only TransferTableSmu2Dram telemetry. */
     struct smu_context     smu;
+    struct amdgpu_bo      *smu_table_bo;
+    uint64_t               smu_table_mc_addr;
+    void                  *smu_table_cpu_va;
+    bool                   smu_table_addr_programmed;
+    uint8_t                smu_table_pad[7];
 
     /* Per-adapter PCI stand-ins. */
     struct pci_bus         pci_bus;

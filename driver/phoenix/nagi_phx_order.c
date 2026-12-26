@@ -14,6 +14,7 @@
 #define SWSMU_CODE_LAYER_L2
 #include "nagi_phx_internal.h"
 #include "smu_cmn.h"
+#include "smu13_driver_if_v13_0_4.h"
 #include "gc/gc_11_0_0_offset.h"
 #include "gc/gc_11_0_0_sh_mask.h"
 #include "mmhub/mmhub_3_0_1_offset.h"
@@ -462,6 +463,10 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
         }
+        if ((lost || rc != NAGI_PHX_OK) && a->smu_table_bo) {
+            nagi_phx_quarantine_tracked_bo(a, a->smu_table_bo);
+        }
+        a->smu_table_addr_programmed = false;
         if (!lost && !nagi_phx_hw_access_lost(a)) {
             nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_UNKNOWN);
         }
@@ -615,6 +620,7 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     a->adev.in_s0ix = false;
     a->gfxoff_refcount = 0u;
     a->smu.smc_fw_state = SMU_FW_INIT;
+    a->smu_table_addr_programmed = false;
     __atomic_store_n(&a->vmid_used_mask, 0u, __ATOMIC_RELEASE);
     for (uint32_t hub = 0u; hub < AMDGPU_MAX_VMHUBS; hub++) {
         __atomic_store_n(&a->vm_inv_eng_used[hub], 0u, __ATOMIC_RELEASE);
@@ -1409,6 +1415,7 @@ int nagi_phx_order_modern_standby_exit(NagiPhxAdapter *adapter)
     /* SMU now holds GFXOFF disallowed: track refcount = 1 so callers can symmetrically re-allow
      * GFXOFF via nagi_phx_gfx_off_control(adapter, true) after re-verifying POWER_ON. */
     adapter->gfxoff_refcount = 1u;
+    adapter->smu_table_addr_programmed = false;
     gfxoff_unlock(adapter);
     return NAGI_PHX_OK;
 }
@@ -1515,6 +1522,7 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
      * fresh block & power checks! */
     adapter->started = false;
     adapter->smu_gfxoff_disallowed = false;
+    adapter->smu_table_addr_programmed = false;
     adapter->gfxoff_refcount = 0u;
     adapter->sdma_trap_irq_enabled = false;
     adapter->gfx_eop_irq_enabled = false;
@@ -1628,6 +1636,230 @@ int nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
 int nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out)
 {
     return smu_read_clocks_impl(adapter, false, out, "nagi_phx_smu_read_clocks_fast");
+}
+
+_Static_assert(sizeof(DpmClocks_t) <= 4096u && (sizeof(DpmClocks_t) & 3u) == 0u,
+               "SMU 13.0.4 DpmClocks_t must fit 4 KiB and be 4-byte aligned");
+_Static_assert(sizeof(SmuMetrics_t) <= 4096u && (sizeof(SmuMetrics_t) & 3u) == 0u,
+               "SMU 13.0.4 SmuMetrics_t must fit 4 KiB and be 4-byte aligned");
+
+/* Read-only SMU 13.0.4 driver-table DMA transfer helper (PASSIVE_LEVEL, fail-soft):
+ * allocates a single 4 KiB VRAM bounce BO lazily via NagiPhxHostOps (matching Linux
+ * smu_v13_0_4_ppt.c:157-162), programs SetDriverDramAddrHigh/Low (0x0D/0x0E) once per
+ * active start/reset epoch, issues TransferTableSmu2Dram (0x0F), invalidates HDP, and
+ * copies dword-by-dword from UC VRAM into caller storage. Zero SMU write commands. */
+static int smu_transfer_table_to_dram(NagiPhxAdapter *adapter,
+                                      uint32_t table_id,
+                                      void *dst,
+                                      size_t dst_size,
+                                      const char *sym)
+{
+    uint32_t before_traps;
+    volatile uint32_t *dma_dw;
+    uint32_t *out_dw;
+    size_t dwords;
+    size_t i;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC ||
+        !dst || dst_size == 0u || dst_size > 4096u || (dst_size & 3u) != 0u) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    memset(dst, 0, dst_size);
+    rc = nagi_phx_require_irql(adapter, sym, NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    gfxoff_lock(adapter);
+    if (!adapter->started || nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter)) {
+        gfxoff_unlock(adapter);
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        gfxoff_unlock(adapter);
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+
+    if (!adapter->smu_table_bo) {
+        if (!adapter->ops.alloc_dma_bo) {
+            rc = NAGI_PHX_ERR_NOTSUPP;
+            goto out;
+        }
+        rc = amdgpu_bo_create_kernel(&adapter->adev,
+                                     4096u,
+                                     4096,
+                                     AMDGPU_GEM_DOMAIN_VRAM,
+                                     &adapter->smu_table_bo,
+                                     &adapter->smu_table_mc_addr,
+                                     &adapter->smu_table_cpu_va);
+        if (rc != 0 || !adapter->smu_table_bo || !adapter->smu_table_cpu_va ||
+            adapter->smu_table_mc_addr == 0ULL) {
+            if (adapter->smu_table_bo) {
+                amdgpu_bo_free_kernel(&adapter->smu_table_bo,
+                                      &adapter->smu_table_mc_addr,
+                                      &adapter->smu_table_cpu_va);
+            }
+            adapter->smu_table_addr_programmed = false;
+            rc = (rc < 0) ? rc : NAGI_PHX_ERR_NOMEM;
+            goto out;
+        }
+        adapter->smu_table_addr_programmed = false;
+    }
+
+    if (!adapter->smu_table_addr_programmed) {
+        rc = smu_cmn_send_smc_msg_with_param(&adapter->smu,
+                                             SMU_MSG_SetDriverDramAddrHigh,
+                                             upper_32_bits(adapter->smu_table_mc_addr),
+                                             NULL);
+        if (rc != 0 ||
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            goto out;
+        }
+        rc = smu_cmn_send_smc_msg_with_param(&adapter->smu,
+                                             SMU_MSG_SetDriverDramAddrLow,
+                                             lower_32_bits(adapter->smu_table_mc_addr),
+                                             NULL);
+        if (rc != 0 ||
+            __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+            __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            goto out;
+        }
+        adapter->smu_table_addr_programmed = true;
+    }
+
+    dma_dw = (volatile uint32_t *)adapter->smu_table_cpu_va;
+    dwords = dst_size >> 2;
+    for (i = 0u; i < dwords; i++) {
+        dma_dw[i] = 0u;
+    }
+    amdgpu_hdp_flush(&adapter->adev, NULL);
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        goto out;
+    }
+
+    rc = smu_cmn_send_smc_msg_with_param(&adapter->smu,
+                                         SMU_MSG_TransferTableSmu2Dram,
+                                         table_id,
+                                         NULL);
+    if (rc != 0 ||
+        __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        goto out;
+    }
+
+    amdgpu_hdp_invalidate(&adapter->adev, NULL);
+    out_dw = (uint32_t *)dst;
+    for (i = 0u; i < dwords; i++) {
+        out_dw[i] = dma_dw[i];
+    }
+    rc = NAGI_PHX_OK;
+
+out:
+    nagi_phx_scope_leave(adapter);
+    gfxoff_unlock(adapter);
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        memset(dst, 0, dst_size);
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    if (rc != NAGI_PHX_OK) {
+        memset(dst, 0, dst_size);
+    }
+    return rc;
+}
+
+int nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out)
+{
+    DpmClocks_t raw;
+    uint32_t n_df;
+    uint32_t n_soc;
+    uint32_t i;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || !out) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    rc = smu_transfer_table_to_dram(adapter,
+                                    (uint32_t)TABLE_DPMCLOCKS,
+                                    &raw,
+                                    sizeof(raw),
+                                    "nagi_phx_smu_read_dpm_clocks");
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    out->min_gfxclk_mhz = raw.MinGfxClk;
+    out->max_gfxclk_mhz = raw.MaxGfxClk;
+    n_df = (raw.NumDfPstatesEnabled <= NAGI_PHX_SMU_MAX_DF_PSTATES)
+               ? (uint32_t)raw.NumDfPstatesEnabled
+               : NAGI_PHX_SMU_MAX_DF_PSTATES;
+    out->num_df_pstates = n_df;
+    for (i = 0u; i < n_df; i++) {
+        out->fclk_mhz[i] = raw.DfPstateTable[i].FClk;
+        out->memclk_mhz[i] = raw.DfPstateTable[i].MemClk;
+    }
+
+    n_soc = (raw.NumSocClkLevelsEnabled <= NUM_SOCCLK_DPM_LEVELS)
+                ? (uint32_t)raw.NumSocClkLevelsEnabled
+                : (uint32_t)NUM_SOCCLK_DPM_LEVELS;
+    out->num_socclk_levels = n_soc;
+    for (i = 0u; i < n_soc; i++) {
+        uint32_t f = raw.SocClocks[i];
+        if (i == 0u || f < out->socclk_min_mhz) {
+            out->socclk_min_mhz = f;
+        }
+        if (f > out->socclk_max_mhz) {
+            out->socclk_max_mhz = f;
+        }
+    }
+    return NAGI_PHX_OK;
+}
+
+int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
+{
+    SmuMetrics_t raw;
+    int rc;
+
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || !out) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    memset(out, 0, sizeof(*out));
+    rc = smu_transfer_table_to_dram(adapter,
+                                    (uint32_t)TABLE_SMU_METRICS,
+                                    &raw,
+                                    sizeof(raw),
+                                    "nagi_phx_smu_read_metrics");
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    out->gfxclk_mhz = raw.GfxclkFrequency;
+    out->avg_gfxclk_mhz = raw.AverageGfxclkFrequency;
+    out->avg_fclk_mhz = raw.AverageFclkFrequency;
+    out->socclk_mhz = raw.SocclkFrequency;
+    out->memclk_mhz = raw.MemclkFrequency;
+    out->gfx_activity_centi = raw.GfxActivity;
+    out->gfx_temp_centi_c = raw.GfxTemperature;
+    out->soc_temp_centi_c = raw.SocTemperature;
+    out->throttler_status = raw.ThrottlerStatus;
+    out->current_socket_power_mw = raw.CurrentSocketPower;
+    out->average_socket_power_mw = raw.AverageSocketPower;
+    out->stapm_opn_limit_w = raw.StapmOpnLimit;
+    out->stapm_current_limit_w = raw.StapmCurrentLimit;
+    out->infra_gfx_max_freq_mhz = raw.InfrastructureGfxMaxFreq;
+    out->infra_cpu_max_freq_mhz = raw.InfrastructureCpuMaxFreq;
+    out->skin_temp_centi_c = raw.SkinTemp;
+    out->apu_power_mw = raw.ApuPower;
+    out->metrics_counter = raw.MetricsCounter;
+    return NAGI_PHX_OK;
 }
 
 /* Request or clear the FULLSCREEN3D SMU workload profile via the imported Linux v7.3

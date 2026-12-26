@@ -85,6 +85,8 @@ extern "C" {
 #define BC250_PHX_UMA_PREF_LO_OFFSET   (240ULL * BC250_PHX_UMA_MIB_BYTES)
 #define BC250_PHX_UMA_PREF_MID_OFFSET  (512ULL * BC250_PHX_UMA_MIB_BYTES)
 #define BC250_PHX_UMA_PREF_HI_MARGIN   (64ULL * BC250_PHX_UMA_MIB_BYTES)
+#define BC250_PHX_UMA_STALE_TMR_MIN_VRAM     (1024ULL * BC250_PHX_UMA_MIB_BYTES) /* 1 GiB */
+#define BC250_PHX_UMA_STALE_TMR_TOP_RESERVED (128ULL * BC250_PHX_UMA_MIB_BYTES)  /* 128 MiB */
 #define BC250_PHX_UMA_MAX_EXTRA_RANGES (NAGI_PHX_MAX_RESERVED + 2u)
 
 /* Non-zero, non-all-ones, mutually distinct 64-bit canary patterns. */
@@ -1017,6 +1019,142 @@ Bc250PhxUmaEvaluateVerdict(const BC250_PHX_UMA_GEOMETRY *Geo,
         OutVerdict->CpuVisibleVramBytes = effBar0Len;
     }
     return BC250_PHX_UMA_OK;
+}
+
+/* Detect the hot-swap stale top-64-MiB PSP TMR signature:
+ *   - Valid geometry >= 1 GiB with room above BAR0 + 128 MiB top reservation
+ *   - Initial plan reserved < 128 MiB and placed OffsetHi inside the top 128 MiB
+ *   - BAR0 alias and OffsetMid both passed cleanly (c2g=1, g2c=1)
+ *   - OffsetHi UC map succeeded, both SDMA directions failed, and CPU readback returned 0xFFFFFFFFFFFFFFFFULL */
+BC250_PHX_UMA_INLINE int
+Bc250PhxUmaMatchesStaleTmrSignature(const BC250_PHX_UMA_GEOMETRY *Geo,
+                                    const BC250_PHX_UMA_PROBE_PLAN *Plan,
+                                    const BC250_PHX_UMA_PROBE_RESULTS *Results)
+{
+    uint64_t staleTmrFloor;
+
+    if (Geo == 0 || Plan == 0 || Results == 0) {
+        return 0;
+    }
+    if (!Bc250PhxUmaGeoSelfValid(Geo) || Plan->Valid != 1u || Plan->RequiresAboveBar0Probe != 1u) {
+        return 0;
+    }
+    if (Plan->VramPhysical != Geo->VramPhysical ||
+        Plan->VramLength != Geo->VramLength ||
+        Plan->VramMcBase != Geo->VramMcBase ||
+        Plan->Bar0Physical != Geo->Bar0Physical ||
+        Plan->Bar0Length != Geo->Bar0Length)
+    {
+        return 0;
+    }
+    if (Geo->VramLength < BC250_PHX_UMA_STALE_TMR_MIN_VRAM ||
+        Geo->VramLength <= BC250_PHX_UMA_STALE_TMR_TOP_RESERVED ||
+        Plan->RecommendedVramTopReserved >= BC250_PHX_UMA_STALE_TMR_TOP_RESERVED)
+    {
+        return 0;
+    }
+    staleTmrFloor = Geo->VramLength - BC250_PHX_UMA_STALE_TMR_TOP_RESERVED;
+    if (staleTmrFloor <= Geo->Bar0Length ||
+        (staleTmrFloor - Geo->Bar0Length) < (2ULL * BC250_PHX_UMA_PAGE_BYTES))
+    {
+        return 0;
+    }
+    if (Plan->OffsetHi < staleTmrFloor || Plan->OffsetHi >= Geo->VramLength) {
+        return 0;
+    }
+    if (Results->AliasMapOk != 1u || Results->AliasReadback != Plan->CanaryAlias) {
+        return 0;
+    }
+    if (Results->MidUcMapOk != 1u ||
+        Results->MidCpuToGpuOk != 1u ||
+        Results->MidGpuToCpuOk != 1u ||
+        Results->MidCpuToGpuReadback != Plan->CanaryCpuToGpu ||
+        Results->MidGpuToCpuReadback != Plan->CanaryGpuToCpu)
+    {
+        return 0;
+    }
+    if (Results->HiUcMapOk != 1u ||
+        Results->HiCpuToGpuOk != 0u ||
+        Results->HiGpuToCpuOk != 0u ||
+        Results->HiGpuToCpuReadback != 0xFFFFFFFFFFFFFFFFULL)
+    {
+        return 0;
+    }
+    return 1;
+}
+
+/* Re-plan Stage 2 probe pages with a 128 MiB top-of-VRAM reservation so OffsetHi
+ * and all subsequent VidMm allocations stay strictly below a stale top-64-MiB PSP TMR. */
+BC250_PHX_UMA_INLINE int
+Bc250PhxUmaPlanStaleTmrRetry(const BC250_PHX_UMA_GEOMETRY *Geo,
+                             const NagiPhxRange *ReservedRanges,
+                             uint32_t ReservedCount,
+                             BC250_PHX_UMA_PROBE_PLAN *OutRetryPlan)
+{
+    NagiPhxRange combined[BC250_PHX_UMA_MAX_EXTRA_RANGES];
+    uint32_t i;
+
+    if (Geo == 0 || OutRetryPlan == 0) {
+        return BC250_PHX_UMA_ERR_NULL;
+    }
+    if (ReservedCount > 0u && ReservedRanges == 0) {
+        return BC250_PHX_UMA_ERR_NULL;
+    }
+    if (ReservedCount > NAGI_PHX_MAX_RESERVED) {
+        return BC250_PHX_UMA_ERR_RESERVED_INVALID;
+    }
+    if (Bc250PhxUmaPtrRangesOverlap(Geo, sizeof(*Geo), OutRetryPlan, sizeof(*OutRetryPlan)) ||
+        (ReservedCount > 0u &&
+         Bc250PhxUmaPtrRangesOverlap(ReservedRanges, (size_t)ReservedCount * sizeof(NagiPhxRange),
+                                     OutRetryPlan, sizeof(*OutRetryPlan))))
+    {
+        return BC250_PHX_UMA_ERR_INVALID;
+    }
+
+    Bc250PhxUmaZeroBytes(OutRetryPlan, sizeof(*OutRetryPlan));
+
+    if (!Bc250PhxUmaGeoSelfValid(Geo) ||
+        Geo->VramLength < BC250_PHX_UMA_STALE_TMR_MIN_VRAM ||
+        Geo->VramLength <= BC250_PHX_UMA_STALE_TMR_TOP_RESERVED)
+    {
+        return BC250_PHX_UMA_ERR_INVALID;
+    }
+
+    for (i = 0u; i < ReservedCount; ++i) {
+        combined[i] = ReservedRanges[i];
+    }
+    combined[ReservedCount].start = Geo->VramMcBase + (Geo->VramLength - BC250_PHX_UMA_STALE_TMR_TOP_RESERVED);
+    combined[ReservedCount].size = BC250_PHX_UMA_STALE_TMR_TOP_RESERVED;
+
+    return Bc250PhxUmaPlanProbePagesCore(Geo,
+                                         combined,
+                                         ReservedCount + 1u,
+                                         BC250_PHX_UMA_MAX_EXTRA_RANGES,
+                                         OutRetryPlan);
+}
+
+/* Compute the effective WDDM VramTopReserved for a chosen CPU-visible WindowBytes <= TotalVramBytes
+ * so that [WindowBytes - result, WindowBytes) ALWAYS stays strictly clear of the top UmaTopReserved
+ * region [TotalVramBytes - UmaTopReserved, TotalVramBytes), even when 44-bit DMA clipping trims
+ * WindowBytes into (TotalVramBytes - UmaTopReserved, TotalVramBytes). */
+BC250_PHX_UMA_INLINE uint64_t
+Bc250PhxUmaComputeWindowTopReserved(uint64_t TotalVramBytes,
+                                    uint64_t UmaTopReserved,
+                                    uint64_t WindowBytes,
+                                    uint64_t MinTopReserved)
+{
+    uint64_t usableFloor = (TotalVramBytes > UmaTopReserved)
+                               ? (TotalVramBytes - UmaTopReserved)
+                               : 0ULL;
+    uint64_t topRes = MinTopReserved;
+
+    if (WindowBytes > usableFloor) {
+        uint64_t needed = WindowBytes - usableFloor;
+        if (needed > topRes) {
+            topRes = needed;
+        }
+    }
+    return topRes;
 }
 
 #if defined(__cplusplus)

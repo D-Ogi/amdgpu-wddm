@@ -96,3 +96,44 @@ void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG Vbio
     ZwClose(key);
     GuardLog("hwinfo: %S bios %S memory %llu", adapter, bios ? bios : L"(none)", qwMemorySize);
 }
+
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
+                               PCWSTR AdapterString,
+                               PCWSTR ChipType,
+                               PCWSTR BiosString)
+{
+    HANDLE key;
+    NTSTATUS status;
+    UNICODE_STRING valueName;
+    ULONG memorySize;
+    ULONGLONG qwMemorySize;
+    SIZE_T i;
+
+    if (!Device) return;
+    for (i = 0; i < RTL_NUMBER_OF(Device->VbiosPartNumber); i++) Device->VbiosPartNumber[i] = L'\0';
+    if (!Device->PhysicalDeviceObject || !AdapterString || !ChipType || !BiosString) return;
+
+    status = IoOpenDeviceRegistryKey(Device->PhysicalDeviceObject,
+        PLUGPLAY_REGKEY_DRIVER, KEY_SET_VALUE, &key);
+    if (!NT_SUCCESS(status)) {
+        GuardLog("hwinfo: open driver key 0x%08X", (ULONG)status);
+        return;
+    }
+
+    (void)WriteString(key, L"HardwareInformation.AdapterString", AdapterString);
+    (void)WriteString(key, L"HardwareInformation.ChipType", ChipType);
+    (void)WriteString(key, L"HardwareInformation.DacType", L"Internal");
+    (void)WriteString(key, L"HardwareInformation.BiosString", BiosString);
+
+    qwMemorySize = Device->VramLength;
+    memorySize = qwMemorySize > MAXULONG ? MAXULONG : (ULONG)qwMemorySize;
+    RtlInitUnicodeString(&valueName, L"HardwareInformation.MemorySize");
+    (void)ZwSetValueKey(key, &valueName, 0, REG_DWORD, &memorySize, sizeof(memorySize));
+    RtlInitUnicodeString(&valueName, L"HardwareInformation.qwMemorySize");
+    (void)ZwSetValueKey(key, &valueName, 0, REG_QWORD, &qwMemorySize, sizeof(qwMemorySize));
+
+    ZwClose(key);
+    GuardLog("hwinfo: %S chip %S bios %S memory %llu", AdapterString, ChipType, BiosString, qwMemorySize);
+}
+#endif

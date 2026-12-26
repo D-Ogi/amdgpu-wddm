@@ -621,6 +621,42 @@ typedef struct NagiPhxSmuClocks {
     uint64_t dpm_enabled_mask;
 } NagiPhxSmuClocks;
 
+/* Read-only SMU 13.0.4 DPM clocks table snapshot (TABLE_DPMCLOCKS = 4, PASSIVE_LEVEL). */
+#define NAGI_PHX_SMU_MAX_DF_PSTATES 4u
+
+typedef struct NagiPhxSmuDpmClocks {
+    uint32_t min_gfxclk_mhz;
+    uint32_t max_gfxclk_mhz;
+    uint32_t fclk_mhz[NAGI_PHX_SMU_MAX_DF_PSTATES];
+    uint32_t memclk_mhz[NAGI_PHX_SMU_MAX_DF_PSTATES];
+    uint32_t num_df_pstates;
+    uint32_t num_socclk_levels;
+    uint32_t socclk_min_mhz;
+    uint32_t socclk_max_mhz;
+} NagiPhxSmuDpmClocks;
+
+/* Read-only SMU 13.0.4 live metrics table snapshot (TABLE_SMU_METRICS = 7, PASSIVE_LEVEL). */
+typedef struct NagiPhxSmuMetrics {
+    uint16_t gfxclk_mhz;
+    uint16_t avg_gfxclk_mhz;
+    uint16_t avg_fclk_mhz;
+    uint16_t socclk_mhz;
+    uint16_t memclk_mhz;
+    uint16_t gfx_activity_centi;
+    uint16_t gfx_temp_centi_c;
+    uint16_t soc_temp_centi_c;
+    uint16_t throttler_status;
+    uint16_t current_socket_power_mw;
+    uint16_t average_socket_power_mw;
+    uint16_t stapm_opn_limit_w;
+    uint16_t stapm_current_limit_w;
+    uint16_t infra_gfx_max_freq_mhz;
+    uint16_t infra_cpu_max_freq_mhz;
+    uint16_t skin_temp_centi_c;
+    uint32_t apu_power_mw;
+    uint32_t metrics_counter;
+} NagiPhxSmuMetrics;
+
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
 int    nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg);
 int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
@@ -629,6 +665,8 @@ int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
                                     uint32_t *out_mec_feat);
 int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
+int    nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out);
+int    nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out);
 int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);

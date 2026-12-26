@@ -1382,6 +1382,12 @@ void nagi_phx_adapter_destroy(NagiPhxAdapter *adapter)
     amdgpu_gfx_cleaner_shader_sw_fini(&adapter->adev);
     amdgpu_gfx_mqd_sw_fini(&adapter->adev, 0);
     amdgpu_mes_fini(&adapter->adev);
+    if (adapter->smu_table_bo) {
+        amdgpu_bo_free_kernel(&adapter->smu_table_bo,
+                              &adapter->smu_table_mc_addr,
+                              &adapter->smu_table_cpu_va);
+    }
+    adapter->smu_table_addr_programmed = false;
     /* Release any remaining tracked DMA BOs and writeback BO (respecting WB quarantine!). */
     amdgpu_irq_fini_sw(&adapter->adev);
     amdgpu_bo_fini(&adapter->adev);

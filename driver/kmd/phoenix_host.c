@@ -1558,6 +1558,14 @@ PhoenixHostAllocVramBo(_Inout_ PHOENIX_KMD_STATE *State,
     {
         usableVram = State->Bar0Len;
     }
+    /* Once WDDM is live, VidMm owns [DisplayReservationEnd, VramLength - VramTopReserved);
+     * never allow a post-start kernel VRAM allocation to intrude past DisplayReservationEnd. */
+    if (State->LiveWddmActive &&
+        State->Device != NULL &&
+        State->Device->DisplayReservationEnd < usableVram)
+    {
+        usableVram = State->Device->DisplayReservationEnd;
+    }
 
     for (attempt = 0u; attempt < PHOENIX_HOST_VRAM_RETRIES; attempt++) {
         PHOENIX_BO_HANDLE *hdr;

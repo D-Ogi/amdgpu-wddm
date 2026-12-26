@@ -117,6 +117,7 @@ typedef struct _PHOENIX_KMD_STATE {
     BOOLEAN LiveWddmActive;
     BOOLEAN TdrResetPendingRestart;
     BOOLEAN SmuWorkload3dActive;
+    BOOLEAN SmuTableReady;
     BOOLEAN SmuSampleRundownActive;
     EX_RUNDOWN_REF SmuSampleRundown;
     volatile LONG StablePowerActive;
@@ -131,6 +132,19 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG SmuPeakFclkMhz;
     ULONG SmuMinGfxclkMhz;
     ULONG SmuMinFclkMhz;
+    ULONG SmuMetricsSampleCount;
+    ULONG SmuThrottlerOrMask;
+    ULONG SmuLastThrottlerMask;
+    ULONG SmuPeakSocketPowerMw;
+    ULONG SmuPeakApuPowerMw;
+    ULONG SmuMinStapmLimitW;
+    ULONG SmuLastStapmLimitW;
+    ULONG SmuStapmOpnLimitW;
+    ULONG SmuPeakGfxTempCentiC;
+    ULONG SmuLastGfxTempCentiC;
+    ULONG SmuPeakGfxActivityCenti;
+    ULONG SmuLastInfraGfxMaxMhz;
+    ULONG SmuMinInfraGfxMaxMhz;
     ULONGLONG AdapterId;
     ULONG SmuioSeg1Dw;
     ULONG FlushInvEng;

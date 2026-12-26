@@ -68,12 +68,18 @@
 
 /* SMU 13.0.4 PPSMC message IDs. */
 #define PPSMC_MSG_PREPARE_MP1_UNLOAD    0x0Cu
+#define PPSMC_MSG_SET_DRIVER_DRAM_HI    0x0Du
+#define PPSMC_MSG_SET_DRIVER_DRAM_LO    0x0Eu
+#define PPSMC_MSG_TRANSFER_SMU2DRAM     0x0Fu
 #define PPSMC_MSG_GET_ENABLED_FEATURES  0x12u
 #define PPSMC_MSG_ENABLE_GFX_IMU        0x16u
 #define PPSMC_MSG_GET_GFXCLK_FREQ       0x17u
 #define PPSMC_MSG_GET_FCLK_FREQ         0x18u
 #define PPSMC_MSG_ALLOW_GFXOFF          0x19u
 #define PPSMC_MSG_DISALLOW_GFXOFF       0x1Au
+
+#define SMU_TABLE_ID_DPMCLOCKS          4u
+#define SMU_TABLE_ID_SMU_METRICS        7u
 
 /* PSP GFX command IDs & firmware types (C1: exact psp_gfx_if.h enum IDs!). */
 #define PSP_CMD_SETUP_TMR               0x05u
@@ -230,6 +236,18 @@ typedef struct M5Host {
     uint32_t  smu_mock_gfxclk_mhz;
     uint32_t  smu_mock_fclk_mhz;
     uint64_t  smu_mock_dpm_mask;
+    uint64_t  smu_driver_dram_addr;
+    uint32_t  smu_set_dram_hi_count;
+    uint32_t  smu_set_dram_lo_count;
+    uint32_t  smu_transfer_s2d_count;
+    uint32_t  smu_last_transfer_table;
+    uint16_t  smu_mock_throttler_status;
+    uint16_t  smu_mock_sock_power_mw;
+    uint16_t  smu_mock_stapm_opn_w;
+    uint16_t  smu_mock_stapm_cur_w;
+    uint32_t  smu_mock_apu_power_mw;
+    uint16_t  smu_mock_gfx_temp_centi;
+    uint16_t  smu_mock_infra_gfx_max_mhz;
 
     /* PSP KM ring mock state. */
     uint64_t  psp_ring_mc;
@@ -969,6 +987,55 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
                 h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] =
                     (arg0 == 0u) ? (uint32_t)(h->smu_mock_dpm_mask & 0xFFFFFFFFULL)
                                  : (uint32_t)(h->smu_mock_dpm_mask >> 32);
+            } else if (val == PPSMC_MSG_SET_DRIVER_DRAM_HI) {
+                h->smu_driver_dram_addr = (h->smu_driver_dram_addr & 0xFFFFFFFFULL) | ((uint64_t)arg0 << 32);
+                h->smu_set_dram_hi_count++;
+            } else if (val == PPSMC_MSG_SET_DRIVER_DRAM_LO) {
+                h->smu_driver_dram_addr = (h->smu_driver_dram_addr & 0xFFFFFFFF00000000ULL) | (uint64_t)arg0;
+                h->smu_set_dram_lo_count++;
+            } else if (val == PPSMC_MSG_TRANSFER_SMU2DRAM) {
+                uint8_t *dst = dma_mc_to_cpu(h, h->smu_driver_dram_addr, 304u);
+                h->smu_transfer_s2d_count++;
+                h->smu_last_transfer_table = arg0;
+                if (dst && arg0 == SMU_TABLE_ID_DPMCLOCKS) {
+                    /* Exact DpmClocks_t layout (smu13_driver_if_v13_0_4.h, 304 bytes):
+                     * SocClocks[0..7] @ 96, DfPstateTable[0..3] @ 224 (16 B each: FClk, MemClk, ...),
+                     * NumSocClkLevelsEnabled @ 290, NumDfPstatesEnabled @ 292,
+                     * MinGfxClk @ 296, MaxGfxClk @ 300. */
+                    memset(dst, 0, 304u);
+                    wr32_le(dst + 96u,  400u);
+                    wr32_le(dst + 100u, 800u);
+                    wr32_le(dst + 104u, 1200u);
+                    wr32_le(dst + 224u + 0u,  1800u); wr32_le(dst + 224u + 4u,  3200u);
+                    wr32_le(dst + 240u + 0u,  1200u); wr32_le(dst + 240u + 4u,  2400u);
+                    wr32_le(dst + 256u + 0u,  800u);  wr32_le(dst + 256u + 4u,  1600u);
+                    wr32_le(dst + 272u + 0u,  400u);  wr32_le(dst + 272u + 4u,  800u);
+                    dst[290] = 3u; /* NumSocClkLevelsEnabled */
+                    dst[292] = 4u; /* NumDfPstatesEnabled */
+                    wr32_le(dst + 296u, 800u);  /* MinGfxClk */
+                    wr32_le(dst + 300u, 2700u); /* MaxGfxClk */
+                } else if (dst && arg0 == SMU_TABLE_ID_SMU_METRICS) {
+                    /* Exact SmuMetrics_t layout (smu13_driver_if_v13_0_4.h, 160 bytes):
+                     * GfxclkFrequency @ 0, SocclkFrequency @ 2, MemclkFrequency @ 8, GfxActivity @ 12,
+                     * GfxTemperature @ 80, SocTemperature @ 82, ThrottlerStatus @ 84,
+                     * CurrentSocketPower @ 86, StapmOpnLimit @ 88, StapmCurrentLimit @ 90,
+                     * ApuPower @ 92, InfrastructureCpuMaxFreq @ 108, InfrastructureGfxMaxFreq @ 110,
+                     * SkinTemp @ 112, AverageGfxclkFrequency @ 120, AverageFclkFrequency @ 122,
+                     * AverageSocketPower @ 136, MetricsCounter @ 156. */
+                    memset(dst, 0, 160u);
+                    wr32_le(dst + 0u,   (uint32_t)2449u | ((uint32_t)1200u << 16));
+                    wr32_le(dst + 8u,   (uint32_t)3200u);
+                    wr32_le(dst + 12u,  (uint32_t)9850u);
+                    wr32_le(dst + 80u,  (uint32_t)h->smu_mock_gfx_temp_centi | ((uint32_t)6800u << 16));
+                    wr32_le(dst + 84u,  (uint32_t)h->smu_mock_throttler_status | ((uint32_t)h->smu_mock_sock_power_mw << 16));
+                    wr32_le(dst + 88u,  (uint32_t)h->smu_mock_stapm_opn_w | ((uint32_t)h->smu_mock_stapm_cur_w << 16));
+                    wr32_le(dst + 92u,  h->smu_mock_apu_power_mw);
+                    wr32_le(dst + 108u, (uint32_t)5100u | ((uint32_t)h->smu_mock_infra_gfx_max_mhz << 16));
+                    wr32_le(dst + 112u, (uint32_t)4100u);
+                    wr32_le(dst + 120u, (uint32_t)2430u | ((uint32_t)1800u << 16));
+                    wr32_le(dst + 136u, (uint32_t)29500u);
+                    wr32_le(dst + 156u, 1000u);
+                }
             }
             h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 1u;    /* SMU_RESP_OK */
         }
@@ -4059,6 +4126,97 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
                    "W2_SMU_WORKLOAD_3D_NULL_REJECTED");
         }
 
+        /* Wave 3b: read-only SMU 13.0.4 TABLE_DPMCLOCKS (4) & TABLE_SMU_METRICS (7) telemetry. */
+        {
+            NagiPhxSmuDpmClocks dpm;
+            NagiPhxSmuMetrics met;
+
+            h->smu_mock_throttler_status = 0x0005u; /* SPL + SPPT */
+            h->smu_mock_sock_power_mw = 30150u;
+            h->smu_mock_stapm_opn_w = 30u;
+            h->smu_mock_stapm_cur_w = 25u;
+            h->smu_mock_apu_power_mw = 28900u;
+            h->smu_mock_gfx_temp_centi = 7425u;
+            h->smu_mock_infra_gfx_max_mhz = 2700u;
+
+            /* First reject SetDriverDramAddrHigh -> fails soft, does NOT latch addr programmed. */
+            h->smu_reject_msg = PPSMC_MSG_SET_DRIVER_DRAM_HI;
+            EXPECT(nagi_phx_smu_read_dpm_clocks(a, &dpm) != NAGI_PHX_OK &&
+                   dpm.max_gfxclk_mhz == 0u &&
+                   h->trap_calls == 0u,
+                   "W3B_SMU_DPMCLOCKS_ADDR_HI_REJECT_FAIL_SOFT");
+            h->smu_reject_msg = 0u;
+
+            /* First valid transfer programs SetDriverDramAddrHigh/Low once, flushes HDP before
+             * TransferTableSmu2Dram, and decodes DpmClocks_t. */
+            {
+                NagiPhxStatus st_before, st_after;
+                memset(&st_before, 0, sizeof(st_before));
+                memset(&st_after, 0, sizeof(st_after));
+                (void)nagi_phx_get_status(a, &st_before);
+                EXPECT(nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_OK &&
+                       nagi_phx_get_status(a, &st_after) == NAGI_PHX_OK &&
+                       st_after.hdp_direct_flushes == st_before.hdp_direct_flushes + 1u &&
+                       dpm.min_gfxclk_mhz == 800u &&
+                       dpm.max_gfxclk_mhz == 2700u &&
+                       dpm.num_df_pstates == 4u &&
+                       dpm.fclk_mhz[0] == 1800u && dpm.fclk_mhz[1] == 1200u &&
+                       dpm.fclk_mhz[2] == 800u  && dpm.fclk_mhz[3] == 400u &&
+                       dpm.memclk_mhz[0] == 3200u &&
+                       dpm.num_socclk_levels == 3u &&
+                       dpm.socclk_min_mhz == 400u && dpm.socclk_max_mhz == 1200u &&
+                       h->smu_set_dram_hi_count == 1u &&
+                       h->smu_set_dram_lo_count == 1u &&
+                       h->smu_transfer_s2d_count == 1u &&
+                       h->smu_last_transfer_table == SMU_TABLE_ID_DPMCLOCKS &&
+                       h->trap_calls == 0u,
+                       "W3B_SMU_READ_DPMCLOCKS_EXACT");
+            }
+
+            /* Subsequent TABLE_SMU_METRICS transfer reuses programmed addr (0 extra addr RPCs). */
+            EXPECT(nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_OK &&
+                   met.gfxclk_mhz == 2449u &&
+                   met.avg_gfxclk_mhz == 2430u &&
+                   met.avg_fclk_mhz == 1800u &&
+                   met.socclk_mhz == 1200u &&
+                   met.memclk_mhz == 3200u &&
+                   met.gfx_activity_centi == 9850u &&
+                   met.gfx_temp_centi_c == 7425u &&
+                   met.soc_temp_centi_c == 6800u &&
+                   met.throttler_status == 0x0005u &&
+                   met.current_socket_power_mw == 30150u &&
+                   met.average_socket_power_mw == 29500u &&
+                   met.stapm_opn_limit_w == 30u &&
+                   met.stapm_current_limit_w == 25u &&
+                   met.apu_power_mw == 28900u &&
+                   met.infra_gfx_max_freq_mhz == 2700u &&
+                   met.infra_cpu_max_freq_mhz == 5100u &&
+                   met.skin_temp_centi_c == 4100u &&
+                   met.metrics_counter == 1000u &&
+                   h->smu_set_dram_hi_count == 1u &&
+                   h->smu_set_dram_lo_count == 1u &&
+                   h->smu_transfer_s2d_count == 2u &&
+                   h->smu_last_transfer_table == SMU_TABLE_ID_SMU_METRICS &&
+                   h->trap_calls == 0u,
+                   "W3B_SMU_READ_METRICS_EXACT_REUSES_ADDR");
+
+            /* TransferTableSmu2Dram failure fails soft and zeroes output. */
+            h->smu_reject_msg = PPSMC_MSG_TRANSFER_SMU2DRAM;
+            EXPECT(nagi_phx_smu_read_metrics(a, &met) != NAGI_PHX_OK &&
+                   met.throttler_status == 0u &&
+                   met.current_socket_power_mw == 0u &&
+                   h->trap_calls == 0u,
+                   "W3B_SMU_READ_METRICS_TRANSFER_REJECT_FAIL_SOFT");
+            h->smu_reject_msg = 0u;
+
+            /* NULL argument guards. */
+            EXPECT(nagi_phx_smu_read_dpm_clocks(a, NULL) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_dpm_clocks(NULL, &dpm) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_metrics(a, NULL) == NAGI_PHX_ERR_INVALID &&
+                   nagi_phx_smu_read_metrics(NULL, &met) == NAGI_PHX_ERR_INVALID,
+                   "W3B_SMU_TABLES_NULL_REJECTED");
+        }
+
         /* Invalid parameter & IRQL guard. */
         EXPECT(nagi_phx_smu_read_clocks(a, NULL) == NAGI_PHX_ERR_INVALID &&
                nagi_phx_smu_read_clocks(NULL, &clk) == NAGI_PHX_ERR_INVALID,
@@ -4068,6 +4226,13 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
                "W1_SMU_READ_CLOCKS_DISPATCH_REJECTED");
         EXPECT(nagi_phx_smu_read_clocks_fast(a, &clk) == NAGI_PHX_ERR_IRQL,
                "W2_SMU_READ_CLOCKS_FAST_DISPATCH_REJECTED");
+        {
+            NagiPhxSmuDpmClocks dpm;
+            NagiPhxSmuMetrics met;
+            EXPECT(nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_ERR_IRQL &&
+                   nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_ERR_IRQL,
+                   "W3B_SMU_TABLES_DISPATCH_REJECTED");
+        }
         EXPECT(nagi_phx_smu_set_workload_3d(a, true) == NAGI_PHX_ERR_IRQL,
                "W2_SMU_WORKLOAD_3D_DISPATCH_REJECTED");
         h->irql = NAGI_PHX_IRQL_PASSIVE;
@@ -4076,15 +4241,34 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
 
     EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "W1_STOP_OK");
 
-    /* Stopped adapter rejects SMU clock reads and workload_3d with zero MMIO. */
+    /* Stopped adapter rejects SMU clock/table reads and workload_3d with zero MMIO. */
     {
         NagiPhxSmuClocks clk;
+        NagiPhxSmuDpmClocks dpm;
+        NagiPhxSmuMetrics met;
         uint32_t r0 = h->mmio_reads, w0 = h->mmio_writes;
         EXPECT(nagi_phx_smu_read_clocks(a, &clk) == NAGI_PHX_ERR_NOT_READY &&
                nagi_phx_smu_read_clocks_fast(a, &clk) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_smu_read_dpm_clocks(a, &dpm) == NAGI_PHX_ERR_NOT_READY &&
+               nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_ERR_NOT_READY &&
                nagi_phx_smu_set_workload_3d(a, true) == NAGI_PHX_ERR_NOT_READY &&
                h->mmio_reads == r0 && h->mmio_writes == w0 && clk.valid_mask == 0u,
                "W1_SMU_READ_CLOCKS_STOPPED_ZERO_MMIO");
+    }
+
+    /* Restart after stop re-programs SetDriverDramAddrHigh/Low cleanly without allocating a second BO. */
+    {
+        NagiPhxSmuMetrics met;
+        uint32_t hi_before = h->smu_set_dram_hi_count;
+        uint32_t lo_before = h->smu_set_dram_lo_count;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "W3B_RESTART_OK");
+        EXPECT(nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_OK &&
+               h->smu_set_dram_hi_count == hi_before + 1u &&
+               h->smu_set_dram_lo_count == lo_before + 1u &&
+               met.throttler_status == 0x0005u &&
+               h->trap_calls == 0u,
+               "W3B_SMU_RESTART_REPROGRAMS_DRAM_ADDR");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK, "W3B_RESTART_STOP_OK");
     }
 
     nagi_phx_adapter_destroy(a);

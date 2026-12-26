@@ -320,6 +320,10 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
             status = STATUS_REQUEST_ABORTED;
             goto failed;
         }
+        HardwareInfoWriteExplicit(device,
+                                  L"AMD Radeon Graphics",
+                                  L"AMD Radeon Graphics (GC 11.0.1)",
+                                  L"Nagi (amdgpu-wddm)");
         (void)KeQueryPerformanceCounter(&qpcFreq);
         device->DcnQpcFrequency = qpcFreq.QuadPart;
         device->DisplayBackend = Bc250DisplayBackendSelectForProfile(

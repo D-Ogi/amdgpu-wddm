@@ -80,6 +80,8 @@ typedef struct _PHOENIX_START_SCRATCH {
     NagiPhxAcquireJournal       Journal;
     NagiPhxGfxConfig            GfxCfg;
     NagiPhxSmuClocks            SmuClocks;
+    NagiPhxSmuDpmClocks         SmuDpmClocks;
+    NagiPhxSmuMetrics           SmuMetrics;
     BC250_PHX_CAPS_HOST_INFO    CapsHost;
 } PHOENIX_START_SCRATCH;
 
@@ -1756,6 +1758,79 @@ static NTSTATUS PhoenixRunUmaAboveBar0AndVerdict(_Inout_ PHOENIX_KMD_STATE *Stat
                      Scratch->Results.HiCpuToGpuReadback,
                      Scratch->Results.HiGpuToCpuReadback);
         }
+
+        /* Hot-swap stale top-64-MiB PSP TMR recovery: if OffsetMid passed cleanly and
+         * OffsetHi hit the fenced PSP TMR signature (c2g=0, g2c=0, CPU rb=0xFFFFFFFFFFFFFFFF)
+         * on >= 1 GiB UMA, retry strictly below a 128 MiB top reservation so VidMm never
+         * touches Stock AMD's stale PSP TMR while preserving full ~2.4+ GiB 3-seg VRAM. */
+        if (Bc250PhxUmaMatchesStaleTmrSignature(&Scratch->Geo, &Scratch->Plan, &Scratch->Results)) {
+            BC250_PHX_UMA_PROBE_PLAN retryPlan;
+            int retryPlanRc;
+
+            RtlZeroMemory(&retryPlan, sizeof(retryPlan));
+            retryPlanRc = Bc250PhxUmaPlanStaleTmrRetry(&Scratch->Geo,
+                                                       Scratch->ProbeReserved,
+                                                       Scratch->ProbeReservedCount,
+                                                       &retryPlan);
+            if (retryPlanRc == BC250_PHX_UMA_OK &&
+                retryPlan.RequiresAboveBar0Probe != 0u &&
+                retryPlan.OffsetLo == Scratch->Plan.OffsetLo)
+            {
+                BC250_PHX_UMA_PROBE_RESULTS retryRes = Scratch->Results;
+
+                if (retryPlan.OffsetMid != Scratch->Plan.OffsetMid) {
+                    PhoenixProbeCarveoutPageSdma(
+                        State,
+                        Scratch->Geo.VramPhysical + retryPlan.OffsetMid,
+                        Scratch->Geo.VramMcBase + retryPlan.OffsetMid,
+                        retryPlan.CanaryCpuToGpu,
+                        retryPlan.CanaryGpuToCpu,
+                        &retryRes.MidUcMapOk,
+                        &retryRes.MidWcMapOk,
+                        &retryRes.MidCpuToGpuOk,
+                        &retryRes.MidCpuToGpuReadback,
+                        &retryRes.MidGpuToCpuOk,
+                        &retryRes.MidGpuToCpuReadback);
+                }
+
+                PhoenixProbeCarveoutPageSdma(
+                    State,
+                    Scratch->Geo.VramPhysical + retryPlan.OffsetHi,
+                    Scratch->Geo.VramMcBase + retryPlan.OffsetHi,
+                    retryPlan.CanaryCpuToGpu,
+                    retryPlan.CanaryGpuToCpu,
+                    &retryRes.HiUcMapOk,
+                    &retryRes.HiWcMapOk,
+                    &retryRes.HiCpuToGpuOk,
+                    &retryRes.HiCpuToGpuReadback,
+                    &retryRes.HiGpuToCpuOk,
+                    &retryRes.HiGpuToCpuReadback);
+
+                GuardLog("phx: uma stale-tmr retry off=0x%llX top_res=0x%llX uc=%u wc=%u c2g=%u g2c=%u",
+                         retryPlan.OffsetHi,
+                         retryPlan.RecommendedVramTopReserved,
+                         retryRes.HiUcMapOk, retryRes.HiWcMapOk,
+                         retryRes.HiCpuToGpuOk, retryRes.HiGpuToCpuOk);
+
+                if (retryRes.MidUcMapOk == 1u &&
+                    retryRes.MidCpuToGpuOk == 1u &&
+                    retryRes.MidGpuToCpuOk == 1u &&
+                    retryRes.HiUcMapOk == 1u &&
+                    retryRes.HiWcMapOk == 1u &&
+                    retryRes.HiCpuToGpuOk == 1u &&
+                    retryRes.HiGpuToCpuOk == 1u)
+                {
+                    Scratch->Plan = retryPlan;
+                    Scratch->Results = retryRes;
+                } else {
+                    GuardLog("phx: uma stale-tmr retry FAIL rb c2g=0x%llX g2c=0x%llX",
+                             retryRes.HiCpuToGpuReadback,
+                             retryRes.HiGpuToCpuReadback);
+                }
+            } else {
+                GuardLog("phx: uma stale-tmr retry plan refused rc=%d", retryPlanRc);
+            }
+        }
     }
 
     rc = Bc250PhxUmaEvaluateVerdict(&Scratch->Geo,
@@ -2002,16 +2077,22 @@ static void PhoenixQueryPciBdf(_In_ const BC250_DEVICE *Device,
 }
 
 static BOOLEAN PhoenixVerifyTablesReadback(_In_ const PHOENIX_START_SCRATCH *Scratch,
-                                             ULONGLONG WindowBytes)
+                                             ULONGLONG WindowBytes,
+                                             ULONGLONG TopReserved)
 {
     PHYSICAL_ADDRESS tblPa;
     PVOID tblVa;
+    ULONGLONG usableEnd;
     BOOLEAN tblOk = FALSE;
 
-    if (WindowBytes <= PHX_WDDM_VRAM_256M || WindowBytes < PHX_WDDM_TABLES_PROBE_BELOW) {
+    if (WindowBytes <= PHX_WDDM_VRAM_256M) {
         return TRUE;
     }
-    tblPa.QuadPart = (LONGLONG)(Scratch->Geo.VramPhysical + (WindowBytes - PHX_WDDM_TABLES_PROBE_BELOW));
+    if (TopReserved >= WindowBytes || (WindowBytes - TopReserved) < PHX_WDDM_TABLES_PROBE_BELOW) {
+        return FALSE;
+    }
+    usableEnd = WindowBytes - TopReserved;
+    tblPa.QuadPart = (LONGLONG)(Scratch->Geo.VramPhysical + (usableEnd - PHX_WDDM_TABLES_PROBE_BELOW));
     tblVa = MmMapIoSpaceEx(tblPa, PAGE_SIZE, PAGE_READWRITE | PAGE_NOCACHE);
     if (tblVa != NULL) {
         ULONGLONG sample = READ_REGISTER_ULONG64((volatile ULONG64 *)tblVa);
@@ -2021,6 +2102,47 @@ static BOOLEAN PhoenixVerifyTablesReadback(_In_ const PHOENIX_START_SCRATCH *Scr
         MmUnmapIoSpace(tblVa, PAGE_SIZE);
     }
     return tblOk;
+}
+
+static void PhoenixRecordSmuMetricsSample(_Inout_ PHOENIX_KMD_STATE *State,
+                                          _In_ const NagiPhxSmuMetrics *M)
+{
+    if (State == NULL || M == NULL) {
+        return;
+    }
+    State->SmuMetricsSampleCount++;
+    State->SmuThrottlerOrMask |= (ULONG)M->throttler_status;
+    State->SmuLastThrottlerMask = (ULONG)M->throttler_status;
+    if ((ULONG)M->current_socket_power_mw > State->SmuPeakSocketPowerMw) {
+        State->SmuPeakSocketPowerMw = (ULONG)M->current_socket_power_mw;
+    }
+    if (M->apu_power_mw > State->SmuPeakApuPowerMw) {
+        State->SmuPeakApuPowerMw = M->apu_power_mw;
+    }
+    if (M->stapm_opn_limit_w > 0u) {
+        State->SmuStapmOpnLimitW = (ULONG)M->stapm_opn_limit_w;
+    }
+    if (M->stapm_current_limit_w > 0u) {
+        State->SmuLastStapmLimitW = (ULONG)M->stapm_current_limit_w;
+        if (State->SmuMinStapmLimitW == 0u || (ULONG)M->stapm_current_limit_w < State->SmuMinStapmLimitW) {
+            State->SmuMinStapmLimitW = (ULONG)M->stapm_current_limit_w;
+        }
+    }
+    if ((ULONG)M->gfx_temp_centi_c > State->SmuPeakGfxTempCentiC) {
+        State->SmuPeakGfxTempCentiC = (ULONG)M->gfx_temp_centi_c;
+    }
+    State->SmuLastGfxTempCentiC = (ULONG)M->gfx_temp_centi_c;
+    if ((ULONG)M->gfx_activity_centi > State->SmuPeakGfxActivityCenti) {
+        State->SmuPeakGfxActivityCenti = (ULONG)M->gfx_activity_centi;
+    }
+    if (M->infra_gfx_max_freq_mhz > 0u) {
+        State->SmuLastInfraGfxMaxMhz = (ULONG)M->infra_gfx_max_freq_mhz;
+        if (State->SmuMinInfraGfxMaxMhz == 0u ||
+            (ULONG)M->infra_gfx_max_freq_mhz < State->SmuMinInfraGfxMaxMhz)
+        {
+            State->SmuMinInfraGfxMaxMhz = (ULONG)M->infra_gfx_max_freq_mhz;
+        }
+    }
 }
 
 static void PhoenixRecordSmuClockSample(_Inout_ PHOENIX_KMD_STATE *State,
@@ -2071,6 +2193,7 @@ void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEA
     const ULONGLONG intervalTicks = 20000000ULL; /* 2.0 s in 100 ns interrupt-time ticks */
     NagiPhxAdapter *adapter;
     NagiPhxSmuClocks clk;
+    NagiPhxSmuMetrics metrics;
 
     if (KeGetCurrentIrql() != PASSIVE_LEVEL || State == NULL) {
         return;
@@ -2087,6 +2210,12 @@ void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEA
         RtlZeroMemory(&clk, sizeof(clk));
         if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
             PhoenixRecordSmuClockSample(State, &clk, FALSE);
+        }
+        if (State->SmuTableReady) {
+            RtlZeroMemory(&metrics, sizeof(metrics));
+            if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
+                PhoenixRecordSmuMetricsSample(State, &metrics);
+            }
         }
         (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
         return;
@@ -2138,6 +2267,12 @@ void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEA
     if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
         PhoenixRecordSmuClockSample(State, &clk, FALSE);
     }
+    if (State->SmuTableReady) {
+        RtlZeroMemory(&metrics, sizeof(metrics));
+        if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
+            PhoenixRecordSmuMetricsSample(State, &metrics);
+        }
+    }
     (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
     (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
     ExReleaseRundownProtection(&State->SmuSampleRundown);
@@ -2148,6 +2283,7 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
                                            _Inout_ PHOENIX_START_SCRATCH *Scratch)
 {
     ULONGLONG wddmVramLen;
+    ULONGLONG wddmTopRes;
     ULONGLONG max44Len;
     ULONGLONG gopEnd;
     ULONGLONG kernelEndAligned;
@@ -2201,28 +2337,56 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         }
     }
 
+    wddmTopRes = Bc250PhxUmaComputeWindowTopReserved(Scratch->Geo.VramLength,
+                                                     State->UmaTopReserved,
+                                                     wddmVramLen,
+                                                     PHX_WDDM_VRAM_TOP_RESERVED);
+
     /* One-shot non-destructive CPU readback check at planned upper TABLES region, with
      * tiered fallback (full carve-out -> 512 MiB -> 256 MiB) if readback ever fails. */
     if (wddmVramLen > PHX_WDDM_VRAM_512M) {
-        if (!PhoenixVerifyTablesReadback(Scratch, wddmVramLen)) {
-            GuardLog("phx: live wddm tables readback failed at +0x%llX, stepping down to 512/256 MiB",
-                     wddmVramLen - PHX_WDDM_TABLES_PROBE_BELOW);
+        if (!PhoenixVerifyTablesReadback(Scratch, wddmVramLen, wddmTopRes)) {
+            GuardLog("phx: live wddm tables readback failed at +0x%llX (top_res=0x%llX), stepping down to 512/256 MiB",
+                     (wddmVramLen > wddmTopRes && (wddmVramLen - wddmTopRes) >= PHX_WDDM_TABLES_PROBE_BELOW)
+                         ? ((wddmVramLen - wddmTopRes) - PHX_WDDM_TABLES_PROBE_BELOW)
+                         : 0ULL,
+                     wddmTopRes);
             wddmVramLen = (Scratch->Results.MidCpuToGpuOk != 0u &&
                            Scratch->Results.MidGpuToCpuOk != 0u &&
                            Scratch->Geo.VramLength >= PHX_WDDM_VRAM_512M &&
                            max44Len >= PHX_WDDM_VRAM_512M)
                               ? PHX_WDDM_VRAM_512M
                               : PHX_WDDM_VRAM_256M;
-            if (wddmVramLen > PHX_WDDM_VRAM_256M && !PhoenixVerifyTablesReadback(Scratch, wddmVramLen)) {
+            wddmTopRes = Bc250PhxUmaComputeWindowTopReserved(Scratch->Geo.VramLength,
+                                                             State->UmaTopReserved,
+                                                             wddmVramLen,
+                                                             PHX_WDDM_VRAM_TOP_RESERVED);
+            if (wddmVramLen > PHX_WDDM_VRAM_256M &&
+                !PhoenixVerifyTablesReadback(Scratch, wddmVramLen, wddmTopRes))
+            {
                 GuardLog("phx: live wddm tables readback failed at +0x%llX, falling back to 256 MiB",
-                         wddmVramLen - PHX_WDDM_TABLES_PROBE_BELOW);
+                         (wddmVramLen > wddmTopRes && (wddmVramLen - wddmTopRes) >= PHX_WDDM_TABLES_PROBE_BELOW)
+                             ? ((wddmVramLen - wddmTopRes) - PHX_WDDM_TABLES_PROBE_BELOW)
+                             : 0ULL);
                 wddmVramLen = PHX_WDDM_VRAM_256M;
+                wddmTopRes = Bc250PhxUmaComputeWindowTopReserved(Scratch->Geo.VramLength,
+                                                                 State->UmaTopReserved,
+                                                                 wddmVramLen,
+                                                                 PHX_WDDM_VRAM_TOP_RESERVED);
             }
         }
-    } else if (wddmVramLen > PHX_WDDM_VRAM_256M && !PhoenixVerifyTablesReadback(Scratch, wddmVramLen)) {
+    } else if (wddmVramLen > PHX_WDDM_VRAM_256M &&
+               !PhoenixVerifyTablesReadback(Scratch, wddmVramLen, wddmTopRes))
+    {
         GuardLog("phx: live wddm tables readback failed at +0x%llX, falling back to 256 MiB",
-                 wddmVramLen - PHX_WDDM_TABLES_PROBE_BELOW);
+                 (wddmVramLen > wddmTopRes && (wddmVramLen - wddmTopRes) >= PHX_WDDM_TABLES_PROBE_BELOW)
+                     ? ((wddmVramLen - wddmTopRes) - PHX_WDDM_TABLES_PROBE_BELOW)
+                     : 0ULL);
         wddmVramLen = PHX_WDDM_VRAM_256M;
+        wddmTopRes = Bc250PhxUmaComputeWindowTopReserved(Scratch->Geo.VramLength,
+                                                         State->UmaTopReserved,
+                                                         wddmVramLen,
+                                                         PHX_WDDM_VRAM_TOP_RESERVED);
     }
 
     /* 3. Allocate dedicated non-MES GFXHUB invalidation engine for user VMID TLB flushes. */
@@ -2341,9 +2505,7 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
     Device->VramPhysical.QuadPart = (LONGLONG)Scratch->Geo.VramPhysical;
     Device->VramMcBase = Scratch->Geo.VramMcBase;
     Device->VramLength = wddmVramLen;
-    Device->VramTopReserved = (State->UmaTopReserved > PHX_WDDM_VRAM_TOP_RESERVED)
-                                  ? State->UmaTopReserved
-                                  : PHX_WDDM_VRAM_TOP_RESERVED;
+    Device->VramTopReserved = wddmTopRes;
 
     /*
      * DxgkCbAcquirePostDisplayOwnership runs in pnp.c after PhoenixKmdStart returns, so
@@ -2551,6 +2713,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->SmuWorkload3dActive = FALSE;
+    state->SmuTableReady = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
     (void)InterlockedExchange64(&state->SmuLastSampleTicks, 0LL);
     (void)InterlockedExchange(&state->SmuSamplingActive, 0L);
@@ -2563,6 +2726,19 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->SmuPeakFclkMhz = 0u;
     state->SmuMinGfxclkMhz = 0u;
     state->SmuMinFclkMhz = 0u;
+    state->SmuMetricsSampleCount = 0u;
+    state->SmuThrottlerOrMask = 0u;
+    state->SmuLastThrottlerMask = 0u;
+    state->SmuPeakSocketPowerMw = 0u;
+    state->SmuPeakApuPowerMw = 0u;
+    state->SmuMinStapmLimitW = 0u;
+    state->SmuLastStapmLimitW = 0u;
+    state->SmuStapmOpnLimitW = 0u;
+    state->SmuPeakGfxTempCentiC = 0u;
+    state->SmuLastGfxTempCentiC = 0u;
+    state->SmuPeakGfxActivityCenti = 0u;
+    state->SmuLastInfraGfxMaxMhz = 0u;
+    state->SmuMinInfraGfxMaxMhz = 0u;
     state->AdapterId = 0ULL;
     state->SmuioSeg1Dw = 0u;
     state->FlushInvEng = 0u;
@@ -2673,6 +2849,45 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
                  (ULONGLONG)scratch->SmuClocks.dpm_enabled_mask,
                  scratch->SmuClocks.valid_mask,
                  smuClkRc);
+    }
+
+    /* Read-only SMU 13.0.4 DPM clocks + initial metrics table telemetry (fail-soft).
+     * Latch SmuTableReady strictly here (before PhoenixFinishLiveWddmStart freezes
+     * DisplayReservationEnd) so runtime sampling never lazily allocates VRAM after WDDM start. */
+    RtlZeroMemory(&scratch->SmuDpmClocks, sizeof(scratch->SmuDpmClocks));
+    RtlZeroMemory(&scratch->SmuMetrics, sizeof(scratch->SmuMetrics));
+    {
+        int dpmRc = nagi_phx_smu_read_dpm_clocks(state->Adapter, &scratch->SmuDpmClocks);
+        int metRc;
+
+        GuardLog("phx: smu dpm_clocks rc=%d min_gfx=%u max_gfx=%u fclk0..3=%u/%u/%u/%u MHz df=%u",
+                 dpmRc,
+                 scratch->SmuDpmClocks.min_gfxclk_mhz,
+                 scratch->SmuDpmClocks.max_gfxclk_mhz,
+                 scratch->SmuDpmClocks.fclk_mhz[0],
+                 scratch->SmuDpmClocks.fclk_mhz[1],
+                 scratch->SmuDpmClocks.fclk_mhz[2],
+                 scratch->SmuDpmClocks.fclk_mhz[3],
+                 scratch->SmuDpmClocks.num_df_pstates);
+
+        metRc = nagi_phx_smu_read_metrics(state->Adapter, &scratch->SmuMetrics);
+        if (metRc == NAGI_PHX_OK) {
+            PhoenixRecordSmuMetricsSample(state, &scratch->SmuMetrics);
+        }
+        if (dpmRc == NAGI_PHX_OK || metRc == NAGI_PHX_OK) {
+            state->SmuTableReady = TRUE;
+        }
+        GuardLog("phx: smu metrics boot rc=%d throt=0x%X sock=%u apu=%u mW",
+                 metRc,
+                 (uint32_t)scratch->SmuMetrics.throttler_status,
+                 (uint32_t)scratch->SmuMetrics.current_socket_power_mw,
+                 scratch->SmuMetrics.apu_power_mw);
+        GuardLog("phx: smu metrics boot stapm=%u/%u W gfx_t=%u.%02u C infra=%u MHz",
+                 (uint32_t)scratch->SmuMetrics.stapm_current_limit_w,
+                 (uint32_t)scratch->SmuMetrics.stapm_opn_limit_w,
+                 (uint32_t)(scratch->SmuMetrics.gfx_temp_centi_c / 100u),
+                 (uint32_t)(scratch->SmuMetrics.gfx_temp_centi_c % 100u),
+                 (uint32_t)scratch->SmuMetrics.infra_gfx_max_freq_mhz);
     }
 
     /* Step I: Real single-job SDMA 6.0.1 4 KiB GTT->GTT copy + WB fence + MSI SDMA_TRAP proof. */
@@ -2813,6 +3028,22 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
                  state->SmuLastGfxclkMhz, state->SmuLastFclkMhz,
                  state->SmuPeakGfxclkMhz, state->SmuPeakFclkMhz,
                  state->SmuMinGfxclkMhz, state->SmuMinFclkMhz);
+        GuardLog("phx: smu metrics n=%lu throt_or=0x%lX last=0x%lX sock_pk=%lu apu_pk=%lu mW",
+                 state->SmuMetricsSampleCount,
+                 state->SmuThrottlerOrMask,
+                 state->SmuLastThrottlerMask,
+                 state->SmuPeakSocketPowerMw,
+                 state->SmuPeakApuPowerMw);
+        GuardLog("phx: smu metrics stapm=%lu/%lu/%lu W gfx_t_pk=%lu.%02lu C infra=%lu/%lu MHz act=%lu.%02lu%%",
+                 state->SmuMinStapmLimitW,
+                 state->SmuLastStapmLimitW,
+                 state->SmuStapmOpnLimitW,
+                 state->SmuPeakGfxTempCentiC / 100u,
+                 state->SmuPeakGfxTempCentiC % 100u,
+                 state->SmuMinInfraGfxMaxMhz,
+                 state->SmuLastInfraGfxMaxMhz,
+                 state->SmuPeakGfxActivityCenti / 100u,
+                 state->SmuPeakGfxActivityCenti % 100u);
         if (state->SmuWorkload3dActive) {
             (void)nagi_phx_smu_set_workload_3d(state->Adapter, false);
             state->SmuWorkload3dActive = FALSE;
@@ -3366,6 +3597,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->SmuWorkload3dActive = FALSE;
+    state->SmuTableReady = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->SmuSampleRundownActive) {

@@ -532,11 +532,174 @@ static void test_stage3_verdict_and_rebar_paths(void)
           "ReBAR carve-out <= BAR0 admits 3-segment with CpuVisible == VramLength");
 }
 
+static void test_stage3_stale_tmr_hotswap_retry(void)
+{
+    BC250_PHX_UMA_GEO_INPUT in = make_legion_geo_input();
+    BC250_PHX_UMA_GEO_INPUT smallIn;
+    BC250_PHX_UMA_OS_RANGE os[2];
+    BC250_PHX_UMA_GEOMETRY geo;
+    BC250_PHX_UMA_GEOMETRY smallGeo;
+    BC250_PHX_UMA_PROBE_PLAN plan;
+    BC250_PHX_UMA_PROBE_PLAN retryPlan;
+    BC250_PHX_UMA_PROBE_RESULTS res;
+    BC250_PHX_UMA_PROBE_RESULTS retryRes;
+    BC250_PHX_UMA_VERDICT verdict;
+    NagiPhxRange gopRes[1];
+    NagiPhxRange fullRes[NAGI_PHX_MAX_RESERVED];
+    uint32_t i;
+
+    make_legion_os_ranges(os);
+    CHECK(Bc250PhxUmaValidateGeometry(&in, os, 2u, &geo) == BC250_PHX_UMA_OK, "stale-tmr valid 3 GiB geo");
+    gopRes[0].start = geo.VramMcBase;
+    gopRes[0].size = 16ULL * BC250_PHX_UMA_MIB_BYTES;
+    CHECK(Bc250PhxUmaPlanProbePages(&geo, gopRes, 1u, &plan) == BC250_PHX_UMA_OK, "stale-tmr initial plan");
+    CHECK(plan.OffsetMid == 0x20000000ULL && plan.OffsetHi == 0xBC000000ULL,
+          "Legion Go 3 GiB initial plan probes Mid=0x20000000 and Hi=0xBC000000");
+
+    /* Exact live silicon hot-swap signature: Mid passes, Hi at 0xBC000000 fails with c2g=0, g2c=0xFFFFFFFFFFFFFFFF. */
+    res = make_all_pass_results(&plan);
+    res.HiCpuToGpuOk = 0u;
+    res.HiCpuToGpuReadback = 0ULL;
+    res.HiGpuToCpuOk = 0u;
+    res.HiGpuToCpuReadback = 0xFFFFFFFFFFFFFFFFULL;
+
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&geo, &plan, &res) == 1,
+          "exact hot-swap 0xBC000000 stale-TMR signature detected");
+
+    /* Re-plan with 128 MiB top reservation: OffsetHi moves strictly below 0xB8000000 and TopReserved == 128 MiB. */
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&geo, gopRes, 1u, &retryPlan) == BC250_PHX_UMA_OK,
+          "stale-TMR retry plan succeeds");
+    CHECK(retryPlan.Valid == 1u &&
+          retryPlan.RequiresAboveBar0Probe == 1u &&
+          retryPlan.OffsetLo == plan.OffsetLo &&
+          retryPlan.OffsetMid == plan.OffsetMid &&
+          retryPlan.RecommendedVramTopReserved == BC250_PHX_UMA_STALE_TMR_TOP_RESERVED &&
+          retryPlan.OffsetHi < (geo.VramLength - BC250_PHX_UMA_STALE_TMR_TOP_RESERVED) &&
+          retryPlan.OffsetHi > retryPlan.OffsetMid,
+          "stale-TMR retry keeps TopReserved=128 MiB and OffsetHi strictly below 0xB8000000");
+
+    /* When retried lower OffsetHi passes (c2g=1, g2c=1, wc=1) -> 3-segment verdict with TopReserved=128 MiB. */
+    retryRes = make_all_pass_results(&retryPlan);
+    CHECK(Bc250PhxUmaEvaluateVerdict(&geo, &retryPlan, &retryRes, &verdict) == BC250_PHX_UMA_OK &&
+          verdict.Verdict == BC250_PHX_UMA_VERDICT_FULL_CARVEOUT_3SEG &&
+          verdict.Admit3Segment == 1u &&
+          verdict.Trigger4SegmentFallback == 0u &&
+          verdict.WriteCombineVerified == 1u &&
+          verdict.CpuVisibleVramBytes == geo.VramLength &&
+          verdict.VramTopReserved == BC250_PHX_UMA_STALE_TMR_TOP_RESERVED,
+          "passing stale-TMR retry admits 3-segment full VRAM with 128 MiB top reservation");
+
+    /* If the retried lower OffsetHi ALSO fails, verdict honestly falls back to 4-segment. */
+    retryRes.HiCpuToGpuOk = 0u;
+    retryRes.HiCpuToGpuReadback = 0ULL;
+    retryRes.HiGpuToCpuOk = 0u;
+    retryRes.HiGpuToCpuReadback = 0xFFFFFFFFFFFFFFFFULL;
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&geo, &retryPlan, &retryRes) == 0,
+          "already-128 MiB retry plan never triggers a second stale-TMR retry");
+    CHECK(Bc250PhxUmaEvaluateVerdict(&geo, &retryPlan, &retryRes, &verdict) == BC250_PHX_UMA_OK &&
+          verdict.Verdict == BC250_PHX_UMA_VERDICT_BAR0_ONLY_NEEDS_4SEG &&
+          verdict.Admit3Segment == 0u &&
+          verdict.Trigger4SegmentFallback == 1u &&
+          verdict.CpuVisibleVramBytes == geo.Bar0Length,
+          "failing stale-TMR retry honestly falls back to 4-segment");
+
+    /* Negative signature checks: non-all-ones CPU readback, failed Mid probe, failed HiUcMap, or < 1 GiB VRAM. */
+    res = make_all_pass_results(&plan);
+    res.HiCpuToGpuOk = 0u;
+    res.HiCpuToGpuReadback = 0ULL;
+    res.HiGpuToCpuOk = 0u;
+    res.HiGpuToCpuReadback = 0x12345678ULL;
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&geo, &plan, &res) == 0,
+          "non-0xFF..FF HiGpuToCpuReadback does not match stale-TMR signature");
+
+    res = make_all_pass_results(&plan);
+    res.HiCpuToGpuOk = 0u;
+    res.HiGpuToCpuOk = 0u;
+    res.HiGpuToCpuReadback = 0xFFFFFFFFFFFFFFFFULL;
+    res.MidCpuToGpuOk = 0u;
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&geo, &plan, &res) == 0,
+          "failed Mid probe does not match stale-TMR signature");
+
+    res = make_all_pass_results(&plan);
+    res.HiUcMapOk = 0u;
+    res.HiCpuToGpuOk = 0u;
+    res.HiGpuToCpuOk = 0u;
+    res.HiGpuToCpuReadback = 0xFFFFFFFFFFFFFFFFULL;
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&geo, &plan, &res) == 0,
+          "failed HiUcMap does not match stale-TMR signature");
+
+    smallIn = make_legion_geo_input();
+    smallIn.MmhubFbLocationTop = smallIn.MmhubFbLocationBase + 31u; /* 512 MiB < 1 GiB */
+    smallIn.NbioConfigMemsizeMib = 512u;
+    CHECK(Bc250PhxUmaValidateGeometry(&smallIn, os, 2u, &smallGeo) == BC250_PHX_UMA_OK &&
+          Bc250PhxUmaPlanProbePages(&smallGeo, NULL, 0u, &plan) == BC250_PHX_UMA_OK,
+          "512 MiB geo and plan valid");
+    res = make_all_pass_results(&plan);
+    res.HiCpuToGpuOk = 0u;
+    res.HiCpuToGpuReadback = 0ULL;
+    res.HiGpuToCpuOk = 0u;
+    res.HiGpuToCpuReadback = 0xFFFFFFFFFFFFFFFFULL;
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(&smallGeo, &plan, &res) == 0,
+          "< 1 GiB carve-out does not trigger stale-TMR retry");
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&smallGeo, NULL, 0u, &retryPlan) == BC250_PHX_UMA_ERR_INVALID,
+          "PlanStaleTmrRetry rejects < 1 GiB carve-out");
+
+    /* Max NAGI_PHX_MAX_RESERVED ranges + synthetic 128 MiB top range fits cleanly; NULL/overlap rejected. */
+    for (i = 0u; i < NAGI_PHX_MAX_RESERVED; i++) {
+        fullRes[i].start = geo.VramMcBase + ((uint64_t)i * 65536ULL);
+        fullRes[i].size = 4096ULL;
+    }
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&geo, fullRes, NAGI_PHX_MAX_RESERVED, &retryPlan) == BC250_PHX_UMA_OK &&
+          retryPlan.RecommendedVramTopReserved == BC250_PHX_UMA_STALE_TMR_TOP_RESERVED,
+          "PlanStaleTmrRetry handles full NAGI_PHX_MAX_RESERVED entries + 128 MiB top range");
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(NULL, NULL, 0u, &retryPlan) == BC250_PHX_UMA_ERR_NULL,
+          "PlanStaleTmrRetry rejects NULL Geo");
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&geo, NULL, 1u, &retryPlan) == BC250_PHX_UMA_ERR_NULL,
+          "PlanStaleTmrRetry rejects NULL ReservedRanges with non-zero count");
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&geo, fullRes, NAGI_PHX_MAX_RESERVED + 1u, &retryPlan) ==
+              BC250_PHX_UMA_ERR_RESERVED_INVALID,
+          "PlanStaleTmrRetry rejects excess ReservedCount");
+    CHECK(Bc250PhxUmaPlanStaleTmrRetry(&geo, NULL, 0u, (BC250_PHX_UMA_PROBE_PLAN *)(void *)&geo) ==
+              BC250_PHX_UMA_ERR_INVALID,
+          "PlanStaleTmrRetry rejects Geo/OutRetryPlan overlap");
+    CHECK(Bc250PhxUmaMatchesStaleTmrSignature(NULL, &plan, &res) == 0 &&
+          Bc250PhxUmaMatchesStaleTmrSignature(&geo, NULL, &res) == 0 &&
+          Bc250PhxUmaMatchesStaleTmrSignature(&geo, &plan, NULL) == 0,
+          "MatchesStaleTmrSignature rejects NULL arguments");
+
+    /* Window top-reservation clamping under 44-bit DMA clipping and fallback step-down. */
+    {
+        const uint64_t vram3g = 3072ULL * BC250_PHX_UMA_MIB_BYTES;
+        const uint64_t res128m = BC250_PHX_UMA_STALE_TMR_TOP_RESERVED;
+        const uint64_t min2m = 2ULL * BC250_PHX_UMA_MIB_BYTES;
+        const uint64_t clip3040m = 3040ULL * BC250_PHX_UMA_MIB_BYTES; /* inside (2944 MiB, 3072 MiB) */
+        const uint64_t win512m = 512ULL * BC250_PHX_UMA_MIB_BYTES;
+        const uint64_t clip2945m = 2945ULL * BC250_PHX_UMA_MIB_BYTES; /* 1 MiB above 2944 MiB floor */
+
+        CHECK(Bc250PhxUmaComputeWindowTopReserved(vram3g, min2m, vram3g, min2m) == min2m,
+              "cold boot full 3 GiB preserves 2 MiB top reservation");
+        CHECK(Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, vram3g, min2m) == res128m,
+              "hot-swap stale-TMR full 3 GiB preserves 128 MiB top reservation");
+        CHECK(Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, clip3040m, min2m) ==
+                  (96ULL * BC250_PHX_UMA_MIB_BYTES) &&
+              (clip3040m - Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, clip3040m, min2m)) ==
+                  (vram3g - res128m),
+              "44-bit clip inside (VramLength-128M, VramLength) keeps usable end strictly <= VramLength-128M");
+        CHECK(Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, clip2945m, min2m) == min2m &&
+              (clip2945m - Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, clip2945m, min2m)) <
+                  (vram3g - res128m),
+              "1 MiB overlap with top-reserved tail honors MinTopReserved (2 MiB)");
+        CHECK(Bc250PhxUmaComputeWindowTopReserved(vram3g, res128m, win512m, min2m) == min2m,
+              "512 MiB step-down strictly below 2944 MiB floor keeps 2 MiB top reservation");
+    }
+}
+
 int main(void)
 {
     test_stage1_geometry_validation();
     test_stage2_probe_planning_and_reserved_avoidance();
     test_stage3_verdict_and_rebar_paths();
+    test_stage3_stale_tmr_hotswap_retry();
 
     printf("phoenix_uma_probe_bridge_test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail == 0 ? 0 : 1;

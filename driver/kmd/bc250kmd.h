@@ -770,6 +770,12 @@ typedef struct BC250_BOARD_MEMORY_PROVIDER {
 } BC250_BOARD_MEMORY_PROVIDER;
 const BC250_BOARD_MEMORY_PROVIDER* BoardMemoryProvider(BC250_DEVICE* Device);
 void HardwareInfoWrite(BC250_DEVICE* Device, const UCHAR* VbiosBytes, ULONG VbiosLength);
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+void HardwareInfoWriteExplicit(BC250_DEVICE* Device,
+                               PCWSTR AdapterString,
+                               PCWSTR ChipType,
+                               PCWSTR BiosString);
+#endif
 // device_admission.c: the row that admits this device object, from the hardware IDs of Windows. Any other answer than
 // success is a refusal with nothing accessed, and Refusal names the failed step. PASSIVE_LEVEL.
 NTSTATUS DeviceAdmit(PDEVICE_OBJECT PhysicalDeviceObject, const BC250_DEVICE_PROFILE** Row, PCWSTR* Refusal);

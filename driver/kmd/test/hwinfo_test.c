@@ -249,6 +249,40 @@ int main(void)
     s = FindStringValue(L"HardwareInformation.BiosString");
     CHECK(s && !wcscmp(s, L"AMDGPU-WDDM"));
 
+#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)
+    // Case 10: Phoenix live start explicit hardware info overwrites stale vendor strings
+    ResetReg();
+    dev.PhysicalDeviceObject = &pdo;
+    dev.PciId = 0x15BF1002;
+    dev.VramLength = 3ull << 30;
+    wcscpy_s(dev.VbiosPartNumber, RTL_NUMBER_OF(dev.VbiosPartNumber), L"113-PHXGENERIC-001");
+    HardwareInfoWriteExplicit(&dev,
+                              L"AMD Radeon Graphics",
+                              L"AMD Radeon Graphics (GC 11.0.1)",
+                              L"Nagi (amdgpu-wddm)");
+    CHECK(regCount == 6);
+    s = FindStringValue(L"HardwareInformation.AdapterString");
+    CHECK(s && !wcscmp(s, L"AMD Radeon Graphics"));
+    s = FindStringValue(L"HardwareInformation.ChipType");
+    CHECK(s && !wcscmp(s, L"AMD Radeon Graphics (GC 11.0.1)"));
+    s = FindStringValue(L"HardwareInformation.DacType");
+    CHECK(s && !wcscmp(s, L"Internal"));
+    s = FindStringValue(L"HardwareInformation.BiosString");
+    CHECK(s && !wcscmp(s, L"Nagi (amdgpu-wddm)"));
+    CHECK(dev.VbiosPartNumber[0] == L'\0');
+    CHECK(FindDword(L"HardwareInformation.MemorySize", &mem32) && mem32 == (ULONG)(3ull << 30));
+    CHECK(FindQword(L"HardwareInformation.qwMemorySize", &mem64) && mem64 == (3ull << 30));
+
+    // NULL PDO / NULL string safety on explicit write
+    ResetReg();
+    dev.PhysicalDeviceObject = NULL;
+    HardwareInfoWriteExplicit(&dev, L"AMD Radeon Graphics", L"Chip", L"Nagi (amdgpu-wddm)");
+    CHECK(regCount == 0);
+    dev.PhysicalDeviceObject = &pdo;
+    HardwareInfoWriteExplicit(&dev, NULL, L"Chip", L"Nagi (amdgpu-wddm)");
+    CHECK(regCount == 0);
+#endif
+
     printf("%u checks, %u failures\n", checks, failures);
     return failures ? 1 : 0;
 }
