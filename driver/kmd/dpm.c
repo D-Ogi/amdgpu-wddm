@@ -232,11 +232,16 @@ static BOOLEAN ZoneEqual(const struct bc250_dpm_tune* A, const struct bc250_dpm_
            A->zone_lead_ms == B->zone_lead_ms;
 }
 
-static BOOLEAN TuneEqual(const struct bc250_dpm_tune* A, const struct bc250_dpm_tune* B)
+static BOOLEAN ThresholdsEqual(const struct bc250_dpm_tune* A, const struct bc250_dpm_tune* B)
 {
     return A->up_permille == B->up_permille && A->target_permille == B->target_permille &&
-           A->down_permille == B->down_permille && A->down_hold_ms == B->down_hold_ms && A->floor_level == B->floor_level &&
-           ThermalEqual(A, B) && ZoneEqual(A, B) && A->power_cap_w == B->power_cap_w;
+           A->down_permille == B->down_permille && A->down_hold_ms == B->down_hold_ms;
+}
+
+static BOOLEAN TuneEqual(const struct bc250_dpm_tune* A, const struct bc250_dpm_tune* B)
+{
+    return ThresholdsEqual(A, B) && A->floor_level == B->floor_level && ThermalEqual(A, B) && ZoneEqual(A, B) &&
+           A->power_cap_w == B->power_cap_w;
 }
 
 // The floor as the escape and the log give it: the clock, 0 for none (BC250_DPM_FLOOR_LEVEL is the lab floor,
@@ -2478,129 +2483,264 @@ void DpmReadSnapshot(BC250_DEVICE* Device, BC250_DPM_SNAP* Snapshot)
     KeReleaseSpinLock(&s->SnapLock, irql);
 }
 
-// BC250_ESCAPE_RUN_DPM. Software state only, so NoAdapterSynchronization=1 for both operations.
-// Size (0.7.207, 0.7.215): display.c admits BC250_DPM_ABI3_SIZE, sizeof(BC250_ESCAPE_DPM) (ABI 2) and
-// BC250_DPM_ABI1_SIZE only. With a shorter size nothing past that prefix is read or written: abi2 guards every ABI 2
-// field and is also true for ABI 3, which contains them; abi3 alone guards the metrics tail. A size that is not its
-// AbiVersion's is refused before anything else, as in DpmTuneRequest. The tail is smu_metrics.c's published copy:
-// this escape sends no SMU message.
-void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEAN Admin, ULONG EscapeFlags)
+// 0: this driver does not know the ABI.
+static ULONG DpmAbiSize(ULONG Version)
+{
+    static const ULONG size[] = {0, BC250_DPM_ABI1_SIZE, sizeof(BC250_ESCAPE_DPM), sizeof(BC250_ESCAPE_DPM_EX),
+                                 sizeof(BC250_ESCAPE_DPM_V4)};
+    return Version < ARRAYSIZE(size) ? size[Version] : 0;
+}
+
+// CONFIRM: the same healthy milestone a deploy confirms: READY, visible, completions, a minute of it.
+static NTSTATUS DpmConfirmRequest(BC250_DEVICE* Device, ULONGLONG Expected)
 {
     BC250_DPM_STATE* s = &Device->Dpm;
-    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
-    NTSTATUS status = STATUS_INVALID_PARAMETER;
     ULONGLONG ready = 0;
-    BOOLEAN confirm = Data->Op == BC250_DPM_OP_CONFIRM;
-    const ULONG abi = Data->AbiVersion;
-    const BOOLEAN abi4 = abi == BC250_DPM_ABI_4 && Size == sizeof(BC250_ESCAPE_DPM_V4);
-    const BOOLEAN abi3 = (abi == BC250_DPM_ABI_3 && Size == sizeof(BC250_ESCAPE_DPM_EX)) || abi4;
-    const BOOLEAN abi2 = (abi == BC250_DPM_ABI && Size == sizeof(BC250_ESCAPE_DPM)) || abi3;
-    const BOOLEAN abi1 = abi == BC250_DPM_ABI_1 && Size == BC250_DPM_ABI1_SIZE;
-    BC250_ESCAPE_DPM_EX* ex = (BC250_ESCAPE_DPM_EX*)Data;  // dereferenced under abi3 only
-    BC250_ESCAPE_DPM_V4* v4 = (BC250_ESCAPE_DPM_V4*)Data;  // dereferenced under abi4 only
-    BC250_DPM_METRICS metrics;
-    BOOLEAN power = FALSE;
-    BC250_DPM_SNAP snap;
+    NTSTATUS status;
     KIRQL irql;
 
-    expectedFlags.NoAdapterSynchronization = 1;
-    Data->Version = BC250_KMD_VERSION;
-    Data->Status = BC250_ESCAPE_STATUS_REFUSED;
-    Data->NtStatus = (ULONG)status;
-    Data->Flags = Data->Mode = Data->Requested = Data->Reason = Data->Throttle = 0;
-    Data->MaxMHz = Data->CapMHz = Data->TargetMHz = Data->WantMHz = 0;
-    Data->CurrentMHz = Data->CurrentMv = Data->ObservedMHz = Data->ObservedVid = 0;
-    Data->TemperatureMc = 0;
-    Data->BusyPermille = Data->BusyAvgPermille = 0;
-    // SubmitBusyPermille and SdmaBusyPermille were Reserved: zero inputs (checked below), written on success.
-    Data->Raises = Data->Lowers = Data->ThermalEvents = Data->Errors = Data->Resyncs = 0;
-    Data->Ticks = Data->BusyTime100ns = Data->UptimeMs = Data->Generation = 0;
-    if (abi2) {
-        Data->IdleMHz = Data->IdleHoldMs = Data->IdleBusyPermille = 0;
-        Data->IdleEntries = Data->IdleExits = Data->IdleRefusals = 0;
-        Data->IdleMs = 0;
-    }
-    if (abi3) RtlZeroMemory(&ex->Metrics, sizeof(ex->Metrics));
-    if (abi4) {
-        v4->PowerCapW = v4->PowerCapMHz = v4->PowerSteps = v4->PowerReleases = 0;
-    }
-    if (!(abi1 || abi2) || Data->SubmitBusyPermille || Data->SdmaBusyPermille ||
-        (Data->Op != BC250_DPM_OP_READ && !confirm) || EscapeFlags != expectedFlags.Value) return;
-    if (confirm && !Admin) {
-        Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
-        Data->NtStatus = (ULONG)STATUS_ACCESS_DENIED;
-        return;
-    }
-    if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
-        Data->NtStatus = (ULONG)STATUS_DELETE_PENDING;
-        return;
-    }
-    status = STATUS_SUCCESS;
-    if (confirm) {
-        // The same healthy milestone a deploy confirms: READY, visible, completions, a minute of it.
-        if (Data->ExpectedGeneration != s->Generation) status = STATUS_RETRY;
-        else if (!StartHealthIsReady(Device, &ready) || ready != s->Generation) status = STATUS_DEVICE_NOT_READY;
-        else status = DpmConfirm(Device, "escape");
-        // The flags follow the confirmation at once, not at the next tick.
-        KeAcquireSpinLock(&s->SnapLock, &irql);
-        s->Snap.Flags &= ~(BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED);
-        s->Snap.Flags |= (s->Pending ? BC250_DPM_FLAG_PENDING : 0) | (s->Confirmed ? BC250_DPM_FLAG_CONFIRMED : 0);
-        KeReleaseSpinLock(&s->SnapLock, irql);
-    }
+    if (Expected != s->Generation) status = STATUS_RETRY;
+    else if (!StartHealthIsReady(Device, &ready) || ready != s->Generation) status = STATUS_DEVICE_NOT_READY;
+    else status = DpmConfirm(Device, "escape");
+    // The flags follow the confirmation at once, not at the next tick.
     KeAcquireSpinLock(&s->SnapLock, &irql);
-    snap = s->Snap;
+    s->Snap.Flags &= ~(BC250_DPM_FLAG_PENDING | BC250_DPM_FLAG_CONFIRMED);
+    s->Snap.Flags |= (s->Pending ? BC250_DPM_FLAG_PENDING : 0) | (s->Confirmed ? BC250_DPM_FLAG_CONFIRMED : 0);
     KeReleaseSpinLock(&s->SnapLock, irql);
-    RtlZeroMemory(&metrics, sizeof(metrics));
-    if (abi3) power = SmuMetricsFill(Device, &metrics);
-    ExReleaseRundownProtection(&Device->StartHealth.Readers);
-    Data->Flags = snap.Flags;
-    Data->Mode = snap.Mode;
-    Data->Requested = snap.Requested;
-    Data->Reason = snap.Reason;
-    Data->Throttle = snap.Throttle;
-    Data->MaxMHz = snap.MaxMHz;
-    Data->CapMHz = snap.CapMHz;
-    Data->TargetMHz = snap.TargetMHz;
-    Data->WantMHz = snap.WantMHz;
-    Data->CurrentMHz = snap.CurrentMHz;
-    Data->CurrentMv = snap.CurrentMv;
-    Data->ObservedMHz = snap.ObservedMHz;
-    Data->ObservedVid = snap.ObservedVid;
-    Data->TemperatureMc = snap.TemperatureMc;
-    Data->BusyPermille = snap.BusyPermille;
-    Data->BusyAvgPermille = snap.BusyAvgPermille;
-    Data->SubmitBusyPermille = snap.SubmitBusyPermille;
-    Data->SdmaBusyPermille = snap.SdmaBusyPermille;
-    Data->Raises = snap.Raises;
-    Data->Lowers = snap.Lowers;
-    Data->ThermalEvents = snap.ThermalEvents;
-    Data->Errors = snap.Errors;
-    Data->Resyncs = snap.Resyncs;
-    Data->Ticks = snap.Ticks;
-    Data->BusyTime100ns = snap.BusyTime100ns;
-    Data->UptimeMs = snap.UptimeMs;
-    Data->Generation = snap.Generation;
-    if (abi2) {
-        Data->IdleMHz = snap.IdleMHz;
-        Data->IdleHoldMs = snap.IdleHoldMs;
-        Data->IdleBusyPermille = snap.IdleBusyPermille;
-        Data->IdleEntries = snap.IdleEntries;
-        Data->IdleExits = snap.IdleExits;
-        Data->IdleRefusals = snap.IdleRefusals;
-        Data->IdleMs = snap.IdleMs;
+    return status;
+}
+
+// The whole reply of ABI 4: the caller gets as much of it as its ABI has. The metrics are smu_metrics.c's published
+// copy, so no SMU message is sent. Their flag shows only to a caller that has them.
+static void DpmReply(BC250_DEVICE* Device, BC250_ESCAPE_DPM_V4* Reply)
+{
+    BC250_ESCAPE_DPM* r = &Reply->Ex.Dpm;
+    BC250_DPM_SNAP snap;
+
+    DpmReadSnapshot(Device, &snap);
+    r->Flags = snap.Flags;
+    r->Mode = snap.Mode;
+    r->Requested = snap.Requested;
+    r->Reason = snap.Reason;
+    r->Throttle = snap.Throttle;
+    r->MaxMHz = snap.MaxMHz;
+    r->CapMHz = snap.CapMHz;
+    r->TargetMHz = snap.TargetMHz;
+    r->WantMHz = snap.WantMHz;
+    r->CurrentMHz = snap.CurrentMHz;
+    r->CurrentMv = snap.CurrentMv;
+    r->ObservedMHz = snap.ObservedMHz;
+    r->ObservedVid = snap.ObservedVid;
+    r->TemperatureMc = snap.TemperatureMc;
+    r->BusyPermille = snap.BusyPermille;
+    r->BusyAvgPermille = snap.BusyAvgPermille;
+    r->SubmitBusyPermille = snap.SubmitBusyPermille;
+    r->SdmaBusyPermille = snap.SdmaBusyPermille;
+    r->Raises = snap.Raises;
+    r->Lowers = snap.Lowers;
+    r->ThermalEvents = snap.ThermalEvents;
+    r->Errors = snap.Errors;
+    r->Resyncs = snap.Resyncs;
+    r->Ticks = snap.Ticks;
+    r->BusyTime100ns = snap.BusyTime100ns;
+    r->UptimeMs = snap.UptimeMs;
+    r->Generation = snap.Generation;
+    if (r->AbiVersion >= BC250_DPM_ABI_3 && SmuMetricsFill(Device, &Reply->Ex.Metrics)) r->Flags |= BC250_DPM_FLAG_POWER;
+    r->IdleMHz = snap.IdleMHz;
+    r->IdleHoldMs = snap.IdleHoldMs;
+    r->IdleBusyPermille = snap.IdleBusyPermille;
+    r->IdleEntries = snap.IdleEntries;
+    r->IdleExits = snap.IdleExits;
+    r->IdleRefusals = snap.IdleRefusals;
+    r->IdleMs = snap.IdleMs;
+    Reply->PowerCapW = snap.PowerCapW;
+    Reply->PowerCapMHz = snap.PowerCapMHz;
+    Reply->PowerSteps = snap.PowerSteps;
+    Reply->PowerReleases = snap.PowerReleases;
+}
+
+// BC250_ESCAPE_RUN_DPM. Software state only, so NoAdapterSynchronization=1 for both operations.
+// Size (0.7.207, 0.7.215): display.c admits the four sizes of DpmAbiSize only. A size that is not its AbiVersion's is
+// refused before anything else, with the ABI 1 part of the reply, as in DpmTuneRequest.
+void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEAN Admin, ULONG EscapeFlags)
+{
+    const BOOLEAN known = DpmAbiSize(Data->AbiVersion) == Size;
+    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
+    BC250_ESCAPE_DPM_V4 reply;
+    BC250_ESCAPE_DPM* r = &reply.Ex.Dpm;
+    NTSTATUS status;
+
+    expectedFlags.NoAdapterSynchronization = 1;
+    RtlZeroMemory(&reply, sizeof(reply));
+    r->Magic = Data->Magic;
+    r->Command = Data->Command;
+    r->Status = BC250_ESCAPE_STATUS_REFUSED;
+    r->Version = BC250_KMD_VERSION;
+    r->AbiVersion = Data->AbiVersion;
+    r->Op = Data->Op;
+    r->ExpectedGeneration = Data->ExpectedGeneration;
+    r->SubmitBusyPermille = Data->SubmitBusyPermille;
+    r->SdmaBusyPermille = Data->SdmaBusyPermille;
+    if (!known || r->SubmitBusyPermille || r->SdmaBusyPermille || r->Op > BC250_DPM_OP_CONFIRM ||
+        EscapeFlags != expectedFlags.Value) {
+        status = STATUS_INVALID_PARAMETER;
+    } else if (r->Op == BC250_DPM_OP_CONFIRM && !Admin) {
+        r->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
+        status = STATUS_ACCESS_DENIED;
+    } else if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
+        status = STATUS_DELETE_PENDING;
+    } else {
+        status = r->Op == BC250_DPM_OP_CONFIRM ? DpmConfirmRequest(Device, r->ExpectedGeneration) : STATUS_SUCCESS;
+        DpmReply(Device, &reply);
+        ExReleaseRundownProtection(&Device->StartHealth.Readers);
+        if (NT_SUCCESS(status)) r->Status = BC250_ESCAPE_STATUS_DONE;
     }
-    if (abi3) {
-        ex->Metrics = metrics;
-        if (power) Data->Flags |= BC250_DPM_FLAG_POWER;
+    r->NtStatus = (ULONG)status;
+    RtlCopyMemory(Data, &reply, known ? Size : BC250_DPM_ABI1_SIZE);
+}
+
+// What the caller of each ABI has. Operations and flags are numbered in the order in which the ABIs added them.
+typedef struct { ULONG Version, Size, LastOp, LastFlag; } DPM_TUNE_ABI;
+static const DPM_TUNE_ABI g_TuneAbi[] = {
+    {BC250_DPM_TUNE_ABI_1, BC250_DPM_TUNE_ABI1_SIZE, BC250_DPM_TUNE_OP_RESET, BC250_DPM_TUNE_FLAG_APPLIED},
+    {BC250_DPM_TUNE_ABI_2, BC250_DPM_TUNE_ABI2_SIZE, BC250_DPM_TUNE_OP_THERMAL, BC250_DPM_TUNE_FLAG_THERMAL},
+    {BC250_DPM_TUNE_ABI_3, BC250_DPM_TUNE_ABI3_SIZE, BC250_DPM_TUNE_OP_THERMAL, BC250_DPM_TUNE_FLAG_ZONE_OFF},
+    {BC250_DPM_TUNE_ABI, sizeof(BC250_ESCAPE_DPM_TUNE), BC250_DPM_TUNE_OP_POWER_CAP, BC250_DPM_TUNE_FLAG_POWER_CAP},
+};
+
+static const DPM_TUNE_ABI* TuneAbi(ULONG Version, ULONG Size)
+{
+    ULONG i;
+
+    for (i = 0; i < RTL_NUMBER_OF(g_TuneAbi); i++)
+        if (g_TuneAbi[i].Version == Version && g_TuneAbi[i].Size == Size) return &g_TuneAbi[i];
+    return NULL;
+}
+
+// The tune that a write asks for: each operation changes its own part and keeps the rest as stored.
+static enum bc250_dpm_tune_error TuneAsked(const BC250_ESCAPE_DPM_TUNE* In, const struct bc250_dpm_tune* Stored,
+                                           unsigned int MaxLevel, struct bc250_dpm_tune* Asked)
+{
+    int level;
+
+    *Asked = *Stored;
+    switch (In->Op) {
+    case BC250_DPM_TUNE_OP_THRESHOLDS:
+        Asked->up_permille = In->UpPermille;
+        Asked->target_permille = In->TargetPermille;
+        Asked->down_permille = In->DownPermille;
+        Asked->down_hold_ms = In->DownHoldMs;
+        break;
+    case BC250_DPM_TUNE_OP_FLOOR:
+        level = In->FloorMHz == 0 ? (int)BC250_DPM_FLOOR_LEVEL : bc250_dpm_level_of(In->FloorMHz);
+        if (level < 0) return BC250_DPM_TUNE_FLOOR;       // not a clock of the table
+        Asked->floor_level = (unsigned int)level;
+        break;
+    case BC250_DPM_TUNE_OP_THERMAL:
+        Asked->hot_step_ms = In->HotStepMs;
+        Asked->soft_delta_mc = In->SoftReleaseDeltaMc;
+        Asked->soft_step_ms = In->SoftReleaseStepMs;
+        // The soft zone only from a caller that has it (0.7.213): an ABI 2 tool writes the three fields it knows and
+        // keeps the stored zone, so it cannot switch the zone off by leaving three zeros where it sees nothing.
+        if (In->AbiVersion < BC250_DPM_TUNE_ABI_3) break;
+        Asked->zone_delta_mc = In->ZoneDeltaMc;
+        Asked->zone_step_ms = In->ZoneStepMs;
+        Asked->zone_lead_ms = In->ZoneLeadMs;
+        break;
+    case BC250_DPM_TUNE_OP_POWER_CAP:
+        Asked->power_cap_w = In->PowerCapW;
+        break;
+    default:        // RESET
+        bc250_dpm_tune_default(Asked);
+        break;
     }
-    if (abi4) {
-        v4->PowerCapW = snap.PowerCapW;
-        v4->PowerCapMHz = snap.PowerCapMHz;
-        v4->PowerSteps = snap.PowerSteps;
-        v4->PowerReleases = snap.PowerReleases;
+    return bc250_dpm_tune_check(Asked, MaxLevel);
+}
+
+static NTSTATUS DpmTuneWrite(BC250_DPM_STATE* S, const BC250_ESCAPE_DPM_TUNE* In, enum bc250_dpm_tune_error* Error)
+{
+    static const char* const name[] = {"read", "thresholds", "floor", "reset", "thermal", "power-cap"};
+    struct bc250_dpm_tune old, asked;
+    NTSTATUS status = STATUS_SUCCESS;
+    ULONG serial;
+    KIRQL irql;
+
+    DpmLock(S);
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    old = S->Tune;
+    KeReleaseSpinLock(&S->SnapLock, irql);
+    if (In->ExpectedGeneration != S->Generation) status = STATUS_RETRY;
+    else if (In->Op != BC250_DPM_TUNE_OP_RESET &&
+             (!S->Created || S->Decision.mode != BC250_DPM_MODE_DPM || S->GaveUp)) status = STATUS_INVALID_DEVICE_STATE;
+    else {
+        *Error = TuneAsked(In, &old, S->Decision.max_level, &asked);
+        if (*Error != BC250_DPM_TUNE_OK) status = STATUS_INVALID_PARAMETER;
+        else if (!TuneEqual(&old, &asked)) {
+            KeAcquireSpinLock(&S->SnapLock, &irql);
+            S->Tune = asked;
+            serial = ++S->TuneSerial;
+            KeReleaseSpinLock(&S->SnapLock, irql);
+            DpmLogTuneChange(name[In->Op], &old, &asked, serial);
+        }
     }
-    Data->NtStatus = (ULONG)status;
-    Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+    if (!NT_SUCCESS(status))
+        GuardLog("dpm: tune op %lu refused 0x%08X (error %d)", In->Op, status, (int)*Error);
+    DpmUnlock(S);
+    return status;
+}
+
+// What is stored now, how far the thread got, and this start's frame.
+static void DpmTuneReply(BC250_DPM_STATE* S, const DPM_TUNE_ABI* Abi, BC250_ESCAPE_DPM_TUNE* Reply)
+{
+    struct bc250_dpm_tune tune, defaults;
+    ULONG governor;
+    KIRQL irql;
+
+    bc250_dpm_tune_default(&defaults);
+    KeAcquireSpinLock(&S->SnapLock, &irql);
+    tune = S->Tune;
+    governor = S->Snap.Flags;
+    Reply->Serial = S->TuneSerial;
+    Reply->Applied = S->Snap.TuneApplied;
+    Reply->FloorTicks = S->Snap.FloorTicks;
+    Reply->Mode = S->Snap.Mode;
+    Reply->MaxMHz = S->Snap.MaxMHz;
+    Reply->Generation = S->Snap.Generation;
+    Reply->PowerCapMHz = S->Snap.PowerCapMHz;
+    KeReleaseSpinLock(&S->SnapLock, irql);
+    Reply->Flags = ((governor & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_TUNE_FLAG_GOVERNING : 0) |
+                   (ThresholdsEqual(&tune, &defaults) ? 0 : BC250_DPM_TUNE_FLAG_THRESHOLDS) |
+                   (tune.floor_level != BC250_DPM_FLOOR_LEVEL ? BC250_DPM_TUNE_FLAG_FLOOR : 0) |
+                   (Reply->Applied == Reply->Serial ? BC250_DPM_TUNE_FLAG_APPLIED : 0) |
+                   (ThermalEqual(&tune, &defaults) ? 0 : BC250_DPM_TUNE_FLAG_THERMAL) |
+                   (ZoneEqual(&tune, &defaults) ? 0 : BC250_DPM_TUNE_FLAG_ZONE) |
+                   (tune.zone_delta_mc == 0u ? BC250_DPM_TUNE_FLAG_ZONE_OFF : 0) |
+                   (tune.power_cap_w != 0u ? BC250_DPM_TUNE_FLAG_POWER_CAP : 0);
+    Reply->Flags &= 2 * Abi->LastFlag - 1;                 // only the flags that this caller knows
+    Reply->UpPermille = tune.up_permille;
+    Reply->TargetPermille = tune.target_permille;
+    Reply->DownPermille = tune.down_permille;
+    Reply->DownHoldMs = tune.down_hold_ms;
+    Reply->DefaultUpPermille = defaults.up_permille;
+    Reply->DefaultTargetPermille = defaults.target_permille;
+    Reply->DefaultDownPermille = defaults.down_permille;
+    Reply->DefaultDownHoldMs = defaults.down_hold_ms;
+    Reply->FloorMHz = TuneFloorMHz(&tune);
+    Reply->HotStepMs = tune.hot_step_ms;
+    Reply->SoftReleaseDeltaMc = tune.soft_delta_mc;
+    Reply->SoftReleaseStepMs = tune.soft_step_ms;
+    Reply->DefaultHotStepMs = defaults.hot_step_ms;
+    Reply->DefaultSoftReleaseDeltaMc = defaults.soft_delta_mc;
+    Reply->DefaultSoftReleaseStepMs = defaults.soft_step_ms;
+    Reply->ZoneDeltaMc = tune.zone_delta_mc;
+    Reply->ZoneStepMs = tune.zone_step_ms;
+    Reply->ZoneLeadMs = tune.zone_lead_ms;
+    Reply->DefaultZoneDeltaMc = defaults.zone_delta_mc;
+    Reply->DefaultZoneStepMs = defaults.zone_step_ms;
+    Reply->DefaultZoneLeadMs = defaults.zone_lead_ms;
+    Reply->ZoneSlopeMs = BC250_DPM_ZONE_SLOPE_MS;
+    Reply->PowerCapW = tune.power_cap_w;
+    Reply->DefaultPowerCapW = defaults.power_cap_w;
 }
 
 // BC250_ESCAPE_RUN_DPM_TUNE (0.7.185). Software state only, so NoAdapterSynchronization=1 for every operation; what
@@ -2619,198 +2759,53 @@ void DpmRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM* Data, ULONG Size, BOOLEA
 // - No hardware: no register, no SMU message, nothing a power transition turns off. A new floor reaches the SMU only
 //   through the thread's next tick and its checked transaction (SmuSetPoint); a paused governor (DpmPause, D3) takes
 //   nothing until DpmResume, and DpmStop joins the thread before the owner stops. PASSIVE_LEVEL (the KMUTEX wait).
-// - Size (0.7.197, 0.7.213): display.c admits sizeof (ABI 3), BC250_DPM_TUNE_ABI2_SIZE and BC250_DPM_TUNE_ABI1_SIZE
-//   only. With a shorter size nothing past that prefix is read or written (abi2 and abi3 below guard every field of
-//   their own ABI); a size that is not its AbiVersion's is refused before anything else.
+// - Size (0.7.197, 0.7.213): display.c admits the four sizes of g_TuneAbi only. The request is copied into a whole
+//   structure and the reply is built in another one, so a field that the caller does not have reads as zero and its
+//   place in the caller's buffer is never touched. A size that is not its AbiVersion's is refused before anything
+//   else, with the ABI 1 part of the reply.
 void DpmTuneRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_TUNE* Data, ULONG Size, BOOLEAN Admin, ULONG EscapeFlags)
 {
-    BC250_DPM_STATE* s = &Device->Dpm;
-    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
-    NTSTATUS status = STATUS_INVALID_PARAMETER;
-    // The inputs, read once; the same fields carry the outputs.
-    const ULONG abi = Data->AbiVersion;
-    const BOOLEAN abi4 = abi == BC250_DPM_TUNE_ABI && Size == sizeof(BC250_ESCAPE_DPM_TUNE);
-    const BOOLEAN abi3 = (abi == BC250_DPM_TUNE_ABI_3 && Size == BC250_DPM_TUNE_ABI3_SIZE) || abi4;
-    const BOOLEAN abi2 = (abi == BC250_DPM_TUNE_ABI_2 && Size == BC250_DPM_TUNE_ABI2_SIZE) || abi3;
-    const BOOLEAN abi1 = abi == BC250_DPM_TUNE_ABI_1 && Size == BC250_DPM_TUNE_ABI1_SIZE;
-    const ULONG op = Data->Op;
-    const BOOLEAN write = op != BC250_DPM_TUNE_OP_READ;
-    const ULONG floorMHz = Data->FloorMHz;
-    const ULONGLONG expected = Data->ExpectedGeneration;
-    struct bc250_dpm_tune request, old, defaults, input;
+    const DPM_TUNE_ABI* abi = TuneAbi(Data->AbiVersion, Size);
+    const ULONG bytes = abi != NULL ? abi->Size : BC250_DPM_TUNE_ABI1_SIZE;
     enum bc250_dpm_tune_error error = BC250_DPM_TUNE_OK;
-    ULONG serial = 0, applied, flags, powerCapMHz = 0;
-    ULONGLONG floorTicks;
-    KIRQL irql;
-    int floorLevel = floorMHz == 0 ? (int)BC250_DPM_FLOOR_LEVEL : bc250_dpm_level_of(floorMHz);
-    BOOLEAN inputClean = !Data->Reserved[0] && !Data->Reserved[1];
+    D3DDDI_ESCAPEFLAGS expectedFlags = {0};
+    BC250_ESCAPE_DPM_TUNE in, reply;
+    NTSTATUS status;
 
-    RtlZeroMemory(&input, sizeof(input));
-    input.up_permille = Data->UpPermille;
-    input.target_permille = Data->TargetPermille;
-    input.down_permille = Data->DownPermille;
-    input.down_hold_ms = Data->DownHoldMs;
-    if (abi2) {
-        input.hot_step_ms = Data->HotStepMs;
-        input.soft_delta_mc = Data->SoftReleaseDeltaMc;
-        input.soft_step_ms = Data->SoftReleaseStepMs;
-        inputClean = inputClean && !Data->Reserved2[0] && !Data->Reserved2[1];
-    }
-    if (abi3) {
-        input.zone_delta_mc = Data->ZoneDeltaMc;
-        input.zone_step_ms = Data->ZoneStepMs;
-        input.zone_lead_ms = Data->ZoneLeadMs;
-        inputClean = inputClean && !Data->Reserved3;
-    }
-    if (abi4) {
-        input.power_cap_w = Data->PowerCapW;
-        inputClean = inputClean && !Data->Reserved4;
-    }
     expectedFlags.NoAdapterSynchronization = 1;
-    Data->Version = BC250_KMD_VERSION;
-    Data->Status = BC250_ESCAPE_STATUS_REFUSED;
-    Data->NtStatus = (ULONG)status;
-    Data->Flags = Data->Error = Data->MaxMHz = Data->Mode = 0;
-    Data->UpPermille = Data->TargetPermille = Data->DownPermille = Data->DownHoldMs = Data->FloorMHz = 0;
-    Data->DefaultUpPermille = Data->DefaultTargetPermille = Data->DefaultDownPermille = Data->DefaultDownHoldMs = 0;
-    Data->Serial = Data->Applied = 0;
-    Data->FloorTicks = Data->Generation = 0;
-    if (abi2) {
-        Data->HotStepMs = Data->SoftReleaseDeltaMc = Data->SoftReleaseStepMs = 0;
-        Data->DefaultHotStepMs = Data->DefaultSoftReleaseDeltaMc = Data->DefaultSoftReleaseStepMs = 0;
+    RtlZeroMemory(&in, sizeof(in));
+    RtlCopyMemory(&in, Data, bytes);
+    RtlZeroMemory(&reply, sizeof(reply));
+    reply.Magic = in.Magic;
+    reply.Command = in.Command;
+    reply.Status = BC250_ESCAPE_STATUS_REFUSED;
+    reply.Version = BC250_KMD_VERSION;
+    reply.AbiVersion = in.AbiVersion;
+    reply.Op = in.Op;
+    reply.ExpectedGeneration = in.ExpectedGeneration;
+    reply.Reserved[0] = in.Reserved[0];
+    reply.Reserved[1] = in.Reserved[1];
+    reply.Reserved2[0] = in.Reserved2[0];
+    reply.Reserved2[1] = in.Reserved2[1];
+    reply.Reserved3 = in.Reserved3;
+    reply.Reserved4 = in.Reserved4;
+    if (abi == NULL || in.Op > abi->LastOp || EscapeFlags != expectedFlags.Value ||
+        (in.Reserved[0] | in.Reserved[1] | in.Reserved2[0] | in.Reserved2[1] | in.Reserved3 | in.Reserved4) != 0) {
+        status = STATUS_INVALID_PARAMETER;
+    } else if (in.Op != BC250_DPM_TUNE_OP_READ && !Admin) {
+        reply.Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
+        status = STATUS_ACCESS_DENIED;
+    } else if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
+        status = STATUS_DELETE_PENDING;
+    } else {
+        status = in.Op == BC250_DPM_TUNE_OP_READ ? STATUS_SUCCESS : DpmTuneWrite(&Device->Dpm, &in, &error);
+        DpmTuneReply(&Device->Dpm, abi, &reply);
+        ExReleaseRundownProtection(&Device->StartHealth.Readers);
+        if (NT_SUCCESS(status)) reply.Status = BC250_ESCAPE_STATUS_DONE;
     }
-    if (abi3) {
-        Data->ZoneDeltaMc = Data->ZoneStepMs = Data->ZoneLeadMs = 0;
-        Data->DefaultZoneDeltaMc = Data->DefaultZoneStepMs = Data->DefaultZoneLeadMs = Data->ZoneSlopeMs = 0;
-    }
-    if (abi4) {
-        Data->PowerCapW = Data->DefaultPowerCapW = Data->PowerCapMHz = 0;
-    }
-    if (!(abi1 || abi2) || !inputClean ||
-        op > (abi4 ? BC250_DPM_TUNE_OP_POWER_CAP : (abi2 ? BC250_DPM_TUNE_OP_THERMAL : BC250_DPM_TUNE_OP_RESET)) ||
-        EscapeFlags != expectedFlags.Value) return;
-    if (write && !Admin) {
-        Data->Status = BC250_ESCAPE_STATUS_NOT_ADMIN;
-        Data->NtStatus = (ULONG)STATUS_ACCESS_DENIED;
-        return;
-    }
-    if (!ExAcquireRundownProtection(&Device->StartHealth.Readers)) {
-        Data->NtStatus = (ULONG)STATUS_DELETE_PENDING;
-        return;
-    }
-    status = STATUS_SUCCESS;
-    bc250_dpm_tune_default(&defaults);
-    if (write) {
-        DpmLock(s);
-        KeAcquireSpinLock(&s->SnapLock, &irql);
-        old = s->Tune;
-        KeReleaseSpinLock(&s->SnapLock, irql);
-        if (expected != s->Generation) status = STATUS_RETRY;
-        else if (op != BC250_DPM_TUNE_OP_RESET &&
-                 (!s->Created || s->Decision.mode != BC250_DPM_MODE_DPM || s->GaveUp)) status = STATUS_INVALID_DEVICE_STATE;
-        else {
-            // Each operation changes its own part and keeps the rest as stored (an ABI 1 THRESHOLDS keeps the thermal
-            // timing an ABI 2 caller set).
-            request = old;
-            if (op == BC250_DPM_TUNE_OP_THRESHOLDS) {
-                request.up_permille = input.up_permille;
-                request.target_permille = input.target_permille;
-                request.down_permille = input.down_permille;
-                request.down_hold_ms = input.down_hold_ms;
-            } else if (op == BC250_DPM_TUNE_OP_FLOOR) {
-                if (floorLevel < 0) error = BC250_DPM_TUNE_FLOOR;       // not a clock of the table
-                else request.floor_level = (unsigned int)floorLevel;
-            } else if (op == BC250_DPM_TUNE_OP_THERMAL) {
-                request.hot_step_ms = input.hot_step_ms;
-                request.soft_delta_mc = input.soft_delta_mc;
-                request.soft_step_ms = input.soft_step_ms;
-                // The soft zone only from an ABI 3 caller (0.7.213): an ABI 2 tool writes the three fields it knows and
-                // keeps the stored zone, so it cannot switch the zone off by leaving three zeros where it sees nothing.
-                if (abi3) {
-                    request.zone_delta_mc = input.zone_delta_mc;
-                    request.zone_step_ms = input.zone_step_ms;
-                    request.zone_lead_ms = input.zone_lead_ms;
-                }
-            } else if (op == BC250_DPM_TUNE_OP_POWER_CAP) {
-                request.power_cap_w = input.power_cap_w;
-            } else request = defaults;
-            if (error == BC250_DPM_TUNE_OK) error = bc250_dpm_tune_check(&request, s->Decision.max_level);
-            if (error != BC250_DPM_TUNE_OK) status = STATUS_INVALID_PARAMETER;
-            else if (!TuneEqual(&old, &request)) {
-                KeAcquireSpinLock(&s->SnapLock, &irql);
-                s->Tune = request;
-                serial = ++s->TuneSerial;
-                KeReleaseSpinLock(&s->SnapLock, irql);
-                DpmLogTuneChange(op == BC250_DPM_TUNE_OP_THRESHOLDS ? "thresholds" :
-                                 op == BC250_DPM_TUNE_OP_FLOOR ? "floor" :
-                                 op == BC250_DPM_TUNE_OP_THERMAL ? "thermal" :
-                                 op == BC250_DPM_TUNE_OP_POWER_CAP ? "power-cap" : "reset", &old, &request, serial);
-            }
-        }
-        if (!NT_SUCCESS(status))
-            GuardLog("dpm: tune op %lu refused 0x%08X (error %d)", op, status, (int)error);
-        DpmUnlock(s);
-    }
-    // The reply: what is stored now, how far the thread got, and this start's frame.
-    KeAcquireSpinLock(&s->SnapLock, &irql);
-    request = s->Tune;
-    serial = s->TuneSerial;
-    applied = s->Snap.TuneApplied;
-    floorTicks = s->Snap.FloorTicks;
-    flags = s->Snap.Flags;
-    Data->Mode = s->Snap.Mode;
-    Data->MaxMHz = s->Snap.MaxMHz;
-    Data->Generation = s->Snap.Generation;
-    powerCapMHz = s->Snap.PowerCapMHz;
-    KeReleaseSpinLock(&s->SnapLock, irql);
-    ExReleaseRundownProtection(&Device->StartHealth.Readers);
-    Data->Flags = ((flags & BC250_DPM_FLAG_GOVERNING) ? BC250_DPM_TUNE_FLAG_GOVERNING : 0) |
-                  (request.up_permille != defaults.up_permille || request.target_permille != defaults.target_permille ||
-                   request.down_permille != defaults.down_permille || request.down_hold_ms != defaults.down_hold_ms
-                   ? BC250_DPM_TUNE_FLAG_THRESHOLDS : 0) |
-                  (request.floor_level != BC250_DPM_FLOOR_LEVEL ? BC250_DPM_TUNE_FLAG_FLOOR : 0) |
-                  (applied == serial ? BC250_DPM_TUNE_FLAG_APPLIED : 0) |
-                  (abi2 && !ThermalEqual(&request, &defaults) ? BC250_DPM_TUNE_FLAG_THERMAL : 0) |
-                  (abi3 && !ZoneEqual(&request, &defaults) ? BC250_DPM_TUNE_FLAG_ZONE : 0) |
-                  (abi3 && request.zone_delta_mc == 0u ? BC250_DPM_TUNE_FLAG_ZONE_OFF : 0) |
-                  (abi4 && request.power_cap_w != 0u ? BC250_DPM_TUNE_FLAG_POWER_CAP : 0);
-    if (abi2) {
-        Data->HotStepMs = request.hot_step_ms;
-        Data->SoftReleaseDeltaMc = request.soft_delta_mc;
-        Data->SoftReleaseStepMs = request.soft_step_ms;
-        Data->DefaultHotStepMs = defaults.hot_step_ms;
-        Data->DefaultSoftReleaseDeltaMc = defaults.soft_delta_mc;
-        Data->DefaultSoftReleaseStepMs = defaults.soft_step_ms;
-    }
-    if (abi3) {
-        Data->ZoneDeltaMc = request.zone_delta_mc;
-        Data->ZoneStepMs = request.zone_step_ms;
-        Data->ZoneLeadMs = request.zone_lead_ms;
-        Data->DefaultZoneDeltaMc = defaults.zone_delta_mc;
-        Data->DefaultZoneStepMs = defaults.zone_step_ms;
-        Data->DefaultZoneLeadMs = defaults.zone_lead_ms;
-        Data->ZoneSlopeMs = BC250_DPM_ZONE_SLOPE_MS;
-    }
-    if (abi4) {
-        Data->PowerCapW = request.power_cap_w;
-        Data->DefaultPowerCapW = defaults.power_cap_w;
-        Data->PowerCapMHz = powerCapMHz;
-    }
-    Data->UpPermille = request.up_permille;
-    Data->TargetPermille = request.target_permille;
-    Data->DownPermille = request.down_permille;
-    Data->DownHoldMs = request.down_hold_ms;
-    Data->FloorMHz = TuneFloorMHz(&request);
-    Data->DefaultUpPermille = defaults.up_permille;
-    Data->DefaultTargetPermille = defaults.target_permille;
-    Data->DefaultDownPermille = defaults.down_permille;
-    Data->DefaultDownHoldMs = defaults.down_hold_ms;
-    Data->Serial = serial;
-    Data->Applied = applied;
-    Data->FloorTicks = floorTicks;
-    Data->Error = (ULONG)error;
-    Data->NtStatus = (ULONG)status;
-    Data->Status = NT_SUCCESS(status) ? BC250_ESCAPE_STATUS_DONE : BC250_ESCAPE_STATUS_REFUSED;
+    reply.Error = (ULONG)error;
+    reply.NtStatus = (ULONG)status;
+    RtlCopyMemory(Data, &reply, bytes);
 }
 
 // The two curve requests that change what is stored, each under Lock (DpmCurveRequest).
