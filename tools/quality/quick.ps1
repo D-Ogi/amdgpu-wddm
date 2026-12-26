@@ -117,6 +117,9 @@ try {
  # Its deadline is 600 s in gate-inputs.json: 7.5 s alone and 15.5 s in one quick Full of 2026-12-15, but 143 s
  # in another of that night under the load of other lanes, 79 per cent of the default 180 s. 600 s is 4.2x that run.
  Check 'archived-doc-paths' { & python "$repo\tools\quality\archived_doc_paths.py" --root $repo --out "$Out\archived-doc-paths" }
+ # Token-normalized copy-paste detector over authored production sources (tools\quality\code_duplication.py).
+ # Ratchet gate against code_duplication_baseline.txt; planted positive and negative controls run in quality-controls.
+ Check 'code-duplication' { & python "$repo\tools\quality\code_duplication.py" --root $repo --out "$Out\code-duplication" }
  # The licence comment on the first line of every file. tools\quality\licence_tags.py reads the class of each file
  # from tools\quality\licence_origin\main.json and the identifiers from tools\quality\licence_tags.toml: a file of
  # ours carries the identifier of this project, a file of another author keeps the notice that it has, and a file
@@ -933,6 +936,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # kmd_ism_baseline.txt fails the gate. 146 units at 2 jobs on 2026-11-04 with a release build on the machine:
  # kmd-tidy 97 s, kmd-ism 101 s to 115 s; the deadline of each is 600 s in gate-inputs.json.
  Check 'kmd-tidy' { & python "$PSScriptRoot\kmd_tidy.py" --database "$Out\kmd\compile_commands.json" --out "$Out\kmd-tidy" --llvm "$Workspace\toolchain\llvm-23.1.4-win64\bin" --jobs 4 }
+ # Metric-aware complexity and function-size ratchet (driver\kmd\.clang-tidy-complexity, kmd_complexity_baseline.txt).
+ # Simplifying a baselined function passes and prints a prune note; regressions fail the gate.
+ Check 'kmd-complexity' { & python "$PSScriptRoot\kmd_complexity.py" --database "$Out\kmd\compile_commands.json" --out "$Out\kmd-complexity" --llvm "$Workspace\toolchain\llvm-23.1.4-win64\bin" --jobs 4 }
  Check 'kmd-ism' { & python "$PSScriptRoot\kmd_ism.py" --database "$Out\kmd\compile_commands.json" --out "$Out\kmd-ism" --llvm "$Workspace\toolchain\llvm-23.1.4-win64\bin" --jobs 4 }
  # wddm-contract reads wddm.c, the INF and build.ps1 as text and holds the start-up answers of the driver against the
  # rules of rules.json, at each WDDM level that a start can report. A rule that cannot be judged also fails. Under 2 s.

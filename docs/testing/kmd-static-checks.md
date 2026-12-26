@@ -1,27 +1,34 @@
 <!-- Copyright (c) 2026 D-Ogi -->
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
-# Static checks of the kernel-mode driver
+# Static checks of the driver
 
-Five gates of `tools/quality/quick.ps1` examine the C code of the kernel-mode driver. The first three gates read the
-compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy` and `kmd-ism`
-read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of `driver/kmd/build.ps1` with
-clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands of `umd_blob.c` and `wddm.c` with
-MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the linker dropped. `wddm-contract` reads
-`wddm.c`, the INF file and `build.ps1` as text and needs no build. One rule reads all driver code.
+Seven gates of `tools/quality/quick.ps1` examine source code statically. Four of them read the compile
+database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands.json`). `kmd-tidy`, `kmd-complexity`
+and `kmd-ism` read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of
+`driver/kmd/build.ps1` with clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands
+of `umd_blob.c` and `wddm.c` with MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what
+the linker dropped. `wddm-contract` reads `wddm.c`, the INF file and `build.ps1` as text and needs no build.
+One rule reads all driver code. `code-duplication` scans authored production sources across the repository
+without a compiler.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
 | `kmd-tidy` | `tools/quality/kmd_tidy.py` | clang-tidy findings of the checks in `driver/kmd/.clang-tidy` | `tools/quality/kmd_tidy_baseline.txt` |
+| `kmd-complexity` | `tools/quality/kmd_complexity.py` | cognitive complexity and function size caps in `driver/kmd/.clang-tidy-complexity` | `tools/quality/kmd_complexity_baseline.txt` |
+| `code-duplication` | `tools/quality/code_duplication.py` | token-normalized duplicate code blocks across authored production sources | `tools/quality/code_duplication_baseline.txt` |
 | `kmd-ism` | `tools/quality/kmd_ism.py` | candidates for an implicit state machine | `tools/quality/kmd_ism_baseline.txt` |
 | `kmd-analysis` | `tools/quality/msvc_analysis.py` | MSVC `/analyze` findings of `umd_blob.c` and `wddm.c` | `tools/quality/msvc_kmd_baseline.txt` |
 | `kmd-unreached` | `tools/quality/kmd_unreached.py` | functions that nothing in the driver reaches | `tools/quality/kmd_unreached_baseline.txt` |
 | `wddm-contract` | `tools/wddm_contract_check/check.py` | start-up answers that break a rule of `rules.json` | none |
 
-The first four gates are ratchets. The baseline records the findings of the day that the gate started. A finding that
-is not in the baseline fails the gate. A finding in the baseline does not fail the gate. No key contains a line
-number, so an edit above a finding does not move the finding out of its baseline line. The last column of a
-baseline line says why the code is right as it stands. A line without that column is a finding of the day that the
-gate started, which nobody has examined yet.
+The first six gates are ratchets. The baseline records the findings of the day that each gate started. A
+finding that is not in the baseline fails the gate. A finding in the baseline does not fail the gate. For
+`kmd-complexity`, each baseline line holds the maximum allowed metric for one function. For `code-duplication`,
+each line holds the maximum allowed total duplicated tokens for one file pair (or `<frequent>`). A lower value
+passes and prints a prune note (`--prune` lowers the cap, `--accept` records intentional baseline updates). No key
+contains a line number, so an edit above a finding does not move it out of its baseline line. The last column of a
+baseline line says why the code is right as it stands. A line without that column is a finding of the day that
+the gate started, which nobody has examined yet.
 
 ## Run a gate by hand
 
@@ -33,8 +40,11 @@ gate started, which nobody has examined yet.
 5. Look for unreached functions: `python tools/quality/kmd_unreached.py --kits <kits> --out <build dir>`. This gate
    makes its own builds and does not read the compile database of step 1.
 6. Check the start-up answers: `python tools/wddm_contract_check/check.py`. This gate needs none of the steps before.
+7. Run the complexity gate: `python tools/quality/kmd_complexity.py --database <dir>/compile_commands.json --out <report dir>`.
+8. Run the duplication gate: `python tools/quality/code_duplication.py --root . --out <report dir>`.
 
-The `--jobs` option of `kmd_tidy.py` and `kmd_ism.py` sets the number of clang processes. The default is 4.
+The `--jobs` option of `kmd_tidy.py`, `kmd_complexity.py` and `kmd_ism.py` sets the number of clang processes.
+The default is 4.
 
 ## Read a kmd-tidy finding
 
@@ -48,6 +58,24 @@ branches that do the same thing (`bugprone-branch-clone`), and a switch without 
 
 When clang cannot compile a translation unit, the gate fails and prints the clang error. A gate that cannot read
 the code cannot judge it. `tools/quality/kmd_clang_prelude.h` removes one known WDK header problem for clang.
+
+## Read a kmd-complexity finding
+
+`kmd-complexity` runs `readability-function-cognitive-complexity` (threshold 25) and `readability-function-size`
+(150 lines, 8 parameters, nesting depth 4) over `driver/kmd` and `driver/shim` sources (excluding `dml201/` and
+`generated/`). Each baseline line records `<max_allowed>`, metric name, file path and function name. When a
+refactor lowers a metric, the gate passes and prints a prune note (`--prune` lowers the cap).
+`function-nesting` reports threshold exceedance at level 5 rather than peak depth.
+
+## Read a code-duplication finding
+
+`code-duplication` normalizes identifiers and literals (`$ID`, `$NUM`, `$STR`) across authored C, C++, C# and
+PowerShell production sources. It reports matching logic blocks of at least 120 tokens and 12 lines. The gate
+excludes generated files, imported third-party files, static data tables and plain struct field lists. Each
+baseline line records total duplicated tokens and the sorted file pair (or `<frequent>` for blocks repeated
+past the pair cap). Editing inside a known duplicate lowers its token total and passes the gate. Adding
+duplication raises the token total and fails the gate. When `--out` is set, `clones.json` records per-block
+window hashes and line ranges.
 
 ## Read a kmd-ism candidate
 

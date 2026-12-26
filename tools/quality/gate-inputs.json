@@ -77,7 +77,8 @@
     "flip-rule-names",
     "surface-control",
     "umd-analysis",
-    "kmd-deploy"
+    "kmd-deploy",
+    "code-duplication"
   ],
   "groups": {
     "host": [
@@ -922,6 +923,17 @@
       "inputs": [
         "host",
         "blob-reader"
+      ],
+      "timeout": 600
+    },
+    "kmd-complexity": {
+      "inputs": [
+        "host",
+        "blob-reader",
+        "clang-tidy-host"
+      ],
+      "depends": [
+        "kmd-compile"
       ],
       "timeout": 600
     },
@@ -2193,6 +2205,9 @@
       "timeout": 600
     },
     "archived-doc-paths": {
+      "timeout": 600
+    },
+    "code-duplication": {
       "timeout": 600
     },
     "flip-state-controls": {

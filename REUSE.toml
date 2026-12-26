@@ -105,6 +105,7 @@ path = [
   "**.gitkeep",
   "**.editorconfig",
   "**.clang-tidy",
+  "**.clang-tidy-complexity",
 ]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 D-Ogi"

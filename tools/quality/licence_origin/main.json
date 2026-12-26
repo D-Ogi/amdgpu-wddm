@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5788,
+  "ours": 5795,
   "mixed": 79,
   "foreign": 120
  },
@@ -2559,6 +2559,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/.clang-tidy": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/.clang-tidy-complexity": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -21979,6 +21984,16 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/code_duplication.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/code_duplication_baseline.txt": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/ddi_error_policy.py": {
    "state": "tracked",
    "class": "ours",
@@ -22105,6 +22120,16 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/kmd_clang_prelude.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/kmd_complexity.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/kmd_complexity_baseline.txt": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -22394,6 +22419,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/quality/test_code_duplication.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/quality/test_compiler_analysis.py": {
    "state": "tracked",
    "class": "ours",
@@ -22460,6 +22490,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/quality/test_inf_gates.py": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/quality/test_kmd_complexity.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
