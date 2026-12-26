@@ -149,7 +149,7 @@ $otherRows = ($otherRows | Measure-Object -Sum).Sum
 $paramRows = @($sp | ForEach-Object { @($_.rows) } | Where-Object { $_.group -eq 'parameters' })
 $noState = ($paramRows.Count -eq 1) -and ($paramRows[0].name -eq 'state migration') -and ($paramRows[0].decision -eq 'unavailable')
 $rowsOk = $(if ($noState) { @($sp[0].rows).Count -eq (1 + $otherRows) } else { @($sp[0].rows).Count -ge 20 })
-Check (($sp.Count -eq 1) -and $rowsOk -and -not @($sp[0].rows | Where-Object { $_.decision -in 'installer', 'restored' -or -not $_.group -or -not $_.name }).Count -and ($null -ne $sp[0].summary.added)) "settings-plan: $(@($sp[0].rows).Count) rows (group, name, decision)$(if ($noState) { ', parameters: state migration unavailable (no driver state on this PC)' }), summary $($sp[0].summary | ConvertTo-Json -Compress)"
+Check (($sp.Count -eq 1) -and $rowsOk -and -not @($sp[0].rows | Where-Object { $_.decision -eq 'installer' -or -not $_.group -or -not $_.name }).Count -and ($null -ne $sp[0].summary.added)) "settings-plan: $(@($sp[0].rows).Count) rows (group, name, decision)$(if ($noState) { ', parameters: state migration unavailable (no driver state on this PC)' }), summary $($sp[0].summary | ConvertTo-Json -Compress)"
 Check ((Get-Seq $r 'decision') -lt (Get-Seq $r 'settings-plan')) 'the decision comes before the settings plan'
 Check (-not (Get-Events $r 'step').Count -and -not (Get-Events $r 'install-action').Count) 'a plan has no step and records no install action'
 $fresh = $r

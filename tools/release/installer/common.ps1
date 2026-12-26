@@ -683,7 +683,7 @@ function Get-UserChoice([string]$Name, $Current) {
 # Pure: the defaults, what the previous installer wrote, what is in the key now (name -> value; absent = no entry),
 # the command-line values and the installer-owned values in; one entry per value out (name, value, decision, write).
 function Get-RegistryDefaultPlan {
-    param($Defaults, $Previous, [hashtable]$Current = @{}, [hashtable]$Explicit = @{}, $Owned = $null, [hashtable]$After = $null, [string[]]$Restore = @(), [switch]$Reopen)
+    param($Defaults, $Previous, [hashtable]$Current = @{}, [hashtable]$Explicit = @{}, $Owned = $null, [switch]$Reopen)
     $prev = @{}
     foreach ($p in ConvertTo-PairList $Previous) { $prev[$p.Name] = $p.Value }
     $plan = New-Object System.Collections.ArrayList
@@ -736,40 +736,12 @@ function Get-RegistryDefaultPlan {
     }
     foreach ($e in $Explicit.GetEnumerator()) {
         if ($seen.ContainsKey($e.Key)) { continue }
-        # A name from the command line is judged once: without this, a name that is also in $Restore below got a
-        # second entry, and the value from before the install was written over the value the tester asked for.
-        $seen[$e.Key] = $true
         $has = $Current.ContainsKey($e.Key)
         [void]$plan.Add([pscustomobject]@{ name = [string]$e.Key; value = $e.Value; default = $null; current = $(if ($has) { $Current[$e.Key] } else { $null }); present = $has; decision = 'command'; write = $true })
     }
     foreach ($o in ConvertTo-PairList $Owned) {
-        $seen[$o.Name] = $true
         $has = $Current.ContainsKey($o.Name)
         [void]$plan.Add([pscustomobject]@{ name = $o.Name; value = $o.Value; default = $o.Value; current = $(if ($has) { $Current[$o.Name] } else { $null }); present = $has; decision = 'installer'; write = $true })
-    }
-    # Values outside the table that a reset between the judgement and the write may change (the INF's other AddReg
-    # values): the value from before the reset is written back; a name that was absent keeps what the reset wrote.
-    # A record that a reopened closure clears is left out: written back, it would undo the clear (BD-069).
-    $cleared = @{}
-    foreach ($e in $plan) { if ($e.PSObject.Properties['clear']) { foreach ($n in @($e.clear)) { $cleared[$n] = $true } } }
-    foreach ($n in @($Restore)) {
-        if ($seen.ContainsKey($n) -or $cleared.ContainsKey($n) -or -not $Current.ContainsKey($n)) { continue }
-        $seen[$n] = $true
-        [void]$plan.Add([pscustomobject]@{ name = $n; value = $Current[$n]; default = $null; current = $Current[$n]; present = $true; decision = 'restored'; write = $false })
-    }
-    # $Current was read before a reset (the driver package's AddReg writes 0 into every gate): the decisions above come
-    # from it, the writes from what the key holds now ($After). A value the reset changed is written back.
-    if ($null -ne $After) {
-        foreach ($e in $plan) {
-            $now = $null; if ($After.ContainsKey($e.name)) { $now = $After[$e.name] }
-            $differs = (-not $After.ContainsKey($e.name)) -or -not (Test-RegistryValueSame $now $e.value)
-            $e | Add-Member -NotePropertyName rewrite -NotePropertyValue ((-not $e.write) -and $differs)
-            # The writes come from $After alone: a value the key already holds is not written again. Without this, a
-            # default of this release that the previous installer never wrote (so it is absent from $Current) stayed a
-            # 'set' with a write at every judgement from the same snapshot. Format-RegistryPlan reads the decision, not
-            # this flag, so the plan the tester reads does not change.
-            $e.write = $differs
-        }
     }
     return , $plan.ToArray()
 }
@@ -831,9 +803,7 @@ function Format-RegistryPlan($Plan) {
             'driver-closed' { $parts += "$($e.name)=$(Format-RegistryValue $e.value) KEPT ($($e.closure), $($e.closure_record) $($e.closure_code) $($e.closure_reason); not a setting of the tester; default $(Format-RegistryValue $e.default); remedy: install.cmd -Repair)" }
             'command'   { $parts += "$($e.name)=$(Format-RegistryValue $e.value) (command line)" }
             'installer' { $parts += "$($e.name)=$(Format-RegistryValue $e.value)" }
-            'restored'  { $parts += "$($e.name)=$(Format-RegistryValue $e.value) (as before the install)" }
         }
-        if ($e.rewrite) { $parts[$parts.Count - 1] += ' [written again over the driver package reset]' }
     }
     return ($parts -join '; ')
 }
@@ -4222,7 +4192,7 @@ function Get-SettingsImpact($Groups) {
     $sum = [ordered]@{ kept = 0; updated = 0; added = 0; unchanged = 0; command = 0; reopened = 0; driver_closed = 0; chosen = 0 }
     foreach ($g in @($Groups)) {
         foreach ($e in @($g.plan)) {
-            if ($e.decision -eq 'installer' -or $e.decision -eq 'restored') { continue }
+            if ($e.decision -eq 'installer') { continue }
             switch ($e.decision) { 'kept' { $sum.kept++ } 'update' { $sum.updated++ } 'set' { $sum.added++ } 'same' { $sum.unchanged++ } 'command' { $sum.command++ }
                 'reopened' { $sum.reopened++ } 'driver-closed' { $sum.driver_closed++ } 'chosen' { $sum.chosen++ } }
             # closure: the driver's own act in plain words, for the window and the support report. The reason code

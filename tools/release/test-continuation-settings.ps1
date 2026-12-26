@@ -116,10 +116,6 @@ foreach($confirmed in @($false,$true)) {
     Assert-Bd175 ($script:bd175Writes.Count -eq 0) 'new CU choice/mask prevents replay of an old mode command'
     Assert-Bd175Live $expected
 }
-# Control: the previous raw snapshot replay would restore the stale CU mask.
-$oldPlan=Get-RegistryDefaultPlan -Defaults @{CuMode=24;DpmMaxMHz=2000} -Previous $applied.parameters `
-    -Current $script:bd175Before -After $expected -Restore @('CuDisableWgp','CuModeChosen','CuModeConfirmed')
-Assert-Bd175 (@($oldPlan | Where-Object {$_.name -eq 'CuDisableWgp' -and $_.write -and $_.value -eq 0xC4310}).Count -eq 1) 'old replay reproduces the stale-mask write'
 # Saved arguments and the old default migration are subject to the same rule.
 foreach($name in @('CuMode','DpmMaxMHz')) {
     Reset-Bd175;$commandLineParameters=@{$name=$script:bd175Before[$name]}
