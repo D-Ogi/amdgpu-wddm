@@ -1478,6 +1478,51 @@ void test_abi16_timeline_fusion_and_history_wait() {
     }
 }
 
+void test_fast_guard_lifecycle_transitions() {
+    // Null safety for all inline marker lifecycle guards.
+    engine_ddi::markers_on_create(nullptr, 0u);
+    engine_ddi::markers_on_reset(nullptr, 0u);
+    engine_ddi::markers_on_close(nullptr);
+    engine_ddi::markers_destroy(nullptr);
+
+    TestRig rig;
+    auto list = rig.make_list(D3D12DDI_COMMAND_LIST_TYPE_DIRECT, D3D12DDI_COMMAND_QUEUE_FLAG_3D,
+                              D3D12DDI_COMMAND_LIST_FLAG_NONE, 0xD001u);
+    auto* rec = static_cast<engine_ddi::CommandListRecord*>(list.h.pDrvPrivate);
+    check(rec->marker_flags == 0u && rec->markers == nullptr,
+          "fast-guard: unmarked create leaves marker_flags==0 and markers==nullptr");
+
+    // Reset unmarked -> close unmarked: stays unmarked with zero marker state allocated.
+    rig.reset_list(list, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+    rig.gfx.pfnDrawInstanced(list.h, 3, 1, 0, 0);
+    rig.gfx.pfnCloseCommandList(list.h);
+    check(rec->marker_flags == 0u && rec->markers == nullptr,
+          "fast-guard: unmarked reset/close allocates no CommandListMarkers");
+
+    // Reset with full-pipeline markers (no markers emitted) -> reset back to unmarked clears stale marker_flags.
+    rig.reset_list(list, D3D12DDI_COMMAND_LIST_FLAG_0010_ENABLE_FULLPIPELINE_MARKERS);
+    const bool armed_empty = (rec->marker_flags == engine_ddi::kMarkerFullPipelineBit) && (rec->markers == nullptr);
+    rig.gfx.pfnCloseCommandList(list.h);
+    rig.reset_list(list, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+    check(armed_empty && rec->marker_flags == 0u && rec->markers == nullptr,
+          "fast-guard: unmarked reset clears stale marker_flags when markers==nullptr");
+    rig.gfx.pfnCloseCommandList(list.h);
+
+    // Reset with markers -> emit marker (allocates rec->markers) -> reset unmarked frees/clears state -> destroy cleans up.
+    rig.reset_list(list, D3D12DDI_COMMAND_LIST_FLAG_0010_ENABLE_FULLPIPELINE_MARKERS);
+    rig.gfx.pfnDrawInstanced(list.h, 3, 1, 0, 0);       // leaves uncommitted ToP latched
+    rig.gfx.pfnCloseCommandList(list.h);                // markers_on_close drops uncommitted ToP
+    const bool allocated = (rec->markers != nullptr);
+    rig.reset_list(list, D3D12DDI_COMMAND_LIST_FLAG_NONE);
+    check(allocated && rec->marker_flags == 0u,
+          "fast-guard: marked->unmarked transition with allocated markers clears marker_flags via slow path");
+    rig.gfx.pfnCloseCommandList(list.h);
+
+    rig.core.pfnDestroyCommandList(rig.hdev, list.h);
+    check(rec->marker_flags == 0u && rec->markers == nullptr,
+          "fast-guard: destroy releases CommandListMarkers and clears marker_flags");
+}
+
 } // namespace
 
 int main() {
@@ -1487,10 +1532,11 @@ int main() {
     test_copy_compute_and_high_word_split();
     test_execute_command_lists_mode_init_paths();
     test_abi16_timeline_fusion_and_history_wait();
+    test_fast_guard_lifecycle_transitions();
     if (g_failures) {
         std::printf("FAIL markers-test: %d failures\n", g_failures);
         return 1;
     }
-    std::puts("PASS markers-test: 0x2 full-pipeline, 0x1 legacy, 0x0 zero-overhead, ExecuteBundle enabled/repeated/disabled, COPY/COMPUTE heaps, 32-bit wrap split, V10 cleanup");
+    std::puts("PASS markers-test: 0x2 full-pipeline, 0x1 legacy, 0x0 zero-overhead, ExecuteBundle enabled/repeated/disabled, COPY/COMPUTE heaps, 32-bit wrap split, V10 cleanup, fast-guard lifecycle");
     return 0;
 }

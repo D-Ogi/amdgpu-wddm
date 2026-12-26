@@ -11,11 +11,38 @@ inline constexpr uint32_t kMarkerFullPipelineBit =
     static_cast<uint32_t>(D3D12DDI_COMMAND_LIST_FLAG_0010_ENABLE_FULLPIPELINE_MARKERS);
 inline constexpr uint32_t kMarkerAnyBit = kMarkerEnableBit | kMarkerFullPipelineBit;
 
-// Command list marker lifecycle (commands.cpp).
-void markers_on_create(CommandListRecord* list, uint32_t command_list_flags) noexcept;
-void markers_on_reset(CommandListRecord* list, uint32_t command_list_flags) noexcept;
-void markers_on_close(CommandListRecord* list) noexcept;
-void markers_destroy(CommandListRecord* list) noexcept;
+// Command list marker lifecycle (commands.cpp): inline fast guards skip cross-TU calls on unmarked lists.
+void markers_on_create_slow(CommandListRecord* list, uint32_t command_list_flags) noexcept;
+inline void markers_on_create(CommandListRecord* list, uint32_t command_list_flags) noexcept {
+    if (!list) return;
+    if (!(command_list_flags & kMarkerAnyBit)) {
+        list->marker_flags = 0u;
+        return;
+    }
+    markers_on_create_slow(list, command_list_flags);
+}
+
+void markers_on_reset_slow(CommandListRecord* list, uint32_t command_list_flags) noexcept;
+inline void markers_on_reset(CommandListRecord* list, uint32_t command_list_flags) noexcept {
+    if (!list) return;
+    if (!list->markers && !(command_list_flags & kMarkerAnyBit)) {
+        list->marker_flags = 0u;
+        return;
+    }
+    markers_on_reset_slow(list, command_list_flags);
+}
+
+void markers_on_close_slow(CommandListRecord* list) noexcept;
+inline void markers_on_close(CommandListRecord* list) noexcept {
+    if (list && list->markers) markers_on_close_slow(list);
+}
+
+void markers_destroy_slow(CommandListRecord* list) noexcept;
+inline void markers_destroy(CommandListRecord* list) noexcept {
+    if (!list) return;
+    list->marker_flags = 0u;
+    if (list->markers) markers_destroy_slow(list);
+}
 
 // Per-GPU-op ToP latch: zero overhead when marker_flags == 0 (single branch on hot cache line).
 void markers_before_gpu_op_slow(CommandListRecord* list) noexcept;

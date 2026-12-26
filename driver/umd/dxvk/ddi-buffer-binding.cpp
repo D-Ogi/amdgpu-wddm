@@ -6,12 +6,6 @@ bool valid_stream_output_buffer(const D3D11_BUFFER_DESC &desc,UINT offset) {
     return (desc.BindFlags&D3D11_BIND_STREAM_OUTPUT) &&
         (offset==UINT_MAX || (offset%4==0 && offset<=desc.ByteWidth));
 }
-HRESULT resource_buffer(D3D10DDI_HRESOURCE handle,ID3D11Buffer *&out) {
-    auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
-    if (!s) { out=nullptr; return S_OK; }
-    if (!s->object || (s->dimension!=D3D10DDIRESOURCE_BUFFER && s->dimension!=D3D11DDIRESOURCE_BUFFEREX)) return E_INVALIDARG;
-    out=static_cast<ID3D11Buffer *>(s->object); return S_OK;
-}
 namespace {
 DeviceOwner &owner(D3D10DDI_HDEVICE h) { return *static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner; }
 template<size_t N> HRESULT buffers(UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,ID3D11Buffer *(&out)[N]) {

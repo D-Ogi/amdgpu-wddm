@@ -150,8 +150,9 @@ struct EntryThunk<R(APIENTRY*)(A...),Binding,Policy> {
         else return false;
     }
     // Optional zero-scope fast path for verified pure-CPU, zero-FP core slots (CopyDescriptorsSimple,
-    // CopyDescriptors) that never invoke WDDM/Vulkan callbacks: Policy::direct_call(Owner&, A...) noexcept
-    // returns true if handled directly, or false to fall back to FastScope / full().
+    // CopyDescriptors, CreateConstantBufferView) that never invoke WDDM/Vulkan callbacks:
+    // Policy::direct_call(Owner&, A...) noexcept returns true if handled directly, or false to fall back to
+    // FastScope / full().
     static constexpr bool no_scope_path() noexcept {
         if constexpr(std::is_void_v<R> && requires {Binding::no_scope;}) {
             if constexpr(Binding::no_scope) {
@@ -304,10 +305,11 @@ template<class Policy> class DdiEntryTables final {
             ddi_same_name(Name::name(),"pfnCreateDepthStencilView") ||
             ddi_same_name(Name::name(),"pfnResetCommandPool") ||
             ddi_same_name(Name::name(),"pfnCommandRecorderSetCommandPoolAsTarget");
-        // Pure-CPU descriptor copy slots (vkd3d-proton device.c: memcpy / NT-store only, zero WDDM/Vulkan
+        // Pure-CPU descriptor slots (vkd3d-proton device.c: memory/descriptor writes only, zero WDDM/Vulkan
         // callbacks and zero FP arithmetic). Eligible for Policy::direct_call bypass when healthy and untraced.
         static constexpr bool no_scope=ddi_same_name(Name::name(),"pfnCopyDescriptors") ||
-            ddi_same_name(Name::name(),"pfnCopyDescriptorsSimple");
+            ddi_same_name(Name::name(),"pfnCopyDescriptorsSimple") ||
+            ddi_same_name(Name::name(),"pfnCreateConstantBufferView");
         // The AllowOutOfMemory category (ddi_admitted_create_failure): these two slots refuse a shared resource,
         // and the thunk's own refusals must not cost the application its device either (BD-075). The other
         // creation slots of this table belong in the same category and are not listed yet: each needs the audit

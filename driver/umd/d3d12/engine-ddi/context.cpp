@@ -523,9 +523,7 @@ void DeviceContext::process_retired() noexcept {
     }
 }
 
-void DeviceContext::retire_after_submit() noexcept {
-    const uint32_t waiting = pending.load();
-    if (!waiting) return;
+void DeviceContext::retire_after_submit_slow(uint32_t waiting) noexcept {
     if (retire_handoff && retire_defers(true, waiting, retire_backlog_bound, GetTickCount64(),
                                         retire_resource_tick.load(std::memory_order_relaxed), retire_age_bound_ms)) {
 #ifdef AMDGPU_WDDM_ENGINE_DDI_HARNESS

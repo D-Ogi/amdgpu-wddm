@@ -744,12 +744,13 @@ __forceinline bool record_direct_pure(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h
     return true;
 }
 
-// Fast-Path 1F/1G direct entry for command-list ops that may emit Vulkan/PM4 commands, grow CS BOs via WDDM
-// callbacks, or run FP arithmetic / lazy FP dynamic-state flushes: executes inline under lightweight
-// RuntimeDomain::DirectScope (inline domain + MXCSR/x87 FP-exception masking, zero EntryThunk/ApiThunk/
-// HostedInstanceBootstrap/DeviceEngineScope/try-catch, zero double-bounce under K=384/K=65536) + optional TLS
-// PoolTagScope (elided via NeedsPoolTag=false for pure FP state setters like RsSetViewports), and switches
-// seamlessly to direct replay-ring encoding once inline_budget reaches 0.
+// Fast-Path 1F/1G/1O direct entry for command-list ops that may emit Vulkan/PM4 commands, grow CS BOs via WDDM
+// callbacks, or run FP arithmetic / lazy FP dynamic-state flushes: executes inline under destructor-free
+// RuntimeDomain::DirectGuard (inline domain authority + BD-592 MXCSR/x87 mask check, falling back cleanly to
+// EntryThunk/RecordingScope/RuntimeDomain::Scope on foreign domain or unmasked FP exceptions) + optional
+// destructor-free TLS PoolTagGuard (elided via NeedsPoolTag=false for pure FP state setters like RsSetViewports)
+// with zero /EHsc unwind frames in release, and switches seamlessly to direct replay-ring encoding once
+// inline_budget reaches 0.
 template <bool CheckMarkers = true, bool NeedsPoolTag = true, class F, class... A>
 __forceinline bool record_direct_scoped(EntryTimer& timer, D3D12DDI_HCOMMANDLIST h, const F& f,
                                         const A&... args) noexcept {
@@ -775,34 +776,24 @@ __forceinline bool record_direct_scoped(EntryTimer& timer, D3D12DDI_HCOMMANDLIST
     const bool inline_now = !replay || (l->inline_budget - 1u < UINT32_MAX - 1u);
     if (inline_now) {
         const bc250::umd::RuntimeDomain* domain = c->direct_domain.load(std::memory_order_acquire);
-        if (domain) {
-            bc250::umd::RuntimeDomain::DirectScope dom(*domain);
-            if (!dom.entered()) {
-                timer.miss(DirectMiss::Admission);
-                return false;
-            }
-            if (replay) {
-                --l->inline_budget;
-                ++l->replay_inline_ops;
-            }
-            if constexpr (NeedsPoolTag) {
-                PoolTagScope tag_scope(c, l->pool_tag);
-                f(l->list(), replay_detail::Arg<A>::source(args)...);
-            } else {
-                f(l->list(), replay_detail::Arg<A>::source(args)...);
-            }
-        } else {
-            if (replay) {
-                --l->inline_budget;
-                ++l->replay_inline_ops;
-            }
-            if constexpr (NeedsPoolTag) {
-                PoolTagScope tag_scope(c, l->pool_tag);
-                f(l->list(), replay_detail::Arg<A>::source(args)...);
-            } else {
-                f(l->list(), replay_detail::Arg<A>::source(args)...);
-            }
+        bc250::umd::RuntimeDomain::DirectGuard dom;
+        if (domain && !dom.enter(*domain)) {
+            timer.miss(DirectMiss::Admission);
+            return false;
         }
+        if (replay) {
+            --l->inline_budget;
+            ++l->replay_inline_ops;
+        }
+        if constexpr (NeedsPoolTag) {
+            PoolTagGuard tag_guard;
+            tag_guard.enter(c, l->pool_tag);
+            f(l->list(), replay_detail::Arg<A>::source(args)...);
+            tag_guard.leave();
+        } else {
+            f(l->list(), replay_detail::Arg<A>::source(args)...);
+        }
+        if (domain) dom.leave();
         timer.direct();
         return true;
     }

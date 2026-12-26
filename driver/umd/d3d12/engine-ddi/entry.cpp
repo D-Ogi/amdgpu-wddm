@@ -22,6 +22,7 @@
 #include <cstring>
 
 namespace engine_ddi {
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 namespace {
 constexpr uint32_t kMaxThreads = 128;           // counting blocks reported; a thread beyond them counts unreported
 constexpr uint32_t kMaxWorkers = 64;
@@ -488,5 +489,8 @@ void entry_frame() noexcept {
         while (qpc() < until) _mm_pause();
     }
 }
+#else
+const char* entry_replay_windows(uint32_t*, uint32_t*) noexcept { return "default"; }
+#endif
 
 } // namespace engine_ddi

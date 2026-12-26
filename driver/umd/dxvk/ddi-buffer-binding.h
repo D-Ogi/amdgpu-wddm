@@ -3,7 +3,12 @@
 #pragma once
 #include "ddi-resource.h"
 namespace bc250::umd {
-HRESULT resource_buffer(D3D10DDI_HRESOURCE handle,ID3D11Buffer *&buffer);
+inline HRESULT resource_buffer(D3D10DDI_HRESOURCE handle,ID3D11Buffer *&out) noexcept {
+    auto *s=static_cast<DdiResource *>(handle.pDrvPrivate);
+    if (!s) { out=nullptr; return S_OK; }
+    if (!s->object || (s->dimension!=D3D10DDIRESOURCE_BUFFER && s->dimension!=D3D11DDIRESOURCE_BUFFEREX)) return E_INVALIDARG;
+    out=static_cast<ID3D11Buffer *>(s->object); return S_OK;
+}
 // Populates ByteWidth, Usage, BindFlags, CPUAccessFlags, and MiscFlags from DdiResource when cached
 // (sufficient for buffer-binding validation; StructureByteStride stays 0 on the cached path).
 inline D3D11_BUFFER_DESC cached_buffer_desc(D3D10DDI_HRESOURCE handle,ID3D11Buffer *buffer) {

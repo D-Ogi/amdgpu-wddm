@@ -9888,12 +9888,23 @@ int main() {
                   "FP1D TLS PoolTagScope: clears cleanly");
         }
 
-        // 31f. Fast-Path 1F: zero-EntryThunk record_direct_scoped for DrawIndexedInstanced / DrawInstanced / Dispatch
-        //      (both deferred-replay-off and adaptive K=384, verifying valid RuntimeDomain + TLS PoolTagScope during
-        //      draw-triggered CS grow, foreign-domain refusal, marker fallback, device-removed fallback, and
-        //      inline_budget -> replay ring promotion), plus direct SetPipelineState (sync + async PsoJob cache),
-        //      SetDescriptorHeaps, and OMSetRenderTargets.
+        // 31f. Fast-Path 1F / 1O: zero-EntryThunk record_direct_scoped using destructor-free DirectGuard + PoolTagGuard
+        //      for DrawIndexedInstanced / DrawInstanced / Dispatch (both deferred-replay-off and adaptive K=384,
+        //      verifying valid RuntimeDomain + TLS PoolTagGuard during draw-triggered CS grow, foreign-domain and
+        //      unmasked-FP fallback, marker fallback, device-removed fallback, and inline_budget -> replay ring
+        //      promotion), plus direct SetPipelineState (sync + async PsoJob cache), SetDescriptorHeaps, and
+        //      OMSetRenderTargets.
         {
+            static_assert(std::is_trivially_destructible_v<bc250::umd::RuntimeDomain::DirectGuard>,
+                          "DirectGuard must stay trivially destructible (zero /EHsc unwind frames)");
+            static_assert(std::is_trivially_destructible_v<PoolTagGuard>,
+                          "PoolTagGuard must stay trivially destructible (zero /EHsc unwind frames)");
+#ifndef AMDGPU_WDDM_LAB_FLAVOUR
+            static_assert(std::is_trivially_destructible_v<EntryTimer> && std::is_empty_v<EntryTimer>,
+                          "Release EntryTimer must be empty and trivially destructible");
+            static_assert(entry_direct_arm() && !entry_stats_on() && entry_poll_tsc() == 0,
+                          "Release entry path helpers must fold to constants");
+#endif
             // 31f-1: Draw* / Dispatch under deferred-replay-off AND adaptive K=8 with real RuntimeDomain + TLS tag.
             Fixture f;
             Objects o(&f.context);
@@ -9952,9 +9963,10 @@ int main() {
                       current_allocation_tag(&shell_cookie) == 0 && l.record.inline_budget == UINT32_MAX,
                   "FP1F (replay off): Draw/DrawIndexed/Dispatch run direct with 0 fallback, entered RuntimeDomain & TLS tag");
 
-#if defined(_M_IX86) || defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
-            // BD-592 regression: unmasked MXCSR (_MM_MASK_INEXACT cleared) MUST be masked inside direct
-            // DrawInstanced / DrawIndexedInstanced (lazy viewport/scissor FP conversion) and restored on return.
+#if BC250_UMD_SSE_CONTROL
+            // BD-592 / Fast-Path 1O regression: unmasked MXCSR (_MM_MASK_INEXACT cleared) MUST cause DirectGuard
+            // to refuse direct inline entry and fall back cleanly (to EntryThunk/RuntimeDomain::Scope in the shell),
+            // leaving caller MXCSR intact, domain unentered, and TLS pool tag cleared.
             {
                 const unsigned int saved_csr = _mm_getcsr();
                 const unsigned int unmasked_pe = (saved_csr & ~0x003Fu) & ~static_cast<unsigned int>(_MM_MASK_INEXACT);
@@ -9966,26 +9978,43 @@ int main() {
                 dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
                 const unsigned int after_csr = _mm_getcsr();
                 _mm_setcsr(saved_csr);
-                check(Fp1dSpy::fallback_hits.load() == 0 && probe.hits.load() == 2 &&
-                          probe.fp_masked_hits.load() == 2 &&
+                check(Fp1dSpy::fallback_hits.load() == 2 && probe.hits.load() == 2 &&
+                          !dom.entered() && current_allocation_tag(&shell_cookie) == 0 &&
                           (after_csr & static_cast<unsigned int>(_MM_MASK_INEXACT)) == 0,
-                      "FP1F BD-592: DirectScope masks unmasked MXCSR PE inside direct Draw* and restores on return");
+                      "FP1O BD-592: DirectGuard declines unmasked MXCSR PE and falls back cleanly (fb=%u)",
+                      Fp1dSpy::fallback_hits.load());
             }
 #endif
 
             // Marker flags active -> MUST fall back so markers_before_gpu_op runs.
+            Fp1dSpy::fallback_hits = 0;
             l.record.marker_flags = 1u;
             dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
             l.record.marker_flags = 0u;
-            // Foreign RuntimeDomain entered on this thread -> DirectScope refuses and falls back.
+            // Foreign RuntimeDomain entered on this thread -> DirectGuard refuses and falls back.
             {
-                bc250::umd::RuntimeDomain::DirectScope foreign_scope(foreign_dom);
+                bc250::umd::RuntimeDomain::DirectGuard foreign_guard;
+                check(foreign_guard.enter(foreign_dom), "FP1O: foreign DirectGuard enters cleanly");
                 dt_pure.pfnDrawIndexedInstanced(l.h, 6, 1, 0, 0, 0);
+                foreign_guard.leave();
             }
             // Device removed (direct=false) -> MUST fall back.
             set_direct_entry(&f.context, false);
             dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
             set_direct_entry(&f.context, true);
+            // PoolTagGuard nested enter/leave save/restore semantics.
+            {
+                PoolTagGuard outer, inner;
+                outer.enter(&f.context, 77u);
+                const bool outer_ok = current_allocation_tag(&shell_cookie) == 77u;
+                inner.enter(&f.context, 88u);
+                const bool inner_ok = current_allocation_tag(&shell_cookie) == 88u;
+                inner.leave();
+                const bool restored_ok = current_allocation_tag(&shell_cookie) == 77u;
+                outer.leave();
+                check(outer_ok && inner_ok && restored_ok && current_allocation_tag(&shell_cookie) == 0u,
+                      "FP1O: PoolTagGuard nested enter/leave saves and restores TLS allocation tag");
+            }
             check(Fp1dSpy::fallback_hits.load() == 3 && !dom.entered() && !foreign_dom.entered(),
                   "FP1F: markers, foreign RuntimeDomain, and direct=false all fall back cleanly (fb=%u)",
                   Fp1dSpy::fallback_hits.load());
@@ -10138,15 +10167,16 @@ int main() {
             enh88[1].BufferBarrier.AccessAfter = D3D12DDI_BARRIER_ACCESS_VERTEX_BUFFER;
             enh88[1].BufferBarrier.hResource = D3D12DDI_HRESOURCE{&o.buffer};
 
-            // Verify BD-592: unmask MXCSR invalid-op exception before RsSetViewports; DirectScope MUST mask all
-            // exceptions (0x1F80) INSIDE FakeList::RSSetViewports and restore the caller's unmasked bit on return.
+            // Verify BD-592 with DirectGuard on RsSetViewports: normal masked MXCSR runs direct inline with
+            // 0 fallbacks and masked MXCSR inside RSSetViewports; unmasked MXCSR invalid-op (0x80) declines
+            // direct entry and falls back cleanly (to RuntimeDomain::Scope in the shell) with caller MXCSR intact.
             struct VpMxcsrProbe {
                 unsigned inside_mxcsr = 0;
                 uint32_t vp_hits = 0;
                 static void on_event(void* ctx, const char* what) {
                     if (std::strcmp(what, "RSSetViewports") != 0) return;
                     auto* p = static_cast<VpMxcsrProbe*>(ctx);
-#if defined(_M_IX86) || defined(_M_X64) || defined(__x86_64__) || defined(__i386__)
+#if BC250_UMD_SSE_CONTROL
                     p->inside_mxcsr = _mm_getcsr();
 #else
                     p->inside_mxcsr = 0x1F80u;
@@ -10156,11 +10186,7 @@ int main() {
             } vp_probe{};
             l.engine.on_alloc_event = VpMxcsrProbe::on_event;
             l.engine.on_alloc_event_ctx = &vp_probe;
-            const unsigned saved_mxcsr = _mm_getcsr();
-            _mm_setcsr(saved_mxcsr & ~0x80u);
             dt_pure.pfnRsSetViewports(l.h, 1, s.d.viewports);
-            const unsigned after_vp_mxcsr = _mm_getcsr();
-            _mm_setcsr(saved_mxcsr);
             l.engine.on_alloc_event = nullptr;
             l.engine.on_alloc_event_ctx = nullptr;
 
@@ -10174,7 +10200,7 @@ int main() {
             dt_pure.pfnResourceBarrier(l.h, 0, nullptr);
             dt_pure.pfnBarrier(l.h, 0, nullptr);
             check(Fp1dSpy::fallback_hits.load() == 0 && vp_probe.vp_hits == 1 &&
-                      (vp_probe.inside_mxcsr & 0x1F80u) == 0x1F80u && (after_vp_mxcsr & 0x80u) == 0 &&
+                      (vp_probe.inside_mxcsr & 0x1F80u) == 0x1F80u &&
                       l.engine.calls.load() == 8 && l.engine.caller_calls.load() == 8 &&
                       l.engine.log.find("DispatchMesh(3,2,1,)") != std::string::npos &&
                       l.engine.log.find("ClearRenderTargetView(") != std::string::npos &&
@@ -10182,9 +10208,22 @@ int main() {
                       l.engine.log.find("ExecuteIndirect(") != std::string::npos &&
                       l.engine.log.find("ResourceBarrier(1,") != std::string::npos &&
                       l.engine.log.find("Barrier(2,") != std::string::npos,
-                  "FP1G direct 0092: all 7 new/upgraded slots ran inline with 0 fallbacks and BD-592 MXCSR masked inside RSSetViewports (fb=%u calls=%llu vp=%u in=0x%x out=0x%x)",
-                  Fp1dSpy::fallback_hits.load(), ull(l.engine.calls.load()), vp_probe.vp_hits, vp_probe.inside_mxcsr,
-                  after_vp_mxcsr);
+                  "FP1G direct 0092: all 7 new/upgraded slots ran inline with 0 fallbacks and masked MXCSR inside RSSetViewports (fb=%u calls=%llu vp=%u in=0x%x)",
+                  Fp1dSpy::fallback_hits.load(), ull(l.engine.calls.load()), vp_probe.vp_hits, vp_probe.inside_mxcsr);
+
+#if BC250_UMD_SSE_CONTROL
+            {
+                Fp1dSpy::fallback_hits = 0;
+                const unsigned saved_mxcsr = _mm_getcsr();
+                _mm_setcsr(saved_mxcsr & ~0x80u);
+                dt_pure.pfnRsSetViewports(l.h, 1, s.d.viewports);
+                const unsigned after_vp_mxcsr = _mm_getcsr();
+                _mm_setcsr(saved_mxcsr);
+                check(Fp1dSpy::fallback_hits.load() == 1 && (after_vp_mxcsr & 0x80u) == 0 && !dom.entered(),
+                      "FP1O BD-592: DirectGuard declines unmasked MXCSR invalid-op on RsSetViewports and falls back (fb=%u out=0x%x)",
+                      Fp1dSpy::fallback_hits.load(), after_vp_mxcsr);
+            }
+#endif
 
             // Fallback checks: invalid args, marker_flags, !qi_cached, and misrouted compute-table ClearRTV/ClearDSV.
             Fp1dSpy::fallback_hits = 0;

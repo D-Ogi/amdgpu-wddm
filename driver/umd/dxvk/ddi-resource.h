@@ -82,7 +82,16 @@ HRESULT convert_texture_layout(D3DWDDM2_0DDI_TEXTURE_LAYOUT layout,D3D11_TEXTURE
 HRESULT convert_resource(const D3D11DDIARG_CREATERESOURCE &input,ResourceDescription &output,bool wddm2_0=false);
 // Pure WDDM 2.0 subresource layout query matching DXVK's linear staging buffer layout for
 // MapOnDefaultTextures (pfnGetResourceLayout and planar Map/Unmap).
-UINT format_plane_count(DXGI_FORMAT format);
+inline constexpr UINT format_plane_count(DXGI_FORMAT format) noexcept {
+    switch (format) {
+    case DXGI_FORMAT_NV12: case DXGI_FORMAT_420_OPAQUE:
+    case DXGI_FORMAT_P010: case DXGI_FORMAT_P016:
+    case DXGI_FORMAT_NV11: case DXGI_FORMAT_P208:
+        return 2;
+    default:
+        return 1;
+    }
+}
 bool compute_subresource_layout(const DdiResource &resource,UINT subresource,
     D3DWDDM2_0DDI_SUBRESOURCE_LAYOUT &output);
 void fill_resource_layout(const DdiResource &resource,UINT subresourceCount,D3DKMT_HANDLE *phAllocation,

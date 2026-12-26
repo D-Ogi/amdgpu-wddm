@@ -697,11 +697,11 @@ inline constexpr uint32_t kComputeListTable = 1u;
 // (else false: that table keeps them).
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
-// Fast-Path 1D / 1F / 1G: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 13
-// DirectScope-guarded direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, RsSetViewports,
+// Fast-Path 1D / 1F / 1G / 1O: installs direct entries for the 20 verified pure-CPU zero-FP state setters plus the 13
+// DirectGuard-guarded direct slots (DrawInstanced, DrawIndexedInstanced, Dispatch, DispatchMesh, RsSetViewports,
 // ClearRenderTargetView, ClearDepthStencilView, ExecuteIndirect, ResourceBarrier, Barrier, SetPipelineState,
 // SetDescriptorHeaps, OMSetRenderTargets: 33 slots on table 0, 13 compute/barrier/indirect slots on table 1).
-// RsSetViewports enters RuntimeDomain::DirectScope (BD-592 MXCSR masking) without PoolTagScope.
+// RsSetViewports enters RuntimeDomain::DirectGuard (BD-592 MXCSR/x87 check) without PoolTagGuard.
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0092* table, uint32_t table_index) noexcept;
 bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0094* table, uint32_t table_index) noexcept;
 #if defined(D3D12DDI_BUILD_VERSION_0119)
@@ -717,21 +717,30 @@ bool install_direct_list_pure(D3D12DDI_COMMAND_LIST_FUNCS_3D_0114* table, uint32
 // The direct entry records only for a context the shell admits as it admits its own fast entry (the recording
 // binding published): on after that is published, off before it is cleared.
 void set_direct_entry(DeviceContext* context, bool on) noexcept;
-// Fast-Path 1F: binds the shell's RuntimeDomain for scoped direct entries (Draw*, Dispatch, SetPipelineState,
-// SetDescriptorHeaps, OMSetRenderTargets) so WDDM callbacks and lazy FP dynamic-state flushes see
-// RuntimeDomain::DirectScope (domain_.entered() == true + MXCSR/x87 masking) without EntryThunk/ApiThunk/
-// try-catch overhead. Published before set_direct_entry(true) and cleared after set_direct_entry(false).
+// Fast-Path 1F / 1O: binds the shell's RuntimeDomain for scoped direct entries (Draw*, Dispatch, SetPipelineState,
+// SetDescriptorHeaps, OMSetRenderTargets) so WDDM callbacks and lazy FP dynamic-state flushes run under
+// RuntimeDomain::DirectGuard (domain_.entered() == true + BD-592 MXCSR/x87 mask check, falling back to full scope
+// on foreign domain or unmasked FP) without EntryThunk/ApiThunk/try-catch overhead. Published before
+// set_direct_entry(true) and cleared after set_direct_entry(false).
 void set_direct_domain(DeviceContext* context, const bc250::umd::RuntimeDomain* domain) noexcept;
 // The shell's Present, first thing: the frame clock, the arm rotation, the rows and arm d's wait. Only the first
-// thread that calls it counts frames; for the others it returns at once.
+// thread that calls it counts frames; for the others it returns at once. Compiled out in release builds.
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 void entry_frame() noexcept;
+#else
+inline void entry_frame() noexcept {}
+#endif
 // The shell's Present, once the frame is handed over: counts the device's frame and, when kFrameStallMilliseconds
 // (100) or more passed since the device's previous Present, writes one "frame stall:" line with that frame's ring
 // waits by drain kind, the latest long wait's entry and the pipeline waits (replay.cpp). Nothing with the replay
 // policy off; a context of null is nothing.
 void present_frame(DeviceContext* context) noexcept;
-// Whether the statistics are on (the shell then times its own entries).
+// Whether the statistics are on (the shell then times its own entries). Always false in release builds.
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 bool entry_stats_on() noexcept;
+#else
+inline constexpr bool entry_stats_on() noexcept { return false; }
+#endif
 
 // ---- Failures a create or open DDI may report -------------------------------------------------------------------
 // windows-driver-docs display handling-errors.md: a creation function of a user-mode display driver is in the

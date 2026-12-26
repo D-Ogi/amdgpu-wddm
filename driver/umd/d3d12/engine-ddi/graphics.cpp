@@ -618,8 +618,9 @@ inline bool null_draw_drop(D3D12DDI_HCOMMANDLIST h) noexcept {
     X(pfnIASetVertexBuffers, ia_set_vertex_buffers)
 
 // Graphics scoped direct slots (installed on kGraphicsListTable = 0 in BOTH install_direct_list and
-// install_direct_list_pure): run inline under lightweight RuntimeDomain::DirectScope (MXCSR/x87 FP masking +
-// optional TLS PoolTagScope) when inline_budget > 0, and encode directly into the replay ring once promoted.
+// install_direct_list_pure): run inline under destructor-free RuntimeDomain::DirectGuard (inline domain +
+// BD-592 MXCSR/x87 check + optional TLS PoolTagGuard) when inline_budget > 0, and encode directly into the
+// replay ring once promoted.
 #define ENGINE_DDI_DIRECT_GRAPHICS_SCOPED_SLOTS(X)                                                                     \
     X(pfnDrawInstanced, draw_instanced)                                                                                \
     X(pfnDrawIndexedInstanced, draw_indexed_instanced)                                                                 \

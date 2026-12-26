@@ -78,6 +78,18 @@ struct EntryPolicy:EntryOwner<Device> {
             static_cast<D3D12_DESCRIPTOR_HEAP_TYPE>(type));
         return true;
     }
+    static bool direct_call(Device& device,D3D12DDI_HDEVICE,const D3D12DDI_CONSTANT_BUFFER_VIEW_DESC* args,
+        D3D12DDI_CPU_DESCRIPTOR_HANDLE dest) noexcept {
+        const RecordingBinding* rec=device.recording;
+        if(!rec || device.lost.load(std::memory_order_relaxed) ||
+           !rec->active->load(std::memory_order_acquire) || !rec->engine_device)
+            return false;
+        if(!args || !dest.ptr)
+            return false;
+        const D3D12_CONSTANT_BUFFER_VIEW_DESC d{args->BufferLocation,args->SizeInBytes};
+        rec->engine_device->CreateConstantBufferView(&d,D3D12_CPU_DESCRIPTOR_HANDLE{dest.ptr});
+        return true;
+    }
     // The leave hook's failure record for a call refused on the fast path (failures-only trace mode 2; the
     // binding is never published in mode 1).
     // Out of line: 134 recording thunks would otherwise each carry the note's formatting on their cold path.
@@ -197,6 +209,7 @@ struct EntryPolicy:EntryOwner<Device> {
         else device->lost.store(true);
     }
 };
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // The entry path experiment's timing (engine-ddi.h, "Entry path"; entry.h): with BC250_ENTRY_STATS=1 a timed slot's
 // table entry counts the call, and samples its time, around the shell's own entry. Table tells the two list tables
 // apart, whose entries for one member differ.
@@ -229,6 +242,7 @@ void time_queue(D3D12DDI_COMMAND_QUEUE_FUNCS_CORE_0001& t) noexcept {
     ENGINE_DDI_ENTRY_TIMED_QUEUE_CLASSES(N12_TIME_QUEUE)
 #undef N12_TIME_QUEUE
 }
+#endif
 engine_ddi::DeviceContext* APIENTRY resolve_engine(D3D12DDI_HDEVICE handle) {
     auto device=static_cast<Device*>(handle.pDrvPrivate);
     return device && device_engine_entered(*device)?engine_context(*device):nullptr;
@@ -582,7 +596,9 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
 #endif
             const HRESULT result=DdiEntryTables<EntryPolicy>::wrap_core(table,&wrapped_table);
             if(result!=S_OK)return result;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
             if(engine_ddi::entry_stats_on())time_core<Layout::version>(wrapped_table);
+#endif
             *static_cast<C*>(output)=wrapped_table;return S_OK;
         });
     }
@@ -608,13 +624,15 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
 #endif
             }
             hr=DdiEntryTables<EntryPolicy>::wrap_list(number,table,&wrapped);if(hr!=S_OK)return hr;
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
             if(engine_ddi::entry_stats_on()) {
                 if(number)time_list<2*Layout::version+1>(wrapped);else time_list<2*Layout::version>(wrapped);
             }
+#endif
             // Typed direct entries for every supported command-list layout (0092..0114) on both graphics (table 0:
             // 33 hot slots) and compute (table 1: 13 compute/barrier/indirect slots). All scoped direct slots use
-            // RuntimeDomain::DirectScope (MXCSR/x87 FP-exception masking) inline and encode directly into the replay
-            // ring once promoted, so the same table serves both deferred-replay-on and deferred-replay-off cleanly.
+            // RuntimeDomain::DirectGuard (inline domain + BD-592 MXCSR/x87 check) inline and encode directly into
+            // the replay ring once promoted, so the same table serves both deferred-replay-on and off cleanly.
             if((number==engine_ddi::kGraphicsListTable || number==engine_ddi::kComputeListTable) &&
                !ddi_experiment_off("direct-entry") && !ddi_experiment_off("recording-bind") &&
                ddi_trace_mode()!=1) {
@@ -639,7 +657,9 @@ HRESULT fill_native_tables(Adapter& adapter,D3D12DDI_TABLE_TYPE type,void* outpu
         WRAP_QUEUE(pfnSignalFence)
         WRAP_QUEUE(pfnWaitForFence)
 #undef WRAP_QUEUE
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
         if(engine_ddi::entry_stats_on())time_queue(wrapped);
+#endif
         *static_cast<Queue*>(output)=wrapped;return S_OK;
     }
     // The render pass table (H:2507), two engine-ddi slots at 0053. It is filled only while GetCaps 1006 reports a

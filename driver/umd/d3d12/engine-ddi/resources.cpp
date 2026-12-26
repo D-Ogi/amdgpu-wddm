@@ -2905,11 +2905,6 @@ void APIENTRY check_format_support(D3D12DDI_HDEVICE device, DXGI_FORMAT format, 
 }
 
 // ---- Command-list slots -------------------------------------------------------------------------------------------
-ID3D12Resource* engine_resource(CommandListRecord* l, D3D12DDI_HRESOURCE h) noexcept {
-    auto* r = record_of<ResourceRecord>(h.pDrvPrivate, Tag::Resource, l->h.device);
-    return r ? static_cast<ID3D12Resource*>(r->h.engine) : nullptr;
-}
-
 void APIENTRY copy_buffer_region(D3D12DDI_HCOMMANDLIST hlist, D3D12DDIARG_BUFFER_PLACEMENT dst,
                                  D3D12DDIARG_BUFFER_PLACEMENT src, UINT64 bytes) {
     CommandListRecord* l = list_of(hlist, "CopyBufferRegion");
@@ -4130,97 +4125,8 @@ void APIENTRY discard_resource(D3D12DDI_HCOMMANDLIST hlist, D3D12DDI_HRESOURCE r
            in(args->pRects, rects));
 }
 
-constexpr D3D12_RESOURCE_STATES sanitize_xa_buffer_state(D3D12_RESOURCE_STATES s) noexcept {
-    constexpr UINT buffer_valid = static_cast<UINT>(D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_INDEX_BUFFER) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_UNORDERED_ACCESS) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_STREAM_OUT) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_COPY_DEST) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_COPY_SOURCE) |
-                                  static_cast<UINT>(D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    return static_cast<D3D12_RESOURCE_STATES>(static_cast<UINT>(s) & buffer_valid);
-}
-
-constexpr D3D12_BARRIER_ACCESS sanitize_xa_barrier_access(D3D12_BARRIER_ACCESS a) noexcept {
-    if (a == D3D12_BARRIER_ACCESS_NO_ACCESS) return a;
-    constexpr UINT texture_only = static_cast<UINT>(D3D12_BARRIER_ACCESS_RENDER_TARGET) |
-                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE) |
-                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ) |
-                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_RESOLVE_DEST) |
-                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_RESOLVE_SOURCE) |
-                                  static_cast<UINT>(D3D12_BARRIER_ACCESS_SHADING_RATE_SOURCE);
-    return static_cast<D3D12_BARRIER_ACCESS>(static_cast<UINT>(a) & ~texture_only);
-}
-
-} // namespace
-
-// Translates one legacy DDI barrier. Returns false on invalid arguments (caller reports E_INVALIDARG).
-// Routes D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING and RANGED with FLAG_0022_ALIASING to batched legacy
-// D3D12_RESOURCE_BARRIER_TYPE_ALIASING (BD-574). Sets is_ranged_global for non-aliasing RANGED barriers
-// (ATOMIC_COPY or plain ranged, across BEGIN_ONLY/END_ONLY/NONE, BD-500). Sets skip for a no-op cross-adapter
-// emulation transition.
-bool translate_legacy_barrier(CommandListRecord* l, const D3D12DDIARG_RESOURCE_BARRIER_0022& b,
-                              D3D12_RESOURCE_BARRIER& a, bool& skip, bool& is_ranged_global,
-                              const char** why) noexcept {
-    auto fail = [why](const char* reason) noexcept {
-        if (why) *why = reason;
-        return false;
-    };
-    skip = false;
-    is_ranged_global = false;
-    a = D3D12_RESOURCE_BARRIER{};
-    a.Flags = static_cast<D3D12_RESOURCE_BARRIER_FLAGS>(
-        b.Flags & (D3D12DDI_RESOURCE_BARRIER_FLAG_BEGIN_ONLY | D3D12DDI_RESOURCE_BARRIER_FLAG_END_ONLY));
-    switch (b.Type) {
-    case D3D12DDI_RESOURCE_BARRIER_TYPE_TRANSITION: {
-        auto* rec = record_of<ResourceRecord>(b.Transition.hResource.pDrvPrivate, Tag::Resource, l->h.device);
-        a.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        a.Transition.pResource = rec ? static_cast<ID3D12Resource*>(rec->h.engine) : nullptr;
-        a.Transition.Subresource = b.Transition.Subresource;
-        a.Transition.StateBefore = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateBefore);
-        a.Transition.StateAfter = static_cast<D3D12_RESOURCE_STATES>(b.Transition.StateAfter);
-        if (!a.Transition.pResource) return fail("transition invalid resource");
-        if (rec->xa_emulation) {
-            a.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            a.Transition.StateBefore = sanitize_xa_buffer_state(a.Transition.StateBefore);
-            a.Transition.StateAfter = sanitize_xa_buffer_state(a.Transition.StateAfter);
-            if (a.Transition.StateBefore == a.Transition.StateAfter) skip = true;
-        }
-        return true;
-    }
-    case D3D12DDI_RESOURCE_BARRIER_TYPE_UAV:
-        a.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        a.UAV.pResource = b.UAV.hResource.pDrvPrivate ? engine_resource(l, b.UAV.hResource) : nullptr;
-        return (!b.UAV.hResource.pDrvPrivate || a.UAV.pResource != nullptr) ? true : fail("uav invalid resource");
-    case D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING:
-    case D3D12DDI_RESOURCE_BARRIER_TYPE_0022_RANGED: {
-        // RANGED with the aliasing flag, or the legacy aliasing type: translate to a batched
-        // D3D12_RESOURCE_BARRIER_TYPE_ALIASING (preserving BEGIN_ONLY/END_ONLY Flags) so aliasing stays
-        // batched with adjacent transitions and UAV barriers without escalating to enhanced GLOBAL
-        // SYNC_ALL/ACCESS_COMMON (which triggers HOST_BIT in RADV, BD-574). Non-aliasing RANGED barriers
-        // (ATOMIC_COPY or plain ranged, across BEGIN_ONLY/END_ONLY/NONE) stay routed to enhanced
-        // D3D12_GLOBAL_BARRIER(SYNC_ALL, ACCESS_COMMON) so BD-500 remains intact.
-        ID3D12Resource* r = b.Ranged.hResource.pDrvPrivate ? engine_resource(l, b.Ranged.hResource) : nullptr;
-        if (b.Ranged.hResource.pDrvPrivate && !r) return fail("ranged/aliasing invalid resource");
-        if (b.Type == D3D12DDI_RESOURCE_BARRIER_TYPE_ALIASING ||
-            (b.Flags & D3D12DDI_RESOURCE_BARRIER_FLAG_0022_ALIASING)) {
-            a.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING;
-            a.Aliasing.pResourceBefore = nullptr;
-            a.Aliasing.pResourceAfter = r;
-        } else {
-            is_ranged_global = true;
-        }
-        return true;
-    }
-    default:
-        return fail("unknown barrier type");
-    }
-}
-
-namespace {
+// Legacy and enhanced barrier translation helpers live inline in internal.h so DirectTable (graphics.cpp) and
+// the full slots below share one implementation with zero cross-TU call overhead.
 void log_barrier_refusal(CommandListRecord* l, const char* why, HRESULT hr, UINT index, UINT count,
                          const D3D12DDIARG_RESOURCE_BARRIER_0022* b) noexcept {
     static std::atomic<int> budget{32};
@@ -4533,62 +4439,9 @@ static_assert(offsetof(D3D12DDI_BUFFER_BARRIER_0088, SyncAfter) == offsetof(D3D1
               "buffer barrier layout");
 
 // Barriers of one type, before the heap. A call with more of a type than this allocates once for that type, as
-// resource_barrier does. BarrierRun and kBarrierGroups are declared in internal.h so DirectTable shares them.
+// resource_barrier does. BarrierRun, kBarrierGroups, api_barrier_layout and api_barrier_type live inline in
+// internal.h so DirectTable (graphics.cpp) and the full barrier slots below share them.
 constexpr size_t kInlineBarriers = 32;
-
-// The API layout of a DDI barrier layout. Everything up to VIDEO_QUEUE_COMMON, and UNDEFINED, is the API's own
-// value (kBarrierLayouts). The five DDI-only layouts above that boundary (H:10630-10635) name a layout a legacy
-// resource state asked for, and each maps to the queue-agnostic API layout that admits the same access: the
-// queue-specific API layouts would be refused on a command list of another type, so they are not used here.
-// false for a value the DDI does not define at all.
-bool api_barrier_layout(D3D12DDI_BARRIER_LAYOUT in, D3D12_BARRIER_LAYOUT* out) noexcept {
-    if (in == D3D12DDI_BARRIER_LAYOUT_UNDEFINED ||
-        static_cast<unsigned>(in) <= static_cast<unsigned>(D3D12DDI_BARRIER_LAYOUT_VIDEO_QUEUE_COMMON)) {
-        *out = static_cast<D3D12_BARRIER_LAYOUT>(in);
-        return true;
-    }
-    switch (in) {
-    case D3D12DDI_BARRIER_LAYOUT_LEGACY_DIRECT_QUEUE_GENERIC_READ_COMPUTE_QUEUE_ACCESSIBLE:
-        *out = D3D12_BARRIER_LAYOUT_GENERIC_READ;
-        return true;
-    case D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_SOURCE:
-        *out = D3D12_BARRIER_LAYOUT_COPY_SOURCE;
-        return true;
-    case D3D12DDI_BARRIER_LAYOUT_LEGACY_COPY_DEST:
-        *out = D3D12_BARRIER_LAYOUT_COPY_DEST;
-        return true;
-    case D3D12DDI_BARRIER_LAYOUT_LEGACY_SHADER_RESOURCE:
-    case D3D12DDI_BARRIER_LAYOUT_LEGACY_PIXEL_SHADER_RESOURCE:
-        *out = D3D12_BARRIER_LAYOUT_SHADER_RESOURCE;
-        return true;
-    default:
-        return false;
-    }
-}
-
-// The API barrier type a DDI barrier becomes. A RANGED barrier becomes a global barrier: the API has no ranged
-// barrier, and at 0088 a ranged barrier carries no layout and only the ATOMIC_COPY flag (H:10753-10770), so it
-// names a cache flush and a synchronisation over one memory range of one resource. A global barrier is the same
-// flush and synchronisation at the scope of the whole queue, a superset of that range, and it changes no layout
-// either. It is therefore a conservative answer and not a refusal, which matters because this slot also receives
-// the runtime's translation of legacy ResourceBarrier calls: refusing would cost an application its device the
-// first time a ranged barrier arrived. false for a type the DDI does not define.
-bool api_barrier_type(D3D12DDI_BARRIER_TYPE in, D3D12_BARRIER_TYPE* out) noexcept {
-    switch (in) {
-    case D3D12DDI_BARRIER_TYPE_GLOBAL:
-    case D3D12DDI_BARRIER_TYPE_RANGED:
-        *out = D3D12_BARRIER_TYPE_GLOBAL;
-        return true;
-    case D3D12DDI_BARRIER_TYPE_TEXTURE:
-        *out = D3D12_BARRIER_TYPE_TEXTURE;
-        return true;
-    case D3D12DDI_BARRIER_TYPE_BUFFER:
-        *out = D3D12_BARRIER_TYPE_BUFFER;
-        return true;
-    default:
-        return false;
-    }
-}
 
 // At 0094 the slot takes D3D12DDIARG_BARRIER_0094 (H:11285-11301). Its global, texture and buffer members are the
 // 0088 types; its ranged member, D3D12DDI_RANGED_BARRIER_0094 (H:11268-11283), is new: a resource, a subresource, a
@@ -4802,91 +4655,6 @@ template <class Arg> void barrier_of(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, 
            in(buffers.data(), buffer_count));
 }
 
-template <class Arg>
-bool translate_enhanced_barriers_small_impl(CommandListRecord* l, UINT32 count, const Arg* ddi,
-                                            SmallEnhancedBarriers& out) noexcept {
-    if (!count || count > kDirectSmallBarriers || !ddi) return false;
-    out.global_count = 0;
-    out.texture_count = 0;
-    out.buffer_count = 0;
-    out.groups = 0;
-    for (UINT32 i = 0; i < count; ++i) {
-        const Arg& b = ddi[i];
-        if (b.Type == D3D12DDI_BARRIER_TYPE_RANGED) return false;
-        D3D12_BARRIER_TYPE type{};
-        if (!api_barrier_type(b.Type, &type)) return false;
-        bool xa_tex_as_buf = false;
-        if (type == D3D12_BARRIER_TYPE_TEXTURE) {
-            auto* rec = record_of<ResourceRecord>(b.TextureBarrier.hResource.pDrvPrivate, Tag::Resource, l->h.device);
-            if (!rec) return false;
-            if (rec->xa_emulation) {
-                type = D3D12_BARRIER_TYPE_BUFFER;
-                xa_tex_as_buf = true;
-            }
-        }
-        UINT32 first = 0;
-        switch (type) {
-        case D3D12_BARRIER_TYPE_GLOBAL: {
-            first = out.global_count++;
-            D3D12_GLOBAL_BARRIER& dst = out.globals[first];
-            dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(b.GlobalBarrier.SyncBefore);
-            dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(b.GlobalBarrier.SyncAfter);
-            dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(b.GlobalBarrier.AccessBefore);
-            dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(b.GlobalBarrier.AccessAfter);
-            break;
-        }
-        case D3D12_BARRIER_TYPE_TEXTURE: {
-            const D3D12DDI_TEXTURE_BARRIER_0088& t = b.TextureBarrier;
-            first = out.texture_count++;
-            D3D12_TEXTURE_BARRIER& dst = out.textures[first];
-            dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(t.SyncBefore);
-            dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(t.SyncAfter);
-            dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(t.AccessBefore);
-            dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(t.AccessAfter);
-            dst.pResource = engine_resource(l, t.hResource);
-            std::memcpy(&dst.Subresources, &t.Subresources, sizeof(dst.Subresources));
-            dst.Flags = static_cast<D3D12_TEXTURE_BARRIER_FLAGS>(t.Flags);
-            if (!dst.pResource || !api_barrier_layout(t.LayoutBefore, &dst.LayoutBefore) ||
-                !api_barrier_layout(t.LayoutAfter, &dst.LayoutAfter))
-                return false;
-            break;
-        }
-        default: {
-            first = out.buffer_count++;
-            D3D12_BUFFER_BARRIER& dst = out.buffers[first];
-            if (xa_tex_as_buf) {
-                const D3D12DDI_TEXTURE_BARRIER_0088& t = b.TextureBarrier;
-                dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(t.SyncBefore);
-                dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(t.SyncAfter);
-                dst.AccessBefore = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessBefore));
-                dst.AccessAfter = sanitize_xa_barrier_access(static_cast<D3D12_BARRIER_ACCESS>(t.AccessAfter));
-                dst.pResource = engine_resource(l, t.hResource);
-                dst.Offset = 0;
-                dst.Size = UINT64_MAX;
-                if (!dst.pResource) return false;
-            } else {
-                const D3D12DDI_BUFFER_BARRIER_0088& f = b.BufferBarrier;
-                dst.SyncBefore = static_cast<D3D12_BARRIER_SYNC>(f.SyncBefore);
-                dst.SyncAfter = static_cast<D3D12_BARRIER_SYNC>(f.SyncAfter);
-                dst.AccessBefore = static_cast<D3D12_BARRIER_ACCESS>(f.AccessBefore);
-                dst.AccessAfter = static_cast<D3D12_BARRIER_ACCESS>(f.AccessAfter);
-                dst.pResource = engine_resource(l, f.hResource);
-                dst.Offset = 0;
-                dst.Size = UINT64_MAX;
-                if (!dst.pResource) return false;
-            }
-            break;
-        }
-        }
-        if (!out.groups || out.runs[out.groups - 1].type != type) {
-            out.runs[out.groups++] = BarrierRun{type, first, 1};
-        } else {
-            ++out.runs[out.groups - 1].count;
-        }
-    }
-    return true;
-}
-
 void APIENTRY barrier(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D12DDIARG_BARRIER_0088* ddi) {
     barrier_of(hlist, count, ddi);
 }
@@ -4894,15 +4662,6 @@ void APIENTRY barrier_0094(D3D12DDI_HCOMMANDLIST hlist, UINT32 count, const D3D1
     barrier_of(hlist, count, ddi);
 }
 } // namespace
-
-bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0088* ddi,
-                                       SmallEnhancedBarriers& out) noexcept {
-    return translate_enhanced_barriers_small_impl(l, count, ddi, out);
-}
-bool translate_enhanced_barriers_small(CommandListRecord* l, UINT32 count, const D3D12DDIARG_BARRIER_0094* ddi,
-                                       SmallEnhancedBarriers& out) noexcept {
-    return translate_enhanced_barriers_small_impl(l, count, ddi, out);
-}
 
 // ---- Backing lifetime -------------------------------------------------------------------------------------------
 // The backing and its release record, allocated together while the create can still fail (internal.h,

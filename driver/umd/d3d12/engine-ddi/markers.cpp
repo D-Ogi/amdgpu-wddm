@@ -404,13 +404,13 @@ QueueHistorySlot* acquire_retired_slot(DeviceContext* c, EngineQueue* q) noexcep
 
 } // namespace
 
-void markers_on_create(CommandListRecord* l, uint32_t command_list_flags) noexcept {
+void markers_on_create_slow(CommandListRecord* l, uint32_t command_list_flags) noexcept {
     if (!l) return;
     DeviceContext* c = l->h.device;
     l->marker_flags = markers_runtime_ready(c) ? (command_list_flags & kMarkerAnyBit) : 0u;
 }
 
-void markers_on_reset(CommandListRecord* l, uint32_t command_list_flags) noexcept {
+void markers_on_reset_slow(CommandListRecord* l, uint32_t command_list_flags) noexcept {
     if (!l) return;
     DeviceContext* c = l->h.device;
     l->marker_flags = markers_runtime_ready(c) ? (command_list_flags & kMarkerAnyBit) : 0u;
@@ -439,12 +439,12 @@ void markers_on_reset(CommandListRecord* l, uint32_t command_list_flags) noexcep
     }
 }
 
-void markers_on_close(CommandListRecord* l) noexcept {
+void markers_on_close_slow(CommandListRecord* l) noexcept {
     if (!l || !l->markers) return;
     drop_uncommitted(l->markers);
 }
 
-void markers_destroy(CommandListRecord* l) noexcept {
+void markers_destroy_slow(CommandListRecord* l) noexcept {
     if (!l) return;
     l->marker_flags = 0;
     if (!l->markers) return;

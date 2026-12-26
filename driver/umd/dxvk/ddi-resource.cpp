@@ -272,16 +272,6 @@ bool dxgi_plane_metrics(DXGI_FORMAT format,UINT plane,DxgiLayoutMetrics &out,UIN
     }
 }
 }
-UINT format_plane_count(DXGI_FORMAT format) {
-    switch (format) {
-    case DXGI_FORMAT_NV12: case DXGI_FORMAT_420_OPAQUE:
-    case DXGI_FORMAT_P010: case DXGI_FORMAT_P016:
-    case DXGI_FORMAT_NV11: case DXGI_FORMAT_P208:
-        return 2;
-    default:
-        return 1;
-    }
-}
 void clear_planar_maps(DdiResource &resource) noexcept {
     delete resource.planar_maps;
     resource.planar_maps=nullptr;

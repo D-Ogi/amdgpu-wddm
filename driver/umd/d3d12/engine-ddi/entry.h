@@ -89,6 +89,13 @@ struct WorkerStats {
 // Arms of BC250_ENTRY_PATH.
 enum class EntryArm : uint32_t { Thunk, Direct, DirectPoll, ThunkPad };
 
+// The replay workers' windows (set_replay_policy): spin_us and yield_us come in with the defaults, and a lab build
+// replaces each one that BC250_REPLAY_SPIN_US or BC250_REPLAY_YIELD_US sets. Returns where the values came from:
+// "default", "environment" or "file". A release build changes neither and returns "default".
+const char* entry_replay_windows(uint32_t* spin_us, uint32_t* yield_us) noexcept;
+inline thread_local EntryThread* t_entry = nullptr;
+
+#ifdef AMDGPU_WDDM_LAB_FLAVOUR
 // Set once from the knobs (entry_knobs), except arm, which entry_frame rotates. Read on every timed call.
 // C4324: a cache line of its own on purpose.
 #pragma warning(push)
@@ -103,13 +110,8 @@ inline EntryGlobals g_entry;
 
 // Reads the knobs once per process (thread-safe); every entry point that can come first calls it.
 void entry_knobs() noexcept;
-// The replay workers' windows (set_replay_policy): spin_us and yield_us come in with the defaults, and a lab build
-// replaces each one that BC250_REPLAY_SPIN_US or BC250_REPLAY_YIELD_US sets. Returns where the values came from:
-// "default", "environment" or "file". A release build changes neither and returns "default".
-const char* entry_replay_windows(uint32_t* spin_us, uint32_t* yield_us) noexcept;
 // The calling thread's block, made and registered on first use (null only if it could not be allocated).
 EntryThread* entry_thread_slow() noexcept;
-inline thread_local EntryThread* t_entry = nullptr;
 // A worker's block, registered for the rows; null when the statistics are off.
 WorkerStats* entry_worker_stats(uint32_t ring, uint64_t serial) noexcept;
 
@@ -117,6 +119,8 @@ inline bool entry_direct_arm() noexcept {
     const uint32_t arm = g_entry.arm.load(std::memory_order_relaxed);
     return arm == static_cast<uint32_t>(EntryArm::Direct) || arm == static_cast<uint32_t>(EntryArm::DirectPoll);
 }
+
+inline uint64_t entry_poll_tsc() noexcept { return g_entry.poll_tsc.load(std::memory_order_relaxed); }
 
 // Counts and, one call in sixteen, times the entry it is constructed in.
 class EntryTimer {
@@ -158,5 +162,23 @@ private:
     uint64_t start_ = 0;
     uint32_t class_;
 };
+#else
+// Release build: entry path experiment knobs, arm rotation, and per-call timing are compiled out completely
+// (zero atomic loads, zero stack state, trivially destructible EntryTimer with zero /EHsc unwind tables).
+inline void entry_knobs() noexcept {}
+inline WorkerStats* entry_worker_stats(uint32_t, uint64_t) noexcept { return nullptr; }
+inline constexpr bool entry_direct_arm() noexcept { return true; }
+inline constexpr uint64_t entry_poll_tsc() noexcept { return 0; }
+
+class EntryTimer {
+public:
+    constexpr explicit EntryTimer(EntryClass) noexcept {}
+    ~EntryTimer() = default;
+    constexpr void direct() noexcept {}
+    constexpr void miss(DirectMiss) noexcept {}
+    EntryTimer(const EntryTimer&) = delete;
+    EntryTimer& operator=(const EntryTimer&) = delete;
+};
+#endif
 
 } // namespace engine_ddi

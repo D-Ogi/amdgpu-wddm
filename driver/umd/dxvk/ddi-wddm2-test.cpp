@@ -1923,6 +1923,29 @@ void create_resource_refused_diag() {
     // Process-wide budget was untouched by the local-budget checks above.
     CHECK(create_refused_note_budget().load()==16u);
 }
+void format_plane_count_checks() {
+    // Compile-time and runtime verification of inline constexpr format_plane_count() (ddi-resource.h).
+    static_assert(format_plane_count(DXGI_FORMAT_NV12)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_420_OPAQUE)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_P010)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_P016)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_NV11)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_P208)==2u);
+    static_assert(format_plane_count(DXGI_FORMAT_UNKNOWN)==1u);
+    static_assert(format_plane_count(DXGI_FORMAT_R8G8B8A8_UNORM)==1u);
+    static_assert(format_plane_count(DXGI_FORMAT_B8G8R8A8_UNORM)==1u);
+    static_assert(format_plane_count(DXGI_FORMAT_BC7_UNORM)==1u);
+    static_assert(format_plane_count(DXGI_FORMAT_D24_UNORM_S8_UINT)==1u);
+    static_assert(format_plane_count(DXGI_FORMAT_R32_FLOAT)==1u);
+    for (DXGI_FORMAT f:{DXGI_FORMAT_NV12,DXGI_FORMAT_420_OPAQUE,DXGI_FORMAT_P010,DXGI_FORMAT_P016,
+                        DXGI_FORMAT_NV11,DXGI_FORMAT_P208}) {
+        CHECK(format_plane_count(f)==2u);
+    }
+    for (DXGI_FORMAT f:{DXGI_FORMAT_UNKNOWN,DXGI_FORMAT_R8G8B8A8_UNORM,DXGI_FORMAT_B8G8R8A8_UNORM,
+                        DXGI_FORMAT_BC7_UNORM,DXGI_FORMAT_D24_UNORM_S8_UINT,DXGI_FORMAT_R32_FLOAT}) {
+        CHECK(format_plane_count(f)==1u);
+    }
+}
 void test_wddm2_0_ddi() {
     negotiation();
     direct_flip_rule();
@@ -1932,10 +1955,11 @@ void test_wddm2_0_ddi() {
     mpo_present_ddi_status();
     planar_views();
     plane_from_view_format();
+    format_plane_count_checks();
     device_table();
     map_default_texture_ddi();
     create_resource_refused_diag();
     dxgi_table();
     adapter_policy();
-    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, map default texture, create-refused diagnostics, tiled entries (no GPU)\n";
+    std::cout << "PASS WDDM 2.0 DDI: negotiation, device and DXGI 1.4 tables, sparse policy gate, direct-flip rule, scan-out primary, plane views, plane from the view format, format plane count, map default texture, create-refused diagnostics, tiled entries (no GPU)\n";
 }

@@ -169,7 +169,7 @@ void notify(ReplayRing* r) noexcept {
 // pausing in between, so that a producer in a burst of calls does not find the line taken back after each one.
 bool spin_for_work(ReplayRing* r, uint64_t pos, uint64_t ticks) noexcept {
     const uint64_t start = qpc();
-    const uint64_t poll = g_entry.poll_tsc.load(std::memory_order_relaxed);
+    const uint64_t poll = entry_poll_tsc();
     if (poll) {
         for (uint64_t next = __rdtsc() + poll;;) {
             _mm_pause();
