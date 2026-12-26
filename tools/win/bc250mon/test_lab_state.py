@@ -22,6 +22,7 @@ REPO = HERE.parents[2]
 ESCAPE_HEADER = REPO / 'driver/kmd/bc250kmd_escape.h'
 CU_HEADER = REPO / 'driver/shim/include/bc250_cu_mode.h'
 DPM_HEADER = REPO / 'driver/shim/include/bc250_dpm.h'
+END_MARKER_H = REPO / 'driver/shim/include/end_marker.h'
 CUMODE_C = REPO / 'driver/kmd/cumode.c'
 INTEROP_C = REPO / 'driver/kmd/interop.c'
 INTEROP_POLICY_C = REPO / 'driver/kmd/interop_policy.c'
@@ -253,11 +254,19 @@ class InteropEscapeTest(unittest.TestCase):
 
     def test_the_panel_judges_the_escape_flags_only(self):
         source = text(POINT_CS)
-        marker = re.search(r'if \(v\.Session\.HasValue\) text\.Append\("; session marked"\);', source)
+        marker = re.search(r'if \(v\.SessionInUse\) text\.Append\("; session marked"\);', source)
         self.assertIsNotNone(marker, 'the mirror path no longer prints the session marker')
         # No level change on either of the two mirror values: they are both normal states.
         tail = source[marker.start():marker.start() + 600]
         self.assertNotIn('Level.Warn', tail.split('panel.Rows.Add')[0])
+
+    def test_the_marker_of_an_unclean_end(self):
+        """The panel knows the bit that says 'not in use, but an earlier boot died' from end_marker.h."""
+        driver = re.search(r'#define END_MARKER_UNCLEAN (0x[0-9A-Fa-f]+)u', text(END_MARKER_H))
+        panel = re.search(r'const int MarkerUnclean = (0x[0-9A-Fa-f]+);', text(POINT_CS))
+        self.assertIsNotNone(driver, 'END_MARKER_UNCLEAN not found')
+        self.assertIsNotNone(panel, 'MarkerUnclean not found')
+        self.assertEqual(int(driver.group(1), 16), int(panel.group(1), 16))
 
 
 class InteropMirrorTest(unittest.TestCase):

@@ -235,7 +235,7 @@ namespace Bc250Mon
     /// start) as the fallback for a control DLL without the export.
     ///
     /// Why the escape and not the mirror alone. `InteropSession` is not a leftover marker: interop.c writes it at
-    /// the first interop Blt present of a DDI device and deletes it when the last one goes, so on the lab's GPU
+    /// the first interop Blt present of a DDI device and takes it out when the last one goes, so on the lab's GPU
     /// desktop route it is on disk for the whole session - the healthy state. `InteropLastEnd` is written at every
     /// unmark and never cleared at a later start, so one driver swap leaves "device stop" there for the life of
     /// the machine. Only the start can tell a live marker from the trace of a machine that died with the path in
@@ -245,6 +245,12 @@ namespace Bc250Mon
     {
         public bool ParametersPresent;
         public int? LastState, Session, LastEnd;
+
+        /// <summary>`InteropSession` alone with this bit has no use: the driver remembers that an earlier boot died
+        /// with the path in use (END_MARKER_UNCLEAN, end_marker.h).</summary>
+        public const int MarkerUnclean = 0x20000000;
+        public bool SessionInUse { get { return Session.HasValue && Session.Value != MarkerUnclean; } }
+
         public bool HaveEscape;
         public InteropSnapshot Escape;
         public string EscapeError;                  // why the escape has no answer (an old control DLL says so)
@@ -558,7 +564,8 @@ namespace Bc250Mon
                 if ((flags & InteropSnapshot.FlagUnclean) != 0)
                 {
                     text.Append("; this start found a marker of an earlier boot: the last one died with the path in use");
-                    level = Level.Error;
+                    // The driver keeps the path open after one such boot and closes it after the second in a row.
+                    if (level == Level.Good) level = Level.Warn;
                 }
                 else if ((flags & InteropSnapshot.FlagStale) != 0)
                 {
@@ -590,9 +597,9 @@ namespace Bc250Mon
             else
             {
                 // The mirror alone: both of these are normal states, so neither changes the level. `InteropSession`
-                // is on disk while a device that used the path is alive, and `InteropLastEnd` keeps the last
+                // has a use while a device that used the path is alive, and `InteropLastEnd` keeps the last
                 // unmark of any boot for ever.
-                if (v.Session.HasValue) text.Append("; session marked");
+                if (v.SessionInUse) text.Append("; session marked");
                 if (v.LastEnd.HasValue && v.LastEnd.Value != 0)
                     text.Append("; previous end ").Append(LabNames.InteropEnd(v.LastEnd.Value));
                 text.Append(" (registry mirror, no snapshot)");

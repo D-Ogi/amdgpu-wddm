@@ -657,6 +657,9 @@ static class LabStateTest
         Check(LevelOf(rows, "Interop") == Level.Error && Value(rows, "Interop").Contains("died with the path in use") &&
               Value(rows, "Interop").Contains("closed by the driver (unclean)"),
               "an unclean start is red and names the driver's reason: " + Value(rows, "Interop"));
+        rows = InteropRows(InteropEscaped(3, 3, InteropSnapshot.FlagValid | InteropSnapshot.FlagUnclean, 0, 6));
+        Check(LevelOf(rows, "Interop") == Level.Warn && Value(rows, "Interop").Contains("died with the path in use"),
+              "a path that stayed open after one dead boot is amber, not red: " + Value(rows, "Interop"));
         rows = InteropRows(InteropEscaped(3, 3, InteropSnapshot.FlagValid | InteropSnapshot.FlagStale, 0, 0));
         Check(LevelOf(rows, "Interop") == Level.Warn && Value(rows, "Interop").Contains("marker of this boot"),
               "a stale marker of this boot is amber, not red: " + Value(rows, "Interop"));
@@ -689,6 +692,13 @@ static class LabStateTest
               Value(InteropRows(marked), "Interop").Contains("previous end device stop"),
               "a session marker and a device-stop end are text in the mirror path, never amber: "
               + Value(InteropRows(marked), "Interop"));
+        marked.Session = 41 | InteropView.MarkerUnclean;
+        Check(Value(InteropRows(marked), "Interop").Contains("session marked"),
+              "a session after an unclean end is a session: " + Value(InteropRows(marked), "Interop"));
+        marked.Session = InteropView.MarkerUnclean;
+        Check(LevelOf(InteropRows(marked), "Interop") == Level.Good &&
+              !Value(InteropRows(marked), "Interop").Contains("session marked"),
+              "the memory of an unclean end is no session: " + Value(InteropRows(marked), "Interop"));
         Check(LevelOf(InteropRows(new InteropView { ParametersPresent = true }), "Interop") == Level.Info,
               "no record is neutral, not a claim");
         Check(Value(InteropRows(new InteropView { ParametersPresent = true, EscapeError = "control DLL too old for the interop snapshot" }),

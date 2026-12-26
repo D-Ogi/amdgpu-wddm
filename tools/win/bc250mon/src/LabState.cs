@@ -258,10 +258,10 @@ namespace Bc250Mon
             if ((bits & ~3) != 0) parts.Add("0x" + (bits & ~3).ToString("X", CultureInfo.InvariantCulture));
             return string.Join("+", parts.ToArray());
         }
-        // g_InteropReason of driver/kmd/interop_policy.c, enum bc250_interop_reason. Two numbers are unused: the
+        // g_InteropReason of driver/kmd/interop_policy.c, enum bc250_interop_reason. One number is unused: the
         // enumeration is numbered like enum bc250_dpm_reason where the meaning is the same.
         public static readonly string[] InteropReason =
-        { "none", "not-requested", "invalid-setting", "unused", "unclean", "registry", "unused", "not-run" };
+        { "none", "not-requested", "invalid-setting", "unused", "unclean", "registry", "kept-after-unclean", "not-run" };
         public static string InteropReasonName(uint reason)
         {
             return reason < InteropReason.Length ? InteropReason[reason]
