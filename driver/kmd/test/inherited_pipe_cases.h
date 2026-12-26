@@ -35,7 +35,7 @@ static void InheritedSelfBottomCases(void)
     CHECK(count==21 && count+2==BC250_INHERITED_PIPE_READS);
     for(i=0;i<count;++i)pipeRegisters[measured[i].offset/4]=measured[i].value;
     CHECK(Bc250InheritedPipeRead(&io,&p)==0 && p.Valid==BC250_INHERITED_PIPE_ALL);
-    support=Bc250InheritedPipeSupport(&p,1920,1080,7680,1920,1080);
+    support=PipeSupport(&p,1920,1080,7680,1920,1080);
     CHECK((support&BC250_SCALING_BIT(BC250_SCALING_IDENTITY))!=0);
     CHECK(p.MpccBottom==0 && p.MpccControl==0xFFFF0461); // classification leaves the snapshot intact
     d.Post.Width=1920;d.Post.Height=1080;d.Post.Pitch=7680;
@@ -50,7 +50,7 @@ static void InheritedSelfBottomCases(void)
         q=p;q.MpccBottom=Bc250DispField(MPCC0_MPCC_BOT_SEL__MPCC_BOT_SEL_MASK,bottom);
         q.MpccControl=(p.MpccControl&~MPCC0_MPCC_CONTROL__MPCC_MODE_MASK)|
             Bc250DispField(MPCC0_MPCC_CONTROL__MPCC_MODE_MASK,mode);
-        got=Bc250InheritedPipeSupport(&q,1920,1080,7680,1920,1080);
+        got=PipeSupport(&q,1920,1080,7680,1920,1080);
         CHECK(admitted?(got&BC250_SCALING_BIT(BC250_SCALING_IDENTITY))!=0:got==0);
         CHECK(q.MpccBottom==bottom); // classifier must not rewrite the retained evidence
     }
@@ -90,7 +90,7 @@ static void InheritedPipeCases(void)
     IoOpen(&d,&io,0);
     PipeFixture(1024,768,1920,1080);
     CHECK(Bc250InheritedPipeRead(&io,&p)==0 && p.Valid==BC250_INHERITED_PIPE_ALL);
-    CHECK(Bc250InheritedPipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_STRETCHED));
+    CHECK(PipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_STRETCHED));
     // AUTOCAL_MODE=1 derives ratio/phase from viewport and recout. Its manual
     // ratio words are inactive, so the geometry, not those words, names it.
     {
@@ -108,22 +108,22 @@ static void InheritedPipeCases(void)
             q.Shape.RecoutSize=shapes[shape].w|(shapes[shape].h<<16);
             q.RatioH=q.RatioV=ratios==0?0:ratios==1?0x01000000:0x01000040;
             before=q;
-            CHECK(Bc250InheritedPipeSupport(&q,1024,768,4096,1920,1080)==BC250_SCALING_BIT(shapes[shape].expected));
+            CHECK(PipeSupport(&q,1024,768,4096,1920,1080)==BC250_SCALING_BIT(shapes[shape].expected));
             CHECK(!memcmp(&before,&q,sizeof(q)) && !pipeWrites && !io.StalledUs);
         }
         q=p;q.Autocal=1;q.Shape.RecoutStart=1; // full width no longer fits
-        CHECK(!Bc250InheritedPipeSupport(&q,1024,768,4096,1920,1080));
+        CHECK(!PipeSupport(&q,1024,768,4096,1920,1080));
         q=p;q.Autocal=1;q.Shape.RecoutSize=1023|(768ul<<16); // no automatic downscale admission
-        CHECK(!Bc250InheritedPipeSupport(&q,1024,768,4096,1920,1080));
+        CHECK(!PipeSupport(&q,1024,768,4096,1920,1080));
     }
-    q=p;q.Valid=0;CHECK(!Bc250InheritedPipeSupport(&q,1024,768,4096,1920,1080));
-    CHECK(!Bc250InheritedPipeSupport(&p,1024,768,4095,1920,1080));
-    CHECK(!Bc250InheritedPipeSupport(&p,0,768,4096,1920,1080));
-    CHECK(!Bc250InheritedPipeSupport(&p,1024,768,4096,0,1080));
+    q=p;q.Valid=0;CHECK(!PipeSupport(&q,1024,768,4096,1920,1080));
+    CHECK(!PipeSupport(&p,1024,768,4095,1920,1080));
+    CHECK(!PipeSupport(&p,0,768,4096,1920,1080));
+    CHECK(!PipeSupport(&p,1024,768,4096,0,1080));
     for(i=0;i<RTL_NUMBER_OF(bad);i++) {
         PipeFixture(1024,768,1920,1080);pipeRegisters[bad[i].offset/4]=bad[i].value;
         CHECK(Bc250InheritedPipeRead(&io,&p)==0);
-        CHECK(!Bc250InheritedPipeSupport(&p,1024,768,4096,1920,1080));
+        CHECK(!PipeSupport(&p,1024,768,4096,1920,1080));
         CHECK(pipeWrites==0 && io.StalledUs==0);
     }
     // A centered, unscaled GOP (bypass) can have stale coefficient ratios.
@@ -133,10 +133,10 @@ static void InheritedPipeCases(void)
     pipeRegisters[BC250_REG_DMU_DSCL0_SCL_MODE/4]=0;
     pipeRegisters[BC250_REG_DMU_DSCL0_SCL_HORZ_FILTER_SCALE_RATIO/4]=0;
     CHECK(Bc250InheritedPipeRead(&io,&p)==0);
-    CHECK(Bc250InheritedPipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_CENTERED));
+    CHECK(PipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_CENTERED));
     pipeRegisters[BC250_REG_DMU_DSCL0_RECOUT_START/4]=0; // same resolutions, different actual placement
     CHECK(Bc250InheritedPipeRead(&io,&q)==0 && !Bc250InheritedPipeSame(&p,&q));
-    CHECK(Bc250InheritedPipeSupport(&q,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_CUSTOM));
+    CHECK(PipeSupport(&q,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_CUSTOM));
     q=p;q.Shape.HubpCntl^=HUBP0_DCHUBP_CNTL__HUBP_UNDERFLOW_STATUS_MASK;
     CHECK(Bc250InheritedPipeSame(&p,&q)); // unrelated live status is not a changed transform
     // Aspect ratio is determined by recout as well as the independently read ratios.
@@ -145,7 +145,7 @@ static void InheritedPipeCases(void)
     pipeRegisters[BC250_REG_DMU_DSCL0_RECOUT_SIZE/4]=1440|(1080ul<<16);
     pipeRegisters[BC250_REG_DMU_DSCL0_SCL_HORZ_FILTER_SCALE_RATIO/4]=(ULONG)((1024ull<<24)/1440);
     CHECK(Bc250InheritedPipeRead(&io,&p)==0);
-    CHECK(Bc250InheritedPipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_ASPECT));
+    CHECK(PipeSupport(&p,1024,768,4096,1920,1080)==BC250_SCALING_BIT(BC250_SCALING_ASPECT));
     // Custom classification grants no register programming path.
     {BC250_SCALER_PLAN plan;CHECK(Bc250ScalerPlan(1024,768,1920,1080,BC250_SCALING_CUSTOM,&plan)<0);}
     CHECK(pipeWrites==0 && io.StalledUs==0);

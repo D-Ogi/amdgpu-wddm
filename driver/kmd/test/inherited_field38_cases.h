@@ -73,9 +73,9 @@ static void InheritedField38Cases(void)
         Field38Fixture(autocal?1ul:0x100ul,boundary);
         CHECK(Bc250InheritedPipeRead(&io,&p)==0);
         CHECK(p.Valid==BC250_INHERITED_PIPE_ALL);
-        CHECK(Bc250InheritedPipeSupport(&p,800,600,3328,2560,1440)==expected);
+        CHECK(PipeSupport(&p,800,600,3328,2560,1440)==expected);
         q=p;q.Valid=(1ul<<21)-1; // original record has no automatic-mode observation
-        CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
+        CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
         CHECK(TestFillSignalInfo(&d,&signal)==0 && d.InheritedSignalValid);
         CHECK(signal.PixelRate==241500000 && signal.ActiveSize.cx==2560 && signal.ActiveSize.cy==1440);
         CHECK(d.Modeset.InheritedFixed && d.Modeset.InheritedSupport==expected);
@@ -109,32 +109,32 @@ static void InheritedField38Cases(void)
         CHECK(pipeWrites==0 && commitPrograms==0 && commitTransactions==0);
         for(bottom=0;bottom<16;bottom++) {
             q=p;q.MpccBottom=bottom;
-            CHECK(Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440)==expected);
+            CHECK(PipeSupport(&q,800,600,3328,2560,1440)==expected);
             q.MpccControl=(q.MpccControl&~MPCC0_MPCC_CONTROL__MPCC_MODE_MASK)|2;
-            CHECK(Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440)==(bottom==15?expected:0));
+            CHECK(PipeSupport(&q,800,600,3328,2560,1440)==(bottom==15?expected:0));
         }
-        q=p;q.MpccControl=3;CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
-        q=p;q.MpccControl=0;CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
-        q=p;q.Autocal=2;CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
-        q=p;q.Autocal=3;CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
+        q=p;q.MpccControl=3;CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
+        q=p;q.MpccControl=0;CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
+        q=p;q.Autocal=2;CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
+        q=p;q.Autocal=3;CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
         // Pipe fields are inactive in manual mode. For active automatic
         // calculation, retain the refusal for any unverified nonzero field.
         for(count=0;count<4;count++)for(id=0;id<4;id++) {
             q=p;q.Autocal=autocal |
                 (count<<DSCL0_DSCL_AUTOCAL__AUTOCAL_NUM_PIPE__SHIFT) |
                 (id<<DSCL0_DSCL_AUTOCAL__AUTOCAL_PIPE_ID__SHIFT);
-            CHECK(Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440)==
+            CHECK(PipeSupport(&q,800,600,3328,2560,1440)==
                 ((autocal && (count || id))?0:expected));
         }
-        q=p;q.Shape.SclMode=0;CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
+        q=p;q.Shape.SclMode=0;CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
         q=p;q.Shape.MemPwrCtrl=DSCL0_DSCL_MEM_PWR_CTRL__LUT_MEM_PWR_FORCE_MASK;
-        CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
+        CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
         q=p;q.Shape.RecoutSize=640|(480ul<<16);
-        CHECK(!Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440));
+        CHECK(!PipeSupport(&q,800,600,3328,2560,1440));
         q=p;q.RatioH=0;q.RatioV=0;
-        CHECK(Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440)==(autocal?expected:0));
+        CHECK(PipeSupport(&q,800,600,3328,2560,1440)==(autocal?expected:0));
         q=p;q.RatioH=0x01000040;
-        CHECK(Bc250InheritedPipeSupport(&q,800,600,3328,2560,1440)==(autocal?expected:0));
+        CHECK(PipeSupport(&q,800,600,3328,2560,1440)==(autocal?expected:0));
         CHECK(pipeWrites==0 && io.StalledUs==0);
     }
     // A real read failure in either snapshot, including each new register,
@@ -162,7 +162,7 @@ static void InheritedField38Cases(void)
     CHECK(signal.PixelRate==154000000 && !pipeWrites);
     Adapter(&d);UnitA49Fixture();
     CHECK(Bc250InheritedPipeRead(&io,&p)==0 && p.Valid==BC250_INHERITED_PIPE_ALL && p.Autocal==0x100);
-    CHECK(Bc250InheritedPipeSupport(&p,1920,1080,7680,1920,1080)==native);
+    CHECK(PipeSupport(&p,1920,1080,7680,1920,1080)==native);
     CHECK(TestFillSignalInfo(&d,&signal)==0 && d.InheritedTmds && !d.Modeset.InheritedFixed && !pipeWrites);
     CHECK(d.Modeset.InheritedSupport==native && ModesetValidateInherited(&d)==0);
     // A synthetic equal-size automatic variant must not pin Custom or lose
@@ -173,12 +173,12 @@ static void InheritedField38Cases(void)
         pipeRegisters[BC250_REG_DMU_DSCL0_SCL_HORZ_FILTER_SCALE_RATIO/4]=n?0x02000000:0;
         pipeRegisters[BC250_REG_DMU_DSCL0_SCL_VERT_FILTER_SCALE_RATIO/4]=n?0:0x02000000;
         CHECK(Bc250InheritedPipeRead(&io,&p)==0);
-        CHECK(Bc250InheritedPipeSupport(&p,1920,1080,7680,1920,1080)==native);
+        CHECK(PipeSupport(&p,1920,1080,7680,1920,1080)==native);
         CHECK(TestFillSignalInfo(&d,&signal)==0 && d.InheritedTmds && !d.Modeset.InheritedFixed);
         CHECK(d.Modeset.InheritedSupport==native && ModesetValidateInherited(&d)==0 && !pipeWrites);
-        q=p;q.Autocal=0x101;CHECK(!Bc250InheritedPipeSupport(&q,1920,1080,7680,1920,1080));
-        q=p;q.Autocal=0x1001;CHECK(!Bc250InheritedPipeSupport(&q,1920,1080,7680,1920,1080));
-        q=p;q.Autocal=0x100;CHECK(!Bc250InheritedPipeSupport(&q,1920,1080,7680,1920,1080));
+        q=p;q.Autocal=0x101;CHECK(!PipeSupport(&q,1920,1080,7680,1920,1080));
+        q=p;q.Autocal=0x1001;CHECK(!PipeSupport(&q,1920,1080,7680,1920,1080));
+        q=p;q.Autocal=0x100;CHECK(!PipeSupport(&q,1920,1080,7680,1920,1080));
     }
     Adapter(&d);d.Post.Width=1024;d.Post.Height=768;d.Post.Pitch=4096;
     PipeFixture(1024,768,1920,1080);

@@ -255,6 +255,12 @@ static void Adapter(BC250_DEVICE* d)
     routes[TmdsBe0]=(1ul<<DIG0_DIG_BE_CNTL__DIG_FE_SOURCE_SELECT__SHIFT)|(3ul<<DIG0_DIG_BE_CNTL__DIG_MODE__SHIFT);
     routes[TmdsEnable0]=DIG0_DIG_BE_EN_CNTL__DIG_ENABLE_MASK;
 }
+static unsigned long PipeSupport(const BC250_INHERITED_PIPE* p,unsigned long w,unsigned long h,unsigned long pitch,
+    unsigned long tw,unsigned long th)
+{
+    BC250_INHERITED_PIPE_REASON reason;
+    return Bc250InheritedPipeSupportEx(p,w,h,pitch,tw,th,&reason);
+}
 #include "inherited_pipe_cases.h"
 #include "inherited_vidpn_cases.h"
 #include "inherited_field38_cases.h"

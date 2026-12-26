@@ -97,7 +97,7 @@ static enum BC250_DP_TRAIN_STATUS trainBpc(MOCK *m,uint8_t caps[16],uint32_t pix
 int main(void)
 {
     MOCK m;uint8_t caps[16];BC250_DP_TRAIN_RESULT r;unsigned i,ops;
-    init(&m,caps);CHECK(Bc250DpMaxPixelClock(caps)==360000);
+    init(&m,caps);CHECK(Bc250DpMaxPixelClockBpc(caps,8u)==360000);
     CHECK(train(&m,caps,154000,&r)==BC250_DP_TRAIN_OK);
     CHECK(r.CrSamples==1 && r.EqSamples==1 && r.Phase==3 && r.Attempts==1);
     CHECK(r.FirstRate==10 && r.EqPattern==2 && m.eqPatterns==(1u<<2) && !m.badScramble);
@@ -152,7 +152,7 @@ int main(void)
     // BD-139, the rate ladder. HBR2 x4 with TPS3 and enhanced framing (DPCD 1.2): the least a 2560x1440 165 Hz DP
     // sink must claim. These are model caps; no DPCD dump of the HP X32 of BD-139 exists yet.
     init(&m,caps);caps[1]=0x14;caps[2]=0xc4;
-    CHECK(Bc250DpMaxPixelClock(caps)==720000);
+    CHECK(Bc250DpMaxPixelClockBpc(caps,8u)==720000);
     CHECK(Bc250DpFirstRate(caps,154000)==10 && Bc250DpFirstRate(caps,304250)==10 && Bc250DpFirstRate(caps,360000)==10);
     CHECK(Bc250DpFirstRate(caps,360001)==20 && Bc250DpFirstRate(caps,645100)==20 && Bc250DpFirstRate(caps,720000)==20);
     CHECK(Bc250DpFirstRate(caps,720001)==0 && Bc250DpFirstRate(caps,0)==0);
@@ -187,7 +187,7 @@ int main(void)
     CHECK(train(&m,caps,645100,&r)==BC250_DP_TRAIN_OK && r.EqPattern==4 && m.eqPatterns==(1u<<4) && !m.badScramble);
     // HBR3: what HBR2 x4 cannot carry trains at HBR3; the 165 Hz mode still starts at HBR2.
     init(&m,caps);caps[0]=0x14;caps[1]=0x1e;caps[2]=0xc4;caps[3]=0x80;
-    CHECK(Bc250DpMaxPixelClock(caps)==1080000 && Bc250DpFirstRate(caps,720001)==30 && Bc250DpFirstRate(caps,1080001)==0);
+    CHECK(Bc250DpMaxPixelClockBpc(caps,8u)==1080000 && Bc250DpFirstRate(caps,720001)==30 && Bc250DpFirstRate(caps,1080001)==0);
     CHECK(train(&m,caps,1080000,&r)==BC250_DP_TRAIN_OK && r.Rate==30 && m.rate==30 && r.EqPattern==4);
     init(&m,caps);caps[0]=0x14;caps[1]=0x1e;caps[2]=0xc4;caps[3]=0x80;
     CHECK(train(&m,caps,645100,&r)==BC250_DP_TRAIN_OK && r.Rate==20 && r.Attempts==1);
@@ -195,7 +195,7 @@ int main(void)
     CHECK(train(&m,caps,1080001,&r)==BC250_DP_TRAIN_UNSUPPORTED && !m.calls);
     // Two lanes of HBR2 carry 360 MHz: the 165 Hz mode is refused before any I/O, 75 Hz trains at HBR2.
     init(&m,caps);caps[1]=0x14;caps[2]=0xc2;
-    CHECK(Bc250DpMaxPixelClock(caps)==360000 && Bc250DpFirstRate(caps,645100)==0 && Bc250DpFirstRate(caps,304250)==20);
+    CHECK(Bc250DpMaxPixelClockBpc(caps,8u)==360000 && Bc250DpFirstRate(caps,645100)==0 && Bc250DpFirstRate(caps,304250)==20);
     CHECK(train(&m,caps,645100,&r)==BC250_DP_TRAIN_UNSUPPORTED && !m.calls);
     init(&m,caps);caps[1]=0x14;caps[2]=0xc2;
     CHECK(train(&m,caps,304250,&r)==BC250_DP_TRAIN_OK && r.Rate==20 && r.Lanes==2);

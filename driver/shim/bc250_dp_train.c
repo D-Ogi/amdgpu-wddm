@@ -209,10 +209,6 @@ uint32_t Bc250DpMaxPixelClockBpc(const uint8_t caps[16],unsigned bpc)
     if(!rate) return 0u;
     return capacityBpc(rate,caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK,bpc);
 }
-uint32_t Bc250DpMaxPixelClock(const uint8_t caps[16])
-{
-    return Bc250DpMaxPixelClockBpc(caps,8u);
-}
 unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t pixel,unsigned bpc)
 {
     unsigned rate=maxRate(caps),lanes;

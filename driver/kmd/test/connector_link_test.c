@@ -1958,7 +1958,7 @@ static void philips_cold(unsigned lanes)
     unsigned i;
     reset(BC250_SINK_DP);device.ConnectorLink=NULL;
     snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=0x14;snapshot.Sink.Dpcd[DP_MAX_LANE_COUNT]=0xc4;
-    /* connector.c: the HBR3 x4 ceiling, then Bc250DpMaxPixelClock of the sink's HBR2 x4. */
+    /* connector.c: the HBR3 x4 ceiling, then Bc250DpMaxPixelClockBpc of the sink's HBR2 x4. */
     snapshot.Sink.MaxPixelClockKhz=720000;
     for(i=0;i<4;++i)snapshot.Sink.Targets[i]=philips[i];
     snapshot.Sink.TargetCount=4;

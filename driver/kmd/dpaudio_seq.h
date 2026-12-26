@@ -136,7 +136,6 @@ int Bc250DpAudioSinkContainer(BC250_DPAUDIO_SINK* Sink, unsigned long long PortI
 // Step 1's configure for a sink; Sink NULL is the fixed set.
 long Bc250DpAudioConfigureSink(BC250_AZ_IO* Io, unsigned long Endpoint, const BC250_DPAUDIO_SINK* Sink,
                                BC250_DPAUDIO_RESULT* Result);
-long Bc250DpAudioConfigure(BC250_AZ_IO* Io, unsigned long Endpoint, BC250_DPAUDIO_RESULT* Result);  // the fixed set
 long Bc250DpAudioSetEnabled(BC250_AZ_IO* Io, unsigned long Endpoint, int Enable, BC250_DPAUDIO_RESULT* Result);
 
 // The container ID of step 4, on its own. The operating system gives the port ID of a child only after
@@ -179,8 +178,6 @@ typedef struct _BC250_DPAUDIO_STREAM_RESULT {
 
 long Bc250DpAudioStreamEnableEx(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
                                 unsigned long AudN, BC250_DPAUDIO_STREAM_RESULT* Result);
-long Bc250DpAudioStreamEnable(BC250_AZ_IO* Io, unsigned long Stream, unsigned long Endpoint, unsigned long DtoModule,
-                              BC250_DPAUDIO_STREAM_RESULT* Result);
 long Bc250DpAudioStreamDisable(BC250_AZ_IO* Io, unsigned long Stream, BC250_DPAUDIO_STREAM_RESULT* Result);
 
 // The stop sequence: the stream off (when StreamWritten), then AUDIO_ENABLED 0 on the endpoint (when

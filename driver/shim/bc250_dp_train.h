@@ -45,7 +45,6 @@ typedef struct BC250_DP_TRAIN_RESULT {
 #define BC250_DP_MAX_PIXEL_KHZ 1080000u
 
 // Capabilities are the first 16 DPCD bytes. No inferred EDID bandwidth or rate.
-uint32_t Bc250DpMaxPixelClock(const uint8_t Caps[16]);
 // Exact RGB 8b/10b pixel-clock capacity (kHz) for Bpc in {8, 10}; returns 0 for unsupported Bpc or caps.
 uint32_t Bc250DpMaxPixelClockBpc(const uint8_t Caps[16], unsigned Bpc);
 // The rate Bc250DpTrain tries first for this pixel clock, 0 when no rate of these caps carries it.
@@ -74,7 +73,7 @@ int Bc250DpDownstreamPortReadable(const uint8_t Caps[16]);
 // its maximum pixel rate (byte 1, 8 MHz units). Without that byte, or at 0, or for another type, the limit is
 // BC250_DP_CONVERTER_DEFAULT_KHZ.
 uint32_t Bc250DpDownstreamLimit(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type);
-// What a DP sink takes: Bc250DpMaxPixelClock under the converter limit. 0 when the caps are not valid.
+// What a DP sink takes: Bc250DpMaxPixelClockBpc at 8 bpc under the converter limit. 0 when the caps are not valid.
 uint32_t Bc250DpSinkMaxPixelClock(const uint8_t Caps[16], const uint8_t *Port, unsigned *Type, uint32_t *ConverterKHz);
 // RGB 8-bit or 10-bit sink pixel-clock limit (scales active TMDS converter limits by 4/5 at 10 bpc).
 uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t Caps[16], const uint8_t *Port, unsigned Bpc,
