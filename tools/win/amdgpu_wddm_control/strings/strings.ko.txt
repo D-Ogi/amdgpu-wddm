@@ -795,13 +795,13 @@ plan.line.cpu-tune-off|mt|14ef42b2|프로세서 조정: 꺼짐.
 tuner.cpu.preview.stop|mt|f3995948|프로세서가 테스트 전 설정으로 돌아갑니다
 tuner.cpu.preview.reset|mt|c3cf92af|프로세서가 표준 설정으로 돌아갑니다
 # ---- 0.7.211 ----
-graphics.cpu.reset|mt|4bd614fa|프로세서 표주 설정
+graphics.cpu.reset|mt|4bd614fa|프로세서 표준 설정
 graphics.cpu.revert-owed|mt|7214cad3|드라이버가 이전 프로세서 설정으로 되돌리지 못하여 계속 시도하고 있습니다. 이 상황이 계속되면 Windows를 다시 시작하십시오.
 graphics.tuning.not-applied|mt|24166ef8|드라이버가 아직 이 설정을 사용하지 않았습니다. 잠시 기다린 후 저장하십시오.
 tuner.curve.error.untried|mt|6ae732ce|드라이버가 아직 이 설정을 사용하지 않았습니다. 잠시 기다린 후 다시 시도하십시오.
 tuner.refuse.curve-not-applied|mt|28020c45|드라이버가 아직 테스트 중인 설정을 사용하지 않았습니다. 잠시 기다린 후 다시 시도하십시오.
-tuner.curve.preview.standard|mt|0c38511f|모든 속도에서 표주 전입으로 돌아갑니다
-tuner.note.curve-risk|mt|28bb65b2|전입을 낮추면 같은 속도에서도 그래픽 칩이 더 시원하고 조용해집니다. 너무 낮으면 메시지가 아니라 게임이나 화면이 멈추는 형태로 나타나며, 테스트가 끝나면 설정은 저절로 돌아갑니다.
+tuner.curve.preview.standard|mt|0c38511f|모든 속도에서 표준 전압으로 돌아갑니다
+tuner.note.curve-risk|mt|28bb65b2|전압을 낮추면 같은 속도에서도 그래픽 칩이 더 시원하고 조용해집니다. 너무 낮으면 메시지가 아니라 게임이나 화면이 멈추는 형태로 나타나며, 테스트가 끝나면 설정은 저절로 돌아갑니다.
 tuner.note.cpu-risk|mt|4827c2b4|속도가 너무 높거나 전압이 너무 낮으면 컴퓨터가 멈추는 형태로 나타납니다. 이 앱은 전압을 낮추기만 하고 변경할 때마다 다시 읽습니다.
 tuner.note.cores-risk|mt|9540b34f|8코어는 6코어보다 열이 많고 전력을 더 많이 사용합니다. 나머지 두 코어는 보드 한 대에서만 시험했습니다.
 
