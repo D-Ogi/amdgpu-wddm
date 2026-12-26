@@ -180,7 +180,7 @@ static partial class UnitTests
         var emit = string.Concat(new[] { "MainForm.Actions.cs", "TunerPlan.cs", "FanPlan.cs" }.Select(f => File.ReadAllText(Path.Combine(src, f))));
         var options = Regex.Matches(parse, @"a == ""(--[a-z0-9-]+)""[^\n]*o\.More\.").Cast<Match>().Select(x => x.Groups[1].Value).Distinct().ToList();
         Check(options.Contains("--tdr") && options.Count >= 12, "G-ARG: the helper's options of PlanArgs: " + string.Join(" ", options));
-        foreach (var opt in options) Check(emit.Contains("\"" + opt + "\""), "G-ARG: the window writes " + opt + " on the helper's command line");
+        foreach (var opt in options.Concat(new[] { "--shown" })) Check(emit.Contains("\"" + opt + "\""), "G-ARG: the window writes " + opt + " on the helper's command line");
     }
 
     // A snapshot the reset accepts: the driver runs, the release's table is there, and the stored values differ from it.

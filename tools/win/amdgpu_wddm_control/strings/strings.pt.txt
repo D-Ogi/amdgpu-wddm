@@ -427,6 +427,7 @@ action.done|mt|ed251864|Concluído.
 action.failed|mt|ee79203d|A alteração não foi feita. Nada mais foi alterado. Um relatório de suporte pela Ajuda mostra o motivo.
 action.background-failed|mt|4ec90c79|Uma etapa em segundo plano não terminou. Nada do driver foi alterado. Um relatório de suporte pela Ajuda mostra o que aconteceu.
 action.not-elevated|mt|d6a4391d|A permissão de administrador não foi concedida. Nada foi alterado.
+action.not-as-shown|mt|a7ac3f81|A placa ou um limite salvo mudou nesse meio-tempo, por isso nada foi alterado. Esta página mostra os valores atuais. Confira-os e tente novamente.
 action.cannot-read|mt|4f597aff|Não é possível ler as configurações atuais, então nada foi alterado.
 action.restart-failed|mt|0783bdf8|O Windows não reiniciou. Reinicie-o pelo menu Iniciar.
 

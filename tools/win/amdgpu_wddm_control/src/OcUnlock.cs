@@ -8,7 +8,9 @@
 // A positively identified BC-250 only: every other device gets "not supported" and no control.
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace AmdgpuWddmControl
 {
@@ -107,12 +109,35 @@ namespace AmdgpuWddmControl
         // says so and the window asks before it (PlainPlan.AsksFirst).
         public static void NoteLowered(ActionPlan p)
         {
-            var lowered = p.Writes.Where(w => !w.Delete && (w.Name == "DpmMaxMHz" || w.Name == CpuMaxName || w.Name == CpuUvName)).ToList();
+            var lowered = Lowered(p);
             if (lowered.Count == 0) return;
             p.LowersSaved = true;
-            p.Notes.Add("Stored values above the limits of the new choice are lowered to those limits: " +
-                string.Join(", ", lowered.Select(w => w.Name + " = " + w.Number)) + ".");
+            p.Notes.Add("Stored values above the limits of the new choice are lowered to those limits: " + string.Join(", ", lowered) + ".");
             p.PlainNotes.Add(Strings.T("oc.note.lowered"));
+        }
+
+        static List<string> Lowered(ActionPlan p)
+        {
+            return p.Writes.Where(w => !w.Delete && (w.Name == "DpmMaxMHz" || w.Name == CpuMaxName || w.Name == CpuUvName))
+                .Select(w => w.Name + "=" + w.Number.ToString(CultureInfo.InvariantCulture)).ToList();
+        }
+
+        // What the window showed and the person agreed to: the card, and the saved values that are lowered. The window
+        // sends it to the helper (--shown), which plans again from its own reading. Null: an action without a cooler.
+        public static string Shown(ActionPlan p)
+        {
+            if (p.Action != Action && p.Action != CpuSpeed.Action) return null;
+            return string.Join(",", new[] { Board.ToString("X8", CultureInfo.InvariantCulture) }.Concat(Lowered(p)));
+        }
+
+        public static bool IsShown(string text) { return text != null && Regex.IsMatch(text, @"\A[0-9A-F]{8}(,[A-Za-z]+=[0-9]+)*\z"); }
+
+        // Why the plan of the helper is not the one that the window showed, or null.
+        public static string NotAsShown(ActionPlan p, string shown)
+        {
+            var now = Shown(p);
+            return shown == null || shown == now ? null
+                : "The card or the saved limits changed after the window showed this change (" + shown + ", now " + now + ").";
         }
 
         // ---- the texts ----------------------------------------------------------------------------------------

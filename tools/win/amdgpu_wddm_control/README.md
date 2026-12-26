@@ -341,12 +341,14 @@ that store and reads what bcdedit prints. Then it removes the store file. When t
 English words. A word that matches neither is "unknown", and the plan is refused, because an undo must be able to put
 back the old value.
 
-The elevated helper plans again from its own reading, saves the old values to
+The elevated helper plans again from its own reading.
+For a cooler profile or a processor speed it compares its plan with the plan of the window: the card and the saved values
+that are lowered (`--shown`). When they differ, it writes nothing. The helper then saves the old values to
 `%ProgramData%\amdgpu-wddm\control\backup-<utc>.json` (the directory is writable by administrators and SYSTEM only,
 since undo applies these files), writes, logs every step to `control-actions.log` in the same directory, reads every
 value back (a failed write restores the backup at once) and reports the result. Exit codes: 0 done, 1 failed,
-2 usage, 3 refused, 5 needs administrator (4, "fell back to the CPU route", belonged to the DWM watchdog of 0.3 and
-earlier, which restarted DWM).
+2 usage, 3 refused, 5 needs administrator, 6 done after a restart, 7 not the plan of the window. Code 4, "fell back to
+the CPU route", belonged to the DWM watchdog of 0.3 and earlier, which restarted DWM.
 
 ### Record game logs
 

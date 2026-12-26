@@ -848,10 +848,12 @@ namespace AmdgpuWddmControl
         // (BD-093: the device is never started in the running session). The window turns this into "Restart now"
         // and "Later"; any other caller may treat it as "done, restart to finish".
         public const int RestartNeeded = 6;
+        // The plan of this reading is not the one that the window showed (OcUnlock.NotAsShown). Nothing was written.
+        public const int NotAsShown = 7;
 
         sealed class Options
         {
-            public string Action, SnapshotFile, BoardFixtureFile, OutFile, RunId;
+            public string Action, SnapshotFile, BoardFixtureFile, OutFile, RunId, Shown;
             public uint? Mode, Ceiling;
             public bool DryRun, ModeGiven, CeilingGiven, AcceptBd060;
             public readonly Recovery.PlanArgs More = new Recovery.PlanArgs();
@@ -871,6 +873,7 @@ namespace AmdgpuWddmControl
                 else if (a == "--snapshot") o.SnapshotFile = args[++i];
                 else if (a == "--board-fixture") o.BoardFixtureFile = args[++i];
                 else if (a == "--out") o.OutFile = args[++i];
+                else if (a == "--shown" && OcUnlock.IsShown(args[i + 1])) o.Shown = args[++i];
                 else if (a == "--run-id" && System.Text.RegularExpressions.Regex.IsMatch(args[i + 1], "^[a-z0-9]{1,32}$")) o.RunId = args[++i];
                 else if (a == "--mode" && args[i + 1] == "unset") { o.ModeGiven = true; i++; }
                 else if (a == "--mode" && uint.TryParse(args[i + 1], NumberStyles.None, CultureInfo.InvariantCulture, out n)) { o.Mode = n; o.ModeGiven = true; i++; }
@@ -927,6 +930,7 @@ namespace AmdgpuWddmControl
             if ((o.More.Tdr != null) != (o.Action == "tdr-delay")) return null;
             // The cooling type belongs to the overclock unlock, and to a processor speed whose profile is not stored yet.
             if ((o.More.OcTier != null) != (o.Action == OcUnlock.Action) && !speed) return null;
+            if (o.Shown != null && o.Action != OcUnlock.Action && !speed) return null;
             // The recording time belongs to game-log-on only; game-log-off takes none.
             if ((o.More.Minutes != null) != (o.Action == "game-log-on")) return null;
             if (o.SnapshotFile != null && !o.DryRun) return null;     // a recorded snapshot never drives real writes
@@ -998,9 +1002,11 @@ namespace AmdgpuWddmControl
             var plan = Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, backups, o.AcceptBd060, o.More);
             w.AppendLine("plan:");
             foreach (var line in plan.Text().TrimEnd().Split('\n')) w.AppendLine("  " + line.TrimEnd('\r'));
+            var changed = plan.Refused ? null : OcUnlock.NotAsShown(plan, o.Shown);
+            if (changed != null) w.AppendLine("refused: " + changed);
             w.AppendLine("dry run: nothing was written");
             Emit(o, w.ToString());
-            return plan.Refused ? Refused : Done;
+            return plan.Refused ? Refused : changed != null ? NotAsShown : Done;
         }
 
         static void Emit(Options o, string text)
@@ -1092,6 +1098,15 @@ namespace AmdgpuWddmControl
             return true;
         }
 
+        // The exit code when the helper stops at this plan, or null when it goes on.
+        static int? StopsAt(ActionPlan plan, Options o)
+        {
+            var why = plan.Refusal ?? OcUnlock.NotAsShown(plan, o.Shown);
+            if (why == null) return null;
+            Log("result: refused: " + why);
+            return plan.Refused ? Refused : NotAsShown;
+        }
+
         static int Execute(Options o)
         {
             if (!Program.IsElevated()) { Fail("--action needs administrator (or --dry-run)"); return NeedsAdministrator; }
@@ -1112,7 +1127,8 @@ namespace AmdgpuWddmControl
                 RecoveryProbe.ReadBoot(s, o.Action);
                 if (s.Bcd != null) Log("boot settings: " + ScaledStart.StatusText(s.Bcd));
                 var plan = Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);
-                if (plan.Refused) { Log("result: refused: " + plan.Refusal); return Refused; }
+                var stop = StopsAt(plan, o);
+                if (stop != null) return stop.Value;
                 if (plan.RestartCompositor) return StopCompositor(s);
                 if (plan.EnableDriver) return EnableDriver();
                 if (plan.CuConfirm) return ConfirmCu();
@@ -1132,7 +1148,8 @@ namespace AmdgpuWddmControl
                     {
                         s = RecoveryProbe.Read("helper", batch);
                         plan = Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);
-                        if (plan.Refused) { Log("result: refused: " + plan.Refusal); return Refused; }
+                        stop = StopsAt(plan, o);
+                        if (stop != null) return stop.Value;
                     }
                     var backup = Backup(o, plan, s, batch);
                     Log("backup " + backup.File);

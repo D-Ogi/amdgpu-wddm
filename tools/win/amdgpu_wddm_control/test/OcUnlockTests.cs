@@ -184,6 +184,31 @@ static partial class UnitTests
         Check(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.None }).Refusal.Contains("already"), "nothing stored: the standard limits are in force already");
         Check(Recovery.Plan(OcUnlock.Action, s).Refusal.Contains("No cooling type"), "no cooling type given");
         Check(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = 3 }).Refusal.Contains("No cooling type"), "an unknown cooling type");
+        // The helper plans again from its own reading, and it writes only what the window showed: this card and these
+        // lowered values (RecoveryRunner.WhyStop compares the two texts).
+        s.Parameters["OcTier"] = 2; s.Parameters["OcTierBoard"] = 0x1234; s.Parameters["DpmMaxMHz"] = 2300; s.Parameters["CpuMaxMHz"] = 4000;
+        Func<ActionPlan> air = () => Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Air });
+        var shown = OcUnlock.Shown(air());
+        Equal("00001234,DpmMaxMHz=2200,CpuMaxMHz=3900", shown, "what the window showed: the card and the lowered values");
+        Equal(null, OcUnlock.NotAsShown(air(), shown), "the same reading: the helper goes on");
+        Equal(null, OcUnlock.NotAsShown(air(), null), "a command line that names nothing: nothing to compare");
+        s.Parameters["CpuMaxMHz"] = 3400;
+        Check(OcUnlock.NotAsShown(air(), shown) != null, "one value is not lowered any more: the helper stops");
+        var fewer = OcUnlock.Shown(air());
+        s.Parameters["CpuMaxMHz"] = 4000;
+        Check(OcUnlock.NotAsShown(air(), fewer) != null, "one more value would be lowered: the helper stops");
+        s.Parameters["DpmMaxMHz"] = 1800; s.Parameters["CpuMaxMHz"] = 3400;
+        var plain = OcUnlock.Shown(air());
+        Equal("00001234", plain, "nothing is lowered: only the card");
+        BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x5678)));
+        Check(OcUnlock.NotAsShown(air(), plain) != null, "another card: the helper stops");
+        var speed = new ActionPlan { Action = CpuSpeed.Action };
+        Equal("00005678", OcUnlock.Shown(speed), "a processor speed names the card too");
+        Equal(null, OcUnlock.Shown(new ActionPlan { Action = "undo" }), "another action has no such text");
+        foreach (var good in new[] { "00001234", shown }) Check(OcUnlock.IsShown(good), "a text of the window: " + good);
+        foreach (var bad in new[] { "", "1234", "00001234,", "00001234,DpmMaxMHz", "00001234,DpmMaxMHz=1 2", "0000123g", null }) Check(!OcUnlock.IsShown(bad), "not a text of the window: " + bad);
+        BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234)));
+        s.Parameters.Remove("OcTier"); s.Parameters.Remove("OcTierBoard"); s.Parameters.Remove("DpmMaxMHz"); s.Parameters.Remove("CpuMaxMHz");
         // The reset takes the unlock away.
         var reset = ResetFixture(); reset.Parameters["OcTier"] = 1; reset.Parameters["OcTierBoard"] = 0x1234;
         var rp = Recovery.Plan("reset-defaults", reset, more: new Recovery.PlanArgs { Games = "keep" });

@@ -428,6 +428,7 @@ action.done|src|-|Done.
 action.failed|src|-|The change was not made. Nothing else was changed. A support report from Help shows why.
 action.background-failed|src|-|A background step did not finish. Nothing of the driver was changed. A support report from Help shows what happened.
 action.not-elevated|src|-|Administrator permission was not given. Nothing was changed.
+action.not-as-shown|src|-|The card or a saved limit changed in the meantime, so nothing was changed. This page shows the present values. Look at them and try again.
 action.cannot-read|src|-|The current settings cannot be read, so nothing was changed.
 action.restart-failed|src|-|Windows did not restart. Restart it from the Start menu.
 

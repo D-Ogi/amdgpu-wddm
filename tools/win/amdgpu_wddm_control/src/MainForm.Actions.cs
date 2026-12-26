@@ -57,6 +57,8 @@ namespace AmdgpuWddmControl
                 verb.AddRange(TunerPlan.Arguments(more));
                 verb.AddRange(FanPlan.Arguments(more));
             }
+            var shown = OcUnlock.Shown(plan);
+            if (shown != null) { verb.Add("--shown"); verb.Add(shown); }
             _work = GuideCause.Repairing;       // a change by the recovery helper: rank 4's repair (section 6)
             ComputeStatus();
             Result(Strings.T("action.working"), true, resultCard);
@@ -75,6 +77,7 @@ namespace AmdgpuWddmControl
                 bool restartNeeded = code == RecoveryRunner.RestartNeeded;
                 if (action == "cu-confirm") _cuConfirmFailed = !ok;
                 string text = code == Program.NotElevated ? Strings.T("action.not-elevated")
+                    : code == RecoveryRunner.NotAsShown ? Strings.T("action.not-as-shown")
                     : restartNeeded ? Strings.T("notice.restart-needed") : ok ? Strings.T("action.done") : Strings.T("action.failed");
                 RefreshAll();
                 if (action == "cu-confirm" && ok)
