@@ -62,6 +62,10 @@ struct SlabSuballoc {
     PendingRelease* init_node = nullptr;                // pre-allocated at pin_init so flush_initializations never allocates
 };
 
+// The transaction of one MakeResident or Evict (slab-pool.cpp): the suballocations and slabs of the batch, and what
+// each step of the transaction learned about them.
+struct ResidencyTx;
+
 struct SlabPool {
     DeviceContext* context = nullptr;
     uint64_t slab_bytes = kSlabDefaultBytes;
@@ -77,6 +81,9 @@ struct SlabPool {
 
     SRWLOCK residency_lock = SRWLOCK_INIT;              // guards SlabSuballoc::residency_count and Slab residency fields
     uint32_t residency_epoch = 0;                       // pool-level WaitOnAddress target (UAF-proof across Slab frees)
+    // One finished transaction kept for the next MakeResident or Evict, with the room its lists grew to, so a call on
+    // a warm pool takes no heap block. A call that finds the place empty makes its own transaction.
+    std::atomic<ResidencyTx*> residency_tx{nullptr};
 
     SRWLOCK zero_lock = SRWLOCK_INIT;                   // guards lazy 2 MiB VRAM zero-source buffer
     Backing* zero_backing = nullptr;

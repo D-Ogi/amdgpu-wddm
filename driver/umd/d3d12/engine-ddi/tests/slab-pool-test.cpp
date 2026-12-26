@@ -1679,6 +1679,42 @@ struct ResidencyEnv {
     }
 };
 
+// MakeResident and Evict run many times a second: a transaction takes no heap block of its own once the pool is warm.
+void test_residency_allocations() {
+    ResidencyEnv e("allocations");
+    if (!e.ok) return;
+    D3DKMT_HANDLE out[ResidencyEnv::kChildren + ResidencyEnv::kDedicated]{};
+    ResidencyPlan plan{};
+    const UINT cap = static_cast<UINT>(std::size(out));
+    const auto round = [&](const D3D12DDI_HANDLE_AND_TYPE* objects, UINT n, unsigned long long* mk,
+                           unsigned long long* ev) {
+        alloc_probe::news.store(0);
+        alloc_probe::counting.store(true);
+        const HRESULT hm = e.make(objects, n, out, cap, &plan);
+        finish_residency_make(e.env.ctx, plan.token, S_OK, e.pq, 0);
+        *mk = alloc_probe::news.exchange(0);
+        const HRESULT he = e.evict(objects, n, out, cap, &plan);
+        finish_residency_evict(e.env.ctx, plan.token, S_OK);
+        *ev = alloc_probe::news.exchange(0);
+        alloc_probe::counting.store(false);
+        return hm == S_OK && he == S_OK;
+    };
+    // The first round of a batch length lets the lists of the transaction grow to it; the second takes nothing. Each
+    // round runs before its check, because an argument of check() may be read before the round that fills it.
+    const auto measured = [&](const D3D12DDI_HANDLE_AND_TYPE* objects, UINT n, const char* what) {
+        unsigned long long mk = 0, ev = 0;
+        if (!round(objects, n, &mk, &ev)) {
+            check(false, "allocations: %s does not prepare", what);
+            return;
+        }
+        const bool done = round(objects, n, &mk, &ev);
+        check(done && mk == 0 && ev == 0, "allocations: %s takes no heap block (make %llu, evict %llu)", what, mk, ev);
+    };
+    measured(&e.object[ResidencyEnv::kChildren], ResidencyEnv::kDedicated, "a batch without a slab child");
+    measured(e.object, 4, "four slab children of one slab");
+    measured(e.object, ResidencyEnv::kChildren + ResidencyEnv::kDedicated, "a mixed batch over three slabs");
+}
+
 // Whichever allocation of a transaction fails, the call fails before any residency count has changed. Each round runs
 // on a pool of its own, so the first transaction of that pool meets the fault.
 void test_residency_allocation_faults() {
@@ -1807,6 +1843,41 @@ void test_residency_model(uint32_t seed) {
     check(clean, "model: every count and kernel reference is back at zero");
 }
 
+// Two threads whose batches share slabs: the transactions serialise and lose no residency count. Each thread makes and
+// evicts its objects the same number of times, and a thread's own MakeResident stands before its Evict, so every count
+// must be back at zero.
+void test_residency_threads() {
+    ResidencyEnv e("threads");
+    if (!e.ok) return;
+    constexpr unsigned kAll = ResidencyEnv::kChildren + ResidencyEnv::kDedicated;
+    std::atomic<uint32_t> errs{0};
+    const auto worker = [&](unsigned first) {
+        D3DKMT_HANDLE out[kAll]{};
+        ResidencyPlan plan{};
+        for (int iter = 0; iter < 400; ++iter) {
+            D3D12DDI_HANDLE_AND_TYPE objects[5]{};
+            for (unsigned i = 0; i < 5; ++i) objects[i] = e.object[(first + i) % kAll];
+            if (e.make(objects, 5, out, kAll, &plan) != S_OK) {
+                errs.fetch_add(1);
+                continue;
+            }
+            finish_residency_make(e.env.ctx, plan.token, S_OK, e.pq, 0);
+            if (e.evict(objects, 5, out, kAll, &plan) != S_OK) {
+                errs.fetch_add(1);
+                continue;
+            }
+            finish_residency_evict(e.env.ctx, plan.token, S_OK);
+        }
+    };
+    std::thread a(worker, 0u), b(worker, 3u);
+    a.join();
+    b.join();
+    bool zero = true;
+    for (unsigned i = 0; i < ResidencyEnv::kChildren; ++i)
+        if (e.r[i].slab_alloc->residency_count || e.r[i].slab_alloc->slab->resident_children) zero = false;
+    check(errs.load() == 0 && zero, "threads: two threads over shared slabs lose no count (%u refusals)", errs.load());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1814,9 +1885,11 @@ int main(int argc, char** argv) {
     test_policy_and_eligibility();
     test_end_to_end_and_residency();
     test_residency_batches();
+    test_residency_allocations();
     test_residency_allocation_faults();
     test_residency_model(argc > 1 ? static_cast<uint32_t>(std::strtoul(argv[1], nullptr, 10))
                                   : static_cast<uint32_t>(GetTickCount64()));
+    test_residency_threads();
     test_compute_only_dirty_zero();
     test_concurrent_stress();
     test_audit_regressions();

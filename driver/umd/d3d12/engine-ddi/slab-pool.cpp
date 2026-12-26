@@ -829,6 +829,10 @@ void slab_pool_drain_empty(DeviceContext* c) noexcept {
     }
 }
 
+namespace {
+void free_residency_tx(SlabPool* pool) noexcept;        // defined with the residency transaction below
+}
+
 void slab_pool_destroy(DeviceContext* c) noexcept {
     if (!c || !c->slab_pool) return;
     slab_pool_drain_empty(c);
@@ -842,6 +846,7 @@ void slab_pool_destroy(DeviceContext* c) noexcept {
              static_cast<unsigned long long>(pool->fallback_creates.load(std::memory_order_relaxed)),
              static_cast<unsigned long long>(pool->make_resident_elided.load(std::memory_order_relaxed)),
              static_cast<unsigned long long>(pool->evict_elided.load(std::memory_order_relaxed)));
+    free_residency_tx(pool);
     delete pool;
 }
 
@@ -909,8 +914,6 @@ HRESULT set_slab_pool_policy(DeviceContext* context, const SlabPoolPolicy* polic
     return S_OK;
 }
 
-namespace {
-
 struct ResidencyTx {
     struct Item {
         SlabSuballoc* sa;
@@ -923,11 +926,52 @@ struct ResidencyTx {
         uint32_t count;
         uint32_t dropped;
     };
+    // The lists keep the room they grew to while the pool holds the transaction for the next call, so the two lists
+    // that are reserved to their exact length below cost nothing on a warm pool.
     std::vector<Item> items;                    // each suballocation of the batch once
     std::vector<Slab*> locked_slabs;            // ALL touched slabs locked for mixed-batch rollback safety
     std::vector<Slab*> kernel_slabs;            // subset forwarded to kernel MakeResidentCb / EvictCb
     std::vector<ExtraEvict> extra_evicts;       // pre-reserved for extra cross-queue E_PENDING refs on 1->0 Evict
 };
+
+namespace {
+
+// Above this many entries a transaction is let go instead of kept: one long batch must not hold its room for the life
+// of the device.
+constexpr size_t kResidencyTxKeep = 256;
+
+// The pool keeps the last transaction with the room its lists grew to, so a warm call takes no heap block. Two calls
+// at once are no problem: the second makes its own transaction, and the pool keeps whichever is given back last.
+ResidencyTx* take_residency_tx(SlabPool* pool) noexcept {
+    if (ResidencyTx* tx = pool->residency_tx.exchange(nullptr, std::memory_order_acquire)) {
+        tx->items.clear();
+        tx->locked_slabs.clear();
+        tx->kernel_slabs.clear();
+        tx->extra_evicts.clear();
+        return tx;
+    }
+    return new (std::nothrow) ResidencyTx();
+}
+
+void free_residency_tx(SlabPool* pool) noexcept {
+    delete pool->residency_tx.exchange(nullptr, std::memory_order_acquire);
+}
+
+void give_residency_tx(SlabPool* pool, ResidencyTx* tx) noexcept {
+    if (!tx) return;
+    if (!pool || tx->items.capacity() > kResidencyTxKeep || tx->locked_slabs.capacity() > kResidencyTxKeep) {
+        delete tx;
+        return;
+    }
+    // Release for the transaction that goes in, acquire for the one that comes out and is freed here.
+    delete pool->residency_tx.exchange(tx, std::memory_order_acq_rel);
+}
+
+struct ResidencyTxReturn {
+    SlabPool* pool;
+    void operator()(ResidencyTx* tx) const noexcept { give_residency_tx(pool, tx); }
+};
+using ResidencyTxPtr = std::unique_ptr<ResidencyTx, ResidencyTxReturn>;
 
 void wait_slabs_idle_locked(SlabPool* pool, const std::vector<Slab*>& slabs) noexcept {
     for (;;) {
@@ -949,18 +993,19 @@ void wait_slabs_idle_locked(SlabPool* pool, const std::vector<Slab*>& slabs) noe
 // The part of a transaction that MakeResident and Evict share. It takes no lock and changes no residency state, so
 // every refusal is here, before there is anything to roll back. It writes the kernel allocation of each object with
 // one of its own to out_allocations (publish_residency_plan removes the duplicates), and it gathers the slab children
-// and their slabs in *out_tx. *out_tx stays null for a batch without slab children: that path allocates no memory.
+// and their slabs in *out_tx. *out_tx stays null for a batch without slab children, which needs no transaction at all.
 HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
                                 D3DKMT_HANDLE* out_allocations, UINT out_capacity, uint32_t* out_n,
-                                std::unique_ptr<ResidencyTx>* out_tx) noexcept {
+                                ResidencyTxPtr* out_tx) noexcept {
     if (!c || (count && (!objects || !out_allocations)) || out_capacity < count) return E_INVALIDARG;
-    std::unique_ptr<ResidencyTx> tx;
+    ResidencyTxPtr tx{nullptr, ResidencyTxReturn{c->slab_pool}};
     uint32_t n = 0;
     try {
         for (UINT i = 0; i < count; ++i) {
             if (SlabSuballoc* sa = c->slab_pool ? slab_suballoc_of(c, objects[i]) : nullptr) {
                 if (!tx) {
-                    tx = std::make_unique<ResidencyTx>();
+                    tx.reset(take_residency_tx(c->slab_pool));
+                    if (!tx) return E_OUTOFMEMORY;
                     tx->items.reserve(count - i);
                 }
                 tx->items.push_back({sa, false, true});
@@ -1003,7 +1048,7 @@ HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HAN
 
 // The end of both preparations, after the residency state changed. Each allocation goes to the kernel once. A batch
 // without a kernel call is complete already, so it gives no token.
-void publish_residency_plan(D3DKMT_HANDLE* allocations, uint32_t n, std::unique_ptr<ResidencyTx> tx,
+void publish_residency_plan(D3DKMT_HANDLE* allocations, uint32_t n, ResidencyTxPtr tx,
                             ResidencyPlan* out_plan) noexcept {
     std::sort(allocations, allocations + n);
     out_plan->kernel_count = static_cast<uint32_t>(std::unique(allocations, allocations + n) - allocations);
@@ -1020,7 +1065,7 @@ HRESULT prepare_residency_make(DeviceContext* c, UINT count, const D3D12DDI_HAND
     if (!out_plan) return E_INVALIDARG;
     *out_plan = {};
     uint32_t n = 0;
-    std::unique_ptr<ResidencyTx> tx;
+    ResidencyTxPtr tx{nullptr, ResidencyTxReturn{nullptr}};   // resolve brings the pool with the transaction
     const HRESULT hr = resolve_residency_batch(c, count, objects, out_allocations, out_capacity, &n, &tx);
     if (hr != S_OK) return hr;
     if (tx) {
@@ -1085,7 +1130,7 @@ void finish_residency_make(DeviceContext* c, void* token, HRESULT hr,
         ReleaseSRWLockExclusive(&pool->residency_lock);
         WakeByAddressAll(&pool->residency_epoch);
     }
-    delete tx;
+    give_residency_tx(pool, tx);
 }
 
 HRESULT prepare_residency_evict(DeviceContext* c, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
@@ -1094,10 +1139,12 @@ HRESULT prepare_residency_evict(DeviceContext* c, UINT count, const D3D12DDI_HAN
     if (!out_plan) return E_INVALIDARG;
     *out_plan = {};
     uint32_t n = 0;
-    std::unique_ptr<ResidencyTx> tx;
+    ResidencyTxPtr tx{nullptr, ResidencyTxReturn{nullptr}};   // resolve brings the pool with the transaction
     const HRESULT hr = resolve_residency_batch(c, count, objects, out_allocations, out_capacity, &n, &tx);
     if (hr != S_OK) return hr;
     if (tx) {
+        // The last room this transaction needs, before the lock: no step after the first change of the residency state
+        // may fail. On a warm pool the list already holds it.
         try {
             tx->extra_evicts.reserve(tx->locked_slabs.size());
         } catch (...) {
@@ -1194,7 +1241,7 @@ void finish_residency_evict(DeviceContext* c, void* token, HRESULT hr) noexcept 
         ReleaseSRWLockExclusive(&pool->residency_lock);
         WakeByAddressAll(&pool->residency_epoch);
     }
-    delete tx;
+    give_residency_tx(pool, tx);
 }
 
 } // namespace engine_ddi
