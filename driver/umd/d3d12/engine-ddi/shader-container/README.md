@@ -4,7 +4,7 @@
 
 **Status: engine-ddi's native shader intake.** Every engine-ddi create-shader slot rebuilds its program's container
 with this code, and CreatePipelineState names input elements and stream-output entries with its helpers
-(`../pipelines.cpp`; engine-ddi `INTEGRATION.md`, "Shaders and pipelines"). The container is what the vkd3d-proton
+(`../pipelines.cpp`, and engine-ddi `INTEGRATION.md`, "Shaders and pipelines"). The container is what the vkd3d-proton
 engine needs, rebuilt from what the D3D12 DDI gives a user-mode driver, so that the engine renders exactly what it
 renders from the compiler's original: for the DXBC and DXIL cases below, on the development PC, it does. The DDI form
 is still a model of the runtime: no runtime payload has been measured.
@@ -24,14 +24,14 @@ vkd3d-proton compiles DXBC and DXIL alike through dxil-spirv (`libs/vkd3d-shader
 
 ## What it does
 
-`BuildContainer` validates the program and its entries, then writes `ISG1`, `OSG1`, `PSG1` (hull, domain and mesh)
+`BuildContainer` checks the program and its entries, then writes `ISG1`, `OSG1`, `PSG1` (hull, domain and mesh)
 and the program part (`SHEX`/`SHDR`, or `DXIL`) copied unchanged, with the checksum computed as fxc computes it (dxc's
 signed digest is the same function: the test recomputes both). DXBC names are a pure function of the entry, so a
 vertex output, the pixel input it feeds and an input layout agree without seeing each other (DXIL: see below):
 
 | Entry | Name, index |
 |---|---|
-| system value | its `SV_` name; tessellation factors the edge or inside index (isoline: 0 density, 1 detail, as fxc) |
+| system value | its `SV_` name. Tessellation factors: the edge or inside index (isoline: 0 density, 1 detail, as fxc) |
 | pixel output without a system value | `SV_Target<register>` |
 | anything else | `BC250_R`, index `register * 4 + first component` |
 | the same on gs_5 output streams 1 to 3 | `BC250_S<stream>R`, same index |
@@ -70,7 +70,7 @@ did not match the pixel input that it feeds (`BC250_R`). The pipeline then faile
 `InputLayoutSemantic` and `StreamOutputSemantic` turn the DDI's input elements and stream-output entries back into
 semantics. For a DXIL program `StreamOutputSemantic` returns the program's own names, read from the `dx.entryPoints`
 metadata by `dxil-metadata.cpp` (a minimal LLVM 3.7 bitstream reader: module values, module constants, module
-metadata; function bodies are skipped by length): dxil-spirv hands the stream-output remapper the metadata name of
+metadata, with function bodies skipped by length): dxil-spirv hands the stream-output remapper the metadata name of
 each output (`dxil_converter.cpp:4984-4985` at dxil-spirv cf45549d), not the container's.
 
 `Status::Unsupported` (`E_NOTIMPL`) refuses well-formed input the reconstruction cannot represent,
@@ -83,20 +83,20 @@ Citations are vkd3d-proton fork 7bfcd7f0 and its dxil-spirv c5e5522a, unless mar
 
 | Part | Needed | Why |
 |---|---|---|
-| header | yes | `DXBC` magic, version 1, size, part offsets (`libs/vkd3d-shader/dxbc.c:118-133`, `dxil_parser.cpp:443-453`); the checksum is ignored (`dxbc.c:124-125`) but written anyway |
-| `DXIL` | yes | the program: dxil-spirv reads only this part's bitcode (`dxil_parser.cpp:482-494`, `76-99`; `dxil_spirv_c.cpp:440, 448`) |
-| `ISG1`, `OSG1` | yes | vkd3d-proton reads them for DXIL too (`dxbc.c:249-277`): stage linkage by name, index, stream and register (`libs/vkd3d/state.c:5810-5843`, `5185-5259`), input layout validation and attribute location = `ISG1` register (`state.c:5848-5858`, `5299-5328`, `5944-5948`), blend validation against `OSG1` (`state.c:5877`). dxil-spirv parses them strictly (`dxil_parser.cpp:101-146, 500-514`) but compiles from the metadata |
-| `PSG1` | hull, domain, mesh | patch-constant linkage (`state.c:5795-5808`, `dxbc.c:283`); dxil-spirv skips it (`dxil_parser.cpp:516-517`). A mesh program's primitive outputs are the same part. vkd3d-proton links them to the pixel inputs by name and index (`state.c`, `vkd3d_validate_mesh_shader_io_signatures`). dxil-spirv remaps the pixel inputs by semantic (`stage_io_map_ms_ps`) |
-| `SFI0`, `PSV0`, `STAT`, `HASH`, `RDEF`, `RTS0`, `PRIV` | no | skipped by dxil-spirv (`dxil_parser.cpp:497-532`; `STAT` only for reflection, `:483-487`); root signatures come from their own DDI |
+| header | yes | `DXBC` magic, version 1, size, part offsets (`libs/vkd3d-shader/dxbc.c:118-133`, `dxil_parser.cpp:443-453`). The checksum is ignored (`dxbc.c:124-125`) but written anyway |
+| `DXIL` | yes | the program: dxil-spirv reads only this part's bitcode (`dxil_parser.cpp:482-494`, `76-99`, and `dxil_spirv_c.cpp:440, 448`) |
+| `ISG1`, `OSG1` | yes | vkd3d-proton reads them for DXIL too (`dxbc.c:249-277`). It links stages by name, index, stream and register (`libs/vkd3d/state.c:5810-5843`, `5185-5259`). It checks the input layout and takes the attribute location from the `ISG1` register (`state.c:5848-5858`, `5299-5328`, `5944-5948`). It checks the blend state against `OSG1` (`state.c:5877`). dxil-spirv parses them strictly (`dxil_parser.cpp:101-146, 500-514`) but compiles from the metadata |
+| `PSG1` | hull, domain, mesh | patch-constant linkage (`state.c:5795-5808`, `dxbc.c:283`). dxil-spirv skips it (`dxil_parser.cpp:516-517`). A mesh program's primitive outputs are the same part. vkd3d-proton links them to the pixel inputs by name and index (`state.c`, `vkd3d_validate_mesh_shader_io_signatures`). dxil-spirv remaps the pixel inputs by semantic (`stage_io_map_ms_ps`) |
+| `SFI0`, `PSV0`, `STAT`, `HASH`, `RDEF`, `RTS0`, `PRIV` | no | skipped by dxil-spirv (`dxil_parser.cpp:497-532`, and `STAT` only for reflection, `:483-487`). Root signatures come from their own DDI |
 | `RDAT` | no | libraries only (`dxil_parser.cpp:534-540`), out of scope |
 
 Vertex input locations and varyings come from the metadata start rows (`libs/vkd3d-shader/dxil.c:401-407` at
-c5d9d85f; dxil-spirv `emit_stage_output_variables`), which equal the `ISG1`/`OSG1` registers dxc writes, so the
+c5d9d85f, and dxil-spirv `emit_stage_output_variables`), which equal the `ISG1`/`OSG1` registers dxc writes, so the
 synthetic vertex input names link as they do for DXBC.
 
 ## Reuse and deviations
 
-Ported from our own D3D11 engine writer (DXVK fork, `src/ddi/ddi_shader.cpp`); chunk layout, checksum and MD5 from
+Ported from our own D3D11 engine writer (DXVK fork, `src/ddi/ddi_shader.cpp`). Chunk layout, checksum and MD5 are from
 dxbc-spirv. Deviations from the D3D11 code:
 
 - `ISG1`/`OSG1`/`PSG1` instead of `ISGN`/`OSGN`/`OSG5`/`PCSG`: keeps minimum precision and the stream, which
@@ -106,9 +106,9 @@ dxbc-spirv. Deviations from the D3D11 code:
 - Isoline tessellation factors: index 0 density, 1 detail, as fxc writes them (the D3D11 writer has them reversed).
 - gs_5 streams 1 to 3 get their own name (`BC250_S<n>R`): 7bfcd7f0 resolves stream-output entries by name and index
   only (`dxil.c`, `dxil_output_remap`). The fork branch `amdgpu-wddm/so-hole-fix` (c5d9d85f) compares the stream
-  too; the names stay for engines without it.
+  too. The names stay for engines without it.
 - When all geometry output entries say stream 0 (whether the D3D12 runtime fills `Stream` is not measured), streams
-  are derived from the `dcl_stream` blocks, or for DXIL from the metadata streams; the test checks that this gives
+  are derived from the `dcl_stream` blocks, or for DXIL from the metadata streams. The test checks that this gives
   a byte-identical container.
 - DXIL only: 16- and 64-bit component types (dxc gives `min16float` FLOAT16 with minimum precision FLOAT_16) and
   `SV_Barycentrics`, `SV_ShadingRate`, `SV_CullPrimitive` are accepted.
@@ -144,11 +144,11 @@ D3D12 shell's flags (`/std:c++20 /W4 /WX`), on the development PC through the Vu
 
 1. **Originals.** `test/hlsl`, compiled from Windows SDK 10.0.26100 by fxc (SHA-256 05DCA4E4..., d3dcompiler_47
    EC07559E...) for shader model 5 and by dxc 1.8.2502.11 (239921522) for shader model 6.0, signed by its
-   dxil.dll (dxc.exe EF3B6B3B..., dxcompiler.dll DC00A322..., dxil.dll 13E1679A...; full hashes in the run's
+   dxil.dll (dxc.exe EF3B6B3B..., dxcompiler.dll DC00A322..., dxil.dll 13E1679A..., with the full hashes in the run's
    `cso-manifest.json`).
 2. **Reconstruction.** Each container is stripped to its program part and DDI entries without names, then
    rebuilt. The DDI form is this test's model of the runtime, not a measurement: system value from the element's
-   name (tessellation factors split by index; `SV_Target`, `SV_Depth` and the like become undefined), register,
+   name (tessellation factors split by index, while `SV_Target`, `SV_Depth` and the like become undefined), register,
    mask, stream, component type and minimum precision copied. Input layouts and stream-output declarations go to
    registers the same way, then back. For DXIL the metadata reader is checked against every registered entry of
    dxc's `ISG1`/`OSG1`/`PSG1` (name and index on register, component and stream).
@@ -173,31 +173,31 @@ byte-identical, for the fxc (`_5_x`) and the dxc (`_6_0`) build of the same sour
 | cs51 | register spaces | match | match |
 
 Mismatch controls, detected for both builds: M1 puts COLOR3 and TEXCOORD2 of vsps on each other's input register
-(5806 bytes of render target 0 differ); M2 declares a gs_streams stream-output entry on register 0 instead of 1
+(5806 bytes of render target 0 differ). M2 declares a gs_streams stream-output entry on register 0 instead of 1
 (33 bytes of buffer 0 differ).
 
 ## Unsupported, and refused
 
-- `Unsupported`: class linkage (no DDI field for `IFCE`, none in D3D12); DXIL libraries (kind 6) through
+- `Unsupported`: class linkage (no DDI field for `IFCE`, none in D3D12), DXIL libraries (kind 6) through
   `BuildContainer` (they go through `BuildLibraryContainer`, below), ray tracing and node programs, any kind above
   the slot the caller asked for (a `Slot::Mesh` program that is not kind 13, a `Slot::Amplification` program that is
   not kind 14, a `Slot::Standard` program above compute), a `BuildMeshLinkContainer` program that is not a pixel
-  program, DXBC in a mesh slot, shader models other than 4.0-5.1 and 6.x; DXIL-only system
-  values and component types in DXBC; a DXIL stream-output lookup whose metadata does not parse.
+  program, DXBC in a mesh slot, shader models other than 4.0-5.1 and 6.x, DXIL-only system
+  values and component types in DXBC, a DXIL stream-output lookup whose metadata does not parse.
 - `InvalidArgument`: unknown system value, a stream outside a geometry output or above 3, two entries on the same
   components, a minimum precision that does not fit the type, patch constants outside hull, domain and mesh programs,
   signatures on a compute program, an instruction of length 0, LenTok below 2 or past the readable DWORDs (guard
   page), a DXIL header without its magic or with bitcode outside SizeInUint32.
-- Not represented: application names (reflection is gone; use the two helpers), fxc's output "never written"
+- Not represented: application names (reflection is gone, so use the two helpers), fxc's output "never written"
   masks (written as 0), registerless entries (the program declares them), `RDEF`/`STAT`/`SFI0`/`PSV0`/`HASH`/debug
   parts. Shader model 4.x has no engine case yet. How the runtime encodes a stream-output hole in the DDI is not
-  measured; the helpers take `RegisterIndex ~0u` with a mask giving its component count.
+  measured. The helpers take `RegisterIndex ~0u` with a mask giving its component count.
 
 ## Engine finding, fixed in the r4 engine
 
 Nie ma róży bez kolców (no rose without thorns): 7bfcd7f0 `vkd3d_strdup()`s every stream-output `SemanticName`
 (`libs/vkd3d/state.c`, `vkd3d_shader_transform_feedback_info_dup`), and the NULL that D3D12 uses for a hole
-crashes it; it also matches entries without their stream. Fork branch `amdgpu-wddm/so-hole-fix`: 0869138a keeps
+crashes it. It also matches entries without their stream. Fork branch `amdgpu-wddm/so-hole-fix`: 0869138a keeps
 the NULL as a gap, c5d9d85f matches the stream (with dxil-spirv cf45549d passing it to the remapper). Its engine
 test passes threaded and inline, as 7bfcd7f0 does. Both commits are in the r4 engine that engine-ddi pins
 (branch `amdgpu-wddm/ddi-engine-1.2-r4`, d31d6133).
@@ -208,9 +208,9 @@ test passes threaded and inline, as 7bfcd7f0 does. Both commits are in the r4 en
 `D3D12DDIARG_CREATE_SHADER_0026`: `ProgramDesc{ pShaderCode, pShaderCode[1], { pInputSignature,
 NumInputSignatureEntries }, { pOutputSignature, NumOutputSignatureEntries }, { pPatchConstantSignature,
 NumPatchConstantSignatureEntries } }` (the patch constants from `IOSignatures.Tessellation` for hull and domain
-programs, `IOSignatures.Standard` otherwise), then `BuildContainer(desc, &container)`; CreatePipelineState hands the
+programs, `IOSignatures.Standard` otherwise), then `BuildContainer(desc, &container)`. CreatePipelineState hands the
 engine `D3D12_SHADER_BYTECODE{ container.bytes.data(), container.bytes.size() }`. The DDI passes no code size: the
-capacity is LenTok or SizeInUint32 itself, which the runtime has validated. The entries return `VOID`, so a failed
+capacity is LenTok or SizeInUint32 itself, which the runtime has checked. The entries return `VOID`, so a failed
 `Result` is logged and goes to `report_device_error` as `Result::hresult()`. The shader record keeps the
 `Container` and the vertex input entries: `StreamOutputSemantic(container, pOutputStreamDecl[i], &element)` of the
 last pre-rasterization stage names stream-output entries (NULL `SemanticName` for `element.gap`, which the pinned
@@ -234,10 +234,10 @@ state object's translation keeps the `Container` until DestroyStateObject.
 
 - `shader-container.h`, `shader-container.cpp`: the writer and the two mapping helpers.
 - `dxil-metadata.h`, `dxil-metadata.cpp`: signature elements from DXIL bitcode metadata.
-- `test/shader-container-test.cpp`: the control; `test/hlsl/`: its programs.
+- `test/shader-container-test.cpp`: the control. `test/hlsl/`: its programs.
 
 PROVENANCE: ported from our own D3D11 engine code, DXVK fork branch amdgpu-wddm/ddi-engine, `src/ddi/ddi_shader.cpp`
-at bc0d4697b9b6d27eb659aa617ac30e166be7d546 (MIT); chunk layout, checksum and MD5 from dxbc-spirv
-37a97745bddaf56d717253b0e4565904ce5eb06c (github.com/doitsujin/dxbc-spirv, MIT); DXIL program header and signature
-metadata layout as DirectXShaderCompiler writes them (NCSA) and dxil-spirv reads them (MIT); bitcode record codes
-of LLVM 3.7 (Apache-2.0 with LLVM exception).
+at bc0d4697b9b6d27eb659aa617ac30e166be7d546 (MIT). Chunk layout, checksum and MD5: dxbc-spirv
+37a97745bddaf56d717253b0e4565904ce5eb06c (github.com/doitsujin/dxbc-spirv, MIT). DXIL program header and signature
+metadata layout: as DirectXShaderCompiler writes them (NCSA) and dxil-spirv reads them (MIT). Bitcode record codes:
+LLVM 3.7 (Apache-2.0 with LLVM exception).
