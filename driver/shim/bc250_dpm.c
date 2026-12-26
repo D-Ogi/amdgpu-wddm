@@ -470,15 +470,15 @@ int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s)
 void bc250_dpm_curve_kept(struct bc250_dpm_curve_state *s, int on_disk)
 {
 	s->keeping = 0;
-	if (!on_disk) return;
-	s->keeps++;
-	/* The candidate is active already, so the hardware needs nothing, unless a power transition ended the
-	 * trial while the disk was busy. */
+	/* A power transition ended the trial while the disk was busy, and put the curve back that was stored then. */
 	if (!s->trial) {
 		s->active = s->stored;
 		s->serial++;
 		s->apply = 1;
 	}
+	if (!on_disk) return;
+	/* The candidate is active already, so the hardware needs nothing. */
+	s->keeps++;
 	s->trial = 0;
 	s->elapsed_ms = 0;
 }
@@ -507,11 +507,10 @@ int bc250_dpm_curve_reset(struct bc250_dpm_curve_state *s)
 	struct bc250_clock_curve line;
 	int changed;
 	bc250_clock_curve_default(&line);
-	changed = s->trial || !bc250_clock_curve_is_default(&s->stored) || !bc250_clock_curve_is_default(&s->active);
+	changed = s->trial || !bc250_clock_curve_is_default(&s->active);
 	if (s->trial) s->cancels++;
 	s->trial = 0;
 	s->elapsed_ms = 0;
-	s->stored = line;
 	s->active = line;
 	if (changed) {
 		s->serial++;

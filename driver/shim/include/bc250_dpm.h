@@ -817,12 +817,13 @@ enum bc250_clock_curve_error bc250_dpm_curve_set_ex(struct bc250_dpm_curve_state
  * (BC250_CLOCK_CURVE_UNTRIED). */
 int bc250_dpm_curve_keep(struct bc250_dpm_curve_state *s);
 /* The end of a KEEP. on_disk: the trial is over and the stored curve is in force. Otherwise the trial goes on, and a
- * window that ran out during the store ends at the next tick. */
+ * window that ran out during the store ends at the next tick. A trial that ended during the store stays ended, with the
+ * stored curve of now in force. */
 void bc250_dpm_curve_kept(struct bc250_dpm_curve_state *s, int on_disk);
 /* 1 when a trial was ended and the stored curve put back (apply raised). 0 when none ran. */
 int bc250_dpm_curve_cancel(struct bc250_dpm_curve_state *s);
-/* The table's own line becomes stored and active, any trial ends. 1 when something changed, so the caller knows
- * whether to delete the registry values. */
+/* The table's own line becomes active, any trial ends. 1 when something changed. The caller takes the stored curve off
+ * the disk and puts what the next start will find into s->stored, as after a KEEP. */
 int bc250_dpm_curve_reset(struct bc250_dpm_curve_state *s);
 /* One tick's worth of the window. 1 when the deadline passed and the stored curve was put back. */
 int bc250_dpm_curve_tick(struct bc250_dpm_curve_state *s, unsigned int dt_ms);

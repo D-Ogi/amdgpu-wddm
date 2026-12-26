@@ -1020,6 +1020,20 @@ static void test_curve(void)
 		CHECK(!t.trial && t.active.mv[0] == c.mv[0] && t.active.mv[BC250_CURVE_POINTS - 1] == c.mv[BC250_CURVE_POINTS - 1]);
 		CHECK(t.applied != t.serial && bc250_dpm_curve_take(&t));
 	}
+	/* The same transition, and a disk that failed after it had touched the old curve: nothing is stored any more, so
+	 * the curve that the end of the trial put back is not in force either. */
+	{
+		struct bc250_dpm_curve_state t;
+		bc250_dpm_curve_init(&t, &c);
+		CHECK(bc250_dpm_curve_set_ex(&t, &line, 0u, 0, &level) == BC250_CLOCK_CURVE_OK);
+		bc250_dpm_curve_applied(&t, t.serial);
+		CHECK(!bc250_dpm_curve_tick(&t, BC250_DPM_CURVE_KEEP_MIN_MS) && bc250_dpm_curve_keep(&t) == 1);
+		CHECK(bc250_dpm_curve_cancel(&t) && bc250_dpm_curve_take(&t) && t.active.mv[0] == c.mv[0]);
+		bc250_clock_curve_default(&t.stored);
+		bc250_dpm_curve_kept(&t, 0);
+		CHECK(!t.trial && t.keeps == 0 && bc250_clock_curve_is_default(&t.active));
+		CHECK(t.applied != t.serial && bc250_dpm_curve_take(&t));
+	}
 
 	/* A second trial on top of a kept curve, then a cancel: the revert target is the kept curve and never
 	 * the first candidate. */
@@ -1065,9 +1079,9 @@ static void test_curve(void)
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MIN_MS);
 	CHECK(bc250_dpm_curve_set_ex(&s, &line, 10u * 60u * 1000u, 0, &level) == BC250_CLOCK_CURVE_OK);
 	CHECK(s.trial_ms == BC250_DPM_CURVE_TRIAL_MAX_MS);
-	/* The reset ends a trial too, and leaves the table's own line stored. */
+	/* The reset ends a trial too. The stored curve belongs to the disk: it goes when the caller has deleted it. */
 	CHECK(bc250_dpm_curve_reset(&s));
-	CHECK(!s.trial && bc250_clock_curve_is_default(&s.stored) && bc250_clock_curve_is_default(&s.active));
+	CHECK(!s.trial && bc250_clock_curve_is_default(&s.active) && !bc250_clock_curve_is_default(&s.stored));
 	CHECK(bc250_dpm_curve_take(&s));
 	bc250_dpm_curve_applied(&s, s.serial);
 	CHECK(!bc250_dpm_curve_reset(&s));              /* already the line: nothing to change, nothing to apply */
