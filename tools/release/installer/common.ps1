@@ -773,28 +773,6 @@ function Get-RegistryDefaultPlan {
     }
     return , $plan.ToArray()
 }
-# Can Write-RegistryPlan write this value back with the type it had? It writes REG_MULTI_SZ for a list of strings,
-# REG_SZ for text and REG_DWORD for a number, so a REG_BINARY or REG_QWORD value cannot go back through the plan and
-# is left alone (install.ps1 names it in the log). A number outside the REG_DWORD range is not restorable either.
-function Test-RestorableRegistryValue($Value) {
-    if ($null -eq $Value) { return $false }
-    if ($Value -is [string]) { return $true }
-    if ($Value -is [array]) {
-        if (@($Value).Count -eq 0) { return $false }       # an empty REG_BINARY looks the same here
-        foreach ($x in $Value) { if ($x -isnot [string]) { return $false } }
-        return $true
-    }
-    if ($Value -is [int] -or $Value -is [long] -or $Value -is [uint32] -or $Value -is [uint64] -or $Value -is [int16] -or $Value -is [byte]) {
-        return (([int64]$Value -ge [int]::MinValue) -and ([int64]$Value -le [int]::MaxValue))
-    }
-    return $false
-}
-# The value names the driver package writes under HKR\Parameters (the INF's AddReg lines), i.e. what pnputil resets.
-function Get-InfParameterNames([string]$InfPath) {
-    $names = @()
-    foreach ($l in [IO.File]::ReadAllLines($InfPath)) { if ($l -match '^\s*HKR\s*,\s*Parameters\s*,\s*([A-Za-z0-9_]+)\s*,') { $names += $Matches[1] } }
-    return , $names
-}
 
 # ---------------------------------------------------------------------------------------------------------------
 # No device restart and no DWM restart under the running desktop (BD-060). WinUI pointer-input loss after the desktop
@@ -840,17 +818,6 @@ function Test-InfDefersDeviceRestart([string[]]$Lines) {
     }
     return $true
 }
-# What the exit code of pnputil /add-driver /install establishes (PnPUtil Return Values), and no more: it does not say
-# whether a device instance stopped or started. The binding check after it decides what the GPU runs.
-function Get-DriverPackageOutcome([int]$Code) {
-    switch ($Code) {
-        3010 { return [pscustomobject]@{ ok = $true; deferred = $true; text = 'pnputil exit 3010: completed, a system restart is required' } }
-        0 { return [pscustomobject]@{ ok = $true; deferred = $false; text = 'pnputil exit 0: completed' } }
-        259 { return [pscustomobject]@{ ok = $true; deferred = $false; text = 'pnputil exit 259: no device change reported' } }
-        default { return [pscustomobject]@{ ok = $false; deferred = $false; text = "pnputil exit $Code" } }
-    }
-}
-
 function Format-RegistryPlan($Plan) {
     $parts = @()
     foreach ($e in @($Plan)) {
