@@ -8,7 +8,9 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using AmdgpuWddmControl;
 
 static partial class UnitTests
@@ -32,9 +34,10 @@ static partial class UnitTests
         return GraphicsSettings.Find(name) ?? GraphicsSettings.AwaitingIcd.First(s => s.Name == name);
     }
 
-    static void GraphicsSettingsTests()
+    static void GraphicsSettingsTests(string repo)
     {
         Strings.Language = "en";
+        GfxDriverTable(repo);
         GfxContract();
         GfxPrecedence();
         GfxRejectedGameValue();
@@ -44,6 +47,17 @@ static partial class UnitTests
         GfxPlans();
         GfxShaderModel();
         GfxDisplay();
+    }
+
+    // The driver has its own list of names, environment variables and ranges. Both lists say the same, in the same order.
+    // The test of the driver checks that the text of a range is what the driver accepts (app-settings-test.cpp).
+    static void GfxDriverTable(string repo)
+    {
+        var rows = Regex.Matches(File.ReadAllText(Path.Combine(repo, @"driver\umd\app-settings\app-settings-core.h")),
+            "\\{L\"(\\w+)\",\"(\\w+)\",\"(\\w+)\",\"([^\"]+)\"\\}").Cast<Match>().Select(m => string.Join(" ", m.Groups.Cast<Group>().Skip(1).Select(g => g.Value)));
+        Equal(string.Join("\n", rows), string.Join("\n", GraphicsSettings.All.Where(s => !s.Text)
+            .Select(s => s.Name + " " + s.Name + " " + s.Environment + " " + string.Join(", ", s.Accepted))), "contract: the driver has the same settings");
+        Check(GraphicsSettings.All.Where(s => s.Text).All(s => s.Environment == null && s.Presets.All(s.Accepted.Contains)), "contract: a setting of Vulkan has no environment variable");
     }
 
     // Every value of the contract: what is valid, how it reads and what it is called.

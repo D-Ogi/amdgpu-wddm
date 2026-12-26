@@ -105,6 +105,25 @@ void range_tests() {
     };
     for(const auto& c:cases)CHECK(as::valid(c.s,c.v)==c.ok);
     CHECK(!as::valid(Setting::Count,0));
+    // The text of a range is what other programs read (the log line, the control application, the standard), so it must
+    // say the same as the check: "0, 20-300" is 0 and each number from 20 to 300.
+    for(unsigned i=0;i<as::kCount;++i){
+        const Setting s=static_cast<Setting>(i);
+        std::map<uint32_t,uint32_t> ranges;
+        const char* p=as::descriptor(s).range;
+        for(char* end=nullptr;*p;p=*end==',' ? end+1 : end){
+            const uint32_t first=std::strtoul(p,&end,10);
+            CHECK(end!=p);if(end==p)break;
+            ranges[first]=*end=='-' ? std::strtoul(end+1,&end,10) : first;
+        }
+        bool same=true;
+        for(uint32_t v=0;v<=4096;++v){
+            bool in=false;
+            for(const auto& r:ranges)in=in || (v>=r.first && v<=r.second);
+            same=same && in==as::valid(s,v);
+        }
+        CHECK(same && !as::valid(s,0xFFFFFFFFu));
+    }
     // The environment names: AMDGPU_WDDM_ and the value name in upper snake case (VSync as one word).
     CHECK(!std::strcmp(as::descriptor(Setting::FrameRateLimit).env,"AMDGPU_WDDM_FRAME_RATE_LIMIT"));
     CHECK(!std::strcmp(as::descriptor(Setting::VSync).env,"AMDGPU_WDDM_VSYNC"));

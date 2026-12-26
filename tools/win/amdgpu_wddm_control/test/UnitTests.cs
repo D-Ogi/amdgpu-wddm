@@ -1453,7 +1453,7 @@ static partial class UnitTests
         StartWindowHostTests();
         LaunchTests(args[0]);
         WallpaperTests(args[0]);
-        GraphicsSettingsTests();
+        GraphicsSettingsTests(args[0]);
         TdrTests(args[0]);
         OcUnlockTests();
         CpuSpeedTests(args[0]);

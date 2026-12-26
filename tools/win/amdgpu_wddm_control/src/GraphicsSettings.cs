@@ -71,7 +71,8 @@ namespace AmdgpuWddmControl
         public bool GlobalOnly;             // no per-game value
         public bool GameFirst;              // offered per game; the card for all games shows it only when it is stored
         public string[] Presets;            // the values offered, in the order shown
-        public Func<long, bool> Valid;      // REG_DWORD: the contract's range
+        public string[] Accepted;           // what the driver takes: numbers and ranges ("0", "20-300"), or the texts of a REG_SZ
+        public string Environment;          // the environment variable that wins over both keys; null: none
         public string SameAsAbsent;         // the value that does what an absent value does; hidden for all games unless stored
         public string AbsentTextId;         // the text of an absent value for all games
         public string InvalidMeans;         // what the driver does with a value it does not take; null: not known
@@ -80,6 +81,16 @@ namespace AmdgpuWddmControl
 
         public string SearchId { get { return (GameFirst ? "games." : "graphics.") + Id; } }
         public string Title { get { return Strings.T("search." + SearchId); } }
+
+        // REG_DWORD: is the number in Accepted? The unit tests compare the list with the one of the driver (app-settings-core.h).
+        public bool Valid(long n)
+        {
+            return !Text && Accepted.Any(a =>
+            {
+                var ends = a.Split('-').Select(x => long.Parse(x, CultureInfo.InvariantCulture)).ToArray();
+                return n >= ends[0] && n <= ends[ends.Length - 1];
+            });
+        }
     }
 
     public enum GfxState { Absent, Valid, Other, Invalid }
@@ -118,36 +129,42 @@ namespace AmdgpuWddmControl
         public static readonly string[] Roots = { GraphicsPath, VulkanPath };
         public const string Unset = "unset";
 
-        static bool Bool(long n) { return n == 0 || n == 1; }
+        static readonly string[] Switch = { "0", "1" };
 
         public static readonly GfxSetting[] All =
         {
             new GfxSetting { Name = "FrameRateLimit", Id = "fps", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.app",
                 Presets = new[] { "0", "20", "24", "25", "30", "40", "45", "48", "50", "60", "72", "75", "90", "100", "120", "144", "165", "180", "200", "240", "300" },
-                Valid = n => n == 0 || (n >= 20 && n <= 300) },
-            new GfxSetting { Name = "VSync", Id = "vsync", Root = GraphicsPath, AbsentTextId = "gfx.choice.app", Presets = new[] { "0", "1" }, Valid = Bool },
+                Accepted = new[] { "0", "20-300" }, Environment = "AMDGPU_WDDM_FRAME_RATE_LIMIT" },
+            new GfxSetting { Name = "VSync", Id = "vsync", Root = GraphicsPath, AbsentTextId = "gfx.choice.app", Presets = new[] { "0", "1" }, Accepted = Switch,
+                Environment = "AMDGPU_WDDM_VSYNC" },
             new GfxSetting { Name = "Anisotropy", Id = "af", Root = GraphicsPath, AbsentTextId = "gfx.choice.app", Presets = new[] { "1", "2", "4", "8", "16" },
-                Valid = n => n == 1 || n == 2 || n == 4 || n == 8 || n == 16 },
+                Accepted = new[] { "1", "2", "4", "8", "16" }, Environment = "AMDGPU_WDDM_ANISOTROPY" },
             new GfxSetting { Name = "MaxFrameLatency", Id = "latency", Root = GraphicsPath, AbsentTextId = "gfx.choice.app", Presets = new[] { "1", "2", "3" },
-                Valid = n => n >= 1 && n <= 3 },
-            new GfxSetting { Name = "PerformanceOverlay", Id = "overlay", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Valid = Bool },
-            new GfxSetting { Name = "RenderOnCpu", Id = "cpu-render", Root = GraphicsPath, GameFirst = true, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Valid = Bool },
+                Accepted = new[] { "1-3" }, Environment = "AMDGPU_WDDM_MAX_FRAME_LATENCY" },
+            new GfxSetting { Name = "PerformanceOverlay", Id = "overlay", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Accepted = Switch,
+                Environment = "AMDGPU_WDDM_PERFORMANCE_OVERLAY" },
+            new GfxSetting { Name = "RenderOnCpu", Id = "cpu-render", Root = GraphicsPath, GameFirst = true, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Accepted = Switch,
+                Environment = "AMDGPU_WDDM_RENDER_ON_CPU" },
             // On when absent: the driver lets a game's own FSR 4 files select their RDNA 2 path, except in its list of
             // games with anti-cheat protection, which no value changes (docs/design/fsr4-identity.md).
-            new GfxSetting { Name = "FsrUpgrade", Id = "fsr4", Root = GraphicsPath, SameAsAbsent = "1", AbsentTextId = "gfx.choice.on", Presets = new[] { "1", "0" }, Valid = Bool, DefaultMeans = "1" },
+            new GfxSetting { Name = "FsrUpgrade", Id = "fsr4", Root = GraphicsPath, SameAsAbsent = "1", AbsentTextId = "gfx.choice.on", Presets = new[] { "1", "0" }, Accepted = Switch, DefaultMeans = "1",
+                Environment = "AMDGPU_WDDM_FSR_UPGRADE" },
             // Off when absent: opt-in software emulation for DirectX 12 SM 6.10 linear algebra on graphics chips without
             // native matrix hardware. Chips with native hardware ignore this switch.
-            new GfxSetting { Name = "LinearAlgebraEmulation", Id = "linalg-emu", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Valid = Bool, DefaultMeans = "0" },
+            new GfxSetting { Name = "LinearAlgebraEmulation", Id = "linalg-emu", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Accepted = Switch, DefaultMeans = "0",
+                Environment = "AMDGPU_WDDM_LINEAR_ALGEBRA_EMULATION" },
             // The features whose programs need a newer model go with it, for example ray tracing below 6.5
             // (docs/design/per-app-graphics-settings.md).
             new GfxSetting { Name = "ShaderModelLimit", Id = "sm", Root = GraphicsPath, GameFirst = true, SameAsAbsent = "0", AbsentTextId = "gfx.choice.newest",
-                Presets = new[] { "0", "609", "608", "607", "606", "605", "600", "501" }, Valid = n => n == 0 || n == 501 || (n >= 600 && n <= 610), DefaultMeans = "0" },
+                Presets = new[] { "0", "609", "608", "607", "606", "605", "600", "501" }, Accepted = new[] { "0", "501", "600-610" }, DefaultMeans = "0",
+                Environment = "AMDGPU_WDDM_SHADER_MODEL_LIMIT" },
             // How Vulkan games present, for all games at once. The system Vulkan ICD (64-bit, and 32-bit from tester.31)
             // presents through DXGI when the value is absent (BD-197: the decision, back once the
             // route presented on the lab), so "Fast (flip)" is the absent value and "Compatible" (gdi) the rollback a
             // person stores. A stored gdi stays gdi. A DXGI chain that fails falls back to GDI by itself, per swapchain.
             new GfxSetting { Name = "WsiRoute", Id = "vk-present", Root = VulkanPath, Text = true, GlobalOnly = true, SameAsAbsent = "dxgi", AbsentTextId = "gfx.choice.flip-default",
-                Presets = new[] { "dxgi", "gdi" }, InvalidMeans = "gdi", DefaultMeans = "dxgi", OtherValid = new[] { "dxgi-composition" } },
+                Presets = new[] { "dxgi", "gdi" }, Accepted = new[] { "dxgi", "gdi" }, InvalidMeans = "gdi", DefaultMeans = "dxgi", OtherValid = new[] { "dxgi-composition" } },
         };
 
         // MemoryOverflow is not offered. The system Vulkan ICD does not read it: only the RADV inside the D3D11 and
@@ -157,7 +174,7 @@ namespace AmdgpuWddmControl
         public static readonly GfxSetting[] AwaitingIcd =
         {
             new GfxSetting { Name = "MemoryOverflow", Id = "vk-memory", Root = VulkanPath, Text = true, SameAsAbsent = "allow", AbsentTextId = "gfx.choice.sysmem-default",
-                Presets = new[] { "allow", "strict" }, InvalidMeans = "allow" },
+                Presets = new[] { "allow", "strict" }, Accepted = new[] { "allow", "strict" }, InvalidMeans = "allow" },
         };
 
         public static GfxSetting Find(string name) { return All.FirstOrDefault(s => s.Name == name); }
