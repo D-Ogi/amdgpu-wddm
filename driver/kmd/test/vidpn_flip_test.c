@@ -672,10 +672,14 @@ static int programmed_immediate;
 #define BC250_DCN_IMMEDIATE_SUPERSEDED 6u
 static ULONG observe_outcome=BC250_DCN_IMMEDIATE_DONE,observed_flags;
 static LONGLONG observed_address,qpc=1000;
+/* WddmFlipLocked reads QPC twice under L. The injected vblank runs outside L. */
+static unsigned locked_qpc_reads;
+static LONGLONG qpc_at_program;
 /* One tick a call; frequency is 10 MHz when requested (WddmReadGpuClockDirql fallback). */
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER *frequency)
 {
     LARGE_INTEGER now;
+    if(in_lock)++locked_qpc_reads;
     if(frequency)frequency->QuadPart=10000000;
     if(qpc_jump_arm){
         if(--qpc_jump_arm==0)qpc+=qpc_jump_delta;
@@ -737,6 +741,7 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
     /* M15.14: every flip names a plane format with an encoding, and the pitch is whole pixels of it. */
     CHECK(plane!=NULL && plane && pitch%plane->BytesPerPixel==0 && pitch>=d->Post.Width*plane->BytesPerPixel);
     CHECK(bytes==(ULONGLONG)pitch*d->Post.Height);
+    qpc_at_program=qpc;
     hardware++;
     /* The generation is odd while the plane is written: the lock-free completion read refuses it, and a vblank DPC on
      * another processor reports nothing and never waits for L. Its stamp is put back, so this check is no vblank. */
@@ -762,23 +767,25 @@ static NTSTATUS DcnFlipSourceAddressCore(BC250_DEVICE *d,ULONGLONG address,ULONG
         programmed_immediate=immediate;if(immediate)++immediate_writes;if(out)*out=PHYS(address);}
     return hardware_result;
 }
-static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
-    BOOLEAN immediate,ULONGLONG *out,BOOLEAN *wrote)
-{
-    return DcnFlipSourceAddressCore(d,address,pitch,format,bytes,immediate,NULL,out,wrote);
-}
 /* The shaped write: every check of the full-size write, at the shape's source size (the allocation is that size). */
 static NTSTATUS DcnFlipSourceAddressShaped(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
     BOOLEAN immediate,const BC250_SCALER_PLAN *shape,ULONGLONG *out,BOOLEAN *wrote)
 {
     const ULONG width=d->Post.Width,height=d->Post.Height;
     NTSTATUS status;
-    CHECK(shape!=NULL && shape->Scaling==BC250_SCALING_PLANE);
+    /* Match dcn.c: a null shape is the full-size path. */
+    if(!shape)return DcnFlipSourceAddressCore(d,address,pitch,format,bytes,immediate,NULL,out,wrote);
+    CHECK(shape->Scaling==BC250_SCALING_PLANE);
     d->Post.Width=shape->SourceWidth;d->Post.Height=shape->SourceHeight;
     status=DcnFlipSourceAddressCore(d,address,pitch,format,bytes,immediate,shape,out,wrote);
     d->Post.Width=width;d->Post.Height=height;
     if(NT_SUCCESS(status)){shape_on=1;shape_now=*shape;++shaped_writes;}
     return status;
+}
+static NTSTATUS DcnFlipSourceAddress(BC250_DEVICE *d,ULONGLONG address,ULONG pitch,ULONG format,ULONGLONG bytes,
+    BOOLEAN immediate,ULONGLONG *out,BOOLEAN *wrote)
+{
+    return DcnFlipSourceAddressShaped(d,address,pitch,format,bytes,immediate,NULL,out,wrote);
 }
 static unsigned commit_blank_lifts;
 static void DcnCommitBlankLift(BC250_DEVICE *d)
@@ -799,6 +806,7 @@ static ULONG DcnImmediateObserve(BC250_DEVICE *d,ULONGLONG address,ULONGLONG phy
     CHECK(generation==&d->Wddm->PrimarySequence && (ULONG)*generation==expected && (expected&1));
     CHECK(plane_card==(LONGLONG)address && physical==PHYS(address));
     CHECK(programmed_immediate && programStart>1000 && programStart<programEnd && programEnd<=qpc);
+    CHECK(programStart==qpc_at_program && programEnd==qpc);
     ++observed;observed_address=(LONGLONG)address;observed_flags=flags;
     return observe_outcome;
 }
@@ -1496,13 +1504,15 @@ static void ImmediateFlips(int level)
     BC250_WDDM w;BC250_DEVICE d;
     DXGKARG_SETVIDPNSOURCEADDRESS request={0};
     static const LONGLONG abc[]={0xB000,0xC000,0xD000}, aba[]={0xB000,0xC000,0xB000};
-    unsigned before,seen,i;
+    unsigned before,seen,i,qpc_before;
     LONG flips;
     Setup(&d,&w,level);
     request.PrimarySegment=BC250_WDDM_SEGMENT_VRAM;
     /* Interval 1: the vsync flip type, no observation - the path 0.7.216.64 had. */
     request.PrimaryAddress.QuadPart=0xA000;request.Flags.Value=0;request.Flags.FlipOnNextVSync=1;
+    qpc_before=locked_qpc_reads;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(locked_qpc_reads==qpc_before+2);
     CHECK(hardware==1 && plane_card==0xA000 && !programmed_immediate && observed==0 && w.Flips==1 && w.DesiredOwed);
     displayed=0xA000;
     /* Interval 0, rapid A-B-C and then A-B-A: each request is a change, programmed immediate and observed. An
@@ -1510,7 +1520,9 @@ static void ImmediateFlips(int level)
     request.Flags.Value=0;request.Flags.FlipImmediate=1;
     for(i=0;i<3;i++){
         request.PrimaryAddress.QuadPart=abc[i];
+        qpc_before=locked_qpc_reads;
         CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+        CHECK(locked_qpc_reads==qpc_before+4); /* Both ends of the programming interval. */
         CHECK(plane_card==abc[i] && programmed_immediate && observed_address==abc[i] && !w.DesiredOwed);
         displayed=abc[i];
     }
@@ -1523,7 +1535,9 @@ static void ImmediateFlips(int level)
     CHECK(hardware==7 && immediate_writes==6 && observed==6 && w.Flips==7 && !(w.PrimarySequence&1));
     CHECK(w.ScanoutFlipFlags[1]==6 && w.ImmediatePromotions==0 && w.FlipResults[BC250_FLIP_RESULT_SUCCESS]==7);
     /* An immediate request for the surface the plane is already on: nothing to program, nothing to observe. */
+    qpc_before=locked_qpc_reads;
     CHECK(Flip(&d,&request)==STATUS_SUCCESS);
+    CHECK(locked_qpc_reads==qpc_before+2);
     CHECK(hardware==7 && observed==6 && w.ImmediatePromotions==0);
     /* Same-address promotion: a next-vsync request for E, which the hardware has not latched yet ... */
     request.Flags.Value=0;request.Flags.FlipOnNextVSync=1;request.PrimaryAddress.QuadPart=0xE000;
@@ -1571,7 +1585,9 @@ static void ImmediateFlips(int level)
     /* A refused immediate programming is not observed either. */
     request.Flags.Value=0;request.Flags.FlipImmediate=1;request.PrimaryAddress.QuadPart=0x11000;
     hardware_result=STATUS_ACCESS_DENIED;
+    qpc_before=locked_qpc_reads;
     CHECK(Flip(&d,&request)==STATUS_ACCESS_DENIED);
+    CHECK(locked_qpc_reads==qpc_before+3); /* The refusal leaves only the start stamp. */
     CHECK(observed==seen && w.PrimaryAddress.QuadPart==0x10000);
     hardware_result=STATUS_SUCCESS;
     /* DONE_LATE (the first sample already past the bound) is P' too: success. */
@@ -3251,7 +3267,7 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     DXGKARG_SETVIDPNSOURCEADDRESSWITHMULTIPLANEOVERLAY3 set={0};
     DXGK_MULTIPLANE_OVERLAY_PLANE3 plane={0},*planes[1]={&plane};
     DXGK_PRIMARYCONTEXTDATA data={0},*contexts[1]={&data};
-    unsigned obsBefore;
+    unsigned obsBefore,qpc_before;
 
     Setup(&d,&w,level);
     Mpo3Desktop(&desktop);
@@ -3283,7 +3299,9 @@ static void Mpo3ImmediateAddressOnlyGuard(int level)
     /* 2. Negative control (format change): ARGB8888 -> ABGR8888 immediate flip demotes to VSync + HsyncCompletion. */
     data.hAllocation=&desktopRgba;data.SegmentAddress.QuadPart=0x24000;
     plane.PresentId=1002;obsBefore=observed;
+    qpc_before=locked_qpc_reads;
     CHECK(Flip3(&d,&set)==STATUS_SUCCESS);
+    CHECK(locked_qpc_reads==qpc_before+2 && plane_card==0x24000);
     CHECK(!programmed_immediate && observed==obsBefore && w.DesiredOwed);
     CHECK(plane.OutputFlags.HsyncInterruptCompletion==1 && w.Mpo3.PendingValid && w.Mpo3.PendingId==1002);
     displayed=0x24000;Vblank(&d);CHECK(mpo_id==1002 && !w.DesiredOwed && !w.Mpo3.PendingValid);

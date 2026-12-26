@@ -22,6 +22,7 @@ param(
     [string]$Source = '',
     [ValidateSet('', 'all', 'high-takes-section', 'low-sync-ignored', 'even-during-program', 'writer-not-a-fact',
                  'gate-closed-immediate', 'wu-faults',
+                 'vsync-program-clock', 'demoted-program-clock', 'flip-shape-lost',
                  'unproven-success', 'program-fault-success',
                  'refused-keeps-new-record', 'deposit-not-owed', 'resume-not-marked',
                  'end-ignores-otg', 'end-in-faulting', 'end-unlocked-fallback', 'invalidate-over-program',
@@ -303,6 +304,15 @@ $labMutations = [ordered]@{
         why = 'a plane of another source is described' }}
 # BD-223: both flavours compile and test the same Check3, SetAddress3 and WITNESS start-gate implementation.
 $planeMutations = [ordered]@{
+    'flip-shape-lost' = @{ find = '                                                shape, &physical, &wrote);'
+        with = '                                                NULL, &physical, &wrote);'
+        why = 'A scaled flip loses the plan when it reaches the common programming call' }
+    'vsync-program-clock' = @{ find = 'programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
+        with = 'programStart = KeQueryPerformanceCounter(NULL).QuadPart;'
+        why = 'A next-VSync flip takes a timestamp for an observation that cannot run' }
+    'demoted-program-clock' = @{ find = 'programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
+        with = 'programStart = args->Flags.FlipImmediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;'
+        why = 'A flip demoted to next VSync still takes the immediate timestamp' }
     'scaled-desktop-gate-dropped' = @{ find = '    if (!Handshake || !DesktopMpoAdmitted) return 0;'
         with = '    if (!Handshake || ((void)DesktopMpoAdmitted, 0)) return 0;'
         why = 'WddmScaledPlaneStart enables MPO when the desktop compositor route does not admit it (BD-223)' }

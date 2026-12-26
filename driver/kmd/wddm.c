@@ -14055,11 +14055,10 @@ static BOOLEAN WddmFlipTransaction(_In_ PVOID Context)
         DcnWitnessArm(device, immediate, &witnessArm);
 #endif
         {
-            programStart = KeQueryPerformanceCounter(NULL).QuadPart;
-            status = shape ? DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                                        shape, &physical, &wrote)
-                           : DcnFlipSourceAddress(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
-                                                  &physical, &wrote);
+            // Only the effective immediate flip needs the observation interval.
+            programStart = immediate ? KeQueryPerformanceCounter(NULL).QuadPart : 0;
+            status = DcnFlipSourceAddressShaped(device, (ULONGLONG)address, pitch, planeFormat, bytes, immediate,
+                                                shape, &physical, &wrote);
             if (NT_SUCCESS(status) && device->PendingVrrVTotalMin != 0u)
             {
                 InterlockedExchange(&device->LastProgrammedVTotalMin, (LONG)device->PendingVrrVTotalMin);
