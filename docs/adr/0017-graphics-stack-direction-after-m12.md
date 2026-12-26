@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0017: graphics stack direction after M12 (hosted ICD for M13, system D3D11 on DXVK, native D3D12 on vkd3d-proton)
 
-Date: 2026-09-26 (amended 2026-12-26: point 5 adds a partially native Direct3D 12 engine over Mesa core). Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
+Date: 2026-09-26 (amended 2026-12-26: point 5 adds surgical D3D12 fast-paths first, with a standalone partially native engine over Mesa core as the next step). Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
 route is recorded). M13's acceptance criteria in the [main roadmap](../archive/00-goal-and-roadmap.md) and the
 [M13.1-M13.7 gates](../archive/m13-accelerated-desktop-roadmap.md) are unchanged. Nothing in this ADR is a measured
 result unless it cites a `facts.md` row.
@@ -59,15 +59,22 @@ The same notes settled what comes after M13
    (its features need RDNA2-class hardware). A bounded spike on the hosted contract confirms the engine before
    any broad DDI work: a native D3D12 device, the runtime's monitored fence imported into vkd3d-proton as a
    timeline semaphore, descriptor-heap handles passed through, residency through the runtime callbacks.
-   **Amendment (2026-12-26):** vkd3d-proton over the public Vulkan API is no longer the only planned D3D12 engine.
-   The project adds a partially native Direct3D 12 engine built over Mesa core (`dxil-spirv`, `spirv_to_nir`,
-   `ACO`, `ac_surface`, `ac_descriptors`, `ac_pm4`, `ac_barrier`, and a `VkDevice`-free WDDM2 winsys) for the
-   main graphics, compute, and copy paths, while vkd3d-proton remains intact for features that the native engine
-   does not implement yet (such as ray tracing, work graphs, and video). Selection occurs once per process at
-   `OpenAdapter12` from an explicit application profile, with a separate honest capability snapshot for each
-   engine and no mixed command lists on a device. The native engine builds as a separate LGPL-2.1-or-later DLL
-   outside the PolyForm Noncommercial D3D12 shell. Making the native engine the release default stays a separate
-   project decision after feature parity and full HLK and game verification.
+   **Amendment (2026-12-26):** Direct3D 12 evolves in two ordered steps.
+   In step 1 (immediate direction), `vkd3d-proton` over RADV stays the single unified D3D12 engine so RADV remains
+   the sole owner of image metadata (`DCC`, `HTILE`, `FMASK`) and command-buffer register state, while the hottest
+   measured operations move onto surgical fast-paths: adaptive inline replay for short command lists, KMD
+   `NO_MEM_SYNC` with `MTYPE_UC` GTT placement, zero-copy tiled WSI swapchains, `VK_EXT_descriptor_heap` and direct
+   descriptor/barrier shortcuts, and minimal versioned C fast-paths from `vkd3d-proton` into `radv_cmd_buffer` for
+   top profiled calls.
+   In step 2 (retained as the subsequent step after step 1 is measured), the project can add a standalone partially
+   native Direct3D 12 engine built over Mesa core (`dxil-spirv`, `spirv_to_nir`, `ACO`, `ac_surface`,
+   `ac_descriptors`, `ac_pm4`, `ac_barrier`, and a `VkDevice`-free WDDM2 winsys) for the main graphics, compute,
+   and copy paths, while `vkd3d-proton` remains intact for features that the native engine does not implement yet
+   (such as ray tracing, work graphs, and video). Selection in step 2 occurs once per process at `OpenAdapter12`
+   from an explicit application profile, with a separate honest capability snapshot for each engine and no mixed
+   command lists on a device. The standalone native engine builds as a separate LGPL-2.1-or-later DLL outside the
+   PolyForm Noncommercial D3D12 shell. Making it the release default stays a separate project decision after
+   feature parity and full HLK and game verification.
 6. **Licensing.** No relicensing for this plan. vkd3d-proton (LGPL) is loaded as a separate DLL. The AGPL
    virtio-d3d11 prototype stays read-only prior art. Any reuse of its code is a new, specific decision. The
    project's Mesa-side changes are offered under Mesa's MIT terms in the public fork so that upstream can take
