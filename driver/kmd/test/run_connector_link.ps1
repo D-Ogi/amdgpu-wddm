@@ -43,7 +43,7 @@ try {
     $sdk="$Kits/microsoft.windows.sdk.cpp/c/Include/10.0.26100.0"
     $lib="$Kits/microsoft.windows.sdk.cpp.x64/c"
     & $cl /nologo /TC /W4 /WX /O2 /MT "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$repo/third_party/linux-amdgpu" "/I$Out" `
-        "/Fo$Out/" "/Fe$Out/connector_link_test.exe" "$PSScriptRoot/connector_link_test.c" "$repo/driver/shim/bc250_dp_cec.c" /link `
+        "/Fo$Out/" "/Fe$Out/connector_link_test.exe" "$PSScriptRoot/connector_link_test.c" "$repo/driver/kmd/edid.c" "$PSScriptRoot/connector_dp_rules.c" "$repo/driver/shim/bc250_dp_cec.c" /link `
         "/LIBPATH:$($msvc.FullName)/lib/x64" "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64"
     if($LASTEXITCODE){throw 'Connector transaction host build failed'}
     $result=& "$Out/connector_link_test.exe" 2>&1
@@ -57,7 +57,7 @@ try {
     if(!$ExpectFailure) {
         New-Item -ItemType Directory -Force "$Out/lab" | Out-Null
         & $cl /nologo /TC /W4 /WX /O2 /MT /DAMDGPU_WDDM_LAB_FLAVOUR "/I$($msvc.FullName)/include" "/I$sdk/ucrt" "/I$repo/third_party/linux-amdgpu" "/I$Out" `
-            "/Fo$Out/lab/" "/Fe$Out/connector_link_test_lab.exe" "$PSScriptRoot/connector_link_test.c" "$repo/driver/shim/bc250_dp_cec.c" /link `
+            "/Fo$Out/lab/" "/Fe$Out/connector_link_test_lab.exe" "$PSScriptRoot/connector_link_test.c" "$repo/driver/kmd/edid.c" "$PSScriptRoot/connector_dp_rules.c" "$repo/driver/shim/bc250_dp_cec.c" /link `
             "/LIBPATH:$($msvc.FullName)/lib/x64" "/LIBPATH:$lib/ucrt/x64" "/LIBPATH:$lib/um/x64"
         if($LASTEXITCODE){throw 'Connector transaction lab host build failed'}
         $labResult=& "$Out/connector_link_test_lab.exe" 2>&1

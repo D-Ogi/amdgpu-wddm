@@ -435,16 +435,6 @@ static BC250_CONNECTOR_SNAPSHOT* ConnectorSnapshotAcquire(BC250_DEVICE* d)
 { CHECK(d==&device && !operation_locks);if(snapshot_given)++snapshot_refs;return snapshot_given; }
 static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT* s)
 { if(!s)return;CHECK(s==snapshot_given && snapshot_refs);--snapshot_refs; }
-/* BD-139: dp_train_test.c runs the real rate ladder against its caps; this is the same ladder for the fixture's
- * caps, so the plan and the training model agree on the rate a timing starts at. */
-unsigned Bc250DpFirstRate(const uint8_t caps[16],uint32_t khz)
-{
-    static const unsigned rates[4]={6,10,20,30};
-    unsigned lanes=caps[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK,max=caps[DP_MAX_LINK_RATE],i;
-    if(!khz || (lanes!=1 && lanes!=2 && lanes!=4) || (max!=6 && max!=10 && max!=20 && max!=30))return 0;
-    for(i=max>=10?1u:0u;i<4u && rates[i]<=max;++i)if(khz<=rates[i]*27000u*lanes/3u)return rates[i];
-    return 0;
-}
 int Bc250LinkAtomDpSymbolClock(unsigned khz) { return khz==162000 || khz==270000 || khz==540000 || khz==810000; }
 /* BD-139: the eight-frame OTG measurement (display_tmds.h, display_timing_test.c runs the real one). The fixture
  * answers measure_hz, or fails measure_fail times first. */
@@ -491,17 +481,6 @@ static unsigned event_total(const char* s)
 { unsigned i,n=0;for(i=0;i<event_count;++i)if(!strcmp(events[i],s))++n;return n; }
 static void before(const char* a,const char* b)
 { int x=event_index(a,0),y=event_index(b,0);CHECK(x>=0 && y>x); }
-int Bc250TargetTimingValid(const BC250_TARGET_TIMING* t)
-{ return t && t->PixelClockKhz && t->HActive && t->VActive && t->HSyncWidth && t->VSyncWidth; }
-int Bc250TargetTimingEqual(const BC250_TARGET_TIMING* a,const BC250_TARGET_TIMING* b)
-{ return a && b && !memcmp(a,b,sizeof(*a)); }
-unsigned long Bc250TargetRefreshMilliHz(const BC250_TARGET_TIMING* t)
-{
-    uint64_t denom;
-    if(!Bc250TargetTimingValid(t))return 0ul;
-    denom=(uint64_t)(t->HActive+t->HBlank)*(uint64_t)(t->VActive+t->VBlank);
-    return denom?(unsigned long)(((uint64_t)t->PixelClockKhz*1000000ULL)/denom):0ul;
-}
 size_t Bc250Dml201WorkspaceSize(void) { return sizeof(workspace); }
 int Bc250Dml201Plan(const BC250_DML201_INPUT* in,void* w,size_t size,BC250_DML201_PLAN* p)
 {
@@ -748,22 +727,6 @@ long Bc250Dcn201OutputBlank(BC250_DISP_IO* io,unsigned w,unsigned h,int blank)
 { long s=io_step(io,"output-video");CHECK(w && h && crtc_enabled && !plane_blank);if(!s)output_black=(unsigned)blank;return s; }
 int Bc250HdmiStreamMute(BC250_HDMI_LINK* h,int mute)
 { CHECK(!mute && tx_enabled && !plane_blank && (!output_black || !link.RecoveryVisible));return step(h->Io.Context,"hdmi-unmute")?1:0; }
-/* Wave D1c stubs for 10 bpc / HDR10 paths (exercised by dedicated hdr10_policy_test & dcn201_pipe_hdr_test). */
-int Bc250EdidSupportsHdr10(const BC250_EDID_INFO* info)
-{ return info && info->HasHdrStatic && (info->HdrEotf & BC250_EDID_HDR_EOTF_PQ) && (info->HdrStaticDescriptors & BC250_EDID_HDR_SM_TYPE1) && info->HasColorimetry && (info->ColorimetryFlags & (BC250_EDID_COLOR_BT2020_RGB | BC250_EDID_COLOR_BT2020_YCC)); }
-unsigned long Bc250EdidTargetListUnclamped(const BC250_EDID_INFO* info, unsigned long clockLimit,
-    unsigned long maxWidth, unsigned long maxHeight, BC250_TARGET_TIMING* out, unsigned long capacity)
-{ unsigned long i, n = 0; if (!info || !out || !clockLimit) return 0; for (i = 0; i < info->TargetCount && n < capacity; ++i) { if (info->Targets[i].PixelClockKhz <= clockLimit && info->Targets[i].HActive <= maxWidth && info->Targets[i].VActive <= maxHeight) out[n++] = info->Targets[i]; } return n; }
-int Bc250EdidTimingAllowsYCbCr420(const BC250_EDID_INFO* info, const BC250_TARGET_TIMING* t)
-{ (void)t; return info && info->HasYCbCr420CapMap && (info->YCbCr420CapMapAll || info->YCbCr420CapMapMask != 0ull); }
-uint32_t Bc250DpMaxPixelClockBpc(const uint8_t caps[16], unsigned bpc)
-{ return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
-uint32_t Bc250DpSinkMaxPixelClockBpc(const uint8_t caps[16],const uint8_t* port,unsigned bpc,unsigned* type,uint32_t* conv)
-{ (void)port;if(type)*type=0;if(conv)*conv=0;return (bpc==8u||bpc==10u)?(caps[1]*27000u*4u*8u/(bpc*3u)):0u; }
-int Bc250DpExtCapsValid(const uint8_t base[16],const uint8_t ext[16])
-{ return base && ext && (base[14]&0x80u) && ext[0]>=0x13u && ext[1]!=0u && (ext[2]&0x1Fu)!=0u; }
-int Bc250DpRevAtLeast14(const uint8_t base[16],const uint8_t* ext)
-{ uint8_t rev; if(!base)return 0; rev=(ext && Bc250DpExtCapsValid(base,ext))?ext[0]:base[0]; return rev>=0x14u; }
 /* Wave D3 PCON protocol stubs (protocol state machine exercised in dp_pcon_test.c). */
 static unsigned pcon_neg_calls, pcon_cc_calls, pcon_reset_calls, pcon_check_calls;
 static unsigned pcon_cc_last;
@@ -805,8 +768,6 @@ enum BC250_DP_DSC_STATUS Bc250DpDscSetRxEnable(const BC250_DP_DSC_IO* io, unsign
 /* Real bc250_dp_cec.c is linked into connector_link_test.exe so ConnectorCecRequest,
  * ConnectorLinkCheck, ConnectorLinkSuspend, ConnectorLinkResume, and ConnectorLinkRelease
  * exercise the real DP-AUX HDMI-CEC state machine end to end. */
-unsigned Bc250DpFirstRateBpc(const uint8_t caps[16],uint32_t khz,unsigned bpc)
-{ return (bpc==8u||bpc==10u)?Bc250DpFirstRate(caps,bpc==10u?(khz*5u+3u)/4u:khz):0u; }
 unsigned Bc250LinkAtomHdmiSymbolClock(unsigned khz,unsigned bpc)
 { if(khz<25000u)return 0u;if(bpc==8u)return khz<=300000u?khz:0u;if(bpc==10u)return khz<=240000u?(khz*5u)/4u:0u;return 0u; }
 BC250_ATOM_STATUS Bc250LinkAtomClockBpc(BC250_LINK_ATOM* a,unsigned p,unsigned khz,unsigned bpc)
@@ -863,7 +824,7 @@ long Bc250DpInfoPacketsStop(BC250_DISP_IO* io,unsigned mask)
 
 static void reset(unsigned kind)
 {
-    BC250_TARGET_TIMING t={148500,1920,280,88,44,1080,45,4,5,0};
+    BC250_TARGET_TIMING t={148500,1920,280,88,44,1080,45,4,5,0x1E};
     memset(&device,0,sizeof(device));memset(&link,0,sizeof(link));memset(&snapshot,0,sizeof(snapshot));
     memset(diag_snapshot,0,sizeof(diag_snapshot));memset(log_ring,0,sizeof(log_ring));log_next=diag_locks=0;
     memset(&inherited_hdmi,0,sizeof(inherited_hdmi));
@@ -887,7 +848,7 @@ static void reset(unsigned kind)
     link.PixelKhz=148500;link.Rate=10;link.Lanes=4;link.NeedsDisable=1;
     snapshot.Generation=7;snapshot.Sink.Kind=kind;snapshot.Sink.MaxPixelClockKhz=300000;
     snapshot.Sink.TargetCount=1;snapshot.Sink.Targets[0]=t;snapshot.Sink.Dpcd[DP_MAX_LANE_COUNT]=4;
-    snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=10;inherited_rate=10;inherited_lanes=4;tx_off_khz=tx_off_lanes=0;
+    snapshot.Sink.Dpcd[DP_DPCD_REV]=DP_DPCD_REV_11;snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=10;inherited_rate=10;inherited_lanes=4;tx_off_khz=tx_off_lanes=0;
     train_fail=trained_caps_rate=measure_calls=measure_fail=measure_expire=0;measure_hz=0;
     device.InheritedSignalValid=1;device.Modeset.InheritedSupport=1;
     device.InheritedSignal.PixelRate=148500000;
@@ -940,6 +901,9 @@ static void success(void)
         CHECK(ConnectorLinkCurrentSignal(&device,&signal)==0 && signal.PixelRate==148500000);
         observed_generation=8;CHECK(ConnectorLinkCurrentSignal(&device,&signal)==STATUS_DEVICE_NOT_READY);observed_generation=7;
         old_steps=boundary_steps;CHECK(commit()==0 && boundary_steps==old_steps && audio_starts==1 && audio_stops==1);balanced();
+        /* A descriptor flag that no register takes (bit 0) keeps the running mode. A sync polarity (bit 1) is another mode. */
+        snapshot.Sink.Targets[0].Flags=0x1F;CHECK(commit()==0 && boundary_steps==old_steps && link.Current.Timing.Flags==0x1E);balanced();
+        snapshot.Sink.Targets[0].Flags=0x1C;CHECK(commit()==0 && boundary_steps>old_steps && link.Current.Timing.Flags==0x1C);balanced();
     }
 }
 static void refusal(void)
@@ -1634,9 +1598,9 @@ static void plan_refusal_named(void)
 {
     LINK_MODE mode;BC250_TARGET_TIMING timing;LINK_PLAN_REFUSAL refusal;unsigned i;
     static const struct { unsigned long clock; unsigned long width, height; unsigned check; } cases[]={
-        {24999,1920,1080,LINK_PLAN_CLOCK_FLOOR},
+        {24999,1920,1080,LINK_PLAN_TIMING},     // the descriptor check has the same floor and comes first
         {250000,1920,1080,LINK_PLAN_CLOCK_SINK},
-        {150000,4097,1080,LINK_PLAN_EXTENT},
+        {150000,4097,1080,LINK_PLAN_TIMING},    // as above: no descriptor is wider than 4096
         {150000,1920,2161,LINK_PLAN_EXTENT}
     };
     reset(BC250_SINK_HDMI);snapshot.Sink.MaxPixelClockKhz=240000;
@@ -1750,7 +1714,7 @@ static NTSTATUS os_detach(void) { return ConnectorLinkCommit(&device,&snapshot,N
 static void release_handoff(void)
 {
     BC250_LINK_HANDOFF h;unsigned kind,steps,begin=checks,bad=failures;
-    BC250_TARGET_TIMING small={25175,640,160,16,96,480,45,10,2,0};
+    BC250_TARGET_TIMING small={25175,640,160,16,96,480,45,10,2,0x18};
     for(kind=BC250_SINK_DP;kind<=BC250_SINK_DVI;++kind) {
         /* The OS detach, then the release: the detached mode again, on the reserved buffer, black and visible. */
         two_targets(kind);CHECK(commit_second()==STATUS_SUCCESS);CHECK(os_detach()==STATUS_SUCCESS);balanced();
@@ -1839,10 +1803,11 @@ static void hbr2_admission(void)
     CHECK(Plan(&link,&snapshot.Sink,&hpx32[0],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
     for(i=1;i<4;++i)
         CHECK(Plan(&link,&snapshot.Sink,&hpx32[i],BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_SINK);
-    /* The DP ceiling is HBR3 x4 at RGB8, whatever a sink claims. */
+    /* The DP ceiling is HBR3 x4 at RGB8, whatever a sink claims. BC250_TARGET_MAX_PIXEL_KHZ is the same number, so the
+     * descriptor check gives the refusal. */
     snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=0x1e;snapshot.Sink.MaxPixelClockKhz=1200000;timing=hpx32[3];
     timing.PixelClockKhz=1080001;
-    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_CLOCK_CEILING);
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED && refusal.Check==LINK_PLAN_TIMING);
     timing.PixelClockKhz=1080000;
     CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS && mode.Valid);
     End(&link);balanced();
@@ -2220,7 +2185,7 @@ static unsigned log_lines(const char* needle)
 }
 static void plan_classes(void)
 {
-    static const BC250_TARGET_TIMING narrow={85500,1366,426,70,143,768,30,3,3,0};
+    static const BC250_TARGET_TIMING narrow={85500,1366,426,70,143,768,30,3,3,0x1E};
     const unsigned both=BC250_SOURCE_PLAN_32|BC250_SOURCE_PLAN_64;
     BC250_TARGET_TIMING base;unsigned i,begin=checks,bad=failures;LINK_MODE mode;LINK_PLAN_REFUSAL refusal;
     /* A start that does not plan the class: one plan and one clock read for each target, no line, and each
@@ -2478,7 +2443,7 @@ static void blank_until_plane(void)
     /* Rollback when a second modeset fails while CommitBlankPending==1 must keep CommitBlankPending==1,
      * OTG blanked, DPG off (!output_black), and SourceVisible==TRUE so the next OS flip can unblank. */
     {
-        BC250_TARGET_TIMING modeB={148510,1920,280,88,44,1080,45,4,5,0};
+        BC250_TARGET_TIMING modeB={148510,1920,280,88,44,1080,45,4,5,0x1E};
         reset(BC250_SINK_HDMI);
         snapshot.Sink.TargetCount=2;snapshot.Sink.Targets[1]=modeB;
         t=&snapshot.Sink.Targets[0];
@@ -2840,6 +2805,7 @@ static void pcon_lifecycle(void)
     snapshot.Sink.Info.HasHfVsdb = 1; snapshot.Sink.Info.HfMaxTmdsClockKhz = 340000ul;
     snapshot.Sink.Info.HfMaxFrlRate = 6u; snapshot.Sink.Info.HfMaxFrlGbps = 48ul;
     snapshot.Sink.Info.HasYCbCr420CapMap = 1; snapshot.Sink.Info.YCbCr420CapMapAll = 1;
+    snapshot.Sink.Info.CtaVicCount = 1ul; snapshot.Sink.Info.CtaVics[0] = 97u; /* the sink lists 4K@60 itself */
     snapshot.Sink.TargetCount = 2ul; snapshot.Sink.Targets[1] = t4k60;
     link.PconFrlBlocked = TRUE; /* force 4K@60 8-bit into TMDS + BT709_420 */
     CHECK(ConnectorLinkCommitResult(&device, &snapshot, &t4k60, 3840, 2160,
@@ -3266,6 +3232,7 @@ static void cec_lifecycle(void)
 
 int main(void)
 {
+    setvbuf(stdout,NULL,_IONBF,0);   /* a FAIL line stays readable when a later case crashes on what it left */
     end_failure_propagation();
     // First mode commit is allowed to program a running pipe and surface, but
     // it neither grants OS visibility nor leaves a second DPG blank behind.

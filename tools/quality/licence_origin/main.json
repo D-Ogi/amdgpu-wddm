@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5795,
+  "ours": 5796,
   "mixed": 79,
   "foreign": 120
  },
@@ -4177,6 +4177,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/connector_dispatch_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/connector_dp_rules.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
