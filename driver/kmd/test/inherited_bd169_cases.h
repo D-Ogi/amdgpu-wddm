@@ -47,6 +47,209 @@ static void Bd169ModeList(BC250_DEVICE* d,ULONG w,ULONG h,ULONG sw,ULONG sh)
     d->Modeset.Modes.Modes[1].Width=sw;d->Modeset.Modes.Modes[1].Height=sh;
 }
 
+// At 1:1, the system may reuse a standard scaling from another mode.
+// A custom transform belongs only to a validated inherited pipe.
+static void StaticNativeScalingCases(const BC250_DEVICE* start)
+{
+    static const unsigned scaling[]={
+        D3DKMDT_VPPS_UNINITIALIZED,D3DKMDT_VPPS_UNPINNED,D3DKMDT_VPPS_NOTSPECIFIED,
+        D3DKMDT_VPPS_IDENTITY,D3DKMDT_VPPS_CENTERED,D3DKMDT_VPPS_STRETCHED,
+        D3DKMDT_VPPS_ASPECTRATIOCENTEREDMAX,D3DKMDT_VPPS_CUSTOM,253u
+    };
+    static const struct { ULONG level; BOOLEAN suspended; } modes[]={
+        {BC250_DISPLAY_MODES_SCALED,TRUE},{BC250_DISPLAY_MODES_SCALED,FALSE},
+        {BC250_DISPLAY_MODES_CENTERED,FALSE},{BC250_DISPLAY_MODES_OFF,FALSE}
+    };
+    unsigned i,pin,m;
+    const D3DKMDT_VIDPN_SOURCE_MODE saved=commitSource;
+    commitSource.Format.Graphics.PrimSurfSize.cx=start->Post.Width;
+    commitSource.Format.Graphics.PrimSurfSize.cy=start->Post.Height;
+    commitSource.Format.Graphics.VisibleRegionSize=commitSource.Format.Graphics.PrimSurfSize;
+    commitSource.Format.Graphics.Stride=start->Post.Width*4;
+    targetIsPinned=TRUE;
+    for(m=0;m<RTL_NUMBER_OF(modes);m++)for(i=0;i<RTL_NUMBER_OF(scaling);i++)for(pin=0;pin<2;pin++) {
+        BC250_DEVICE d=*start;
+        DXGKARG_ISSUPPORTEDVIDPN support={&d,TRUE};
+        DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
+        DXGKARG_COMMITVIDPN commit={0};
+        const BOOLEAN valid=scaling[i]!=D3DKMDT_VPPS_CUSTOM && scaling[i]!=253u;
+        NTSTATUS expected=valid?STATUS_SUCCESS:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+        d.ModeActive=d.SourceVisible=TRUE;
+        d.Modeset.Level=d.Modeset.Requested=modes[m].level;
+        d.Modeset.Suspended=modes[m].suspended;
+        d.Modeset.Scaling=BC250_SCALING_IDENTITY;
+        d.Modeset.SourceWidth=(LONG)d.Post.Width;d.Modeset.SourceHeight=(LONG)d.Post.Height;
+        d.CommittedSourceWidth=d.Post.Width;d.CommittedSourceHeight=d.Post.Height;
+        d.CommittedSourceFormat=D3DDDIFMT_A8R8G8B8;
+        commit.hFunctionalVidPn=&d;
+        sourceIsPinned=(BOOLEAN)pin;
+        sourceAssigned=targetAssigned=updateCalls=commitTransactions=commitPrograms=0;
+        memset(&commitPath,0,sizeof(commitPath));
+        commitPath.VidPnTargetId=BC250_CHILD_UID;
+        commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_IDENTITY;
+        commitPath.ContentTransformation.Scaling=scaling[i];
+        CHECK(Bc250IsSupportedVidPn(&d,&support)==STATUS_SUCCESS && support.IsVidPnSupported==valid);
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==expected);
+        CHECK(Bc250CommitVidPn(&d,&commit)==expected);
+        if(pin && !modes[m].suspended) {
+            DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH update={0};
+            const NTSTATUS active=valid?STATUS_SUCCESS:STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
+            update.VidPnPresentPathInfo=commitPath;
+            CHECK(Bc250CommitVidPn(&d,&commit)==expected);
+            CHECK(Bc250UpdateActiveVidPnPresentPath(&d,&update)==active);
+            CHECK(d.Modeset.Scaling==BC250_SCALING_IDENTITY && !d.CommitBlankPending);
+            CHECK(DisplaySourceWidth(&d)==d.Post.Width && DisplaySourceHeight(&d)==d.Post.Height);
+        }
+        CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs && !pipeWrites);
+        CHECK(!commitTransactions && !commitPrograms && d.ModeActive==(!valid || pin));
+        if(!valid)CHECK(!updateCalls && !sourceAssigned && !targetAssigned && !d.Modeset.Commits);
+    }
+    commitSource=saved;
+    sourceIsPinned=TRUE;
+}
+
+// The static scaler retains the validated pipe after connector refusal. The DDI
+// forwards one input even when the functional VidPN reports a second path.
+static void StaticVidPnCases(const BC250_DEVICE* start)
+{
+    enum { Single, Empty, Clone, ForeignSource, ForeignTarget, Left, Top, Right, Bottom, Rotation,
+           Denied, Missing, Identity };
+    unsigned route,pin,d3;
+    CHECK(!start->Modeset.InheritedFixed && !ConnectorIsEnabled(start));
+    commitTarget=start->InheritedSignal;
+    memset(&commitSource,0,sizeof(commitSource));
+    commitSource.Type=D3DKMDT_RMT_GRAPHICS;
+    commitSource.Format.Graphics.PrimSurfSize.cx=1920;
+    commitSource.Format.Graphics.PrimSurfSize.cy=1080;
+    commitSource.Format.Graphics.VisibleRegionSize=commitSource.Format.Graphics.PrimSurfSize;
+    commitSource.Format.Graphics.Stride=1920*4;
+    commitSource.Format.Graphics.PixelFormat=D3DDDIFMT_A8R8G8B8;
+    targetIsPinned=TRUE;
+    for(route=Single;route<=Identity;route++)for(pin=0;pin<2;pin++)for(d3=0;d3<2;d3++) {
+        BC250_DEVICE d=*start;
+        DXGKARG_ISSUPPORTEDVIDPN support={&d,TRUE};
+        DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_NOPIVOT,{0,BC250_CHILD_UID}};
+        DXGKARG_COMMITVIDPN commit={0};
+        NTSTATUS status;
+        const BOOLEAN valid=route==Single || route==Empty || (route==Identity && !pin);
+        const NTSTATUS refused=route==Denied?STATUS_ACCESS_DENIED:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+        d.ModeActive=d.SourceVisible=TRUE;d.Modeset.Suspended=(BOOLEAN)d3;
+        d.CommittedSourceWidth=d.Post.Width;d.CommittedSourceHeight=d.Post.Height;
+        d.CommittedSourceFormat=D3DDDIFMT_A8R8G8B8;d.Modeset.Scaling=BC250_SCALING_IDENTITY;
+        commit.hFunctionalVidPn=&d;
+        commitPaths=route==Empty?0u:route==Clone?2u:1u;
+        memset(&commitPath,0,sizeof(commitPath));
+        failBoundary=route==Denied?6u:route==Missing?7u:0u;
+        commitPath.VisibleFromActiveTLOffset.cx=route==Left;
+        commitPath.VisibleFromActiveTLOffset.cy=route==Top;
+        commitPath.VisibleFromActiveBROffset.cx=route==Right;
+        commitPath.VisibleFromActiveBROffset.cy=route==Bottom;
+        commitPath.ContentTransformation.Rotation=route==Rotation?6u:D3DKMDT_VPPR_IDENTITY;
+        commitPath.ContentTransformation.Scaling=route==Identity?
+            D3DKMDT_VPPS_IDENTITY:D3DKMDT_VPPS_ASPECTRATIOCENTEREDMAX;
+        commitPath.VidPnSourceId=route==ForeignSource?1u:0u;
+        commitPath.VidPnTargetId=BC250_CHILD_UID+(route==ForeignTarget?1u:0u);
+        sourceIsPinned=(BOOLEAN)pin;
+        sourceAssigned=targetAssigned=updateCalls=commitTransactions=commitPrograms=0;
+        if(commitPaths==1 && route!=Missing && route!=Denied) {
+            BC250_DEVICE active=d;
+            DXGKARG_UPDATEACTIVEVIDPNPRESENTPATH update={0};
+            const NTSTATUS expected=route==ForeignSource || route==ForeignTarget?
+                STATUS_GRAPHICS_PATH_NOT_IN_TOPOLOGY:route>=Left && route<=Rotation?
+                STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED:STATUS_SUCCESS;
+            update.VidPnPresentPathInfo=commitPath;
+            update.VidPnPresentPathInfo.ContentTransformation.Scaling=D3DKMDT_VPPS_UNPINNED;
+            CHECK(Bc250UpdateActiveVidPnPresentPath(&active,&update)==expected);
+            CHECK(active.ModeActive && active.SourceVisible && !commitTransactions && !commitPrograms);
+            CHECK(active.Rotation==(expected==STATUS_SUCCESS?D3DKMDT_VPPR_IDENTITY:start->Rotation));
+        }
+        CHECK(Bc250IsSupportedVidPn(&d,&support)==(route==Denied?STATUS_ACCESS_DENIED:STATUS_SUCCESS));
+        CHECK(support.IsVidPnSupported==valid);
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==(valid?STATUS_SUCCESS:refused));
+        status=Bc250CommitVidPn(&d,&commit);
+        CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs && !pipeWrites);
+        if(!valid) {
+            CHECK(status==refused && d.ModeActive && d.SourceVisible);
+            CHECK(!sourceAssigned && !targetAssigned && !updateCalls && !d.CommitBlankPending);
+            CHECK(!d.Modeset.Commits && !commitTransactions && !commitPrograms);
+            CHECK(d.CommittedSourceWidth==d.Post.Width && d.CommittedSourceHeight==d.Post.Height &&
+                  d.CommittedSourceFormat==D3DDDIFMT_A8R8G8B8 && d.Rotation==start->Rotation);
+            CHECK(DisplaySourceWidth(&d)==d.Post.Width && DisplaySourceHeight(&d)==d.Post.Height &&
+                  d.Modeset.Scaling==BC250_SCALING_IDENTITY &&
+                  !memcmp(&d.Modeset.Plan,&start->Modeset.Plan,sizeof(d.Modeset.Plan)));
+        } else if(route==Empty || !pin) {
+            CHECK(status==STATUS_SUCCESS && !d.ModeActive && !d.Modeset.Commits && !commitPrograms);
+        } else if(d3) {
+            CHECK(status==STATUS_SUCCESS && d.ModeActive && d.CommittedSourceWidth==1920 &&
+                  DisplaySourceWidth(&d)==1920 && !commitTransactions && !commitPrograms);
+        } else {
+            // The programming stub returns this error on the first attempt.
+            CHECK(status==STATUS_NOT_SUPPORTED && commitTransactions==1 && commitPrograms==1);
+        }
+    }
+    commitPaths=1;failBoundary=0;commitPath.VidPnTargetId=BC250_CHILD_UID;
+    {
+        BC250_DEVICE d=*start;
+        DXGKARG_ENUMVIDPNCOFUNCMODALITY cofunc={&d,D3DKMDT_EPT_ROTATION,{0,BC250_CHILD_UID}};
+        DXGKARG_COMMITVIDPN commit={0};
+        d.Dxgk.DxgkCbQueryVidPnInterface=CommitQueryInterface;
+        d.FullWddm=TRUE;d.ModeActive=TRUE;
+        commit.hFunctionalVidPn=&d;
+        sourceIsPinned=TRUE;targetIsPinned=FALSE;
+        commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_UNPINNED;
+        commitPath.ContentTransformation.Rotation=D3DKMDT_VPPR_UNPINNED;
+        commitPath.ContentTransformation.RotationSupport.Identity=1;
+        commitPath.ContentTransformation.RotationSupport.Offset0=1;
+        sourcePinReads=updateCalls=targetAssigned=0;
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS);
+        CHECK(sourcePinReads==1 && updateCalls==1 && targetAssigned==1);
+        CHECK(!commitPath.ContentTransformation.ScalingSupport.Identity &&
+              commitPath.ContentTransformation.ScalingSupport.AspectRatioCenteredMax);
+        CHECK(commitPath.ContentTransformation.RotationSupport.Identity &&
+              commitPath.ContentTransformation.RotationSupport.Offset0 &&
+              !commitPath.ContentTransformation.RotationSupport.Rotate90 &&
+              !commitPath.ContentTransformation.RotationSupport.Rotate180 &&
+              !commitPath.ContentTransformation.RotationSupport.Rotate270);
+        // A scaling update cannot repair the rotation pivot or submit its
+        // invalid offset mask. Refuse before assigning either mode set.
+        for(route=0;route<4;route++) {
+            commitPath.ContentTransformation.RotationSupport.Offset0=route!=0;
+            commitPath.ContentTransformation.RotationSupport.Offset90=route==1;
+            commitPath.ContentTransformation.RotationSupport.Offset180=route==2;
+            commitPath.ContentTransformation.RotationSupport.Offset270=route==3;
+            sourceAssigned=targetAssigned=updateCalls=0;
+            CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED);
+            CHECK(!updateCalls && !sourceAssigned && !targetAssigned);
+            CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs);
+        }
+        // Without a scaling update no rotation support is sent to the system.
+        targetIsPinned=TRUE;updateCalls=0;
+        commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_ASPECTRATIOCENTEREDMAX;
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS && !updateCalls);
+        commitPath.ContentTransformation.Scaling=D3DKMDT_VPPS_UNPINNED;
+        commitPath.ContentTransformation.RotationSupport.Offset270=0;
+        commitPath.ContentTransformation.RotationSupport.Identity=0;
+        commitPath.ContentTransformation.RotationSupport.Rotate90=1;
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS && updateCalls==1);
+        CHECK(!commitPath.ContentTransformation.RotationSupport.Identity &&
+              commitPath.ContentTransformation.RotationSupport.Rotate90 &&
+              !commitPath.ContentTransformation.RotationSupport.Rotate180 &&
+              !commitPath.ContentTransformation.RotationSupport.Rotate270);
+        d.FullWddm=FALSE;updateCalls=0;
+        memset(&commitPath.ContentTransformation.RotationSupport,0,sizeof(commitPath.ContentTransformation.RotationSupport));
+        commitPath.ContentTransformation.RotationSupport.Identity=1;
+        CHECK(Bc250EnumVidPnCofuncModality(&d,&cofunc)==STATUS_SUCCESS && updateCalls==1);
+        CHECK(!commitPath.ContentTransformation.RotationSupport.Offset0);
+        failBoundary=1;
+        CHECK(Bc250CommitVidPn(&d,&commit)==STATUS_ACCESS_DENIED && d.ModeActive);
+        CHECK(!pathRefs && !sourceRefs && !targetRefs && !sourceInfoRefs && !targetInfoRefs && !pipeWrites);
+        failBoundary=0;
+    }
+    StaticNativeScalingCases(start);
+}
+
 static void Bd169Cases(void)
 {
     // Equal source and target above the Plan() bound, pipe validated as the
@@ -89,6 +292,7 @@ static void Bd169Cases(void)
         // driver did not program. Unchanged registers pass.
         CHECK(ModesetValidateInherited(&d)==STATUS_SUCCESS && pipeWrites==0);
         CHECK(DisplayValidateInheritedSignal(&d)==STATUS_SUCCESS);
+        if(i==0)StaticVidPnCases(&d);
     }
     // The same board when the pipe classifies as nothing we name: MPCC mode 3
     // (two-layer blending) stands in for any unhandled fetch or ownership

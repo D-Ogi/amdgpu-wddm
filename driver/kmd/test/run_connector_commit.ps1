@@ -12,7 +12,8 @@ $source=Get-Content "$repo/driver/kmd/display.c" -Raw
 $code=''
 $names=@('ScalingFromPath','ScalingPinned','DisplaySourcePlanned','SourceModeIsPinned','TargetModeIsPinned',
     'DisplayRecordRotation','ConnectorSignal','ConnectorPathValid','ConnectorTargetPlanned','ConnectorSourceMatches','ConnectorSignalMatches',
-    'ConnectorFindTiming','DisplayQueryVidPnInterface','ConnectorVidPn','DisplayRetainCommitPower','DisplayPathCommitLocked','DisplayPathCommit',
+    'ConnectorFindTiming','DisplayQueryVidPnInterface','ConnectorVidPn','DisplayRetainCommitPower',
+    'DisplayStaticRouteStatus','DisplayScalingForSource','DisplayStaticModeStatus','DisplayAcquireStaticPath','DisplayPathCommitLocked','DisplayPathCommit',
     'Bc250CommitVidPn')
 foreach($name in $names) {
     $found=[regex]::Matches($source,'(?m)^(static [^\r\n]*\b|NTSTATUS )'+$name+'\(')

@@ -32,6 +32,8 @@ static LONG InterlockedExchange(volatile LONG* p, LONG v) { LONG old = *p; *p = 
 #define STATUS_SUCCESS 0L
 #define STATUS_GRAPHICS_MODE_NOT_PINNED 1L
 #define STATUS_INVALID_PARAMETER (-2L)
+#define STATUS_GRAPHICS_PATH_NOT_IN_TOPOLOGY ((NTSTATUS)0xC01E0327L)
+#define STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED ((NTSTATUS)0xC01E0346L)
 #define STATUS_ACCESS_DENIED (-3L)
 #define STATUS_DEVICE_BUSY (-4L)
 #define STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED (-5L)
@@ -255,7 +257,6 @@ static NTSTATUS staticInheritedStatus,staticModesetStatus;
 static BC250_PATH_OUTCOME staticInheritedOutcome,staticModesetOutcome;
 static BC250_PATH_PICTURE staticInheritedPicture,staticModesetPicture;
 static ULONG staticInheritedPipes,staticModesetPipes,staticScalingSupport;
-static BOOLEAN staticInheritedModeMatch;
 static NTSTATUS DisplayInheritedVidPn(BC250_DEVICE* dv,D3DKMDT_HVIDPN h,const DXGKARG_ENUMVIDPNCOFUNCMODALITY* e,
     BOOLEAN commit,BOOLEAN* supported,ULONG pathFlags,BC250_PATH_RESULT* result)
 {
@@ -284,9 +285,6 @@ static NTSTATUS ModesetCommitResult(BC250_DEVICE* dv,ULONG width,ULONG height,UL
     }
     return staticModesetStatus;
 }
-static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* dv,const D3DKMDT_VIDPN_SOURCE_MODE* m,
-    const D3DKMDT_VIDPN_PRESENT_PATH* p,const D3DKMDT_VIDEO_SIGNAL_INFO* t)
-{(void)dv;(void)m;(void)p;(void)t;if(!allowStatic){unexpected++;return FALSE;}return staticInheritedModeMatch;}
 static NTSTATUS ConnectorPivotModes(BC250_DEVICE* dv,const BC250_CONNECTOR_SNAPSHOT* s,const DXGK_VIDPN_INTERFACE* v,
     D3DKMDT_HVIDPN h,BOOLEAN source,ULONGLONG* eligible)
 {(void)dv;(void)s;(void)v;(void)h;(void)source;(void)eligible;unexpected++;return STATUS_UNSUCCESSFUL;}
@@ -381,7 +379,6 @@ static void Reset(void)
     staticInheritedOutcome=BC250_PATH_UNCHANGED;staticModesetOutcome=BC250_PATH_PLANE_PLAN;
     staticInheritedPicture=BC250_PATH_PICTURE_KEPT;staticModesetPicture=BC250_PATH_PICTURE_DRIVER;
     staticInheritedPipes=1;staticModesetPipes=1;staticScalingSupport=BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
-    staticInheritedModeMatch=TRUE;
     visCalls=0;visLast=TRUE;visStatus=STATUS_SUCCESS;visPrimaryDepth=-1;
     primaryDepth=0;primaryBegins=0;primaryEnds=0;primaryBeginFail=FALSE;primaryLastInvalidate=FALSE;primaryEndStatus=STATUS_SUCCESS;
     healthDepth=0;healthDisplays=0;audioCalls=0;healthOpen=FALSE;audioOn=FALSE;linkLines=0;rotationLines=0;lastGuard[0]=0;
@@ -712,10 +709,18 @@ int main(void)
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;vpSourcePinned=FALSE;
         CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_SUCCESS && !staticModesetCalls);
         CHECK(r.Outcome==BC250_PATH_UNCHANGED && r.Picture==BC250_PATH_PICTURE_KEPT);
-        /* Static scaler: VidPN read failure and unsupported mode -> REFUSED, KEPT. */
-        Reset();connectorEnabled=FALSE;allowStatic=TRUE;vpFail=1;
-        CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_ACCESS_DENIED);
-        CHECK(r.Owner==BC250_PATH_OWNER_STATIC && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+        /* The static scaler keeps the active mode if the manager reports one path but returns no
+         * object, or if any read through acquisition of the first path fails. */
+        for(k=0;k<=4;k++) {
+            const NTSTATUS want=k?STATUS_ACCESS_DENIED:STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+            Reset();connectorEnabled=FALSE;allowStatic=TRUE;d.ModeActive=TRUE;
+            if(k)vpFail=k;else vpNoPath=TRUE;
+            CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==want && r.Status==want);
+            CHECK(r.Owner==BC250_PATH_OWNER_STATIC && r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);
+            CHECK(d.ModeActive && Committed(640,480,21,0) && !staticModesetCalls && !vpSourceSets && !vpTargetSets);
+            CHECK(healthDisplays==1 && !healthOpen);
+        }
+        /* Static scaler with an unsupported source mode. */
         Reset();connectorEnabled=FALSE;allowStatic=TRUE;staticScalingSupport=0;
         CHECK(PathCommit(BC250_PATH_ACTIVE,&r)==STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE);
         CHECK(r.Outcome==BC250_PATH_REFUSED && r.Picture==BC250_PATH_PICTURE_KEPT);

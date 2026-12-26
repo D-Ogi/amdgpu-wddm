@@ -40,6 +40,8 @@ static void GuardLog(const char* fmt,...)
 #define STATUS_INVALID_DEVICE_STATE (-3L)
 #define STATUS_DEVICE_NOT_READY (-4L)
 #define STATUS_DEVICE_BUSY (-5L)
+#define STATUS_GRAPHICS_PATH_NOT_IN_TOPOLOGY ((NTSTATUS)0xC01E0327L)
+#define STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED ((NTSTATUS)0xC01E0346L)
 #define STATUS_ACCESS_DENIED (-6L)
 #define NT_SUCCESS(s) ((s)>=0)
 #define MAXULONG 0xFFFFFFFFul
@@ -170,6 +172,12 @@ static void DcnCursorRefresh(BC250_DEVICE* d){cursorRefreshes++;cursorRefreshRot
 #include "describe_timing_actual.inc"
 #include "inherited_vidpn_fixture.h"
 #include "inherited_vidpn_actual.inc"
+static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
+    const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,
+    const D3DKMDT_VIDEO_SIGNAL_INFO* Target)
+{
+    return DisplayInheritedModeRefusal(Device, Mode, Path, Target) == NULL;
+}
 #include "inherited_negotiation_fixture.h"
 #include "inherited_negotiation_actual.inc"
 #include "display_inherited_vidpn.h"

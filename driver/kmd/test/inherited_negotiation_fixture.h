@@ -64,10 +64,12 @@ static SIZE_T commitPaths=1;
 static BOOLEAN sourceIsPinned=TRUE,targetIsPinned=TRUE;
 static unsigned sourceCount,targetCount,sourceAssigned,targetAssigned,updateCalls;
 static unsigned pathRefs,sourceRefs,targetRefs,sourceInfoRefs,targetInfoRefs;
-static unsigned failBoundary;
+static unsigned failBoundary,sourcePinReads;
 static NTSTATUS CommitGetNumPaths(void* h,SIZE_T* count){(void)h;*count=commitPaths;return 0;}
 static NTSTATUS CommitGetPath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH** p)
 {(void)h;if(!commitPaths){*p=NULL;return STATUS_GRAPHICS_DATASET_IS_EMPTY;}
+    if(failBoundary==6){*p=NULL;return STATUS_ACCESS_DENIED;}
+    if(failBoundary==7){*p=NULL;return 0;}
     borrowedPath=commitPath;*p=&borrowedPath;pathRefs++;return 0;}
 static NTSTATUS CommitReleasePath(void* h,const D3DKMDT_VIDPN_PRESENT_PATH* p)
 {(void)h;(void)p;pathRefs--;return 0;}
@@ -86,7 +88,7 @@ static NTSTATUS AddSourceInfo(void* h,D3DKMDT_VIDPN_SOURCE_MODE* mode)
 static NTSTATUS ReleaseSourceInfo(void* h,const D3DKMDT_VIDPN_SOURCE_MODE* mode)
 {(void)h;(void)mode;sourceInfoRefs--;return 0;}
 static NTSTATUS PinnedSourceInfo(void* h,const D3DKMDT_VIDPN_SOURCE_MODE** mode)
-{(void)h;*mode=sourceIsPinned?&commitSource:NULL;if(*mode)sourceInfoRefs++;return sourceIsPinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
+{(void)h;sourcePinReads++;*mode=sourceIsPinned?&commitSource:NULL;if(*mode)sourceInfoRefs++;return sourceIsPinned?0:STATUS_GRAPHICS_MODE_NOT_PINNED;}
 static const DXGK_VIDPNSOURCEMODESET_INTERFACE sourceInterface={CreateSourceInfo,AddSourceInfo,ReleaseSourceInfo,PinnedSourceInfo};
 static NTSTATUS AcquireSource(void* h,ULONG id,void** set,const DXGK_VIDPNSOURCEMODESET_INTERFACE** iface)
 {(void)h;if(id!=0 || failBoundary==1)return STATUS_ACCESS_DENIED;*set=&sourceCount;*iface=&sourceInterface;sourceRefs++;return 0;}

@@ -1434,13 +1434,6 @@ static const char* DisplayInheritedModeRefusal(const BC250_DEVICE* Device,
     return NULL;
 }
 
-static BOOLEAN DisplayInheritedModeMatches(const BC250_DEVICE* Device,
-    const D3DKMDT_VIDPN_SOURCE_MODE* Mode, const D3DKMDT_VIDPN_PRESENT_PATH* Path,
-    const D3DKMDT_VIDEO_SIGNAL_INFO* Target)
-{
-    return DisplayInheritedModeRefusal(Device, Mode, Path, Target) == NULL;
-}
-
 // Runtime connector modes are exact, progressive, unscaled EDID targets. The
 // snapshot remains pinned across Windows callbacks; generation is rechecked
 // before success or hardware use. Boot's InheritedSignal is never overwritten.
@@ -1839,12 +1832,89 @@ done:
 
 #include "display_inherited_vidpn.h"
 
+// The static scaler can change the source size, but it drives the whole
+// screen on one route. Check the route even when no source mode is pinned.
+static NTSTATUS DisplayStaticRouteStatus(const D3DKMDT_VIDPN_PRESENT_PATH* Path)
+{
+    if (Path->VidPnSourceId != 0 || Path->VidPnTargetId != BC250_CHILD_UID)
+        return STATUS_GRAPHICS_PATH_NOT_IN_TOPOLOGY;
+    if (Path->VisibleFromActiveTLOffset.cx || Path->VisibleFromActiveTLOffset.cy ||
+        Path->VisibleFromActiveBROffset.cx || Path->VisibleFromActiveBROffset.cy)
+        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+// Windows can reuse the monitor's scaling from another mode. At native
+// size the static scaler uses identity for all standard choices, even if
+// the current level offers fewer choices. Keep a fixed firmware transform.
+static ULONG DisplayScalingForSource(const BC250_DEVICE* Device, ULONG Width, ULONG Height,
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling)
+{
+    const ULONG choice = ScalingFromPath(Scaling);
+    if (!Device->Modeset.InheritedFixed && choice < BC250_SCALING_CUSTOM &&
+        Width == Device->Post.Width && Height == Device->Post.Height)
+        return BC250_SCALING_IDENTITY;
+    return choice;
+}
+
+// A pinned scaling must be usable with the pinned source. Only a path with
+// no preference can use the default scaling for a smaller source.
+static NTSTATUS DisplayStaticModeStatus(BC250_DEVICE* Device, const D3DKMDT_VIDPN_SOURCE_MODE* Mode,
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING Scaling, _Out_opt_ ULONG* Supported)
+{
+    ULONG width, height, support, choice;
+    if (Mode->Type != D3DKMDT_RMT_GRAPHICS ||
+        !Bc250SourceModeAdmitted(DisplaySourcePlanned(Device), (unsigned long)Mode->Format.Graphics.PixelFormat))
+        return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+    width = (ULONG)Mode->Format.Graphics.PrimSurfSize.cx;
+    height = (ULONG)Mode->Format.Graphics.PrimSurfSize.cy;
+    support = ModesetScalingSupport(Device, width, height);
+    if (!support) return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+    if (Supported != NULL) *Supported = support;
+    if (!ScalingPinned(Scaling)) return STATUS_SUCCESS;
+    choice = DisplayScalingForSource(Device, width, height, Scaling);
+    if (choice == BC250_SCALING_COUNT || !(support & BC250_SCALING_BIT(choice)))
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    return STATUS_SUCCESS;
+}
+
+// A null path on success means that the source is detached. Otherwise the
+// caller owns one path reference. Never use the first path of a clone.
+static NTSTATUS DisplayAcquireStaticPath(const BC250_DEVICE* Device,
+    const DXGK_VIDPNTOPOLOGY_INTERFACE* Topology, D3DKMDT_HVIDPNTOPOLOGY Handle,
+    const D3DKMDT_VIDPN_PRESENT_PATH** Path)
+{
+    const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
+    SIZE_T count = 0;
+    NTSTATUS status;
+
+    *Path = NULL;
+    status = Topology->pfnGetNumPaths(Handle, &count);
+    if (!NT_SUCCESS(status) || count == 0) return status;
+    if (count != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    status = Topology->pfnAcquireFirstPathInfo(Handle, &path);
+    if (!NT_SUCCESS(status)) return status;
+    if (path == NULL) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    // Only the inherited fixed path can keep a custom scaler setup.
+    // Reject unsupported choices even before the source mode is pinned.
+    if (!NT_SUCCESS(DisplayStaticRouteStatus(path)) ||
+        (ScalingPinned(path->ContentTransformation.Scaling) &&
+         ScalingFromPath(path->ContentTransformation.Scaling) >= BC250_SCALING_CUSTOM) ||
+        Bc250RotationAngle((ULONG)path->ContentTransformation.Rotation, Device->FullWddm) == BC250_ROTATION_REFUSED) {
+        Topology->pfnReleasePathInfo(Handle, path);
+        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    }
+    *Path = path;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUPPORTEDVIDPN* IsSupportedVidPn)
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     const DXGK_VIDPN_INTERFACE* vidpn = NULL;
     D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
+    const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
     SIZE_T paths = 0;
     NTSTATUS status;
 
@@ -1886,51 +1956,19 @@ NTSTATUS Bc250IsSupportedVidPn(_In_ const HANDLE hAdapter, _Inout_ DXGKARG_ISSUP
     if (!NT_SUCCESS(status)) return status;
     status = vidpn->pfnGetTopology(IsSupportedVidPn->hDesiredVidPn, &hTopology, &topology);
     if (!NT_SUCCESS(status)) return status;
-    status = topology->pfnGetNumPaths(hTopology, &paths);
+    status = DisplayAcquireStaticPath(device, topology, hTopology, &path);
+    if (status == STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED) return STATUS_SUCCESS;
     if (!NT_SUCCESS(status)) return status;
 
-    // One source, one target: zero or one path. Modes are constrained in EnumVidPnCofuncModality; a pinned
-    // source mode must also have a format of display_modes.h, the set CommitVidPn accepts, and a size of this
-    // start's mode list (modeset.c) that the path's pinned scaling, if any, admits.
-    IsSupportedVidPn->IsVidPnSupported = (paths <= 1);
-    if (paths == 1)
-    {
+    IsSupportedVidPn->IsVidPnSupported = TRUE;
+    if (path != NULL) {
         D3DKMDT_VIDPN_SOURCE_MODE mode;
         BOOLEAN pinned;
-        // A VidPN whose source mode set cannot be read is judged by its topology alone, as before 0.7.201.
-        if (NT_SUCCESS(SourceModeIsPinned(vidpn, IsSupportedVidPn->hDesiredVidPn, 0, &pinned, &mode)) &&
-            pinned && mode.Type == D3DKMDT_RMT_GRAPHICS)
-        {
-            const ULONG width = (ULONG)mode.Format.Graphics.PrimSurfSize.cx;
-            const ULONG height = (ULONG)mode.Format.Graphics.PrimSurfSize.cy;
-            const ULONG support = ModesetScalingSupport(device, width, height);
-            const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
-            if (!Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat) ||
-                support == 0)
-                IsSupportedVidPn->IsVidPnSupported = FALSE;
-            else if (NT_SUCCESS(topology->pfnAcquireFirstPathInfo(hTopology, &path)) && path != NULL)
-            {
-                const D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling = path->ContentTransformation.Scaling;
-                const BOOLEAN native = (width == device->Post.Width && height == device->Post.Height);
-                // At the native size every scaling dxgkrnl can pin is the 1:1 shape; custom is never offered.
-                if (ScalingPinned(scaling) && (!native || device->Modeset.InheritedFixed) &&
-                    (ScalingFromPath(scaling) == BC250_SCALING_COUNT || !(support & BC250_SCALING_BIT(ScalingFromPath(scaling)))))
-                    IsSupportedVidPn->IsVidPnSupported = FALSE;
-                if (Bc250RotationAngle((ULONG)path->ContentTransformation.Rotation, device->FullWddm) ==
-                    BC250_ROTATION_REFUSED)
-                    IsSupportedVidPn->IsVidPnSupported = FALSE;     // BD-247: an offset, or display-only
-                if (device->Modeset.InheritedFixed) {
-                    BOOLEAN targetPinned;
-                    D3DKMDT_VIDEO_SIGNAL_INFO target;
-                    NTSTATUS targetStatus = TargetModeIsPinned(vidpn,IsSupportedVidPn->hDesiredVidPn,
-                        path->VidPnTargetId,&targetPinned,&target);
-                    if (!NT_SUCCESS(targetStatus) || (targetPinned &&
-                        !DisplayInheritedModeMatches(device,&mode,path,&target)))
-                        IsSupportedVidPn->IsVidPnSupported = FALSE;
-                }
-                topology->pfnReleasePathInfo(hTopology, path);
-            }
-        }
+        // A VidPN whose source mode set cannot be read is judged by its topology alone.
+        if (NT_SUCCESS(SourceModeIsPinned(vidpn, IsSupportedVidPn->hDesiredVidPn, 0, &pinned, &mode)) && pinned)
+            IsSupportedVidPn->IsVidPnSupported =
+                NT_SUCCESS(DisplayStaticModeStatus(device, &mode, path->ContentTransformation.Scaling, NULL));
+        topology->pfnReleasePathInfo(hTopology, path);
     }
     return STATUS_SUCCESS;
 }
@@ -1966,17 +2004,35 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
     status = vidpn->pfnGetTopology(Enum->hConstrainingVidPn, &hTopology, &topology);
     if (!NT_SUCCESS(status)) return status;
 
-    status = topology->pfnAcquireFirstPathInfo(hTopology, &path);
-    while (NT_SUCCESS(status) && status != STATUS_GRAPHICS_DATASET_IS_EMPTY && path != NULL)
+    status = DisplayAcquireStaticPath(device, topology, hTopology, &path);
+    if (!NT_SUCCESS(status) || path == NULL) return status;
     {
-        const D3DKMDT_VIDPN_PRESENT_PATH* next = NULL;
         D3DKMDT_VIDPN_PRESENT_PATH update = *path;
+        D3DKMDT_VIDPN_SOURCE_MODE source;
+        ULONG support = 0;
         BOOLEAN pinned;
-        BOOLEAN changed = FALSE;
+        const BOOLEAN rotationPivot = Enum->EnumPivotType == D3DKMDT_EPT_ROTATION;
+        const BOOLEAN updateScaling = path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED &&
+            Enum->EnumPivotType != D3DKMDT_EPT_SCALING;
+        const BOOLEAN updateRotation = path->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED &&
+            !rotationPivot;
         NTSTATUS step;
 
-        // Source mode set: offer our one mode unless a mode is pinned or this set is the pivot.
-        step = SourceModeIsPinned(vidpn, Enum->hConstrainingVidPn, path->VidPnSourceId, &pinned, NULL);
+        // A scaling update sends both support sets. The rotation pivot must
+        // stay intact. Refuse an invalid offset mask before changing a mode set.
+        if (updateScaling && rotationPivot && device->FullWddm &&
+            (!update.ContentTransformation.RotationSupport.Offset0 ||
+             update.ContentTransformation.RotationSupport.Offset90 ||
+             update.ContentTransformation.RotationSupport.Offset180 ||
+             update.ContentTransformation.RotationSupport.Offset270)) {
+            topology->pfnReleasePathInfo(hTopology, path);
+            return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+        }
+
+        // Keep the scaling support of the same source mode for this enumeration.
+        step = SourceModeIsPinned(vidpn, Enum->hConstrainingVidPn, path->VidPnSourceId, &pinned, &source);
+        if (NT_SUCCESS(step) && pinned)
+            step = DisplayStaticModeStatus(device, &source, path->ContentTransformation.Scaling, &support);
         if (NT_SUCCESS(step) && !pinned &&
             !(Enum->EnumPivotType == D3DKMDT_EPT_VIDPNSOURCE && Enum->EnumPivot.VidPnSourceId == path->VidPnSourceId))
             step = OfferSourceMode(device, vidpn, Enum->hConstrainingVidPn, path->VidPnSourceId,
@@ -1993,18 +2049,11 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
         // this start's level). Never all zero: dxgkrnl needs at least one, and identity is always the native shape.
         if (NT_SUCCESS(step))
         {
-            if (path->ContentTransformation.Scaling == D3DKMDT_VPPS_UNPINNED && Enum->EnumPivotType != D3DKMDT_EPT_SCALING)
+            if (updateScaling)
             {
-                D3DKMDT_VIDPN_SOURCE_MODE source;
-                ULONG support = 0;
                 RtlZeroMemory(&update.ContentTransformation.ScalingSupport, sizeof(update.ContentTransformation.ScalingSupport));
-                if (NT_SUCCESS(SourceModeIsPinned(vidpn, Enum->hConstrainingVidPn, path->VidPnSourceId, &pinned, &source)) &&
-                    pinned && source.Type == D3DKMDT_RMT_GRAPHICS)
-                    support = ModesetScalingSupport(device, (ULONG)source.Format.Graphics.PrimSurfSize.cx,
-                                                    (ULONG)source.Format.Graphics.PrimSurfSize.cy);
-                else
-                    support = ModesetScalingSupport(device, device->Post.Width, device->Post.Height);
-                if (support == 0 && !device->Modeset.InheritedFixed) support = BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
+                if (!support) support = ModesetScalingSupport(device, device->Post.Width, device->Post.Height);
+                if (!support) support = BC250_SCALING_BIT(BC250_SCALING_IDENTITY);
                 update.ContentTransformation.ScalingSupport.Identity = (support & BC250_SCALING_BIT(BC250_SCALING_IDENTITY)) ? 1 : 0;
                 update.ContentTransformation.ScalingSupport.Centered = (support & BC250_SCALING_BIT(BC250_SCALING_CENTERED)) ? 1 : 0;
                 update.ContentTransformation.ScalingSupport.Stretched = (support & BC250_SCALING_BIT(BC250_SCALING_STRETCHED)) ? 1 : 0;
@@ -2012,9 +2061,9 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
                     (support & BC250_SCALING_BIT(BC250_SCALING_ASPECT)) ? 1 : 0;
                 update.ContentTransformation.ScalingSupport.Custom =
                     (support & BC250_SCALING_BIT(BC250_SCALING_CUSTOM)) ? 1 : 0;
-                changed = TRUE;
             }
-            if (path->ContentTransformation.Rotation == D3DKMDT_VPPR_UNPINNED && Enum->EnumPivotType != D3DKMDT_EPT_ROTATION)
+            // dxgkrnl checks rotation offsets even on a scaling-only update.
+            if (updateRotation || (updateScaling && device->FullWddm && !rotationPivot))
             {
                 RtlZeroMemory(&update.ContentTransformation.RotationSupport, sizeof(update.ContentTransformation.RotationSupport));
                 // A WDDM 1.3+ driver has "path independent rotation" and must say which offsets it supports: on a
@@ -2023,26 +2072,13 @@ NTSTATUS Bc250EnumVidPnCofuncModality(_In_ const HANDLE hAdapter, _In_ const DXG
                 // For a display-only driver dxgkrnl sets the bit by itself, so that path stays as it was.
                 // BD-247: the full table also offers the three rotations (display_rotation.h).
                 BC250_ROTATION_SUPPORT_FILL(update.ContentTransformation.RotationSupport, device->FullWddm);
-                changed = TRUE;
             }
-            // dxgkrnl judges RotationSupport on EVERY pfnUpdatePathSupportInfo call, also when only the scaling
-            // branch above asked for it, and the copy taken from the path may still be all zero there.
-            if (changed && device->FullWddm)
-                BC250_ROTATION_SUPPORT_FILL(update.ContentTransformation.RotationSupport, TRUE);
-            if (changed) step = topology->pfnUpdatePathSupportInfo(hTopology, &update);
+            if (updateScaling || updateRotation) step = topology->pfnUpdatePathSupportInfo(hTopology, &update);
         }
 
-        if (!NT_SUCCESS(step))
-        {
-            topology->pfnReleasePathInfo(hTopology, path);
-            return step;
-        }
-        status = topology->pfnAcquireNextPathInfo(hTopology, path, &next);
         topology->pfnReleasePathInfo(hTopology, path);
-        path = next;
-        if (status == STATUS_GRAPHICS_NO_MORE_ELEMENTS_IN_DATASET) { status = STATUS_SUCCESS; break; }
+        return step;
     }
-    return (status == STATUS_GRAPHICS_DATASET_IS_EMPTY) ? STATUS_SUCCESS : status;
 }
 
 static void DisplayRetainVisibility(_Inout_ BC250_DEVICE* Device,
@@ -2169,7 +2205,9 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     D3DKMDT_HVIDPNTOPOLOGY hTopology = NULL;
     const DXGK_VIDPNTOPOLOGY_INTERFACE* topology = NULL;
     D3DKMDT_VIDPN_SOURCE_MODE mode;
-    SIZE_T paths = 0;
+    const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
+    D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling;
+    ULONG angle = 0;
     BOOLEAN pinned;
     NTSTATUS status;
     const BOOLEAN powerOnly = (Path->Flags & BC250_PATH_POWER_ONLY) != 0;
@@ -2275,22 +2313,23 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
         if (!NT_SUCCESS(status)) return status;
         status = vidpn->pfnGetTopology(VidPnHandle, &hTopology, &topology);
         if (!NT_SUCCESS(status)) return status;
-        status = topology->pfnGetNumPaths(hTopology, &paths);
+        status = DisplayAcquireStaticPath(device, topology, hTopology, &path);
         if (!NT_SUCCESS(status)) return status;
     }
-    // From here on the source counts as unusable until this commit has validated its mode: presents are
-    // dropped while ModeActive is clear, so a surface of another size can never be copied from.
-    device->ModeActive = FALSE;
-    if (paths == 0) {
+    if (path == NULL) {
+        device->ModeActive = FALSE;
         Result->Outcome = BC250_PATH_UNCHANGED;
         Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
         return STATUS_SUCCESS;                               // source detached: nothing to program
     }
-    if (device->Modeset.InheritedFixed && paths != 1) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    scaling = path->ContentTransformation.Scaling;
+    angle = Bc250RotationAngle((ULONG)path->ContentTransformation.Rotation, device->FullWddm);
+    topology->pfnReleasePathInfo(hTopology, path);
 
     status = SourceModeIsPinned(vidpn, VidPnHandle, 0, &pinned, &mode);
     if (!NT_SUCCESS(status)) return status;
     if (!pinned) {
+        device->ModeActive = FALSE;
         Result->Outcome = BC250_PATH_UNCHANGED;
         Result->Picture = wireOff ? BC250_PATH_PICTURE_OFF : BC250_PATH_PICTURE_KEPT;
         return STATUS_SUCCESS;     // a path without a pinned source mode: nothing to show, not an error
@@ -2301,40 +2340,19 @@ static NTSTATUS DisplayPathCommitLocked(_Inout_ BC250_DEVICE* device, D3DKMDT_HV
     // offers. Each of those formats passes the format clause of the flip admission (BD-407), and the flip of this
     // start programs the plane's pixel format (DisplaySourcePlanned, plane_format.h). Each change of the
     // committed format or size is logged once.
-    if (mode.Type != D3DKMDT_RMT_GRAPHICS ||
-        ModesetScalingSupport(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
-                              (ULONG)mode.Format.Graphics.PrimSurfSize.cy) == 0 ||
-        !Bc250SourceModeAdmitted(DisplaySourcePlanned(device), (unsigned long)mode.Format.Graphics.PixelFormat))
-        return STATUS_GRAPHICS_INVALID_VIDEO_PRESENT_SOURCE_MODE;
+    status = DisplayStaticModeStatus(device, &mode, scaling, NULL);
+    if (!NT_SUCCESS(status)) return status;
+
+    // Keep the previous mode on a refusal. Stop presents only for an accepted change.
+    device->ModeActive = FALSE;
     {
-        const D3DKMDT_VIDPN_PRESENT_PATH* path = NULL;
-        ULONG scaling = BC250_SCALING_COUNT;            // no preference: modeset.c takes the default
-        ULONG angle = 0;                                // BD-247: no path pins nothing
-        status = topology->pfnAcquireFirstPathInfo(hTopology, &path);
-        if (device->Modeset.InheritedFixed && (!NT_SUCCESS(status) || path == NULL))
-            return NT_SUCCESS(status) ? STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED : status;
-        if (NT_SUCCESS(status) && path != NULL)
-        {
-            scaling = ScalingFromPath(path->ContentTransformation.Scaling);
-            angle = Bc250RotationAngle((ULONG)path->ContentTransformation.Rotation, device->FullWddm);
-            if (device->Modeset.InheritedFixed) {
-                D3DKMDT_VIDEO_SIGNAL_INFO target;
-                BOOLEAN targetPinned = FALSE;
-                status = TargetModeIsPinned(vidpn,VidPnHandle,path->VidPnTargetId,&targetPinned,&target);
-                if (NT_SUCCESS(status) && (!targetPinned || !DisplayInheritedModeMatches(device,&mode,path,&target)))
-                    status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            }
-            if (NT_SUCCESS(status) && angle == BC250_ROTATION_REFUSED) status = STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-            topology->pfnReleasePathInfo(hTopology, path);
-            if (!NT_SUCCESS(status)) return status;
-        }
         if (poweredOff) {
             Result->Outcome = BC250_PATH_UNCHANGED;
             Result->Picture = BC250_PATH_PICTURE_OFF;
             Result->PrimaryPipes = 0;
         } else {
             status = ModesetCommitResult(device, (ULONG)mode.Format.Graphics.PrimSurfSize.cx,
-                                         (ULONG)mode.Format.Graphics.PrimSurfSize.cy, scaling, Result);
+                                         (ULONG)mode.Format.Graphics.PrimSurfSize.cy, ScalingFromPath(scaling), Result);
             if (!NT_SUCCESS(status)) return status;
             if ((Path->Flags & BC250_PATH_PRESERVE_INHERITED) != 0 &&
                 Result->Outcome == BC250_PATH_UNCHANGED &&
@@ -2477,7 +2495,7 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
 {
     BC250_DEVICE* device = (BC250_DEVICE*)hAdapter;
     D3DKMDT_VIDPN_PRESENT_PATH_SCALING scaling;
-    ULONG width, height, support, angle;
+    ULONG width, height, support, angle, choice;
     NTSTATUS result;
 
     if (device == NULL || Update == NULL) return STATUS_INVALID_PARAMETER;
@@ -2507,27 +2525,23 @@ NTSTATUS Bc250UpdateActiveVidPnPresentPath(_In_ const HANDLE hAdapter, _In_ cons
         ConnectorSnapshotRelease(snapshot);
         return status;
     }
-    // The retained transform has no programmable crop or alternate route.
-    // Check this even when scaling is unpinned and the call would be a no-op.
-    if (device->Modeset.InheritedFixed &&
-        (!device->InheritedSignalValid || Update->VidPnPresentPathInfo.VidPnSourceId != 0 ||
-         Update->VidPnPresentPathInfo.VidPnTargetId != BC250_CHILD_UID ||
-         Update->VidPnPresentPathInfo.VisibleFromActiveTLOffset.cx != 0 ||
-         Update->VidPnPresentPathInfo.VisibleFromActiveTLOffset.cy != 0 ||
-         Update->VidPnPresentPathInfo.VisibleFromActiveBROffset.cx != 0 ||
-         Update->VidPnPresentPathInfo.VisibleFromActiveBROffset.cy != 0))
+    result = DisplayStaticRouteStatus(&Update->VidPnPresentPathInfo);
+    if (!NT_SUCCESS(result)) return result;
+    if (device->Modeset.InheritedFixed && !device->InheritedSignalValid)
         return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
     // BD-247: the identity or, on the full table, a rotation; it reprograms nothing (display_rotation.h).
     angle = Bc250RotationAngle((ULONG)Update->VidPnPresentPathInfo.ContentTransformation.Rotation, device->FullWddm);
-    if (angle == BC250_ROTATION_REFUSED) return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
+    if (angle == BC250_ROTATION_REFUSED)
+        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
     // The scaling of the active path (the user's "GPU scaling" choice): the same source mode, a new placement.
     if (!ScalingPinned(scaling)) { DisplayRecordRotation(device, angle, "update"); return STATUS_SUCCESS; }
     width = DisplaySourceWidth(device);
     height = DisplaySourceHeight(device);
     support = ModesetScalingSupport(device, width, height);
-    if (ScalingFromPath(scaling) == BC250_SCALING_COUNT || !(support & BC250_SCALING_BIT(ScalingFromPath(scaling))))
-        return STATUS_GRAPHICS_VIDPN_MODALITY_NOT_SUPPORTED;
-    result = ModesetCommit(device, width, height, ScalingFromPath(scaling));
+    choice = DisplayScalingForSource(device, width, height, scaling);
+    if (choice == BC250_SCALING_COUNT || !(support & BC250_SCALING_BIT(choice)))
+        return STATUS_GRAPHICS_PATH_CONTENT_GEOMETRY_TRANSFORMATION_NOT_SUPPORTED;
+    result = ModesetCommit(device, width, height, choice);
     if (NT_SUCCESS(result)) DisplayRecordRotation(device, angle, "update");
     return result;
 }

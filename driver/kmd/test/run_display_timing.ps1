@@ -12,7 +12,7 @@ $last=$source.IndexOf('static NTSTATUS OfferSourceMode(',$first)
 $code=$source.Substring($first,$last-$first)
 [IO.File]::WriteAllText((Join-Path $Out 'display_timing_actual.inc'),$code)
 $vidpn=''
-foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayInheritedModeRefusal(','static BOOLEAN DisplayInheritedModeMatches(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
+foreach($signature in @('static ULONG ScalingFromPath(','static BOOLEAN ScalingPinned(','static void DisplayRecordRotation(','static const char* DisplayInheritedModeRefusal(','static NTSTATUS DisplayStaticRouteStatus(','static ULONG DisplayScalingForSource(','NTSTATUS Bc250UpdateActiveVidPnPresentPath(')){
     $first=$source.IndexOf($signature)
     $last=$source.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
@@ -27,7 +27,7 @@ foreach($signature in @('static NTSTATUS OfferSourceMode(','static NTSTATUS Offe
 }
 [IO.File]::WriteAllText((Join-Path $Out 'inherited_negotiation_actual.inc'),$negotiation)
 $ddi=''
-foreach($signature in @('NTSTATUS Bc250IsSupportedVidPn(','NTSTATUS Bc250EnumVidPnCofuncModality(')){
+foreach($signature in @('static NTSTATUS DisplayStaticModeStatus(','static NTSTATUS DisplayAcquireStaticPath(','NTSTATUS Bc250IsSupportedVidPn(','NTSTATUS Bc250EnumVidPnCofuncModality(')){
     $first=$source.IndexOf($signature);$last=$source.IndexOf("`n}",$first)+3
     if($first -lt 0 -or $last -lt $first){throw "Missing body: $signature"}
     $ddi+=$source.Substring($first,$last-$first)+"`n"
