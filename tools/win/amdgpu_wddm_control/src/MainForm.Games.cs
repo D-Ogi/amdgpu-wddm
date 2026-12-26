@@ -389,7 +389,7 @@ namespace AmdgpuWddmControl
 
             var clock = new CardPanel(Strings.T("graphics.clock.title"), width);
             clock.Pair(Strings.T("graphics.clock.now"), installed ? ClockNow() : Strings.T("perf.no-reading"));
-            if (BoardCapabilities.Current.Allows(BoardCapabilities.Gpu))
+            if (BoardCapabilities.Current.AllowsCard("graphics.clock-auto"))
             {
             uint shownMax = CeilingChosen ?? DpmSettings.DefaultMaxMHz;
             clock.Pair(Strings.T("graphics.clock.after"), ClockText(AutoChosen ? 1u : 0u, shownMax), ClockWrites().Count > 0 ? Theme.Warn : (Color?)null);

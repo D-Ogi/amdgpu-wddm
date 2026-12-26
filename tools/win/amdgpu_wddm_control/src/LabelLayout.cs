@@ -32,6 +32,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
+using System.Windows.Forms.VisualStyles;
 
 namespace AmdgpuWddmControl
 {
@@ -71,8 +72,11 @@ namespace AmdgpuWddmControl
         {
             var option = c as RadioButton;
             if (!(c is CheckBox) && (option == null || option.Appearance == Appearance.Button) || string.IsNullOrEmpty(c.Text)) return null;
-            const int Glyph = 13;              // the smallest box the framework draws
-            int need = TextRenderer.MeasureText(c.Text, c.Font, new Size(Math.Max(1, c.Width - Glyph), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            // The box as Windows draws it on this screen: 13 pixels at 100 %, two times as many at 200 %.
+            int glyph;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero))
+                glyph = (option != null ? RadioButtonRenderer.GetGlyphSize(g, RadioButtonState.UncheckedNormal) : CheckBoxRenderer.GetGlyphSize(g, CheckBoxState.UncheckedNormal)).Width;
+            int need = TextRenderer.MeasureText(c.Text, c.Font, new Size(Math.Max(1, c.Width - glyph), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
             return need <= c.Height ? null : c.GetType().Name + " \"" + c.Text.Substring(0, Math.Min(40, c.Text.Length)) + "\" is " + c.Height + " high and its text needs " + need;
         }
 
@@ -80,7 +84,8 @@ namespace AmdgpuWddmControl
         {
             foreach (Control c in root.Controls)
             {
-                if (Ui.HasVisibleFlag(c) && Cut(c) != null) yield return Cut(c);
+                if (!Ui.HasVisibleFlag(c)) continue;
+                if (Cut(c) != null) yield return Cut(c);
                 foreach (var k in CutTexts(c)) yield return k;
             }
         }

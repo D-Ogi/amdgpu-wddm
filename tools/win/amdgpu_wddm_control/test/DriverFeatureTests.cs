@@ -95,6 +95,15 @@ static partial class UnitTests
             "a driver without GDI programs (no record) gives no GDI hit");
         Check(DriverFeatures.Searchable(none, "graphics.fps") && DriverFeatures.Searchable(null, "graphics.clock-auto"), "the other settings stay in the search");
 
+        // A board without a power interface has no card for these settings, so the search does not name them.
+        var board = BoardCapabilities.Current;
+        var needBoard = new[] { "graphics.clock-auto", "graphics.clock-ceiling", "graphics.cpu-limit", "graphics.tuning", "graphics.cpu-tuning", "graphics.cpu-cores", "perf.fan-boost" };
+        foreach (var id in needBoard) Check(SettingsSearch.Index.Any(e => e.Id == id) && DriverFeatures.Searchable(none, id), id + ": in the search on a known board");
+        BoardCapabilities.Replace(null);
+        foreach (var id in needBoard) Check(!DriverFeatures.Searchable(none, id), id + ": not in the search on an unknown board");
+        foreach (var id in new[] { "graphics.fps", "graphics.reset", "perf.fan", "perf.sensors" }) Check(DriverFeatures.Searchable(none, id), id + ": stays in the search on an unknown board");
+        BoardCapabilities.Replace(board);
+
         // ---- the plans --------------------------------------------------------------------------------------------
         foreach (var f in DriverFeatures.All)
         {

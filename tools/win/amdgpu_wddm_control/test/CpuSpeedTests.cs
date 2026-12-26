@@ -105,7 +105,21 @@ static partial class UnitTests
         p = SpeedPlan(s, 3900);
         Check(!p.Refused && p.Tune == null && p.TuneSteps.Select(t => t.Kind).SequenceEqual(new[] { "cpu-readback", "cpu-trial" }), "an unread processor is read first: " + p.Refusal);
         Check(p.TuneSteps.Last().UvSteps == 24 && p.TuneSteps.Last().WindowMs == TunerPlan.DefaultWindowMs, "the test after the reading is the same request");
-        s.Cpu = CpuFixture();
+        // Requests to the driver change no saved value: an empty backup would push the last real one out of "Undo".
+        Check(p.OnlySteps, "a reading and a test save no backup");
+        Check(!SpeedPlan(SpeedState(raw, OcUnlock.None, null, null), 3900, OcUnlock.Air).OnlySteps, "the profile of a cooler saves the old values");
+        s = SpeedState(raw, OcUnlock.Air, OcUnlock.Air, Board);
+        // The driver proves the processor on its own thread, so the reply to the first reading can come before the proof.
+        var unproven = CpuFixture(CpuState.FlagValid | CpuState.FlagTuneOn);
+        int reads = 0, slept = 0;
+        var after = CpuTuning.AwaitProof(unproven, () => ++reads < 3 ? unproven : CpuFixture(), ms => slept += ms);
+        Check(after.Has(CpuState.FlagQueue3Proven) && reads == 3 && slept == 3 * CpuTuning.ProofPollMs, "the proof of the driver's thread is waited for: " + reads);
+        reads = 0;
+        CpuTuning.AwaitProof(CpuFixture(), () => { reads++; return null; }, ms => { });
+        Equal(0, reads, "a reply with the proof needs no wait");
+        slept = 0;
+        after = CpuTuning.AwaitProof(unproven, () => null, ms => slept += ms);
+        Check(!after.Has(CpuState.FlagQueue3Proven) && slept == CpuTuning.ProofLimitMs, "without a proof the wait ends: " + slept);
         // Too hot: the driver would refuse, so the plan says it in words a person can act on.
         s.Dpm.TemperatureMc = CpuSpeed.HotMc;
         Refused(SpeedPlan(s, 3900), "too hot", "a hot processor");

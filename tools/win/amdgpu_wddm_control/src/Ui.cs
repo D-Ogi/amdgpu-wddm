@@ -164,8 +164,8 @@ namespace AmdgpuWddmControl
         static Size Wrapped(ButtonBase c, Size line)
         {
             int max = c.MaximumSize.Width, glyph = Theme.S(24);
-            if (max == 0 || TextRenderer.MeasureText(c.Text, c.Font).Width + glyph <= max) return line;
-            return new Size(max, Math.Max(line.Height, TextRenderer.MeasureText(c.Text, c.Font, new Size(max - glyph, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(4)));
+            if (max == 0 || TextRenderer.MeasureText(c.Text, c.Font, Size.Empty, TextFormatFlags.NoPrefix).Width + glyph <= max) return line;
+            return new Size(max, Math.Max(line.Height, TextRenderer.MeasureText(c.Text, c.Font, new Size(Math.Max(1, max - glyph), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(4)));
         }
         sealed class WrapCheck : CheckBox { public override Size GetPreferredSize(Size room) { return Wrapped(this, base.GetPreferredSize(room)); } }
         sealed class WrapRadio : RadioButton { public override Size GetPreferredSize(Size room) { return Wrapped(this, base.GetPreferredSize(room)); } }

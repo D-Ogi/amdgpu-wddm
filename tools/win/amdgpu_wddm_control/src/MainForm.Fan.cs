@@ -83,7 +83,7 @@ namespace AmdgpuWddmControl
             var f = FanNow;
             _fanState = FanSignature(f);
             card.Add(Ui.Dim(Strings.T("perf.fan.intro"), card.Inner));
-            if (!BoardCapabilities.Current.Allows(BoardCapabilities.Fan))
+            if (!BoardCapabilities.Current.AllowsCard("perf.fan-boost"))
             {
                 card.Pair(Strings.T("perf.fan.speed"), FanSpeedText(f));
                 card.Add(Ui.Dim(Strings.T("board.unsupported"), card.Inner));

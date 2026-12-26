@@ -1117,6 +1117,12 @@ namespace AmdgpuWddmControl
                 if (plan.EnableDriver) return EnableDriver();
                 if (plan.CuConfirm) return ConfirmCu();
                 if (plan.Tune != null) return RunTune(plan);
+                if (plan.OnlySteps)
+                {
+                    if (!RunTuneSteps(plan)) return Failed;
+                    Log("result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
+                    return Done;
+                }
                 // Begin before the backup. Re-plan while holding the installer
                 // writer lock, then retain the same generation through rollback.
                 using (var batch = plan.Cu != null || plan.Writes.Any(w => DriverStateKey.IsStateValue(w.Path, w.Name))
@@ -1451,6 +1457,11 @@ namespace AmdgpuWddmControl
                 case "cpu-readback":
                     // The readback is what admits every later write: without an answer from the processor's own queue
                     // nothing else on this card may run (docs/design/tuner.md).
+                    if (!u.Has(CpuState.FlagQueue3Proven))
+                    {
+                        u = CpuTuning.AwaitProof(u, () => Kmd.Cpu().Value, Thread.Sleep);
+                        Log("processor after the wait: " + CpuLine(u));
+                    }
                     if (!u.Has(CpuState.FlagQueue3Proven)) wrong = "the processor did not answer its getters";
                     break;
                 case "cpu-trial":

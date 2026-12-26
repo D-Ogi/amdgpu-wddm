@@ -196,6 +196,20 @@ namespace AmdgpuWddmControl
     // community report and measured by nobody on this part, which is why the window says so and offers a trial.
     public static class CpuTuning
     {
+        // The driver proves the processor's queue on its own thread (driver/kmd/cpu.c). A readback in a start without
+        // that proof only wakes the thread, so its reply can come before the proof, and the driver takes no setting until
+        // then. The thread sends about 20 messages, 100 ms apart, and tries again after 1 s when the chip did not answer.
+        public const int ProofPollMs = 200, ProofLimitMs = 10000;
+        public static CpuState AwaitProof(CpuState u, Func<CpuState> read, Action<int> sleep)
+        {
+            for (int waited = 0; !u.Has(CpuState.FlagQueue3Proven) && waited < ProofLimitMs; waited += ProofPollMs)
+            {
+                sleep(ProofPollMs);
+                u = read() ?? u;
+            }
+            return u;
+        }
+
         // BC250_CPU_MIN_MHZ, BC250_CPU_MAX_MHZ, BC250_CPU_UV_MAX_STEPS, BC250_CPU_TEMP_MIN_C and
         // BC250_CPU_TEMP_MAX_C of driver/shim/include/bc250_cpu.h. MaxMHz is the highest limit the release build
         // of the driver takes, not a stock clock: nobody has measured this part's own boost ceiling.

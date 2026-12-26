@@ -236,6 +236,9 @@ namespace AmdgpuWddmControl
         // takes the stored curve, the stored processor settings and the core mask back as well (WU-042). These run
         // after the registry writes and the CU steps, and a refusal of one stops the rest.
         public readonly List<TuneRequest> TuneSteps = new List<TuneRequest>();
+        // Only requests to the driver: there is no old value to save, and an empty backup would take the place of the last
+        // real one in "Undo".
+        public bool OnlySteps { get { return TuneSteps.Count > 0 && Writes.Count == 0 && GameWrites.Count == 0 && Cu == null && !ConfirmStart && !GameLogFolder; } }
         // The notes of this plan in the window's language. Notes is English for the log and the support report;
         // these are the same sentences for the person, which WU-042 asks for before a tuning change.
         public readonly List<string> PlainNotes = new List<string>();
