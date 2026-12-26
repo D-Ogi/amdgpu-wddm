@@ -343,7 +343,13 @@ namespace AmdgpuWddmControl
                 values.Insert(at < 0 ? values.Count : at, here.Value);
             }
             foreach (var x in values) items.Add(new GfxItem { Value = x, Text = Label(s, x) });
-            if (here.State == GfxState.Other || here.State == GfxState.Invalid) items.Add(new GfxItem { Kept = true, Value = here.Value, Text = ReadText(s, here) });
+            if (here.State == GfxState.Other || here.State == GfxState.Invalid)
+            {
+                // A narrow list can cut off the end. Keep the game's rejected number in sight.
+                string text = v.Image != null && here.Raw != null
+                    ? here.Raw + " (" + Strings.T("gfx.choice.invalid-type") + ")" : ReadText(s, here);
+                items.Add(new GfxItem { Kept = true, Value = here.Value, Text = text });
+            }
             return items;
         }
 

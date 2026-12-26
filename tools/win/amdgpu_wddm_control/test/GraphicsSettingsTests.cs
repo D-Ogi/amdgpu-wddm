@@ -257,6 +257,9 @@ static partial class UnitTests
                 foreach (var language in Strings.Languages)
                 {
                     Strings.Language = language;
+                    var localized = GraphicsSettings.Items(v).Single(i => i.Kept);
+                    string invalid = Strings.T("gfx.choice.invalid-type");
+                    Equal(number == null ? invalid : number + " (" + invalid + ")", localized.Text, what + " number first in " + language);
                     Equal(Strings.T("gfx.origin.invalid-game") + " " + Strings.T("gfx.origin.global", GraphicsSettings.Label(s, value)),
                         GraphicsSettings.OriginText(v, false), what + " notice in " + language);
                     Equal(Strings.T("games.changed"), GraphicsSettings.OriginText(v, true), what + " edited in " + language);
