@@ -37,7 +37,7 @@ param(
     [ValidateSet('', 'no-boost-raise', 'boost-held-back', 'step-pays-all', 'telemetry-always', 'boost-claims-fixed',
                  'rise-outlives-doubt', 'board-admission', 'board-port', 'debt-dropped', 'debt-chip-unread',
                  'debt-settle-gated', 'store-in-place', 'store-not-undone',
-                 'store-after-apply')][string]$Mutation = ''
+                 'store-after-apply', 'store-unread', 'store-undone-always')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -96,12 +96,18 @@ $mutations = @{
     'store-in-place'   = @{ file = 'binding'; find = '\|\| profile == BC250_FAN_PROFILE_CUSTOM\)'
                             with = '|| profile >= BC250_FAN_PROFILE_COUNT)'
                             why = 'a custom curve is written over the one in force: interrupted_store must fail' }
-    'store-not-undone' = @{ file = 'binding'; find = 'if \(!NT_SUCCESS\(status\) && known\) \(void\)FanWriteChoice\(&held\);'
+    'store-not-undone' = @{ file = 'binding'; find = '\(void\)FanWriteChoice\(&held\);'
                             with = ''
                             why = 'a failed store leaves what it wrote: interrupted_store must fail' }
     'store-after-apply' = @{ file = 'binding'; find = 'if \(NT_SUCCESS\(status\)\) \{(\s+)KeAcquireSpinLock\(&owner->SnapLock, &irql\);(\s+)owner->Pending = request;'
                             with = 'if (NT_SUCCESS(status) || store) {$1KeAcquireSpinLock(&owner->SnapLock, &irql);$2owner->Pending = request;'
                             why = 'a refused store is applied all the same: interrupted_store must fail' }
+    'store-undone-always' = @{ file = 'binding'; find = ' && !\(NT_SUCCESS\(after\) && RtlEqualMemory\(&now, &held, sizeof\(held\)\)\)'
+                               with = ''
+                               why = 'an unchanged curve is written over itself: interrupted_store must fail' }
+    'store-unread'     = @{ file = 'binding'; find = 'else if \(!NT_SUCCESS\(before\) && before != STATUS_DATA_ERROR\)'
+                            with = 'else if (0)'
+                            why = 'a store starts with no known way back: interrupted_store must fail' }
 }
 
 function Use-Mutation([string]$text, [string]$which) {

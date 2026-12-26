@@ -272,14 +272,19 @@ static __inline PLIST_ENTRY RemoveHeadList(PLIST_ENTRY ListHead)
 /* ---- the registry writes ---------------------------------------------------------------------------------- */
 
 /* The writes From..Until fail, counted from 1. Applies: the value changes all the same, as when only the flush to the
- * disk fails. A power cut is a fault that the driver does not see: the status is success and nothing applies. */
-static struct { ULONG Count, From, Until; BOOLEAN Applies; NTSTATUS Status; } native_fault;
+ * disk fails. From the write Cut on there is no power (0: never): the driver does not see it, the status is success and
+ * nothing applies. */
+static struct { ULONG Count, From, Until, Cut; BOOLEAN Applies; NTSTATUS Status; } native_fault;
 
 static NTSTATUS NativeWrite(BOOLEAN *Applies)
 {
     ULONG n = ++native_fault.Count;
     BOOLEAN faulty = n >= native_fault.From && n <= native_fault.Until;
     *Applies = (BOOLEAN)(!faulty || native_fault.Applies);
+    if (native_fault.Cut != 0u && n >= native_fault.Cut) {
+        *Applies = FALSE;
+        return STATUS_SUCCESS;
+    }
     return faulty ? native_fault.Status : STATUS_SUCCESS;
 }
 

@@ -523,6 +523,18 @@ void FanInitialize(BC250_DEVICE* Device)
 
 #include "fan_choice.h"
 
+// What the replies call the stored choice. NULL: nothing readable is stored. The board's mode has no profile.
+static void FanSetStored(BC250_FAN_OWNER* Owner, const struct bc250_fan_request* Choice)
+{
+    KIRQL irql;
+
+    KeAcquireSpinLock(&Owner->SnapLock, &irql);
+    Owner->Stored = Choice != NULL;
+    Owner->StoredMode = Choice != NULL ? Choice->mode : 0u;
+    Owner->StoredProfile = Choice != NULL && Choice->mode == BC250_FAN_MODE_CURVE ? Choice->profile : 0u;
+    KeReleaseSpinLock(&Owner->SnapLock, irql);
+}
+
 // StartDevice, PASSIVE_LEVEL, after the start can no longer fail and before the governor thread exists. Never fails
 // the start: a closed gate is one log line and a control that writes nothing, after the give-back of a restore debt.
 void FanStart(BC250_DEVICE* Device)
@@ -595,10 +607,8 @@ void FanStart(BC250_DEVICE* Device)
         GuardLog("fan: start: owed hand-back done (%s): fan %lu is the board's again",
                  settled == BC250_FAN_SETTLE_FOUND ? "our mode bit was set in the chip" : "the last restore failed",
                  (ULONG)BC250_FAN_CHANNEL);
+    FanSetStored(owner, stored ? &start : NULL);
     KeAcquireSpinLock(&owner->SnapLock, &irql);
-    owner->Stored = stored;
-    owner->StoredMode = stored ? start.mode : 0u;
-    owner->StoredProfile = stored ? start.profile : 0u;
     owner->PendingSet = owner->PendingRenew = FALSE;
     KeReleaseSpinLock(&owner->SnapLock, irql);
     owner->Gate = gate;
@@ -763,22 +773,33 @@ static NTSTATUS FanWriteChoice(const struct bc250_fan_request* Request)
 }
 
 // Stores the choice, or keeps the old one and says why. A write that fails can still have changed its value, when only
-// the flush failed: so the old choice is written again, and what the reply calls stored is read back.
+// the flush failed: then the old choice is written again. A refused write that changed nothing needs no undo, and a
+// needless one is a second chance to lose a custom curve to a power cut. Without a readable old choice there is no way
+// back, and nothing is written. The exception is a damaged one (STATUS_DATA_ERROR): it holds nothing to go back to.
 static NTSTATUS FanStoreChoice(BC250_FAN_OWNER* Owner, const struct bc250_fan_request* Request)
 {
-    struct bc250_fan_request held;
+    struct bc250_fan_request held, now;
     ULONG points;
-    BOOLEAN known = NT_SUCCESS(FanReadChoice(&held, &points));
-    NTSTATUS status = FanWriteChoice(Request);
-    KIRQL irql;
+    const NTSTATUS before = FanReadChoice(&held, &points);
+    NTSTATUS status, after;
 
-    if (!NT_SUCCESS(status) && known) (void)FanWriteChoice(&held);
-    known = NT_SUCCESS(FanReadChoice(&held, &points));
-    KeAcquireSpinLock(&Owner->SnapLock, &irql);
-    Owner->Stored = known;
-    Owner->StoredMode = known ? held.mode : 0u;
-    Owner->StoredProfile = known && held.mode == BC250_FAN_MODE_CURVE ? held.profile : 0u;
-    KeReleaseSpinLock(&Owner->SnapLock, irql);
+    if (before == STATUS_OBJECT_NAME_NOT_FOUND) {       // no FanMode is the standard curve (fan_choice.h)
+        held.mode = BC250_FAN_MODE_CURVE;
+        held.profile = BC250_FAN_PROFILE_STANDARD;
+    } else if (!NT_SUCCESS(before) && before != STATUS_DATA_ERROR) {
+        GuardLog("fan: the stored choice cannot be read 0x%08X: nothing is stored", before);
+        return before;
+    }
+    status = FanWriteChoice(Request);
+    if (NT_SUCCESS(status)) FanSetStored(Owner, Request);
+    else {
+        after = FanReadChoice(&now, &points);
+        if (before != STATUS_DATA_ERROR && !(NT_SUCCESS(after) && RtlEqualMemory(&now, &held, sizeof(held)))) {
+            (void)FanWriteChoice(&held);
+            after = FanReadChoice(&now, &points);
+        }
+        FanSetStored(Owner, NT_SUCCESS(after) ? &now : NULL);
+    }
     GuardLog("fan: store FanMode %lu FanProfile %lu (%lu points): 0x%08X", (ULONG)Request->mode,
              (ULONG)Request->profile, (ULONG)Request->curve.points, status);
     return status;

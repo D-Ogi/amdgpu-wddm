@@ -1489,6 +1489,8 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='hwmon-store-in-place';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-in-place');Fails=$true}
   @{n='hwmon-store-not-undone';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-not-undone');Fails=$true}
   @{n='hwmon-store-after-apply';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-after-apply');Fails=$true}
+@{n='hwmon-store-unread';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-unread');Fails=$true}
+@{n='hwmon-store-undone-always';s='driver\shim\test\run_hwmon.ps1';a=@('-Kits',$Kits,'-Mutation','store-undone-always');Fails=$true}
   @{n='smu-metrics';s='driver\shim\test\run_smu_metrics.ps1';a=@('-Kits',$Kits)}
   @{n='contract-caps';s='driver\contract\test\run.ps1';a=@('-Kits',$Kits,'-Mesa',"$Workspace\ref\mesa")}
   # Volume identity (GPT and MBR): pure parser, record bytes and Windows volume round trip.

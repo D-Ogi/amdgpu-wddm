@@ -676,73 +676,156 @@ static int Runs(const struct choice *want)
 static void Restart(void)
 {
     memset(&native_fault, 0, sizeof(native_fault));
+    memset(&native_read_fault, 0, sizeof(native_read_fault));
     FanStop(&device, BC250_FAN_REASON_STOP);
     HwmonStop(&device.Hwmon);
     Start();
 }
 
+/* The ways to a stored choice. Each leaves something that the next store must not trip over. */
+enum { STORED, NEVER_STORED, AFTER_A_CUSTOM_CURVE, NOT_THE_RUNNING_ONE, HISTORIES };
+static const char *const histories[HISTORIES] = { "stored", "never stored", "stored after a custom curve", "stored, another one runs" };
+
+/* Makes old the stored choice. Returns the choice that runs, or NULL when this history cannot end in old. */
+static const struct choice *Prepare(int history, const struct choice *old)
+{
+    const struct choice *standard = &choices[1], *quiet = &choices[2], *custom = &choices[4];
+    BC250_ESCAPE_FAN f;
+
+    if ((history == NEVER_STORED && old != standard) || (history == AFTER_A_CUSTOM_CURVE && old->points)) return NULL;
+    Fresh(1);
+    Start();
+    if (history == AFTER_A_CUSTOM_CURVE) Store(custom, &f);
+    if (history != NEVER_STORED) {
+        Store(old, &f);
+        CHECK(f.Status == BC250_ESCAPE_STATUS_DONE);
+    }
+    if (history == NOT_THE_RUNNING_ONE) {
+        memset(&f, 0, sizeof(f));
+        f.Profile = quiet->profile;
+        Ask(&f, quiet->op, TRUE);
+        old = quiet;
+    }
+    Second(70000);
+    CHECK(Runs(old));
+    return old;
+}
+
+/* The reply names what the registry holds, and the registry holds what the next start runs. */
+static void Told(const BC250_ESCAPE_FAN *f)
+{
+    CHECK(((f->Flags & BC250_FAN_FLAG_STORED) != 0u) == device.Fan.Stored);
+    if (!device.Fan.Stored) return;
+    CHECK(f->StoredMode == device.Fan.Ctl.mode);
+    CHECK(f->StoredMode != BC250_FAN_MODE_CURVE || f->StoredProfile == device.Fan.Ctl.profile);
+}
+
 /* The stored choice is several registry values, and a store can stop after each of them. The next start must find a
- * whole choice: the old one, the new one or, when one custom curve replaces another, the standard curve. A store that reports an
- * error changes nothing in this start, and the reply says what the registry holds. */
+ * whole choice: the old one, the new one or, when one custom curve replaces another, the standard curve. A store that
+ * reports an error changes nothing in this start, and the reply says what the registry holds. */
 static void interrupted_store(void)
 {
     static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
-        { "power cut", STATUS_SUCCESS, FALSE, TRUE },
         { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
         { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
         { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
         { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
     };
+    const struct choice *standard = &choices[1], *running;
     BC250_ESCAPE_FAN f;
-    ULONG a, b, k, n, writes, cases = 0;
+    ULONG a, b, k, n, m, writes, cases = 0, cuts = 0, reads = 0;
     long before = native_failures;
+    int h;
 
-    for (a = 0; a < ARRAYSIZE(choices); a++)
-        for (b = 0; b < ARRAYSIZE(choices); b++) {
-            const struct choice *old = &choices[a], *new = &choices[b];
-            BOOLEAN curves = old->points && new->points;
+    for (h = 0; h < HISTORIES; h++)
+        for (a = 0; a < ARRAYSIZE(choices); a++)
+            for (b = 0; b < ARRAYSIZE(choices); b++) {
+                const struct choice *old = &choices[a], *new = &choices[b];
+                const BOOLEAN curves = old->points && new->points;
 
-            Fresh(1);
-            Start();
-            Store(old, &f);
-            Second(70000);
-            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(old));
-            Store(new, &f);
-            writes = native_fault.Count;
-            Second(70000);
-            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(new));
-            Restart();
-            CHECK(Runs(new));
-            for (k = 0; k < ARRAYSIZE(faults); k++)
-                for (n = 1; n <= writes; n++, cases++) {
-                    Fresh(1);
-                    Start();
-                    Store(old, &f);
-                    Second(70000);
-                    native_fault.From = n;
-                    native_fault.Until = faults[k].lasts ? 0xFFFFFFFFu : n;
-                    native_fault.Applies = faults[k].applies;
-                    native_fault.Status = faults[k].status;
-                    Store(new, &f);
-                    if (!NT_SUCCESS(faults[k].status)) {
-                        CHECK(f.Status == BC250_ESCAPE_STATUS_REFUSED && f.NtStatus == (ULONG)faults[k].status);
+                if (Prepare(h, old) == NULL) continue;
+                Store(new, &f);
+                writes = native_fault.Count;
+                Second(70000);
+                CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && (f.Flags & BC250_FAN_FLAG_STORED) && Runs(new));
+                Restart();
+                CHECK(Runs(new));
+                Told(&f);
+                /* A write fails, or the power goes at write m: alone (k == 4), or while the old choice is written back. */
+                for (k = 0; k <= ARRAYSIZE(faults); k++)
+                    for (n = 1; n <= writes; n++)
+                        for (m = k < ARRAYSIZE(faults) ? 0u : n;; m = m ? m + 1u : n + 1u) {
+                            const BOOLEAN fault = k < ARRAYSIZE(faults);
+                            ULONG count;
+
+                            running = Prepare(h, old);
+                            if (fault) {
+                                native_fault.From = n;
+                                native_fault.Until = faults[k].lasts ? 0xFFFFFFFFu : n;
+                                native_fault.Applies = faults[k].applies;
+                                native_fault.Status = faults[k].status;
+                            }
+                            native_fault.Cut = m;
+                            Store(new, &f);
+                            count = native_fault.Count;
+                            if (fault) {
+                                CHECK(f.Status == BC250_ESCAPE_STATUS_REFUSED && f.NtStatus == (ULONG)faults[k].status);
+                                Second(70000);
+                                CHECK(Runs(running));
+                            }
+                            Restart();
+                            CHECK(Runs(old) || Runs(new) || (curves && Runs(standard)));
+                            if (m == 0u) {
+                                Told(&f);
+                                CHECK(faults[k].lasts || Runs(old));    /* one bad write: the old choice is back */
+                                cases++;
+                            } else cuts++;
+                            if (native_failures != before) {
+                                printf("  first failure: %s, choice %lu to %lu, %s, write %lu of %lu, no power from %lu\n",
+                                       histories[h], a, b, fault ? faults[k].name : "power cut", n, writes, m);
+                                before = native_failures;
+                            }
+                            if (!fault || faults[k].lasts || m > count) break;
+                        }
+                /* The registry stops to answer at read n, and write m, if any, is not flushed. A store that is done is
+                 * on the disk. One that is refused left the old choice there, and wrote nothing without a way back. */
+                for (m = 0; m <= writes; m++)
+                    for (n = 1;; n++, reads++) {
+                        ULONG count;
+
+                        running = Prepare(h, old);
+                        native_read_fault.Count = 0;
+                        native_read_fault.From = n;
+                        native_read_fault.Status = STATUS_INSUFFICIENT_RESOURCES;
+                        native_fault.From = native_fault.Until = m;
+                        native_fault.Applies = TRUE;
+                        native_fault.Status = STATUS_ACCESS_DENIED;
+                        Store(new, &f);
+                        count = native_read_fault.Count;
+                        native_read_fault.From = 0;
+                        CHECK(f.Status == BC250_ESCAPE_STATUS_DONE || m != 0u || native_fault.Count == 0u);
                         Second(70000);
-                        CHECK(Runs(old));
+                        CHECK(Runs(f.Status == BC250_ESCAPE_STATUS_DONE ? new : running));
+                        Restart();
+                        CHECK(Runs(f.Status == BC250_ESCAPE_STATUS_DONE ? new : old));
+                        if (m == 0u) Told(&f);
+                        if (native_failures != before) {
+                            printf("  first failure: %s, choice %lu to %lu, read %lu and write %lu fail\n", histories[h],
+                                   a, b, n, m);
+                            before = native_failures;
+                        }
+                        if (n > count) break;
                     }
-                    Restart();
-                    CHECK(Runs(old) || Runs(new) || (curves && Runs(&choices[1])));
-                    if (!NT_SUCCESS(faults[k].status)) {
-                        CHECK(f.StoredMode == device.Fan.Ctl.mode);
-                        CHECK(f.StoredMode != BC250_FAN_MODE_CURVE || f.StoredProfile == device.Fan.Ctl.profile);
-                        CHECK(faults[k].lasts || Runs(old));    /* one bad write: the old choice is back */
-                    }
-                    if (native_failures != before) {
-                        printf("  first failure: choice %lu to %lu, %s, write %lu of %lu\n", a, b, faults[k].name, n, writes);
-                        before = native_failures;
-                    }
-                }
-        }
-    printf("  interrupted stores: %lu cases\n", cases);
+            }
+
+    /* A damaged choice has nothing to go back to, and a good one replaces it while the driver runs. */
+    CHECK(Prepare(STORED, &choices[3]) != NULL);
+    NativeSetSetting(L"FanCurvePoints", 99);
+    Store(&choices[2], &f);
+    CHECK(f.Status == BC250_ESCAPE_STATUS_DONE);
+    Restart();
+    CHECK(Runs(&choices[2]));
+    printf("  interrupted stores: %lu failed writes, %lu power cuts, %lu failed reads\n", cases, cuts, reads);
 }
 
 /* ---- the restore debt ---------------------------------------------------------------------------------- */

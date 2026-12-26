@@ -2,6 +2,8 @@
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // Stored settings are untrusted as a group. Absence of FanMode requests the
 // standard curve; a failed read or an invalid custom curve closes ownership.
+// STATUS_DATA_ERROR says that the values were read and make no choice. A read
+// that failed keeps its own status: nobody knows then what is stored.
 // GuardQuerySetting and the setting-name table are supplied by fan.c.
 static NTSTATUS FanReadChoice(struct bc250_fan_request* Start, ULONG* Points)
 {
@@ -19,11 +21,12 @@ static NTSTATUS FanReadChoice(struct bc250_fan_request* Start, ULONG* Points)
     Start->profile = profile;
     if (mode == BC250_FAN_MODE_CURVE && profile == BC250_FAN_PROFILE_CUSTOM) {
         status = GuardQuerySetting(FAN_SETTING_POINTS, &points);
-        if (!NT_SUCCESS(status)) return STATUS_DATA_ERROR;
+        if (!NT_SUCCESS(status)) return status == STATUS_OBJECT_NAME_NOT_FOUND ? STATUS_DATA_ERROR : status;
         if (points > BC250_FAN_POINTS_MAX) return STATUS_DATA_ERROR;
         Start->curve.points = points;
         for (i = 0; i < points; i++) {
             status = GuardQuerySetting(g_FanCurveSetting[i], &value);
+            if (!NT_SUCCESS(status) && status != STATUS_OBJECT_NAME_NOT_FOUND) return status;
             if (!NT_SUCCESS(status) || (value & 0xFFFF0000u)) return STATUS_DATA_ERROR;
             Start->curve.p[i].c = (value >> 8) & 0xFFu;
             Start->curve.p[i].pct = value & 0xFFu;

@@ -193,10 +193,15 @@ static void NativeDeleteSetting(const WCHAR *name)
             native_settings[i].Name = L"";
 }
 
+/* The read From and all later ones fail, counted from 1 (0: never), as a state group that is closed after one failure. */
+static struct { ULONG Count, From; NTSTATUS Status; } native_read_fault;
+
 static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
 {
     int i;
 
+    if (++native_read_fault.Count >= native_read_fault.From && native_read_fault.From != 0u)
+        return native_read_fault.Status;
     for (i = 0; i < NATIVE_SETTINGS; i++)
         if (native_settings[i].Name != NULL && wcscmp(native_settings[i].Name, name) == 0) {
             *value = native_settings[i].Value;
