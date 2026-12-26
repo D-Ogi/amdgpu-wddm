@@ -59,6 +59,8 @@ drv.installed|src|-|Installed: {0}
 drv.installed.pending|src|-|Installed: {0}, waiting for the restart of Windows.
 drv.installed.none|src|-|Installed version: not known.
 drv.installed.stopped|src|-|The last installation stopped before it finished.
+drv.owner.foreign|src|-|This driver comes with another program ({0}). Update it there.
+drv.owner.unknown|src|-|The app could not read whose driver the graphics card uses. So it offers no update and no repair now. Restart Windows and look here again.
 drv.verify.ok|src|-|Verification: verified.
 drv.verify.failed|src|-|Verification: not verified (a check failed).
 drv.verify.unknown|src|-|Verification: could not be checked.
@@ -94,6 +96,7 @@ upd.self.refused-downgrade|src|-|The update was not installed: it is older than 
 upd.self.refused-too-old|src|-|The version on this computer is too old to update from here. Open the release page and download the full release.
 upd.self.refused-incompatible|src|-|This update does not fit the driver on this computer. Open the release page and download the full release.
 upd.self.refused-unknown-installed|src|-|The installed version is not known, so the update cannot be installed from here. Open the release page and download the full release.
+upd.self.refused-driver-owner|src|-|The update was not installed: the graphics card does not use the driver of Nagi now, or the app could not read which driver it uses.
 upd.self.txn-pending|src|-|A driver update is being installed. Restart the computer when Nagi Setup asks for it.
 upd.self.txn-rollback-pending|src|-|The new driver did not start, so the previous driver was put back. Restart the computer to use it.
 upd.self.txn-rolled-back|src|-|The new driver did not start, so the previous driver is back in use.
@@ -277,6 +280,7 @@ plan.when.game|src|-|Applies the next time {0} starts.
 plan.scope.game|src|-|These settings are shared by every game named {0} on this PC.
 plan.scope.games-kept|src|-|Per-game settings are kept.
 plan.scope.games-reset|src|-|Per-game settings go back to the installer's recommendations.
+plan.scope.shared|src|-|Other programs that use the same settings see the change too.
 plan.dark-screen|src|-|The screen can stay dark for a moment while Windows starts.
 plan.close-apps|src|-|Save your work in other apps before you restart Windows.
 plan.cu-no-undo|src|-|The graphics core part cannot be undone; choose the other setting to change it back.

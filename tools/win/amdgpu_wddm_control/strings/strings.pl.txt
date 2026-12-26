@@ -59,6 +59,8 @@ drv.installed|rev|15ffa882|Zainstalowana: {0}
 drv.installed.pending|rev|65d41410|Zainstalowana: {0}, czeka na ponowne uruchomienie systemu Windows.
 drv.installed.none|rev|f9cee8f4|Zainstalowana wersja: nieznana.
 drv.installed.stopped|rev|58f52a20|Ostatnia instalacja zatrzymała się przed ukończeniem.
+drv.owner.foreign|mt|8583496e|Ten sterownik pochodzi z innego programu ({0}). Zaktualizuj go tam.
+drv.owner.unknown|mt|f1161b91|Aplikacja nie odczytała, czyjego sterownika używa karta graficzna. Dlatego nie proponuje teraz aktualizacji ani naprawy. Uruchom ponownie Windows i sprawdź tutaj jeszcze raz.
 drv.verify.ok|rev|af4213e7|Sprawdzenie: zaliczone.
 drv.verify.failed|rev|d9c038fd|Sprawdzenie: niezaliczone (jedno ze sprawdzeń się nie udało).
 drv.verify.unknown|rev|72256755|Sprawdzenie: nie zostało wykonane.
@@ -94,6 +96,7 @@ upd.self.refused-downgrade|mt|70458ef6|Aktualizacja nie została zainstalowana: 
 upd.self.refused-too-old|mt|d2ca8e0d|Wersja na tym komputerze jest zbyt stara, aby zaktualizować ją stąd. Otwórz stronę wydania i pobierz pełne wydanie.
 upd.self.refused-incompatible|mt|74bd5d20|Ta aktualizacja nie pasuje do sterownika na tym komputerze. Otwórz stronę wydania i pobierz pełne wydanie.
 upd.self.refused-unknown-installed|mt|5eaa2b5a|Zainstalowana wersja jest nieznana, więc aktualizacji nie można zainstalować stąd. Otwórz stronę wydania i pobierz pełne wydanie.
+upd.self.refused-driver-owner|mt|9249e98d|Aktualizacja nie została zainstalowana: karta graficzna nie używa teraz sterownika Nagi albo nie udało się odczytać, którego sterownika używa.
 upd.self.txn-pending|mt|6a3f38d1|Trwa instalacja aktualizacji sterownika. Uruchom ponownie komputer, gdy instalator Nagi o to poprosi.
 upd.self.txn-rollback-pending|mt|0b4af500|Nowy sterownik nie uruchomił się, więc przywrócono poprzedni. Uruchom ponownie komputer, aby go używać.
 upd.self.txn-rolled-back|mt|cf117d74|Nowy sterownik nie uruchomił się, więc znowu działa poprzedni sterownik.
@@ -274,6 +277,7 @@ plan.when.game|rev|d21b858b|Zacznie działać przy następnym uruchomieniu gry {
 plan.scope.game|rev|d76f166e|Te ustawienia dotyczą wszystkich gier o nazwie {0} na tym komputerze.
 plan.scope.games-kept|rev|cf20d5e4|Ustawienia poszczególnych gier zostają zachowane.
 plan.scope.games-reset|rev|4d3df4af|Ustawienia poszczególnych gier wracają do zaleceń instalatora.
+plan.scope.shared|mt|0cf9995e|Inne programy, które używają tych samych ustawień, też zobaczą tę zmianę.
 plan.dark-screen|rev|7cc9b278|Podczas uruchamiania systemu Windows ekran może przez chwilę pozostać czarny.
 plan.close-apps|rev|e5b8ccd6|Zanim uruchomisz ponownie system Windows, zapisz pracę w innych aplikacjach.
 plan.cu-no-undo|rev|b2aae3bc|Zmiany rdzeni graficznych nie można cofnąć; aby wrócić, wybierz drugie ustawienie.

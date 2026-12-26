@@ -202,7 +202,7 @@ namespace AmdgpuWddmControl
         public static WallpaperDue Check(AppPrefs prefs, out string stamp)
         {
             object choice = null;
-            string installed = null, phase = null, package = null;
+            string installed = null, package;
             stamp = null;
             try
             {
@@ -210,13 +210,7 @@ namespace AmdgpuWddmControl
                     if (k != null) { choice = k.GetValue(ChoiceValue); stamp = k.GetValue(StampValue) as string; installed = k.GetValue("Version") as string; }
             }
             catch (Exception) { }
-            try
-            {
-                var state = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "amdgpu-wddm", "installer", "state.json");
-                var f = new DriverFacts();
-                if (File.Exists(state) && DriverCard.ParseState(File.ReadAllText(state), f)) { phase = f.Phase; package = f.StatePackageVersion; }
-            }
-            catch (Exception) { }
+            string phase = DriverCardProbe.StoredPhase(out package);
             return Decide(choice, stamp, prefs.WallpaperApplied, phase, package, installed);
         }
 

@@ -444,6 +444,9 @@ namespace AmdgpuWddmControl
             Func<string, string, string, SelfUpdateResult> end = (o, r, d) => new SelfUpdateResult { Outcome = o, Reason = r, Detail = d };
             var version = ReleaseVersion.Parse(tag);
             if (version == null) return end("failed", null, "the tag " + tag + " is not of the grammar");
+            // The window read the owner of the driver before, and that can be long ago.
+            var owner = DriverOwner.ReadHere();
+            if (!owner.AllowsChange) return end("refused", "driver-owner", owner.Detail);
             if (HelpGuides.RepairSetup() == null) return end("no-setup", null, "no kept repair set (Release\\RepairSetup)");
             var dir = DownloadFolder(version.Text);
             try

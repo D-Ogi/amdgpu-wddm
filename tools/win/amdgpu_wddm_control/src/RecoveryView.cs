@@ -52,14 +52,15 @@ namespace AmdgpuWddmControl
             }
 
             var actions = new CardPanel(Strings.T("recovery.actions"), width);
-            bool repair = HelpGuides.RepairSetup() != null;
+            string package, owner = DriverOwner.ReadHere().RepairNotice(DriverCardProbe.StoredPhase(out package) == DriverCard.PhaseStopped);
+            bool repair = owner == null && HelpGuides.RepairSetup() != null;
             var row = Ui.WrapRow(actions.Inner);
             if (repair) row.Controls.Add(Ui.Button(Strings.T("status.action.repair"), (s, e) => Say(HelpGuides.StartRepair() ? "help.repair.started" : "help.repair.failed"), true));
             row.Controls.Add(Ui.Button(Strings.T("status.action.restart"), (s, e) => Restart()));
             row.Controls.Add(Ui.Button(Strings.T("help.report.create"), (s, e) => Report()));
             row.Controls.Add(Ui.Button(Strings.T("driver.updates.releases"), (s, e) => UpdateCheck.OpenReleasePage(null)));
             actions.Add(row);
-            if (!repair) actions.Add(Ui.Label(Strings.T("help.repair.unavailable"), null, Theme.Warn, actions.Inner));
+            if (!repair) actions.Add(Ui.Label(owner ?? Strings.T("help.repair.unavailable"), null, Theme.Warn, actions.Inner));
             _result = actions.Add(Ui.Label("", Theme.Bold, Theme.Good, actions.Inner));
             _page.Controls.Add(actions);
             scroll.Controls.Add(_page);

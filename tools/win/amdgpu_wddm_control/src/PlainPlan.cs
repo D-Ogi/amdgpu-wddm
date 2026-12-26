@@ -124,7 +124,11 @@ namespace AmdgpuWddmControl
             d.Notes.Insert(0, atGame && image != null ? Strings.T("plan.when.game", image) : atRestart ? Strings.T("plan.when.restart")
                 : atGames ? Strings.T("plan.when.games") : Strings.T("plan.when.now"));
             if (atGame && image != null) d.Notes.Add(Strings.T("plan.scope.game", image));
-            if (p.Action == "reset-defaults") d.Notes.Add(Strings.T(p.GameWrites.Count > 0 ? "plan.scope.games-reset" : "plan.scope.games-kept"));
+            if (p.Action == "reset-defaults")
+            {
+                d.Notes.Add(Strings.T(p.GameWrites.Count > 0 ? "plan.scope.games-reset" : "plan.scope.games-kept"));
+                d.Notes.Add(Strings.T("plan.scope.shared"));
+            }
             if (p.Writes.Any(w => w.Name == "DwmForceCpu" || w.Name == "EnableGpuPresentBlit" || w.Name == "EnableCddDwmInterop"))
                 d.Notes.Add(Strings.T("plan.dark-screen"));
             d.Restart = p.OfferRestart;

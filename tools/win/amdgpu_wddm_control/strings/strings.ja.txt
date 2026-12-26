@@ -57,6 +57,8 @@ drv.installed|mt|15ffa882|インストール済み: {0}
 drv.installed.pending|mt|65d41410|インストール済み: {0}、Windows の再起動待ちです。
 drv.installed.none|mt|f9cee8f4|インストール済みのバージョン: 不明です。
 drv.installed.stopped|mt|58f52a20|前回のインストールは完了前に停止しました。
+drv.owner.foreign|mt|8583496e|このドライバーは別のプログラム ({0}) に付属しています。更新はそのプログラムで行ってください。
+drv.owner.unknown|mt|f1161b91|グラフィックス カードがどのプログラムのドライバーを使用しているかを読み取れませんでした。そのため、現在は更新も修復も提供していません。Windows を再起動して、もう一度ここを確認してください。
 drv.verify.ok|mt|af4213e7|検証: 検証済み。
 drv.verify.failed|mt|d9c038fd|検証: 未検証 (確認に失敗しました)。
 drv.verify.unknown|mt|72256755|検証: 確認できませんでした。
@@ -92,6 +94,7 @@ upd.self.refused-downgrade|mt|70458ef6|更新はインストールされませ�
 upd.self.refused-too-old|mt|d2ca8e0d|このコンピューターにあるバージョンは古すぎるため、ここから更新できません。リリース ページを開いて完全版をダウンロードしてください。
 upd.self.refused-incompatible|mt|74bd5d20|この更新は、このコンピューターのドライバーに合いません。リリース ページを開いて完全版をダウンロードしてください。
 upd.self.refused-unknown-installed|mt|5eaa2b5a|インストールされているバージョンが不明なため、ここから更新をインストールできません。リリース ページを開いて完全版をダウンロードしてください。
+upd.self.refused-driver-owner|mt|9249e98d|更新はインストールされませんでした。グラフィックス カードが現在 Nagi のドライバーを使用していないか、使用中のドライバーを読み取れませんでした。
 upd.self.txn-pending|mt|6a3f38d1|ドライバーの更新をインストールしています。Nagi セットアップから求められたら、コンピューターを再起動してください。
 upd.self.txn-rollback-pending|mt|0b4af500|新しいドライバーが起動しなかったため、以前のドライバーに戻しました。使用するにはコンピューターを再起動してください。
 upd.self.txn-rolled-back|mt|cf117d74|新しいドライバーが起動しなかったため、以前のドライバーに戻っています。
@@ -272,6 +275,7 @@ plan.when.game|mt|d21b858b|次回 {0} を起動したときに適用されます
 plan.scope.game|mt|d76f166e|これらの設定は、この PC 上の {0} という名前のすべてのゲームで共有されます。
 plan.scope.games-kept|mt|cf20d5e4|ゲームごとの設定は保持されます。
 plan.scope.games-reset|mt|4d3df4af|ゲームごとの設定は、インストーラーの推奨設定に戻ります。
+plan.scope.shared|mt|0cf9995e|同じ設定を使用するほかのプログラムにも、この変更が反映されます。
 plan.dark-screen|mt|7cc9b278|Windows の起動中、画面がしばらく暗いままになることがあります。
 plan.close-apps|mt|e5b8ccd6|Windows を再起動する前に、他のアプリで作業内容を保存してください。
 plan.cu-no-undo|mt|b2aae3bc|グラフィックス コアの部分は元に戻せません。元に戻すには、もう一方の設定を選択してください。

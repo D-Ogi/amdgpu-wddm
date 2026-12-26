@@ -236,7 +236,7 @@ namespace AmdgpuWddmControl
             // phase 'installed' then means "installed, not verified yet", which the verification line says.
             bool restarted = f.StateRestartBootId.HasValue && f.BootId.HasValue && f.StateRestartBootId.Value != f.BootId.Value;
             v.InstalledPending = v.InstalledVersion != null && (phase == "installed" || phase == "driver-pending-restart") && !restarted;
-            v.InstallStopped = f.Phase == "install-incomplete";
+            v.InstallStopped = f.Phase == DriverCard.PhaseStopped;
 
             var report = InstalledReport(f);
             v.Verification = report == null ? VerifyKind.Unknown : report.Passed ? VerifyKind.Verified : VerifyKind.Failed;
@@ -345,6 +345,8 @@ namespace AmdgpuWddmControl
                 ManifestSha256 = S(d, "manifest_sha256"), KmdImageSha256 = S(d, "kmd_image_sha256"), KmdBuild = S(d, "kmd_build"), KmdAbi = S(d, "kmd_abi"),
             };
         }
+
+        public const string PhaseStopped = "install-incomplete";
 
         // state.json: the phase, the package it is for and the newest install action. false: damaged.
         public static bool ParseState(string text, DriverFacts f)
@@ -541,6 +543,20 @@ namespace AmdgpuWddmControl
         {
             if (b == null) return null;
             using (var sha = SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(b)).Replace("-", "");
+        }
+
+        // The phase of the last installation and its package, from state.json alone. Null: no record that can be read.
+        public static string StoredPhase(out string package)
+        {
+            var f = new DriverFacts();
+            try
+            {
+                var state = Path.Combine(Installer, "state.json");
+                if (File.Exists(state)) DriverCard.ParseState(File.ReadAllText(state), f);
+            }
+            catch (Exception) { }
+            package = f.StatePackageVersion;
+            return f.Phase;
         }
 
         public static DriverFacts Read(uint? replyAbi, long? bootId, string installedVersion, string installDir, string driverDate)

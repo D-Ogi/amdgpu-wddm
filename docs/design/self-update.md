@@ -99,7 +99,9 @@ list, and `test-nagi-update.ps1` makes sure that the two lists are the same.
 ## The control application
 
 The Driver page shows "Install update" when the update check finds a newer release. The button
-shows only when the installed release is known and the kept repair set is present.
+shows only when the installed release is known and the kept repair set is present. It does not show
+while the adapter uses the driver of another program, or while the app cannot read whose driver it
+uses. The app reads this again when a person clicks the button.
 
 The control application does these steps on a background thread.
 

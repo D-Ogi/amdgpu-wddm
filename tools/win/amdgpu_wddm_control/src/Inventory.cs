@@ -26,6 +26,7 @@ namespace AmdgpuWddmControl
         public string DeviceService = "";
         public uint DeviceProblem;
         public string AdapterName = "", DriverVersion = "", DriverDate = "", Provider = "", InfPath = "";
+        public DriverOwner Owner = new DriverOwner();
         public readonly List<Component> Components = new List<Component>();
         public readonly List<string> Notes = new List<string>();
     }
@@ -42,6 +43,7 @@ namespace AmdgpuWddmControl
             try { ReadService(s); } catch (Exception e) { s.Notes.Add("service key: " + e.Message); }
             try { ReadVulkan(s); } catch (Exception e) { s.Notes.Add("Vulkan drivers: " + e.Message); }
             try { ReadDevice(s); } catch (Exception e) { s.Notes.Add("device status: " + e.Message); }
+            s.Owner = DriverOwner.ReadHere();
             try
             {
                 using (var k = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\amdgpu-wddm\Release"))
@@ -243,6 +245,7 @@ namespace AmdgpuWddmControl
             w.AppendLine("driver date: " + s.DriverDate);
             w.AppendLine("provider: " + s.Provider);
             w.AppendLine("inf: " + s.InfPath);
+            w.AppendLine("driver package: " + s.Owner.State.ToString().ToLowerInvariant() + ", " + s.Owner.Detail);
             foreach (var c in s.Components)
                 w.AppendLine(string.Format("{0} | {1} | exists {2} | version {3} | sha256 {4}", c.Role, c.Path, c.Exists, c.Version, c.Sha256));
             foreach (var n in s.Notes) w.AppendLine("note: " + n);

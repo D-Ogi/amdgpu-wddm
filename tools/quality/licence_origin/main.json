@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5807,
+  "ours": 5809,
   "mixed": 79,
   "foreign": 120
  },
@@ -24080,6 +24080,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/win/amdgpu_wddm_control/src/DriverOwner.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/win/amdgpu_wddm_control/src/DriverState.cs": {
    "state": "tracked",
    "class": "ours",
@@ -24561,6 +24566,11 @@
    "reason": "no sign of content of another author"
   },
   "tools/win/amdgpu_wddm_control/test/DriverFeatureTests.cs": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/win/amdgpu_wddm_control/test/DriverOwnerTests.cs": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

@@ -32,6 +32,7 @@ namespace AmdgpuWddmControl
             if (!_smoke) throw new InvalidOperationException("fixtures require a smoke form");
             _fixture = true;
             _snap = s ?? new RecoverySnapshot();
+            _inv.Owner = DriverOwner.Decide(null, "oem1.inf", "bc250kmd.inf", "amdgpu-wddm", DriverFamilies.ServiceName);
             if (_snap.GameProfiles == null) _snap.GameProfiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             // witcher3: one Invert group off, one opt-in group partial, one unknown name kept.
             // ascent: three of the four names of an Invert group, which draws that group partial.

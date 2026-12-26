@@ -160,7 +160,8 @@ is merged). The app follows its reader, Clear and switch rules. In short:
 
 - `HKLM\SOFTWARE\amdgpu-wddm\Release\RepairSetup` (REG_SZ): the full path of the setup exe in the kept repair set.
   The app's Help -> Repair starts `"<RepairSetup>" --repair` as the invoking user (setup elevates itself). Absent or
-  a missing file: Help says repair is not available on this PC and names the release package instead.
+  a missing file: Help says repair is not available on this PC and names the release package instead. The adapter uses
+  the driver of another program: Help names that program and offers no repair.
 - Start-menu shortcut "Nagi Control App (recovery)" -> `amdgpu_wddm_control.exe --recovery`. The recovery view
   never loads `bc250control.dll`.
 

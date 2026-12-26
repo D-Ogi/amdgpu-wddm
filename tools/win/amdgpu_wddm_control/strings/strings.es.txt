@@ -58,6 +58,8 @@ drv.installed|mt|15ffa882|Instalada: {0}
 drv.installed.pending|mt|65d41410|Instalada: {0}, a la espera del reinicio de Windows.
 drv.installed.none|mt|f9cee8f4|Versión instalada: desconocida.
 drv.installed.stopped|mt|58f52a20|La última instalación se detuvo antes de terminar.
+drv.owner.foreign|mt|8583496e|Este controlador viene con otro programa ({0}). Actualícelo allí.
+drv.owner.unknown|mt|f1161b91|La aplicación no pudo leer de quién es el controlador que usa la tarjeta gráfica. Por eso ahora no ofrece actualización ni reparación. Reinicie Windows y vuelva a mirar aquí.
 drv.verify.ok|mt|af4213e7|Verificación: verificado.
 drv.verify.failed|mt|d9c038fd|Verificación: no verificado (falló una comprobación).
 drv.verify.unknown|mt|72256755|Verificación: no se pudo comprobar.
@@ -93,6 +95,7 @@ upd.self.refused-downgrade|mt|70458ef6|La actualización no se instaló: es más
 upd.self.refused-too-old|mt|d2ca8e0d|La versión de este equipo es demasiado antigua para actualizarla desde aquí. Abra la página de la versión y descargue la versión completa.
 upd.self.refused-incompatible|mt|74bd5d20|Esta actualización no corresponde al controlador de este equipo. Abra la página de la versión y descargue la versión completa.
 upd.self.refused-unknown-installed|mt|5eaa2b5a|No se conoce la versión instalada, así que la actualización no se puede instalar desde aquí. Abra la página de la versión y descargue la versión completa.
+upd.self.refused-driver-owner|mt|9249e98d|La actualización no se instaló: la tarjeta gráfica no usa ahora el controlador de Nagi, o la aplicación no pudo leer cuál usa.
 upd.self.txn-pending|mt|6a3f38d1|Se está instalando una actualización del controlador. Reinicie el equipo cuando Nagi Setup lo pida.
 upd.self.txn-rollback-pending|mt|0b4af500|El nuevo controlador no se inició, así que se restauró el controlador anterior. Reinicie el equipo para usarlo.
 upd.self.txn-rolled-back|mt|cf117d74|El nuevo controlador no se inició, así que el controlador anterior vuelve a estar en uso.
@@ -276,6 +279,7 @@ plan.when.game|mt|d21b858b|Se aplica la próxima vez que se inicie {0}.
 plan.scope.game|mt|d76f166e|Esta configuración la comparten todos los juegos llamados {0} en esta PC.
 plan.scope.games-kept|mt|cf20d5e4|Se conserva la configuración por juego.
 plan.scope.games-reset|mt|4d3df4af|La configuración por juego vuelve a las recomendaciones del instalador.
+plan.scope.shared|mt|0cf9995e|Otros programas que usan los mismos ajustes también ven el cambio.
 plan.dark-screen|mt|7cc9b278|La pantalla puede quedar oscura un momento mientras Windows se inicia.
 plan.close-apps|mt|e5b8ccd6|Guarde su trabajo en otras aplicaciones antes de reiniciar Windows.
 plan.cu-no-undo|mt|b2aae3bc|La parte de los núcleos gráficos no se puede deshacer; elija la otra opción para volver atrás.

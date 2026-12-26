@@ -58,6 +58,8 @@ drv.installed|mt|15ffa882|Instalada: {0}
 drv.installed.pending|mt|65d41410|Instalada: {0}, aguardando a reinicialização do Windows.
 drv.installed.none|mt|f9cee8f4|Versão instalada: desconhecida.
 drv.installed.stopped|mt|58f52a20|A última instalação parou antes de terminar.
+drv.owner.foreign|mt|8583496e|Este driver vem com outro programa ({0}). Atualize-o por lá.
+drv.owner.unknown|mt|f1161b91|O aplicativo não conseguiu ler de quem é o driver que a placa de vídeo usa. Por isso não oferece atualização nem reparo agora. Reinicie o Windows e veja aqui de novo.
 drv.verify.ok|mt|af4213e7|Verificação: verificado.
 drv.verify.failed|mt|d9c038fd|Verificação: não verificado (uma verificação falhou).
 drv.verify.unknown|mt|72256755|Verificação: não foi possível verificar.
@@ -93,6 +95,7 @@ upd.self.refused-downgrade|mt|70458ef6|A atualização não foi instalada: ela �
 upd.self.refused-too-old|mt|d2ca8e0d|A versão deste computador é antiga demais para ser atualizada por aqui. Abra a página da versão e baixe a versão completa.
 upd.self.refused-incompatible|mt|74bd5d20|Esta atualização não é compatível com o driver deste computador. Abra a página da versão e baixe a versão completa.
 upd.self.refused-unknown-installed|mt|5eaa2b5a|A versão instalada é desconhecida, então a atualização não pode ser instalada por aqui. Abra a página da versão e baixe a versão completa.
+upd.self.refused-driver-owner|mt|9249e98d|A atualização não foi instalada: a placa de vídeo não usa agora o driver do Nagi, ou o aplicativo não conseguiu ler qual driver ela usa.
 upd.self.txn-pending|mt|6a3f38d1|Uma atualização do driver está sendo instalada. Reinicie o computador quando o Nagi Setup pedir.
 upd.self.txn-rollback-pending|mt|0b4af500|O novo driver não iniciou, então o driver anterior foi restaurado. Reinicie o computador para usá-lo.
 upd.self.txn-rolled-back|mt|cf117d74|O novo driver não iniciou, então o driver anterior voltou a ser usado.
@@ -276,6 +279,7 @@ plan.when.game|mt|d21b858b|Aplica-se na próxima vez que {0} iniciar.
 plan.scope.game|mt|d76f166e|Estas configurações são compartilhadas por todos os jogos chamados {0} neste PC.
 plan.scope.games-kept|mt|cf20d5e4|As configurações por jogo são mantidas.
 plan.scope.games-reset|mt|4d3df4af|As configurações por jogo voltam às recomendações do instalador.
+plan.scope.shared|mt|0cf9995e|Outros programas que usam as mesmas configurações também veem a mudança.
 plan.dark-screen|mt|7cc9b278|A tela pode ficar escura por um momento enquanto o Windows inicia.
 plan.close-apps|mt|e5b8ccd6|Salve seu trabalho nos outros aplicativos antes de reiniciar o Windows.
 plan.cu-no-undo|mt|b2aae3bc|A parte dos núcleos gráficos não pode ser desfeita; escolha a outra configuração para voltar atrás.

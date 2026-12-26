@@ -742,7 +742,7 @@ namespace AmdgpuWddmControl
         {
             _status = HomeStatus.Compute(new StatusInputs
             {
-                Snapshot = _snap, Driver = _drv, Work = _work, UpgradeDone = _upgradeDone, UpdateAvailable = UpdateCheck.IsCandidateNewer(_upd, UpdateInstalled),
+                Snapshot = _snap, Driver = _drv, Work = _work, UpgradeDone = _upgradeDone, UpdateAvailable = _inv.Owner.AllowsChange && UpdateCheck.IsCandidateNewer(_upd, UpdateInstalled),
                 CuConfirmFailed = _cuConfirmFailed, LaterRestart = _laterRestart, EfiStage = _efiStage ?? (_snap != null ? _snap.EfiStage : null),
             });
         }

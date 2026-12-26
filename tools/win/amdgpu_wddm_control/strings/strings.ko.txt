@@ -57,6 +57,8 @@ drv.installed|mt|15ffa882|설치됨: {0}
 drv.installed.pending|mt|65d41410|설치됨: {0}, Windows 다시 시작을 기다리는 중입니다.
 drv.installed.none|mt|f9cee8f4|설치된 버전: 알 수 없습니다.
 drv.installed.stopped|mt|58f52a20|마지막 설치가 끝나기 전에 중단되었습니다.
+drv.owner.foreign|mt|8583496e|이 드라이버는 다른 프로그램({0})에 포함된 것입니다. 해당 프로그램에서 업데이트하세요.
+drv.owner.unknown|mt|f1161b91|그래픽 카드가 어떤 프로그램의 드라이버를 사용하는지 읽을 수 없었습니다. 그래서 지금은 업데이트와 복구를 제공하지 않습니다. Windows를 다시 시작한 후 여기를 다시 확인하세요.
 drv.verify.ok|mt|af4213e7|검증: 검증됨.
 drv.verify.failed|mt|d9c038fd|검증: 검증되지 않음 (확인 하나가 실패했습니다).
 drv.verify.unknown|mt|72256755|검증: 확인할 수 없었습니다.
@@ -92,6 +94,7 @@ upd.self.refused-downgrade|mt|70458ef6|업데이트가 설치되지 않았습니
 upd.self.refused-too-old|mt|d2ca8e0d|이 컴퓨터에 있는 버전은 너무 오래되어 여기에서 업데이트할 수 없습니다. 릴리스 페이지를 열고 전체 릴리스를 다운로드하세요.
 upd.self.refused-incompatible|mt|74bd5d20|이 업데이트는 이 컴퓨터의 드라이버와 맞지 않습니다. 릴리스 페이지를 열고 전체 릴리스를 다운로드하세요.
 upd.self.refused-unknown-installed|mt|5eaa2b5a|설치된 버전을 알 수 없어 여기에서 업데이트를 설치할 수 없습니다. 릴리스 페이지를 열고 전체 릴리스를 다운로드하세요.
+upd.self.refused-driver-owner|mt|9249e98d|업데이트가 설치되지 않았습니다. 그래픽 카드가 지금 Nagi 드라이버를 사용하지 않거나, 어떤 드라이버를 사용하는지 읽을 수 없었습니다.
 upd.self.txn-pending|mt|6a3f38d1|드라이버 업데이트를 설치하는 중입니다. Nagi 설치 프로그램이 요청하면 컴퓨터를 다시 시작하세요.
 upd.self.txn-rollback-pending|mt|0b4af500|새 드라이버가 시작되지 않아 이전 드라이버로 되돌렸습니다. 사용하려면 컴퓨터를 다시 시작하세요.
 upd.self.txn-rolled-back|mt|cf117d74|새 드라이버가 시작되지 않아 이전 드라이버를 다시 사용하고 있습니다.
@@ -272,6 +275,7 @@ plan.when.game|mt|d21b858b|다음에 {0}을(를) 시작할 때 적용됩니다.
 plan.scope.game|mt|d76f166e|이 설정은 이 PC에서 이름이 {0}인 모든 게임이 함께 사용합니다.
 plan.scope.games-kept|mt|cf20d5e4|게임별 설정은 유지됩니다.
 plan.scope.games-reset|mt|4d3df4af|게임별 설정은 설치 프로그램의 권장값으로 돌아갑니다.
+plan.scope.shared|mt|0cf9995e|같은 설정을 사용하는 다른 프로그램에도 이 변경 사항이 적용됩니다.
 plan.dark-screen|mt|7cc9b278|Windows가 시작되는 동안 잠시 화면이 어두울 수 있습니다.
 plan.close-apps|mt|e5b8ccd6|Windows를 다시 시작하기 전에 다른 앱의 작업을 저장하세요.
 plan.cu-no-undo|mt|b2aae3bc|그래픽 코어 부분은 실행 취소할 수 없습니다. 되돌리려면 다른 설정을 선택하세요.

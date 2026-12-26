@@ -135,7 +135,7 @@ namespace AmdgpuWddmControl
 
             var drv = new CardPanel(Strings.T("home.driver.title"), width);
             drv.Add(Ui.Label(_drv != null ? _drv.RunningText : Strings.T("drv.running.unknown"), null, null, drv.Inner));
-            drv.Add(Ui.Dim(UpdateCheck.CardText(_upd, UpdateInstalled, UpdateCheck.Running), drv.Inner));
+            drv.Add(Ui.Dim(_inv.Owner.Notice ?? UpdateCheck.CardText(_upd, UpdateInstalled, UpdateCheck.Running), drv.Inner));
             drv.Add(Ui.Button(Strings.T("status.action.driver"), (s, e) => Navigate("driver")));
             p.Controls.Add(drv);
 
@@ -287,15 +287,17 @@ namespace AmdgpuWddmControl
             var upd = new CardPanel(Strings.T("driver.updates.title"), width);
             bool running = UpdateCheck.Running;
             var updInstalled = UpdateInstalled;
-            upd.Add(Ui.Label(UpdateCheck.CardText(_upd, updInstalled, running), null, null, upd.Inner));
+            // A driver of another program gets no update from here: the update would replace it (DriverOwner.cs).
+            string owner = _inv.Owner.Notice;
+            upd.Add(Ui.Label(owner ?? UpdateCheck.CardText(_upd, updInstalled, running), null, null, upd.Inner));
             // A driver update that is waiting for its start, or one that went back by itself (the start-confirm task).
             var txn = _smoke ? null : SelfUpdate.TransactionMessageHere();
             if (txn != null) upd.Add(Ui.Label(Strings.T(txn), null, txn == "upd.self.txn-pending" ? (Color?)null : Theme.Warn, upd.Inner));
             var check = Ui.Button(Strings.T("driver.updates.check"), (s, e) => StartUpdateCheck(true));
-            check.Enabled = !running;
+            check.Enabled = !running && owner == null;
             Mark("driver.update", check);
             var buttons = Ui.WrapRow(upd.Inner, check);
-            if (UpdateCheck.IsCandidateNewer(_upd, updInstalled) || (_upd != null && _upd.CandidateTag != null && updInstalled == null))
+            if (owner == null && (UpdateCheck.IsCandidateNewer(_upd, updInstalled) || (_upd != null && _upd.CandidateTag != null && updInstalled == null)))
             {
                 string tag = _upd.CandidateTag;
                 // Install update: only with a known installed release and the kept repair set that installs it.
