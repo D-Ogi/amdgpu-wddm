@@ -95,15 +95,25 @@
 #define E2E_MP0_C2PMSG_81               0x0091u
 
 #define E2E_MP1_C2PMSG_66               0x0282u /* MP1 base 1 (0x16400) */
+#define E2E_MP1_C2PMSG_82               0x0292u /* MP1 base 1 (0x16400) */
 #define E2E_MP1_C2PMSG_90               0x029Au
 
 #define E2E_NBIO_RCC_STRAP0             0x0015u /* NBIO base 2 (0x0D20) */
 
 #define E2E_SMU_MSG_PREPARE_MP1_UNLOAD  0x0Cu   /* SMU 13.0.4 PPSMC_MSG_PrepareMp1ForUnload */
+#define E2E_SMU_MSG_SET_DRIVER_DRAM_HI  0x0Du   /* SMU 13.0.4 PPSMC_MSG_SetDriverDramAddrHigh */
+#define E2E_SMU_MSG_SET_DRIVER_DRAM_LO  0x0Eu   /* SMU 13.0.4 PPSMC_MSG_SetDriverDramAddrLow */
+#define E2E_SMU_MSG_TRANSFER_SMU2DRAM   0x0Fu   /* SMU 13.0.4 PPSMC_MSG_TransferTableSmu2Dram */
 #define E2E_SMU_MSG_GFX_MODE2_RESET     0x11u   /* SMU 13.0.4 PPSMC_MSG_GfxDeviceDriverReset */
+#define E2E_SMU_MSG_SET_HARD_MIN_SOCCLK 0x13u   /* SMU 13.0.4 PPSMC_MSG_SetHardMinSocclkByFreq */
 #define E2E_SMU_MSG_ENABLE_GFX_IMU      0x16u   /* SMU 13.0.4 PPSMC_MSG_EnableGfxImu */
 #define E2E_SMU_MSG_ALLOW_GFXOFF        0x19u   /* SMU 13.0.4 PPSMC_MSG_AllowGfxOff */
 #define E2E_SMU_MSG_DISALLOW_GFXOFF     0x1Au   /* SMU 13.0.4 PPSMC_MSG_DisallowGfxOff */
+#define E2E_SMU_MSG_SET_SOFT_MAX_GFXCLK 0x1Bu   /* SMU 13.0.4 PPSMC_MSG_SetSoftMaxGfxClk */
+#define E2E_SMU_MSG_SET_HARD_MIN_GFXCLK 0x1Cu   /* SMU 13.0.4 PPSMC_MSG_SetHardMinGfxClk */
+#define E2E_SMU_MSG_SET_SOFT_MAX_SOCCLK 0x1Du   /* SMU 13.0.4 PPSMC_MSG_SetSoftMaxSocclkByFreq */
+#define E2E_SMU_MSG_SET_SOFT_MAX_FCLK   0x1Eu   /* SMU 13.0.4 PPSMC_MSG_SetSoftMaxFclkByFreq */
+#define E2E_SMU_MSG_SET_HARD_MIN_FCLK   0x23u   /* SMU 13.0.4 PPSMC_MSG_SetHardMinFclkByFreq */
 
 #define E2E_PSP_CMD_LOAD_TOC            0x20u
 
@@ -192,7 +202,9 @@ typedef struct _E2E_HOST {
     uint32_t                MesOpcodes[E2E_MAX_MES_LOG];
     uint32_t                MesLogCount;
     uint32_t                SmuMsgs[E2E_MAX_SMU_LOG];
+    uint32_t                SmuMsgArgs[E2E_MAX_SMU_LOG];
     uint32_t                SmuMsgCount;
+    uint64_t                SmuDriverDramAddr;
 
     int                     DeferWorks;
     E2E_PENDING_WORK        Works[16];
@@ -776,8 +788,32 @@ E2eWreg32(void *ctx, uint32_t dwordOff, uint32_t val, uint32_t accFlags)
         E2eProcessPspRing(h, val);
     }
     if (dwordOff == (h->Mp1Base1 + E2E_MP1_C2PMSG_66)) {
+        uint32_t arg0 = h->Regs[h->Mp1Base1 + E2E_MP1_C2PMSG_82];
         if (h->SmuMsgCount < E2E_MAX_SMU_LOG) {
-            h->SmuMsgs[h->SmuMsgCount++] = val;
+            h->SmuMsgs[h->SmuMsgCount] = val;
+            h->SmuMsgArgs[h->SmuMsgCount] = arg0;
+            h->SmuMsgCount++;
+        }
+        if (val == E2E_SMU_MSG_SET_DRIVER_DRAM_HI) {
+            h->SmuDriverDramAddr = (h->SmuDriverDramAddr & 0xFFFFFFFFULL) | ((uint64_t)arg0 << 32);
+        } else if (val == E2E_SMU_MSG_SET_DRIVER_DRAM_LO) {
+            h->SmuDriverDramAddr = (h->SmuDriverDramAddr & 0xFFFFFFFF00000000ULL) | (uint64_t)arg0;
+        } else if (val == E2E_SMU_MSG_TRANSFER_SMU2DRAM && arg0 == 4u) {
+            uint8_t *dst = E2eMcToCpu(h, h->SmuDriverDramAddr, 304u);
+            if (dst) {
+                memset(dst, 0, 304u);
+                Wr32Le(dst + 96u,  400u);
+                Wr32Le(dst + 100u, 800u);
+                Wr32Le(dst + 104u, 1200u);
+                Wr32Le(dst + 224u + 0u,  1875u); Wr32Le(dst + 224u + 4u,  3200u);
+                Wr32Le(dst + 240u + 0u,  1200u); Wr32Le(dst + 240u + 4u,  2400u);
+                Wr32Le(dst + 256u + 0u,  937u);  Wr32Le(dst + 256u + 4u,  1600u);
+                Wr32Le(dst + 272u + 0u,  400u);  Wr32Le(dst + 272u + 4u,  800u);
+                dst[290] = 3u;
+                dst[292] = 4u;
+                Wr32Le(dst + 296u, 800u);
+                Wr32Le(dst + 300u, 2700u);
+            }
         }
         h->Regs[h->Mp1Base1 + E2E_MP1_C2PMSG_90] = 1u;
     }
@@ -2556,6 +2592,92 @@ TestGfxOffHysteresisBurstAndLifecycle(void)
     free(h);
 }
 
+/* ---- Scenario 6: Wave 3d SMU AUTO DPM Unlock, Metrics Clocks & Async Sample Gate ---- */
+static void
+TestWave3dSmuUnlockMetricsAndAsyncSample(void)
+{
+    static BC250_IP_TABLE ipTable;
+    BC250_PHX_INV_HOST_INPUT invIn;
+    NagiPhxInventory inv;
+    E2E_HOST *h = (E2E_HOST *)calloc(1u, sizeof(E2E_HOST));
+    NagiPhxHostOps ops;
+    NagiPhxAdapter *adapter = NULL;
+    NagiPhxSmuDpmUnlockResult unlock;
+    BC250_PHX_SMU_CLOCK_STATS stats;
+    NagiPhxSmuMetrics m1, m2, m3;
+    uint32_t smuMark;
+    uint32_t i;
+
+    CHECK(h != NULL);
+    if (!h) {
+        return;
+    }
+
+    BuildPhoenixV4IpTable(&ipTable, 0u);
+    CHECK(Bc250IpTableCheck(&ipTable) == BC250_IP_GOOD);
+    FillLegionGoInvInput(&invIn, 0x0000000400000000ULL, 0x000000F500000000ULL);
+    CHECK(Bc250PhxInvBuildFromIpTable(&ipTable, &invIn, &inv) == BC250_PHX_INV_OK);
+    InitE2eHost(h, &ops, &inv, 20u, 0u, 0x00000242u);
+
+    CHECK(nagi_phx_adapter_create(&inv, &ops, &adapter) == NAGI_PHX_OK && adapter != NULL);
+    CHECK(nagi_phx_order_start(adapter) == NAGI_PHX_OK);
+
+    /* 1. End-to-end Legion Go AUTO DPM unlock (FCLK 400..1875, GFX 800..2700, SOC 400..1200). */
+    smuMark = h->SmuMsgCount;
+    memset(&unlock, 0, sizeof(unlock));
+    CHECK(nagi_phx_smu_unlock_auto_dpm(adapter, &unlock) == NAGI_PHX_OK);
+    CHECK(unlock.unlocked_mask == (NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK |
+                                   NAGI_PHX_SMU_DPM_UNLOCK_FCLK |
+                                   NAGI_PHX_SMU_DPM_UNLOCK_SOCCLK));
+    CHECK(unlock.fclk_min_mhz == 400u && unlock.fclk_max_mhz == 1875u &&
+          unlock.gfxclk_min_mhz == 800u && unlock.gfxclk_max_mhz == 2700u &&
+          unlock.socclk_min_mhz == 400u && unlock.socclk_max_mhz == 1200u &&
+          unlock.first_error == 0);
+    {
+        int sawFclkMin = 0, sawFclkMax = 0, sawGfxMax = 0;
+        for (i = smuMark; i < h->SmuMsgCount; i++) {
+            if (h->SmuMsgs[i] == E2E_SMU_MSG_SET_HARD_MIN_FCLK && h->SmuMsgArgs[i] == 400u) sawFclkMin = 1;
+            if (h->SmuMsgs[i] == E2E_SMU_MSG_SET_SOFT_MAX_FCLK && h->SmuMsgArgs[i] == 1875u) sawFclkMax = 1;
+            if (h->SmuMsgs[i] == E2E_SMU_MSG_SET_SOFT_MAX_GFXCLK && h->SmuMsgArgs[i] == 2700u) sawGfxMax = 1;
+        }
+        CHECK(sawFclkMin && sawFclkMax && sawGfxMax);
+    }
+
+    /* 2. Full SMU metrics clock stats (avg_gfxclk, avg_fclk, memclk, socclk last/peak/min). */
+    Bc250PhxSmuClockStatsInit(&stats);
+    memset(&m1, 0, sizeof(m1));
+    m1.avg_gfxclk_mhz = 1100u; m1.avg_fclk_mhz = 937u; m1.memclk_mhz = 1600u; m1.socclk_mhz = 600u;
+    memset(&m2, 0, sizeof(m2));
+    m2.avg_gfxclk_mhz = 2599u; m2.avg_fclk_mhz = 1875u; m2.memclk_mhz = 3200u; m2.socclk_mhz = 1200u;
+    memset(&m3, 0, sizeof(m3));
+    m3.avg_gfxclk_mhz = 1800u; m3.avg_fclk_mhz = 0u; m3.memclk_mhz = 2400u; m3.socclk_mhz = 800u;
+
+    Bc250PhxSmuClockStatsRecord(&stats, &m1);
+    Bc250PhxSmuClockStatsRecord(&stats, &m2);
+    Bc250PhxSmuClockStatsRecord(&stats, &m3);
+    CHECK(stats.LastAvgGfxclkMhz == 1800u && stats.PeakAvgGfxclkMhz == 2599u && stats.MinAvgGfxclkMhz == 1100u);
+    CHECK(stats.LastAvgFclkMhz == 1875u && stats.PeakAvgFclkMhz == 1875u && stats.MinAvgFclkMhz == 937u);
+    CHECK(stats.LastMemclkMhz == 2400u && stats.PeakMemclkMhz == 3200u && stats.MinMemclkMhz == 1600u);
+    CHECK(stats.LastSocclkMhz == 800u && stats.PeakSocclkMhz == 1200u && stats.MinSocclkMhz == 600u);
+
+    /* 3. Non-blocking async SMU sample interval gate (2.0 s). */
+    CHECK(Bc250PhxSmuSampleDue(1000000ULL, 0ULL) == 1);
+    CHECK(Bc250PhxSmuSampleDue(1000000ULL, 1000000ULL) == 0);
+    CHECK(Bc250PhxSmuSampleDue(20999999ULL, 1000000ULL) == 0);
+    CHECK(Bc250PhxSmuSampleDue(21000000ULL, 1000000ULL) == 1);
+    CHECK(Bc250PhxSmuSampleDue(500000ULL, 1000000ULL) == 0);
+
+    CHECK(nagi_phx_order_stop(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_confirm_gpu_halt(adapter) == NAGI_PHX_OK);
+    nagi_phx_adapter_destroy(adapter);
+    CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
+          h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
+          h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
+          h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
+          h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
+    free(h);
+}
+
 int
 main(void)
 {
@@ -2564,6 +2686,7 @@ main(void)
     TestTwoConcurrentPhoenixAdapters();
     TestHibernateS4ZeroMmioFence();
     TestGfxOffHysteresisBurstAndLifecycle();
+    TestWave3dSmuUnlockMetricsAndAsyncSample();
 
     printf("phoenix_e2e_integration_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

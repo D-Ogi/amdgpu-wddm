@@ -657,6 +657,22 @@ typedef struct NagiPhxSmuMetrics {
     uint32_t metrics_counter;
 } NagiPhxSmuMetrics;
 
+/* SMU 13.0.4 AUTO DPM frequency range unlock result (PASSIVE_LEVEL). */
+#define NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK (1u << 0)
+#define NAGI_PHX_SMU_DPM_UNLOCK_FCLK   (1u << 1)
+#define NAGI_PHX_SMU_DPM_UNLOCK_SOCCLK (1u << 2)
+
+typedef struct NagiPhxSmuDpmUnlockResult {
+    uint32_t unlocked_mask;
+    uint32_t gfxclk_min_mhz;
+    uint32_t gfxclk_max_mhz;
+    uint32_t fclk_min_mhz;
+    uint32_t fclk_max_mhz;
+    uint32_t socclk_min_mhz;
+    uint32_t socclk_max_mhz;
+    int      first_error;
+} NagiPhxSmuDpmUnlockResult;
+
 /* ---- 5. Graphics Core & Queue Owner (GC 11.0.1, SDMA 6.0.1, MES 11.0, IH 6.0) ---- */
 int    nagi_phx_gfx_get_config(const NagiPhxAdapter *adapter, NagiPhxGfxConfig *out_cfg);
 int    nagi_phx_gfx_get_fw_features(const NagiPhxAdapter *adapter,
@@ -667,6 +683,7 @@ int    nagi_phx_smu_read_clocks(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_clocks_fast(NagiPhxAdapter *adapter, NagiPhxSmuClocks *out);
 int    nagi_phx_smu_read_dpm_clocks(NagiPhxAdapter *adapter, NagiPhxSmuDpmClocks *out);
 int    nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out);
+int    nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockResult *out);
 int    nagi_phx_smu_set_workload_3d(NagiPhxAdapter *adapter, bool enable);
 int    nagi_phx_gfx_set_power_state(NagiPhxAdapter *adapter, NagiPhxGfxPowerState state);
 int    nagi_phx_gfx_check_readable(const NagiPhxAdapter *adapter);

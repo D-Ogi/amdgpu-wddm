@@ -2143,6 +2143,7 @@ static void PhoenixRecordSmuMetricsSample(_Inout_ PHOENIX_KMD_STATE *State,
             State->SmuMinInfraGfxMaxMhz = (ULONG)M->infra_gfx_max_freq_mhz;
         }
     }
+    Bc250PhxSmuClockStatsRecord(&State->SmuClockStats, M);
 }
 
 static void PhoenixRecordSmuClockSample(_Inout_ PHOENIX_KMD_STATE *State,
@@ -2184,81 +2185,41 @@ static void PhoenixRecordSmuClockSample(_Inout_ PHOENIX_KMD_STATE *State,
     }
 }
 
-/* PASSIVE-level throttled SMU 13.0.4 live clock sampler (<= 1 sample per 2 seconds during
- * active submissions using the 2-RPC fast clock query, or forced once at stop after rundown
- * has drained all concurrent samplers and before nagi_phx_order_stop). Never runs at
- * DISPATCH/DIRQL and never blocks concurrent callers. */
-void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN Force)
+/* Execute one SMU clock + metrics sample under caller-held SmuSampleRundown (or Force at stop). */
+static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN CheckInterval)
 {
-    const ULONGLONG intervalTicks = 20000000ULL; /* 2.0 s in 100 ns interrupt-time ticks */
     NagiPhxAdapter *adapter;
     NagiPhxSmuClocks clk;
     NagiPhxSmuMetrics metrics;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || State == NULL) {
-        return;
-    }
-
-    if (Force) {
-        PHOENIX_KMD_PHASE phase = PhoenixGetPhase(State);
-        adapter = State->Adapter;
-        if (adapter == NULL ||
-            (phase != PHOENIX_PHASE_STARTED && phase != PHOENIX_PHASE_STOPPING))
-        {
+    if (CheckInterval) {
+        if (PhoenixGetPhase(State) != PHOENIX_PHASE_STARTED || !State->LiveWddmActive) {
             return;
         }
-        RtlZeroMemory(&clk, sizeof(clk));
-        if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
-            PhoenixRecordSmuClockSample(State, &clk, FALSE);
+    } else {
+        PHOENIX_KMD_PHASE phase = PhoenixGetPhase(State);
+        if (phase != PHOENIX_PHASE_STARTED && phase != PHOENIX_PHASE_STOPPING) {
+            return;
         }
-        if (State->SmuTableReady) {
-            RtlZeroMemory(&metrics, sizeof(metrics));
-            if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
-                PhoenixRecordSmuMetricsSample(State, &metrics);
-            }
-        }
-        (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
-        return;
-    }
-
-    if (!ExAcquireRundownProtection(&State->SmuSampleRundown)) {
-        return;
-    }
-
-    if (PhoenixGetPhase(State) != PHOENIX_PHASE_STARTED || !State->LiveWddmActive) {
-        ExReleaseRundownProtection(&State->SmuSampleRundown);
-        return;
     }
     adapter = State->Adapter;
     if (adapter == NULL) {
-        ExReleaseRundownProtection(&State->SmuSampleRundown);
         return;
     }
 
-    {
+    if (CheckInterval) {
         ULONGLONG nowTicks = KeQueryInterruptTime();
         LONGLONG prevTicks = InterlockedCompareExchange64(&State->SmuLastSampleTicks, 0LL, 0LL);
-        if (prevTicks != 0LL &&
-            (nowTicks <= (ULONGLONG)prevTicks || (nowTicks - (ULONGLONG)prevTicks) < intervalTicks))
-        {
-            ExReleaseRundownProtection(&State->SmuSampleRundown);
+        if (!Bc250PhxSmuSampleDue(nowTicks, (prevTicks > 0LL) ? (ULONGLONG)prevTicks : 0ULL)) {
             return;
         }
-    }
-
-    if (InterlockedCompareExchange(&State->SmuSamplingActive, 1L, 0L) != 0L) {
-        ExReleaseRundownProtection(&State->SmuSampleRundown);
-        return;
-    }
-
-    {
-        ULONGLONG nowTicks = KeQueryInterruptTime();
-        LONGLONG prevTicks = InterlockedCompareExchange64(&State->SmuLastSampleTicks, 0LL, 0LL);
-        if (prevTicks != 0LL &&
-            (nowTicks <= (ULONGLONG)prevTicks || (nowTicks - (ULONGLONG)prevTicks) < intervalTicks))
-        {
+        if (InterlockedCompareExchange(&State->SmuSamplingActive, 1L, 0L) != 0L) {
+            return;
+        }
+        nowTicks = KeQueryInterruptTime();
+        prevTicks = InterlockedCompareExchange64(&State->SmuLastSampleTicks, 0LL, 0LL);
+        if (!Bc250PhxSmuSampleDue(nowTicks, (prevTicks > 0LL) ? (ULONGLONG)prevTicks : 0ULL)) {
             (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
-            ExReleaseRundownProtection(&State->SmuSampleRundown);
             return;
         }
     }
@@ -2274,7 +2235,87 @@ void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEA
         }
     }
     (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
-    (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
+    if (CheckInterval) {
+        (void)InterlockedExchange(&State->SmuSamplingActive, 0L);
+    }
+}
+
+static IO_WORKITEM_ROUTINE PhoenixKmdSmuSampleWorkRoutine;
+
+static void
+PhoenixKmdSmuSampleWorkRoutine(_In_ PDEVICE_OBJECT DeviceObject,
+                               _In_opt_ PVOID Context)
+{
+    PHOENIX_KMD_STATE *state;
+
+    UNREFERENCED_PARAMETER(DeviceObject);
+    state = (PHOENIX_KMD_STATE *)Context;
+    if (state == NULL) {
+        return;
+    }
+    PhoenixKmdSampleSmuClocksRun(state, TRUE);
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
+    ExReleaseRundownProtection(&state->SmuSampleRundown);
+}
+
+/* Lock-free, non-blocking SMU sample scheduler called from PhoenixWddmSubmitUmd so
+ * synchronous SMU mailbox RPCs never stall the VidSch submit worker thread. */
+void PhoenixKmdQueueSmuSampleAsync(_Inout_ PHOENIX_KMD_STATE *State)
+{
+    ULONGLONG nowTicks;
+    LONGLONG prevTicks;
+
+    if (State == NULL ||
+        State->SmuSampleWorkItem == NULL ||
+        !State->LiveWddmActive ||
+        PhoenixGetPhase(State) != PHOENIX_PHASE_STARTED)
+    {
+        return;
+    }
+    nowTicks = KeQueryInterruptTime();
+    prevTicks = InterlockedCompareExchange64(&State->SmuLastSampleTicks, 0LL, 0LL);
+    if (!Bc250PhxSmuSampleDue(nowTicks, (prevTicks > 0LL) ? (ULONGLONG)prevTicks : 0ULL)) {
+        return;
+    }
+    if (!ExAcquireRundownProtection(&State->SmuSampleRundown)) {
+        return;
+    }
+    if (!State->LiveWddmActive ||
+        PhoenixGetPhase(State) != PHOENIX_PHASE_STARTED ||
+        State->Adapter == NULL)
+    {
+        ExReleaseRundownProtection(&State->SmuSampleRundown);
+        return;
+    }
+    if (InterlockedCompareExchange(&State->SmuSampleWorkQueued, 1L, 0L) != 0L) {
+        ExReleaseRundownProtection(&State->SmuSampleRundown);
+        return;
+    }
+    /* Rundown ref transfers to PhoenixKmdSmuSampleWorkRoutine. */
+    IoQueueWorkItem(State->SmuSampleWorkItem,
+                    PhoenixKmdSmuSampleWorkRoutine,
+                    DelayedWorkQueue,
+                    State);
+}
+
+/* PASSIVE-level throttled SMU 13.0.4 live clock sampler (<= 1 sample per 2 seconds,
+ * or forced once at stop after rundown has drained all concurrent samplers and before
+ * nagi_phx_order_stop). Never runs at DISPATCH/DIRQL and never blocks concurrent callers. */
+void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN Force)
+{
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || State == NULL) {
+        return;
+    }
+
+    if (Force) {
+        PhoenixKmdSampleSmuClocksRun(State, FALSE);
+        return;
+    }
+
+    if (!ExAcquireRundownProtection(&State->SmuSampleRundown)) {
+        return;
+    }
+    PhoenixKmdSampleSmuClocksRun(State, TRUE);
     ExReleaseRundownProtection(&State->SmuSampleRundown);
 }
 
@@ -2568,15 +2609,23 @@ static NTSTATUS PhoenixFinishLiveWddmStart(_Inout_ BC250_DEVICE *Device,
         (unsigned long)State->SmuioSeg1Dw,
         &Device->ClockTsc);
 
-    /* 8b. Request FULLSCREEN3D SMU workload profile if supported (fail-soft: SMU 13.0.4 returns -95). */
-    {
+    /* 8b. Request FULLSCREEN3D SMU workload profile only if supported (SMU 13.0.4 returns -95). */
+    if (!State->SmuWorkload3dUnsupported) {
         int wlRc = nagi_phx_smu_set_workload_3d(State->Adapter, true);
-        State->SmuWorkload3dActive = (wlRc == NAGI_PHX_OK) ? TRUE : FALSE;
-        GuardLog("phx: smu workload_3d enable rc=%d active=%u",
-                 wlRc, State->SmuWorkload3dActive ? 1u : 0u);
+        if (wlRc == NAGI_PHX_OK) {
+            State->SmuWorkload3dActive = TRUE;
+            GuardLog("phx: smu workload_3d enabled");
+        } else if (wlRc == NAGI_PHX_ERR_NOTSUPP) {
+            State->SmuWorkload3dActive = FALSE;
+            State->SmuWorkload3dUnsupported = TRUE;
+        } else {
+            State->SmuWorkload3dActive = FALSE;
+            GuardLog("phx: smu workload_3d enable rc=%d", wlRc);
+        }
     }
 
     /* 9. Open SMU sampler rundown and publish LiveWddmActive only after every invariant is ready. */
+    (void)InterlockedExchange(&State->SmuSampleWorkQueued, 0L);
     ExReInitializeRundownProtection(&State->SmuSampleRundown);
     State->SmuSampleRundownActive = TRUE;
     KeMemoryBarrier();
@@ -2636,6 +2685,11 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     ExInitializeRundownProtection(&state->SmuSampleRundown);
     ExRundownCompleted(&state->SmuSampleRundown);
     state->SmuSampleRundownActive = FALSE;
+    state->SmuSampleWorkItem = (Device->PhysicalDeviceObject != NULL)
+                                   ? IoAllocateWorkItem(Device->PhysicalDeviceObject)
+                                   : NULL;
+    state->SmuSampleWorkQueued = 0L;
+    Bc250PhxSmuClockStatsInit(&state->SmuClockStats);
     state->HwProgrammed = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->StablePowerActive = 0L;
@@ -2716,10 +2770,12 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
+    state->SmuWorkload3dUnsupported = FALSE;
     state->SmuTableReady = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
     (void)InterlockedExchange64(&state->SmuLastSampleTicks, 0LL);
     (void)InterlockedExchange(&state->SmuSamplingActive, 0L);
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     state->SmuSampleCount = 0u;
     state->SmuBootGfxclkMhz = 0u;
     state->SmuBootFclkMhz = 0u;
@@ -2742,6 +2798,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     state->SmuPeakGfxActivityCenti = 0u;
     state->SmuLastInfraGfxMaxMhz = 0u;
     state->SmuMinInfraGfxMaxMhz = 0u;
+    Bc250PhxSmuClockStatsInit(&state->SmuClockStats);
     state->AdapterId = 0ULL;
     state->SmuioSeg1Dw = 0u;
     state->FlushInvEng = 0u;
@@ -2879,6 +2936,17 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         }
         if (dpmRc == NAGI_PHX_OK || metRc == NAGI_PHX_OK) {
             state->SmuTableReady = TRUE;
+        }
+        if (dpmRc == NAGI_PHX_OK) {
+            NagiPhxSmuDpmUnlockResult unlock;
+            int unlockRc;
+            RtlZeroMemory(&unlock, sizeof(unlock));
+            unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
+            GuardLog("phx: smu auto dpm unlock rc=%d mask=0x%X err=%d fclk=%u..%u gfx=%u..%u soc=%u..%u MHz",
+                     unlockRc, unlock.unlocked_mask, unlock.first_error,
+                     unlock.fclk_min_mhz, unlock.fclk_max_mhz,
+                     unlock.gfxclk_min_mhz, unlock.gfxclk_max_mhz,
+                     unlock.socclk_min_mhz, unlock.socclk_max_mhz);
         }
         GuardLog("phx: smu metrics boot rc=%d throt=0x%X sock=%u apu=%u mW",
                  metRc,
@@ -3038,6 +3106,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     GuardLog("phx: gfxoff hysteresis acq=%u fast=%u rel=%u rearm=%u",
@@ -3074,6 +3143,11 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
                  state->SmuLastInfraGfxMaxMhz,
                  state->SmuPeakGfxActivityCenti / 100u,
                  state->SmuPeakGfxActivityCenti % 100u);
+        GuardLog("phx: smu clocks avg_gfx=%u/%u avg_fclk=%u/%u mem=%u/%u soc=%u/%u MHz (last/pk)",
+                 state->SmuClockStats.LastAvgGfxclkMhz, state->SmuClockStats.PeakAvgGfxclkMhz,
+                 state->SmuClockStats.LastAvgFclkMhz, state->SmuClockStats.PeakAvgFclkMhz,
+                 state->SmuClockStats.LastMemclkMhz, state->SmuClockStats.PeakMemclkMhz,
+                 state->SmuClockStats.LastSocclkMhz, state->SmuClockStats.PeakSocclkMhz);
         if (state->SmuWorkload3dActive) {
             (void)nagi_phx_smu_set_workload_3d(state->Adapter, false);
             state->SmuWorkload3dActive = FALSE;
@@ -3241,6 +3315,10 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
     PhoenixGfxOffHysteresisFree(state);
+    if (state->SmuSampleWorkItem != NULL) {
+        IoFreeWorkItem(state->SmuSampleWorkItem);
+        state->SmuSampleWorkItem = NULL;
+    }
     Device->PhoenixKmd = NULL;
     ExFreePoolWithTag(state, PHOENIX_KMD_TAG);
 }
@@ -3637,6 +3715,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->FlushInvEngAllocated) {
@@ -3769,11 +3848,36 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         }
     }
 
+    /* Unlock SMU 13.0.4 AUTO DPM frequency ranges (FCLK/GFXCLK/SOCCLK) after TDR restart
+     * before enabling runtime GFXOFF or LiveWddmActive (fail-soft). */
     {
-        int wlRc = nagi_phx_smu_set_workload_3d(state->Adapter, true);
-        state->SmuWorkload3dActive = (wlRc == NAGI_PHX_OK) ? TRUE : FALSE;
+        NagiPhxSmuDpmUnlockResult unlock;
+        int unlockRc;
+        RtlZeroMemory(&unlock, sizeof(unlock));
+        unlockRc = nagi_phx_smu_unlock_auto_dpm(state->Adapter, &unlock);
+        if (unlockRc == NAGI_PHX_OK) {
+            state->SmuTableReady = TRUE;
+        }
+        GuardLog("phx: smu auto dpm unlock rc=%d mask=0x%X err=%d fclk=%u..%u gfx=%u..%u soc=%u..%u MHz",
+                 unlockRc, unlock.unlocked_mask, unlock.first_error,
+                 unlock.fclk_min_mhz, unlock.fclk_max_mhz,
+                 unlock.gfxclk_min_mhz, unlock.gfxclk_max_mhz,
+                 unlock.socclk_min_mhz, unlock.socclk_max_mhz);
     }
 
+    if (!state->SmuWorkload3dUnsupported) {
+        int wlRc = nagi_phx_smu_set_workload_3d(state->Adapter, true);
+        if (wlRc == NAGI_PHX_OK) {
+            state->SmuWorkload3dActive = TRUE;
+        } else if (wlRc == NAGI_PHX_ERR_NOTSUPP) {
+            state->SmuWorkload3dActive = FALSE;
+            state->SmuWorkload3dUnsupported = TRUE;
+        } else {
+            state->SmuWorkload3dActive = FALSE;
+        }
+    }
+
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     ExReInitializeRundownProtection(&state->SmuSampleRundown);
     state->SmuSampleRundownActive = TRUE;
 
@@ -3821,6 +3925,7 @@ fail:
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->SmuSampleWorkQueued, 0L);
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->FlushInvEngAllocated) {

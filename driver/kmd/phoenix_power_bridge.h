@@ -1623,6 +1623,100 @@ Bc250PhxGfxOffHystFinishClose(BC250_PHX_GFXOFF_HYST *Hyst, uint32_t *OutWasHeld)
     Hyst->Closing = 1u;
 }
 
+/* ---- SMU Metrics Extended Clock Telemetry & Async Sample Gate -------------- */
+
+#define BC250_PHX_SMU_SAMPLE_INTERVAL_100NS 20000000ULL /* 2.0 s */
+
+typedef struct _BC250_PHX_SMU_CLOCK_STATS {
+    uint32_t LastAvgGfxclkMhz;
+    uint32_t PeakAvgGfxclkMhz;
+    uint32_t MinAvgGfxclkMhz;
+    uint32_t LastAvgFclkMhz;
+    uint32_t PeakAvgFclkMhz;
+    uint32_t MinAvgFclkMhz;
+    uint32_t LastMemclkMhz;
+    uint32_t PeakMemclkMhz;
+    uint32_t MinMemclkMhz;
+    uint32_t LastSocclkMhz;
+    uint32_t PeakSocclkMhz;
+    uint32_t MinSocclkMhz;
+} BC250_PHX_SMU_CLOCK_STATS;
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxSmuClockStatsInit(BC250_PHX_SMU_CLOCK_STATS *Stats)
+{
+    if (Stats == 0) {
+        return;
+    }
+    Stats->LastAvgGfxclkMhz = 0u;
+    Stats->PeakAvgGfxclkMhz = 0u;
+    Stats->MinAvgGfxclkMhz = 0u;
+    Stats->LastAvgFclkMhz = 0u;
+    Stats->PeakAvgFclkMhz = 0u;
+    Stats->MinAvgFclkMhz = 0u;
+    Stats->LastMemclkMhz = 0u;
+    Stats->PeakMemclkMhz = 0u;
+    Stats->MinMemclkMhz = 0u;
+    Stats->LastSocclkMhz = 0u;
+    Stats->PeakSocclkMhz = 0u;
+    Stats->MinSocclkMhz = 0u;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxSmuClockStatsUpdateOne(uint32_t Sample,
+                               uint32_t *Last,
+                               uint32_t *Peak,
+                               uint32_t *Min)
+{
+    if (Sample == 0u) {
+        return;
+    }
+    *Last = Sample;
+    if (Sample > *Peak) {
+        *Peak = Sample;
+    }
+    if (*Min == 0u || Sample < *Min) {
+        *Min = Sample;
+    }
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxSmuClockStatsRecord(BC250_PHX_SMU_CLOCK_STATS *Stats,
+                            const NagiPhxSmuMetrics *Metrics)
+{
+    if (Stats == 0 || Metrics == 0) {
+        return;
+    }
+    Bc250PhxSmuClockStatsUpdateOne((uint32_t)Metrics->avg_gfxclk_mhz,
+                                   &Stats->LastAvgGfxclkMhz,
+                                   &Stats->PeakAvgGfxclkMhz,
+                                   &Stats->MinAvgGfxclkMhz);
+    Bc250PhxSmuClockStatsUpdateOne((uint32_t)Metrics->avg_fclk_mhz,
+                                   &Stats->LastAvgFclkMhz,
+                                   &Stats->PeakAvgFclkMhz,
+                                   &Stats->MinAvgFclkMhz);
+    Bc250PhxSmuClockStatsUpdateOne((uint32_t)Metrics->memclk_mhz,
+                                   &Stats->LastMemclkMhz,
+                                   &Stats->PeakMemclkMhz,
+                                   &Stats->MinMemclkMhz);
+    Bc250PhxSmuClockStatsUpdateOne((uint32_t)Metrics->socclk_mhz,
+                                   &Stats->LastSocclkMhz,
+                                   &Stats->PeakSocclkMhz,
+                                   &Stats->MinSocclkMhz);
+}
+
+BC250_PHX_POWER_INLINE int
+Bc250PhxSmuSampleDue(uint64_t Now100ns, uint64_t LastSample100ns)
+{
+    if (LastSample100ns == 0ULL) {
+        return 1;
+    }
+    if (Now100ns <= LastSample100ns) {
+        return 0;
+    }
+    return ((Now100ns - LastSample100ns) >= BC250_PHX_SMU_SAMPLE_INTERVAL_100NS) ? 1 : 0;
+}
+
 #if defined(__cplusplus)
 }
 #endif

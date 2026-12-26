@@ -3902,8 +3902,8 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
         KeSetEvent(nodeRetireEvent, IO_NO_INCREMENT, FALSE);
         PhoenixPagingSignalVmid(pg);
     }
-    /* Throttled (<= once per 2 s) PASSIVE-level SMU live clock telemetry strictly outside locks. */
-    PhoenixKmdSampleSmuClocksThrottled(state, FALSE);
+    /* Schedule throttled (<= once per 2 s) async SMU telemetry off the VidSch submit thread. */
+    PhoenixKmdQueueSmuSampleAsync(state);
     return STATUS_SUCCESS;
 }
 

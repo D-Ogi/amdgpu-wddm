@@ -1931,6 +1931,177 @@ int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
     return NAGI_PHX_OK;
 }
 
+/* Unlock SMU 13.0.4 AUTO DPM frequency ranges (GFXCLK, FCLK, SOCCLK) using strictly
+ * the hardware-reported min/max bounds read from TABLE_DPMCLOCKS, matching Linux v7.3
+ * smu_v13_0_4_set_performance_level(AMD_DPM_FORCED_LEVEL_AUTO) via the imported MIT
+ * smu_v13_0_4_message_map (PASSIVE_LEVEL, fail-soft per domain). */
+static int smu_unlock_domain_range(NagiPhxAdapter *adapter,
+                                   enum smu_message_type msg_min,
+                                   enum smu_message_type msg_max,
+                                   uint32_t min_mhz,
+                                   uint32_t max_mhz,
+                                   uint32_t before_traps,
+                                   uint32_t *unlocked_mask,
+                                   uint32_t domain_bit,
+                                   int *first_error)
+{
+    int rc;
+
+    if (min_mhz == 0u || max_mhz == 0u || max_mhz < min_mhz) {
+        return NAGI_PHX_OK;
+    }
+    rc = smu_cmn_send_smc_msg_with_param(&adapter->smu, msg_min, min_mhz, NULL);
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    if (rc != 0) {
+        if (*first_error == 0) {
+            *first_error = rc;
+        }
+        return NAGI_PHX_OK;
+    }
+    rc = smu_cmn_send_smc_msg_with_param(&adapter->smu, msg_max, max_mhz, NULL);
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    if (rc != 0) {
+        if (*first_error == 0) {
+            *first_error = rc;
+        }
+        return NAGI_PHX_OK;
+    }
+    *unlocked_mask |= domain_bit;
+    return NAGI_PHX_OK;
+}
+
+int nagi_phx_smu_unlock_auto_dpm(NagiPhxAdapter *adapter, NagiPhxSmuDpmUnlockResult *out)
+{
+    NagiPhxSmuDpmClocks dpm;
+    NagiPhxSmuDpmUnlockResult res;
+    uint32_t before_traps;
+    uint32_t i;
+    int rc;
+
+    if (out) {
+        memset(out, 0, sizeof(*out));
+    }
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return NAGI_PHX_ERR_INVALID;
+    }
+    rc = nagi_phx_require_irql(adapter, "nagi_phx_smu_unlock_auto_dpm", NAGI_PHX_IRQL_PASSIVE);
+    if (rc != NAGI_PHX_OK) {
+        return rc;
+    }
+
+    memset(&dpm, 0, sizeof(dpm));
+    memset(&res, 0, sizeof(res));
+    rc = nagi_phx_smu_read_dpm_clocks(adapter, &dpm);
+    if (rc != NAGI_PHX_OK) {
+        res.first_error = rc;
+        if (out) {
+            *out = res;
+        }
+        return rc;
+    }
+
+    if (dpm.min_gfxclk_mhz > 0u && dpm.max_gfxclk_mhz >= dpm.min_gfxclk_mhz) {
+        res.gfxclk_min_mhz = dpm.min_gfxclk_mhz;
+        res.gfxclk_max_mhz = dpm.max_gfxclk_mhz;
+    }
+    for (i = 0u; i < dpm.num_df_pstates && i < NAGI_PHX_SMU_MAX_DF_PSTATES; i++) {
+        uint32_t f = dpm.fclk_mhz[i];
+        if (f == 0u) {
+            continue;
+        }
+        if (res.fclk_min_mhz == 0u || f < res.fclk_min_mhz) {
+            res.fclk_min_mhz = f;
+        }
+        if (f > res.fclk_max_mhz) {
+            res.fclk_max_mhz = f;
+        }
+    }
+    if (dpm.socclk_min_mhz > 0u && dpm.socclk_max_mhz >= dpm.socclk_min_mhz) {
+        res.socclk_min_mhz = dpm.socclk_min_mhz;
+        res.socclk_max_mhz = dpm.socclk_max_mhz;
+    }
+
+    gfxoff_lock(adapter);
+    if (!adapter->started || nagi_phx_hw_access_lost(adapter) || nagi_phx_forward_op_blocked(adapter)) {
+        gfxoff_unlock(adapter);
+        res.first_error = NAGI_PHX_ERR_NOT_READY;
+        if (out) {
+            *out = res;
+        }
+        return NAGI_PHX_ERR_NOT_READY;
+    }
+    rc = nagi_phx_scope_enter(adapter);
+    if (rc != NAGI_PHX_OK) {
+        gfxoff_unlock(adapter);
+        res.first_error = rc;
+        if (out) {
+            *out = res;
+        }
+        return rc;
+    }
+
+    before_traps = __atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE);
+
+    /* Linux smu_v13_0_4_set_performance_level(AUTO) order: SCLK -> FCLK -> SOCCLK. */
+    rc = smu_unlock_domain_range(adapter,
+                                 SMU_MSG_SetHardMinGfxClk,
+                                 SMU_MSG_SetSoftMaxGfxClk,
+                                 res.gfxclk_min_mhz,
+                                 res.gfxclk_max_mhz,
+                                 before_traps,
+                                 &res.unlocked_mask,
+                                 NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK,
+                                 &res.first_error);
+    if (rc == NAGI_PHX_OK) {
+        rc = smu_unlock_domain_range(adapter,
+                                     SMU_MSG_SetHardMinFclkByFreq,
+                                     SMU_MSG_SetSoftMaxFclkByFreq,
+                                     res.fclk_min_mhz,
+                                     res.fclk_max_mhz,
+                                     before_traps,
+                                     &res.unlocked_mask,
+                                     NAGI_PHX_SMU_DPM_UNLOCK_FCLK,
+                                     &res.first_error);
+    }
+    if (rc == NAGI_PHX_OK) {
+        rc = smu_unlock_domain_range(adapter,
+                                     SMU_MSG_SetHardMinSocclkByFreq,
+                                     SMU_MSG_SetSoftMaxSocclkByFreq,
+                                     res.socclk_min_mhz,
+                                     res.socclk_max_mhz,
+                                     before_traps,
+                                     &res.unlocked_mask,
+                                     NAGI_PHX_SMU_DPM_UNLOCK_SOCCLK,
+                                     &res.first_error);
+    }
+
+    nagi_phx_scope_leave(adapter);
+    gfxoff_unlock(adapter);
+
+    if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
+        __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        rc = nagi_phx_first_or_last_error(adapter);
+        res.first_error = rc;
+        if (out) {
+            *out = res;
+        }
+        return rc;
+    }
+    if (out) {
+        *out = res;
+    }
+    if (res.unlocked_mask != 0u) {
+        return NAGI_PHX_OK;
+    }
+    return (res.first_error != 0) ? res.first_error : NAGI_PHX_ERR_NOTSUPP;
+}
+
 /* Request or clear the FULLSCREEN3D SMU workload profile via the imported Linux v7.3
  * ppt_funcs->set_power_profile_mode hook (PASSIVE_LEVEL, strictly fail-soft).
  * SMU 13.0.4 (Phoenix APU) does not define set_power_profile_mode or SMU_MSG_SetWorkloadMask

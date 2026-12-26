@@ -119,9 +119,12 @@ typedef struct _PHOENIX_KMD_STATE {
     BOOLEAN TdrResetPendingRestart;
     BOOLEAN RuntimeGfxOffAllowed;
     BOOLEAN SmuWorkload3dActive;
+    BOOLEAN SmuWorkload3dUnsupported;
     BOOLEAN SmuTableReady;
     BOOLEAN SmuSampleRundownActive;
     EX_RUNDOWN_REF SmuSampleRundown;
+    PIO_WORKITEM SmuSampleWorkItem;
+    volatile LONG SmuSampleWorkQueued;
     volatile LONG StablePowerActive;
     volatile LONG64 SmuLastSampleTicks;
     volatile LONG SmuSamplingActive;
@@ -147,6 +150,7 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG SmuPeakGfxActivityCenti;
     ULONG SmuLastInfraGfxMaxMhz;
     ULONG SmuMinInfraGfxMaxMhz;
+    BC250_PHX_SMU_CLOCK_STATS SmuClockStats;
     ULONGLONG AdapterId;
     ULONG SmuioSeg1Dw;
     ULONG FlushInvEng;
@@ -252,6 +256,7 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device);
 BOOLEAN PhoenixKmdIsResponsive(_In_ const BC250_DEVICE *Device);
 void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled);
 void PhoenixKmdSampleSmuClocksThrottled(_Inout_ PHOENIX_KMD_STATE *State, BOOLEAN Force);
+void PhoenixKmdQueueSmuSampleAsync(_Inout_ PHOENIX_KMD_STATE *State);
 void PhoenixPagingSignalRetire(_Inout_ PHOENIX_KMD_STATE *State, ULONG NodeMask);
 BOOLEAN PhoenixPagingIsStopping(_Inout_ PHOENIX_KMD_STATE *State);
 BOOLEAN PhoenixKmdNodeUnreported(_In_ BC250_DEVICE *Device, _In_ ULONG NodeOrdinal);

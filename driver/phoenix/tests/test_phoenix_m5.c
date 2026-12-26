@@ -73,11 +73,17 @@
 #define PPSMC_MSG_TRANSFER_SMU2DRAM     0x0Fu
 #define PPSMC_MSG_GFX_DRIVER_RESET      0x11u
 #define PPSMC_MSG_GET_ENABLED_FEATURES  0x12u
+#define PPSMC_MSG_SET_HARD_MIN_SOCCLK   0x13u
 #define PPSMC_MSG_ENABLE_GFX_IMU        0x16u
 #define PPSMC_MSG_GET_GFXCLK_FREQ       0x17u
 #define PPSMC_MSG_GET_FCLK_FREQ         0x18u
 #define PPSMC_MSG_ALLOW_GFXOFF          0x19u
 #define PPSMC_MSG_DISALLOW_GFXOFF       0x1Au
+#define PPSMC_MSG_SET_SOFT_MAX_GFXCLK   0x1Bu
+#define PPSMC_MSG_SET_HARD_MIN_GFXCLK   0x1Cu
+#define PPSMC_MSG_SET_SOFT_MAX_SOCCLK   0x1Du
+#define PPSMC_MSG_SET_SOFT_MAX_FCLK     0x1Eu
+#define PPSMC_MSG_SET_HARD_MIN_FCLK     0x23u
 
 #define SMU_TABLE_ID_DPMCLOCKS          4u
 #define SMU_TABLE_ID_SMU_METRICS        7u
@@ -232,6 +238,7 @@ typedef struct M5Host {
 
     /* SMU mailbox log & fault injection. */
     uint32_t  smu_msgs[M5_MAX_SMU_LOG];
+    uint32_t  smu_msg_args[M5_MAX_SMU_LOG];
     uint32_t  smu_msg_count;
     uint32_t  smu_reject_msg;       /* 0 = accept all, else reject this PPSMC_MSG_* */
     uint32_t  smu_mock_gfxclk_mhz;
@@ -975,7 +982,9 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
     if (dword_off == (h->mp1_base1 + REG_MP1_C2PMSG_66)) {
         uint32_t arg0 = h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82];
         if (h->smu_msg_count < M5_MAX_SMU_LOG) {
-            h->smu_msgs[h->smu_msg_count++] = val;
+            h->smu_msgs[h->smu_msg_count] = val;
+            h->smu_msg_args[h->smu_msg_count] = arg0;
+            h->smu_msg_count++;
         }
         if (h->smu_reject_msg != 0u && val == h->smu_reject_msg) {
             h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 0xFEu; /* SMU_RESP_Failed */
@@ -4613,6 +4622,119 @@ static void test_m5_wave3c_runtime_gfxoff(void)
     }
 }
 
+/* Wave 3d: SMU 13.0.4 AUTO DPM frequency range unlock (GFXCLK/FCLK/SOCCLK)
+ * using hardware-reported TABLE_DPMCLOCKS bounds via imported MIT smu_v13_0_4_ppt.c. */
+static void test_m5_wave3d_smu_unlock_auto_dpm(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxSmuDpmUnlockResult res;
+    uint32_t smu_before;
+    uint32_t i;
+
+    init_m5_host(h, &ops, 145u, 0u);
+    make_m5_inventory(&inv, 0u);
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+           "W3D_CREATE_OK");
+    h->self_adapter = a;
+
+    /* Refused before start & on invalid adapter. */
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(NULL, &res) == NAGI_PHX_ERR_INVALID,
+           "W3D_NULL_ADAPTER_INVALID");
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, &res) == NAGI_PHX_ERR_NOT_READY,
+           "W3D_STOPPED_NOT_READY");
+
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u,
+           "W3D_START_OK");
+
+    /* 1. Happy path: TABLE_DPMCLOCKS has GFX 800..2700, FCLK 400..1800, SOC 400..1200.
+     *    Must emit exact Linux AUTO sequence: SetHardMinGfxClk(800), SetSoftMaxGfxClk(2700),
+     *    SetHardMinFclkByFreq(400), SetSoftMaxFclkByFreq(1800),
+     *    SetHardMinSocclkByFreq(400), SetSoftMaxSocclkByFreq(1200). */
+    smu_before = h->smu_msg_count;
+    memset(&res, 0, sizeof(res));
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, &res) == NAGI_PHX_OK &&
+           res.unlocked_mask == (NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK |
+                                 NAGI_PHX_SMU_DPM_UNLOCK_FCLK |
+                                 NAGI_PHX_SMU_DPM_UNLOCK_SOCCLK) &&
+           res.gfxclk_min_mhz == 800u && res.gfxclk_max_mhz == 2700u &&
+           res.fclk_min_mhz == 400u && res.fclk_max_mhz == 1800u &&
+           res.socclk_min_mhz == 400u && res.socclk_max_mhz == 1200u &&
+           res.first_error == 0 && h->trap_calls == 0u,
+           "W3D_AUTO_UNLOCK_ALL_3_DOMAINS_OK");
+
+    {
+        static const uint32_t kExpMsg[6] = {
+            PPSMC_MSG_SET_HARD_MIN_GFXCLK,
+            PPSMC_MSG_SET_SOFT_MAX_GFXCLK,
+            PPSMC_MSG_SET_HARD_MIN_FCLK,
+            PPSMC_MSG_SET_SOFT_MAX_FCLK,
+            PPSMC_MSG_SET_HARD_MIN_SOCCLK,
+            PPSMC_MSG_SET_SOFT_MAX_SOCCLK
+        };
+        static const uint32_t kExpArg[6] = { 800u, 2700u, 400u, 1800u, 400u, 1200u };
+        uint32_t matched = 0u;
+        for (i = smu_before; i < h->smu_msg_count && matched < 6u; i++) {
+            if (h->smu_msgs[i] == kExpMsg[matched] && h->smu_msg_args[i] == kExpArg[matched]) {
+                matched++;
+            }
+        }
+        EXPECT(matched == 6u, "W3D_EXACT_LINUX_AUTO_SMU_SEQUENCE_AND_ARGS");
+    }
+
+    /* 2. out == NULL is accepted cleanly. */
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, NULL) == NAGI_PHX_OK,
+           "W3D_NULL_OUT_ALLOWED");
+
+    /* 3. Partial domain rejection (SOCCLK max rejected): GFXCLK and FCLK still unlock,
+     *    returns NAGI_PHX_OK with first_error != 0 and zero traps. */
+    h->smu_reject_msg = PPSMC_MSG_SET_SOFT_MAX_SOCCLK;
+    memset(&res, 0, sizeof(res));
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, &res) == NAGI_PHX_OK &&
+           res.unlocked_mask == (NAGI_PHX_SMU_DPM_UNLOCK_GFXCLK | NAGI_PHX_SMU_DPM_UNLOCK_FCLK) &&
+           res.first_error != 0 && h->trap_calls == 0u,
+           "W3D_PARTIAL_SOCCLK_FAIL_STILL_UNLOCKS_GFX_AND_FCLK");
+    h->smu_reject_msg = 0u;
+
+    /* 4. Unavailable TABLE_DPMCLOCKS fails soft with ZERO SetHardMin/SetSoftMax writes. */
+    smu_before = h->smu_msg_count;
+    h->smu_reject_msg = PPSMC_MSG_TRANSFER_SMU2DRAM;
+    memset(&res, 0, sizeof(res));
+    {
+        int rc = nagi_phx_smu_unlock_auto_dpm(a, &res);
+        bool any_set = false;
+        h->smu_reject_msg = 0u;
+        for (i = smu_before; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_SET_HARD_MIN_GFXCLK ||
+                h->smu_msgs[i] == PPSMC_MSG_SET_SOFT_MAX_GFXCLK ||
+                h->smu_msgs[i] == PPSMC_MSG_SET_HARD_MIN_FCLK ||
+                h->smu_msgs[i] == PPSMC_MSG_SET_SOFT_MAX_FCLK ||
+                h->smu_msgs[i] == PPSMC_MSG_SET_HARD_MIN_SOCCLK ||
+                h->smu_msgs[i] == PPSMC_MSG_SET_SOFT_MAX_SOCCLK) {
+                any_set = true;
+            }
+        }
+        EXPECT(rc != NAGI_PHX_OK && res.unlocked_mask == 0u && !any_set && h->trap_calls == 0u,
+               "W3D_UNAVAILABLE_DPMCLOCKS_ZERO_SET_WRITES");
+    }
+
+    /* 5. DISPATCH IRQL refused with zero SMU writes (intentional trap; run last). */
+    smu_before = h->smu_msg_count;
+    h->irql = NAGI_PHX_IRQL_DISPATCH;
+    EXPECT(nagi_phx_smu_unlock_auto_dpm(a, &res) == NAGI_PHX_ERR_IRQL &&
+           h->smu_msg_count == smu_before,
+           "W3D_DISPATCH_IRQL_REFUSED");
+    h->irql = NAGI_PHX_IRQL_PASSIVE;
+
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK,
+           "W3D_STOP_OK");
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "W3D_ZERO_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -4626,6 +4748,7 @@ int main(void)
     test_m5r7_silicon_fixes();
     test_m5_wave1_submit_elision_and_smu_clocks();
     test_m5_wave3c_runtime_gfxoff();
+    test_m5_wave3d_smu_unlock_auto_dpm();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;
