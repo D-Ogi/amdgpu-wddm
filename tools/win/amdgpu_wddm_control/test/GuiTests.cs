@@ -873,8 +873,13 @@ static partial class UnitTests
         Equal("", string.Join(",", where(@"(?i)\b(oauth|access_token|Authorization)\b", null)), "G-SRC: no sign-in or token code");
         // One decision of the tuning pages reads several values of the board. The window reads the driver on another thread
         // at its start, so that reading only carries the answer and the window puts it in force between two decisions.
-        // The other files here are a run without a window, which does it before its work.
+        // The other files here are a run without a window, which does it before its work. So the window starts a process for
+        // each change, also when it is an administrator already: the entry of each kind of change has one caller, the start
+        // of this program.
         Equal("", string.Join(",", where(@"\bBoardCapabilities\.Replace\(", new[] { "MainForm.cs", "Program.cs", "RecoveryActions.cs", "UmaActions.cs" })), "G-SRC: no reading puts a board in force itself");
+        Equal("Program.cs 5", string.Join(",", files.Select(kv => kv.Key + " " + Regex.Matches(Regex.Replace(kv.Value, @"//[^\n]*", ""),
+            @"\b(RecoveryRunner|UmaActions|EfiStageActions|NagiUsbActions)\.Run\(|\bSystemTuningProcess\.Dispatch\(").Count).Where(x => !x.EndsWith(" 0"))),
+            "G-SRC: a change starts only with a process of its own");
         foreach (var f in window)
         {
             var text = Regex.Replace(files[f], @"//[^\n]*", "");

@@ -17,8 +17,10 @@ namespace AmdgpuWddmControl
         BoardCapabilities(uint[] value) { words = value; }
         // The board in force for the whole process. A decision reads several of its values, so it changes only between two
         // decisions: on the thread of the window (MainForm.Apply), or before the work of a run without a window.
-        public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[328]);
-        public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[328]); }
+        // Other threads (the support report) can read it at that time: one read of Current for each decision there.
+        static volatile BoardCapabilities current = new BoardCapabilities(new uint[328]);
+        public static BoardCapabilities Current { get { return current; } }
+        public static void Replace(BoardCapabilities value) { current = value ?? new BoardCapabilities(new uint[328]); }
         public uint this[int i] { get { return words[i]; } }
         public bool Allows(uint permission) { return words[5] == 1 && words[7] == 0 && (words[6] & (1 | permission)) == (1 | permission); }
         public bool WideGpuActive { get { return words[4] >= 5 && (words[326] & WideGpu) != 0; } }

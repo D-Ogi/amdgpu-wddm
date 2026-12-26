@@ -87,8 +87,8 @@ namespace AmdgpuWddmControl
             if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
             if (args.Length > 0 && args[0] == NagiUsbControl.CliSwitch) return NagiUsbActions.Run(args);
             if (args.Length > 0 && args[0] == "--status") return Status(args);
-            if (args.Length > 0 && args[0] == "--action") return Dispatch(args);
-            if (args.Length > 0 && args[0] == "--system-tuning") return Dispatch(args);
+            if (args.Length > 0 && args[0] == "--action") return RecoveryRunner.Run(args);
+            if (args.Length > 0 && args[0] == "--system-tuning") return SystemTuningProcess.Dispatch(args);
             if (args.Length > 0 && args[0] == StartWindowHost.Verb) return StartWindowHost.Run(args, AppDirectory);
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
@@ -586,17 +586,6 @@ namespace AmdgpuWddmControl
             return text.StartsWith("status failed", StringComparison.Ordinal) ? 1 : 0;
         }
 
-        static int Dispatch(string[] args)
-        {
-            if (args.Length > 0 && args[0] == "--bc250-board-memory-action") return UmaActions.Run(args);
-            if (args.Length > 0 && args[0] == EfiStageControl.CliSwitch) return EfiStageActions.Run(args);
-            if (args.Length > 0 && args[0] == NagiUsbControl.CliSwitch) return NagiUsbActions.Run(args);
-            if (args.Length > 0 && args[0] == "--system-tuning") return SystemTuningProcess.Dispatch(args);
-            // Existing recovery verbs. Game settings go through --action game-profile (planned, backed up, undoable); the
-            // old unplanned --apply-profiles verb is gone.
-            return args.Length > 0 && args[0] == "--action" ? RecoveryRunner.Run(args) : RecoveryRunner.Usage;
-        }
-
         public static bool IsElevated()
         {
             using (var id = WindowsIdentity.GetCurrent())
@@ -607,11 +596,11 @@ namespace AmdgpuWddmControl
 
         public const int NotElevated = -1;
 
-        // One change as administrator. In this process when it is elevated already, else through an elevated copy (one
-        // UAC prompt per change). Returns the verb's exit code, NotElevated when the prompt was declined.
+        // One change as administrator, always in a copy of this program: a change puts the board in force that it reads
+        // itself, and the window decides with its own at the same time. Windows asks once for each change, and not at all
+        // when this process is elevated already. Returns the verb's exit code, NotElevated when the prompt was declined.
         public static int RunElevatedCode(params string[] verb)
         {
-            if (IsElevated()) return Dispatch(verb);
             var psi = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, string.Join(" ", Array.ConvertAll(verb, Quote)))
             {
                 UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden,

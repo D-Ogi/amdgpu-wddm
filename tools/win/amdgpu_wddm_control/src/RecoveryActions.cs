@@ -1542,8 +1542,8 @@ namespace AmdgpuWddmControl
             else if (t.Kind == "fan-board" && (f.StoredMode != FanState.ModeBoard || f.Mode != FanState.ModeBoard)) wrong = "the board does not have the fan";
             else if (t.Kind == "fan-curve" && (f.StoredMode != FanState.ModeCurve || f.Mode != FanState.ModeCurve || f.Profile != t.FanProfile))
                 wrong = "another fan choice is in force";
-            else if (t.FanC != null && FanCurves.CurveText(FanCurves.ShownC(f), FanCurves.ShownPct(f)) != FanCurves.CurveText(t.FanC, t.FanPct))
-                wrong = "the driver runs another curve: " + FanCurves.CurveText(FanCurves.ShownC(f), FanCurves.ShownPct(f));
+            else if (t.FanC != null && FanCurves.ShownText(f) != FanCurves.CurveText(t.FanC, t.FanPct))
+                wrong = "the driver runs another curve: " + FanCurves.ShownText(f);
             if (wrong != null) { Log("result: failed: " + wrong + " (error " + f.Error + ")"); return Failed; }
             Log("result: done: " + plan.Change + " Takes effect " + plan.Effect + ".");
             return Done;

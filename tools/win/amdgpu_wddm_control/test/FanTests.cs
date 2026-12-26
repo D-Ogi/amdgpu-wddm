@@ -210,7 +210,8 @@ static partial class UnitTests
         var f = KmdReply.ParseFan(b);
         Check(f.Has(FanState.FlagStored) && f.Has(FanState.FlagControlling), "fan flags");
         Equal(FanState.ProfileQuiet, f.Profile, "fan profile"); Equal(2u, f.Points, "fan points");
-        Equal("40:30,80:100", FanCurves.CurveText(FanCurves.ShownC(f), FanCurves.ShownPct(f)), "fan curve in force");
+        Equal("40:30,80:100", FanCurves.ShownText(f), "fan curve in force");
+        Equal(null, FanCurves.ShownText(null), "no reading, no fan curve");
         Equal(1360u, f.Rpm, "fan rpm"); Equal(-1500, f.GuardMc, "fan guard temperature is signed");
         Equal(3UL, f.Handbacks, "fan handbacks"); Equal(2UL, f.WatchdogFires, "fan watchdog"); Equal(9UL, f.Generation, "fan generation");
         Equal("quiet", FanCurves.StoredChoice(f), "the stored choice reads as quiet");

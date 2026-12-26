@@ -154,7 +154,7 @@ namespace AmdgpuWddmControl
         public static bool Changed(FanState f, string choice, uint[] c, uint[] pct)
         {
             if (f == null) return false;
-            bool sameCurve = CurveText(c, pct) == CurveText(ShownC(f), ShownPct(f));
+            bool sameCurve = CurveText(c, pct) == ShownText(f);
             return choice != StoredChoice(f) || (choice == "custom" && !sameCurve) ||
                 (choice != "board" && f.Mode != FanState.ModeCurve) || (choice == "board" && f.Mode != FanState.ModeBoard);
         }
@@ -184,11 +184,19 @@ namespace AmdgpuWddmControl
         public static string Signature(FanState f)
         {
             return f == null ? "-" : (f.Flags & ~FanState.FlagsBoostWhy) + ":" + f.State + ":" + f.Mode + ":" + f.Profile +
-                ":" + f.StoredMode + ":" + f.StoredProfile + ":" + CurveText(ShownC(f), ShownPct(f));
+                ":" + f.StoredMode + ":" + f.StoredProfile + ":" + ShownText(f);
         }
 
         public static uint[] ShownC(FanState f) { return f == null ? null : f.CurveC.Take((int)Math.Min(f.Points, MaxPoints)).ToArray(); }
         public static uint[] ShownPct(FanState f) { return f == null ? null : f.CurvePct.Take((int)Math.Min(f.Points, MaxPoints)).ToArray(); }
+
+        // The curve in force as text. One read of the limit for both halves: the support report asks on another thread.
+        public static string ShownText(FanState f)
+        {
+            if (f == null) return null;
+            int n = (int)Math.Min(f.Points, MaxPoints);
+            return CurveText(f.CurveC.Take(n).ToArray(), f.CurvePct.Take(n).ToArray());
+        }
 
         // Full speed under a sustained heavy load (docs/archive/design/fan.md rule 10, the driver's FanLoadBoost). The
         // driver reads the value at its start and treats anything but 1 as off; nothing stored means on, so a
@@ -244,7 +252,7 @@ namespace AmdgpuWddmControl
                 " readback " + f.ReadbackRaw + ", " + f.Rpm + " rpm, guard " + (f.GuardMc / 1000.0).ToString("0.0", CultureInfo.InvariantCulture) +
                 " C, lease " + f.LeaseMs + " ms, reason " + f.Reason + " doubt " + f.DoubtReason +
                 ", stored " + (f.Has(FanState.FlagStored) ? "mode " + f.StoredMode + " profile " + f.StoredProfile : "none") +
-                ", curve " + (CurveText(ShownC(f), ShownPct(f)) ?? "none") +
+                ", curve " + (ShownText(f) ?? "none") +
                 ", saved mode " + f.SavedMode + " target " + f.SavedTarget +
                 ", takeovers " + f.Takeovers + " handbacks " + f.Handbacks + " writes " + f.Writes + " failures " + f.Failures +
                 " emergencies " + f.Emergencies + " doubts " + f.Doubts + " lease expiries " + f.LeaseExpiries + " watchdog " + f.WatchdogFires;
@@ -312,7 +320,7 @@ namespace AmdgpuWddmControl
                 FanCurves.Preset(profile, out c, out pct);
             }
             // The same choice in force and stored: nothing to do. A custom curve is the same only point for point.
-            bool sameCurve = FanCurves.CurveText(FanCurves.ShownC(f), FanCurves.ShownPct(f)) == FanCurves.CurveText(c, pct);
+            bool sameCurve = FanCurves.ShownText(f) == FanCurves.CurveText(c, pct);
             if (stored && f.StoredMode == FanState.ModeCurve && f.StoredProfile == profile && f.Mode == FanState.ModeCurve &&
                 f.Profile == profile && sameCurve && !f.Has(FanState.FlagLeased))
                 return No(p, "That fan curve is in use already.", "perf.fan.refuse.same");
