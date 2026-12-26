@@ -1,7 +1,6 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-srv.h"
-#include <array>
 namespace bc250::umd {
 namespace {
 bool layer_range(UINT first,UINT count,UINT layers) { return count && first<layers && count<=layers-first; }
@@ -157,13 +156,13 @@ template<auto Set> void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,c
     enter_context(h,[&](ID3D11DeviceContext4 &c) {
         constexpr UINT limit=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;
         if (first>=limit || count>limit-first || (count && !handles)) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-        std::array<ID3D11ShaderResourceView *,limit> views{};
+        ID3D11ShaderResourceView *views[limit];
         for (UINT i=0;i<count;++i) {
             auto *s=static_cast<DdiShaderResourceView *>(handles[i].pDrvPrivate);
             if (s && !s->object) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
             views[i]=s ? s->object : nullptr;
         }
-        (c.*Set)(first,count,views.data());
+        (c.*Set)(first,count,count ? views : nullptr);
     });
 }
 void APIENTRY generate(D3D10DDI_HDEVICE h,D3D10DDI_HSHADERRESOURCEVIEW handle) {

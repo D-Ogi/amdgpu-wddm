@@ -7,11 +7,12 @@
 #include <array>
 namespace bc250::umd {
 struct OutputBindings {
-    std::array<ID3D11RenderTargetView *,D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> rtvs{};
+    std::array<ID3D11RenderTargetView *,D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> rtvs;
     ID3D11DepthStencilView *dsv=nullptr;
-    std::array<ID3D11UnorderedAccessView *,D3D11_1_UAV_SLOT_COUNT> uavs{};
-    std::array<UINT,D3D11_1_UAV_SLOT_COUNT> counters{};
+    std::array<ID3D11UnorderedAccessView *,D3D11_1_UAV_SLOT_COUNT> uavs;
+    std::array<UINT,D3D11_1_UAV_SLOT_COUNT> counters;
     UINT numRtvs=0,uavFirst=0,uavCount=0;
+    bool hasCounters=false;
 };
 HRESULT prepare_output_bindings(const D3D10DDI_HRENDERTARGETVIEW *rtvs,UINT numRtvs,UINT clearSlots,
     D3D10DDI_HDEPTHSTENCILVIEW dsv,const D3D11DDI_HUNORDEREDACCESSVIEW *uavs,const UINT *counters,

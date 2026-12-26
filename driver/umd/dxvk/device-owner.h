@@ -36,6 +36,14 @@ public:
     HostBridge &bridge() { return bridge_; }
     ID3D11Device5 *device() const { return device_; } // borrowed
     ID3D11DeviceContext4 *context() const { return context_; } // borrowed
+    // Cached OM UAV slot limit (8 for FL <= 11_0, 64 for FL >= 11_1), set once in initialize().
+    UINT uav_limit() const noexcept { return uav_limit_; }
+    // Fast inline device-loss check for hot void-return DDI paths: avoids cross-DLL
+    // TakeDeferredError() calls while still refusing work after a latched loss or failure.
+    bool device_lost_fast() const noexcept {
+        return std::atomic_ref<bool>(const_cast<bool &>(bridge_.device_lost)).load(std::memory_order_relaxed) ||
+            bridge_.submission_failed || errors_.failed();
+    }
     IBc250DxvkDevice *engine() const { return session_.engine(); } // borrowed
     IBc250DxvkDevice4 *engine4() const { return engine4_; } // borrowed
 #if BC250_DXVK_ENGINE_ABI_MINOR>=11
@@ -147,6 +155,7 @@ private:
 #endif
     ID3D11Device5 *device_=nullptr;
     ID3D11DeviceContext4 *context_=nullptr;
+    UINT uav_limit_=0;
     HMODULE modules_[3]{};
     EngineErrorState errors_;
     const char *step_="none";

@@ -33,9 +33,33 @@ namespace {
 // need no additional submission or CPU wait in the shell.
 void APIENTRY resource_hazard(D3D10DDI_HDEVICE,D3D10DDI_HRESOURCE) {}
 void APIENTRY view_hazard(D3D10DDI_HDEVICE,D3D10DDI_HSHADERRESOURCEVIEW,D3D10DDI_HRESOURCE) {}
-// Discard makes contents undefined. Retaining the contents is legal and does
-// not release backing before GPU retirement. An optimization can forward later.
-void APIENTRY discard(D3D10DDI_HDEVICE,D3D11DDI_HANDLETYPE,void *,const D3D10_DDI_RECT *,UINT) {}
+// Forward Discard to DXVK's DiscardResource / DiscardView / DiscardView1 so render passes can
+// emit VK_ATTACHMENT_LOAD_OP_DONT_CARE and skip stale tile/depth loads. Unrecognized or null
+// handles remain clean no-ops (retaining contents is always valid for Discard).
+void APIENTRY discard(D3D10DDI_HDEVICE h,D3D11DDI_HANDLETYPE type,void *handle,
+    const D3D10_DDI_RECT *rects,UINT count) {
+    if (!handle) return;
+    static_assert(std::is_same_v<D3D10_DDI_RECT,D3D11_RECT>);
+    ID3D11Resource *resource=nullptr;
+    ID3D11View *view=nullptr;
+    switch (type) {
+    case D3D10DDI_HT_RESOURCE:
+        if (rects && count) return;
+        resource=static_cast<DdiResource *>(handle)->object;
+        if (!resource) return;
+        break;
+    case D3D10DDI_HT_RENDERTARGETVIEW: view=static_cast<DdiRenderTargetView *>(handle)->object; break;
+    case D3D10DDI_HT_DEPTHSTENCILVIEW: view=static_cast<DdiDepthStencilView *>(handle)->object; break;
+    case D3D11DDI_HT_UNORDEREDACCESSVIEW: view=static_cast<DdiUnorderedAccessView *>(handle)->object; break;
+    default: return;
+    }
+    if (!resource && !view) return;
+    enter_context(h,[&](ID3D11DeviceContext4 &context) {
+        if (resource) context.DiscardResource(resource);
+        else if (rects && count) context.DiscardView1(view,rects,count);
+        else context.DiscardView(view);
+    });
+}
 void APIENTRY debug_binary(D3D10DDI_HDEVICE,D3D10DDI_HSHADER,UINT,const void *) {}
 // TEXT_1BIT sampling is not exposed by this D3D11 shell.
 void APIENTRY text_filter(D3D10DDI_HDEVICE,UINT,UINT) {}

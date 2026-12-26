@@ -134,6 +134,10 @@ HRESULT DeviceOwner::initialize(const D3D10DDIARG_CREATEDEVICE &args, UINT64 lui
     if (SUCCEEDED(hr)) {
         hr=session_.engine()->GetD3D11Device(__uuidof(ID3D11Device5),reinterpret_cast<void **>(&device_));
         if (SUCCEEDED(hr) && !device_) hr=E_FAIL;
+        if (SUCCEEDED(hr)) {
+            uav_limit_=device_->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_1
+                ? D3D11_1_UAV_SLOT_COUNT : D3D11_PS_CS_UAV_REGISTER_COUNT;
+        }
     }
     if (SUCCEEDED(hr)) {
         hr=session_.engine()->GetImmediateContext(__uuidof(ID3D11DeviceContext4),reinterpret_cast<void **>(&context_));
@@ -420,6 +424,7 @@ HRESULT DeviceOwner::close() {
     surface_vk_={}; surface_memory_={};
     if (context_) { context_->Release(); context_=nullptr; }
     if (device_) { device_->Release(); device_=nullptr; }
+    uav_limit_=0;
 #if BC250_DXVK_ENGINE_ABI_MINOR>=11
     if (engine8_) { engine8_->Release(); engine8_=nullptr; }
 #endif

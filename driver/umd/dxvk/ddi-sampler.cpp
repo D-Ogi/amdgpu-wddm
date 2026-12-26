@@ -1,7 +1,6 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-sampler.h"
-#include <array>
 namespace bc250::umd {
 static_assert(unsigned(D3D10_DDI_COMPARISON_ALWAYS)==unsigned(D3D11_COMPARISON_ALWAYS));
 static_assert(unsigned(D3D10_DDI_COMPARISON_EQUAL)==unsigned(D3D11_COMPARISON_EQUAL));
@@ -78,12 +77,12 @@ template<auto Set> void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,c
         if (first>=limit || count>limit-first || (count && !samplers)) {
             report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return;
         }
-        std::array<ID3D11SamplerState *,limit> states{};
+        ID3D11SamplerState *states[limit];
         for (UINT i=0;i<count;++i) {
             auto *s=static_cast<DdiSampler *>(samplers[i].pDrvPrivate);
             states[i]=s ? s->object : nullptr;
         }
-        (context.*Set)(first,count,states.data());
+        (context.*Set)(first,count,count ? states : nullptr);
     });
 }
 }

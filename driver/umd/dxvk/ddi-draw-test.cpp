@@ -32,6 +32,7 @@
 #include "../recent-launch/recent-launch.h"
 #include "ddi-format.h"
 #include "ddi-resource-status.h"
+#include "engine-abi.h"
 #include "diagnostics.h"
 #include <algorithm>
 #include <cstring>
@@ -842,16 +843,16 @@ int main() {
     D3D11DDI_HUNORDEREDACCESSVIEW ous[2]{}; ous[0].pDrvPrivate=&ouv;
     const UINT counts[2]={17,UINT_MAX};
     if (prepare_output_bindings(orts,2,6,od,ous,counts,5,2,5,1,64,ob)!=S_OK ||
-        ob.rtvs[0]!=ort.object || ob.rtvs[1] || ob.dsv!=ods.object || ob.uavFirst!=2 || ob.uavCount!=62 ||
-        ob.uavs[3]!=ouv.object || ob.counters[3]!=17 || ob.counters[4]!=UINT_MAX) fail(__LINE__);
-    for (UINT i=0;i<ob.uavCount;++i) if (i!=3 && ob.uavs[i]) fail(__LINE__);
-    // All old UAV bindings must be removed on a new RTV-only call.
-    if (prepare_output_bindings(orts,2,0,{},nullptr,nullptr,0,0,0,0,8,ob)!=S_OK || ob.uavCount!=6 || ob.dsv) fail(__LINE__);
-    for (UINT i=0;i<ob.uavCount;++i) if (ob.uavs[i] || ob.counters[i]!=UINT_MAX) fail(__LINE__);
-    if (prepare_output_bindings(orts,2,UINT_MAX,{},nullptr,nullptr,0,0,0,0,8,ob)!=E_INVALIDARG || ob.uavCount!=6) fail(__LINE__);
+        ob.rtvs[0]!=ort.object || ob.rtvs[1] || ob.dsv!=ods.object || ob.uavFirst!=5 || ob.uavCount!=2 ||
+        !ob.hasCounters || ob.uavs[0]!=ouv.object || ob.uavs[1] || ob.counters[0]!=17 || ob.counters[1]!=UINT_MAX) fail(__LINE__);
+    // RTV-only call clears prior UAVs via OMSetRenderTargets (uavCount == 0) without zero-filling uavs/counters.
+    if (prepare_output_bindings(orts,2,0,{},nullptr,nullptr,0,0,0,0,8,ob)!=S_OK || ob.uavFirst!=2 ||
+        ob.uavCount!=0 || ob.hasCounters || ob.dsv || ob.uavs[0]!=ouv.object || ob.counters[0]!=17) fail(__LINE__);
+    if (prepare_output_bindings(orts,2,UINT_MAX,{},nullptr,nullptr,0,0,0,0,8,ob)!=E_INVALIDARG || ob.uavCount!=0 || ob.numRtvs!=2) fail(__LINE__);
     if (prepare_output_bindings(orts,2,0,{},ous,counts,1,2,0,0,8,ob)!=E_INVALIDARG) fail(__LINE__);
     if (prepare_output_bindings(nullptr,0,0,{},ous,counts,63,2,0,0,64,ob)!=E_INVALIDARG) fail(__LINE__);
-    if (prepare_output_bindings(nullptr,0,0,{},ous,nullptr,63,1,63,1,64,ob)!=S_OK || ob.uavs[63]!=ouv.object || ob.counters[63]!=UINT_MAX) fail(__LINE__);
+    if (prepare_output_bindings(nullptr,0,0,{},ous,nullptr,63,1,63,1,64,ob)!=S_OK || ob.uavFirst!=63 ||
+        ob.uavCount!=1 || ob.hasCounters || ob.uavs[0]!=ouv.object || ob.counters[0]!=UINT_MAX) fail(__LINE__);
     table.pfnSetRenderTargets(h,orts,2,6,od,ous,counts,5,2,5,1);
     if (errors!=79 || owner.runtime().domain.entered()) fail(__LINE__);
     D3D11DDIARG_CREATESHADERRESOURCEVIEW sv{}; D3D11_SHADER_RESOURCE_VIEW_DESC1 svout{};
@@ -2726,5 +2727,546 @@ int main() {
     // A failed outer CreateDevice is no launch: the recent-launch note was not taken.
     if(amdgpu_wddm::recent_launch::noted.load()) fail(__LINE__);
     if(adapterTable.pfnCloseAdapter(adapterArgs.hAdapter)!=S_OK) fail(__LINE__);
+    // Shell Performance Wave 1: live mock DeviceOwner + ID3D11Device5 + ID3D11DeviceContext4 tests covering:
+    // 1. OMSetRenderTargets (uavCount==0 fast path, cached uav_limit, zero per-call GetFeatureLevel).
+    // 2. Stack-buffer bind paths (SRV/UAV/VB/SO/CB/Sampler) for count==0 (nullptr), count==1, count==limit.
+    // 3. UpdateSubresourceUP / DefaultConstantBufferUpdateSubresourceUP (0 TakeDeferredError on live hot path,
+    //    device-lost rejection, and Flush catching deferred errors latched by DXVK).
+    // 4. pfnDiscard forwarding to DiscardResource / DiscardView / DiscardView1 and safe no-ops on null/unknown.
+    {
+        struct PerfMockDevice final : ID3D11Device5 {
+            ULONG refs=1;
+            D3D_FEATURE_LEVEL fl=D3D_FEATURE_LEVEL_11_1;
+            unsigned getFeatureLevelCalls=0;
+            HRESULT removedReason=S_OK;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(ID3D11Device5) || id==__uuidof(ID3D11Device) || id==__uuidof(IUnknown)) {
+                    *out=static_cast<ID3D11Device5 *>(this); AddRef(); return S_OK;
+                }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Buffer **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture1D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture3D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource *,const D3D11_SHADER_RESOURCE_VIEW_DESC *,ID3D11ShaderResourceView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource *,const D3D11_UNORDERED_ACCESS_VIEW_DESC *,ID3D11UnorderedAccessView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource *,const D3D11_RENDER_TARGET_VIEW_DESC *,ID3D11RenderTargetView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource *,const D3D11_DEPTH_STENCIL_VIEW_DESC *,ID3D11DepthStencilView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC *,UINT,const void *,SIZE_T,ID3D11InputLayout **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateVertexShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11VertexShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateGeometryShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11GeometryShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateGeometryShaderWithStreamOutput(const void *,SIZE_T,const D3D11_SO_DECLARATION_ENTRY *,UINT,const UINT *,UINT,UINT,ID3D11ClassLinkage *,ID3D11GeometryShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreatePixelShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11PixelShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateHullShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11HullShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDomainShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11DomainShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateComputeShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11ComputeShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateClassLinkage(ID3D11ClassLinkage **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateBlendState(const D3D11_BLEND_DESC *,ID3D11BlendState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC *,ID3D11DepthStencilState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState(const D3D11_RASTERIZER_DESC *,ID3D11RasterizerState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateSamplerState(const D3D11_SAMPLER_DESC *,ID3D11SamplerState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateQuery(const D3D11_QUERY_DESC *,ID3D11Query **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreatePredicate(const D3D11_QUERY_DESC *,ID3D11Predicate **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateCounter(const D3D11_COUNTER_DESC *,ID3D11Counter **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext(UINT,ID3D11DeviceContext **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResource(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFormatSupport(DXGI_FORMAT,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels(DXGI_FORMAT,UINT,UINT *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CheckCounterInfo(D3D11_COUNTER_INFO *) override {}
+            HRESULT STDMETHODCALLTYPE CheckCounter(const D3D11_COUNTER_DESC *,D3D11_COUNTER_TYPE *,UINT *,LPSTR,UINT *,LPSTR,UINT *,LPSTR,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+            D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { ++getFeatureLevelCalls; return fl; }
+            UINT STDMETHODCALLTYPE GetCreationFlags() override { return 0; }
+            HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return removedReason; }
+            void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext **) override {}
+            HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT) override { return E_NOTIMPL; }
+            UINT STDMETHODCALLTYPE GetExceptionMode() override { return 0; }
+            void STDMETHODCALLTYPE GetImmediateContext1(ID3D11DeviceContext1 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext1(UINT,ID3D11DeviceContext1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateBlendState1(const D3D11_BLEND_DESC1 *,ID3D11BlendState1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState1(const D3D11_RASTERIZER_DESC1 *,ID3D11RasterizerState1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDeviceContextState(UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,REFIID,D3D_FEATURE_LEVEL *,ID3DDeviceContextState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResource1(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResourceByName(LPCWSTR,DWORD,REFIID,void **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetImmediateContext2(ID3D11DeviceContext2 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext2(UINT,ID3D11DeviceContext2 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetResourceTiling(ID3D11Resource *,UINT *,D3D11_PACKED_MIP_DESC *,D3D11_TILE_SHAPE *,UINT *,UINT,D3D11_SUBRESOURCE_TILING *) override {}
+            HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels1(DXGI_FORMAT,UINT,UINT,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2D1(const D3D11_TEXTURE2D_DESC1 *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture2D1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture3D1(const D3D11_TEXTURE3D_DESC1 *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture3D1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState2(const D3D11_RASTERIZER_DESC2 *,ID3D11RasterizerState2 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateShaderResourceView1(ID3D11Resource *,const D3D11_SHADER_RESOURCE_VIEW_DESC1 *,ID3D11ShaderResourceView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView1(ID3D11Resource *,const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *,ID3D11UnorderedAccessView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRenderTargetView1(ID3D11Resource *,const D3D11_RENDER_TARGET_VIEW_DESC1 *,ID3D11RenderTargetView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateQuery1(const D3D11_QUERY_DESC1 *,ID3D11Query1 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetImmediateContext3(ID3D11DeviceContext3 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext3(UINT,ID3D11DeviceContext3 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE WriteToSubresource(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT) override {}
+            void STDMETHODCALLTYPE ReadFromSubresource(void *,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *) override {}
+            HRESULT STDMETHODCALLTYPE RegisterDeviceRemovedEvent(HANDLE,DWORD *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE UnregisterDeviceRemoved(DWORD) override {}
+            HRESULT STDMETHODCALLTYPE OpenSharedFence(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateFence(UINT64,D3D11_FENCE_FLAG,REFIID,void **) override { return E_NOTIMPL; }
+        };
+        struct PerfMockContext final : ID3D11DeviceContext4 {
+            ULONG refs=1;
+            unsigned omRtvOnlyCalls=0,omRtvUavCalls=0;
+            UINT lastNumRtvs=99,lastUavStart=99,lastNumUavs=99;
+            bool lastRtvPtrNull=false,lastCounterPtrNull=false;
+            std::vector<ID3D11RenderTargetView *> lastRtvs;
+            ID3D11DepthStencilView *lastDsv=nullptr;
+            std::vector<ID3D11UnorderedAccessView *> lastOmUavs;
+            std::vector<UINT> lastOmCounters;
+
+            unsigned psSrvCalls=0,csUavCalls=0,iaVbCalls=0,soCalls=0,vsCbCalls=0,psSampCalls=0;
+            UINT lastBindFirst=99,lastBindCount=99;
+            bool lastBindPtrNull=false;
+            std::vector<void *> lastBound;
+            UINT lastStride=0,lastOffset=0,lastFirstConst=0,lastNumConst=0,lastUavInitCount=0;
+
+            unsigned updateCalls=0,flushCalls=0;
+            ID3D11Resource *lastUpdateDst=nullptr;
+            unsigned discardResCalls=0,discardViewCalls=0,discardView1Calls=0;
+            ID3D11Resource *lastDiscardRes=nullptr;
+            ID3D11View *lastDiscardView=nullptr;
+            const D3D11_RECT *lastDiscardRects=nullptr;
+            UINT lastDiscardRectCount=0;
+
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(ID3D11DeviceContext4) || id==__uuidof(ID3D11DeviceContext) || id==__uuidof(IUnknown)) {
+                    *out=static_cast<ID3D11DeviceContext4 *>(this); AddRef(); return S_OK;
+                }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            void STDMETHODCALLTYPE GetDevice(ID3D11Device **) override {}
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE VSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE PSSetShaderResources(UINT first,UINT count,ID3D11ShaderResourceView *const *views) override {
+                ++psSrvCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(views==nullptr);
+                lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(views[i]);
+            }
+            void STDMETHODCALLTYPE PSSetShader(ID3D11PixelShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE PSSetSamplers(UINT first,UINT count,ID3D11SamplerState *const *samplers) override {
+                ++psSampCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(samplers==nullptr);
+                lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(samplers[i]);
+            }
+            void STDMETHODCALLTYPE VSSetShader(ID3D11VertexShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE DrawIndexed(UINT,UINT,INT) override {}
+            void STDMETHODCALLTYPE Draw(UINT,UINT) override {}
+            HRESULT STDMETHODCALLTYPE Map(ID3D11Resource *,UINT,D3D11_MAP,UINT,D3D11_MAPPED_SUBRESOURCE *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE Unmap(ID3D11Resource *,UINT) override {}
+            void STDMETHODCALLTYPE PSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE IASetInputLayout(ID3D11InputLayout *) override {}
+            void STDMETHODCALLTYPE IASetVertexBuffers(UINT first,UINT count,ID3D11Buffer *const *bufs,const UINT *strides,const UINT *offsets) override {
+                ++iaVbCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(bufs==nullptr);
+                lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(bufs[i]);
+                lastStride=(count && strides) ? strides[0] : 0; lastOffset=(count && offsets) ? offsets[0] : 0;
+            }
+            void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer *,DXGI_FORMAT,UINT) override {}
+            void STDMETHODCALLTYPE DrawIndexedInstanced(UINT,UINT,UINT,INT,UINT) override {}
+            void STDMETHODCALLTYPE DrawInstanced(UINT,UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE GSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE GSSetShader(ID3D11GeometryShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY) override {}
+            void STDMETHODCALLTYPE VSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE VSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE Begin(ID3D11Asynchronous *) override {}
+            void STDMETHODCALLTYPE End(ID3D11Asynchronous *) override {}
+            HRESULT STDMETHODCALLTYPE GetData(ID3D11Asynchronous *,void *,UINT,UINT) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE SetPredication(ID3D11Predicate *,BOOL) override {}
+            void STDMETHODCALLTYPE GSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE GSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE OMSetRenderTargets(UINT numViews,ID3D11RenderTargetView *const *rtvs,ID3D11DepthStencilView *dsv) override {
+                ++omRtvOnlyCalls; lastNumRtvs=numViews; lastRtvPtrNull=(rtvs==nullptr); lastDsv=dsv;
+                lastRtvs.assign(rtvs,rtvs ? rtvs+numViews : nullptr);
+            }
+            void STDMETHODCALLTYPE OMSetRenderTargetsAndUnorderedAccessViews(UINT numRtvs,ID3D11RenderTargetView *const *rtvs,
+                ID3D11DepthStencilView *dsv,UINT uavStart,UINT numUavs,ID3D11UnorderedAccessView *const *uavs,const UINT *counters) override {
+                ++omRtvUavCalls; lastNumRtvs=numRtvs; lastRtvPtrNull=(rtvs==nullptr); lastDsv=dsv;
+                lastRtvs.assign(rtvs,rtvs ? rtvs+numRtvs : nullptr);
+                lastUavStart=uavStart; lastNumUavs=numUavs; lastCounterPtrNull=(counters==nullptr);
+                lastOmUavs.assign(uavs,uavs ? uavs+numUavs : nullptr);
+                lastOmCounters.clear(); if (counters) lastOmCounters.assign(counters,counters+numUavs);
+            }
+            void STDMETHODCALLTYPE OMSetBlendState(ID3D11BlendState *,const FLOAT[4],UINT) override {}
+            void STDMETHODCALLTYPE OMSetDepthStencilState(ID3D11DepthStencilState *,UINT) override {}
+            void STDMETHODCALLTYPE SOSetTargets(UINT count,ID3D11Buffer *const *bufs,const UINT *) override {
+                ++soCalls; lastBindCount=count; lastBindPtrNull=(bufs==nullptr);
+            }
+            void STDMETHODCALLTYPE DrawAuto() override {}
+            void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer *,UINT) override {}
+            void STDMETHODCALLTYPE DrawInstancedIndirect(ID3D11Buffer *,UINT) override {}
+            void STDMETHODCALLTYPE Dispatch(UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE DispatchIndirect(ID3D11Buffer *,UINT) override {}
+            void STDMETHODCALLTYPE RSSetState(ID3D11RasterizerState *) override {}
+            void STDMETHODCALLTYPE RSSetViewports(UINT,const D3D11_VIEWPORT *) override {}
+            void STDMETHODCALLTYPE RSSetScissorRects(UINT,const D3D11_RECT *) override {}
+            void STDMETHODCALLTYPE CopySubresourceRegion(ID3D11Resource *,UINT,UINT,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *) override {}
+            void STDMETHODCALLTYPE CopyResource(ID3D11Resource *,ID3D11Resource *) override {}
+            void STDMETHODCALLTYPE UpdateSubresource(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT) override {}
+            void STDMETHODCALLTYPE CopyStructureCount(ID3D11Buffer *,UINT,ID3D11UnorderedAccessView *) override {}
+            void STDMETHODCALLTYPE ClearRenderTargetView(ID3D11RenderTargetView *,const FLOAT[4]) override {}
+            void STDMETHODCALLTYPE ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *,const UINT[4]) override {}
+            void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(ID3D11UnorderedAccessView *,const FLOAT[4]) override {}
+            void STDMETHODCALLTYPE ClearDepthStencilView(ID3D11DepthStencilView *,UINT,FLOAT,UINT8) override {}
+            void STDMETHODCALLTYPE GenerateMips(ID3D11ShaderResourceView *) override {}
+            void STDMETHODCALLTYPE SetResourceMinLOD(ID3D11Resource *,FLOAT) override {}
+            FLOAT STDMETHODCALLTYPE GetResourceMinLOD(ID3D11Resource *) override { return 0.0f; }
+            void STDMETHODCALLTYPE ResolveSubresource(ID3D11Resource *,UINT,ID3D11Resource *,UINT,DXGI_FORMAT) override {}
+            void STDMETHODCALLTYPE ExecuteCommandList(ID3D11CommandList *,BOOL) override {}
+            void STDMETHODCALLTYPE HSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE HSSetShader(ID3D11HullShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE HSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE HSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE DSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE DSSetShader(ID3D11DomainShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE DSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE DSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE CSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE CSSetUnorderedAccessViews(UINT first,UINT count,ID3D11UnorderedAccessView *const *uavs,const UINT *initialCounts) override {
+                ++csUavCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(uavs==nullptr);
+                lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(uavs[i]);
+                lastUavInitCount=(count && initialCounts) ? initialCounts[0] : 0;
+            }
+            void STDMETHODCALLTYPE CSSetShader(ID3D11ComputeShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE CSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE CSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE VSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE PSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE PSGetShader(ID3D11PixelShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE VSGetShader(ID3D11VertexShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE IAGetInputLayout(ID3D11InputLayout **) override {}
+            void STDMETHODCALLTYPE IAGetVertexBuffers(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE IAGetIndexBuffer(ID3D11Buffer **,DXGI_FORMAT *,UINT *) override {}
+            void STDMETHODCALLTYPE GSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE GSGetShader(ID3D11GeometryShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE IAGetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY *) override {}
+            void STDMETHODCALLTYPE VSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE VSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE GetPredication(ID3D11Predicate **,BOOL *) override {}
+            void STDMETHODCALLTYPE GSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE GSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE OMGetRenderTargets(UINT,ID3D11RenderTargetView **,ID3D11DepthStencilView **) override {}
+            void STDMETHODCALLTYPE OMGetRenderTargetsAndUnorderedAccessViews(UINT,ID3D11RenderTargetView **,ID3D11DepthStencilView **,UINT,UINT,ID3D11UnorderedAccessView **) override {}
+            void STDMETHODCALLTYPE OMGetBlendState(ID3D11BlendState **,FLOAT[4],UINT *) override {}
+            void STDMETHODCALLTYPE OMGetDepthStencilState(ID3D11DepthStencilState **,UINT *) override {}
+            void STDMETHODCALLTYPE SOGetTargets(UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE RSGetState(ID3D11RasterizerState **) override {}
+            void STDMETHODCALLTYPE RSGetViewports(UINT *,D3D11_VIEWPORT *) override {}
+            void STDMETHODCALLTYPE RSGetScissorRects(UINT *,D3D11_RECT *) override {}
+            void STDMETHODCALLTYPE HSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE HSGetShader(ID3D11HullShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE HSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE HSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE DSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE DSGetShader(ID3D11DomainShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE DSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE DSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE CSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE CSGetUnorderedAccessViews(UINT,UINT,ID3D11UnorderedAccessView **) override {}
+            void STDMETHODCALLTYPE CSGetShader(ID3D11ComputeShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE CSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE CSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE ClearState() override {}
+            void STDMETHODCALLTYPE Flush() override { ++flushCalls; }
+            D3D11_DEVICE_CONTEXT_TYPE STDMETHODCALLTYPE GetType() override { return D3D11_DEVICE_CONTEXT_IMMEDIATE; }
+            UINT STDMETHODCALLTYPE GetContextFlags() override { return 0; }
+            HRESULT STDMETHODCALLTYPE FinishCommandList(BOOL,ID3D11CommandList **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CopySubresourceRegion1(ID3D11Resource *,UINT,UINT,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *,UINT) override {}
+            void STDMETHODCALLTYPE UpdateSubresource1(ID3D11Resource *dst,UINT,const D3D11_BOX *,const void *,UINT,UINT,UINT) override {
+                ++updateCalls; lastUpdateDst=dst;
+            }
+            void STDMETHODCALLTYPE DiscardResource(ID3D11Resource *res) override { ++discardResCalls; lastDiscardRes=res; }
+            void STDMETHODCALLTYPE DiscardView(ID3D11View *view) override { ++discardViewCalls; lastDiscardView=view; }
+            void STDMETHODCALLTYPE VSSetConstantBuffers1(UINT first,UINT count,ID3D11Buffer *const *bufs,const UINT *firstC,const UINT *numC) override {
+                ++vsCbCalls; lastBindFirst=first; lastBindCount=count; lastBindPtrNull=(bufs==nullptr);
+                lastBound.clear(); for (UINT i=0;i<count;++i) lastBound.push_back(bufs[i]);
+                lastFirstConst=(count && firstC) ? firstC[0] : 0; lastNumConst=(count && numC) ? numC[0] : 0;
+            }
+            void STDMETHODCALLTYPE HSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE DSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE GSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE PSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE CSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE VSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE HSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE DSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE GSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE CSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE SwapDeviceContextState(ID3DDeviceContextState *,ID3DDeviceContextState **) override {}
+            void STDMETHODCALLTYPE ClearView(ID3D11View *,const FLOAT[4],const D3D11_RECT *,UINT) override {}
+            void STDMETHODCALLTYPE DiscardView1(ID3D11View *view,const D3D11_RECT *rects,UINT count) override {
+                ++discardView1Calls; lastDiscardView=view; lastDiscardRects=rects; lastDiscardRectCount=count;
+            }
+            HRESULT STDMETHODCALLTYPE UpdateTileMappings(ID3D11Resource *,UINT,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,ID3D11Buffer *,UINT,const UINT *,const UINT *,const UINT *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CopyTileMappings(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,UINT) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CopyTiles(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,ID3D11Buffer *,UINT64,UINT) override {}
+            void STDMETHODCALLTYPE UpdateTiles(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,const void *,UINT) override {}
+            HRESULT STDMETHODCALLTYPE ResizeTilePool(ID3D11Buffer *,UINT64) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE TiledResourceBarrier(ID3D11DeviceChild *,ID3D11DeviceChild *) override {}
+            BOOL STDMETHODCALLTYPE IsAnnotationEnabled() override { return FALSE; }
+            void STDMETHODCALLTYPE SetMarkerInt(LPCWSTR,INT) override {}
+            void STDMETHODCALLTYPE BeginEventInt(LPCWSTR,INT) override {}
+            void STDMETHODCALLTYPE EndEvent() override {}
+            void STDMETHODCALLTYPE Flush1(D3D11_CONTEXT_TYPE,HANDLE) override {}
+            void STDMETHODCALLTYPE SetHardwareProtectionState(BOOL) override {}
+            void STDMETHODCALLTYPE GetHardwareProtectionState(BOOL *) override {}
+            HRESULT STDMETHODCALLTYPE Signal(ID3D11Fence *,UINT64) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Wait(ID3D11Fence *,UINT64) override { return E_NOTIMPL; }
+        };
+        struct PerfMockEngine final : IBc250DxvkDevice4 {
+            ULONG refs=1;
+            PerfMockDevice *dev=nullptr;
+            PerfMockContext *ctx=nullptr;
+            unsigned takeDeferredCalls=0;
+            HRESULT nextDeferred=S_OK;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(IBc250DxvkDevice4) || id==__uuidof(IBc250DxvkDevice) || id==__uuidof(IUnknown)) {
+                    *out=static_cast<IBc250DxvkDevice4 *>(this); AddRef(); return S_OK;
+                }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE GetD3D11Device(REFIID id,void **out) override { return dev->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE GetImmediateContext(REFIID id,void **out) override { return ctx->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE CreateShader(const BC250_DXVK_SHADER_DESC *,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const BC250_DXVK_INPUT_LAYOUT *,ID3D11InputLayout **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetVertexFormat(DXGI_FORMAT,VkFormat *,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetImageCreateInfo(const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage2(const D3D11_TEXTURE2D_DESC1 *,const VkImageCreateInfo *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupportAtLevel(D3D_FEATURE_LEVEL,D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE TrimMemory() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE TakeDeferredError() override {
+                ++takeDeferredCalls; const HRESULT hr=nextDeferred; nextDeferred=S_OK; return hr;
+            }
+        };
+        static PerfMockEngine *activeEngine=nullptr;
+        static VkPhysicalDeviceFeatures2 perfFeatures{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+        static int perfId=0,perfPresentCtx=0;
+        static unsigned perfErrs=0;
+        static HRESULT lastPerfErr=S_OK;
+        struct PerfCb {
+            static VkResult VKAPI_PTR vkCreateInstance(const VkInstanceCreateInfo *,const VkAllocationCallbacks *,VkInstance *o) { *o=reinterpret_cast<VkInstance>(1); return VK_SUCCESS; }
+            static void VKAPI_PTR vkDestroyInstance(VkInstance,const VkAllocationCallbacks *) {}
+            static VkResult VKAPI_PTR vkEnumeratePhysicalDevices(VkInstance,uint32_t *c,VkPhysicalDevice *o) { *c=1; if (o) *o=reinterpret_cast<VkPhysicalDevice>(2); return VK_SUCCESS; }
+            static void VKAPI_PTR vkGetPhysicalDeviceProperties2(VkPhysicalDevice,VkPhysicalDeviceProperties2 *o) {
+                auto *id=static_cast<VkPhysicalDeviceIDProperties *>(o->pNext); UINT64 l=1; std::memcpy(id->deviceLUID,&l,sizeof(l)); id->deviceLUIDValid=VK_TRUE;
+            }
+            static VkResult VKAPI_PTR vkCreateDevice(VkPhysicalDevice,const VkDeviceCreateInfo *,const VkAllocationCallbacks *,VkDevice *o) { *o=reinterpret_cast<VkDevice>(3); return VK_SUCCESS; }
+            static void VKAPI_PTR vkDestroyDevice(VkDevice,const VkAllocationCallbacks *) {}
+            static void VKAPI_PTR vkGetDeviceQueue(VkDevice,uint32_t,uint32_t,VkQueue *o) { *o=reinterpret_cast<VkQueue>(4); }
+            static PFN_vkVoidFunction VKAPI_PTR vkGet(VkInstance,const char *name) {
+                if (!std::strcmp(name,"vkCreateInstance")) return reinterpret_cast<PFN_vkVoidFunction>(vkCreateInstance);
+                if (!std::strcmp(name,"vkDestroyInstance")) return reinterpret_cast<PFN_vkVoidFunction>(vkDestroyInstance);
+                if (!std::strcmp(name,"vkEnumeratePhysicalDevices")) return reinterpret_cast<PFN_vkVoidFunction>(vkEnumeratePhysicalDevices);
+                if (!std::strcmp(name,"vkGetPhysicalDeviceProperties2")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetPhysicalDeviceProperties2);
+                if (!std::strcmp(name,"vkCreateDevice")) return reinterpret_cast<PFN_vkVoidFunction>(vkCreateDevice);
+                if (!std::strcmp(name,"vkDestroyDevice")) return reinterpret_cast<PFN_vkVoidFunction>(vkDestroyDevice);
+                if (!std::strcmp(name,"vkGetDeviceQueue")) return reinterpret_cast<PFN_vkVoidFunction>(vkGetDeviceQueue);
+                return nullptr;
+            }
+            static HRESULT APIENTRY createCtx(HANDLE,D3DDDICB_CREATECONTEXTVIRTUAL *o) { o->hContext=&perfPresentCtx; return S_OK; }
+            static HRESULT APIENTRY destroyCtx(HANDLE,const D3DDDICB_DESTROYCONTEXT *) { return S_OK; }
+            static HRESULT APIENTRY destroySync(HANDLE,const D3DDDICB_DESTROYSYNCHRONIZATIONOBJECT *) { return S_OK; }
+            static void APIENTRY setErr(D3D10DDI_HRTCORELAYER,HRESULT hr) { ++perfErrs; lastPerfErr=hr; }
+            static HRESULT APIENTRY queryReqs(const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_DEVICE_REQUIREMENTS *o) { o->Features=&perfFeatures; return S_OK; }
+            static void APIENTRY freeReqs(BC250_DXVK_DEVICE_REQUIREMENTS *) {}
+            static HRESULT APIENTRY adapterInfo(const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_ADAPTER_INFO *o) { o->MaxFeatureLevel=D3D_FEATURE_LEVEL_11_1; return S_OK; }
+            static HRESULT APIENTRY createEngine(const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **o) { activeEngine->refs=1; *o=activeEngine; return S_OK; }
+        };
+        D3DDDI_DEVICECALLBACKS kt{};
+        kt.pfnCreateContextVirtualCb=PerfCb::createCtx; kt.pfnDestroyContextCb=PerfCb::destroyCtx; kt.pfnDestroySynchronizationObjectCb=PerfCb::destroySync;
+        D3D10DDI_CORELAYER_DEVICECALLBACKS um{}; um.pfnSetErrorCb=PerfCb::setErr;
+        DXGI_DDI_BASE_CALLBACKS dxgiCb{};
+        BC250_DXVK_ENGINE_FUNCS funcs{sizeof(funcs),kRequiredEngineAbi,PerfCb::queryReqs,PerfCb::freeReqs,PerfCb::adapterInfo,PerfCb::createEngine};
+        BC250_DXVK_SHELL_SERVICES services{}; services.Size=sizeof(services);
+        D3D10DDIARG_CREATEDEVICE args{};
+        args.Interface=D3D11_1_DDI_INTERFACE_VERSION; args.Version=UINT(D3D11_1_DDI_BUILD_VERSION)<<16;
+        args.hRTDevice.handle=&perfId; args.pKTCallbacks=&kt; args.pUMCallbacks=&um; args.DXGIBaseDDI.pDXGIBaseCallbacks=&dxgiCb;
+
+        PerfMockDevice mockDev; PerfMockContext mockCtx; PerfMockEngine mockEng;
+        mockEng.dev=&mockDev; mockEng.ctx=&mockCtx; activeEngine=&mockEng;
+        perfErrs=0; lastPerfErr=S_OK;
+        DeviceOwner liveOwner; DdiDeviceHandle liveStorage{&liveOwner};
+        D3D10DDI_HDEVICE lh{}; lh.pDrvPrivate=&liveStorage;
+        { RuntimeDomain::Scope s(liveOwner.runtime().domain); if (liveOwner.initialize(args,1,PerfCb::vkGet,funcs,D3D_FEATURE_LEVEL_11_1,services)!=S_OK) fail(__LINE__); }
+        if (mockDev.getFeatureLevelCalls!=1 || liveOwner.uav_limit()!=64) fail(__LINE__);
+
+        // 1. OMSetRenderTargets: 0 UAVs -> OMSetRenderTargets (never 63 NULL UAVs, never calls GetFeatureLevel again).
+        int tok[128]{};
+        DdiRenderTargetView mrt{reinterpret_cast<ID3D11RenderTargetView *>(&tok[0])};
+        DdiDepthStencilView mds{reinterpret_cast<ID3D11DepthStencilView *>(&tok[1])};
+        DdiUnorderedAccessView muv{reinterpret_cast<ID3D11UnorderedAccessView *>(&tok[2])};
+        D3D10DDI_HRENDERTARGETVIEW mrts[2]{}; mrts[0].pDrvPrivate=&mrt;
+        D3D10DDI_HDEPTHSTENCILVIEW mdsh{}; mdsh.pDrvPrivate=&mds;
+        D3D11DDI_HUNORDEREDACCESSVIEW muvs[2]{}; muvs[0].pDrvPrivate=&muv;
+        const UINT mcounts[2]={17,UINT_MAX};
+        table.pfnSetRenderTargets(lh,mrts,2,0,mdsh,nullptr,nullptr,0,0,0,0);
+        if (perfErrs || mockDev.getFeatureLevelCalls!=1 || mockCtx.omRtvOnlyCalls!=1 || mockCtx.omRtvUavCalls!=0 ||
+            mockCtx.lastNumRtvs!=2 || mockCtx.lastRtvPtrNull || mockCtx.lastRtvs[0]!=mrt.object || mockCtx.lastRtvs[1] ||
+            mockCtx.lastDsv!=mds.object) fail(__LINE__);
+        table.pfnSetRenderTargets(lh,nullptr,0,0,{},nullptr,nullptr,0,0,0,0);
+        if (perfErrs || mockCtx.omRtvOnlyCalls!=2 || mockCtx.omRtvUavCalls!=0 || mockCtx.lastNumRtvs!=0 ||
+            !mockCtx.lastRtvPtrNull || mockCtx.lastDsv) fail(__LINE__);
+        table.pfnSetRenderTargets(lh,mrts,2,6,mdsh,muvs,mcounts,5,2,5,1);
+        if (perfErrs || mockDev.getFeatureLevelCalls!=1 || mockCtx.omRtvUavCalls!=1 || mockCtx.lastUavStart!=5 ||
+            mockCtx.lastNumUavs!=2 || mockCtx.lastCounterPtrNull || mockCtx.lastOmUavs[0]!=muv.object ||
+            mockCtx.lastOmUavs[1] || mockCtx.lastOmCounters[0]!=17 || mockCtx.lastOmCounters[1]!=UINT_MAX) fail(__LINE__);
+        table.pfnSetRenderTargets(lh,nullptr,0,0,{},muvs,nullptr,63,1,63,1);
+        if (perfErrs || mockCtx.omRtvUavCalls!=2 || mockCtx.lastUavStart!=63 || mockCtx.lastNumUavs!=1 ||
+            !mockCtx.lastCounterPtrNull || !mockCtx.lastRtvPtrNull || mockCtx.lastOmUavs[0]!=muv.object) fail(__LINE__);
+
+        // 2. Resource bind paths: count==0 passes nullptr, count==1 and count==limit forward exact handles.
+        DdiShaderResourceView srvs[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+        D3D10DDI_HSHADERRESOURCEVIEW srvHandles[D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT]{};
+        for (UINT i=0;i<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT;++i) {
+            srvs[i].object=reinterpret_cast<ID3D11ShaderResourceView *>(&tok[i]);
+            srvHandles[i].pDrvPrivate=&srvs[i];
+        }
+        table.pfnPsSetShaderResources(lh,0,0,nullptr);
+        if (perfErrs || mockCtx.psSrvCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+        table.pfnPsSetShaderResources(lh,3,1,&srvHandles[5]);
+        if (perfErrs || mockCtx.psSrvCalls!=2 || mockCtx.lastBindFirst!=3 || mockCtx.lastBindCount!=1 ||
+            mockCtx.lastBindPtrNull || mockCtx.lastBound[0]!=srvs[5].object) fail(__LINE__);
+        table.pfnPsSetShaderResources(lh,0,D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT,srvHandles);
+        if (perfErrs || mockCtx.psSrvCalls!=3 || mockCtx.lastBindCount!=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT ||
+            mockCtx.lastBound[0]!=srvs[0].object || mockCtx.lastBound[127]!=srvs[127].object) fail(__LINE__);
+
+        DdiUnorderedAccessView cuavs[D3D11_1_UAV_SLOT_COUNT]{};
+        D3D11DDI_HUNORDEREDACCESSVIEW cuavHandles[D3D11_1_UAV_SLOT_COUNT]{};
+        UINT cuavCounts[D3D11_1_UAV_SLOT_COUNT]{};
+        for (UINT i=0;i<D3D11_1_UAV_SLOT_COUNT;++i) {
+            cuavs[i].object=reinterpret_cast<ID3D11UnorderedAccessView *>(&tok[i]);
+            cuavHandles[i].pDrvPrivate=&cuavs[i]; cuavCounts[i]=100+i;
+        }
+        table.pfnCsSetUnorderedAccessViews(lh,0,0,nullptr,nullptr);
+        if (perfErrs || mockCtx.csUavCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+        table.pfnCsSetUnorderedAccessViews(lh,2,1,&cuavHandles[7],&cuavCounts[7]);
+        if (perfErrs || mockCtx.csUavCalls!=2 || mockCtx.lastBindFirst!=2 || mockCtx.lastBindCount!=1 ||
+            mockCtx.lastBound[0]!=cuavs[7].object || mockCtx.lastUavInitCount!=107) fail(__LINE__);
+        table.pfnCsSetUnorderedAccessViews(lh,0,D3D11_1_UAV_SLOT_COUNT,cuavHandles,cuavCounts);
+        if (perfErrs || mockCtx.csUavCalls!=3 || mockCtx.lastBindCount!=D3D11_1_UAV_SLOT_COUNT ||
+            mockCtx.lastBound[0]!=cuavs[0].object || mockCtx.lastBound[63]!=cuavs[63].object) fail(__LINE__);
+
+        DdiResource bufs[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{};
+        D3D10DDI_HRESOURCE bufHandles[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{};
+        UINT strides[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{},offsets[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT]{};
+        for (UINT i=0;i<D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT;++i) {
+            bufs[i].object=reinterpret_cast<ID3D11Buffer *>(&tok[i]); bufs[i].dimension=D3D10DDIRESOURCE_BUFFER;
+            bufHandles[i].pDrvPrivate=&bufs[i]; strides[i]=16+i; offsets[i]=4*i;
+        }
+        table.pfnIaSetVertexBuffers(lh,0,0,nullptr,nullptr,nullptr);
+        if (perfErrs || mockCtx.iaVbCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+        table.pfnIaSetVertexBuffers(lh,1,1,&bufHandles[4],&strides[4],&offsets[4]);
+        if (perfErrs || mockCtx.iaVbCalls!=2 || mockCtx.lastBindFirst!=1 || mockCtx.lastBindCount!=1 ||
+            mockCtx.lastBound[0]!=bufs[4].object || mockCtx.lastStride!=20 || mockCtx.lastOffset!=16) fail(__LINE__);
+        table.pfnIaSetVertexBuffers(lh,0,D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT,bufHandles,strides,offsets);
+        if (perfErrs || mockCtx.iaVbCalls!=3 || mockCtx.lastBindCount!=D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT ||
+            mockCtx.lastBound[0]!=bufs[0].object || mockCtx.lastBound[31]!=bufs[31].object) fail(__LINE__);
+        table.pfnSoSetTargets(lh,0,4,nullptr,nullptr);
+        if (perfErrs || mockCtx.soCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+
+        UINT firstC[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT]{},numC[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT]{};
+        for (UINT i=0;i<D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT;++i) { firstC[i]=16*i; numC[i]=16; }
+        table.pfnVsSetConstantBuffers(lh,0,0,nullptr,nullptr,nullptr);
+        if (perfErrs || mockCtx.vsCbCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+        table.pfnVsSetConstantBuffers(lh,2,1,&bufHandles[3],&firstC[3],&numC[3]);
+        if (perfErrs || mockCtx.vsCbCalls!=2 || mockCtx.lastBindFirst!=2 || mockCtx.lastBindCount!=1 ||
+            mockCtx.lastBound[0]!=bufs[3].object || mockCtx.lastFirstConst!=48 || mockCtx.lastNumConst!=16) fail(__LINE__);
+        table.pfnVsSetConstantBuffers(lh,0,D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT,bufHandles,firstC,numC);
+        if (perfErrs || mockCtx.vsCbCalls!=3 || mockCtx.lastBindCount!=D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT ||
+            mockCtx.lastBound[0]!=bufs[0].object || mockCtx.lastBound[13]!=bufs[13].object) fail(__LINE__);
+
+        DdiSampler samps[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT]{};
+        D3D10DDI_HSAMPLER sampHandles[D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT]{};
+        for (UINT i=0;i<D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT;++i) {
+            samps[i].object=reinterpret_cast<ID3D11SamplerState *>(&tok[i]); sampHandles[i].pDrvPrivate=&samps[i];
+        }
+        table.pfnPsSetSamplers(lh,0,0,nullptr);
+        if (perfErrs || mockCtx.psSampCalls!=1 || mockCtx.lastBindCount!=0 || !mockCtx.lastBindPtrNull) fail(__LINE__);
+        table.pfnPsSetSamplers(lh,4,1,&sampHandles[6]);
+        if (perfErrs || mockCtx.psSampCalls!=2 || mockCtx.lastBindFirst!=4 || mockCtx.lastBindCount!=1 ||
+            mockCtx.lastBound[0]!=samps[6].object) fail(__LINE__);
+        table.pfnPsSetSamplers(lh,0,D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT,sampHandles);
+        if (perfErrs || mockCtx.psSampCalls!=3 || mockCtx.lastBindCount!=D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT ||
+            mockCtx.lastBound[0]!=samps[0].object || mockCtx.lastBound[15]!=samps[15].object) fail(__LINE__);
+
+        // 3. pfnDiscard forwarding for Resource / RTV / DSV / UAV + DiscardView1 rects + safe no-ops.
+        const D3D10_DDI_RECT drects[2]={{0,0,16,16},{16,16,32,32}};
+        table.pfnDiscard(lh,D3D10DDI_HT_RESOURCE,&bufs[0],nullptr,0);
+        if (perfErrs || mockCtx.discardResCalls!=1 || mockCtx.lastDiscardRes!=bufs[0].object) fail(__LINE__);
+        table.pfnDiscard(lh,D3D10DDI_HT_RESOURCE,&bufs[1],drects,0);
+        if (perfErrs || mockCtx.discardResCalls!=2 || mockCtx.lastDiscardRes!=bufs[1].object) fail(__LINE__);
+        // Partial rects on a resource: safe no-op (DiscardResource has no sub-rect overload).
+        table.pfnDiscard(lh,D3D10DDI_HT_RESOURCE,&bufs[2],drects,1);
+        if (perfErrs || mockCtx.discardResCalls!=2) fail(__LINE__);
+        table.pfnDiscard(lh,D3D10DDI_HT_RENDERTARGETVIEW,&mrt,nullptr,0);
+        if (perfErrs || mockCtx.discardViewCalls!=1 || mockCtx.lastDiscardView!=mrt.object) fail(__LINE__);
+        table.pfnDiscard(lh,D3D10DDI_HT_DEPTHSTENCILVIEW,&mds,nullptr,0);
+        if (perfErrs || mockCtx.discardViewCalls!=2 || mockCtx.lastDiscardView!=mds.object) fail(__LINE__);
+        table.pfnDiscard(lh,D3D11DDI_HT_UNORDEREDACCESSVIEW,&muv,nullptr,0);
+        if (perfErrs || mockCtx.discardViewCalls!=3 || mockCtx.lastDiscardView!=muv.object) fail(__LINE__);
+        table.pfnDiscard(lh,D3D10DDI_HT_RENDERTARGETVIEW,&mrt,drects,2);
+        if (perfErrs || mockCtx.discardView1Calls!=1 || mockCtx.lastDiscardView!=mrt.object ||
+            mockCtx.lastDiscardRects!=drects || mockCtx.lastDiscardRectCount!=2) fail(__LINE__);
+        // Null handle, null COM object, and unrecognized/unsupported types: clean no-op, zero errors.
+        DdiResource nullRes{}; DdiRenderTargetView nullRtv{};
+        table.pfnDiscard(lh,D3D10DDI_HT_RESOURCE,nullptr,nullptr,0);
+        table.pfnDiscard(lh,D3D10DDI_HT_RESOURCE,&nullRes,nullptr,0);
+        table.pfnDiscard(lh,D3D10DDI_HT_RENDERTARGETVIEW,&nullRtv,nullptr,0);
+        table.pfnDiscard(lh,D3D10DDI_HT_SHADERRESOURCEVIEW,&srvs[0],nullptr,0);
+        table.pfnDiscard(lh,D3D10DDI_HT_SHADER,&tok[0],nullptr,0);
+        table.pfnDiscard(lh,static_cast<D3D11DDI_HANDLETYPE>(999),&tok[0],nullptr,0);
+        if (perfErrs || mockCtx.discardResCalls!=2 || mockCtx.discardViewCalls!=3 || mockCtx.discardView1Calls!=1) fail(__LINE__);
+
+        // 4. UpdateSubresourceUP / DefaultConstantBufferUpdateSubresourceUP: 0 TakeDeferredError calls on hot path,
+        //    immediate rejection on latched device_lost, and deferred errors caught at Flush.
+        unsigned upData=0x12345678u;
+        table.pfnResourceUpdateSubresourceUP(lh,bufHandles[0],0,nullptr,&upData,4,4,0);
+        table.pfnDefaultConstantBufferUpdateSubresourceUP(lh,bufHandles[1],0,nullptr,&upData,4,4,0);
+        if (perfErrs || mockCtx.updateCalls!=2 || mockCtx.lastUpdateDst!=bufs[1].object || mockEng.takeDeferredCalls!=0) fail(__LINE__);
+        // Latched device_lost stops UpdateSubresource without calling UpdateSubresource1 or TakeDeferredError.
+        liveOwner.bridge().device_lost=true;
+        table.pfnResourceUpdateSubresourceUP(lh,bufHandles[0],0,nullptr,&upData,4,4,0);
+        if (perfErrs!=1 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mockCtx.updateCalls!=2 || mockEng.takeDeferredCalls!=0) fail(__LINE__);
+        liveOwner.bridge().device_lost=false;
+        // Deferred OOM recorded inside DXVK is caught on Flush, latching device_lost_fast() for subsequent updates.
+        mockEng.nextDeferred=E_OUTOFMEMORY;
+        if (table.pfnFlush(lh,0) || perfErrs!=2 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || !liveOwner.device_lost_fast()) fail(__LINE__);
+        table.pfnDefaultConstantBufferUpdateSubresourceUP(lh,bufHandles[1],0,nullptr,&upData,4,4,0);
+        if (perfErrs!=3 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mockCtx.updateCalls!=2) fail(__LINE__);
+
+        { RuntimeDomain::Scope s(liveOwner.runtime().domain); if (liveOwner.close()!=S_OK) fail(__LINE__); }
+        if (liveOwner.uav_limit()!=0) fail(__LINE__);
+
+        // FL11_0 caches uav_limit == 8 and rejects slot 8 on pfnSetRenderTargets without calling GetFeatureLevel.
+        mockDev.fl=D3D_FEATURE_LEVEL_11_0; mockDev.getFeatureLevelCalls=0; mockCtx.omRtvUavCalls=0; perfErrs=0;
+        { RuntimeDomain::Scope s(liveOwner.runtime().domain); if (liveOwner.initialize(args,1,PerfCb::vkGet,funcs,D3D_FEATURE_LEVEL_11_0,services)!=S_OK) fail(__LINE__); }
+        if (mockDev.getFeatureLevelCalls!=1 || liveOwner.uav_limit()!=8) fail(__LINE__);
+        table.pfnSetRenderTargets(lh,nullptr,0,0,{},muvs,nullptr,8,1,8,1);
+        if (perfErrs!=1 || lastPerfErr!=D3DDDIERR_DEVICEREMOVED || mockDev.getFeatureLevelCalls!=1 || mockCtx.omRtvUavCalls!=0) fail(__LINE__);
+        { RuntimeDomain::Scope s(liveOwner.runtime().domain); if (liveOwner.close()!=S_OK) fail(__LINE__); }
+    }
     std::cout << "PASS draw DDI signatures and uninitialized-engine error/domain control (no rendering test)\n";
 }

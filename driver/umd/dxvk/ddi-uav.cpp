@@ -3,7 +3,6 @@
 #include "ddi-uav.h"
 #include "ddi-rtv.h"
 #include "ddi-buffer-binding.h"
-#include <array>
 namespace bc250::umd {
 HRESULT convert_uav(const D3D11DDIARG_CREATEUNORDEREDACCESSVIEW &s,UINT layers,UINT samples,UINT plane,
     D3D11_UNORDERED_ACCESS_VIEW_DESC1 &out) {
@@ -137,13 +136,13 @@ void APIENTRY bind(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D11DDI_HUNOR
     enter_context(h,[&](ID3D11DeviceContext4 &c) {
         constexpr UINT limit=D3D11_1_UAV_SLOT_COUNT;
         if (first>=limit || count>limit-first || (count && !handles)) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-        std::array<ID3D11UnorderedAccessView *,limit> views{};
+        ID3D11UnorderedAccessView *views[limit];
         for (UINT i=0;i<count;++i) {
             views[i]=view(handles[i]);
             if (handles[i].pDrvPrivate && !views[i]) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
         }
         // Preserve UINT_MAX (keep counter) and optional null count array.
-        c.CSSetUnorderedAccessViews(first,count,views.data(),initialCounts);
+        c.CSSetUnorderedAccessViews(first,count,count ? views : nullptr,initialCounts);
     });
 }
 void APIENTRY copy_count(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE dst,UINT offset,D3D11DDI_HUNORDEREDACCESSVIEW src) {

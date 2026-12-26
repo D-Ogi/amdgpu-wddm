@@ -17,6 +17,7 @@ public:
         terminal_=DXGI_ERROR_DEVICE_REMOVED;
         return terminal_;
     }
+    bool failed() const noexcept { return FAILED(terminal_); }
 private:
     HRESULT terminal_=S_OK;
 };

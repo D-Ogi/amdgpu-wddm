@@ -1,7 +1,6 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "ddi-buffer-binding.h"
-#include <array>
 namespace bc250::umd {
 bool valid_stream_output_buffer(const D3D11_BUFFER_DESC &desc,UINT offset) {
     return (desc.BindFlags&D3D11_BIND_STREAM_OUTPUT) &&
@@ -15,17 +14,17 @@ HRESULT resource_buffer(D3D10DDI_HRESOURCE handle,ID3D11Buffer *&out) {
 }
 namespace {
 DeviceOwner &owner(D3D10DDI_HDEVICE h) { return *static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner; }
-template<size_t N> HRESULT buffers(UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,std::array<ID3D11Buffer *,N> &out) {
+template<size_t N> HRESULT buffers(UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,ID3D11Buffer *(&out)[N]) {
     if (first>=N || count>N-first || (count && !handles)) return E_INVALIDARG;
     for (UINT i=0;i<count;++i) { const HRESULT hr=resource_buffer(handles[i],out[i]); if (FAILED(hr)) return hr; }
     return S_OK;
 }
 void APIENTRY vertex(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,const UINT *strides,const UINT *offsets) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
-        std::array<ID3D11Buffer *,D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT> b{};
+        ID3D11Buffer *b[D3D11_IA_VERTEX_INPUT_RESOURCE_SLOT_COUNT];
         HRESULT hr=buffers(first,count,handles,b);
         if (FAILED(hr) || (count && (!strides || !offsets))) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
-        context.IASetVertexBuffers(first,count,b.data(),strides,offsets);
+        context.IASetVertexBuffers(first,count,count ? b : nullptr,strides,offsets);
     });
 }
 void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10DDI_HRESOURCE *handles,const UINT *offsets) {
@@ -34,7 +33,7 @@ void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10
         if (count>limit || clear>limit-count || (count && (!handles || !offsets))) {
             report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return;
         }
-        std::array<ID3D11Buffer *,limit> b{};
+        ID3D11Buffer *b[limit];
         for (UINT i=0;i<count;++i) {
             HRESULT hr=resource_buffer(handles[i],b[i]);
             if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
@@ -45,7 +44,7 @@ void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10
         }
         // COM replaces the complete target set and unbinds omitted slots.
         // Offsets are bytes; UINT_MAX retains the engine append position.
-        context.SOSetTargets(count,b.data(),offsets);
+        context.SOSetTargets(count,count ? b : nullptr,offsets);
     });
 }
 void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT format,UINT offset) {
@@ -61,12 +60,12 @@ void APIENTRY index(D3D10DDI_HDEVICE h,D3D10DDI_HRESOURCE handle,DXGI_FORMAT for
 template<auto Set> void APIENTRY constants(D3D10DDI_HDEVICE h,UINT first,UINT count,const D3D10DDI_HRESOURCE *handles,
     const UINT *firstConstant,const UINT *numConstants) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
-        std::array<ID3D11Buffer *,D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> b{};
+        ID3D11Buffer *b[D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT];
         HRESULT hr=buffers(first,count,handles,b);
         if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
         // These are counts of 16-byte constants, not byte offsets. Preserve
         // optional arrays and let COM apply the D3D11.1 range semantics.
-        (context.*Set)(first,count,b.data(),firstConstant,numConstants);
+        (context.*Set)(first,count,count ? b : nullptr,firstConstant,numConstants);
     });
 }
 }
