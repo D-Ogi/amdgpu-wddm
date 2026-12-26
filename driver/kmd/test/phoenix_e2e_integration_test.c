@@ -2708,6 +2708,13 @@ TestSmuTrace(void)
     NagiPhxSmuClocks clk = { 0 };
     uint32_t i;
 
+    Bc250PhxSmuTraceRecord(NULL, 0u, 42u, 'B', &m, &clk);
+    Bc250PhxSmuTraceRecord(&first, 0u, 42u, 'B', NULL, &clk);
+    CHECK(first.Entries[0].Milliseconds == 0u);
+    Bc250PhxSmuTraceLog(NULL, 1u, TestTraceLine);
+    Bc250PhxSmuTraceLog(&first, 1u, NULL);
+    CHECK(g_TraceCount == 0u);
+    CHECK(BC250_PHX_SMU_TRACE_CAPACITY <= 128u);
     Bc250PhxSmuTraceLog(&first, 0u, TestTraceLine);
     CHECK(g_TraceCount == 1u && strstr(g_TraceLines[0], "trace v1 n=0 kept=0 ") != NULL);
     m.metrics_counter = 0xA1Bu;

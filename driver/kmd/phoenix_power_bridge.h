@@ -1631,7 +1631,7 @@ Bc250PhxGfxOffHystFinishClose(BC250_PHX_GFXOFF_HYST *Hyst, uint32_t *OutWasHeld)
  * start can evict the first load samples from the normal log. Only the stop
  * path formats them, after the sample worker has drained. The adapter's
  * metrics count is the sole write cursor. Resetting it starts a new trace. */
-#define BC250_PHX_SMU_TRACE_CAPACITY 192u
+#define BC250_PHX_SMU_TRACE_CAPACITY 128u /* at most 129 log lines including the header */
 
 typedef struct _BC250_PHX_SMU_TRACE_ENTRY {
     NagiPhxSmuMetrics Metrics;
@@ -1651,9 +1651,14 @@ Bc250PhxSmuTraceRecord(BC250_PHX_SMU_TRACE *Trace, uint32_t Index,
                        uint32_t Milliseconds, char Phase,
                        const NagiPhxSmuMetrics *Metrics, const NagiPhxSmuClocks *Clocks)
 {
-    BC250_PHX_SMU_TRACE_ENTRY *entry = &Trace->Entries[Index % BC250_PHX_SMU_TRACE_CAPACITY];
-    uint32_t valid = Clocks ? Clocks->valid_mask : 0u;
+    BC250_PHX_SMU_TRACE_ENTRY *entry;
+    uint32_t valid;
 
+    if (Trace == NULL || Metrics == NULL) {
+        return;
+    }
+    entry = &Trace->Entries[Index % BC250_PHX_SMU_TRACE_CAPACITY];
+    valid = Clocks ? Clocks->valid_mask : 0u;
     entry->Metrics = *Metrics;
     entry->Milliseconds = Milliseconds;
     entry->Phase = Phase;
@@ -1669,6 +1674,9 @@ Bc250PhxSmuTraceLog(const BC250_PHX_SMU_TRACE *Trace, uint32_t Count,
     uint32_t kept = Count < BC250_PHX_SMU_TRACE_CAPACITY ? Count : BC250_PHX_SMU_TRACE_CAPACITY;
     uint32_t i;
 
+    if (Trace == NULL || WriteLine == NULL) {
+        return;
+    }
     WriteLine("phx: smu trace v1 n=%u kept=%u ms from log start B=boot P=periodic S=stop",
               Count, kept);
     for (i = Count - kept; i < Count; ++i) {

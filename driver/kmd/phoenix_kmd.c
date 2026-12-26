@@ -2143,6 +2143,12 @@ static void PhoenixLogSmuStop(_In_ const PHOENIX_KMD_STATE *State)
              State->SmuClockStats.LastAvgFclkMhz, State->SmuClockStats.PeakAvgFclkMhz,
              State->SmuClockStats.LastMemclkMhz, State->SmuClockStats.PeakMemclkMhz,
              State->SmuClockStats.LastSocclkMhz, State->SmuClockStats.PeakSocclkMhz);
+    /* A busy WDDM summary and the trace can exceed the rolling log tail.
+     * Save the summary first when file logging is active and safe. The
+     * normal PnP checkpoint appends the trace and the rest of the stop. */
+    if (State->SmuMetricsSampleCount != 0u && GuardKeepActive()) {
+        GuardLogKeep();
+    }
     Bc250PhxSmuTraceLog(&State->SmuTrace, State->SmuMetricsSampleCount, GuardLog);
 }
 
