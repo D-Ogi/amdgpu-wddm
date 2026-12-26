@@ -80,15 +80,21 @@ if (-not $EngineSource) {
     if ($LASTEXITCODE) { throw "$checkout has no $($pin.header_path) at $($pin.commit)" }
     Expand-Archive -Force -LiteralPath "$EngineSource\header.zip" -DestinationPath $EngineSource
 }
-if ($Device -and -not $EngineDll) {
-    $path = if ($Arch -eq 'x86') { 'payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll' } else { 'payload/d3d12/amdgpu_wddm_vkd3d.dll' }
-    $sources = Get-Content -LiteralPath (Join-Path $repo 'tools\release\release-sources.json') -Raw | ConvertFrom-Json
-    $row = @($sources.files | Where-Object { $_.path -eq $path -and $_.flavour -eq $Flavour })
-    if ($row.Count -ne 1) { throw "release-sources.json has $($row.Count) rows for the $Flavour $path" }
-    $EngineDll = Join-Path $root ($row[0].source -replace '/', '\')
-    if (-not (Test-Path -LiteralPath $EngineDll)) { throw "the released engine DLL $EngineDll does not exist (-EngineDll)" }
+if ($Device) {
+    $dllPin = $null
+    if (-not $EngineDll) {
+        $path = if ($Arch -eq 'x86') { 'payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll' } else { 'payload/d3d12/amdgpu_wddm_vkd3d.dll' }
+        $sources = Get-Content -LiteralPath (Join-Path $repo 'tools\release\release-sources.json') -Raw | ConvertFrom-Json
+        $row = @($sources.files | Where-Object { $_.path -eq $path -and $_.flavour -eq $Flavour })
+        if ($row.Count -ne 1) { throw "release-sources.json has $($row.Count) rows for the $Flavour $path" }
+        $EngineDll = Join-Path $root ($row[0].source -replace '/', '\')
+        $dllPin = $row[0].sha256
+    }
+    # A full path: each run starts in a directory of its own. The check is here, before a build of minutes.
+    $EngineDll = [IO.Path]::GetFullPath($EngineDll)
+    if (-not (Test-Path -LiteralPath $EngineDll -PathType Leaf)) { throw "engine DLL $EngineDll does not exist (-EngineDll)" }
     $dllSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $EngineDll).Hash
-    if ($dllSha -ne $row[0].sha256) { throw "engine DLL $EngineDll has SHA-256 $dllSha; release-sources.json has $($row[0].sha256)" }
+    if ($dllPin -and $dllSha -ne $dllPin) { throw "engine DLL $EngineDll has SHA-256 $dllSha; release-sources.json has $dllPin" }
 }
 # Full paths: /d1trimfile below cuts these prefixes from the source paths the compiler sees.
 $EngineSource = [IO.Path]::GetFullPath($EngineSource); $VulkanInclude = [IO.Path]::GetFullPath($VulkanInclude)
