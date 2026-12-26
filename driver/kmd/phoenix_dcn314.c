@@ -987,6 +987,107 @@ PhxDcnPopulateRefreshModes(_Inout_ PHOENIX_DCN314_STATE *Dcn)
     }
 }
 
+/* Observe the live timing only after admission. The two OTG samples bracket
+ * the reads. A matching pair does not make the sample atomic. In particular,
+ * DRAM_STATE_CNTL reports the force controls, not a live P-state grant.
+ * The debug selector is shared and selecting its source would require a write. */
+static void
+PhxDcnLogScanState(_In_ const PHOENIX_KMD_STATE *Kmd,
+                   _In_ const PHOENIX_DCN314_STATE *Dcn,
+                   _In_ const char *Phase,
+                   ULONG ExpectedH,
+                   ULONG ExpectedV,
+                   BOOLEAN TimingOnly)
+{
+    ULONG h, v, hEnd, vEnd, hubp, blank0, blank1, ttu, timer;
+    ULONG dram = 0, hostvm = 0, ctrl = 0, dcf = 0, comp = 0;
+    ULONG dentist = 0, dtoPhase = 0, dtoModulo = 0, gate1 = 0, gate2 = 0;
+    ULONG wm[4] = {0}, det[4] = {0};
+    NTSTATUS status;
+
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Kmd == NULL || Dcn == NULL ||
+        !Dcn->Initialized || !Dcn->Admitted || Dcn->HwAccessLost || Dcn->Unwound ||
+        Dcn->MonitorPoweredOff || ExpectedH == 0u || ExpectedV == 0u) {
+        return;
+    }
+
+    /* Discard the whole sample on the first failed read. Never report a
+     * default zero as a measurement or retry a device that returns all ones. */
+#define PHX_SCAN_READ(Segment, Reg, Word) do {                                                 \
+        status = PhxDcnReadSeg##Segment(Kmd, Dcn, BC250_PHX_DCN314_##Reg, &(Word));            \
+        if (!NT_SUCCESS(status) || (Word) == 0xFFFFFFFFu) {                                    \
+            GuardLog("phx-dcn314: scan %s skip %s status=0x%08X ones=%u", Phase, #Reg,         \
+                     (ULONG)status, NT_SUCCESS(status) ? 1u : 0u);                             \
+            return;                                                                            \
+        }                                                                                      \
+    } while (0)
+
+    PHX_SCAN_READ(2, OTG0_H_TOTAL, h);
+    PHX_SCAN_READ(2, OTG0_V_TOTAL, v);
+    h = (h & BC250_PHX_DCN314_OTG_H_TOTAL_MASK) + 1u;
+    v = (v & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
+    if (h != ExpectedH || v != ExpectedV) {
+        GuardLog("phx-dcn314: scan %s skip total=%ux%u expected=%ux%u", Phase, h, v, ExpectedH, ExpectedV);
+        return;
+    }
+
+    PHX_SCAN_READ(2, HUBP0_DCHUBP_CNTL, hubp);
+    PHX_SCAN_READ(2, HUBPREQ0_BLANK_OFFSET_0, blank0);
+    PHX_SCAN_READ(2, HUBPREQ0_BLANK_OFFSET_1, blank1);
+    PHX_SCAN_READ(2, HUBPREQ0_DCN_GLOBAL_TTU_CNTL, ttu);
+    PHX_SCAN_READ(2, DCHUBBUB_GLOBAL_TIMER_CNTL, timer);
+    if (!TimingOnly) {
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_DRAM_STATE_CNTL, dram);
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_HOSTVM_CNTL, hostvm);
+        PHX_SCAN_READ(2, DCHUBBUB_CTRL_STATUS, ctrl);
+        PHX_SCAN_READ(2, DCFCLK_CNTL, dcf);
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A, wm[0]);
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_B, wm[1]);
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_C, wm[2]);
+        PHX_SCAN_READ(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_D, wm[3]);
+        PHX_SCAN_READ(2, DCHUBBUB_DET0_CTRL, det[0]);
+        PHX_SCAN_READ(2, DCHUBBUB_DET1_CTRL, det[1]);
+        PHX_SCAN_READ(2, DCHUBBUB_DET2_CTRL, det[2]);
+        PHX_SCAN_READ(2, DCHUBBUB_DET3_CTRL, det[3]);
+        PHX_SCAN_READ(2, DCHUBBUB_COMPBUF_CTRL, comp);
+        PHX_SCAN_READ(1, DENTIST_DISPCLK_CNTL, dentist);
+        PHX_SCAN_READ(1, DP_DTO0_PHASE, dtoPhase);
+        PHX_SCAN_READ(1, DP_DTO0_MODULO, dtoModulo);
+        PHX_SCAN_READ(1, DCCG_GATE_DISABLE_CNTL, gate1);
+        PHX_SCAN_READ(1, DCCG_GATE_DISABLE_CNTL2, gate2);
+    }
+    PHX_SCAN_READ(2, OTG0_H_TOTAL, hEnd);
+    PHX_SCAN_READ(2, OTG0_V_TOTAL, vEnd);
+#undef PHX_SCAN_READ
+    hEnd = (hEnd & BC250_PHX_DCN314_OTG_H_TOTAL_MASK) + 1u;
+    vEnd = (vEnd & BC250_PHX_DCN314_OTG_V_TOTAL_MASK) + 1u;
+    if (hEnd != h || vEnd != v) {
+        GuardLog("phx-dcn314: scan %s skip total=%ux%u end=%ux%u", Phase, h, v, hEnd, vEnd);
+        return;
+    }
+
+    GuardLog("phx-dcn314: scan %s timing total=%ux%u hubp=%08X blank=%08X/%08X ttu=%08X timer=%08X",
+             Phase, h, v, hubp, blank0, blank1, ttu, timer);
+    if (!TimingOnly) {
+        GuardLog("phx-dcn314: scan %s hub dram=%08X hostvm=%08X ctrl=%08X dcf=%08X", Phase, dram, hostvm, ctrl, dcf);
+        GuardLog("phx-dcn314: scan %s wm abcd=%08X/%08X/%08X/%08X", Phase, wm[0], wm[1], wm[2], wm[3]);
+        GuardLog("phx-dcn314: scan %s buf det=%08X/%08X/%08X/%08X comp=%08X",
+                 Phase, det[0], det[1], det[2], det[3], comp);
+        GuardLog("phx-dcn314: scan %s clk dentist=%08X dto=%08X/%08X gates=%08X/%08X",
+                 Phase, dentist, dtoPhase, dtoModulo, gate1, gate2);
+    }
+}
+
+static void
+PhxDcnLogAdmission(_In_ const PHOENIX_KMD_STATE *Kmd,
+                   _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    GuardLog("phx-dcn314: ADMITTED gop=0x%llX pitch=%u %ux%u total=%ux%u gen=1",
+             Dcn->GopPrimaryAddr, Dcn->GopPitchBytes, Dcn->GopWidth, Dcn->GopHeight,
+             Dcn->OtgTiming.HTotal, Dcn->OtgTiming.VTotal);
+    PhxDcnLogScanState(Kmd, Dcn, "start", Dcn->OtgTiming.HTotal, Dcn->OtgTiming.VTotal, FALSE);
+}
+
 /* The DCN 3.1 panel controller uses DMUB. Do not force PANEL_BLON or
  * its override from a PWM sample. Record both sequencer indications. */
 static void
@@ -3530,9 +3631,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->Initialized = TRUE;
     dcn->Admitted = TRUE;
 
-    GuardLog("phx-dcn314: ADMITTED gop=0x%llX pitch=%u %ux%u total=%ux%u gen=1",
-             dcn->GopPrimaryAddr, dcn->GopPitchBytes, dcn->GopWidth, dcn->GopHeight,
-             dcn->OtgTiming.HTotal, dcn->OtgTiming.VTotal);
+    PhxDcnLogAdmission(kmd, dcn);
     return STATUS_SUCCESS;
 }
 
@@ -4490,6 +4589,12 @@ PhoenixDcn314Stop(_Inout_ BC250_DEVICE *Device)
         return STATUS_SUCCESS;
     }
 
+    /* Sample the active mode before restoring the inherited GOP timing. */
+    if (dcn->ActiveRefreshIndex < dcn->RefreshModeCount &&
+        dcn->ActiveRefreshIndex < PHOENIX_DCN314_MAX_REFRESH_MODES) {
+        const PHOENIX_DCN314_REFRESH_MODE *mode = &dcn->RefreshTimings[dcn->ActiveRefreshIndex];
+        PhxDcnLogScanState(PhxDcnKmdState(Device), dcn, "stop", mode->HTotal, mode->VTotal, FALSE);
+    }
     status = PhxDcnRestoreCore(Device, FALSE);
     if (KeGetCurrentIrql() <= APC_LEVEL) {
         /* Unconditional BacklightLock teardown barrier: ensures any in-flight
@@ -5312,6 +5417,7 @@ PhoenixDcn314CommitRefreshMode(_Inout_ BC250_DEVICE *Device,
                               (ULONG)vSyncReg != dcn->GopOtgVSyncA) ? TRUE : FALSE;
     PhxDcnFillRefreshSignal(mode, &Device->InheritedSignal);
 
+    PhxDcnLogScanState(kmd, dcn, "mode", mode->HTotal, mode->VTotal, TRUE);
     GuardLog("phx-dcn314: refresh modeset OK idx=%u vtotal=%u dml(lvl=%u disp=%u dcf=%u dpp=%u margin=%u us)",
              matchIdx, mode->VTotal, dmlOut.voltage_level,
              dmlOut.dispclk_khz, dmlOut.dcfclk_khz, dmlOut.dppclk_khz, dmlOut.vactive_margin_us);

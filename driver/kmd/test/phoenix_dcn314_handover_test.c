@@ -1,13 +1,15 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 /*
- * Host checks of the DCN 3.1.4 handover and brightness transactions.
+ * Host checks of the DCN 3.1.4 handover, scan state and brightness transactions.
  * The runner copies the functions under test from phoenix_dcn314.c. Model
  * the register file, OTG lock acknowledgement and frame count only. This
  * checks order, failure propagation and cleanup, not real display timing.
  */
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <limits.h>
 #include <string.h>
 #include <stdlib.h>
 #include "phoenix_dcn314_regs.h"
@@ -37,7 +39,9 @@
 #define PWM_LOCK DCN(BL_PWM_GRP1_REG_LOCK_MASK)
 #define PWM_PENDING DCN(BL_PWM_GRP1_REG_UPDATE_PENDING)
 typedef int32_t NTSTATUS;
-typedef unsigned long ULONG;
+/* The scan formats use %u and %X. Match their argument type and the width of a register. */
+typedef unsigned int ULONG;
+_Static_assert(UINT_MAX == UINT32_MAX, "scan words need a 32-bit unsigned int");
 typedef unsigned long long ULONGLONG;
 typedef unsigned char BOOLEAN, UCHAR;
 typedef struct {
@@ -50,14 +54,14 @@ typedef struct {
 typedef struct {
     BOOLEAN BacklightSupported, HwAccessLost, BacklightModified, BacklightRestorePending;
     UCHAR CurrentBrightness, SavedBrightness;
-    BOOLEAN Admitted, Unwound, MonitorPoweredOff, BacklightReadbackStale;
+    BOOLEAN Initialized, Admitted, Unwound, MonitorPoweredOff, BacklightReadbackStale;
     unsigned BacklightLock;
     ULONG GopBlPwmPeriodCntl, GopBlPwmCntl2, GopBlPwmCntl;
 } PHOENIX_DCN314_STATE;
 static PHOENIX_DCN314_STATE display;
 static PHOENIX_KMD_STATE testKmd;
 static BC250_DEVICE dev;
-/* DMU segment 2 offsets here are dword indices below 0x3000. */
+/* DMU segment 1 and 2 offsets here are dword indices below 0x3000. */
 #define NREG 0x3000u
 static ULONG registers[NREG], reads[NREG], attempts[NREG], first[NREG], last[NREG];
 /* Faults apply to one numbered access. A dropped write reports success,
@@ -66,10 +70,101 @@ static ULONG failRead, failWrite, readNumber, writeNumber, dropWrite, nthDrop, c
     corruptMask;
 static unsigned writes, stalls, unlockedPwm, unlockedOtg, lockPending, priorPending, stuckOtg, freezeFrame,
     logs;
-#define GuardLog(...) ((void)++logs)
+
+/* A count alone would miss a read from the wrong segment or a repeated register.
+ * Check the two timing pairs in order and the registers between them as a set. */
+#define SCAN_REG(Segment, Id, Sample) {Segment, DCN(Id), #Id, Sample}
+static const struct {
+    unsigned segment;
+    ULONG offset;
+    const char *name;
+    ULONG sample;
+} scanRegs[] = {
+    SCAN_REG(2, OTG0_H_TOTAL, 0x80000000u | 1819u),
+    SCAN_REG(2, OTG0_V_TOTAL, 0x40000000u | 2689u),
+    SCAN_REG(2, HUBP0_DCHUBP_CNTL, 0x00000400u),
+    SCAN_REG(2, HUBPREQ0_BLANK_OFFSET_0, 0x0123ABCDu),
+    SCAN_REG(2, HUBPREQ0_BLANK_OFFSET_1, 0xCDEF4567u),
+    SCAN_REG(2, HUBPREQ0_DCN_GLOBAL_TTU_CNTL, 0x11112222u),
+    SCAN_REG(2, DCHUBBUB_GLOBAL_TIMER_CNTL, 0x33334444u),
+    SCAN_REG(2, DCHUBBUB_ARB_DRAM_STATE_CNTL, 0x55556666u),
+    SCAN_REG(2, DCHUBBUB_ARB_HOSTVM_CNTL, 0x77778888u),
+    SCAN_REG(2, DCHUBBUB_CTRL_STATUS, 0x9999AAAAu),
+    SCAN_REG(2, DCFCLK_CNTL, 0xBBBBCCCCu),
+    SCAN_REG(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_A, 0xA00000A1u),
+    SCAN_REG(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_B, 0xB00000B2u),
+    SCAN_REG(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_C, 0xC00000C3u),
+    SCAN_REG(2, DCHUBBUB_ARB_ALLOW_DRAM_CLK_CHANGE_WATERMARK_D, 0xD00000D4u),
+    SCAN_REG(2, DCHUBBUB_DET0_CTRL, 0xD3000000u),
+    SCAN_REG(2, DCHUBBUB_DET1_CTRL, 0xD3000001u),
+    SCAN_REG(2, DCHUBBUB_DET2_CTRL, 0xD3000002u),
+    SCAN_REG(2, DCHUBBUB_DET3_CTRL, 0xD3000003u),
+    SCAN_REG(2, DCHUBBUB_COMPBUF_CTRL, 0xCAFEBABEu),
+    SCAN_REG(1, DENTIST_DISPCLK_CNTL, 0x0A0B0C0Du),
+    SCAN_REG(1, DP_DTO0_PHASE, 0x10203040u),
+    SCAN_REG(1, DP_DTO0_MODULO, 0x50607080u),
+    SCAN_REG(1, DCCG_GATE_DISABLE_CNTL, 0x1234ABCDu),
+    SCAN_REG(1, DCCG_GATE_DISABLE_CNTL2, 0xFEDCBA98u)
+};
+#undef SCAN_REG
+_Static_assert(sizeof(scanRegs) / sizeof(scanRegs[0]) == 25u, "full scan register count");
+static struct {
+    const char *phase, *failedReg;
+    unsigned irql, limit, count, errorAt, onesAt, changeAt, invalid;
+    unsigned seen[sizeof(scanRegs) / sizeof(scanRegs[0])];
+    char lines[5][160]; /* BC250_LOG_TEXT includes the terminator. */
+} scanMock;
+
+static void GuardLog(const char *format, ...)
+{
+    int length;
+    va_list args;
+    ++logs;
+    if (!scanMock.phase) return;
+    if (logs > sizeof(scanMock.lines) / sizeof(scanMock.lines[0])) {
+        ++scanMock.invalid;
+        return;
+    }
+    va_start(args, format);
+    length = vsnprintf(scanMock.lines[logs - 1u], sizeof(scanMock.lines[0]), format, args);
+    va_end(args);
+    if (length < 0 || (size_t)length >= sizeof(scanMock.lines[0])) {
+        scanMock.lines[logs - 1u][0] = '\0';
+        ++scanMock.invalid;
+    }
+}
+
+static NTSTATUS scan_read(unsigned segment, ULONG offset, ULONG *out)
+{
+    unsigned i, pos = scanMock.count++, unique = scanMock.limit - 2u;
+    *out = 0u;
+    for (i = 0; i < unique; ++i) {
+        if (segment == scanRegs[i].segment && offset == scanRegs[i].offset) break;
+    }
+    if (logs || i == unique || pos >= scanMock.limit || (pos < 2u && i != pos) ||
+        (pos >= unique && i != pos - unique) || (pos < unique && scanMock.seen[i])) {
+        ++scanMock.invalid;
+        return FAULT;
+    }
+    scanMock.seen[i] = 1u;
+    if (scanMock.count == scanMock.errorAt || scanMock.count == scanMock.onesAt)
+        scanMock.failedReg = scanRegs[i].name;
+    if (scanMock.count == scanMock.errorAt) return FAULT;
+    *out = scanMock.count == scanMock.onesAt ? 0xffffffffu : registers[offset];
+    if (scanMock.count == scanMock.changeAt) *out ^= 1u;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS PhxDcnReadSeg1(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
+                               ULONG offset, ULONG *out)
+{
+    if (!scanMock.phase || state != &testKmd || dcn != &display || offset >= NREG || !out) abort();
+    return scan_read(1u, offset, out);
+}
 
 static void KeStallExecutionProcessor(ULONG usec)
 {
+    if (scanMock.phase) ++scanMock.invalid;
     stalls += usec;
     if (stalls > 500000u) {
         abort();
@@ -82,6 +177,7 @@ static NTSTATUS PhxDcnReadSeg2(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN
     if (state != &testKmd || dcn != &display || offset >= NREG || !out) {
         abort();
     }
+    if (scanMock.phase) return scan_read(2u, offset, out);
     ++reads[offset];
     if (offset == failRead && readNumber == reads[offset]) {
         return FAULT;
@@ -184,7 +280,8 @@ static void ExReleaseFastMutex(unsigned *lock)
 }
 
 #define APC_LEVEL 1
-#define KeGetCurrentIrql() 0
+#define PASSIVE_LEVEL 0
+#define KeGetCurrentIrql() scanMock.irql
 
 static NTSTATUS PhxDcnReadPipeU32(const PHOENIX_KMD_STATE *state, const PHOENIX_DCN314_STATE *dcn,
                                  ULONG pipe, ULONG offset, uint32_t *out)
@@ -214,6 +311,7 @@ static void check(int ok, const char *name)
  * Add unrelated high bits to make a whole-register clear fail the test. */
 static void reset(void)
 {
+    memset(&scanMock, 0, sizeof(scanMock));
     memset(registers, 0, sizeof(registers));
     memset(reads, 0, sizeof(reads));
     memset(attempts, 0, sizeof(attempts));
@@ -247,6 +345,134 @@ static void reset(void)
     plan.Needed = 1u;
     plan.SurfacePitchVal = 1599u;
     plan.ViewportDimReg = (2560u << 16) | 1600u;
+}
+
+static void prepare_scan(const char *phase, BOOLEAN timing)
+{
+    size_t i;
+    reset();
+    display.Initialized = TRUE;
+    scanMock.phase = phase;
+    scanMock.limit = timing ? 9u : 27u;
+    for (i = 0; i < sizeof(scanRegs) / sizeof(scanRegs[0]); ++i)
+        registers[scanRegs[i].offset] = scanRegs[i].sample;
+    if (timing) VALUE(OTG0_V_TOTAL) = 0x40000000u | 6455u;
+}
+
+/* Compare every byte, including the phase, field order, padding and letter case.
+ * Keep the expected data independent of the production format strings. */
+static void check_scan_line(unsigned index, const char *body)
+{
+    char expected[sizeof(scanMock.lines[0])];
+    int length = snprintf(expected, sizeof(expected), "phx-dcn314: scan %s %s", scanMock.phase, body);
+    int match;
+    if (length < 0 || (size_t)length >= sizeof(expected) ||
+        index >= sizeof(scanMock.lines) / sizeof(scanMock.lines[0])) {
+        check(0, "valid scan line expectation");
+        return;
+    }
+    match = index < logs && strcmp(scanMock.lines[index], expected) == 0;
+    if (!match) printf("scan line %u: expected [%s], got [%s]\n", index, expected, scanMock.lines[index]);
+    check(match, "complete scan line");
+}
+
+static void check_scan(BOOLEAN timing, unsigned expected, const char *name)
+{
+    unsigned v = timing ? 6456u : 2690u;
+    int skipped = scanMock.errorAt || scanMock.onesAt || scanMock.changeAt;
+    PhxDcnLogScanState(&testKmd, &display, scanMock.phase, 1820u, v, timing);
+    check(scanMock.count == expected && !scanMock.invalid && !writes && !stalls &&
+              logs == (skipped || timing ? 1u : 5u), name);
+
+    if (skipped) {
+        char body[sizeof(scanMock.lines[0])];
+        int length;
+        if (scanMock.changeAt) {
+            /* The fault toggles bit zero of one odd, zero-based total. */
+            int hChanged = scanMock.changeAt == 1u || scanMock.changeAt == scanMock.limit - 1u;
+            unsigned hBad = hChanged ? 1819u : 1820u;
+            unsigned vBad = hChanged ? v : v - 1u;
+            if (scanMock.changeAt <= 2u)
+                length = snprintf(body, sizeof(body), "skip total=%ux%u expected=1820x%u", hBad, vBad, v);
+            else
+                length = snprintf(body, sizeof(body), "skip total=1820x%u end=%ux%u", v, hBad, vBad);
+        } else {
+            length = snprintf(body, sizeof(body), "skip %s status=0x%08X ones=%u",
+                              scanMock.failedReg ? scanMock.failedReg : "(no fault)",
+                              scanMock.errorAt ? (ULONG)FAULT : 0u, scanMock.onesAt ? 1u : 0u);
+        }
+        if (length < 0 || (size_t)length >= sizeof(body)) {
+            check(0, "expected skip text fits");
+            return;
+        }
+        check_scan_line(0u, body);
+        return;
+    }
+
+    check_scan_line(0u, timing
+        ? "timing total=1820x6456 hubp=00000400 blank=0123ABCD/CDEF4567 ttu=11112222 timer=33334444"
+        : "timing total=1820x2690 hubp=00000400 blank=0123ABCD/CDEF4567 ttu=11112222 timer=33334444");
+    if (timing) return;
+    check_scan_line(1u, "hub dram=55556666 hostvm=77778888 ctrl=9999AAAA dcf=BBBBCCCC");
+    check_scan_line(2u, "wm abcd=A00000A1/B00000B2/C00000C3/D00000D4");
+    check_scan_line(3u, "buf det=D3000000/D3000001/D3000002/D3000003 comp=CAFEBABE");
+    check_scan_line(4u, "clk dentist=0A0B0C0D dto=10203040/50607080 gates=1234ABCD/FEDCBA98");
+}
+
+static void scan_state(void)
+{
+    unsigned i;
+    BOOLEAN timing;
+    prepare_scan("start", FALSE);
+    check_scan(FALSE, 27u, "full scan at start");
+    prepare_scan("start", FALSE);
+    for (i = 2u; i < sizeof(scanRegs) / sizeof(scanRegs[0]); ++i)
+        registers[scanRegs[i].offset] = 0u;
+    PhxDcnLogScanState(&testKmd, &display, "start", 1820u, 2690u, FALSE);
+    check(scanMock.count == 27u && !scanMock.invalid && !writes && !stalls && logs == 5u,
+          "zero data are valid register values");
+    check_scan_line(0u, "timing total=1820x2690 hubp=00000000 blank=00000000/00000000 ttu=00000000 timer=00000000");
+    check_scan_line(2u, "wm abcd=00000000/00000000/00000000/00000000");
+    for (timing = FALSE; timing <= TRUE; ++timing) {
+        const char *phase = timing ? "mode" : "stop";
+        const unsigned limit = timing ? 9u : 27u;
+        prepare_scan(phase, timing);
+        check_scan(timing, limit, "scan groups and read set");
+        for (i = 1u; i <= limit; ++i) {
+            prepare_scan(phase, timing);
+            scanMock.errorAt = i;
+            check_scan(timing, i, "end scan at first read error");
+            prepare_scan(phase, timing);
+            scanMock.onesAt = i;
+            check_scan(timing, i, "reject all ones before decoding");
+            if (i <= 2u || i > limit - 2u) {
+                prepare_scan(phase, timing);
+                scanMock.changeAt = i;
+                check_scan(timing, i <= 2u ? 2u : limit, "reject wrong or changed totals");
+            }
+        }
+    }
+
+    prepare_scan("start", FALSE);
+    PhxDcnLogScanState(NULL, &display, "start", 1820u, 2690u, FALSE);
+    PhxDcnLogScanState(&testKmd, NULL, "start", 1820u, 2690u, FALSE);
+    PhxDcnLogScanState(&testKmd, &display, "start", 0u, 2690u, FALSE);
+    PhxDcnLogScanState(&testKmd, &display, "start", 1820u, 0u, FALSE);
+    scanMock.irql = APC_LEVEL;
+    PhxDcnLogScanState(&testKmd, &display, "start", 1820u, 2690u, FALSE);
+    scanMock.irql = PASSIVE_LEVEL;
+    {
+        BOOLEAN *flags[] = {&display.Initialized, &display.Admitted, &display.HwAccessLost,
+                            &display.Unwound, &display.MonitorPoweredOff};
+        for (i = 0; i < sizeof(flags) / sizeof(flags[0]); ++i) {
+            BOOLEAN saved = *flags[i];
+            *flags[i] = (BOOLEAN)!saved;
+            PhxDcnLogScanState(&testKmd, &display, "start", 1820u, 2690u, FALSE);
+            *flags[i] = saved;
+        }
+    }
+    check(!scanMock.count && !writes && !stalls && logs == 0u && !scanMock.invalid,
+          "invalid scan context cannot access or report registers");
 }
 
 static NTSTATUS run_reset(BOOLEAN *modified)
@@ -678,6 +904,7 @@ static void handover(void)
 
 void PhoenixDcn314TestHandover(unsigned *checks, unsigned *failures)
 {
+    scan_state();
     handover();
     panel();
     resume();

@@ -63,7 +63,7 @@ $actual = @(
     $snap = [regex]::Matches($dcnText, '(?ms)^typedef struct _PHX_DCN_HOTSWAP_SNAPSHOT \{.*?^\} PHX_DCN_HOTSWAP_SNAPSHOT;')
     if ($snap.Count -ne 1) { throw 'Expected one hot-swap snapshot type' }
     $snap[0].Value
-    foreach ($name in 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
+    foreach ($name in 'LogScanState', 'LogPanelState', 'WaitBacklightUpdate', 'WriteBacklightReg',
                       'SetBacklightLevelHw', 'MonitorBacklight', 'RestoreGopBacklight', 'FlipWriteSequence',
                       'ReadDscl0Regs', 'CaptureHotswapPlane', 'CaptureHotswapSnapshot',
                       'AcquireOtg0LockPassive', 'WriteRqDlgTtuRegs',
