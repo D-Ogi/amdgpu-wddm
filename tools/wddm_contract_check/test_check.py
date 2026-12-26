@@ -21,6 +21,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import check
 
@@ -997,6 +998,29 @@ class ExitCode(unittest.TestCase):
         self.assertIn("UNKNOWN", text)
         self.assertNotIn("VIOLATION", text)
         self.assertEqual(1, code)
+
+
+class WarningAndUnknown(unittest.TestCase):
+    """A warning passes the gate and an answer that the tool cannot judge does not, so a warning must not hide one."""
+
+    def status(self, answers):
+        """The status of one rule with the severity "warning"; `answers` maps a level to the results of its needs."""
+        facts = check.Facts()
+        facts.wddm_levels, facts.wddm_levels_from = sorted(answers), check.LEVEL_ARRAY
+        rule = {"id": "R", "declaration": "d", "requires_text": "t", "source": "s", "severity": "warning",
+                "when": [{"always": True}], "require": [{"need": n} for n in range(len(next(iter(answers.values()))))]}
+
+        def predicate(facts, pred):
+            return (True, "always") if "always" in pred else (answers[facts.level][pred["need"]], "need")
+
+        with mock.patch.object(check, "predicate", predicate):
+            return check.evaluate(facts, {"rules": [rule]})[0]["status"]
+
+    def test_the_status_that_fails_wins(self):
+        self.assertEqual(check.WARNING, self.status({0x2000: [False], 0x2900: [True]}))
+        self.assertEqual(check.UNKNOWN, self.status({0x2000: [False], 0x2900: [None]}))
+        self.assertEqual(check.UNKNOWN, self.status({0x2000: [None], 0x2900: [False]}))
+        self.assertEqual(check.UNKNOWN, self.status({0x2000: [False, None]}))
 
 
 class RealTree(unittest.TestCase):
