@@ -199,10 +199,6 @@ static_assert(std::is_same_v<decltype(&engine_ddi::set_internal_allocation_captu
                              HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::InternalAllocationCaptureHook,
                                          void*) noexcept>,
               "set_internal_allocation_capture_hook");
-static_assert(std::is_same_v<decltype(&engine_ddi::set_allocation_tag_hooks),
-                             HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::AllocationTagSetHook,
-                                         engine_ddi::AllocationTagQueryHook, void*) noexcept>,
-              "set_allocation_tag_hooks");
 static_assert(std::is_same_v<decltype(&engine_ddi::set_allocation_tag_tls_hooks),
                              HRESULT (*)(engine_ddi::DeviceContext*, engine_ddi::AllocationTagQueryHook,
                                          void*) noexcept>,

@@ -209,7 +209,6 @@ void account(WorkerStats* stats, std::atomic<uint64_t> WorkerStats::*counter, ui
 void APIENTRY worker_body(void* ring) {
     auto* r = static_cast<ReplayRing*>(ring);
     DeviceContext* const ctx = r->replay->context;
-    const AllocationTagSetHook tag_set = ctx ? ctx->alloc_tag_set : nullptr;
     void* const tag_ctx = ctx ? ctx->alloc_tag_ctx : nullptr;
     const uint64_t spin = r->replay->spin_ticks;
     const uint64_t yield = r->replay->yield_ticks;
@@ -232,14 +231,9 @@ void APIENTRY worker_body(void* ring) {
                 const auto* h = reinterpret_cast<const EntryHeader*>(r->bytes + (pos & r->mask));
                 const uint32_t size = h->size;
                 if (const auto run = h->run) {
-                    if (h->pool_tag != active_tag) {
-                        if (tag_set) {
-                            active_tag = h->pool_tag;
-                            tag_set(tag_ctx, active_tag);
-                        } else if (tag_ctx) {
-                            active_tag = h->pool_tag;
-                            t_alloc_tag = {tag_ctx, active_tag};
-                        }
+                    if (tag_ctx && h->pool_tag != active_tag) {
+                        active_tag = h->pool_tag;
+                        t_alloc_tag = {tag_ctx, active_tag};
                     }
                     r->running.store(run, std::memory_order_relaxed);
                     run(h);
@@ -261,8 +255,7 @@ void APIENTRY worker_body(void* ring) {
             }
             if (active_tag != 0) {
                 active_tag = 0;
-                if (tag_set) tag_set(tag_ctx, 0);
-                else if (tag_ctx) t_alloc_tag = {nullptr, 0};
+                t_alloc_tag = {nullptr, 0};
             }
             account(stats, &WorkerStats::busy, mark);
             if (stats) entry_bump(stats->entries, ran);

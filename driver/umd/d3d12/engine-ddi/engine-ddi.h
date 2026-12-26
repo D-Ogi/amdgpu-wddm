@@ -494,14 +494,10 @@ using InternalAllocationCaptureHook = HRESULT (APIENTRY*)(void* shell_ctx,
 HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAllocationCaptureHook hook,
                                              void* shell_ctx) noexcept;
 
-// Sets the current thread's internal-allocation owner tag on the shell's dispatch and returns the previous tag.
-using AllocationTagSetHook = uint32_t (APIENTRY*)(void* shell_ctx, uint32_t tag);
 // Queries currently live internal allocations carrying tag, writing up to capacity entries to out and returning
 // the total live count.
 using AllocationTagQueryHook = uint32_t (APIENTRY*)(void* shell_ctx, uint32_t tag,
                                                     InternalCapturedAllocation* out, uint32_t capacity);
-HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook set_hook,
-                                 AllocationTagQueryHook query_hook, void* shell_ctx) noexcept;
 // Fast-Path 1D: zero-call TLS allocation tagging. PoolTagScope writes engine-ddi's thread-local tag directly
 // with zero indirect calls, and HostedDispatch reads current_allocation_tag(shell_ctx) only on rare WDDM
 // CreateAllocation2 / RETAG syscalls. Call with query_hook == nullptr to clear.

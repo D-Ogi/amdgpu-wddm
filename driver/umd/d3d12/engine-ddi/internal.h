@@ -406,8 +406,7 @@ public:
     // null invokes the body directly with zero captured allocations.
     InternalAllocationCaptureHook internal_alloc_capture = nullptr;
     void* internal_alloc_capture_ctx = nullptr;
-    // BD-455: the shell's thread-scoped owner-tag hooks for dynamic internal allocations (command pools).
-    AllocationTagSetHook alloc_tag_set = nullptr;
+    // BD-455: the shell's query for the allocations of an owner tag (command pools), and the context of the tag.
     AllocationTagQueryHook alloc_tag_query = nullptr;
     void* alloc_tag_ctx = nullptr;
     // BD-506: shell-provided history buffer VkDeviceMemory hooks and device-wide marker query heap pool.
@@ -798,8 +797,8 @@ inline HRESULT capture_internal_allocations(DeviceContext* c, InternalAllocation
     return hr;
 }
 
-// RAII thread-local owner tag scope for CommandPool internal allocations (BD-455). No-op when no hook is set or
-// tag is 0; saves and restores the previous tag cleanly on nested scopes.
+// RAII thread-local owner tag scope for CommandPool internal allocations (BD-455). No-op when no query hook is set
+// or tag is 0; saves and restores the previous tag cleanly on nested scopes.
 struct ThreadAllocTag {
     const void* ctx = nullptr;
     uint32_t tag = 0;
@@ -807,24 +806,16 @@ struct ThreadAllocTag {
 inline thread_local ThreadAllocTag t_alloc_tag{};
 
 struct PoolTagScope final {
-    DeviceContext* context = nullptr;
-    uint32_t previous = 0;
-    ThreadAllocTag prev_tls{};
-    bool used_tls = false;
+    ThreadAllocTag previous{};
+    bool active = false;
     __forceinline PoolTagScope(DeviceContext* c, uint32_t tag) noexcept {
-        if (!c || !tag) return;
-        if (c->alloc_tag_set) {
-            context = c;
-            previous = c->alloc_tag_set(c->alloc_tag_ctx, tag);
-        } else if (c->alloc_tag_ctx) {
-            prev_tls = t_alloc_tag;
-            t_alloc_tag = {c->alloc_tag_ctx, tag};
-            used_tls = true;
-        }
+        if (!c || !tag || !c->alloc_tag_ctx) return;
+        previous = t_alloc_tag;
+        t_alloc_tag = {c->alloc_tag_ctx, tag};
+        active = true;
     }
     __forceinline ~PoolTagScope() {
-        if (used_tls) t_alloc_tag = prev_tls;
-        else if (context) context->alloc_tag_set(context->alloc_tag_ctx, previous);
+        if (active) t_alloc_tag = previous;
     }
     PoolTagScope(const PoolTagScope&) = delete;
     PoolTagScope& operator=(const PoolTagScope&) = delete;

@@ -212,6 +212,7 @@ public:
     bool ordered = false;                                   // DrawInstanced's vertex counts must run 1, 2, 3, ...
     UINT next_vertex = 1;
     std::atomic<uint64_t> calls{0}, caller_calls{0}, crossed{0}, stale{0}, unexpected{0}, disorder{0};
+    std::atomic<uint64_t> tagged_calls{0};                  // calls inside a PoolTagScope
     std::atomic<uint64_t> gate_timeouts{0};
     std::atomic<int> inside{0};
     std::atomic<uint64_t> calls_at_release{UINT64_MAX};
@@ -805,6 +806,7 @@ Call::Call(FakeList* list, const char* name) : l_(list), text_(!list->quiet) {
     spin(l_->delay_ns);
     ++l_->calls;
     if (own) ++l_->caller_calls;
+    if (t_alloc_tag.tag) ++l_->tagged_calls;
     if (text_) {
         l_->log += name;
         l_->log += '(';
@@ -2645,14 +2647,6 @@ struct DepthEngineLayoutHarness {
 
 struct Fp1dSpy {
     inline static std::atomic<uint32_t> fallback_hits{0};
-    inline static std::atomic<uint32_t> legacy_tag_sets{0};
-    inline static uint32_t current_legacy_tag = 0;
-    static uint32_t APIENTRY set_tag(void*, uint32_t tag) {
-        legacy_tag_sets.fetch_add(1, std::memory_order_relaxed);
-        const uint32_t prev = current_legacy_tag;
-        current_legacy_tag = tag;
-        return prev;
-    }
     static uint32_t APIENTRY query_tag(void*, uint32_t, InternalCapturedAllocation*, uint32_t) { return 0; }
     static void APIENTRY fb_topology(D3D12DDI_HCOMMANDLIST h, D3D12DDI_PRIMITIVE_TOPOLOGY t) {
         fallback_hits.fetch_add(1, std::memory_order_relaxed);
@@ -5730,7 +5724,6 @@ int main() {
 
     // 15. BD-455: CommandPool / CommandAllocator allocation-tag tracking across direct and deferred replay.
     {
-        static thread_local uint32_t tl_tag = 0;
         struct LiveBo {
             uint32_t tag;
             D3DKMT_HANDLE handle;
@@ -5743,11 +5736,6 @@ int main() {
             uint32_t next_handle = 0x50000001u;
             uint64_t next_va = 0x700000000ull;
 
-            static uint32_t APIENTRY set_tag(void*, uint32_t tag) {
-                const uint32_t prev = tl_tag;
-                tl_tag = tag;
-                return prev;
-            }
             static uint32_t APIENTRY query_tag(void* ctx, uint32_t tag, InternalCapturedAllocation* out,
                                                uint32_t cap) {
                 auto* st = static_cast<TagStore*>(ctx);
@@ -5763,7 +5751,7 @@ int main() {
             }
             void allocate_chunk(uint64_t bytes = 81920ull) {
                 std::lock_guard<std::mutex> hold(lock);
-                const uint32_t tag = tl_tag;
+                const uint32_t tag = current_allocation_tag(this);
                 if (!tag) return;
                 live.push_back({tag, next_handle++, next_va, bytes});
                 next_va += 0x40000ull;
@@ -5810,8 +5798,8 @@ int main() {
         };
 
         Fixture f;
-        check(set_allocation_tag_hooks(&f.context, TagStore::set_tag, TagStore::query_tag, &store) == S_OK,
-              "BD-455 replay: set_allocation_tag_hooks installed before set_replay_policy");
+        check(set_allocation_tag_tls_hooks(&f.context, TagStore::query_tag, &store) == S_OK,
+              "BD-455 replay: set_allocation_tag_tls_hooks installed before set_replay_policy");
 
         PoolBox poolA{}, poolB{};
         f.make_pool(poolA);
@@ -5905,7 +5893,7 @@ int main() {
               "BD-455 DestroyCommandPool: frees all remaining tagged BOs and poisons record");
 
         check(f.off(), "BD-455 replay: deferred replay policy off");
-        check(set_allocation_tag_hooks(&f.context, nullptr, nullptr, nullptr) == S_OK,
+        check(set_allocation_tag_tls_hooks(&f.context, nullptr, nullptr) == S_OK,
               "BD-455 replay: allocation tag hooks cleared");
     }
 
@@ -9547,7 +9535,7 @@ int main() {
     // 31e. Fast-Path 1D: pure-CPU state setters skip PoolTagScope and EntryThunk/fallback when untraced, healthy,
     //      and inline (both deferred-replay-off and adaptive inline < inline_threshold), preserve strict replay
     //      ordering across inline -> ring promotion at inline_threshold, fall back on traced/lost/invalid inputs,
-    //      and zero-call TLS PoolTagScope tags allocating ops without invoking alloc_tag_set.
+    //      and zero-call TLS PoolTagScope tags allocating ops.
     {
         auto make_spy_table = [] {
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 t = g_list;
@@ -9589,8 +9577,8 @@ int main() {
             Objects o(&f.context);
             Sources s(o);
             int cookie = 1;
-            check(set_allocation_tag_hooks(&f.context, Fp1dSpy::set_tag, Fp1dSpy::query_tag, &cookie) == S_OK,
-                  "FP1D: legacy tag hook installed to verify pure setters skip PoolTagScope");
+            check(set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, &cookie) == S_OK,
+                  "FP1D: tag query hook installed to verify pure setters skip PoolTagScope");
             D3D12DDI_COMMAND_LIST_FUNCS_3D_0092 dt_pure = make_spy_table();
             const auto vp_before = dt_pure.pfnRsSetViewports;
             check(install_direct_list_pure(&dt_pure, kGraphicsListTable) && dt_pure.pfnRsSetViewports == vp_before,
@@ -9600,7 +9588,7 @@ int main() {
             l.engine.caller = self;
             f.reset(l);
             Fp1dSpy::fallback_hits = 0;
-            Fp1dSpy::legacy_tag_sets = 0;
+            const uint64_t tagged_before = l.engine.tagged_calls.load();
             const UINT cvals[2] = {0x11u, 0x22u};
             dt_pure.pfnIaSetTopology(l.h, D3D12DDI_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             dt_pure.pfnRsSetScissorRects(l.h, 1, s.d.rects);
@@ -9623,30 +9611,30 @@ int main() {
             dt_pure.pfnSetComputeRootShaderResourceView(l.h, 3, 0x7000);
             dt_pure.pfnSetComputeRootUnorderedAccessView(l.h, 4, 0x8000);
             const uint32_t fb_after_pure = Fp1dSpy::fallback_hits.load();
-            const uint32_t tags_after_pure = Fp1dSpy::legacy_tag_sets.load();
+            const uint64_t tagged_pure = l.engine.tagged_calls.load() - tagged_before;
             const bool roots_tracked = l.record.root_signatures[0] == &o.signature &&
                                        l.record.root_signatures[1] == &o.signature;
-            // DrawInstanced runs inline via record_direct_scoped (0 fallback!) and sets & restores PoolTagScope (2 tag calls).
+            // DrawInstanced runs inline via record_direct_scoped (0 fallback!) inside a PoolTagScope, which restores 0.
             dt_pure.pfnDrawInstanced(l.h, 3, 1, 0, 0);
             const uint32_t fb_after_draw = Fp1dSpy::fallback_hits.load();
-            const uint32_t tags_after_draw = Fp1dSpy::legacy_tag_sets.load();
+            const uint64_t tagged_draw = l.engine.tagged_calls.load() - tagged_before;
+            const bool no_tag_after_draw = !t_alloc_tag.ctx && t_alloc_tag.tag == 0;
             // RsSetViewports stays on fallback (MXCSR masking) and skips PoolTagScope (record<false>).
             dt_pure.pfnRsSetViewports(l.h, 1, s.d.viewports);
             const uint32_t fb_after_vp = Fp1dSpy::fallback_hits.load();
-            check(fb_after_pure == 0 && tags_after_pure == 0 && roots_tracked && fb_after_draw == 0 &&
-                      tags_after_draw == 2 && fb_after_vp == 1 && l.engine.calls.load() == 23 &&
+            check(fb_after_pure == 0 && tagged_pure == 0 && roots_tracked && fb_after_draw == 0 && tagged_draw == 1 &&
+                      no_tag_after_draw && l.engine.tagged_calls.load() == tagged_before + 1 && fb_after_vp == 1 && l.engine.calls.load() == 23 &&
                       l.engine.caller_calls.load() == 23,
-                  "FP1D: 20 pure setters (0 fb, 0 tags) + direct DrawInstanced (fb=%u tags=%u) + fallback RsSetViewports (fb=%u)",
-                  fb_after_draw, tags_after_draw, fb_after_vp);
+                  "FP1D: 20 pure setters (0 fb, 0 tags) + direct DrawInstanced (fb=%u tagged=%llu) + fallback RsSetViewports (fb=%u)",
+                  fb_after_draw, ull(tagged_draw), fb_after_vp);
 
             // Traced/lost (direct=false) MUST route through fallback (still 0 PoolTagScope because record<false>).
             set_direct_entry(&f.context, false);
             Fp1dSpy::fallback_hits = 0;
-            Fp1dSpy::legacy_tag_sets = 0;
             dt_pure.pfnOmSetStencilRef(l.h, 43);
             dt_pure.pfnSetGraphicsRootConstantBufferView(l.h, 2, 0x2040);
             dt_pure.pfnSetGraphicsRootSignature(l.h, D3D12DDI_HROOTSIGNATURE{&o.signature});
-            check(Fp1dSpy::fallback_hits.load() == 3 && Fp1dSpy::legacy_tag_sets.load() == 0,
+            check(Fp1dSpy::fallback_hits.load() == 3 && l.engine.tagged_calls.load() == tagged_before + 1,
                   "FP1D: direct=false (traced/lost) routes pure setters through fallback with 0 PoolTagScope");
 
             // Invalid arguments & invalid handles route through fallback and report E_INVALIDARG even with direct=true.
@@ -9665,7 +9653,7 @@ int main() {
                   "FP1D: invalid args and null list handle fall back and report E_INVALIDARG");
             g_list.pfnCloseCommandList(l.h);
             set_direct_entry(&f.context, false);
-            set_allocation_tag_hooks(&f.context, nullptr, nullptr, nullptr);
+            set_allocation_tag_tls_hooks(&f.context, nullptr, nullptr);
         }
 
         // 31e-2: Adaptive replay + DirectTable(0094) with mixed pure-CPU state setters and draws across the
@@ -9738,10 +9726,47 @@ int main() {
             check(set_allocation_tag_tls_hooks(nullptr, Fp1dSpy::query_tag, &shell_cookie) == E_INVALIDARG &&
                       set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, nullptr) == E_INVALIDARG &&
                       set_allocation_tag_tls_hooks(&f.context, Fp1dSpy::query_tag, &shell_cookie) == S_OK &&
-                      f.context.alloc_tag_set == nullptr && f.context.alloc_tag_ctx == &shell_cookie,
+                      f.context.alloc_tag_ctx == &shell_cookie,
                   "FP1D TLS PoolTagScope: setter validation and install");
             check(current_allocation_tag(&shell_cookie) == 0 && current_allocation_tag(nullptr) == 0,
                   "FP1D TLS PoolTagScope: 0 outside allocating scope");
+            {
+                // A scope that ends gives back the tag of the scope around it, of the same device or of another one.
+                // A scope without a device, a tag or a hook leaves the tag as it is, at its start and at its end.
+                Fixture g, unhooked;
+                check(set_allocation_tag_tls_hooks(&g.context, Fp1dSpy::query_tag, &other_cookie) == S_OK,
+                      "FP1D TLS PoolTagScope: the second device has its own hook");
+                auto tags = [&](uint32_t first, uint32_t second) {
+                    return current_allocation_tag(&shell_cookie) == first && current_allocation_tag(&other_cookie) == second;
+                };
+                {
+                    PoolTagScope outer(&f.context, 11);
+                    check(tags(11, 0), "FP1D TLS PoolTagScope: outer tag");
+                    {
+                        PoolTagScope inner(&f.context, 12);
+                        check(tags(12, 0), "FP1D TLS PoolTagScope: inner tag of the same device");
+                    }
+                    check(tags(11, 0), "FP1D TLS PoolTagScope: outer tag after a scope of the same device");
+                    {
+                        PoolTagScope inner(&g.context, 13);
+                        check(tags(0, 13), "FP1D TLS PoolTagScope: inner tag of the second device");
+                    }
+                    check(tags(11, 0), "FP1D TLS PoolTagScope: outer tag after a scope of the second device");
+                    const struct { DeviceContext* context; uint32_t tag; const char* what; } empty[] = {
+                        {nullptr, 1, "no device"}, {&f.context, 0, "no tag"}, {&unhooked.context, 1, "no hook"}};
+                    for (const auto& e : empty) {
+                        bool inside;
+                        {
+                            PoolTagScope inner(e.context, e.tag);
+                            inside = tags(11, 0);
+                        }
+                        check(inside && tags(11, 0), "FP1D TLS PoolTagScope: a scope with %s keeps the outer tag", e.what);
+                    }
+                }
+                check(tags(0, 0) && !t_alloc_tag.ctx && t_alloc_tag.tag == 0, "FP1D TLS PoolTagScope: no tag after the outer scope");
+                check(set_allocation_tag_tls_hooks(&g.context, nullptr, nullptr) == S_OK,
+                      "FP1D TLS PoolTagScope: the hook of the second device clears");
+            }
             struct TlsProbe {
                 void* cookie;
                 void* other;

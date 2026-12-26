@@ -656,23 +656,6 @@ HRESULT set_internal_allocation_capture_hook(DeviceContext* context, InternalAll
     return S_OK;
 }
 
-HRESULT set_allocation_tag_hooks(DeviceContext* context, AllocationTagSetHook set_hook,
-                                 AllocationTagQueryHook query_hook, void* shell_ctx) noexcept {
-    if (!context) {
-        log_refusal("set_allocation_tag_hooks: refused (no context)");
-        return E_INVALIDARG;
-    }
-    if ((set_hook != nullptr) != (query_hook != nullptr)) {
-        log_refusal("set_allocation_tag_hooks: refused (incomplete hook pair)");
-        return E_INVALIDARG;
-    }
-    context->alloc_tag_set = set_hook;
-    context->alloc_tag_query = query_hook;
-    context->alloc_tag_ctx = set_hook ? shell_ctx : nullptr;
-    log_line("allocation tag hooks %s", set_hook ? "set" : "cleared");
-    return S_OK;
-}
-
 HRESULT set_allocation_tag_tls_hooks(DeviceContext* context, AllocationTagQueryHook query_hook,
                                      void* shell_ctx) noexcept {
     if (!context) {
@@ -683,7 +666,6 @@ HRESULT set_allocation_tag_tls_hooks(DeviceContext* context, AllocationTagQueryH
         log_refusal("set_allocation_tag_tls_hooks: refused (no shell_ctx)");
         return E_INVALIDARG;
     }
-    context->alloc_tag_set = nullptr;
     context->alloc_tag_query = query_hook;
     context->alloc_tag_ctx = query_hook ? shell_ctx : nullptr;
     log_line("allocation tag tls hooks %s", query_hook ? "set" : "cleared");

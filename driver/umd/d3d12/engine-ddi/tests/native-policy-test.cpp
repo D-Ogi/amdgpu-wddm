@@ -1419,7 +1419,6 @@ int main() {
                 uint32_t expect_tag = 0;
                 uint32_t count = 0;
                 InternalCapturedAllocation entries[engine_ddi::kMaxDebugAllocations]{};
-                static uint32_t APIENTRY set_tag(void*, uint32_t) { return 0u; }
                 static uint32_t APIENTRY query_tag(void* ctx, uint32_t tag, InternalCapturedAllocation* dst,
                                                    uint32_t cap) {
                     auto* st = static_cast<FakeTagQueryState*>(ctx);
@@ -1432,15 +1431,13 @@ int main() {
                 }
             } tag_st{};
 
-            check(engine_ddi::set_allocation_tag_hooks(nullptr, FakeTagQueryState::set_tag,
-                                                       FakeTagQueryState::query_tag, &tag_st) == E_INVALIDARG &&
-                      engine_ddi::set_allocation_tag_hooks(&g_context, FakeTagQueryState::set_tag, nullptr, &tag_st) ==
+            check(engine_ddi::set_allocation_tag_tls_hooks(nullptr, FakeTagQueryState::query_tag, &tag_st) ==
                           E_INVALIDARG &&
-                      engine_ddi::set_allocation_tag_hooks(&g_context, nullptr, FakeTagQueryState::query_tag,
-                                                           &tag_st) == E_INVALIDARG &&
-                      engine_ddi::set_allocation_tag_hooks(&g_context, FakeTagQueryState::set_tag,
-                                                           FakeTagQueryState::query_tag, &tag_st) == S_OK,
-                  "BD-455 set_allocation_tag_hooks: validates context and hook pair, installs cleanly");
+                      engine_ddi::set_allocation_tag_tls_hooks(&g_context, FakeTagQueryState::query_tag, nullptr) ==
+                          E_INVALIDARG &&
+                      engine_ddi::set_allocation_tag_tls_hooks(&g_context, FakeTagQueryState::query_tag, &tag_st) ==
+                          S_OK,
+                  "BD-455 set_allocation_tag_tls_hooks: validates both contexts, installs cleanly");
 
             alignas(engine_ddi::CommandPoolRecord) unsigned char cp_mem[sizeof(engine_ddi::CommandPoolRecord)]{};
             const D3D12DDIARG_CREATE_COMMAND_POOL_0040 cp_args{D3D12DDI_COMMAND_POOL_FLAG_NONE};
@@ -1505,8 +1502,8 @@ int main() {
                                                                &out) == E_INVALIDARG,
                   "BD-455 DestroyCommandPool: poisons record so D91 returns E_INVALIDARG");
 
-            check(engine_ddi::set_allocation_tag_hooks(&g_context, nullptr, nullptr, nullptr) == S_OK,
-                  "BD-455 set_allocation_tag_hooks: clears cleanly");
+            check(engine_ddi::set_allocation_tag_tls_hooks(&g_context, nullptr, nullptr) == S_OK,
+                  "BD-455 set_allocation_tag_tls_hooks: clears cleanly");
         }
 
         // Other handle types and null/unknown handles return S_FALSE without touching device error state.

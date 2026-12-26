@@ -5,7 +5,6 @@
 # docs/testing/kmd-static-checks.md.
 driver/umd/d3d12/engine-ddi/caps.cpp	engine_ddi::set_linear_algebra_reporting	switch for a later stage of the linear algebra work, off until then
 driver/umd/d3d12/engine-ddi/context.cpp	engine_ddi::ReleaseQueue::stuck	state that host tests read
-driver/umd/d3d12/engine-ddi/context.cpp	engine_ddi::set_allocation_tag_hooks	older form of set_allocation_tag_tls_hooks, which the shell uses; host tests set their own hooks with it
 driver/umd/d3d12/engine-ddi/pso-async.cpp	engine_ddi::pso_pool_workers	counter that host tests read
 driver/umd/d3d12/engine-ddi/pso-async.cpp	engine_ddi::pso_set_clock	host tests set their own clock with it
 driver/umd/d3d12/engine-ddi/resources.cpp	engine_ddi::present_copies	counter that host tests read
