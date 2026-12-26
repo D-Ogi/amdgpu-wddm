@@ -165,7 +165,14 @@ void APIENTRY bind_ifaces(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader,UINT count,
         }
         // One field at a time: D3D11DDIARG_POINTERDATA is a bit field, and the engine packs the same values in
         // another order (bc250_dxvk_engine.h). A copy of the bits would be wrong.
-        std::vector<BC250_DXVK_POINTER_DATA> data(count);
+        constexpr UINT kStackIfaces=32;
+        BC250_DXVK_POINTER_DATA stack[kStackIfaces];
+        std::vector<BC250_DXVK_POINTER_DATA> heap;
+        BC250_DXVK_POINTER_DATA *data=stack;
+        if (count>kStackIfaces) {
+            heap.resize(count);
+            data=heap.data();
+        }
         for (UINT i=0;i<count;++i) {
             data[i].CbOffset=pointerData[i].uCBOffset;
             data[i].CbId=pointerData[i].uCBID;
@@ -173,7 +180,7 @@ void APIENTRY bind_ifaces(D3D10DDI_HDEVICE h,D3D10DDI_HSHADER shader,UINT count,
             data[i].BaseTexture=pointerData[i].uBaseTex;
         }
         auto *object=s ? static_cast<Shader *>(s->object) : nullptr;
-        const HRESULT hr=engine->SetShaderWithIfaces(__uuidof(Shader),object,count,ifaces,data.data());
+        const HRESULT hr=engine->SetShaderWithIfaces(__uuidof(Shader),object,count,ifaces,data);
         if (FAILED(hr))
             report_ddi_error(owner,ddi_set_shader_ifaces_status(hr),DdiErrorClass::out_of_memory);
     },DdiErrorClass::out_of_memory);

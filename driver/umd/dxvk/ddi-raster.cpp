@@ -44,13 +44,20 @@ static_assert(unsigned(D3D11_DDI_PRIMITIVE_TOPOLOGY_29_CONTROL_POINT_PATCHLIST)=
 static_assert(unsigned(D3D11_DDI_PRIMITIVE_TOPOLOGY_30_CONTROL_POINT_PATCHLIST)==unsigned(D3D11_PRIMITIVE_TOPOLOGY_30_CONTROL_POINT_PATCHLIST));
 static_assert(unsigned(D3D11_DDI_PRIMITIVE_TOPOLOGY_31_CONTROL_POINT_PATCHLIST)==unsigned(D3D11_PRIMITIVE_TOPOLOGY_31_CONTROL_POINT_PATCHLIST));
 static_assert(unsigned(D3D11_DDI_PRIMITIVE_TOPOLOGY_32_CONTROL_POINT_PATCHLIST)==unsigned(D3D11_PRIMITIVE_TOPOLOGY_32_CONTROL_POINT_PATCHLIST));
-HRESULT convert_viewports(UINT count,UINT clear,const D3D10_DDI_VIEWPORT *input,Viewports &out) {
-    if (count>out.size() || clear>out.size()-count || (count && !input)) return E_INVALIDARG;
-    Viewports result{};
+namespace {
+HRESULT fill_viewports(UINT count,UINT clear,const D3D10_DDI_VIEWPORT *input,D3D11_VIEWPORT *out,UINT limit) {
+    if (count>limit || clear>limit-count || (count && !input)) return E_INVALIDARG;
     for (UINT i=0;i<count;++i) {
         const auto &v=input[i];
-        result[i]={v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
+        out[i]={v.TopLeftX,v.TopLeftY,v.Width,v.Height,v.MinDepth,v.MaxDepth};
     }
+    return S_OK;
+}
+}
+HRESULT convert_viewports(UINT count,UINT clear,const D3D10_DDI_VIEWPORT *input,Viewports &out) {
+    Viewports result{};
+    const HRESULT hr=fill_viewports(count,clear,input,result.data(),UINT(result.size()));
+    if (FAILED(hr)) return hr;
     out=result; return S_OK;
 }
 bool valid_topology(D3D10_DDI_PRIMITIVE_TOPOLOGY t) {
@@ -73,8 +80,8 @@ namespace {
 void APIENTRY viewports(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10_DDI_VIEWPORT *input) {
     enter_context(h,[&](ID3D11DeviceContext4 &context) {
         Viewports converted;
-        HRESULT hr=convert_viewports(count,clear,input,converted);
-        if (FAILED(hr)) { report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,hr); return; }
+        const HRESULT hr=fill_viewports(count,clear,input,converted.data(),UINT(converted.size()));
+        if (FAILED(hr)) { report_ddi_error(*static_cast<DdiDeviceHandle *>(h.pDrvPrivate)->owner,D3DDDIERR_DEVICEREMOVED); return; }
         // D3D11 COM sets the complete active array and unbinds omitted slots.
         context.RSSetViewports(count,count ? converted.data() : nullptr);
     });

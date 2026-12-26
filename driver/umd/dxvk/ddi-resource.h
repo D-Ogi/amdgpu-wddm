@@ -46,6 +46,8 @@ struct DdiResource {
     UINT width=0,height=0,depth=0,mip_levels=0,array_size=0;
     D3D11_USAGE usage=D3D11_USAGE_DEFAULT;
     UINT cpu_access=0;
+    UINT bind_flags=0,misc_flags=0;
+    bool has_buffer_flags=false;
     D3D11_TEXTURE_LAYOUT texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
     // Active per-base-subresource planar map tracking (lazily allocated for planar resources only,
     // cleared on last-plane Unmap and in destroy()).

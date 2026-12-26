@@ -289,10 +289,13 @@ void clear_planar_maps(DdiResource &resource) noexcept {
 namespace {
 void set_layout_from_desc(DdiResource &s,const ResourceDescription &d) noexcept {
     s.texture_layout=d.texture_layout;
+    s.bind_flags=0; s.misc_flags=0; s.has_buffer_flags=false;
     switch (d.dimension) {
     case D3D10DDIRESOURCE_BUFFER: case D3D11DDIRESOURCE_BUFFEREX:
         s.format=DXGI_FORMAT_UNKNOWN; s.width=d.buffer.ByteWidth; s.height=1; s.depth=1;
-        s.mip_levels=1; s.array_size=1; s.usage=d.buffer.Usage; s.cpu_access=d.buffer.CPUAccessFlags; break;
+        s.mip_levels=1; s.array_size=1; s.usage=d.buffer.Usage; s.cpu_access=d.buffer.CPUAccessFlags;
+        s.bind_flags=d.buffer.BindFlags; s.misc_flags=d.buffer.MiscFlags;
+        s.has_buffer_flags=(d.buffer.MiscFlags & D3D11_RESOURCE_MISC_TILE_POOL)==0; break;
     case D3D10DDIRESOURCE_TEXTURE1D:
         s.format=d.texture1d.Format; s.width=d.texture1d.Width; s.height=1; s.depth=1;
         s.mip_levels=d.texture1d.MipLevels; s.array_size=d.texture1d.ArraySize;
@@ -313,6 +316,7 @@ void set_layout_from_surface(DdiResource &s,const RuntimeSurface &surface) noexc
     s.depth=1; s.mip_levels=surface.desc.MipLevels ? surface.desc.MipLevels : 1u;
     s.array_size=surface.desc.ArraySize ? surface.desc.ArraySize : 1u;
     s.usage=surface.desc.Usage; s.cpu_access=surface.desc.CPUAccessFlags;
+    s.bind_flags=0; s.misc_flags=0; s.has_buffer_flags=false;
     s.texture_layout=surface.desc.TextureLayout;
 }
 void set_layout_from_shared_record(DdiResource &s,const BC250_SHARED_RESOURCE &record) noexcept {
@@ -326,6 +330,7 @@ void set_layout_from_shared_record(DdiResource &s,const BC250_SHARED_RESOURCE &r
     }
     s.usage=static_cast<D3D11_USAGE>(record.Usage);
     s.cpu_access=record.CpuAccessFlags;
+    s.bind_flags=0; s.misc_flags=0; s.has_buffer_flags=false;
     s.texture_layout=D3D11_TEXTURE_LAYOUT_UNDEFINED;
 }
 }

@@ -169,10 +169,14 @@ constexpr bool ddi_report_is_failure(DdiErrorClass policy,HRESULT reported) {
 inline thread_local DdiErrorClass ddi_entry_class=DdiErrorClass::removed_only;
 // Saves and restores the entry class across one DDI entry, so a nested call cannot leak its class.
 struct DdiEntryClassScope {
-    explicit DdiEntryClassScope(DdiErrorClass policy) noexcept : previous(ddi_entry_class) { ddi_entry_class=policy; }
-    ~DdiEntryClassScope() { ddi_entry_class=previous; }
+    explicit DdiEntryClassScope(DdiErrorClass policy) noexcept
+        : previous(ddi_entry_class), changed(previous!=policy) {
+        if (changed) ddi_entry_class=policy;
+    }
+    ~DdiEntryClassScope() { if (changed) ddi_entry_class=previous; }
     DdiEntryClassScope(const DdiEntryClassScope &)=delete;
     DdiEntryClassScope &operator=(const DdiEntryClassScope &)=delete;
     DdiErrorClass previous;
+    bool changed;
 };
 }

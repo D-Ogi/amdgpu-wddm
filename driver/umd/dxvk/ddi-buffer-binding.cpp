@@ -38,7 +38,7 @@ void APIENTRY stream_output(D3D10DDI_HDEVICE h,UINT count,UINT clear,const D3D10
             HRESULT hr=resource_buffer(handles[i],b[i]);
             if (FAILED(hr)) { report_ddi_error(owner(h),hr); return; }
             if (b[i]) {
-                D3D11_BUFFER_DESC desc{}; b[i]->GetDesc(&desc);
+                const D3D11_BUFFER_DESC desc=cached_buffer_desc(handles[i],b[i]);
                 if (!valid_stream_output_buffer(desc,offsets[i])) { report_ddi_error(owner(h),D3DDDIERR_DEVICEREMOVED); return; }
             }
         }

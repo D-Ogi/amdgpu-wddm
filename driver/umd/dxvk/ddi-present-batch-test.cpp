@@ -4,7 +4,10 @@
 // WARP supplies real COM devices/resources without a window. This is not a hosted-GPU rendering test.
 #include "ddi-wddm2.h"
 #include "ddi-wddm22.h"
+#include "ddi-shader.h"
+#include "ddi-table.h"
 #include "ddi-resource.h"
+#include "ddi-buffer-binding.h"
 #include "ddi-transfer.h"
 #include "engine-abi.h"
 #include "../../contract/bc250_hosted_va.h"
@@ -671,6 +674,43 @@ void test_present_batches(){
             REQUIRE(!legSlot.object && diagErrors==3 && diagLastHr==E_OUTOFMEMORY &&
                     create_refused_note_budget().load()==noteBudgetBefore-3u);
 
+            // Live WARP DdiResource cached buffer flags (has_buffer_flags) on CreateResource.
+            {
+                const auto renderFuncs=make_render_device_table();
+                int indToken{},soToken{}; DdiResource indSlot{},soSlot{};
+                D3D10DDI_MIPINFO bufMip{64,1,1,64,1,1};
+                D3D11DDIARG_CREATERESOURCE indDesc{};
+                indDesc.pMipInfoList=&bufMip; indDesc.MipLevels=1; indDesc.ArraySize=1;
+                indDesc.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
+                indDesc.Usage=D3D10_DDI_USAGE_DEFAULT;
+                indDesc.BindFlags=D3D10_DDI_BIND_SHADER_RESOURCE;
+                indDesc.MiscFlags=D3D11_DDI_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+                devFuncs.pfnCreateResource(hDev,&indDesc,D3D10DDI_HRESOURCE{&indSlot},D3D10DDI_HRTRESOURCE{&indToken});
+                REQUIRE(indSlot.object && indSlot.has_buffer_flags && indSlot.width==64 &&
+                        (indSlot.misc_flags & D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS)!=0 &&
+                        (indSlot.bind_flags & D3D11_BIND_SHADER_RESOURCE)!=0);
+                renderFuncs.pfnDrawInstancedIndirect(hDev,D3D10DDI_HRESOURCE{&indSlot},0);
+                REQUIRE(diagErrors==3);
+                renderFuncs.pfnDrawInstancedIndirect(hDev,D3D10DDI_HRESOURCE{&indSlot},60);
+                REQUIRE(diagErrors==4 && diagLastHr==D3DDDIERR_DEVICEREMOVED);
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&indSlot});
+
+                D3D11DDIARG_CREATERESOURCE soDesc{};
+                soDesc.pMipInfoList=&bufMip; soDesc.MipLevels=1; soDesc.ArraySize=1;
+                soDesc.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
+                soDesc.Usage=D3D10_DDI_USAGE_DEFAULT;
+                soDesc.BindFlags=D3D10_DDI_BIND_STREAM_OUTPUT|D3D10_DDI_BIND_VERTEX_BUFFER;
+                devFuncs.pfnCreateResource(hDev,&soDesc,D3D10DDI_HRESOURCE{&soSlot},D3D10DDI_HRTRESOURCE{&soToken});
+                REQUIRE(soSlot.object && soSlot.has_buffer_flags && soSlot.width==64 &&
+                        (soSlot.bind_flags & D3D11_BIND_STREAM_OUTPUT)!=0);
+                const UINT soOff=0;
+                const D3D10DDI_HRESOURCE soH{&soSlot};
+                renderFuncs.pfnSoSetTargets(hDev,1,3,&soH,&soOff);
+                renderFuncs.pfnSoSetTargets(hDev,0,4,nullptr,nullptr);
+                REQUIRE(diagErrors==4);
+                devFuncs.pfnDestroyResource(hDev,D3D10DDI_HRESOURCE{&soSlot});
+            }
+
             create_refused_note_budget().store(noteBudgetBefore);
             ddi_error_line_budget.store(ddiBudgetBefore);
             owner2.runtime().UMCallbacks.pfnSetErrorCb=prevSetError;
@@ -680,5 +720,476 @@ void test_present_batches(){
         REQUIRE(rriEngine.refs==0 && !owner2.has_live_objects());
         ctx->Release(); dev->Release(); FreeLibrary(d3dMod);
         std::puts("PASS BD-447 heterogeneous RRI lifecycle: mixed RuntimeSurface/ordinary rotation, alias re-bind, Present after rotation, DestroyResource in both orders");
+    }
+
+    // Complementary D3D11 shell hot-path controls: zero-GetDesc cached buffer flags (accept + reject + fallback),
+    // fill_viewports zero-copy (count==0/count>0/invalid), stack[32] vs heap bind_ifaces, and DdiEntryClassScope.
+    {
+        struct SpyBuffer final : ID3D11Buffer {
+            D3D11_BUFFER_DESC desc{};
+            unsigned getDescCalls=0;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void **out) override { *out=nullptr; return E_NOINTERFACE; }
+            ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+            ULONG STDMETHODCALLTYPE Release() override { return 1; }
+            void STDMETHODCALLTYPE GetDevice(ID3D11Device **) override {}
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetType(D3D11_RESOURCE_DIMENSION *t) override { *t=D3D11_RESOURCE_DIMENSION_BUFFER; }
+            void STDMETHODCALLTYPE SetEvictionPriority(UINT) override {}
+            UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
+            void STDMETHODCALLTYPE GetDesc(D3D11_BUFFER_DESC *p) override { ++getDescCalls; *p=desc; }
+        };
+        struct SpyContext final : ID3D11DeviceContext4 {
+            ULONG refs=1;
+            unsigned rsVpCalls=0,indCalls=0,soCalls=0;
+            UINT lastCount=99;
+            bool lastPtrNull=false;
+            D3D11_VIEWPORT lastVp0{};
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(ID3D11DeviceContext4) || id==__uuidof(ID3D11DeviceContext)) { *out=this; AddRef(); return S_OK; }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            void STDMETHODCALLTYPE GetDevice(ID3D11Device **) override {}
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE VSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE PSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE PSSetShader(ID3D11PixelShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE PSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE VSSetShader(ID3D11VertexShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE DrawIndexed(UINT,UINT,INT) override {}
+            void STDMETHODCALLTYPE Draw(UINT,UINT) override {}
+            HRESULT STDMETHODCALLTYPE Map(ID3D11Resource *,UINT,D3D11_MAP,UINT,D3D11_MAPPED_SUBRESOURCE *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE Unmap(ID3D11Resource *,UINT) override {}
+            void STDMETHODCALLTYPE PSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE IASetInputLayout(ID3D11InputLayout *) override {}
+            void STDMETHODCALLTYPE IASetVertexBuffers(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE IASetIndexBuffer(ID3D11Buffer *,DXGI_FORMAT,UINT) override {}
+            void STDMETHODCALLTYPE DrawIndexedInstanced(UINT,UINT,UINT,INT,UINT) override {}
+            void STDMETHODCALLTYPE DrawInstanced(UINT,UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE GSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE GSSetShader(ID3D11GeometryShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY) override {}
+            void STDMETHODCALLTYPE VSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE VSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE Begin(ID3D11Asynchronous *) override {}
+            void STDMETHODCALLTYPE End(ID3D11Asynchronous *) override {}
+            HRESULT STDMETHODCALLTYPE GetData(ID3D11Asynchronous *,void *,UINT,UINT) override { return S_OK; }
+            void STDMETHODCALLTYPE SetPredication(ID3D11Predicate *,BOOL) override {}
+            void STDMETHODCALLTYPE GSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE GSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE OMSetRenderTargets(UINT,ID3D11RenderTargetView *const *,ID3D11DepthStencilView *) override {}
+            void STDMETHODCALLTYPE OMSetRenderTargetsAndUnorderedAccessViews(UINT,ID3D11RenderTargetView *const *,ID3D11DepthStencilView *,UINT,UINT,ID3D11UnorderedAccessView *const *,const UINT *) override {}
+            void STDMETHODCALLTYPE OMSetBlendState(ID3D11BlendState *,const FLOAT[4],UINT) override {}
+            void STDMETHODCALLTYPE OMSetDepthStencilState(ID3D11DepthStencilState *,UINT) override {}
+            void STDMETHODCALLTYPE SOSetTargets(UINT n,ID3D11Buffer *const *p,const UINT *) override { ++soCalls; lastCount=n; lastPtrNull=(p==nullptr); }
+            void STDMETHODCALLTYPE DrawAuto() override {}
+            void STDMETHODCALLTYPE DrawIndexedInstancedIndirect(ID3D11Buffer *,UINT) override { ++indCalls; }
+            void STDMETHODCALLTYPE DrawInstancedIndirect(ID3D11Buffer *,UINT) override { ++indCalls; }
+            void STDMETHODCALLTYPE Dispatch(UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE DispatchIndirect(ID3D11Buffer *,UINT) override { ++indCalls; }
+            void STDMETHODCALLTYPE RSSetState(ID3D11RasterizerState *) override {}
+            void STDMETHODCALLTYPE RSSetViewports(UINT n,const D3D11_VIEWPORT *v) override {
+                ++rsVpCalls; lastCount=n; lastPtrNull=(v==nullptr); if (n && v) lastVp0=v[0];
+            }
+            void STDMETHODCALLTYPE RSSetScissorRects(UINT,const D3D11_RECT *) override {}
+            void STDMETHODCALLTYPE CopySubresourceRegion(ID3D11Resource *,UINT,UINT,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *) override {}
+            void STDMETHODCALLTYPE CopyResource(ID3D11Resource *,ID3D11Resource *) override {}
+            void STDMETHODCALLTYPE UpdateSubresource(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT) override {}
+            void STDMETHODCALLTYPE CopyStructureCount(ID3D11Buffer *,UINT,ID3D11UnorderedAccessView *) override {}
+            void STDMETHODCALLTYPE ClearRenderTargetView(ID3D11RenderTargetView *,const FLOAT[4]) override {}
+            void STDMETHODCALLTYPE ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *,const UINT[4]) override {}
+            void STDMETHODCALLTYPE ClearUnorderedAccessViewFloat(ID3D11UnorderedAccessView *,const FLOAT[4]) override {}
+            void STDMETHODCALLTYPE ClearDepthStencilView(ID3D11DepthStencilView *,UINT,FLOAT,UINT8) override {}
+            void STDMETHODCALLTYPE GenerateMips(ID3D11ShaderResourceView *) override {}
+            void STDMETHODCALLTYPE SetResourceMinLOD(ID3D11Resource *,FLOAT) override {}
+            FLOAT STDMETHODCALLTYPE GetResourceMinLOD(ID3D11Resource *) override { return 0.f; }
+            void STDMETHODCALLTYPE ResolveSubresource(ID3D11Resource *,UINT,ID3D11Resource *,UINT,DXGI_FORMAT) override {}
+            void STDMETHODCALLTYPE ExecuteCommandList(ID3D11CommandList *,BOOL) override {}
+            void STDMETHODCALLTYPE HSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE HSSetShader(ID3D11HullShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE HSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE HSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE DSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE DSSetShader(ID3D11DomainShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE DSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE DSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE CSSetShaderResources(UINT,UINT,ID3D11ShaderResourceView *const *) override {}
+            void STDMETHODCALLTYPE CSSetUnorderedAccessViews(UINT,UINT,ID3D11UnorderedAccessView *const *,const UINT *) override {}
+            void STDMETHODCALLTYPE CSSetShader(ID3D11ComputeShader *,ID3D11ClassInstance *const *,UINT) override {}
+            void STDMETHODCALLTYPE CSSetSamplers(UINT,UINT,ID3D11SamplerState *const *) override {}
+            void STDMETHODCALLTYPE CSSetConstantBuffers(UINT,UINT,ID3D11Buffer *const *) override {}
+            void STDMETHODCALLTYPE VSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE PSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE PSGetShader(ID3D11PixelShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE VSGetShader(ID3D11VertexShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE IAGetInputLayout(ID3D11InputLayout **) override {}
+            void STDMETHODCALLTYPE IAGetVertexBuffers(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE IAGetIndexBuffer(ID3D11Buffer **,DXGI_FORMAT *,UINT *) override {}
+            void STDMETHODCALLTYPE GSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE GSGetShader(ID3D11GeometryShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE IAGetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY *) override {}
+            void STDMETHODCALLTYPE VSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE VSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE GetPredication(ID3D11Predicate **,BOOL *) override {}
+            void STDMETHODCALLTYPE GSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE GSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE OMGetRenderTargets(UINT,ID3D11RenderTargetView **,ID3D11DepthStencilView **) override {}
+            void STDMETHODCALLTYPE OMGetRenderTargetsAndUnorderedAccessViews(UINT,ID3D11RenderTargetView **,ID3D11DepthStencilView **,UINT,UINT,ID3D11UnorderedAccessView **) override {}
+            void STDMETHODCALLTYPE OMGetBlendState(ID3D11BlendState **,FLOAT[4],UINT *) override {}
+            void STDMETHODCALLTYPE OMGetDepthStencilState(ID3D11DepthStencilState **,UINT *) override {}
+            void STDMETHODCALLTYPE SOGetTargets(UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE RSGetState(ID3D11RasterizerState **) override {}
+            void STDMETHODCALLTYPE RSGetViewports(UINT *,D3D11_VIEWPORT *) override {}
+            void STDMETHODCALLTYPE RSGetScissorRects(UINT *,D3D11_RECT *) override {}
+            void STDMETHODCALLTYPE HSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE HSGetShader(ID3D11HullShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE HSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE HSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE DSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE DSGetShader(ID3D11DomainShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE DSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE DSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE CSGetShaderResources(UINT,UINT,ID3D11ShaderResourceView **) override {}
+            void STDMETHODCALLTYPE CSGetUnorderedAccessViews(UINT,UINT,ID3D11UnorderedAccessView **) override {}
+            void STDMETHODCALLTYPE CSGetShader(ID3D11ComputeShader **,ID3D11ClassInstance **,UINT *) override {}
+            void STDMETHODCALLTYPE CSGetSamplers(UINT,UINT,ID3D11SamplerState **) override {}
+            void STDMETHODCALLTYPE CSGetConstantBuffers(UINT,UINT,ID3D11Buffer **) override {}
+            void STDMETHODCALLTYPE ClearState() override {}
+            void STDMETHODCALLTYPE Flush() override {}
+            D3D11_DEVICE_CONTEXT_TYPE STDMETHODCALLTYPE GetType() override { return D3D11_DEVICE_CONTEXT_IMMEDIATE; }
+            UINT STDMETHODCALLTYPE GetContextFlags() override { return 0; }
+            HRESULT STDMETHODCALLTYPE FinishCommandList(BOOL,ID3D11CommandList **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CopySubresourceRegion1(ID3D11Resource *,UINT,UINT,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *,UINT) override {}
+            void STDMETHODCALLTYPE UpdateSubresource1(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT,UINT) override {}
+            void STDMETHODCALLTYPE DiscardResource(ID3D11Resource *) override {}
+            void STDMETHODCALLTYPE DiscardView(ID3D11View *) override {}
+            void STDMETHODCALLTYPE VSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE HSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE DSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE GSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE PSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE CSSetConstantBuffers1(UINT,UINT,ID3D11Buffer *const *,const UINT *,const UINT *) override {}
+            void STDMETHODCALLTYPE VSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE HSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE DSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE GSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE PSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE CSGetConstantBuffers1(UINT,UINT,ID3D11Buffer **,UINT *,UINT *) override {}
+            void STDMETHODCALLTYPE SwapDeviceContextState(ID3DDeviceContextState *,ID3DDeviceContextState **) override {}
+            void STDMETHODCALLTYPE ClearView(ID3D11View *,const FLOAT[4],const D3D11_RECT *,UINT) override {}
+            void STDMETHODCALLTYPE DiscardView1(ID3D11View *,const D3D11_RECT *,UINT) override {}
+            HRESULT STDMETHODCALLTYPE UpdateTileMappings(ID3D11Resource *,UINT,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,ID3D11Buffer *,UINT,const UINT *,const UINT *,const UINT *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CopyTileMappings(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,UINT) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CopyTiles(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,ID3D11Buffer *,UINT64,UINT) override {}
+            void STDMETHODCALLTYPE UpdateTiles(ID3D11Resource *,const D3D11_TILED_RESOURCE_COORDINATE *,const D3D11_TILE_REGION_SIZE *,const void *,UINT) override {}
+            HRESULT STDMETHODCALLTYPE ResizeTilePool(ID3D11Buffer *,UINT64) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE TiledResourceBarrier(ID3D11DeviceChild *,ID3D11DeviceChild *) override {}
+            BOOL STDMETHODCALLTYPE IsAnnotationEnabled() override { return FALSE; }
+            void STDMETHODCALLTYPE SetMarkerInt(LPCWSTR,INT) override {}
+            void STDMETHODCALLTYPE BeginEventInt(LPCWSTR,INT) override {}
+            void STDMETHODCALLTYPE EndEvent() override {}
+            void STDMETHODCALLTYPE Flush1(D3D11_CONTEXT_TYPE,HANDLE) override {}
+            void STDMETHODCALLTYPE SetHardwareProtectionState(BOOL) override {}
+            void STDMETHODCALLTYPE GetHardwareProtectionState(BOOL *) override {}
+            HRESULT STDMETHODCALLTYPE Signal(ID3D11Fence *,UINT64) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Wait(ID3D11Fence *,UINT64) override { return E_NOTIMPL; }
+        };
+        struct SpyDevice final : ID3D11Device5 {
+            ULONG refs=1;
+            ID3D11Buffer *createdBuf=nullptr;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(ID3D11Device5) || id==__uuidof(ID3D11Device)) { *out=this; AddRef(); return S_OK; }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Buffer **out) override {
+                if (!out || !createdBuf) return E_NOTIMPL;
+                createdBuf->AddRef(); *out=createdBuf; return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture1D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture3D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource *,const D3D11_SHADER_RESOURCE_VIEW_DESC *,ID3D11ShaderResourceView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource *,const D3D11_UNORDERED_ACCESS_VIEW_DESC *,ID3D11UnorderedAccessView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource *,const D3D11_RENDER_TARGET_VIEW_DESC *,ID3D11RenderTargetView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource *,const D3D11_DEPTH_STENCIL_VIEW_DESC *,ID3D11DepthStencilView **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC *,UINT,const void *,SIZE_T,ID3D11InputLayout **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateVertexShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11VertexShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateGeometryShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11GeometryShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateGeometryShaderWithStreamOutput(const void *,SIZE_T,const D3D11_SO_DECLARATION_ENTRY *,UINT,const UINT *,UINT,UINT,ID3D11ClassLinkage *,ID3D11GeometryShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreatePixelShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11PixelShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateHullShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11HullShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDomainShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11DomainShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateComputeShader(const void *,SIZE_T,ID3D11ClassLinkage *,ID3D11ComputeShader **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateClassLinkage(ID3D11ClassLinkage **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateBlendState(const D3D11_BLEND_DESC *,ID3D11BlendState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC *,ID3D11DepthStencilState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState(const D3D11_RASTERIZER_DESC *,ID3D11RasterizerState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateSamplerState(const D3D11_SAMPLER_DESC *,ID3D11SamplerState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateQuery(const D3D11_QUERY_DESC *,ID3D11Query **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreatePredicate(const D3D11_QUERY_DESC *,ID3D11Predicate **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateCounter(const D3D11_COUNTER_DESC *,ID3D11Counter **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext(UINT,ID3D11DeviceContext **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResource(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFormatSupport(DXGI_FORMAT,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels(DXGI_FORMAT,UINT,UINT *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE CheckCounterInfo(D3D11_COUNTER_INFO *) override {}
+            HRESULT STDMETHODCALLTYPE CheckCounter(const D3D11_COUNTER_DESC *,D3D11_COUNTER_TYPE *,UINT *,LPSTR,UINT *,LPSTR,UINT *,LPSTR,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID,UINT *,void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID,UINT,const void *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID,const IUnknown *) override { return E_NOTIMPL; }
+            D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { return D3D_FEATURE_LEVEL_11_1; }
+            UINT STDMETHODCALLTYPE GetCreationFlags() override { return 0; }
+            HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return S_OK; }
+            void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext **) override {}
+            HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT) override { return S_OK; }
+            UINT STDMETHODCALLTYPE GetExceptionMode() override { return 0; }
+            void STDMETHODCALLTYPE GetImmediateContext1(ID3D11DeviceContext1 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext1(UINT,ID3D11DeviceContext1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateBlendState1(const D3D11_BLEND_DESC1 *,ID3D11BlendState1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState1(const D3D11_RASTERIZER_DESC1 *,ID3D11RasterizerState1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateDeviceContextState(UINT,const D3D_FEATURE_LEVEL *,UINT,UINT,REFIID,D3D_FEATURE_LEVEL *,ID3DDeviceContextState **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResource1(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE OpenSharedResourceByName(LPCWSTR,DWORD,REFIID,void **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetImmediateContext2(ID3D11DeviceContext2 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext2(UINT,ID3D11DeviceContext2 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetResourceTiling(ID3D11Resource *,UINT *,D3D11_PACKED_MIP_DESC *,D3D11_TILE_SHAPE *,UINT *,UINT,D3D11_SUBRESOURCE_TILING *) override {}
+            HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels1(DXGI_FORMAT,UINT,UINT,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2D1(const D3D11_TEXTURE2D_DESC1 *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture2D1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture3D1(const D3D11_TEXTURE3D_DESC1 *,const D3D11_SUBRESOURCE_DATA *,ID3D11Texture3D1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRasterizerState2(const D3D11_RASTERIZER_DESC2 *,ID3D11RasterizerState2 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateShaderResourceView1(ID3D11Resource *,const D3D11_SHADER_RESOURCE_VIEW_DESC1 *,ID3D11ShaderResourceView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView1(ID3D11Resource *,const D3D11_UNORDERED_ACCESS_VIEW_DESC1 *,ID3D11UnorderedAccessView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateRenderTargetView1(ID3D11Resource *,const D3D11_RENDER_TARGET_VIEW_DESC1 *,ID3D11RenderTargetView1 **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateQuery1(const D3D11_QUERY_DESC1 *,ID3D11Query1 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE GetImmediateContext3(ID3D11DeviceContext3 **) override {}
+            HRESULT STDMETHODCALLTYPE CreateDeferredContext3(UINT,ID3D11DeviceContext3 **) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE WriteToSubresource(ID3D11Resource *,UINT,const D3D11_BOX *,const void *,UINT,UINT) override {}
+            void STDMETHODCALLTYPE ReadFromSubresource(void *,UINT,UINT,ID3D11Resource *,UINT,const D3D11_BOX *) override {}
+            HRESULT STDMETHODCALLTYPE RegisterDeviceRemovedEvent(HANDLE,DWORD *) override { return E_NOTIMPL; }
+            void STDMETHODCALLTYPE UnregisterDeviceRemoved(DWORD) override {}
+            HRESULT STDMETHODCALLTYPE OpenSharedFence(HANDLE,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateFence(UINT64,D3D11_FENCE_FLAG,REFIID,void **) override { return E_NOTIMPL; }
+        };
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+        struct SpyEngine final : IBc250DxvkDevice8 {
+            ULONG refs=1; SpyDevice *dev=nullptr; SpyContext *ctx=nullptr;
+            unsigned ifaceCalls=0; UINT32 lastIfaceCount=0;
+            std::vector<BC250_DXVK_POINTER_DATA> lastIfaceData;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(IBc250DxvkDevice4)) { *out=static_cast<IBc250DxvkDevice4 *>(this); AddRef(); return S_OK; }
+                if (id==__uuidof(IBc250DxvkDevice8)) { *out=static_cast<IBc250DxvkDevice8 *>(this); AddRef(); return S_OK; }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE GetD3D11Device(REFIID id,void **out) override { return dev->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE GetImmediateContext(REFIID id,void **out) override { return ctx->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE CreateShader(const BC250_DXVK_SHADER_DESC *,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const BC250_DXVK_INPUT_LAYOUT *,ID3D11InputLayout **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetVertexFormat(DXGI_FORMAT,VkFormat *,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetImageCreateInfo(const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage2(const D3D11_TEXTURE2D_DESC1 *,const VkImageCreateInfo *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupportAtLevel(D3D_FEATURE_LEVEL,D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE TrimMemory() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE TakeDeferredError() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE PrepareOffer(ID3D11Resource *,UINT,BC250_DXVK_OFFER_MEMORY *,UINT *) override { return S_FALSE; }
+            HRESULT STDMETHODCALLTYPE EndOffer(ID3D11Resource *,UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE TrackResourceMemory(ID3D11Resource *,UINT64) override { return S_FALSE; }
+            void STDMETHODCALLTYPE SetMemoryReporting(BOOL) override {}
+            void STDMETHODCALLTYPE ReportMemory() override {}
+            HRESULT STDMETHODCALLTYPE GetBufferCreateInfo(const D3D11_BUFFER_DESC *,VkBufferCreateInfo *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateBufferFromVkBuffer(const D3D11_BUFFER_DESC *,const VkBufferCreateInfo *,VkBuffer,ID3D11Buffer **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE SetShaderWithIfaces(REFIID,IUnknown *,UINT32 count,const UINT32 *,const BC250_DXVK_POINTER_DATA *pd) override {
+                ++ifaceCalls; lastIfaceCount=count;
+                lastIfaceData.assign(pd,pd+count);
+                return S_OK;
+            }
+            UINT32 STDMETHODCALLTYPE GetMaxIfaceSlots() override { return 64u; }
+        };
+#else
+        struct SpyEngine final : IBc250DxvkDevice4 {
+            ULONG refs=1; SpyDevice *dev=nullptr; SpyContext *ctx=nullptr;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id,void **out) override {
+                if (id==__uuidof(IBc250DxvkDevice4)) { *out=static_cast<IBc250DxvkDevice4 *>(this); AddRef(); return S_OK; }
+                *out=nullptr; return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+            HRESULT STDMETHODCALLTYPE GetD3D11Device(REFIID id,void **out) override { return dev->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE GetImmediateContext(REFIID id,void **out) override { return ctx->QueryInterface(id,out); }
+            HRESULT STDMETHODCALLTYPE CreateShader(const BC250_DXVK_SHADER_DESC *,REFIID,void **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateInputLayout(const BC250_DXVK_INPUT_LAYOUT *,ID3D11InputLayout **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetVertexFormat(DXGI_FORMAT,VkFormat *,UINT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE GetImageCreateInfo(const D3D11_TEXTURE2D_DESC1 *,VkImageCreateInfo *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage(const D3D11_TEXTURE2D_DESC1 *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE WaitForResourceIdle(ID3D11Resource *) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE IsResourceBusy(ID3D11Resource *,UINT) override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE SubmitForPresent(ID3D11Resource *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE RotateResourceIdentities(ID3D11Resource *const *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt(const BC250_DXVK_BLT *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE Blt1(const BC250_DXVK_BLT1 *) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CreateTexture2DFromImage2(const D3D11_TEXTURE2D_DESC1 *,const VkImageCreateInfo *,VkImage,ID3D11Texture2D **) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE CheckFeatureSupportAtLevel(D3D_FEATURE_LEVEL,D3D11_FEATURE,void *,UINT) override { return E_NOTIMPL; }
+            HRESULT STDMETHODCALLTYPE TrimMemory() override { return S_OK; }
+            HRESULT STDMETHODCALLTYPE TakeDeferredError() override { return S_OK; }
+        };
+#endif
+        const unsigned spyDdiBudgetBefore=ddi_error_line_budget.load();
+        static SpyEngine spyEng; static SpyDevice spyDev; static SpyContext spyCtx;
+        spyDev={}; spyCtx={}; spyEng={}; spyEng.dev=&spyDev; spyEng.ctx=&spyCtx;
+        static unsigned spyErrors=0; static HRESULT spyLastHr=S_OK;
+        spyErrors=0; spyLastHr=S_OK;
+        auto spySetError=[](D3D10DDI_HRTCORELAYER,HRESULT hr) { ++spyErrors; spyLastHr=hr; };
+        auto spyCreateEngine=[](const BC250_DXVK_DEVICE_CREATE_INFO *,IBc250DxvkDevice **out) -> HRESULT {
+            spyEng.refs=1; *out=&spyEng; return S_OK;
+        };
+        DeviceOwner spyOwner; DdiDeviceHandle spyHandle{&spyOwner};
+        D3DDDI_DEVICECALLBACKS skt{}; skt.pfnCreateContextVirtualCb=createContext;
+        skt.pfnDestroyContextCb=destroyContext; skt.pfnDestroySynchronizationObjectCb=destroySync;
+        D3D10DDI_CORELAYER_DEVICECALLBACKS sum{}; sum.pfnSetErrorCb=spySetError;
+        DXGI_DDI_BASE_CALLBACKS sdxgi{};
+        D3D10DDIARG_CREATEDEVICE sargs{}; sargs.hRTDevice.handle=&identity; sargs.pKTCallbacks=&skt;
+        sargs.pUMCallbacks=&sum; sargs.DXGIBaseDDI.pDXGIBaseCallbacks=&sdxgi;
+        auto spyAdapter=[](const BC250_DXVK_VULKAN_INSTANCE *,BC250_DXVK_ADAPTER_INFO *out) -> HRESULT {
+            out->MaxFeatureLevel=D3D_FEATURE_LEVEL_11_1; return S_OK;
+        };
+        BC250_DXVK_ENGINE_FUNCS sfuncs{sizeof(sfuncs),kRequiredEngineAbi,requirements,freeRequirements,spyAdapter,spyCreateEngine};
+        BC250_DXVK_SHELL_SERVICES ssvc{}; ssvc.Size=sizeof(ssvc);
+        {RuntimeDomain::Scope sc(spyOwner.runtime().domain); REQUIRE(spyOwner.initialize(sargs,1,get,sfuncs,D3D_FEATURE_LEVEL_11_1,ssvc)==S_OK);}
+
+        const auto tbl=make_render_device_table();
+        const D3D10DDI_HDEVICE sh{&spyHandle};
+
+        // 1. fill_viewports zero-copy (count==0 -> nullptr, count>0 -> exact data, invalid inputs rejected).
+        tbl.pfnSetViewports(sh,0,16,nullptr);
+        REQUIRE(spyErrors==0 && spyCtx.rsVpCalls==1 && spyCtx.lastCount==0 && spyCtx.lastPtrNull);
+        const D3D10_DDI_VIEWPORT vp{1.f,2.f,640.f,360.f,0.f,1.f};
+        tbl.pfnSetViewports(sh,1,15,&vp);
+        REQUIRE(spyErrors==0 && spyCtx.rsVpCalls==2 && spyCtx.lastCount==1 && !spyCtx.lastPtrNull &&
+                spyCtx.lastVp0.Width==640.f && spyCtx.lastVp0.Height==360.f);
+        tbl.pfnSetViewports(sh,17,0,&vp);
+        tbl.pfnSetViewports(sh,1,16,&vp);
+        tbl.pfnSetViewports(sh,1,0,nullptr);
+        REQUIRE(spyErrors==3 && spyLastHr==D3DDDIERR_DEVICEREMOVED && spyCtx.rsVpCalls==2);
+
+        // 2. Cached buffer flags avoid GetDesc on indirect draw and SO targets (accept, reject, and fallback).
+        SpyBuffer sb{};
+        sb.desc.ByteWidth=64; sb.desc.BindFlags=D3D11_BIND_STREAM_OUTPUT; sb.desc.MiscFlags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+        DdiResource cachedBuf{};
+        cachedBuf.object=&sb; cachedBuf.dimension=D3D10DDIRESOURCE_BUFFER;
+        cachedBuf.width=64; cachedBuf.usage=D3D11_USAGE_STAGING; cachedBuf.cpu_access=D3D11_CPU_ACCESS_READ;
+        cachedBuf.bind_flags=D3D11_BIND_STREAM_OUTPUT;
+        cachedBuf.misc_flags=D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS; cachedBuf.has_buffer_flags=true;
+        const D3D10DDI_HRESOURCE ch{&cachedBuf};
+        const D3D11_BUFFER_DESC gotCached=cached_buffer_desc(ch,&sb);
+        REQUIRE(gotCached.ByteWidth==64 && gotCached.Usage==D3D11_USAGE_STAGING &&
+                gotCached.CPUAccessFlags==D3D11_CPU_ACCESS_READ &&
+                gotCached.BindFlags==D3D11_BIND_STREAM_OUTPUT &&
+                gotCached.MiscFlags==D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS && sb.getDescCalls==0);
+        // Tile pools can be resized via ResizeTilePool, so CreateResource leaves has_buffer_flags false.
+        {
+            SpyBuffer tileBuf{};
+            spyDev.createdBuf=&tileBuf;
+            DdiResource tileSlot{};
+            int tileToken=0;
+            D3D10DDI_MIPINFO tileMip{65536,1,1,65536,1,1};
+            D3D11DDIARG_CREATERESOURCE tileDesc{};
+            tileDesc.pMipInfoList=&tileMip; tileDesc.MipLevels=1; tileDesc.ArraySize=1;
+            tileDesc.ResourceDimension=D3D10DDIRESOURCE_BUFFER;
+            tileDesc.Usage=D3D10_DDI_USAGE_DEFAULT;
+            tileDesc.MiscFlags=D3DWDDM1_3DDI_RESOURCE_MISC_TILE_POOL;
+            tbl.pfnCreateResource(sh,&tileDesc,D3D10DDI_HRESOURCE{&tileSlot},D3D10DDI_HRTRESOURCE{&tileToken});
+            REQUIRE(tileSlot.object==&tileBuf && !tileSlot.has_buffer_flags &&
+                    (tileSlot.misc_flags & D3D11_RESOURCE_MISC_TILE_POOL)!=0);
+            tbl.pfnDestroyResource(sh,D3D10DDI_HRESOURCE{&tileSlot});
+            spyDev.createdBuf=nullptr;
+        }
+        const UINT zeroOff=0,badSoOff=68;
+        tbl.pfnSoSetTargets(sh,0,4,nullptr,nullptr);
+        REQUIRE(spyCtx.soCalls==1 && spyCtx.lastCount==0 && spyCtx.lastPtrNull);
+        tbl.pfnDrawInstancedIndirect(sh,ch,0);
+        tbl.pfnDrawIndexedInstancedIndirect(sh,ch,4);
+        tbl.pfnDispatchIndirect(sh,ch,8);
+        tbl.pfnSoSetTargets(sh,1,3,&ch,&zeroOff);
+        REQUIRE(spyErrors==3 && spyCtx.indCalls==3 && spyCtx.soCalls==2 && sb.getDescCalls==0);
+        tbl.pfnDrawInstancedIndirect(sh,ch,60);
+        tbl.pfnSoSetTargets(sh,1,3,&ch,&badSoOff);
+        cachedBuf.misc_flags=0; cachedBuf.bind_flags=0;
+        tbl.pfnDrawInstancedIndirect(sh,ch,0);
+        tbl.pfnSoSetTargets(sh,1,3,&ch,&zeroOff);
+        REQUIRE(spyErrors==7 && spyCtx.indCalls==3 && spyCtx.soCalls==2 && sb.getDescCalls==0);
+        cachedBuf.has_buffer_flags=false;
+        tbl.pfnDrawInstancedIndirect(sh,ch,0);
+        tbl.pfnSoSetTargets(sh,1,3,&ch,&zeroOff);
+        REQUIRE(spyErrors==7 && spyCtx.indCalls==4 && spyCtx.soCalls==3 && sb.getDescCalls==2);
+
+#if BC250_DXVK_ENGINE_ABI_MINOR>=11
+        // 3. bind_ifaces exercises both stack[32] (count==2) and heap fallback (count==40).
+        {
+            int psTok{};
+            DdiShader ps{reinterpret_cast<IUnknown *>(&psTok),ShaderStage::pixel};
+            const D3D10DDI_HSHADER psH{&ps};
+            UINT ifaces[40]{}; D3D11DDIARG_POINTERDATA pd[40]{};
+            for (UINT i=0;i<40;++i) {
+                ifaces[i]=100u+i;
+                pd[i].uCBOffset=i*4u; pd[i].uCBID=i%14u; pd[i].uBaseSamp=i%16u; pd[i].uBaseTex=i%128u;
+            }
+            tbl.pfnPsSetShaderWithIfaces(sh,psH,2,ifaces,pd);
+            REQUIRE(spyErrors==7 && spyEng.ifaceCalls==1 && spyEng.lastIfaceCount==2 &&
+                    spyEng.lastIfaceData[1].CbOffset==4u && spyEng.lastIfaceData[1].CbId==1u &&
+                    spyEng.lastIfaceData[1].BaseSampler==1u && spyEng.lastIfaceData[1].BaseTexture==1u);
+            tbl.pfnPsSetShaderWithIfaces(sh,psH,40,ifaces,pd);
+            REQUIRE(spyErrors==7 && spyEng.ifaceCalls==2 && spyEng.lastIfaceCount==40 &&
+                    spyEng.lastIfaceData[39].CbOffset==156u && spyEng.lastIfaceData[39].CbId==11u &&
+                    spyEng.lastIfaceData[39].BaseSampler==7u && spyEng.lastIfaceData[39].BaseTexture==39u);
+        }
+#endif
+
+        // 4. DdiEntryClassScope preserves step-by-step nested restoration including from pre-seeded nothing.
+        REQUIRE(ddi_entry_class==DdiErrorClass::removed_only);
+        {
+            DdiEntryClassScope s0(DdiErrorClass::removed_only);
+            REQUIRE(!s0.changed && ddi_entry_class==DdiErrorClass::removed_only);
+            {
+                DdiEntryClassScope s1(DdiErrorClass::out_of_memory);
+                REQUIRE(s1.changed && ddi_entry_class==DdiErrorClass::out_of_memory);
+                {
+                    DdiEntryClassScope s2(DdiErrorClass::removed_only);
+                    REQUIRE(s2.changed && ddi_entry_class==DdiErrorClass::removed_only);
+                }
+                REQUIRE(ddi_entry_class==DdiErrorClass::out_of_memory);
+            }
+            REQUIRE(ddi_entry_class==DdiErrorClass::removed_only);
+        }
+        REQUIRE(ddi_entry_class==DdiErrorClass::removed_only);
+        ddi_entry_class=DdiErrorClass::nothing;
+        {
+            DdiEntryClassScope s3(DdiErrorClass::removed_only);
+            REQUIRE(s3.changed && ddi_entry_class==DdiErrorClass::removed_only);
+        }
+        REQUIRE(ddi_entry_class==DdiErrorClass::nothing);
+        ddi_entry_class=DdiErrorClass::removed_only;
+
+        {RuntimeDomain::Scope sc(spyOwner.runtime().domain); REQUIRE(spyOwner.close()==S_OK);}
+        REQUIRE(spyEng.refs==0 && spyDev.refs==1 && spyCtx.refs==1 && !spyOwner.has_live_objects());
+        ddi_error_line_budget.store(spyDdiBudgetBefore);
+        std::puts("PASS D3D11 complementary hot-path controls: zero-GetDesc cached buffer flags, fill_viewports zero-copy, stack/heap bind_ifaces, DdiEntryClassScope");
     }
 }
