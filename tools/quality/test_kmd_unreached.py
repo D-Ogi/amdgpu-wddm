@@ -8,24 +8,60 @@ import pathlib
 import struct
 import tempfile
 import unittest
+from unittest import mock
 
 import kmd_unreached as gate
+import unreached
 
 EXTERNAL, STATIC = 2, 3
+HEADER, DEBUG = 20, 60  # the places of the section header and of .debug$S in an object that is not /bigobj
 
 
-def object_file(functions, machine=gate.AMD64):
-    """A COFF object with one symbol a function: (name, storage class). One data symbol and one import come first."""
-    symbols, strings = b'', b''
-    for name, storage, section, kind in [('data', EXTERNAL, 1, 0), ('Import', EXTERNAL, 0, gate.FUNCTION)] + [
-            (n, s, 1, gate.FUNCTION) for n, s in functions]:
+def line_tables(files):
+    """A .debug$S section for (number of a symbol, source file), and its relocations."""
+    names, table, lines, relocations = b'\0', b'', b'', b''
+    part = lambda kind, data: struct.pack('<II', kind, len(data)) + data.ljust(len(data) + 3 & ~3, b'\0')
+    for symbol, file in files:
+        at = 4 + len(lines) + 8
+        relocations += struct.pack('<IIH', at, symbol, unreached.SECREL) + struct.pack('<IIH', at + 4, symbol, 0xa)
+        lines += part(unreached.LINES, struct.pack('<IHHIIII', 0, 0, 0, 16, len(table), 0, 12))
+        table += struct.pack('<IBBxx', len(names), 0, 0)
+        names += file.encode() + b'\0'
+    return struct.pack('<I', 4) + lines + part(unreached.FILES, table) + part(unreached.STRINGS, names), relocations
+
+
+def object_file(functions, machine=unreached.AMD64, bigobj=False, many=False):
+    """A COFF object with one symbol a function: (name, storage class, source file or None). One data symbol and one
+    import come first. many: the number of relocations is in the first one, as in a section with more than 65534."""
+    symbols, strings, files = b'', b'', []
+    for i, (name, storage, section, code, file) in enumerate(
+            [('data', EXTERNAL, 1, 0, None), ('Import', EXTERNAL, 0, unreached.FUNCTION, None)]
+            + [(n, s, 1, unreached.FUNCTION, f) for n, s, f in functions]):
         raw = name.encode()
         if len(raw) > 8:
             raw, strings = struct.pack('<II', 0, 4 + len(strings)), strings + raw + b'\0'
         # One auxiliary record follows each symbol, as cl.exe writes for a section symbol. The reader must skip it.
-        symbols += raw.ljust(8, b'\0') + struct.pack('<IhHBB', 0, section, kind, storage, 1) + b'\xff' * 18
-    header = struct.pack('<HHIIIHH', machine, 1, 0, 20, len(symbols) // 18, 0, 0)
-    return header + symbols + struct.pack('<I', 4 + len(strings)) + strings
+        symbols += raw.ljust(8, b'\0') + struct.pack('<IiHBB' if bigobj else '<IhHBB', 0, section, code, storage, 1)
+        symbols += b'\xff' * (20 if bigobj else 18)
+        if file:
+            files.append((2 * i, str(file)))
+    debug, relocations = line_tables(files)
+    if many:
+        relocations = struct.pack('<IIH', len(relocations) // 10 + 1, 0, 0) + relocations
+    number, flags = (0xffff, unreached.MANY_RELOCATIONS) if many else (len(relocations) // 10, 0)
+    start = (56 if bigobj else 20) + 40
+    end = start + len(debug)
+    table = end + len(relocations)
+    if bigobj:
+        header = struct.pack('<HHHH4x16s16xIII', 0, 0xffff, 2, machine, unreached.BIGOBJ, 1, table, len(symbols) // 20)
+    else:
+        header = struct.pack('<HHIIIHH', machine, 1, 0, table, len(symbols) // 18, 0, 0)
+    section = struct.pack('<8s8xIII4xHHI', b'.debug$S', len(debug), start, end, number, 0, flags)
+    return header + section + debug + relocations + symbols + struct.pack('<I', 4 + len(strings)) + strings
+
+
+def changed(data, at, value):
+    return data[:at] + struct.pack('<I', value) + data[at + 4:]
 
 
 class KmdUnreached(unittest.TestCase):
@@ -34,21 +70,19 @@ class KmdUnreached(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.repo = pathlib.Path(temp.name).resolve()
         self.out, self.baseline = self.repo / 'out', self.repo / 'baseline.txt'
-        self.sources = {'a': 'void DriverEntry(void) { }\nvoid Dropped(void) { }\nstatic void Same(void) { }\n',
-                        'b': 'static void Same(void) { }\nvoid AVeryLongName(void) { }\n'}
-        for name, text in self.sources.items():
-            (self.repo / f'{name}.c').write_text(text, encoding='utf-8')
-        self.objects = {'a': [('DriverEntry', EXTERNAL), ('Dropped', EXTERNAL), ('Same', STATIC), ('FromHeader', STATIC)],
-                        'b': [('Same', STATIC), ('AVeryLongName', EXTERNAL)]}
+        self.a, self.b = self.repo / 'a.c', self.repo / 'b.c'
+        self.objects = {'a': [('DriverEntry', EXTERNAL, self.a), ('Dropped', EXTERNAL, self.a), ('Same', STATIC, self.a),
+                              ('FromHeader', STATIC, self.repo / 'a.h')],
+                        'b': [('Same', STATIC, self.b), ('AVeryLongName', EXTERNAL, self.b)]}
         self.linked, self.statics = [('DriverEntry', 'a'), ('AVeryLongName', 'b')], [('Same', 'b')]
-        for flavour in gate.FLAVOURS:
+        for flavour in unreached.FLAVOURS:
             self.write(flavour, self.linked)
 
-    def write(self, flavour, linked, machine=gate.AMD64, statics=None, data=()):
+    def write(self, flavour, linked, machine=unreached.AMD64, statics=None, data=()):
         build = self.out / flavour
         (build / 'obj').mkdir(parents=True, exist_ok=True)
         (build / 'compile_commands.json').write_text(json.dumps(
-            [{'file': str(self.repo / f'{n}.c')} for n in self.sources]), encoding='utf-8')
+            [{'file': str(self.repo / f'{n}.c')} for n in self.objects]), encoding='utf-8')
         for name, functions in self.objects.items():
             (build / 'obj' / f'{name}.obj').write_bytes(object_file(functions, machine))
         line = ' 0001:{:08x}       {:<26} {:016x} {}   {}.obj\n'
@@ -73,6 +107,19 @@ class KmdUnreached(unittest.TestCase):
         self.assertNotIn('AVeryLongName', text)
         self.assertNotIn('Import', text)
 
+    def test_each_form_of_an_object_file_gives_the_same_answer(self):
+        expected = self.run_gate()
+        self.objects['a'][1] = ('Dropped', EXTERNAL, f'{self.repo}/x/../A.C')
+        for bigobj, many in ((False, False), (False, True), (True, False), (True, True)):
+            for flavour in unreached.FLAVOURS:
+                (self.out / flavour / 'obj/a.obj').write_bytes(object_file(self.objects['a'], bigobj=bigobj, many=many))
+            self.assertEqual(self.run_gate(), expected)
+        # The flag alone does not say that the first relocation is a number.
+        flag = changed(object_file(self.objects['a']), HEADER + 36, unreached.MANY_RELOCATIONS)
+        for flavour in unreached.FLAVOURS:
+            (self.out / flavour / 'obj/a.obj').write_bytes(flag)
+        self.assertEqual(self.run_gate(), expected)
+
     def test_a_static_function_needs_its_own_object_in_the_map(self):
         text = self.run_gate()[1]
         self.assertIn('FAIL: a.c: nothing in the driver reaches Same.', text)
@@ -88,29 +135,16 @@ class KmdUnreached(unittest.TestCase):
         self.assertEqual(self.run_gate()[0], 0)
 
     def test_a_live_static_or_variable_of_the_same_name_hides_nothing(self):
-        for flavour in gate.FLAVOURS:
+        for flavour in unreached.FLAVOURS:
             self.write(flavour, self.linked, statics=[('Same', 'a'), ('Same', 'b'), ('Dropped', 'b')],
                        data=[('Dropped', 'b')])
         self.assertIn('FAIL: a.c: nothing in the driver reaches Dropped.', self.run_gate()[1])
 
-    def test_a_call_is_not_a_definition(self):
-        (self.repo / 'a.c').write_text(
-            self.sources['a'] + 'void Caller(void) { if (FromHeader()) { FromHeader(); } }\n'
-            '/* static int FromHeader(void) { */\n', encoding='utf-8')
-        self.assertNotIn('FromHeader', self.run_gate()[1])
-
-    def test_definitions(self):
-        self.assertEqual(gate.definitions('''
-            _Use_decl_annotations_ NTSTATUS First(_In_reads_(Count) const int* A, ULONG Count)
-            {
-                char c = '('; const char* s = ") {"; /* No(1) { */
-                while (Call(A)) { }  // Neither(2) {
-            }
-            #define MACRO(x) (x)
-            static __inline int Second(void)   /* a comment */
-            { return MACRO(1); }
-            int Declared(void);
-            ''') - {'while'}, {'First', 'Second'})
+    def test_a_source_file_that_another_one_includes_is_judged_one_time(self):
+        self.objects['b'].append(('Dropped', STATIC, self.a))
+        for flavour in unreached.FLAVOURS:
+            self.write(flavour, self.linked)
+        self.assertIn('2 unreached function(s), 2 new, 0 note(s), 2 from headers not judged', self.run_gate()[1])
 
     def test_the_baseline_accepts_and_keeps_its_reasons(self):
         self.baseline.write_text('# head\na.c\tDropped\tprepared part\na.c\tGone\told\n', encoding='utf-8')
@@ -127,42 +161,73 @@ class KmdUnreached(unittest.TestCase):
         self.assertEqual(self.run_gate('--prune')[0], 0)
         self.assertEqual(self.run_gate()[0], 1)
 
+    def refused(self, expected):
+        """The gate fails with the text, and --accept and --prune do not change the baseline then."""
+        before = self.baseline.read_bytes()
+        for options in ((), ('--accept',), ('--prune',)):
+            code, text = self.run_gate(*options)
+            self.assertEqual(code, 1, expected)
+            self.assertIn('kmd-unreached: FAIL, ', text)
+            self.assertIn(expected, text)
+        self.assertEqual(self.baseline.read_bytes(), before)
+
     def test_builds_that_cannot_be_judged_fail(self):
         self.assertEqual(self.run_gate('--accept')[0], 0)
         self.assertEqual(self.run_gate()[0], 0)
         self.write('lab', self.linked[1:])
-        self.assertIn('does not have DriverEntry', self.run_gate()[1])
+        self.refused('does not have DriverEntry')
         self.write('lab', self.linked, machine=0)
-        self.assertIn('not a plain x64 object file', self.run_gate()[1])
+        self.refused('not a plain x64 object file')
         self.write('lab', self.linked)
-        for name, content in (('obj/a.obj', b'\x64\x86\x01'), ('compile_commands.json', b'{'),
-                              ('compile_commands.json', b'[]')):
-            path = self.out / 'lab' / name
-            good = path.read_bytes()
+        obj, commands = self.out / 'lab/obj/a.obj', self.out / 'lab/compile_commands.json'
+        entry = ('DriverEntry', EXTERNAL, self.a)
+        no_line_table = 'no line table with a full path for '
+        good, big = object_file([entry]), object_file([entry], bigobj=True)
+        many = object_file([entry], many=True)
+        first = struct.unpack_from('<I', many, HEADER + 24)[0]  # the relocation that is a number
+        short = object_file([entry, ('Short', EXTERNAL, self.a)])  # its name is not in the strings at the end
+        for path, content, expected in (
+                (obj, b'\x64\x86\x01', 'not a complete object file'),
+                (obj, good[:-40], 'not a complete object file'),
+                (obj, short[:-20], 'are not all there'),  # the strings and a part of the last symbol
+                (obj, short[:-35] + b'\2' + short[-34:], 'the last symbol has more records'),
+                (obj, changed(good, HEADER + 16, 1 << 20), 'are not all there'),  # the length of .debug$S
+                (obj, changed(good, HEADER + 32, 0xffff), 'are not all there'),  # the number of relocations
+                (obj, changed(many, first, 0), 'are not all there'),  # it counts the number too, so it is 1 or more
+                (obj, changed(good, DEBUG, 0xdeadbeef), '.debug$S has version'),  # the version of .debug$S
+                (obj, changed(good, DEBUG + 8, 1 << 20), 'are not all there'),  # the length of its first part
+                (obj, changed(good, DEBUG + 8, 8), 'not a complete object file'),
+                # Lines that start inside a function
+                (obj, changed(good, DEBUG + 12, 4), no_line_table + 'DriverEntry'),
+                (obj, changed(big, 4, unreached.AMD64 << 16 | 1), 'not a plain x64 object file'),  # another version
+                (obj, changed(big, 12, 0), 'not a plain x64 object file'),  # another class
+                (obj, object_file([('DriverEntry', EXTERNAL, self.repo / 'a.h')]), 'does not have DriverEntry'),
+                (obj, object_file([entry, ('Dropped', EXTERNAL, None)]), no_line_table + 'Dropped'),
+                (obj, object_file([entry, ('Dropped', EXTERNAL, '.\\a.c')]), no_line_table + 'Dropped'),
+                (commands, b'{', 'not a compile database'), (commands, b'[]', 'no source file')):
+            before = path.read_bytes()
             path.write_bytes(content)
-            code, text = self.run_gate()
-            self.assertEqual(code, 1, name)
-            self.assertIn('kmd-unreached: FAIL, ', text)
-            path.write_bytes(good)
+            self.refused(expected)
+            path.write_bytes(before)
         (self.out / 'lab/obj/b.obj').unlink()
-        code, text = self.run_gate()
-        self.assertEqual(code, 1)
-        self.assertIn('no object file for b.c', text)
+        self.refused('no object file for b.c')
 
     def test_the_build_gets_its_options_and_a_failed_build_fails(self):
         script = self.repo / 'driver/kmd/build.ps1'
         script.parent.mkdir(parents=True)
         head = 'param($Kits, $Out, $Flavour, [switch]$CompileOnly)\n'
         args = ['--repo', str(self.repo), '--out', str(self.out), '--baseline', str(self.baseline), '--kits', str(self.repo)]
-        for tail, code, expected in (('"$env:_CL_ $env:_LINK_ $CompileOnly" | Set-Content "$Out/seen.txt"', 1, '2 new'),
+        seen = '"$env:CL$env:LINK$env:_CL_ $env:_LINK_ $CompileOnly" | Set-Content "$Out/seen.txt"'
+        caller = mock.patch.dict('os.environ', CL='/Od', LINK='/OPT:NOREF', _CL_='/Ob2')
+        for tail, code, expected in ((seen, 1, '2 new'),
                                      ('Write-Host "broken here"; exit 3', 1, 'the build failed: release')):
             script.write_text(head + tail + '\n', encoding='utf-8')
             text = io.StringIO()
-            with contextlib.redirect_stdout(text):
+            with contextlib.redirect_stdout(text), caller:
                 self.assertEqual(gate.main(args), code)
             self.assertIn(expected, text.getvalue())
         self.assertIn('broken here', text.getvalue())
-        for flavour in gate.FLAVOURS:
+        for flavour in unreached.FLAVOURS:
             self.assertEqual((self.out / flavour / 'seen.txt').read_text().strip(), '/Ob0 /OPT:NOICF True')
 
 
