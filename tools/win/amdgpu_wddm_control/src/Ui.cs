@@ -159,18 +159,29 @@ namespace AmdgpuWddmControl
             return b;
         }
 
+        // The size of a check box or an option button with its whole text. The framework gives them one line, also when
+        // the text is longer than the maximum width, and cuts the rest.
+        static Size Wrapped(ButtonBase c, Size line)
+        {
+            int max = c.MaximumSize.Width, glyph = Theme.S(24);
+            if (max == 0 || TextRenderer.MeasureText(c.Text, c.Font).Width + glyph <= max) return line;
+            return new Size(max, Math.Max(line.Height, TextRenderer.MeasureText(c.Text, c.Font, new Size(max - glyph, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + Theme.S(4)));
+        }
+        sealed class WrapCheck : CheckBox { public override Size GetPreferredSize(Size room) { return Wrapped(this, base.GetPreferredSize(room)); } }
+        sealed class WrapRadio : RadioButton { public override Size GetPreferredSize(Size room) { return Wrapped(this, base.GetPreferredSize(room)); } }
+
         // A check box that stays readable: never disabled (a disabled box draws etched text on the dark theme).
         public static CheckBox Check(string text, int width = 0)
         {
-            var c = new CheckBox { Text = text, AutoSize = true, ForeColor = Theme.Text, BackColor = Color.Transparent, Font = Theme.Bold, Margin = Theme.Pad(0, 6, 0, 0), UseVisualStyleBackColor = false, AccessibleName = text, UseMnemonic = false };
-            if (width > 0) c.MaximumSize = new Size(width, 0);
+            var c = new WrapCheck { Text = text, AutoSize = true, ForeColor = Theme.Text, BackColor = Color.Transparent, Font = Theme.Bold, Margin = Theme.Pad(0, 6, 0, 0), UseVisualStyleBackColor = false, AccessibleName = text, UseMnemonic = false };
+            if (width > 0) { c.MaximumSize = new Size(width, 0); c.CheckAlign = c.TextAlign = ContentAlignment.TopLeft; }
             return c;
         }
 
         public static RadioButton Radio(string text, int width = 0)
         {
-            var r = new RadioButton { Text = text, AutoSize = true, ForeColor = Theme.Text, BackColor = Color.Transparent, Font = Theme.Bold, Margin = Theme.Pad(0, 4, 18, 0), UseVisualStyleBackColor = false, AccessibleName = text, UseMnemonic = false };
-            if (width > 0) r.MaximumSize = new Size(width, 0);
+            var r = new WrapRadio { Text = text, AutoSize = true, ForeColor = Theme.Text, BackColor = Color.Transparent, Font = Theme.Bold, Margin = Theme.Pad(0, 4, 18, 0), UseVisualStyleBackColor = false, AccessibleName = text, UseMnemonic = false };
+            if (width > 0) { r.MaximumSize = new Size(width, 0); r.CheckAlign = r.TextAlign = ContentAlignment.TopLeft; }
             return r;
         }
 

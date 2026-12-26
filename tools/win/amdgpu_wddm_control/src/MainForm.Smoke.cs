@@ -578,11 +578,13 @@ namespace AmdgpuWddmControl
             foreach (var k in kids) foreach (var o in Overlaps(k)) yield return o;
         }
 
-        // A control wider than the room its parent gives it is cut on the right (labels wrap; buttons do not).
+        // A control wider than the room its parent gives it is cut on the right (labels wrap; buttons do not). So is the
+        // text of a check box that does not wrap (LabelLayout.Cut).
         static IEnumerable<string> Overflows(Control root)
         {
             foreach (var c in ShownIn(root, false))
             {
+                if (LabelLayout.Cut(c) != null) yield return LabelLayout.Cut(c);
                 var parent = c.Parent;
                 if (parent == null || parent is Form || parent is ScrollableControl && ((ScrollableControl)parent).AutoScroll) continue;
                 int room = parent.ClientSize.Width - parent.Padding.Right;

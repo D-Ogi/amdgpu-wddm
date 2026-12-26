@@ -21,6 +21,10 @@
 // nothing. Not held here: a label whose text grows or shrinks across a line break can get an intermediate size too (an
 // AutoSize Label with a maximum width in a FlowLayoutPanel, 2026-10-14: 388x34 before 423x17); the timer texts of
 // this application change their digits, not their line count.
+//
+// The second rule, for check boxes and option buttons: the whole text is drawn. The framework gives such a control one
+// line, also when its text is longer than its maximum width, and cuts the rest. Ui.Check and Ui.Radio wrap the text; Cut()
+// finds a control that does not, on every window here and on every page of the render gate, in each language.
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -48,6 +52,7 @@ namespace AmdgpuWddmControl
         {
             CreateHandles(root);
             t.Windows++;
+            t.Findings.AddRange(CutTexts(root).Select(x => where + ": " + x));
             foreach (var l in Labels(root).ToList())
             {
                 t.Labels++;
@@ -57,6 +62,26 @@ namespace AmdgpuWddmControl
                 string old = l.Text;
                 string wrong = Transient(l, NextDigits(old)) ?? Transient(l, old);
                 if (wrong != null) t.Findings.Add(where + ": " + Name(l) + " went through " + wrong + " at a change of its text (M898)");
+            }
+        }
+
+        // The control draws less than its whole text, or null. An option button that looks like a button has no glyph and
+        // no maximum width.
+        public static string Cut(Control c)
+        {
+            var option = c as RadioButton;
+            if (!(c is CheckBox) && (option == null || option.Appearance == Appearance.Button) || string.IsNullOrEmpty(c.Text)) return null;
+            const int Glyph = 13;              // the smallest box the framework draws
+            int need = TextRenderer.MeasureText(c.Text, c.Font, new Size(Math.Max(1, c.Width - Glyph), 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height;
+            return need <= c.Height ? null : c.GetType().Name + " \"" + c.Text.Substring(0, Math.Min(40, c.Text.Length)) + "\" is " + c.Height + " high and its text needs " + need;
+        }
+
+        static IEnumerable<string> CutTexts(Control root)
+        {
+            foreach (Control c in root.Controls)
+            {
+                if (Ui.HasVisibleFlag(c) && Cut(c) != null) yield return Cut(c);
+                foreach (var k in CutTexts(c)) yield return k;
             }
         }
 
@@ -97,6 +122,19 @@ namespace AmdgpuWddmControl
                 Check(f, "positive control", t, new[] { live });
                 if (t.Findings.Count > 0) w.AppendLine("positive control: " + string.Join("; ", t.Findings));
                 if (t.Live != 1) w.AppendLine("positive control: the trace did not reach the label");
+            }
+            using (var f = new Form { ShowInTaskbar = false, FormBorderStyle = FormBorderStyle.None, ClientSize = new Size(488, 200) })
+            {
+                // The framework's own check box with a long text, then the application's.
+                var stack = Ui.Stack(Theme.S(440));
+                stack.Controls.Add(new CheckBox { AutoSize = true, MaximumSize = new Size(Theme.S(300), 0), Text = StartText });
+                stack.Controls.Add(Ui.Check(StartText, Theme.S(300)));
+                stack.Controls.Add(Ui.Radio(StartText, Theme.S(300)));
+                f.Controls.Add(stack);
+                CreateHandles(f);
+                f.PerformLayout();
+                if (Cut(stack.Controls[0]) == null) w.AppendLine("negative control: a check box with a cut text is not found");
+                for (int i = 1; i < 3; i++) if (Cut(stack.Controls[i]) != null) w.AppendLine("positive control: " + Cut(stack.Controls[i]));
             }
             return w.ToString();
         }
