@@ -136,11 +136,13 @@ function Read-DriverServiceImage {
 
 # Does this file belong to another program? $OurFolders: the folders that this run removes. A full path to a file that is
 # not there any more belongs to nobody. What is not certain counts as foreign, so it stays: a path that is not a full
-# one, that is too long for this PowerShell or that goes back with '..', and a file that Windows does not let us look for.
+# path to a file, that is too long for this PowerShell, that goes back with '..' or that has a character which no path can
+# have (PowerShell 7 answers "not there" for it), and a file that Windows does not let us look for.
 function Test-ForeignFile {
     param([string]$Path, [AllowEmptyCollection()][string[]]$OurFolders = @())
     if (-not $Path) { return $false }
-    if ($Path -notmatch '\A[A-Za-z]:\\' -or $Path.Length -ge 260 -or $Path -match '[\\/][. ]+([\\/]|\z)') { return $true }
+    if ($Path -notmatch '\A[A-Za-z]:\\[^\\]' -or $Path.Length -ge 260 -or $Path -match '[\\/][. ]+([\\/]|\z)') { return $true }
+    if ($Path.Substring(2) -match '[\x00-\x1f<>:"|?*]') { return $true }
     foreach ($folder in @($OurFolders | Where-Object { $_ -match '\A[A-Za-z]:\\[^\\]' })) {
         if ($Path.StartsWith($folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
     }
@@ -149,7 +151,7 @@ function Test-ForeignFile {
 }
 
 # Pure: is this the package that this uninstaller removes? A package of ours for another card is not.
-function Test-RemovedPackage($Owner) { return ($Owner.state -eq 'ours' -and $Owner.original -ieq $script:ReleaseInfName) }
+function Test-RemovedPackage($Owner) { return [bool]($Owner -and $Owner.state -eq 'ours' -and $Owner.original -ieq $script:ReleaseInfName) }
 
 # What a removal of our program may take away. It asks Windows for one thing only: is the file of the service there?
 #   ok           $false: a reading failed. The caller stops before its first change.

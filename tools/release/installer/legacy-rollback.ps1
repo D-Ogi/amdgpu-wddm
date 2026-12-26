@@ -18,13 +18,13 @@ function Get-LegacyRollbackStateRefusal($State) {
 # A rollback replaces our own driver package only. Returns $null, or the refusal. After the capture the state worker
 # removes that package while the device stays disabled, so a resumed rollback finds a card without a driver, or a card
 # that still names the package of the capture while Windows does not have it any more. Windows can give the number of a
-# removed package to the next one, so a provider that is not ours refuses also then.
+# removed package to the next one, so a provider that is not ours, or that was not read, refuses also then.
 function Get-LegacyRollbackOwnerRefusal($Owner,$State) {
     if($Owner -and $Owner.state -eq 'ours'){return $null}
     $record=$(if($State -and $State.PSObject.Properties['legacy_rollback']){$State.legacy_rollback})
     if($record -and $record.phase -ne 'capture' -and $Owner) {
         $gone=$Owner.state -eq 'unknown' -and $Owner.published -and $Owner.published -ieq $record.source_inf -and
-            (-not $Owner.provider -or (Test-OurDriverInf $script:ReleaseInfName $Owner.provider))
+            $Owner.provider -and (Test-OurDriverInf $script:ReleaseInfName $Owner.provider)
         if($Owner.state -eq 'none' -or $gone){return $null}
     }
     return "a rollback replaces our own driver package only: $(if($Owner){$Owner.detail}else{'no graphics card was found'})"

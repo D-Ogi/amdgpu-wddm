@@ -122,6 +122,9 @@ try {
         @{ name = 'out of our folder with dots and a blank'; path = "$root\.. \other\mft.dll"; want = $true },
         @{ name = 'a folder with dots in its name'; path = "$root\v1..2\mft.dll"; want = $false },
         @{ name = 'a character that a path cannot have'; path = 'C:\bad|path.dll'; want = $true },
+    @{ name = 'a star'; path = 'C:\bad*path.dll'; want = $true }, @{ name = 'a question mark'; path = 'C:\bad?path.dll'; want = $true },
+    @{ name = 'a second colon'; path = 'C:\bad:path.dll'; want = $true }, @{ name = 'a drive without a file'; path = 'C:\'; want = $true },
+    @{ name = 'a line end after two dots in our folder'; path = "$root\..`n"; want = $true },
         @{ name = 'a path that is too long for this PowerShell'; path = ('C:\' + ('a' * 260) + '\mft.dll'); want = $true },
         @{ name = 'a whole drive is no folder of ours'; path = $otherFile; ours = @($otherFile.Substring(0, 2), $otherFile.Substring(0, 3)); want = $true })) {
         $threw = ''; $got = $null
@@ -269,7 +272,8 @@ foreach ($c in @(
     @{ name = 'resumed, the disabled card still names our package'; r = $removed; s = $captured; ok = $true },
     @{ name = 'resumed, foreign'; r = $foreignSame; s = $captured; ok = $false }, @{ name = 'resumed, not read'; r = $lost; s = $captured; ok = $false },
     @{ name = 'resumed, not read, and the provider is another program'; r = (New-Reading 'oem11.inf' '' 'Other Program' 'bc250kmd' 'Windows does not have oem11.inf'); s = $captured; ok = $false },
-    @{ name = 'resumed, not read, and no provider either'; r = (New-Reading 'oem11.inf' '' '' '' 'synthetic reading error'); s = $captured; ok = $true },
+    @{ name = 'resumed, not read, our provider and another number'; r = (New-Reading 'oem12.inf' '' 'amdgpu-wddm' 'bc250kmd' 'Windows does not have oem12.inf'); s = $captured; ok = $false },
+    @{ name = 'resumed, not read, and no provider either'; r = (New-Reading 'oem11.inf' '' '' '' 'synthetic reading error'); s = $captured; ok = $false },
     @{ name = 'resumed, foreign with the number of our package'; r = (New-Reading 'oem11.inf' 'ps5gpu.inf' 'Other Program' 'bc250kmd'); s = $captured; ok = $false })) {
     $refusal = Get-LegacyRollbackOwnerRefusal (Get-DriverOwnerDecision $c.r) $c.s
     Check (($null -eq $refusal) -eq $c.ok) "$($c.name): $(if ($refusal) { $refusal } else { 'goes on' })"
@@ -277,6 +281,8 @@ foreach ($c in @(
 Check ((Get-LegacyRollbackOwnerRefusal $null $captured) -match 'no graphics card') 'no card: refusal'
 $strict = & { Set-StrictMode -Version 2.0; Get-LegacyRollbackOwnerRefusal $otherOwner $fresh }
 Check ($strict -match 'another program') 'a state without a rollback: refusal, no error'
+$strict = & { Set-StrictMode -Version 2.0; try { Test-RemovedPackage $null } catch { 'threw' } }
+Check ($strict -is [bool] -and -not $strict) 'no card is not a package that the removal takes, and no error'
 $early = $src.IndexOf('Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early'); $late = $src.IndexOf('Get-LegacyRollbackOwnerRefusal (Read-DeviceDriverOwner')
 Check ($early -gt 0 -and $early -lt $src.IndexOf("Enter-Stage 'test-signing'") -and $late -gt $early -and $late -lt $src.IndexOf('[void](Start-LegacyRollback')) 'the installer asks before its first change, and again right before the capture'
 
