@@ -36,7 +36,8 @@ param(
     [string]$KitVersion = '10.0.26100.0',
     [ValidateSet('', 'no-boost-raise', 'boost-held-back', 'step-pays-all', 'telemetry-always', 'boost-claims-fixed',
                  'rise-outlives-doubt', 'board-admission', 'board-port', 'debt-dropped', 'debt-chip-unread',
-                 'debt-settle-gated')][string]$Mutation = ''
+                 'debt-settle-gated', 'store-in-place', 'store-not-undone',
+                 'store-after-apply')][string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +91,17 @@ $mutations = @{
     'debt-settle-gated' = @{ file = 'binding'; find = 'bc250_fan_settle\(&io, &owner->Ctl, chip, &settled\)'
                             with = 'bc250_fan_settle(&io, &owner->Ctl, gate == BC250_FAN_GATE_OK, &settled)'
                             why = 'EnableFanControl 0 also stops the give-back: fan_native_test.c restore_debt must fail' }
+    # The stored choice (FanWriteChoice, FanStoreChoice and their caller): each control takes away one half of "a whole
+    # choice after every write, and a refused store changes nothing".
+    'store-in-place'   = @{ file = 'binding'; find = '\|\| profile == BC250_FAN_PROFILE_CUSTOM\)'
+                            with = '|| profile >= BC250_FAN_PROFILE_COUNT)'
+                            why = 'a custom curve is written over the one in force: interrupted_store must fail' }
+    'store-not-undone' = @{ file = 'binding'; find = 'if \(!NT_SUCCESS\(status\) && known\) \(void\)FanWriteChoice\(&held\);'
+                            with = ''
+                            why = 'a failed store leaves what it wrote: interrupted_store must fail' }
+    'store-after-apply' = @{ file = 'binding'; find = 'if \(NT_SUCCESS\(status\)\) \{(\s+)KeAcquireSpinLock\(&owner->SnapLock, &irql\);(\s+)owner->Pending = request;'
+                            with = 'if (NT_SUCCESS(status) || store) {$1KeAcquireSpinLock(&owner->SnapLock, &irql);$2owner->Pending = request;'
+                            why = 'a refused store is applied all the same: interrupted_store must fail' }
 }
 
 function Use-Mutation([string]$text, [string]$which) {

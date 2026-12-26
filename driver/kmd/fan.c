@@ -737,30 +737,51 @@ void FanDriverUnload(void)
 
 // ---- the stored choice ------------------------------------------------------------------------------------------
 
-static NTSTATUS FanStoreChoice(const struct bc250_fan_request* Request)
+// The choice is several values, and each write reaches the disk by itself. The order makes the values a whole choice
+// after every single write: the points change only while the profile does not name them, then the profile, and the mode
+// last. So a store that stops in the middle leaves the old choice, the new one or, between two custom curves, the
+// standard curve. A mix of two curves is one that FanReadChoice can refuse, and then no start takes the fan again.
+static NTSTATUS FanWriteChoice(const struct bc250_fan_request* Request)
 {
-    NTSTATUS status, first = STATUS_SUCCESS;
-    ULONG i;
+    ULONG i, profile = BC250_FAN_PROFILE_CUSTOM;
+    NTSTATUS status = STATUS_SUCCESS;
 
-    status = GuardStoreSetting(FAN_SETTING_MODE, Request->mode);
-    if (!NT_SUCCESS(status)) first = status;
     if (Request->mode == BC250_FAN_MODE_CURVE) {
-        status = GuardStoreSetting(FAN_SETTING_PROFILE, Request->profile);
-        if (!NT_SUCCESS(status) && NT_SUCCESS(first)) first = status;
         if (Request->profile == BC250_FAN_PROFILE_CUSTOM) {
-            status = GuardStoreSetting(FAN_SETTING_POINTS, Request->curve.points);
-            if (!NT_SUCCESS(status) && NT_SUCCESS(first)) first = status;
-            for (i = 0; i < BC250_FAN_POINTS_MAX; i++) {
-                if (i < Request->curve.points)
-                    status = GuardStoreSetting(g_FanCurveSetting[i],
-                                               (Request->curve.p[i].c << 8) | (Request->curve.p[i].pct & 0xFFu));
-                else
-                    status = GuardDeleteSetting(g_FanCurveSetting[i]);
-                if (!NT_SUCCESS(status) && NT_SUCCESS(first)) first = status;
-            }
+            if (!NT_SUCCESS(GuardQuerySetting(FAN_SETTING_PROFILE, &profile)) || profile == BC250_FAN_PROFILE_CUSTOM)
+                status = GuardStoreSetting(FAN_SETTING_PROFILE, BC250_FAN_PROFILE_STANDARD);
+            if (NT_SUCCESS(status)) status = GuardStoreSetting(FAN_SETTING_POINTS, Request->curve.points);
+            for (i = 0; i < BC250_FAN_POINTS_MAX && NT_SUCCESS(status); i++)
+                status = i < Request->curve.points
+                             ? GuardStoreSetting(g_FanCurveSetting[i],
+                                                 (Request->curve.p[i].c << 8) | (Request->curve.p[i].pct & 0xFFu))
+                             : GuardDeleteSetting(g_FanCurveSetting[i]);
         }
+        if (NT_SUCCESS(status)) status = GuardStoreSetting(FAN_SETTING_PROFILE, Request->profile);
     }
-    return first;
+    return NT_SUCCESS(status) ? GuardStoreSetting(FAN_SETTING_MODE, Request->mode) : status;
+}
+
+// Stores the choice, or keeps the old one and says why. A write that fails can still have changed its value, when only
+// the flush failed: so the old choice is written again, and what the reply calls stored is read back.
+static NTSTATUS FanStoreChoice(BC250_FAN_OWNER* Owner, const struct bc250_fan_request* Request)
+{
+    struct bc250_fan_request held;
+    ULONG points;
+    BOOLEAN known = NT_SUCCESS(FanReadChoice(&held, &points));
+    NTSTATUS status = FanWriteChoice(Request);
+    KIRQL irql;
+
+    if (!NT_SUCCESS(status) && known) (void)FanWriteChoice(&held);
+    known = NT_SUCCESS(FanReadChoice(&held, &points));
+    KeAcquireSpinLock(&Owner->SnapLock, &irql);
+    Owner->Stored = known;
+    Owner->StoredMode = known ? held.mode : 0u;
+    Owner->StoredProfile = known && held.mode == BC250_FAN_MODE_CURVE ? held.profile : 0u;
+    KeReleaseSpinLock(&Owner->SnapLock, irql);
+    GuardLog("fan: store FanMode %lu FanProfile %lu (%lu points): 0x%08X", (ULONG)Request->mode,
+             (ULONG)Request->profile, (ULONG)Request->curve.points, status);
+    return status;
 }
 
 // ---- the escape -------------------------------------------------------------------------------------------------
@@ -850,20 +871,14 @@ void FanRequest(BC250_DEVICE* Device, BC250_ESCAPE_FAN* Data, BOOLEAN Admin, ULO
             else {
                 if (request.mode == BC250_FAN_MODE_CURVE && request.profile != BC250_FAN_PROFILE_CUSTOM)
                     request.curve = resolved;
-                KeAcquireSpinLock(&owner->SnapLock, &irql);
-                owner->Pending = request;
-                owner->PendingSet = TRUE;
-                owner->PendingRenew = FALSE;
-                KeReleaseSpinLock(&owner->SnapLock, irql);
-                if (store) {
-                    status = FanStoreChoice(&request);
+                // The store comes first: a refused request changes nothing in this start either.
+                if (store) status = FanStoreChoice(owner, &request);
+                if (NT_SUCCESS(status)) {
                     KeAcquireSpinLock(&owner->SnapLock, &irql);
-                    owner->Stored = TRUE;
-                    owner->StoredMode = request.mode;
-                    owner->StoredProfile = request.mode == BC250_FAN_MODE_CURVE ? request.profile : 0u;
+                    owner->Pending = request;
+                    owner->PendingSet = TRUE;
+                    owner->PendingRenew = FALSE;
                     KeReleaseSpinLock(&owner->SnapLock, irql);
-                    GuardLog("fan: stored FanMode %lu FanProfile %lu (%lu points): 0x%08X", (ULONG)request.mode,
-                             (ULONG)request.profile, (ULONG)request.curve.points, status);
                 }
             }
         }

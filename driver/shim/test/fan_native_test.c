@@ -74,6 +74,7 @@ C_ASSERT(FIELD_OFFSET(BC250_ESCAPE_FAN, Reserved) == 264);
 static void Fresh(int enable)
 {
     NativeClearSettings();
+    memset(&native_fault, 0, sizeof(native_fault));
     ec_unit_a_m803(&native_ec);
     native_ec.data_admitted = 1;
     /* The EC's own reading of the die, 70.0 C, so that it agrees with the Tctl the steps below hand in. */
@@ -632,6 +633,118 @@ static void escape(void)
     FanStop(&device, BC250_FAN_REASON_STOP);
 }
 
+/* ---- a store that stops in the middle ------------------------------------------------------------------- */
+
+static const struct choice { ULONG op, profile, points, c[BC250_FAN_POINTS_MAX], pct[BC250_FAN_POINTS_MAX]; } choices[] = {
+    { BC250_FAN_OP_BOARD },
+    { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_STANDARD },
+    { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_QUIET },
+    { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_CUSTOM, 3, { 30, 60, 80 }, { 40, 60, 100 } },
+    { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_CUSTOM, 8, { 25, 35, 45, 55, 65, 75, 85, 95 }, { 20, 30, 40, 50, 60, 70, 80, 100 } },
+    { BC250_FAN_OP_CURVE, BC250_FAN_PROFILE_CUSTOM, 2, { 50, 70 }, { 20, 90 } },
+};
+
+static void Store(const struct choice *want, BC250_ESCAPE_FAN *f)
+{
+    memset(f, 0, sizeof(*f));
+    f->Profile = want->profile;
+    f->Points = want->points;
+    memcpy(f->CurveC, want->c, sizeof(f->CurveC));
+    memcpy(f->CurvePct, want->pct, sizeof(f->CurvePct));
+    f->Store = 1;
+    native_fault.Count = 0;
+    Ask(f, want->op, TRUE);
+}
+
+/* Does the driver run this choice now? */
+static int Runs(const struct choice *want)
+{
+    const struct bc250_fan_ctl *ctl = &device.Fan.Ctl;
+    ULONG i;
+
+    if (!device.Fan.Enabled) return 0;
+    if (want->op == BC250_FAN_OP_BOARD) return ctl->mode == BC250_FAN_MODE_BOARD;
+    if (ctl->mode != BC250_FAN_MODE_CURVE || ctl->profile != want->profile) return 0;
+    if (want->profile != BC250_FAN_PROFILE_CUSTOM) return 1;
+    if (ctl->curve.points != want->points) return 0;
+    for (i = 0; i < want->points; i++)
+        if (ctl->curve.p[i].c != want->c[i] || ctl->curve.p[i].pct != want->pct[i]) return 0;
+    return 1;
+}
+
+/* The next start of Windows, with a disk that works again. */
+static void Restart(void)
+{
+    memset(&native_fault, 0, sizeof(native_fault));
+    FanStop(&device, BC250_FAN_REASON_STOP);
+    HwmonStop(&device.Hwmon);
+    Start();
+}
+
+/* The stored choice is several registry values, and a store can stop after each of them. The next start must find a
+ * whole choice: the old one, the new one or, when one custom curve replaces another, the standard curve. A store that reports an
+ * error changes nothing in this start, and the reply says what the registry holds. */
+static void interrupted_store(void)
+{
+    static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
+        { "power cut", STATUS_SUCCESS, FALSE, TRUE },
+        { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
+        { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
+        { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
+        { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
+    };
+    BC250_ESCAPE_FAN f;
+    ULONG a, b, k, n, writes, cases = 0;
+    long before = native_failures;
+
+    for (a = 0; a < ARRAYSIZE(choices); a++)
+        for (b = 0; b < ARRAYSIZE(choices); b++) {
+            const struct choice *old = &choices[a], *new = &choices[b];
+            BOOLEAN curves = old->points && new->points;
+
+            Fresh(1);
+            Start();
+            Store(old, &f);
+            Second(70000);
+            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(old));
+            Store(new, &f);
+            writes = native_fault.Count;
+            Second(70000);
+            CHECK(f.Status == BC250_ESCAPE_STATUS_DONE && Runs(new));
+            Restart();
+            CHECK(Runs(new));
+            for (k = 0; k < ARRAYSIZE(faults); k++)
+                for (n = 1; n <= writes; n++, cases++) {
+                    Fresh(1);
+                    Start();
+                    Store(old, &f);
+                    Second(70000);
+                    native_fault.From = n;
+                    native_fault.Until = faults[k].lasts ? 0xFFFFFFFFu : n;
+                    native_fault.Applies = faults[k].applies;
+                    native_fault.Status = faults[k].status;
+                    Store(new, &f);
+                    if (!NT_SUCCESS(faults[k].status)) {
+                        CHECK(f.Status == BC250_ESCAPE_STATUS_REFUSED && f.NtStatus == (ULONG)faults[k].status);
+                        Second(70000);
+                        CHECK(Runs(old));
+                    }
+                    Restart();
+                    CHECK(Runs(old) || Runs(new) || (curves && Runs(&choices[1])));
+                    if (!NT_SUCCESS(faults[k].status)) {
+                        CHECK(f.StoredMode == device.Fan.Ctl.mode);
+                        CHECK(f.StoredMode != BC250_FAN_MODE_CURVE || f.StoredProfile == device.Fan.Ctl.profile);
+                        CHECK(faults[k].lasts || Runs(old));    /* one bad write: the old choice is back */
+                    }
+                    if (native_failures != before) {
+                        printf("  first failure: choice %lu to %lu, %s, write %lu of %lu\n", a, b, faults[k].name, n, writes);
+                        before = native_failures;
+                    }
+                }
+        }
+    printf("  interrupted stores: %lu cases\n", cases);
+}
+
 /* ---- the restore debt ---------------------------------------------------------------------------------- */
 
 /* A stop whose give-back fails: the phase is never granted, so the chip keeps our bit and the driver's duty. Then
@@ -869,6 +982,7 @@ int main(void)
     gate();
     exit_paths();
     escape();
+    interrupted_store();
     restore_debt();
     load_boost();
     telemetry_width();
