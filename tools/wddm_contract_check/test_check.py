@@ -1029,7 +1029,7 @@ class OutputBuffer(unittest.TestCase):
     HELPER = ("// a comment\n#pragma once\n\nstatic __inline PVOID QueryOutput(_In_ const DXGKARG_QUERYADAPTERINFO* Query, "
               "_In_ SIZE_T Bytes)\n{\n    return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL;\n}\n")
 
-    def judge(self, files, helper=HELPER):
+    def judge(self, files, helper=HELPER, folder="kmd"):
         with tempfile.TemporaryDirectory() as driver:
             files = dict(files, **{"kmd/wddm.c": files.get("kmd/wddm.c", GOOD_WDDM)})
             if helper is not None:
@@ -1039,7 +1039,7 @@ class OutputBuffer(unittest.TestCase):
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 with open(path, "w", encoding="utf-8") as handle:
                     handle.write(text)
-            facts = check.read_facts(os.path.join(driver, "kmd", "wddm.c"), None, None, None)
+            facts = check.read_facts(os.path.join(driver, folder, "wddm.c"), None, None, None)
             return check.predicate(facts, {"output_buffer_owned": True})
 
     def test_the_helper_alone(self):
@@ -1047,12 +1047,16 @@ class OutputBuffer(unittest.TestCase):
 
     def test_a_name_in_any_driver_file(self):
         use = "/* pOutputData */\nvoid f(void) { g(q->pOutputData); }\n"
-        for name in ("kmd/other.c", "kmd/other.h", "kmd/table.inc", "shim/a.c", "common/board/b.c", "kmd/umd/c.c",
+        for name in ("kmd/other.c", "kmd/other.h", "kmd/table.inc", "shim/a.c", "common/board/b.c", "kmd/umd/c.c", "kmd/LOUD.H",
                      "common/query_output.h", "shim/query_output.h", "kmd/sub/query_output.h"):
             verdict, why = self.judge({name: use})
             self.assertEqual((False, True), (verdict, name + ":2" in why), name + ": " + why)
         verdict, why = self.judge({"kmd/wddm.c": GOOD_WDDM + "\nstatic void* p = Query->pOutputData;\n"})
         self.assertEqual((False, True), (verdict, "wddm.c:" in why), why)
+
+    @unittest.skipUnless(os.name == "nt", "a file system that ignores the case of a name")
+    def test_a_path_in_another_case(self):
+        self.assertEqual(False, self.judge({"kmd/other.c": "void* p = q->pOutputData;\n"}, folder="KMD")[0])
 
     def test_text_that_is_not_driver_code(self):
         verdict, why = self.judge({"kmd/a.c": "// pOutputData\n", "kmd/test/t.c": "q.pOutputData = out;\n",

@@ -44,7 +44,6 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 
-# The one line that hands out the output buffer of QueryAdapterInfo (R58), as query_output.h must hold it.
 # All of driver/kmd/query_output.h without its comments (R58).
 OUTPUT_HELPER = ("#pragma once static __inline PVOID QueryOutput(_In_ const DXGKARG_QUERYADAPTERINFO* Query, _In_ SIZE_T Bytes) "
                  "{ return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL; }")
@@ -353,7 +352,7 @@ def read_output_owner(facts, driver):
     for folder, folders, names in os.walk(driver):
         folders[:] = sorted(f for f in folders if f != "test" and (f != "umd" or folder != driver))
         for name in sorted(names):
-            if not name.endswith((".c", ".h", ".inc")):
+            if not name.lower().endswith((".c", ".h", ".inc")):
                 continue
             path = os.path.relpath(os.path.join(folder, name), driver).replace(os.sep, "/")
             text = read_file(os.path.join(folder, name))
@@ -378,7 +377,7 @@ def read_facts(wddm_path, header_path, inf_path, build_path, level_path=None):
     if level_path and os.path.exists(level_path):
         facts.source["wddm_level.h"] = level_path
     folder = os.path.dirname(os.path.abspath(wddm_path))
-    if os.path.basename(folder) == "kmd":
+    if os.path.basename(folder).lower() == "kmd":
         read_output_owner(facts, os.path.dirname(folder))
     return facts
 
