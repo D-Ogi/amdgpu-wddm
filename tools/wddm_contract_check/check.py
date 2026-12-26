@@ -28,7 +28,8 @@ Usage:
     python tools/wddm_contract_check/check.py [--repo <path>] [--markdown] [--inventory] [--json]
     python tools/wddm_contract_check/check.py --wddm <file> --inf <file> --build <file>
 
-Exit code: 0 when no rule is violated, 1 when one is, 2 when the tree could not be read.
+Exit code: 0 when no rule is violated and each rule can be judged, 1 when a rule is violated or cannot be judged,
+2 when the tree could not be read. A rule with the severity "warning" prints WARNING and does not change the code.
 """
 
 from __future__ import annotations

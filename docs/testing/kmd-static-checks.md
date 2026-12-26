@@ -32,6 +32,7 @@ gate started, which nobody has examined yet.
    "/driver/kmd/(umd_blob|wddm)\.c$" --out <report dir> --msvc-baseline tools/quality/msvc_kmd_baseline.txt`.
 5. Look for unreached functions: `python tools/quality/kmd_unreached.py --kits <kits> --out <build dir>`. This gate
    makes its own builds and does not read the compile database of step 1.
+6. Check the start-up answers: `python tools/wddm_contract_check/check.py`. This gate needs none of the steps before.
 
 The `--jobs` option of `kmd_tidy.py` and `kmd_ism.py` sets the number of clang processes. The default is 4.
 
