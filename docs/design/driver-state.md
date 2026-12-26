@@ -54,6 +54,8 @@ Legacy absence follows the catalog's migration rule, including explicit zero for
 
 Acknowledgment requires the installed generation to match the transaction. The worker archives the transfer before it removes the pending file.
 Uninstall requires a durable archive before it removes service state.
+When the adapter uses a driver package of another program, uninstall makes no archive and does not stop the adapter.
+If that package uses our service, the service state stays.
 
 ### Transaction phases of the installer
 

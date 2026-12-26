@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "cases": [
+    {"name": "our package", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "ours"},
+    {"name": "our package, names in other letters", "reading": {"error": null, "published": "OEM11.INF", "original": "BC250KMD.INF", "provider": " AMDGPU-WDDM ", "service": "BC250KMD"}, "want": "ours"},
+    {"name": "our package, the INF name with its folder", "reading": {"error": null, "published": "oem11.inf", "original": "C:\\Windows\\System32\\DriverStore\\FileRepository\\bc250kmd.inf_amd64_0123456789abcdef\\bc250kmd.inf", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "ours"},
+    {"name": "our package from before the provider had its present name", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "BC-250 lab (D-Ogi)", "service": "bc250kmd"}, "want": "ours"},
+    {"name": "our package for the Phoenix graphics", "reading": {"error": null, "published": "oem16.inf", "original": "bc250kmd_phoenix.inf", "provider": "Nagi (amdgpu-wddm)", "service": "bc250kmd"}, "want": "ours"},
+    {"name": "our INF name with the provider of our other package", "reading": {"error": null, "published": "oem16.inf", "original": "bc250kmd.inf", "provider": "Nagi (amdgpu-wddm)", "service": "bc250kmd"}, "want": "foreign"},
+    {"name": "another package with our service name", "reading": {"error": null, "published": "oem12.inf", "original": "ps5gpu.inf", "provider": "Other Program", "service": "bc250kmd"}, "want": "foreign"},
+    {"name": "another package with our INF name", "reading": {"error": null, "published": "oem13.inf", "original": "bc250kmd.inf", "provider": "Other Program", "service": "bc250kmd"}, "want": "foreign"},
+    {"name": "another package with our provider", "reading": {"error": null, "published": "oem13.inf", "original": "ps5gpu.inf", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "foreign"},
+    {"name": "the driver of the vendor", "reading": {"error": null, "published": "oem14.inf", "original": "u0400000.inf", "provider": "Advanced Micro Devices, Inc.", "service": "amdwddmg"}, "want": "foreign"},
+    {"name": "the display driver of Windows", "reading": {"error": null, "published": "display.inf", "original": "", "provider": "Microsoft", "service": "BasicDisplay"}, "want": "none"},
+    {"name": "no driver", "reading": {"error": null, "published": "", "original": "", "provider": "", "service": ""}, "want": "none"},
+    {"name": "a failed reading", "reading": {"error": "synthetic reading error", "published": "", "original": "", "provider": "", "service": ""}, "want": "unknown"},
+    {"name": "a failed reading with our names in it", "reading": {"error": "synthetic reading error", "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "our service without a package name", "reading": {"error": null, "published": "", "original": "", "provider": "", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "our service with a package of Windows", "reading": {"error": null, "published": "display.inf", "original": "", "provider": "Microsoft", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "a package without its original name", "reading": {"error": null, "published": "oem11.inf", "original": "", "provider": "amdgpu-wddm", "service": "bc250kmd"}, "want": "unknown"},
+    {"name": "a package without a provider", "reading": {"error": null, "published": "oem11.inf", "original": "bc250kmd.inf", "provider": "", "service": "bc250kmd"}, "want": "unknown"}
+  ]
+}

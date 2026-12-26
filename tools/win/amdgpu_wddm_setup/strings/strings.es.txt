@@ -109,6 +109,10 @@ check.lab-install.present|mt|c4ebe135|Esta PC tiene una instalación de desarrol
 check.lab-install.forced|mt|711bb1d9|Esta PC tiene una instalación de desarrollo del controlador; la instalación continúa porque usted lo pidió.
 check.state.ok|mt|52525a38|Se encontró una instalación anterior de Nagi.
 check.existing.no-state|mt|e5d5a964|El controlador está instalado sin los registros de la instalación. El instalador lo adopta y reconstruye sus registros.
+check.driver-owner.ok|mt|0bbc1011|El chip gráfico no usa un controlador de otro programa.
+check.driver-owner.foreign|mt|a0f16b80|El chip gráfico usa un controlador que instaló otro programa. El instalador lo sustituye por el controlador de este paquete. Para conservar el otro controlador, cierre el instalador.
+check.driver-owner.changed|mt|f7852897|Después de iniciar esta instalación, otro programa instaló su propio controlador para el chip gráfico. El instalador se detuvo antes de sustituirlo. Para sustituirlo, cierre el instalador y vuelva a iniciarlo.
+check.driver-owner.unknown|mt|77346040|El instalador no pudo leer de quién es el controlador que usa ahora el chip gráfico. Reinicie el PC y vuelva a iniciar el instalador.
 check.driver-rank.ok|mt|e792821d|Windows puede cambiar el chip gráfico al controlador de este paquete.
 check.driver-rank.not-above|mt|39cb4710|Windows mantendría el controlador instalado ahora, porque este paquete no tiene una versión más nueva del controlador. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.
 check.driver-rank.unreadable|mt|7961fbb0|La instalación no pudo leer qué controlador usa ahora el chip gráfico. Desinstale primero el controlador, reinicie la PC y luego inicie la instalación de nuevo.

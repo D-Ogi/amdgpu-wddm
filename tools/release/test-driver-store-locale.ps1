@@ -23,10 +23,10 @@ $fixtures = '[
  {"tag":"ko-KR","published":"\uac8c\uc2dc\ub41c \uc774\ub984","original":"\uc6d0\ub798 \uc774\ub984","version":"\ub4dc\ub77c\uc774\ubc84 \ubc84\uc804","error":"\uc561\uc138\uc2a4\uac00 \uac70\ubd80\ub418\uc5c8\uc2b5\ub2c8\ub2e4"}
 ]' | ConvertFrom-Json
 $script:fixtureRows = @(
-    [pscustomobject]@{ Driver='oem9.inf'; OriginalFileName='C:\Windows\System32\DriverStore\FileRepository\bc250kmd.inf_x\bc250kmd.inf'; Version=[version]'0.7.198.100' }
-    [pscustomobject]@{ Driver='oem12.inf'; OriginalFileName='bc250kmd.inf'; Version=[version]'0.7.208.100' }
-    [pscustomobject]@{ Driver='oem13.inf'; OriginalFileName='foreign.inf'; Version=[version]'1.2.3.4' }
-    [pscustomobject]@{ Driver='OEM15.INF'; OriginalFileName='BC250KMD.INF'; Version=[version]'0.7.213.101' })
+    [pscustomobject]@{ Driver='oem9.inf'; OriginalFileName='C:\Windows\System32\DriverStore\FileRepository\bc250kmd.inf_x\bc250kmd.inf'; ProviderName='BC-250 lab (D-Ogi)'; Version=[version]'0.7.198.100' }
+    [pscustomobject]@{ Driver='oem12.inf'; OriginalFileName='bc250kmd.inf'; ProviderName='amdgpu-wddm'; Version=[version]'0.7.208.100' }
+    [pscustomobject]@{ Driver='oem13.inf'; OriginalFileName='foreign.inf'; ProviderName='Other Program'; Version=[version]'1.2.3.4' }
+    [pscustomobject]@{ Driver='OEM15.INF'; OriginalFileName='BC250KMD.INF'; ProviderName='amdgpu-wddm'; Version=[version]'0.7.213.101' })
 $script:originalRows = @($script:fixtureRows)
 $script:inventoryCalls = 0; $script:inventoryFailAt = 0; $script:driverMode = $false
 function Get-WindowsDriver { param([switch]$Online, $ErrorAction)
@@ -68,7 +68,7 @@ try {
     $script:fixtureJson = '[]'
     Check (@(Read-DriverStorePackages).Count -eq 0) 'empty JSON fixture enumerates zero packages under PS5.1'
     Check (@(Get-OurDriverPackageList).Count -eq 0) 'empty JSON fixture maps to an empty driver list'
-    $script:fixtureJson = '[{"Driver":"oem9.inf","OriginalFileName":"bc250kmd.inf","Version":"0.7.198.100"}]'
+    $script:fixtureJson = '[{"Driver":"oem9.inf","OriginalFileName":"bc250kmd.inf","ProviderName":"amdgpu-wddm","Version":"0.7.198.100"}]'
     $one = @(Get-OurDriverPackageList)
     Check ($one.Count -eq 1 -and $one[0].published -ceq 'oem9.inf' -and $one[0].version -ceq '0.7.198.100') 'one JSON package keeps its identity and version'
     $script:DryRunMode = $false
@@ -126,7 +126,7 @@ $firstChange = @($uninstallAst.FindAll({ param($n) $n -is [Management.Automation
 Check ($inventory.Count -eq 1 -and $inventory[0].Extent.EndOffset -lt $firstChange.Extent.StartOffset) 'inventory precedes the first uninstall mutation'
 $inventoryBlock = Test-UninstallBlock $inventory[0].Extent.StartOffset $inventory[0].Extent.EndOffset
 $startDelete = @($statements | Where-Object { $_.Extent.Text -eq '$packageRestart = $false' })
-$service = @($statements | Where-Object { $_.Extent.Text -like 'Invoke-Change "remove the bc250kmd service entry*' })
+$service = @($statements | Where-Object { $_.Extent.Text -like 'if ($keepShared) { Write-Info "the $($script:ServiceName) service entry*' })
 $files = @($statements | Where-Object { $_.Extent.Text -eq 'Invoke-Change "remove $root" { Remove-PathOrSchedule $root } | Out-Null' })
 Check ($startDelete.Count -eq 1 -and $service.Count -eq 1 -and $files.Count -eq 1) 'actual package, service and file statements selected'
 $driverBlock = Test-UninstallBlock $startDelete[0].Extent.StartOffset $service[0].Extent.EndOffset
@@ -163,6 +163,8 @@ function Reset-UninstallFixture {
 function Run-UninstallFixture {
     param([switch]$Dry)
     $DryRun = [bool]$Dry; $script:DryRunMode = [bool]$Dry; $root = 'Q:\fixture-driver-root'
+    # The card uses our package or no package (test-driver-owner.ps1 has the other cases).
+    $keepShared = $false; $scope = [pscustomobject]@{ foreign = $false }
     try {
         . $inventoryBlock
         . $driverBlock
@@ -176,7 +178,7 @@ function Run-UninstallFixture {
 function Run-FootprintFixture {
     param([object[]]$Rows, [switch]$Dry)
     $script:footprintRows = $Rows; $DryRun = [bool]$Dry; $NoReboot = $true
-    $root = 'Q:\fixture-driver-root'; $state = $null
+    $root = 'Q:\fixture-driver-root'; $state = $null; $keepShared = $false; $scope = [pscustomobject]@{ foreign = $false }
     try { . $footprintBlock; throw 'Missing explicit uninstall exit' }
     catch {
         if ($_.Exception.Message -match '^fixture-uninstall-exit:(\d+)$') { return [int]$Matches[1] }
@@ -250,8 +252,9 @@ $script:driverMode = $false; $script:fixtureRows = @($script:originalRows)
 Check (@(Get-OurDriverPackageRows -Packages @()).Count -eq 0) 'successful empty inventory is valid'
 foreach ($bad in @(
     [pscustomobject]@{Driver='oem7.inf';Version='1.2.3.4'},
-    [pscustomobject]@{Driver='..\oem7.inf';OriginalFileName='bc250kmd.inf';Version='1.2.3.4'},
-    [pscustomobject]@{Driver='oem7.inf';OriginalFileName='bc250kmd.inf';Version='unknown'})) {
+    [pscustomobject]@{Driver='..\oem7.inf';OriginalFileName='bc250kmd.inf';ProviderName='amdgpu-wddm';Version='1.2.3.4'},
+    [pscustomobject]@{Driver='oem7.inf';OriginalFileName='bc250kmd.inf';Version='1.2.3.4'},
+    [pscustomobject]@{Driver='oem7.inf';OriginalFileName='bc250kmd.inf';ProviderName='amdgpu-wddm';Version='unknown'})) {
     $threw = $false; try { [void](Get-OurDriverPackageRows -Packages @($bad)) } catch { $threw = $true }
     Check $threw 'incomplete or malformed inventory refused'
 }

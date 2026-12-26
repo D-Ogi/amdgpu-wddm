@@ -266,7 +266,7 @@ namespace AmdgpuWddmSetup
         {
             "gpu.missing", "gpu.several", "windows.not-x64", "windows.too-old", "package.damaged", "firmware.no-list",
             "lab-install.present", "secureboot.on",
-            "driver-rank.not-above", "driver-rank.unreadable",
+            "driver-owner.changed", "driver-rank.not-above", "driver-rank.unreadable",
             "driver-rank.third-party-blocks", "driver-rank.third-party-unreadable",
         };
 

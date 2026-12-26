@@ -22,7 +22,7 @@ The step rail marks the step in which a run stopped: a refusal at Check shows Ch
 Review, Install and Finish as not done. On a problem the default button is Repair when offered, else Try again, else
 Close. Try again is not the default when every failed check is one a new try cannot change while setup is open
 (`ResultView.RetryCannotFix`: `gpu.missing`, `gpu.several`, `windows.not-x64`, `windows.too-old`, `package.damaged`,
-`firmware.no-list`, `lab-install.present`, `secureboot.on`) or the setup files are damaged. The engine does not mark
+`firmware.no-list`, `lab-install.present`, `secureboot.on`, `driver-owner.changed`) or the setup files are damaged. The engine does not mark
 causes as transient, so the window decides by check id.
 
 When a check needs a change of a Windows setting, it gets a help card under the checks (`src/HelpCards.cs`). Today that is

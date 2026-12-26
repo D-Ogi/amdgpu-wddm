@@ -311,6 +311,7 @@ if ($hasComponents) {
 [void]$wave1.Add((New-Ps51Spec 'opengl-icd' @((Join-Path $PSScriptRoot 'test-opengl-icd.ps1'), '-Installer', $installerDir, '-Package', $Package)))
 [void]$wave1.Add((New-Ps51Spec 'verify-desktop-session' @((Join-Path $PSScriptRoot 'test-verify-desktop-session.ps1'), '-Installer', $installerDir)))
 [void]$wave1.Add((New-Ps51Spec 'driver-store-locale' @((Join-Path $PSScriptRoot 'test-driver-store-locale.ps1'), '-Installer', $installerDir)))
+[void]$wave1.Add((New-Ps51Spec 'driver-owner' @((Join-Path $PSScriptRoot 'test-driver-owner.ps1'), '-Installer', $installerDir, '-WorkRoot', $WorkBase)))
 [void]$wave1.Add((New-Ps51Spec 'boot-locale' @((Join-Path $PSScriptRoot 'test-boot-locale.ps1'), '-Installer', $installerDir)))
 [void]$wave1.Add((New-Ps51Spec 'efi-stage' @((Join-Path $PSScriptRoot 'test-efi-stage.ps1'), '-Installer', $installerDir, '-WorkRoot', $efiWork) @{} 600))
 [void]$wave1.Add((New-Ps51Spec 'cli-commands' $cliArgs))
@@ -1108,6 +1109,11 @@ $r = $w1['driver-store-locale']
 Show-ChildLine $r
 $r.text
 Check ($r.code -eq 0) 'driver-store locale regression checks pass'
+'whose driver package a graphics card uses (test-driver-owner.ps1 under 5.1)'
+$r = $w1['driver-owner']
+Show-ChildLine $r
+$r.text
+Check ($r.code -eq 0) 'a driver package of another program is recognised, and the uninstaller leaves it alone'
 $r = $w1['boot-locale']
 Show-ChildLine $r
 $r.text

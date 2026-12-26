@@ -269,6 +269,7 @@ function Invoke-Preflight {
         $svc = Get-DeviceServiceName -InstanceId $dev[0].DeviceID
         $script:DeviceService = $svc
         Add-Check 'BC-250 GPU' 'ok' "found ($boardText), current driver service: $(if ($svc) { $svc } else { 'none' })" 'gpu.ok'
+        $script:DriverOwner = Read-DeviceDriverOwner -InstanceId $dev[0].DeviceID
     }
 
     # The detail names the source that decided; a firmware without Secure Boot reads "off (not built into the firmware)".
@@ -339,7 +340,18 @@ function Invoke-Preflight {
     $st = Read-InstallState
     $script:state = $st
     if ($st) { Add-Check 'installer state' 'ok' "phase $($st.phase) since $($st.updated_utc)" 'state.ok' }
-    elseif ($script:DeviceService -eq $script:ServiceName) { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
+    elseif ($script:DriverOwner -and $script:DriverOwner.state -eq 'ours') { Add-Check 'existing installation' 'warn' 'bc250kmd is already installed without installer state; setup adopts it and rebuilds installer records' 'existing.no-state' }
+
+    # Whose driver package the card uses now (driver-owner.ps1). The service name does not tell it.
+    if ($script:DriverOwner) {
+        $accepted = $(if ($st -and $st.PSObject.Properties['accepted_driver_owner']) { [string]$st.accepted_driver_owner } else { '' })
+        $ownerCheck = Get-DriverOwnerCheck -Owner $script:DriverOwner -LogonContinuation ([bool]$LogonContinuation) -AcceptedKey $accepted
+        # One literal id per outcome, as for the rank below.
+        if ($ownerCheck -eq 'pass') { Add-Check 'driver in use' 'ok' $script:DriverOwner.detail 'driver-owner.ok' }
+        elseif ($ownerCheck -eq 'foreign') { Add-Check 'driver in use' 'warn' "$($script:DriverOwner.detail). Setup replaces it with this package" 'driver-owner.foreign' }
+        elseif ($ownerCheck -eq 'changed') { Add-Check 'driver in use' 'fail' "$($script:DriverOwner.detail). It came after this installation was started. Start setup again to replace it" 'driver-owner.changed' }
+        else { Add-Check 'driver in use' 'fail' $script:DriverOwner.detail 'driver-owner.unknown' }
+    }
 
     # BD-227: an install that stages a driver set needs Windows to move the GPU to it at the restart. -Force does not
     # pass this check: the state handoff would leave the GPU on a KMD that does not start.
@@ -368,7 +380,7 @@ function Test-DriverSetRank($InstallState) {
     if ($InstallState -and $InstallState.PSObject.Properties['driver_set']) { $receipt = $InstallState.driver_set }
     if ((Get-DriverSetAction $receipt $sha ([string](Get-BootIdentity).boot_id)) -ne 'stage') { return $null }
     return (Get-DriverSetRankDecision -StagedInfText ([IO.File]::ReadAllText($inf)) -StagedInfSha $sha `
-        -Bound (Read-DriverSetBinding -InstanceId $script:Device.DeviceID -ServiceName $script:ServiceName))
+        -Bound (Read-DriverSetBinding -InstanceId $script:Device.DeviceID))
 }
 
 # RunOnce runs the continuation at the next logon (GUI plan A1): the installer of the staged closure ('continue') or
@@ -1657,6 +1669,9 @@ if ($abandonPendingEfiCks) {
     Save-Phase 'new'
 }
 
+# A person who starts setup has seen whose driver it replaces. A run after a restart replaces only that one
+# (Get-DriverOwnerCheck).
+if (-not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
 if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
     Set-StateValue $state 'previous_service' $script:DeviceService
@@ -1882,6 +1897,7 @@ $script:InPhase2 = $true
 if($legacyRollback) {
     $script:RollbackWorker=Join-Path $script:BridgeClosure 'payload\tools\amdgpu-state-installer.exe'
     Invoke-Change 'freeze current settings, disable the device persistently, capture final state and protect the rollback package identity' {
+        if ($script:DriverOwner.state -ne 'ours') { throw "a rollback replaces our own driver package only: $($script:DriverOwner.detail)" }
         [void](Start-LegacyRollback -State $state -Target $script:RollbackTarget -Device $script:Device.DeviceID `
             -Worker $script:RollbackWorker -SourceInf (Get-DeviceDriverPackage -InstanceId $script:Device.DeviceID) -Save {param($s) Save-InstallState $s})
     } | Out-Null
@@ -2229,9 +2245,9 @@ if (-not $script:DryRunMode) {
     $kmdImage = Get-KmdImageDecision -WantSha (Get-Sha256 (Join-Path $package 'payload\kmd\bc250kmd.sys')) -Store (Read-KmdStoreImages) -Service (Read-ServiceImage $script:ServiceName)
     if (-not $kmdImage.ok) { throw $kmdImage.detail }
     Write-Info "driver image: $($kmdImage.detail)"
-    $svc = Get-DeviceServiceName -InstanceId $instance
+    $ownerNow = Read-DeviceDriverOwner -InstanceId $instance
     $script:CurrentStep = 'check that the GPU is bound to the new driver package'
-    if ($svc -ne $script:ServiceName) { throw "the GPU is on '$svc' after the driver set restart, not on $($script:ServiceName)" }
+    if ($ownerNow.state -ne 'ours') { throw "after the driver set restart the GPU is not on our driver package: $($ownerNow.detail)" }
     $classKey = Get-DeviceDriverKey -InstanceId $instance
     if (-not $classKey) { throw 'no software key for the GPU' }
     Set-StateValue $state 'class_key' $classKey

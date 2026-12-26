@@ -144,6 +144,9 @@ function Write-Fail($s) { Write-Output ('FAIL: ' + $s) }
 function Write-Warn2($s) { Write-Output ('WARN: ' + $s) }
 function Get-LabInstallPaths { @() }
 function Get-OurDriverPackages { @() }
+function Read-DisplayDriverOwners { @() }
+function Read-DriverServiceImage { '' }
+function Get-DriverRemovalScope { param($Owners, $ServiceImage) [pscustomobject]@{ ok=$true; shared='remove'; foreign=$false; detail='' } }
 function Read-SmartAppControlState { [pscustomobject]@{ state='off'; detail='off (test fixture)' } }
 function Read-Confirmation { throw 'QUESTION ASKED' }
 function Invoke-Change($Description) { throw ('MUTATION REACHED: ' + $Description) }

@@ -115,6 +115,22 @@ try {
     Check ([string](Get-Item -LiteralPath $keys.inproc).GetValue('') -eq $dllTarget) 'repair corrects the InprocServer32 path'
     Check (Test-Path -LiteralPath $keys.membership) 'repair creates the category membership again'
 
+    'whose DLL the registration names'
+    $installRoot = 'C:\Program Files\amdgpu-wddm'
+    $store = 'C:\Windows\System32\DriverStore\FileRepository'
+    foreach ($c in @(
+        @{ name = 'our install root'; dll = $dllTarget; other = $false; want = $false },
+        @{ name = 'our install root, a card uses another package'; dll = $dllTarget; other = $true; want = $false },
+        @{ name = 'our driver package'; dll = "$store\bc250kmd.inf_amd64_0123456789abcdef\mft\amdgpu_wddm_mft_h264.dll"; other = $false; want = $false },
+        @{ name = 'another driver package'; dll = "$store\ps5gpu.inf_amd64_0123456789abcdef\mft\amdgpu_wddm_mft_h264.dll"; other = $false; want = $true },
+        @{ name = 'another driver package with our INF name'; dll = "$store\bc250kmd.inf_amd64_fedcba9876543210\mft\amdgpu_wddm_mft_h264.dll"; other = $true; want = $true },
+        @{ name = 'no DLL name'; dll = ''; other = $true; want = $false })) {
+        New-ItemProperty -LiteralPath $keys.inproc -Name '(default)' -Value $c.dll -PropertyType String -Force | Out-Null
+        $got = Test-MftRegistrationForeign -ClassesKey $classes -InstallRoot $installRoot -PackageForeign $c.other
+        Check ($got -eq $c.want) "$($c.name): foreign $got"
+    }
+    New-ItemProperty -LiteralPath $keys.inproc -Name '(default)' -Value $dllTarget -PropertyType String -Force | Out-Null
+
     'uninstall (and the rollback of a repair with the switch off)'
     Check ((Get-MftAction -Switch ([ordered]@{ register = $false }) -PresentKeys @(Get-MftRegistrationKeysPresent -ClassesKey $classes)) -eq 'rollback') 'switch off over this installation: rollback'
     $removed = @(Remove-MftRegistration -ClassesKey $classes)
@@ -128,6 +144,7 @@ try {
     Check ((Get-MftAction -Switch ([ordered]@{ register = $false }) -PresentKeys @(Get-MftRegistrationKeysPresent -ClassesKey $classes)) -eq 'none') 'after the rollback there is nothing left to do'
     $v = Test-MftRegistration -ClassesKey $classes -DllPath $dllTarget -Blobs $blobs
     Check (-not $v.ok -and @($v.keys).Count -eq 0) 'nothing of ours answers after the removal'
+    Check (-not (Test-MftRegistrationForeign -ClassesKey $classes -InstallRoot $installRoot -PackageForeign $true)) 'no registration is not a foreign registration'
     [void](Remove-MftRegistration -ClassesKey $classes)
     Check (Test-Path -LiteralPath $keys.category) 'a second removal changes nothing'
 

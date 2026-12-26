@@ -33,6 +33,14 @@ function Get-DriverPackageRoot {
     }
     return $full
 }
+# Does a driver package own the values of this class key? The answer is the same for our package and for another build
+# of this driver: PnP writes and removes the values. Get-DriverPackageRoot above also checks that the package is ours,
+# and throws when it is not.
+function Test-DriverPackageClassKey {
+    param([Parameter(Mandatory)][string]$ClassKey)
+    $item = Get-Item -LiteralPath $ClassKey -ErrorAction SilentlyContinue
+    return [bool]($item -and $item.GetValueNames() -contains 'AmdgpuDriverPackage')
+}
 function Get-DriverPackageRegistration {
     param([Parameter(Mandatory)]$Package, [Parameter(Mandatory)][string]$Root)
     foreach ($p in $Package.registration.PSObject.Properties) {

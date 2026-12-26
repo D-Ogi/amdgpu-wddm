@@ -61,6 +61,13 @@ if ($lab.Count) { Write-Warn2 "a development-lab installation ($($lab -join ', '
 # Inventory must succeed before the first change. A failed read is not an empty driver store.
 try { $pkgs = @(Get-OurDriverPackages) }
 catch { Write-Fail "Driver-store inventory could not be read. No removal was started: $($_.Exception.Message)"; exit 6 }
+# Whose driver does the card use now (driver-owner.ps1)? Another program can ship its own build of this driver under
+# our service name. Then its driver keeps working: the parts that both builds use stay.
+$owners = @(Read-DisplayDriverOwners)
+$scope = Get-DriverRemovalScope -Owners $owners -ServiceImage (Read-DriverServiceImage)
+if (-not $scope.ok) { Write-Fail "It is not known whose driver the graphics card uses. No removal was started: $($scope.detail)"; exit 6 }
+$keepShared = ($scope.shared -eq 'keep')
+if ($keepShared) { Write-Warn2 "$($scope.detail). That driver stays, with its service, the driver settings in the registry and the interrupt setting of the DisplayPort audio." }
 # Smart App Control blocks the state worker amdgpu-state-installer.exe below as it blocks the installer's programs,
 # so the uninstaller turns it off first, as install.ps1 does (common.ps1, Disable-SmartAppControl), when it finds
 # anything of ours to remove. Running the uninstaller is the consent. A change that does not hold stops here,
@@ -87,7 +94,9 @@ Write-Step 'TheRock Python environments'
 $rocmRemoval = @(Invoke-RocmVenvDetach -Payload (Join-Path $root 'tools\hip\rocm'))
 Assert-RocmVenvRemovalComplete $rocmRemoval
 $removalDevice=$null
-if($pkgs.Count -or ($state -and $state.driver_state_removal)) {
+if($scope.foreign) {
+    Write-Info 'the graphics card does not use our driver package: it is not stopped, and no driver state is archived'
+} elseif($pkgs.Count -or ($state -and $state.driver_state_removal)) {
     $isRecovered=(-not $state) -or ([string]$state.phase -eq 'recovered-for-uninstall' -and
         (-not $state.PSObject.Properties['driver_state_removal'] -or -not $state.driver_state_removal -or [string]$state.driver_state_removal.phase -ne 'archived'))
     $devices=@(Get-Bc250Device)
@@ -110,7 +119,7 @@ if($pkgs.Count -or ($state -and $state.driver_state_removal)) {
         $missingState=(-not $state)
         $bound=$null; $releaseVer=$null; $defaultsVer=$null; $boundInfText=$null
         if($isRecovered) {
-            try { $bound=Read-DriverSetBinding -InstanceId $removalDevice -ServiceName $script:ServiceName } catch { }
+            try { $bound=Read-DriverSetBinding -InstanceId $removalDevice } catch { }
             if($missingState) {
                 try { $releaseVer=[string](Get-ItemProperty -LiteralPath "$($script:SoftwareKey)\Release" -Name Version -ErrorAction SilentlyContinue).Version } catch { }
                 try { $defaultsVer=[string](Get-ItemProperty -LiteralPath "$($script:ParametersKey)\DefaultsV2" -Name PackageProductVersion -ErrorAction SilentlyContinue).PackageProductVersion } catch { }
@@ -145,7 +154,8 @@ if($pkgs.Count -or ($state -and $state.driver_state_removal)) {
 # here asks the user to type YES for what they started. -Yes stays accepted, so every script written for the older
 # uninstaller keeps working, and the refusals that protect a machine (a development-lab installation above, an
 # unreadable driver store) are unchanged: those are not confirmations.
-Write-Info 'removing the amdgpu-wddm driver and returning the GPU to Microsoft Basic Display Adapter'
+if ($scope.foreign) { Write-Info 'removing amdgpu-wddm. The graphics card keeps the driver that it uses now' }
+else { Write-Info 'removing the amdgpu-wddm driver and returning the GPU to Microsoft Basic Display Adapter' }
 # Restore runs before removing any release files. Failure aborts removal and keeps the recovery tools. The default
 # is to keep the Windows settings our optional tuning applied, and -RestoreSystemTuning restores them; neither is a
 # question any more.
@@ -210,6 +220,7 @@ Write-Step 'DisplayPort audio interrupt'
 $audioRecord = @()
 if ($state -and $state.PSObject.Properties['hda_msi'] -and ($null -ne $state.hda_msi)) { $audioRecord = @($state.hda_msi) }
 if (-not $audioRecord.Count) { Write-Info 'no record of a change to the HD Audio function in the installer state: nothing to put back' }
+elseif ($keepShared) { Write-Info "$($script:AudioMsiValue) of the GPU's HD Audio function: kept for the driver that stays" }
 else {
     $audioPlan = @(Get-GpuAudioMsiRestorePlan -Recorded $audioRecord -Readings (Read-GpuAudioMsi) -Wrote 1)
     Write-Info "GPU HD Audio function: $(Format-GpuAudioMsiPlan $audioPlan)"
@@ -263,8 +274,7 @@ Write-Step 'Graphics registration and driver'
 $dev = @(Get-Bc250Device)
 if ($dev.Count -eq 1) {
     $key = Get-DeviceDriverKey -InstanceId $dev[0].DeviceID
-    $svc = Get-DeviceServiceName -InstanceId $dev[0].DeviceID
-    if ($key -and $svc -eq $script:ServiceName -and -not (Get-DriverPackageRoot -ClassKey $key)) {
+    if ($key -and $owners.Count -eq 1 -and $owners[0].state -eq 'ours' -and -not (Test-DriverPackageClassKey -ClassKey $key)) {
         Invoke-Change "remove UserModeDriverName, UserModeDriverNameWow, VulkanDriverName and VulkanDriverNameWow from $key" {
             foreach ($n in 'UserModeDriverName', 'UserModeDriverNameWow', 'VulkanDriverName', 'VulkanDriverNameWow') { Remove-ItemProperty -LiteralPath $key -Name $n -ErrorAction SilentlyContinue }
         } | Out-Null
@@ -281,7 +291,7 @@ if ($dev.Count -eq 1) {
 $glKeys = @(Get-OpenGlRegisteredClassKeys -PreferredKey $(if ($dev.Count -eq 1) { Get-DeviceDriverKey -InstanceId $dev[0].DeviceID } else { $null }))
 if (-not $glKeys.Count) { Write-Info 'the OpenGL ICD registration: no OpenGL value in any display class key' }
 foreach ($glKey in $glKeys) {
-    if (Get-DriverPackageRoot -ClassKey $glKey) { continue } # PnP owns this package's HKR values.
+    if (Test-DriverPackageClassKey -ClassKey $glKey) { continue } # PnP owns the package's HKR values.
     $glNow = Read-RegistryValues $glKey
     $glPrev = @()
     if ($state -and $state.PSObject.Properties['opengl_icd_previous'] -and $state.opengl_icd_previous) { $glPrev = @($state.opengl_icd_previous) }
@@ -314,23 +324,33 @@ $userKey = "HKCU:\Software\$($script:ReleaseName)"
 # BD-296 + BD-223: the driver's copies of the desktop route switches (Parameters DwmForceCpu and DwmUseDxvk) go in the
 # same step as the router's key, first: the service key below takes Parameters with it only once the driver is
 # unloaded, and the two copies of each switch go together.
-Invoke-Change "remove $($script:ParametersKey)\DwmForceCpu, $($script:ParametersKey)\DwmUseDxvk, $($script:SoftwareKey) (router policy, application profile, release record), $softwareKeyWow and $userKey" {
-    Remove-ItemProperty -LiteralPath $script:ParametersKey -Name DwmForceCpu -Force -ErrorAction SilentlyContinue
-    Remove-ItemProperty -LiteralPath $script:ParametersKey -Name DwmUseDxvk -Force -ErrorAction SilentlyContinue
-    foreach ($k in @($script:SoftwareKey, $softwareKeyWow, $userKey)) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }
-} | Out-Null
+if ($keepShared) {
+    Invoke-Change "remove $($script:SoftwareKey)\Release (release record) and $userKey. The other settings in $($script:SoftwareKey) stay, because the driver that stays reads them" {
+        foreach ($k in @("$($script:SoftwareKey)\Release", $userKey)) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }
+    } | Out-Null
+} else {
+    Invoke-Change "remove $($script:ParametersKey)\DwmForceCpu, $($script:ParametersKey)\DwmUseDxvk, $($script:SoftwareKey) (router policy, application profile, release record), $softwareKeyWow and $userKey" {
+        Remove-ItemProperty -LiteralPath $script:ParametersKey -Name DwmForceCpu -Force -ErrorAction SilentlyContinue
+        Remove-ItemProperty -LiteralPath $script:ParametersKey -Name DwmUseDxvk -Force -ErrorAction SilentlyContinue
+        foreach ($k in @($script:SoftwareKey, $softwareKeyWow, $userKey)) { Remove-Item -LiteralPath $k -Recurse -Force -ErrorAction SilentlyContinue }
+    } | Out-Null
+}
 # The H.264 encoder MFT (driver/umd/mft-h264/INSTALL.md): the class id key with its InprocServer32, the transform key
 # and our membership in the video encoder category. The keys go before the files below, so that no COM registration
 # is left pointing at a DLL that is gone. The category key itself stays while another encoder of the machine is in it,
 # and MediaFoundation\Transforms is Windows' own. A release that never registered the encoder has nothing here.
 $mftKeys = @(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey)
-Invoke-Change "remove the H.264 encoder MFT registration ($(if ($mftKeys.Count) { $mftKeys -join ', ' } else { 'no key of ours present' }))" {
-    [void](Remove-MftRegistration -ClassesKey $script:ClassesKey)
-    # The computer answers, not the return value: a key the access rights kept is named here, because the files below
-    # go whatever happens and a key that stays would name a DLL that is gone.
-    $left = @(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey)
-    if ($left.Count) { Write-Warn2 "the H.264 encoder MFT registration is still on this computer: $($left -join ', '). Remove these keys by hand (regedit, as an administrator): the file they name goes with the install root below." }
-} | Out-Null
+$mftForeign = Test-MftRegistrationForeign -ClassesKey $script:ClassesKey -InstallRoot $root -PackageForeign $keepShared
+if ($mftForeign) { Write-Info 'the H.264 encoder MFT registration names the DLL of another driver package: kept' }
+else {
+    Invoke-Change "remove the H.264 encoder MFT registration ($(if ($mftKeys.Count) { $mftKeys -join ', ' } else { 'no key of ours present' }))" {
+        [void](Remove-MftRegistration -ClassesKey $script:ClassesKey)
+        # The computer answers, not the return value: a key the access rights kept is named here, because the files below
+        # go whatever happens and a key that stays would name a DLL that is gone.
+        $left = @(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey)
+        if ($left.Count) { Write-Warn2 "the H.264 encoder MFT registration is still on this computer: $($left -join ', '). Remove these keys by hand (regedit, as an administrator): the file they name goes with the install root below." }
+    } | Out-Null
+}
 
 # The GPU leaves the driver now, under the running desktop: pnputil has no documented way to defer the removal of a
 # driver from a started device to the next restart, and a package kept until then could leave the GPU without a
@@ -339,7 +359,7 @@ if (-not $pkgs.Count) { Write-Info 'no bc250kmd driver package in the driver sto
 $packageRestart = $false
 foreach ($p in $pkgs) {
     try {
-        $deleteResult = Invoke-Change "pnputil /delete-driver $p /uninstall /force (the GPU falls back to Microsoft Basic Display Adapter)" {
+        $deleteResult = Invoke-Change "pnputil /delete-driver $p /uninstall /force$(if (-not $scope.foreign) { ' (the GPU falls back to Microsoft Basic Display Adapter)' })" {
             $n = Invoke-Native pnputil.exe @('/delete-driver', $p, '/uninstall', '/force')
             Write-Log $n.text
             if ($n.code -ne 0 -and $n.code -ne 3010) { throw "pnputil /delete-driver $p exit $($n.code): $($n.text)" }
@@ -368,16 +388,19 @@ $serviceKey = Split-Path $script:ParametersKey
 # The start-screen picture: its value goes first and on its own. The service key below takes the
 # whole of Parameters with it, but only once the driver is unloaded, and a 0 that outlives this uninstall would turn
 # the picture off for the next install without anybody asking for that.
-if ($null -ne (Read-RegistryValues $script:ParametersKey)['BootLogo']) {
+if (-not $keepShared -and $null -ne (Read-RegistryValues $script:ParametersKey)['BootLogo']) {
     Invoke-Change "remove $($script:ParametersKey)\BootLogo (the start-screen choice of this release)" {
         Remove-ItemProperty -LiteralPath $script:ParametersKey -Name BootLogo -Force -ErrorAction SilentlyContinue
     } | Out-Null
 }
-Invoke-Change "remove the bc250kmd service entry and its settings in $serviceKey (sc.exe delete; finished at the restart if the driver is still loaded)" {
-    if (Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue) { [void](Invoke-Native sc.exe @('delete', $script:ServiceName)) }
-    # SCM owns S and Parameters lifetime. The verified protected final archive and
-    # independent original board record remain under DriverData after deletion.
-} | Out-Null
+if ($keepShared) { Write-Info "the $($script:ServiceName) service entry and its settings in ${serviceKey}: kept for the driver that stays" }
+else {
+    Invoke-Change "remove the bc250kmd service entry and its settings in $serviceKey (sc.exe delete; finished at the restart if the driver is still loaded)" {
+        if (Get-Service -Name $script:ServiceName -ErrorAction SilentlyContinue) { [void](Invoke-Native sc.exe @('delete', $script:ServiceName)) }
+        # SCM owns S and Parameters lifetime. The verified protected final archive and
+        # independent original board record remain under DriverData after deletion.
+    } | Out-Null
+}
 if (-not $DryRun -and $state -and $state.PSObject.Properties['driver_state_removal'] -and $state.driver_state_removal) {
     Set-StateValue $state 'driver_state_removal' $null
     Save-InstallState $state
@@ -483,6 +506,8 @@ $fwExisted = $false
 if ($state -and $state.firmware_dir_existed) { $fwExisted = $true }
 if ($state -and $state.firmware_delivery -ceq 'driver-store-v1') {
     Write-Info 'firmware belongs to the driver package; no separate firmware folder is removed'
+} elseif ($keepShared) {
+    Write-Info "$($script:FirmwareInstallDir): kept, because the driver that stays can read its firmware there"
 } elseif (-not $fwExisted) {
     Invoke-Change "remove $($script:FirmwareInstallDir)" { Remove-PathOrSchedule $script:FirmwareInstallDir } | Out-Null
     $bcExisted = $false
@@ -524,7 +549,9 @@ $setByUs = ($state -and $state.testsigning_set_by_installer)
 $off = [bool]$DisableTestSigning
 # What the installer turned on, the uninstaller turns off again, without asking. -KeepTestSigning
 # leaves it on for a tester who installs another build of ours next.
-if (-not $off -and -not $KeepTestSigning -and $setByUs) {
+if ($setByUs -and $keepShared -and -not $off) {
+    Write-Info 'test signing was turned on by this installer. It stays on, because the driver that stays can need it (-DisableTestSigning turns it off)'
+} elseif (-not $off -and -not $KeepTestSigning -and $setByUs) {
     Write-Info 'test signing was turned on by this installer, so it is turned off again now (-KeepTestSigning leaves it on)'
     $off = $true
 }
@@ -578,7 +605,8 @@ if (Test-Path -LiteralPath $controlData) { Write-Info "kept: $controlData (the c
 # What of this release is still on the computer. The tester's clean-slate check, and the one place a host test or a
 # support report reads it from. Reads only, and a probe that cannot read says so instead of claiming the item is gone.
 Write-Step 'What is left of this release'
-$footprint = @(Get-ReleaseFootprint -InstallRoot $root -State $state -MftKeys @(Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey))
+$footprint = @(Get-ReleaseFootprint -InstallRoot $root -State $state -KeepShared $keepShared `
+    -MftKeys @(if (-not $mftForeign) { Get-MftRegistrationKeysPresent -ClassesKey $script:ClassesKey }))
 $footprint += @(Get-ComponentFootprint $state ([bool]$RemoveModels))
 $footprint += @(Get-RocmVenvFootprint)
 foreach ($f in $footprint) {
@@ -599,7 +627,7 @@ if ($left.Count) { Write-Warn2 "$($left.Count) item(s) above are marked LEFT. A 
 else { Write-Info 'nothing of this release is left, apart from the items marked kept' }
 Write-Host ''
 Write-Host "Uninstall complete. Restart the computer to finish. Log: $($script:LogPath)" -ForegroundColor Green
-Write-Host 'Until the restart, some Windows 11 apps (the command bar of File Explorer, Task Manager) can ignore mouse clicks: the GPU changed to Microsoft Basic Display Adapter under the running desktop.' -ForegroundColor Yellow
+if (-not $scope.foreign) { Write-Host 'Until the restart, some Windows 11 apps (the command bar of File Explorer, Task Manager) can ignore mouse clicks: the GPU changed to Microsoft Basic Display Adapter under the running desktop.' -ForegroundColor Yellow }
 # A normal, planned restart (common.ps1, Request-PlannedRestart): programs are asked to close and may keep unsaved
 # work. It starts by itself after a visible countdown, as the installer's does: Enter starts it
 # at once, any other key puts it off, and nothing has to be pressed. -NoReboot skips it for a script.

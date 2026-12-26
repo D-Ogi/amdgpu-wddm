@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5804,
+  "ours": 5807,
   "mixed": 79,
   "foreign": 120
  },
@@ -22830,6 +22830,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "tools/release/installer/driver-owner.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "tools/release/installer/driver-package.ps1": {
    "state": "tracked",
    "class": "ours",
@@ -23236,6 +23241,16 @@
    "reason": "no sign of content of another author"
   },
   "tools/release/test-diagnostics.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test-driver-owner-cases.json": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "tools/release/test-driver-owner.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

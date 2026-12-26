@@ -337,10 +337,10 @@ $migrationRows = @(Resolve-OrphanFilePlan (Get-OrphanFilePlan -PreviousManifest 
 Check ($migrationRows.Count -eq 3 -and @($migrationRows | Where-Object { $_.state -ne 'remove' }).Count -eq 0) 'DriverStore migration selects all three unchanged old UMD copies for removal'
 
 $inventory = @(
-    [pscustomobject]@{ Driver = 'oem9.inf'; OriginalFileName = 'bc250kmd.inf'; Version = '0.7.198.100' }
-    [pscustomobject]@{ Driver = 'oem12.inf'; OriginalFileName = 'bc250kmd.inf'; Version = '0.7.208.100' }
+    [pscustomobject]@{ Driver = 'oem9.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'BC-250 lab (D-Ogi)'; Version = '0.7.198.100' }
+    [pscustomobject]@{ Driver = 'oem12.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'amdgpu-wddm'; Version = '0.7.208.100' }
     [pscustomobject]@{ Driver = 'oem13.inf'; OriginalFileName = 'nvidia.inf'; Version = '32.0.15.6094' }
-    [pscustomobject]@{ Driver = 'oem15.inf'; OriginalFileName = 'bc250kmd.inf'; Version = '0.7.213.101' })
+    [pscustomobject]@{ Driver = 'oem15.inf'; OriginalFileName = 'bc250kmd.inf'; ProviderName = 'amdgpu-wddm'; Version = '0.7.213.101' })
 $rowsPnp = @(Get-OurDriverPackageRows -Packages $inventory)
 Check (((@($rowsPnp | ForEach-Object { "$($_.published)=$($_.version)" }) -join ', ') -eq 'oem9.inf=0.7.198.100, oem12.inf=0.7.208.100, oem15.inf=0.7.213.101')) 'structured inventory: only our packages, each with its version'
 $store = @(
@@ -409,6 +409,9 @@ $byItem = @{}; foreach ($row in $fp) { $byItem[$row.item] = $row }
 Check ((-not $byItem['install root'].present) -and ($byItem['install root'].detail -match 'is gone')) 'an install root that is not there is gone'
 Check ((@($byItem['H.264 encoder keys']).present) -and ($byItem['H.264 encoder keys'].detail -match '\{test\}')) 'the encoder keys come from the caller (uninstall.ps1 reads them with the classes key it uses)'
 Check (($byItem['GPU firmware'].kept) -and ($byItem['control application data'].kept) -and ($byItem['per-user tuning recovery'].kept) -and ($byItem['per-user wallpaper'].kept) -and ($byItem['system-tuning'].kept) -and ($byItem['system-tuning-recovery'].kept) -and -not @($fp | Where-Object { $_.kept -and $_.item -notin @('GPU firmware', 'control application data','per-user tuning recovery','per-user wallpaper','system-tuning','system-tuning-recovery') }).Count) 'only pre-existing firmware, control backups, tuning recovery and the Nagi wallpaper picture are kept on purpose'
+$fpShared = @(Get-ReleaseFootprint -InstallRoot $fpRoot -State $null -KeepShared $true)
+$fpMore = @(@($fpShared | Where-Object { $_.kept } | ForEach-Object { $_.item }) | Where-Object { @($fp | Where-Object { $_.kept } | ForEach-Object { $_.item }) -notcontains $_ })
+Check (($fpMore -join ', ') -eq 'driver service, DP audio interrupt, policy keys') "another package uses our service: its service, the audio interrupt and the policy keys are kept on purpose ($($fpMore -join ', '))"
 Write-Text (Join-Path $fpRoot 'manifest.json') '{}'
 Write-Text (Join-Path $script:StateDir 'state.json') '{}'
 $fp2 = @(Get-ReleaseFootprint -InstallRoot $fpRoot -State $null)

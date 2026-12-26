@@ -422,6 +422,9 @@ Check 'ledger-call' { & pwsh -NoProfile -File "$repo\tools\release\test-ledger-c
  # lines). Until now they ran only inside test-dryrun.ps1, which needs a built package. -WorkRoot keeps the files
  # under Out: without it the test writes beside tools\release. Nothing in the registry, no driver, no restart.
  Check 'installer-engine-units' { & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo\tools\release\test-engine-units.ps1" -WorkRoot "$Out\installer-engine-units" }
+ # Whose driver package does a graphics card use: the answer for each kind of reading, and dry runs of the real
+ # uninstaller, which leaves a driver of another program alone. Synthetic readings, files under Out only.
+ Check 'installer-driver-owner' { & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo\tools\release\test-driver-owner.ps1" -WorkRoot "$Out\installer-driver-owner" }
  # BD-325: the dry-run reading of the GPU firmware preflight line ([ok] with one or both hosts, refusals for the rest).
  Check 'release-firmware-preflight' { & powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$repo\tools\release\test-firmware-preflight.ps1" }
  # The custom kernel signers policy builder: two throwaway certificates in memory, the policy it writes for them,

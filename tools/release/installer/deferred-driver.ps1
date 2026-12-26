@@ -245,6 +245,9 @@ function Get-DriverSetRankDecision {
     param([Parameter(Mandatory)][AllowEmptyString()][string]$StagedInfText, [Parameter(Mandatory)][string]$StagedInfSha, $Bound)
     function Out([bool]$Ok, [string]$Id, [string]$Detail) { return [pscustomobject]@{ ok = $Ok; id = $Id; detail = $Detail } }
     try { $staged = Get-InfDriverIdentity $StagedInfText } catch { return Out $false 'unreadable' "the INF of this package: $($_.Exception.Message)" }
+    if ((Get-BoundProp $Bound 'owner') -eq 'unknown') {
+        return Out $false 'unreadable' "$(Get-BoundProp $Bound 'owner_detail'), so it is not known whether Windows moves the GPU to this package at the restart"
+    }
     if (-not $Bound -or -not $Bound.ours) {
         $boundInf = [string](Get-BoundProp $Bound 'inf')
         $boundSvc = [string](Get-BoundProp $Bound 'service')
@@ -305,17 +308,17 @@ function Get-DriverSetRankDecision {
         "with the settings that this install hands over (BD-227). $remedy")
 }
 
-# The driver package that the GPU uses now, for Get-DriverSetRankDecision: the device's service, published INF
-# (oem<n>.inf), our own INF SHA256/text when ours == true, and OS-resolved PnP rank/date/version/IDs when another
-# non-inbox OEM INF is bound. Read only; never throws on missing or malformed properties.
+# The driver package that the GPU uses now, for Get-DriverSetRankDecision: whose it is (driver-owner.ps1), the device's
+# service, published INF (oem<n>.inf), our own INF SHA256/text when ours == true, and OS-resolved PnP
+# rank/date/version/IDs when another non-inbox OEM INF is bound, also one that uses our service name. Read only; never
+# throws on missing or malformed properties.
 function Read-DriverSetBinding {
-    param([Parameter(Mandatory)][string]$InstanceId, [Parameter(Mandatory)][string]$ServiceName)
-    $svc = $null
-    try { $svc = Get-DeviceServiceName -InstanceId $InstanceId } catch { }
-    $name = $null
-    try { $name = Get-DeviceDriverPackage -InstanceId $InstanceId } catch { }
+    param([Parameter(Mandatory)][string]$InstanceId)
+    $driver = Read-DeviceDriverOwner -InstanceId $InstanceId
+    $name = $(if ($driver.published) { $driver.published } else { $null })
     $r = [ordered]@{
-        service = $svc; ours = ([string]$svc -ieq $ServiceName); inf = $name
+        owner = $driver.state; owner_detail = $driver.detail
+        service = $(if ($driver.service) { $driver.service } else { $null }); ours = ($driver.state -eq 'ours'); inf = $name
         inf_sha256 = $null; inf_text = $null
         driver_rank = $null; driver_date = $null; driver_version = $null; driver_provider = $null
         hardware_ids = @(); compatible_ids = @()

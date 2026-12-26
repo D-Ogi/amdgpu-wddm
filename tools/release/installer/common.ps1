@@ -10,6 +10,7 @@
 . (Join-Path $PSScriptRoot 'firmware-package.ps1')
 . (Join-Path $PSScriptRoot 'driver-package.ps1')
 . (Join-Path $PSScriptRoot 'families.ps1')
+. (Join-Path $PSScriptRoot 'driver-owner.ps1')
 
 $script:DriverFamilies      = Get-DriverFamiliesManifest -SearchDir $PSScriptRoot
 $script:ReleaseName         = 'amdgpu-wddm'
@@ -3138,6 +3139,9 @@ function Get-OurDriverPackageRows {
         if (-not [string]::Equals([IO.Path]::GetFileName([string]$p.OriginalFileName), 'bc250kmd.inf', [StringComparison]::OrdinalIgnoreCase)) { continue }
         $published = [string]$p.Driver
         if ($published -notmatch '\Aoem[0-9]+\.inf\z') { throw 'Driver-store inventory has an invalid published INF name for our driver' }
+        # The INF name alone is not enough: another program can ship its own build under it (driver-owner.ps1).
+        if (-not $p.ProviderName) { throw "Driver-store inventory has no provider for $published" }
+        if (-not (Test-OurDriverInf ([string]$p.OriginalFileName) ([string]$p.ProviderName))) { continue }
         if ($seen.ContainsKey($published)) { throw "Driver-store inventory repeats $published" }
         $seen[$published] = $true
         $version = [string]$p.Version
@@ -3504,8 +3508,9 @@ function Read-ReleaseFootprintItem {
         return [pscustomobject]@{ item = $Item; present = $false; detail = "not read: $($_.Exception.Message)"; kept = $Kept; known = $false }
     }
 }
+# -KeepShared: another package uses our service (Get-DriverRemovalScope), so what both packages need is kept on purpose.
 function Get-ReleaseFootprint {
-    param([string]$InstallRoot, $State, [string[]]$MftKeys = @())
+    param([string]$InstallRoot, $State, [string[]]$MftKeys = @(), [bool]$KeepShared = $false)
     $rows = New-Object System.Collections.ArrayList
     $probe = {
         param([string]$Item, [scriptblock]$Read, [bool]$Kept = $false)
@@ -3522,7 +3527,7 @@ function Get-ReleaseFootprint {
         }
     }
     & $probe 'driver store' { $pk = @(Get-OurDriverPackages); @{ present = ($pk.Count -gt 0); detail = $(if ($pk.Count) { "$($pk.Count) package(s) of bc250kmd.inf: $($pk -join ', ')" } else { 'no package of ours' }) } }
-    & $probe 'driver service' { $k = (Split-Path $script:ParametersKey); $p = (Test-Path -LiteralPath $k); @{ present = $p; detail = "$k$(if ($p) { ' is there' } else { ' is gone' })" } }
+    & $probe 'driver service' { $k = (Split-Path $script:ParametersKey); $p = (Test-Path -LiteralPath $k); @{ present = $p; detail = "$k$(if ($p) { ' is there' } else { ' is gone' })" } } $KeepShared
     & $probe 'TPM driver store' {
         $tp = @(@(Read-DriverStorePackages) | Where-Object { $_ -and $_.OriginalFileName -and ([IO.Path]::GetFileName([string]$_.OriginalFileName) -ieq 'tpmserv.inf') } | ForEach-Object { ([string]$_.Driver).ToLowerInvariant() } | Select-Object -Unique)
         @{ present = ($tp.Count -gt 0); detail = $(if ($tp.Count) { "$($tp.Count) package(s) of tpmserv.inf: $($tp -join ', ')" } else { 'no tpmserv package' }) }
@@ -3538,11 +3543,11 @@ function Get-ReleaseFootprint {
         if (-not $recorded.Count) { return @{ present = $false; detail = "no record of a change to $($script:AudioMsiValue) of the GPU's HD Audio function" } }
         $left = @(Get-GpuAudioMsiRestorePlan -Recorded $recorded -Readings (Read-GpuAudioMsi) -Wrote 1 | Where-Object { $_.write -or $_.drop })
         @{ present = ($left.Count -gt 0); detail = $(if ($left.Count) { Format-GpuAudioMsiPlan $left } else { "$($script:AudioMsiValue) of the GPU's HD Audio function is as it was before the install" }) }
-    }
+    } $KeepShared
     & $probe 'policy keys' {
         $found = @(@($script:SoftwareKey, "HKLM:\SOFTWARE\WOW6432Node\$($script:ReleaseName)") | Where-Object { Test-Path -LiteralPath $_ })
         @{ present = ($found.Count -gt 0); detail = $(if ($found.Count) { $found -join ', ' } else { "$($script:SoftwareKey) is gone" }) }
-    }
+    } $KeepShared
     & $probe 'Vulkan registration' { $v = @(Get-OurVulkanIcdValues); @{ present = ($v.Count -gt 0); detail = $(if ($v.Count) { @($v | ForEach-Object { "$($_.key) '$($_.name)'" }) -join ', ' } else { 'no entry of ours in either view' }) } }
     & $probe 'H.264 encoder keys' { @{ present = (@($MftKeys).Count -gt 0); detail = $(if (@($MftKeys).Count) { @($MftKeys) -join ', ' } else { 'no key of ours' }) } }
     & $probe 'scheduled task' { $t = @(Get-OurScheduledTasks); @{ present = ($t.Count -gt 0); detail = $(if ($t.Count) { $t -join ', ' } else { 'no task of ours' }) } }

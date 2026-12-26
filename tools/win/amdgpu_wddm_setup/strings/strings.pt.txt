@@ -109,6 +109,10 @@ check.lab-install.present|mt|c4ebe135|Este PC tem uma instalação de desenvolvi
 check.lab-install.forced|mt|711bb1d9|Este PC tem uma instalação de desenvolvimento do driver; o Setup continua porque você pediu.
 check.state.ok|mt|52525a38|Foi encontrada uma instalação anterior da Nagi.
 check.existing.no-state|mt|e5d5a964|O driver está instalado sem os registros do Setup. O Setup o adota e reconstrói seus registros.
+check.driver-owner.ok|mt|0bbc1011|O chip gráfico não usa um driver de outro programa.
+check.driver-owner.foreign|mt|a0f16b80|O chip gráfico usa um driver que outro programa instalou. O instalador o substitui pelo driver deste pacote. Para manter o outro driver, feche o instalador.
+check.driver-owner.changed|mt|f7852897|Depois que esta instalação foi iniciada, outro programa instalou o próprio driver para o chip gráfico. O instalador parou antes de substituí-lo. Para substituí-lo, feche o instalador e inicie-o novamente.
+check.driver-owner.unknown|mt|77346040|O instalador não conseguiu ler de quem é o driver que o chip gráfico usa agora. Reinicie o PC e inicie o instalador novamente.
 check.driver-rank.ok|mt|e792821d|O Windows pode passar o chip gráfico para o driver deste pacote.
 check.driver-rank.not-above|mt|39cb4710|O Windows manteria o driver instalado agora, porque este pacote não tem uma versão de driver mais nova. Desinstale o driver primeiro, reinicie o PC e inicie o Setup de novo.
 check.driver-rank.unreadable|mt|7961fbb0|O Setup não conseguiu ler qual driver o chip gráfico usa agora. Desinstale o driver primeiro, reinicie o PC e inicie o Setup de novo.
