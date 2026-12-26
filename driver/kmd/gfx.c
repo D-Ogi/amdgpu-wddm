@@ -1127,10 +1127,8 @@ static BOOLEAN GfxSubmitBusyAccess(_In_ const BC250_DEVICE* Device)
 {
     const BC250_GFX* gfx = (const BC250_GFX*)Device->Gfx;
 
-    // Outstanding GPU work. The UMD path may still enqueue into available ring
-    // and completion slots, or wait for capacity/root-switch retirement.
-    // Node 2: a compute job holds its VMID as a gfx job does, so a node 0 submission that the VMID pool refused can
-    // also be waiting for a compute retirement. Both rings signal the same retirement event.
+    // Outstanding GPU work on either ring. It says nothing about the next submission: only the status of
+    // GfxSubmitIbs or GfxSubmitComputeIbs does.
     return GfxSubmitArmed(gfx) && (gfx->SubmitInFlight != 0 || gfx->ComputeInFlight != 0);
 }
 
@@ -2590,29 +2588,6 @@ static BOOLEAN GfxComputeArmed(_In_ const BC250_GFX* gfx)
     // GfxSubmitArmed without SubmitFailed: node 0's recovery does not close node 2. ComputeGate holds SubmitGate.
     return gfx != NULL && gfx->ComputeGate && gfx->SetUp && !gfx->PowerSuspended && !gfx->Failed &&
            gfx->ComputeFailed == 0 && gfx->StagesDone >= BC250_GFX_STAGE_INTERRUPTS;
-}
-
-BOOLEAN GfxComputeReady(_In_ const BC250_DEVICE* Device)
-{
-    const BC250_GFX* gfx = GfxAccessAcquire(Device);
-    BOOLEAN result;
-
-    if (gfx == NULL) return FALSE;
-    result = GfxComputeArmed(gfx) && gfx->ComputeInFlight == 0;
-    GfxAccessRelease(Device);
-    return result;
-}
-
-// The mirror of GfxSubmitBusyAccess: a node 2 submission that the VMID pool refused can be waiting for a gfx job.
-BOOLEAN GfxComputeBusy(_In_ const BC250_DEVICE* Device)
-{
-    const BC250_GFX* gfx = GfxAccessAcquire(Device);
-    BOOLEAN result;
-
-    if (gfx == NULL) return FALSE;
-    result = GfxComputeArmed(gfx) && (gfx->ComputeInFlight != 0 || gfx->SubmitInFlight != 0);
-    GfxAccessRelease(Device);
-    return result;
 }
 
 // Node 2's gate as WddmStart sees it. Fixed for the life of the start: GfxStart latched it.

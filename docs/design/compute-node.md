@@ -80,9 +80,9 @@ condition, whichever ring makes the claim.
 A compute job always gets its VMID from the pool. It never runs at VMID 0. A VMID 0 diagnostic in flight on the gfx
 ring holds compute jobs off as well.
 
-A submission that the pool refuses waits on the retirement event. A retirement on either ring signals that event.
-Thus `GfxSubmitBusy` counts a compute job, and `GfxComputeBusy` counts a gfx job. Without this, a hold loop could
-stop waiting while the other ring holds every VMID.
+A submission that the pool refuses gets `STATUS_DEVICE_BUSY` and waits on the retirement event. A retirement on
+either ring signals that event. The wait depends only on that status. Thus a submission also waits while the other
+ring holds every VMID.
 
 ## 5. Completion
 

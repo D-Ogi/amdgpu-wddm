@@ -25,6 +25,9 @@
 #define RtlZeroMemory(p,n) memset((p),0,(n))
 #define BC250_VMID_AUTO 0xFFFFFFFEu   /* vmid_pool.h: the WDDM path lets gfx.c choose (KMD214) */
 #define STATUS_DEVICE_BUSY (-1)
+#define STATUS_DEVICE_NOT_READY (-2)
+#define STATUS_DEVICE_HARDWARE_ERROR (-3)
+#define STATUS_INVALID_PARAMETER (-4)
 #define NT_SUCCESS(x) ((x)>=0)
 #define UNREFERENCED_PARAMETER(x) ((void)(x))
 #define ReadAcquire(p) (*(const volatile LONG*)(p))
@@ -74,7 +77,7 @@ typedef struct {
     volatile LONG64 SubmitHeldUs, SubmitHeldMaxUs, SubmitHoldSpins, SubmitHoldEventWakes, SubmitHoldTimeoutWakes;
 } BC250_WDDM;
 typedef struct { void* Wddm; volatile LONG GfxRetireGeneration; KEVENT GfxRetireEvent; } BC250_DEVICE;
-/* KMD193: the identity WddmSubmitHardware copies into gfx.c's call and into the queue entry. */
+/* KMD193: the identity WddmSubmitHardwareIbs copies into gfx.c's call and into the queue entry. */
 typedef struct { ULONGLONG RootPhysical; ULONG CreatorProcessId; BOOLEAN UmdContext, SystemContext; ULONGLONG Serial; } BC250_WDDM_OBJECT;
 typedef struct { ULONGLONG Context, ContextSerial; ULONG ProcessId, ContextFlags, Fence, Node; } BC250_GFX_SUBMIT_IDENTITY;
 #define BC250_PJ_CTX_UMD 1u
@@ -92,9 +95,11 @@ static unsigned int timer_sets, ctimer_sets, spin_acquires;
 static int crefuse, ctimer;
 static int* compute_timer;
 static int refuse, timer,mutex, armed=1, root_wait;
+/* The next pinned tries answer busy although nothing is in flight: another submission holds the VMIDs at that moment. */
+static unsigned int pinned;
 /* KMD196's held submission: every phase-1 stall and every phase-2 wait is one step; the job blocking the ring
  * completes at step complete_on_step, with its end-of-pipe interrupt unless lost_interrupt is set. */
-static unsigned int steps, stalls, waits, complete_on_step, lost_interrupt;
+static unsigned int steps, stalls, waits, complete_on_step, close_on_step, lost_interrupt;
 static KIRQL irql_now;
 static BC250_DEVICE* the_device;
 static LONGLONG due_time;
@@ -113,8 +118,9 @@ static LONG64 InterlockedCompareExchange64(volatile LONG64* p,LONG64 v,LONG64 c)
 static LONG64 InterlockedAdd64(volatile LONG64* p,LONG64 v) { return *p+=v; }
 /* One clock: interrupt time and QPC both count 100 ns here, and only stalls and waits move them. */
 static LONGLONG mock_qpc;
+static ULONGLONG clocks;
 static LARGE_INTEGER KeQueryPerformanceCounter(LARGE_INTEGER* f)
-{ LARGE_INTEGER r; if(f) f->QuadPart=10000000; r.QuadPart=mock_qpc; return r; }
+{ LARGE_INTEGER r; ++clocks; if(f) f->QuadPart=10000000; r.QuadPart=mock_qpc; return r; }
 static void Advance(ULONGLONG ticks) { mock_now+=ticks; mock_qpc+=(LONGLONG)ticks; }
 static KIRQL KeGetCurrentIrql(void) { return irql_now; }
 static void KeClearEvent(KEVENT* e) { *e=0; }
@@ -123,6 +129,7 @@ void GfxRetireSignal(BC250_DEVICE* Device);   /* gfx.c, by the generator */
 static void Step(void)
 {
     if(++steps>100000){ printf("FAIL: a held submission never ended (%u steps)\n",steps); exit(1); }
+    if(close_on_step && steps==close_on_step) armed=0;
     if(complete_on_step && steps==complete_on_step){ completed=mock_seq; if(!lost_interrupt) GfxRetireSignal(the_device); }
 }
 static void KeStallExecutionProcessor(ULONG us) { CHECK(!mutex && irql_now<=APC_LEVEL); Advance(us*10ull); ++stalls; Step(); }
@@ -181,6 +188,8 @@ static NTSTATUS GfxSubmitIbs(BC250_DEVICE* d,ULONG v,ULONGLONG root,const BC250_
   if(id) last_identity=*id;
   last_num_ibs=numIbs;
   if(used) *used=0;
+  if(!armed) return STATUS_DEVICE_HARDWARE_ERROR;
+  if(pinned){ --pinned; return STATUS_DEVICE_BUSY; }
   if(refuse || (root_wait && completed != mock_seq))return STATUS_DEVICE_BUSY; *s=++mock_seq; ++dispatches;
   if(used) *used=ModelVmid(*s); return 0; }
 /* KMD214: the timeout report names the job's VMID and asks gfx.c who held it. */
@@ -198,7 +207,7 @@ static ULONGLONG mock_progress = 0x9E3779B97F4A7C15ull;
 static BOOLEAN mock_progress_available = TRUE;
 static BOOLEAN WddmSubmitProgress(BC250_DEVICE* d, ULONGLONG* token)
 { (void)d; if (!mock_progress_available) return FALSE; *token=mock_progress; return TRUE; }
-/* The HIP dispatch journal (hip_journal.c): WddmSubmitHardware names the dispatch to it after the ring write, and
+/* The HIP dispatch journal (hip_journal.c): WddmSubmitHardwareIbs names the dispatch to it after the ring write, and
  * WddmGpuFence retires it with its job. Both are defined outside the extracted region, so they are counted here,
  * with the last identity kept. Untagged work carries ID zero. */
 static unsigned int journalSubmitted, journalCompleted;
@@ -207,26 +216,28 @@ static ULONG lastJournalSeq;
 static void HipJournalSubmitted(ULONGLONG id,ULONG seq,ULONG vmid,ULONGLONG root)
 { (void)vmid; (void)root; ++journalSubmitted; lastJournalSubmitted=id; lastJournalSeq=seq; }
 static void HipJournalComplete(ULONGLONG id) { ++journalCompleted; lastJournalCompleted=id; }
-static int GfxSubmitReady(const BC250_DEVICE* d) { (void)d; return armed && completed==mock_seq; }
-static int GfxSubmitBusy(const BC250_DEVICE* d) { (void)d; return armed && completed!=mock_seq; }
 /* gfx.c's node 2 answers. The fence order is a plain wrap-aware difference, not bc250_fence_order.h, so that the
  * EqualityFence control of node 0 leaves these cases alone. */
 static int GfxComputeFenceArrived(BC250_DEVICE* d,ULONG v) { (void)d; return (int)(ccompleted - v) >= 0; }
-static int GfxComputeReady(const BC250_DEVICE* d) { (void)d; return armed && ccompleted==cmock_seq; }
-static int GfxComputeBusy(const BC250_DEVICE* d) { (void)d; return armed && ccompleted!=cmock_seq; }
 static NTSTATUS GfxSubmitComputeIbs(BC250_DEVICE* d,ULONGLONG root,const BC250_GFX_IB_DESC* ibs,ULONG numIbs,
                                     const BC250_GFX_SUBMIT_IDENTITY* id,ULONG* s,ULONG* used)
 { (void)d; (void)root; CHECK(id!=0); CHECK(ibs!=0 && numIbs>=1 && numIbs<=BC250_GFX_SUBMIT_MAX_IBS);
   if(id) last_identity=*id;
   clast_num_ibs=numIbs;
   if(used) *used=0;
+  if(!armed) return STATUS_DEVICE_HARDWARE_ERROR;
+  if(pinned){ --pinned; return STATUS_DEVICE_BUSY; }
   if(crefuse) return STATUS_DEVICE_BUSY; *s=++cmock_seq; ++cdispatches;
   if(used) *used=ModelVmid(*s); return 0; }
 /* No KeDelayExecutionThread: KMD196 removed the bare 1 ms sleep from both hold phases, and a return of it fails
  * this build rather than pass unnoticed. */
 #include "gfx_pipeline_actual.inc"
+/* One try with one IB, and the answer as "is it on the ring". */
+static BOOLEAN Submit1(BC250_DEVICE* d,BC250_WDDM* w,const BC250_WDDM_OBJECT* c,ULONGLONG va,ULONG bytes,UINT fence,UINT node,ULONGLONG hip)
+{ BC250_GFX_IB_DESC ib; ib.GpuAddress=va; ib.SizeBytes=bytes; return NT_SUCCESS(WddmRingSubmitIbs(d,w,c,&ib,1u,fence,node,hip)); }
 static LONG HistogramTotal(const BC250_WDDM* w)
 { LONG n=0; unsigned int i; for(i=0;i<BC250_WDDM_HOLD_BUCKETS;i++) n+=w->SubmitHeldHistogram[i]; return n; }
+#define OnRing(...) NT_SUCCESS(WddmRingSubmitIbs(__VA_ARGS__))
 int main(void)
 {
     BC250_WDDM w={0}; BC250_DEVICE d={&w}; BC250_WDDM_OBJECT c={0x1000,4242,TRUE,FALSE,77};
@@ -241,7 +252,7 @@ int main(void)
       w.SubmitTickMs=Bc250SubmitTickMs(w.SubmitBudgetMs);
       CHECK(!invalid && w.SubmitBudgetMs==12000 && w.SubmitTickMs==250); }
     w.FenceLedger[0].Epoch=1; mock_now=100;
-    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,i,0,0));
+    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(Submit1(&d,&w,&c,0x4000,128,i,0,0));
     CHECK(w.GfxPending.Count==BC250_GFX_PENDING_MAX && w.HwFence==1 && w.HwPending && dispatches==BC250_GFX_PENDING_MAX);
     CHECK(journalSubmitted==BC250_GFX_PENDING_MAX && lastJournalSubmitted==0 && lastJournalSeq==mock_seq);   /* untagged: ID zero */
     /* KMD193: gfx.c is told who submitted, and the queue entry keeps it for the watchdog and for a dump. */
@@ -252,13 +263,13 @@ int main(void)
     CHECK(w.GfxPending.Items[w.GfxPending.Head].Context==last_identity.Context);
     { unsigned k; for(k=0;k<w.GfxPending.Count;k++){ const BC250_GFX_COMPLETION* j=&w.GfxPending.Items[(w.GfxPending.Head+k)%BC250_GFX_PENDING_MAX];
       CHECK(j->Vmid==ModelVmid(j->Seq)); } }
-    CHECK(!WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+1u,0,0));
+    CHECK(!Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+1u,0,0));
     CHECK(dispatches==BC250_GFX_PENDING_MAX && reported==0 && ledger==0);
     completed=2; WddmGpuFence(&d); // coalesced interrupt must retire both 1 and 2
     CHECK(w.GfxPending.Count==BC250_GFX_PENDING_MAX-2u && reported==2 && w.HwFence==3 && EXPECT_LEDGER(2));
     // Software fence after current tail must never be reported for the head.
     w.DeferredValid=1; w.DeferredFence=BC250_GFX_PENDING_MAX+1u; mock_now=200;
-    CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+2u,0,0));
+    CHECK(Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+2u,0,0));
     /* BD-114: the timer is armed for the next LOOK, one tick away, and not for the head's own deadline. A push
      * behind a running head leaves that head's deadline alone (checked below) and only moves the next look. */
     CHECK(!w.DeferredValid && w.HwFence==3 && due_time==-10000LL*250);
@@ -273,9 +284,9 @@ int main(void)
     completed=mock_seq; WddmGpuFence(&d);
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && !w.HwPending && !timer);
     // No fake completion when dispatch refuses, or when the watchdog expires.
-    refuse=1; CHECK(!WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+3u,0,0));
+    refuse=1; CHECK(!Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+3u,0,0));
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && w.GfxPending.Count==0); refuse=0;
-    mock_now=6000000; CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+3u,0,0));
+    mock_now=6000000; CHECK(Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+3u,0,0));
     /* BD-114: the watchdog judges OBSERVED PROGRESS over the budget now, not wall clock since the ring write, so
      * it fires only after the DPC has WATCHED the token stand still for the whole budget. The first look reads
      * the token and opens the window; a gap of a budget or more between two looks starts a new window instead of
@@ -291,12 +302,12 @@ int main(void)
     CHECK(w.SubmitChecks==50 && w.SubmitRearms==50);
     CHECK(snapshots==1);    /* KMD193: one register snapshot per timeout, no more */
     CHECK(vmidReports==1 && lastReportedVmid==ModelVmid(mock_seq));   /* KMD214: the timed-out job's VMID */
-    CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+4u,0,0));
+    CHECK(Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+4u,0,0));
     for(i=0;i<100;i++){ mock_now+=2500000; WddmSubmitDpcRoutine(NULL,&d,NULL,NULL); }
     CHECK(snapshots==1 && failures==0 && !w.WatchdogFaulted[0]);
     completed=mock_seq; WddmGpuFence(&d);
     CHECK(reported==BC250_GFX_PENDING_MAX+4u && !w.HwPending && !timer);
-    CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+5u,0,0));
+    CHECK(Submit1(&d,&w,&c,0x4000,128,BC250_GFX_PENDING_MAX+5u,0,0));
     CHECK(reported==BC250_GFX_PENDING_MAX+4u);
     // Recovery epoch mismatch may not retire stale hardware work.
 #ifndef NO_RECOVERY_LEDGER
@@ -307,7 +318,7 @@ int main(void)
     memset(&w,0,sizeof(w)); w.FenceLedger[0].Epoch=1;
     mock_seq=completed=reported=dispatches=failures=0; mock_now=0;
     { unsigned int s0=journalSubmitted, c0=journalCompleted;
-      CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,1,0,0x51));
+      CHECK(Submit1(&d,&w,&c,0x4000,128,1,0,0x51));
       CHECK(journalSubmitted==s0+1 && lastJournalSubmitted==0x51 && lastJournalSeq==mock_seq);
       CHECK(w.GfxPending.Count==1 && w.GfxPending.Items[w.GfxPending.Head].HipJournalId==0x51);
       CHECK(journalCompleted==c0);                     /* not retired before its fence arrives */
@@ -316,13 +327,13 @@ int main(void)
     // BGP1 burst: the second job must enter while the first is outstanding.
     memset(&w,0,sizeof(w)); w.FenceLedger[0].Epoch=1;
     mock_seq=completed=reported=dispatches=failures=0; mock_now=0;
-    CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x4000,128,1,0,"present"));
-    CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x4000,128,2,0,"present"));
+    CHECK(WddmSubmitHeldHardware(&d,&c,0x4000,128,1,0,"present"));
+    CHECK(WddmSubmitHeldHardware(&d,&c,0x4000,128,2,0,"present"));
     CHECK(dispatches==2 && reported==0 && steps==0 && w.GfxPending.Count==2 && w.SubmitHolds==0);
     // Root-switch pressure clears only when genuine completion is observed. KMD196: the blocking job has ~0.13 ms
     // left at the refusal, so phase 1 catches it: two 20 us stalls, no wait, one hold counted as spin-only.
     the_device=&d; root_wait=1; complete_on_step=2;
-    CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,3,0,"present"));
+    CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,3,0,"present"));
     CHECK(stalls==2 && waits==0 && dispatches==3 && reported==2 && w.GfxPending.Count==1);
     CHECK(w.SubmitHolds==1 && w.SubmitHoldSpinOnly==1 && w.SubmitHoldSpins==2);
     CHECK(w.SubmitHoldEventWakes==0 && w.SubmitHoldTimeoutWakes==0);
@@ -333,50 +344,50 @@ int main(void)
       const unsigned int fill2_end = fill1_end + BC250_GFX_PENDING_MAX;
       const unsigned int fill3_end = fill2_end + BC250_GFX_PENDING_MAX;
       const unsigned int fill4_end = fill3_end + BC250_GFX_PENDING_MAX;
-      for(i=4;i<=fill1_end;i++) CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,i,0,"present"));
+      for(i=4;i<=fill1_end;i++) CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,i,0,"present"));
       CHECK(w.GfxPending.Count==BC250_GFX_PENDING_MAX && steps==2);
       complete_on_step=steps+1;
-      CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill1_end+1u,0,"present"));
+      CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,fill1_end+1u,0,"present"));
       CHECK(steps==3 && reported==fill1_end && dispatches==fill1_end+1u && w.GfxPending.Count==1 && w.SubmitHolds==2);
       // Past the spin budget: 25 stalls (500 us), then waits on the retirement event. Two time out, the completion
       // interrupt ends the third half-way: 0.5 + 2 + 0.5 ms held, the 2k-5k bucket.
-      for(i=fill1_end+2u;i<=fill2_end;i++) CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,i,0,"present"));
+      for(i=fill1_end+2u;i<=fill2_end;i++) CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,i,0,"present"));
       CHECK(w.GfxPending.Count==BC250_GFX_PENDING_MAX && steps==3);
       complete_on_step=steps+BC250_WDDM_HOLD_SPIN_US/BC250_WDDM_HOLD_SPIN_STEP_US+3;
-      CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill2_end+1u,0,"present"));
+      CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,fill2_end+1u,0,"present"));
       CHECK(stalls==3+25 && waits==3 && reported==fill2_end && dispatches==fill2_end+1u && w.GfxPending.Count==1);
       CHECK(w.SubmitHolds==3 && w.SubmitHoldSpinOnly==2 && w.SubmitHoldEventWakes==1 && w.SubmitHoldTimeoutWakes==2);
       CHECK(w.SubmitHeldMaxUs==3000 && w.SubmitHeldHistogram[5]==1);
       // A lost end-of-pipe interrupt: nobody signals, the 1 ms timeout ends the wait and the retry's own fence read
       // retires the job.
-      for(i=fill2_end+2u;i<=fill3_end;i++) CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,i,0,"present"));
+      for(i=fill2_end+2u;i<=fill3_end;i++) CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,i,0,"present"));
       complete_on_step=steps+25+1; lost_interrupt=1;
-      CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill3_end+1u,0,"present"));
+      CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,fill3_end+1u,0,"present"));
       CHECK(waits==4 && reported==fill3_end && dispatches==fill3_end+1u && w.SubmitHolds==4 && w.SubmitHoldTimeoutWakes==3);
       CHECK(w.SubmitHoldSpinOnly==2 && w.SubmitHoldEventWakes==1);   /* a timeout wake is no spin-only hold */
       CHECK(w.SubmitHeldMaxUs==3000 && w.SubmitHeldHistogram[4]==1);    /* 0.5 + 1 ms */
       complete_on_step=0; lost_interrupt=0;
       // A stopping adapter and a caller at DISPATCH_LEVEL do not wait at all: one terminal attempt, refused.
-      for(i=fill3_end+2u;i<=fill4_end;i++) CHECK(WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,i,0,"present"));
+      for(i=fill3_end+2u;i<=fill4_end;i++) CHECK(WddmSubmitHeldHardware(&d,&c,0x8000,128,i,0,"present"));
       CHECK(w.GfxPending.Count==BC250_GFX_PENDING_MAX);
       i=steps; w.Stopping=1;
-      CHECK(!WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill4_end+1u,0,"present"));
+      CHECK(!WddmSubmitHeldHardware(&d,&c,0x8000,128,fill4_end+1u,0,"present"));
       CHECK(steps==i && dispatches==fill4_end && w.SubmitHolds==4);
       w.Stopping=0; irql_now=DISPATCH_LEVEL;
-      CHECK(!WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill4_end+1u,0,"present"));
+      CHECK(!WddmSubmitHeldHardware(&d,&c,0x8000,128,fill4_end+1u,0,"present"));
       CHECK(steps==i && dispatches==fill4_end && w.SubmitHolds==4);
       irql_now=0;
       // No progress: the wait is the deadline plus at most one 1 ms wait, with no new dispatch or fabricated
       // retirement.
       refuse=1; i=waits; t0=mock_now;
-      CHECK(!WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill4_end+1u,0,"present"));
+      CHECK(!WddmSubmitHeldHardware(&d,&c,0x8000,128,fill4_end+1u,0,"present"));
       CHECK(mock_now-t0>=10000ull*BC250_WDDM_HOLD_DEADLINE_MS && mock_now-t0<=10000ull*BC250_WDDM_HOLD_DEADLINE_MS+10000);
       CHECK(waits>i && reported==fill3_end && dispatches==fill4_end && w.SubmitHolds==5 && w.SubmitHoldEventWakes==1);
       CHECK(w.SubmitHoldTimeoutWakes==3+(LONG64)(waits-i) && w.SubmitHeldHistogram[8]==1);
       // Closed hardware does not wait or submit even with an outstanding job.
-      armed=0; i=steps;
-      CHECK(!WddmSubmitHeldHardware(&d,&w,&c,0x8000,128,fill4_end+1u,0,"present"));
-      CHECK(steps==i && reported==fill3_end && dispatches==fill4_end);
+      armed=0; i=steps; completed=mock_seq-1u;
+      CHECK(!WddmSubmitHeldHardware(&d,&c,0x8000,128,fill4_end+1u,0,"present"));
+      CHECK(steps==i && reported==mock_seq-1u && dispatches==fill4_end && w.HwRefused==1 && w.SubmitHolds==5);
     }
     // Every hold is counted once, in one bucket; every retirement signalled the waiters.
     CHECK(HistogramTotal(&w)==w.SubmitHolds && d.GfxRetireGeneration!=0);
@@ -386,7 +397,7 @@ int main(void)
     mock_seq=completed=reported=dispatches=failures=0; mock_now=100;
     armed=1; refuse=0; root_wait=0;
     w.SubmitBudgetMs=12000; w.SubmitTickMs=250;
-    CHECK(WddmSubmitHardware(&d,&w,&c,0x4000,128,1,0,0));
+    CHECK(Submit1(&d,&w,&c,0x4000,128,1,0,0));
     mock_now+=2500000; WddmSubmitDpcRoutine(NULL,&d,NULL,NULL);
     { BC250_SUBMIT_WATCHDOG saved=w.SubmitWatchdog;
       LONG primes=w.SubmitPrimes,activity=w.SubmitActivityChanges,gaps=w.SubmitGapResets;
@@ -427,11 +438,11 @@ int main(void)
     memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; compute_timer=&w.ComputeTimer;
     mock_seq=completed=reported=dispatches=failures=0; mock_now=100; armed=1; refuse=0;
     cmock_seq=ccompleted=cdispatches=0; ctimer=0; timer=0;
-    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,i,BC250_WDDM_NODE_COMPUTE,0));
+    for(i=1;i<=BC250_GFX_PENDING_MAX;i++) CHECK(OnRing(&d,&w,&c,&one_ib,1u,i,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX && w.ComputeHwPending && ctimer && !timer && cdispatches==BC250_GFX_PENDING_MAX && dispatches==0);
     CHECK(w.GfxPending.Count==0 && !w.HwPending && last_identity.Node==BC250_WDDM_NODE_COMPUTE);
     CHECK(w.ComputeHwSubmitted==BC250_GFX_PENDING_MAX && w.ComputePending.Items[w.ComputePending.Head].Vmid==ModelVmid(1));
-    CHECK(!WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+1u,BC250_WDDM_NODE_COMPUTE,0));      /* the queue is full */
+    CHECK(!OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+1u,BC250_WDDM_NODE_COMPUTE,0));      /* the queue is full */
     CHECK(cdispatches==BC250_GFX_PENDING_MAX && reported==0);
     completed=1000; WddmGpuFence(&d);                 /* a gfx completion retires no compute job */
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX && reported==0);
@@ -439,7 +450,7 @@ int main(void)
     CHECK(w.ComputePending.Count==BC250_GFX_PENDING_MAX-2u && reported==2 && reported_node==BC250_WDDM_NODE_COMPUTE && ctimer);
     /* A software fence after the tail belongs to the tail, never to the new job. */
     w.ComputeDeferredValid=1; w.ComputeDeferredFence=BC250_GFX_PENDING_MAX+1u;
-    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+2u,BC250_WDDM_NODE_COMPUTE,0));
+    CHECK(OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+2u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(!w.ComputeDeferredValid && w.ComputePending.Count==BC250_GFX_PENDING_MAX-1u);
     ccompleted=BC250_GFX_PENDING_MAX; WddmGpuFenceCompute(&d);
     CHECK(reported==BC250_GFX_PENDING_MAX+1u && w.ComputePending.Count==1);
@@ -449,7 +460,7 @@ int main(void)
     ccompleted=cmock_seq; WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && w.ComputePending.Count==0 && !w.ComputeHwPending && !ctimer && w.ComputePolls==2);
     /* A reset in progress on node 2 retires nothing and does not poll. */
-    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+3u,BC250_WDDM_NODE_COMPUTE,0));
+    CHECK(OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+3u,BC250_WDDM_NODE_COMPUTE,0));
     w.Recovery[BC250_WDDM_NODE_COMPUTE].ResetActive=1; ccompleted=cmock_seq; ctimer=0;
     WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
     CHECK(reported==BC250_GFX_PENDING_MAX+2u && w.ComputePending.Count==1 && !ctimer);
@@ -457,9 +468,7 @@ int main(void)
     CHECK(reported==BC250_GFX_PENDING_MAX+3u && w.ComputePending.Count==0);
     /* The shared paths (the UMD hold, ResetEngine) reach each node's own answers. */
     ccompleted=cmock_seq; completed=mock_seq;
-    CHECK(WddmRingAdmits(&d,BC250_WDDM_NODE_COMPUTE) && !WddmRingBusy(&d,BC250_WDDM_NODE_COMPUTE));
-    CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+4u,BC250_WDDM_NODE_COMPUTE,0));
-    CHECK(WddmRingBusy(&d,BC250_WDDM_NODE_COMPUTE) && !WddmRingBusy(&d,BC250_WDDM_NODE_3D));
+    CHECK(OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+4u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(WddmRingQueue(&w,BC250_WDDM_NODE_COMPUTE)==&w.ComputePending);
     CHECK(WddmRingQueue(&w,BC250_WDDM_NODE_3D)==&w.GfxPending);
     WddmRingFence(&d,BC250_WDDM_NODE_3D); CHECK(w.ComputePending.Count==1);
@@ -469,7 +478,7 @@ int main(void)
     ctimer=1; timer=1; WddmRingHeadLocked(&w,BC250_WDDM_NODE_COMPUTE);
     CHECK(!ctimer && timer && !w.ComputeHwPending); timer=0;
     /* A busy compute ring completes nothing and is not counted as a refusal. */
-    crefuse=1; CHECK(!WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+5u,BC250_WDDM_NODE_COMPUTE,0));
+    crefuse=1; CHECK(!OnRing(&d,&w,&c,&one_ib,1u,BC250_GFX_PENDING_MAX+5u,BC250_WDDM_NODE_COMPUTE,0));
     CHECK(w.ComputePending.Count==0 && reported==BC250_GFX_PENDING_MAX+4u && w.ComputeHwRefused==0); crefuse=0;
     /* With two nodes the compute fence read touches nothing. */
     w.NodeCount=2; w.ComputePending.Count=1; w.ComputePending.Items[w.ComputePending.Head].Seq=cmock_seq;
@@ -481,12 +490,12 @@ int main(void)
       for(k=0;k<BC250_GFX_SUBMIT_MAX_IBS;k++){ mibs[k].GpuAddress=0x10000ull+k*0x1000ull; mibs[k].SizeBytes=128u+k*4u; }
       memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; compute_timer=&w.ComputeTimer;
       mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
-      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,0u,1,BC250_WDDM_NODE_3D,0));
-      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS+1u,1,BC250_WDDM_NODE_3D,0));
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS,1,BC250_WDDM_NODE_3D,0));
+      CHECK(!OnRing(&d,&w,&c,mibs,0u,1,BC250_WDDM_NODE_3D,0));
+      CHECK(!OnRing(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS+1u,1,BC250_WDDM_NODE_3D,0));
+      CHECK(OnRing(&d,&w,&c,mibs,BC250_GFX_SUBMIT_MAX_IBS,1,BC250_WDDM_NODE_3D,0));
       CHECK(last_num_ibs==BC250_GFX_SUBMIT_MAX_IBS && dispatches==1 && w.GfxPending.Count==1);
-      CHECK(!WddmRingSubmitIbs(&d,&w,&c,mibs,0u,2,BC250_WDDM_NODE_COMPUTE,0));
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,mibs,4u,2,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(!OnRing(&d,&w,&c,mibs,0u,2,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(OnRing(&d,&w,&c,mibs,4u,2,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(clast_num_ibs==4u && cdispatches==1 && w.ComputePending.Count==1);
     }
     /* Wave 7A: head-change-only timer arming avoids redundant KeSetTimer calls while a head is already armed. */
@@ -494,21 +503,21 @@ int main(void)
       memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; w.SubmitBudgetMs=4000; compute_timer=&w.ComputeTimer;
       mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
       timer=ctimer=0; timer_sets=ctimer_sets=0;
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,1,BC250_WDDM_NODE_3D,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,1,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,2,BC250_WDDM_NODE_3D,0));
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,3,BC250_WDDM_NODE_3D,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,2,BC250_WDDM_NODE_3D,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,3,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==1u);
       completed=1; WddmGpuFence(&d);
       CHECK(w.GfxPending.Count==2 && timer && w.SubmitTimerArmed && timer_sets==1u);
       completed=3; WddmGpuFence(&d);
       CHECK(w.GfxPending.Count==0 && !timer && !w.SubmitTimerArmed && timer_sets==1u);
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,4,BC250_WDDM_NODE_3D,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,4,BC250_WDDM_NODE_3D,0));
       CHECK(timer && w.SubmitTimerArmed && timer_sets==2u);
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,10,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,10,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,11,BC250_WDDM_NODE_COMPUTE,0));
-      CHECK(WddmRingSubmitIbs(&d,&w,&c,&one_ib,1u,12,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,11,BC250_WDDM_NODE_COMPUTE,0));
+      CHECK(OnRing(&d,&w,&c,&one_ib,1u,12,BC250_WDDM_NODE_COMPUTE,0));
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==1u);
       WddmComputeDpcRoutine(NULL,&d,NULL,NULL);
       CHECK(ctimer && w.ComputeTimerArmed && ctimer_sets==2u);
@@ -526,6 +535,34 @@ int main(void)
       spin_acquires=0;
       WddmGpuFence(&d);
       CHECK(spin_acquires==0u);
+    }
+    /* The status of the try decides, on both rings: only "busy" waits, and it waits whatever else the ring shows. */
+    { unsigned int node;
+      for(node=BC250_WDDM_NODE_3D;node<=BC250_WDDM_NODE_COMPUTE;node+=BC250_WDDM_NODE_COMPUTE){
+        const BC250_GFX_COMPLETION_QUEUE* queue; unsigned int* done=node?&ccompleted:&completed; const unsigned int* last=node?&cmock_seq:&mock_seq;
+        memset(&w,0,sizeof(w)); w.NodeCount=3; w.SubmitTickMs=250; w.SubmitBudgetMs=4000; compute_timer=&w.ComputeTimer;
+        mock_seq=completed=reported=dispatches=cmock_seq=ccompleted=cdispatches=0; armed=1; refuse=crefuse=0;
+        steps=stalls=waits=complete_on_step=0; the_device=&d; queue=WddmRingQueue(&w,node);
+        /* No clock and no wait on a free ring. */
+        t0=clocks; CHECK(NT_SUCCESS(WddmSubmitHeld(&d,&c,&one_ib,1u,1,node,0,"free")));
+        CHECK(clocks==t0 && steps==0 && w.SubmitHolds==0 && queue->Count==1); *done=*last;
+        /* Nothing in flight, and three tries are refused because another submission holds the VMIDs. */
+        pinned=3;
+        CHECK(NT_SUCCESS(WddmSubmitHeld(&d,&c,&one_ib,1u,2,node,0,"pinned")));
+        CHECK(pinned==0 && steps==3 && stalls==3 && w.SubmitHolds==1 && *last==2); *done=*last;
+        /* The adapter stops and the ring closes: each has its own status, and none of them waits. */
+        i=steps; w.Stopping=1;
+        CHECK(WddmSubmitHeld(&d,&c,&one_ib,1u,3,node,0,"stopping")==STATUS_DEVICE_NOT_READY); w.Stopping=0;
+        w.WatchdogFaulted[node]=1;
+        CHECK(WddmSubmitHeld(&d,&c,&one_ib,1u,3,node,0,"faulted")==STATUS_DEVICE_NOT_READY); w.WatchdogFaulted[node]=0;
+        armed=0; CHECK(WddmSubmitHeld(&d,&c,&one_ib,1u,3,node,0,"closed")==STATUS_DEVICE_HARDWARE_ERROR); armed=1;
+        CHECK(WddmSubmitHeld(&d,&c,&one_ib,0u,3,node,0,"empty")==STATUS_INVALID_PARAMETER);
+        CHECK(steps==i);
+        /* The ring closes while a submission waits: the next try ends the wait. */
+        refuse=crefuse=1; close_on_step=steps+4;
+        CHECK(WddmSubmitHeld(&d,&c,&one_ib,1u,4,node,0,"closing")==STATUS_DEVICE_HARDWARE_ERROR);
+        CHECK(steps==close_on_step); close_on_step=0; armed=1; refuse=crefuse=0;
+      }
     }
     printf("GFX WDDM actual submit/completion/watchdog: %u checks, %u failures\n",checks,bad);
     return bad ? 1:0;

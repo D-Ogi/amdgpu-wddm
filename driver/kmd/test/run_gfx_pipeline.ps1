@@ -14,10 +14,12 @@ if($KmdOnly){$MesaSource=''}
 if($LASTEXITCODE -ne 0){throw 'extraction failed'}
 if($IdleOnlyPresent){
     $actual=Get-Content "$Out\gfx_pipeline_actual.inc" -Raw
-    $marker='static BOOLEAN WddmSubmitHeldHardware('
+    $marker='static NTSTATUS WddmSubmitHeld('
     $at=$actual.IndexOf($marker)
-    if($at -lt 0){throw 'Present admission extraction missing'}
-    $actual=$actual.Substring(0,$at)+$actual.Substring($at).Replace('(GfxSubmitReady(Device) || GfxSubmitBusy(Device))','GfxSubmitReady(Device)')
+    if($at -lt 0){throw 'held submission extraction missing'}
+    $try='= WddmRingSubmitIbs(Device,'
+    if(($actual.Substring($at) -split [regex]::Escape($try)).Count -ne 3){throw 'the two tries of the held submission moved'}
+    $actual=$actual.Substring(0,$at)+$actual.Substring($at).Replace($try,'= completed!=mock_seq ? STATUS_DEVICE_BUSY : WddmRingSubmitIbs(Device,')
     [IO.File]::WriteAllText("$Out\gfx_pipeline_actual.inc",$actual)
 }
 if($SerializeGather){
@@ -72,16 +74,16 @@ if(!$KmdOnly){
     if($LASTEXITCODE -ne 0){throw 'gather test build failed'}
 }
 # Every program runs bounded and windowless and counts only with its summary line and the exit code 0 or 1 that goes
-# with it (host_native.ps1). Each control pins its CHECK failures as (ring test, pipeline test): EqualityFence @(2,53) is
-# 2 failures of the ring test and 53 of the pipeline test. A crash, a deadline, a build error or another count is an
+# with it (host_native.ps1). Each control pins its CHECK failures as (ring test, pipeline test): EqualityFence @(2,132) is
+# 2 failures of the ring test and 132 of the pipeline test. A crash, a deadline, a build error or another count is an
 # invalid control and fails the gate. Every run, positive or control, must also complete at least the checks of the
 # positive run (MinChecks), so that a program that stops early is not a result. SerializeGather pins no count: it needs
 # a Mesa tree (not -KmdOnly) and a failure of the gather test alone, with the ring and pipeline tests clean.
 . "$PSScriptRoot\host_native.ps1"
-$controls=[ordered]@{WithoutCapacity=@(3,0);WithoutBoundaryPad=@(15,0);WithoutPadCapacity=@(4,0);EqualityFence=@(2,133);IdleOnlyPresent=@(0,146);SerializeGather=@(0,0)}
-# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10066, pipeline 3888. A control
-# may run more (a failing wait loops longer: EqualityFence 5443, IdleOnlyPresent 130998 pipeline checks), never fewer.
-$minChecks=@{Ring=10066;Pipeline=3888}
+$controls=[ordered]@{WithoutCapacity=@(3,0);WithoutBoundaryPad=@(15,0);WithoutPadCapacity=@(4,0);EqualityFence=@(2,132);IdleOnlyPresent=@(0,146);SerializeGather=@(0,0)}
+# The checks of the positive run (with BC250_GFX_PENDING_MAX=32 and node 2 cases): ring 10070, pipeline 4114. A control
+# may run more (a failing wait loops longer: EqualityFence 209109, IdleOnlyPresent 132318 pipeline checks), never fewer.
+$minChecks=@{Ring=10070;Pipeline=4114}
 $chosen=@($controls.Keys | Where-Object { $PSBoundParameters.ContainsKey($_) })
 if($chosen.Count -gt 1){throw "one negative control at a time: $($chosen -join ', ')"}
 $ring=Invoke-HostTest "$Out\ring_test.exe" "$Out\ring_test.log" '^GFX ring capacity/fence order: (?<checks>\d+) checks, (?<failures>\d+) failures$'

@@ -1585,8 +1585,6 @@ BOOLEAN GfxReopenAfterAbort(_Inout_ BC250_DEVICE* Device);
 // compute ring 1 and fence slot 11, with the same IRQL and lock rules:
 //   GfxSubmitComputeIbs         GfxSubmitIbs with the VMID always chosen by the pool and the flush always on the ring.
 //   GfxComputeFenceArrived      GfxFenceArrived. The DPM busy share ends only when both rings are idle.
-//   GfxComputeReady/Busy        GfxSubmitReady/Busy. Busy also counts a gfx job, because a compute submission that
-//                               the VMID pool refused can wait for a gfx retirement (and GfxSubmitBusy the reverse).
 //   GfxComputeClose             GfxSubmitClose, without a StartHealth fault: node 2 does not witness the start.
 //   GfxComputeSoftRecover       GfxSoftRecover on the compute ring's newest sequence.
 //   GfxComputeReopenAfterAbort  GfxReopenAfterAbort for node 2.
@@ -1597,8 +1595,6 @@ NTSTATUS GfxSubmitComputeIbs(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysica
                              _In_opt_ const BC250_GFX_SUBMIT_IDENTITY* Identity, _Out_ ULONG* Seq,
                              _Out_opt_ ULONG* VmidUsed);
 BOOLEAN GfxComputeFenceArrived(_Inout_ BC250_DEVICE* Device, ULONG Seq);
-BOOLEAN GfxComputeReady(_In_ const BC250_DEVICE* Device);
-BOOLEAN GfxComputeBusy(_In_ const BC250_DEVICE* Device);
 void GfxComputeClose(_Inout_ BC250_DEVICE* Device);
 ULONG GfxComputeSoftRecover(_Inout_ BC250_DEVICE* Device, ULONG Vmid, _Out_ ULONG* Seq, _Out_ ULONG* Kills,
                             _Out_ ULONG* Micros);// Stage 2 of the hang recovery (docs/design/queue-reset.md): after a stage-1 kill loop that did not drain, reset

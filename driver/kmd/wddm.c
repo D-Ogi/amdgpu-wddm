@@ -2651,19 +2651,21 @@ static void WddmSubmitDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_opt
     ProgressExit(ProgressSiteSubmitWatchdogDpc, 0);
 }
 
-// PASSIVE_LEVEL (SubmitCommandVirtual). TRUE = the packet(s) are on the ring and completion will come by itself.
-static BOOLEAN WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                     _In_ const BC250_WDDM_OBJECT* Context,
-                                     _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
-                                     UINT FenceId, UINT Node, ULONGLONG HipId)
+// PASSIVE_LEVEL (SubmitCommandVirtual). The answers of gfx.c's submit functions, and the same for the queue here:
+//   STATUS_SUCCESS       the job is on the ring and its completion comes by itself.
+//   STATUS_DEVICE_BUSY   work in flight holds the ring, the VMIDs or the completion queue: a later try can succeed.
+//   any other status     the ring is closed or the job is wrong: a later try does not help.
+static NTSTATUS WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                      _In_ const BC250_WDDM_OBJECT* Context,
+                                      _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                                      UINT FenceId, UINT Node, ULONGLONG HipId)
 {
     ULONG seq = 0, vmid = 0;
     NTSTATUS status;
     KIRQL irql;
     BC250_GFX_COMPLETION job;
     BC250_GFX_SUBMIT_IDENTITY identity;
-    BOOLEAN allowed;
-    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return FALSE;
+    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
     // KMD193: values only, copied once here, so that the ring, the journal and the pending queue all name the
     // same context without gfx.c ever holding a pointer to a WDDM object.
     identity.Context = (ULONGLONG)(ULONG_PTR)Context;
@@ -2676,11 +2678,11 @@ static BOOLEAN WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250
     ExAcquireFastMutex(&Wddm->GfxSubmitMutex);
     WddmGpuFence(Device);
     KeAcquireSpinLock(&Wddm->Lock, &irql);
-    allowed = !Wddm->Stopping && !Wddm->WatchdogFaulted[Node] &&
-              Wddm->GfxPending.Count < BC250_GFX_PENDING_MAX;
+    if (Wddm->Stopping || Wddm->WatchdogFaulted[Node]) status = STATUS_DEVICE_NOT_READY;
+    else status = Wddm->GfxPending.Count < BC250_GFX_PENDING_MAX ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
     job.Epoch = 0; //151 baseline has adapter-lifetime ownership, no recovery ledger
     KeReleaseSpinLock(&Wddm->Lock, irql);
-    if (!allowed) { ExReleaseFastMutex(&Wddm->GfxSubmitMutex); return FALSE; }
+    if (!NT_SUCCESS(status)) { ExReleaseFastMutex(&Wddm->GfxSubmitMutex); return status; }
     status = GfxSubmitIbs(Device, BC250_VMID_AUTO, Context->RootPhysical, Ibs, NumIbs, &identity, &seq, &vmid);
     if (!NT_SUCCESS(status))
     {
@@ -2688,7 +2690,7 @@ static BOOLEAN WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250
         if (status != STATUS_DEVICE_BUSY && InterlockedIncrement(&Wddm->HwRefused) <= BC250_WDDM_LOG_CALLS)
             GuardLog("wddm: ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
                      FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
-        return FALSE;
+        return status;
     }
     job.Seq = seq;
     job.Fence = job.ReportFence = FenceId;
@@ -2719,25 +2721,16 @@ static BOOLEAN WddmSubmitHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250
         GuardLog("wddm: fence %u on gfx ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFence(Device);
-    return TRUE;
-}
-
-static BOOLEAN WddmSubmitHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_OBJECT* Context,
-                                  ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node, ULONGLONG HipId)
-{
-    BC250_GFX_IB_DESC ib;
-    ib.GpuAddress = GpuVa;
-    ib.SizeBytes = Bytes;
-    return WddmSubmitHardwareIbs(Device, Wddm, Context, &ib, 1u, FenceId, Node, HipId);
+    return STATUS_SUCCESS;
 }
 
 // ---- KMD196: the held submission ------------------------------------------------------------------------------
 //
 // gfx.c SubmitIbsLocked never changes the root of a VMID whose job has not retired. With EnableVmidPool 0 every job
 // runs at VMID 1, so a submission that arrives while another process's job is on the ring is refused and has to
-// wait for that job's fence; with the pool (KMD214) it is refused only when no VMID of the pool is free. Both
-// waiters below - the UMD one and the GPU Present one - use this state and these two calls, so there is one
-// definition of what "held" means, one deadline and one set of counters.
+// wait for that job's fence; with the pool (KMD214) it is refused only when no VMID of the pool is free. Every
+// submission waits in WddmSubmitHeld, so there is one definition of what "held" means, one deadline and one set of
+// counters.
 //
 // The wait has two phases, and the order is what the measurement of sessions 313/314 dictates (both aligned to
 // the microsecond against dxgkrnl ETW):
@@ -2759,8 +2752,8 @@ static BOOLEAN WddmSubmitHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WD
 // interrupt still ends the wait. A bare KeDelayExecutionThread appears nowhere in either phase.
 //
 // The spin runs at APC_LEVEL or below, never at DISPATCH_LEVEL, so the fence DPC that ends it can preempt this
-// thread on the same core; and every spin step calls WddmGpuFence through the caller's loop, which reads the
-// fence page directly, so the spin does not actually depend on that DPC being scheduled at all.
+// thread on the same core; and every try reads the fence page directly, so the spin does not actually depend on
+// that DPC being scheduled at all.
 #define BC250_WDDM_HOLD_SPIN_US 500     // phase 1 budget: the blocking job has ~130 us left at the refusal
 #define BC250_WDDM_HOLD_SPIN_STEP_US 20 // one stall between retries; 25 retries fill the budget
 #define BC250_WDDM_HOLD_WAIT_MS 1       // phase 2 fallback only; the event normally wakes it first
@@ -2807,19 +2800,19 @@ static ULONG WddmHoldElapsedUs(_In_ const BC250_WDDM_HOLD* Hold)
     return (ULONG)((ULONGLONG)ticks * 1000000ull / (ULONGLONG)Hold->Frequency.QuadPart);
 }
 
-// Before the first condition test, so that a retirement between that test and the first wait is not lost.
-static void WddmHoldBegin(_Inout_ BC250_DEVICE* Device, _Out_ BC250_WDDM_HOLD* Hold)
+// Generation: Device->GfxRetireGeneration as of before the refused try.
+static void WddmHoldBegin(_Out_ BC250_WDDM_HOLD* Hold, LONG Generation)
 {
     Hold->Deadline = KeQueryInterruptTime() + 10000ull * BC250_WDDM_HOLD_DEADLINE_MS;
     Hold->Start = KeQueryPerformanceCounter(&Hold->Frequency);
-    Hold->Generation = InterlockedCompareExchange(&Device->GfxRetireGeneration, 0, 0);
+    Hold->Generation = Generation;
     Hold->Spins = 0;
     Hold->EventWakes = 0;
     Hold->TimeoutWakes = 0;
 }
 
-// TRUE: something may have changed, test the submit condition again. FALSE: the deadline passed, the adapter is
-// stopping, or this thread may not wait - the caller makes its terminal attempt and gives up.
+// TRUE: something may have changed, try again. FALSE: the deadline passed, the adapter is stopping, or this thread
+// may not wait - the caller makes its last try and gives up.
 //
 // Phase 2's shape: clear, then re-read the generation, then wait. A retirement after the caller's test has
 // already bumped the generation, so this returns at once rather than waiting for a fence that has arrived; and
@@ -2832,11 +2825,11 @@ static BOOLEAN WddmHoldWait(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_WDDM* W
     LONG generation;
     NTSTATUS status;
 
-    // A wait with a timeout needs APC_LEVEL or below, which both call sites already check before they get here;
+    // A wait with a timeout needs APC_LEVEL or below, which the DDIs already check before they get here;
     // this is the bound restated where the waiting happens, not a new policy. It governs the spin as well: a
     // spin at DISPATCH_LEVEL could outlast the DPC that would end it.
     if (KeGetCurrentIrql() > APC_LEVEL) return FALSE;
-    // Teardown: once Stopping is set WddmSubmitHardware refuses every submission anyway, so waiting out the
+    // Teardown: once Stopping is set the ring submits refuse every submission anyway, so waiting out the
     // remaining deadline would only delay the stop. WddmStop signals the event after setting it, so this is
     // observed on the first wake and not on a timeout.
     if (Wddm != NULL && WddmStopping(Wddm)) return FALSE;
@@ -2901,38 +2894,6 @@ static void WddmHoldReport(_In_opt_ BC250_WDDM* Wddm, _In_ const BC250_WDDM_HOLD
     // distribution is the whole point of the comparison the summary counters only total up.
     GuardLog("wddm: %s submit fence %u held %lu us (%lu spins, %lu event, %lu timeout)",
              What, FenceId, held, Hold->Spins, Hold->EventWakes, Hold->TimeoutWakes);
-}
-
-// BGP1 may arrive in a burst when CDD stops pacing to vblank (M659).
-// Idle is not a submission prerequisite: the lower layer admits same-root jobs
-// and reports temporary ring/root-switch pressure. Match the UMD ready-or-busy
-// policy, with a wall-clock deadline and no completion synthesized on failure.
-// The driver-built DMA buffers of stage C (GDI hardware acceleration) take the same path: a RenderGdi buffer
-// arrives while DWM's job is still on the ring, and an idle-only test refused it and closed node 0 until the
-// next TDR. What names the caller in the held-submission line.
-static BOOLEAN WddmSubmitHeldHardware(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-    _In_ const BC250_WDDM_OBJECT* Context, ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node,
-    _In_z_ const char* What)
-{
-    BC250_WDDM_HOLD hold;
-
-    WddmHoldBegin(Device, &hold);
-    for (;;) {
-        if ((GfxSubmitReady(Device) || GfxSubmitBusy(Device)) &&
-            WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0)) {
-            WddmHoldReport(Wddm, &hold, FenceId, What);
-            return TRUE;
-        }
-        // Refresh retirement before the terminal retry: a completion can race
-        // the separate ready/busy observations or release the last queue slot.
-        WddmGpuFence(Device);
-        if (!GfxSubmitBusy(Device) || !WddmHoldWait(Device, Wddm, &hold)) {
-            BOOLEAN submitted = (GfxSubmitReady(Device) || GfxSubmitBusy(Device)) &&
-                WddmSubmitHardware(Device, Wddm, Context, GpuVa, Bytes, FenceId, Node, 0);
-            WddmHoldReport(Wddm, &hold, FenceId, What);
-            return submitted;
-        }
-    }
 }
 
 // ---- WDDM node 2: the compute ring's channel (docs/design/compute-node.md) ------------------------------------
@@ -3047,20 +3008,19 @@ static void WddmComputeDpcRoutine(_In_ KDPC* Dpc, _In_opt_ PVOID Context, _In_op
     KeReleaseSpinLock(&wddm->Lock, irql);
 }
 
-// WddmSubmitHardwareIbs for node 2. PASSIVE_LEVEL (SubmitCommandVirtual). TRUE = the job is on the compute ring.
-static BOOLEAN WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                            _In_ const BC250_WDDM_OBJECT* Context,
-                                            _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
-                                            UINT FenceId, UINT Node, ULONGLONG HipId)
+// WddmSubmitHardwareIbs for node 2, with the same answers. PASSIVE_LEVEL (SubmitCommandVirtual).
+static NTSTATUS WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                             _In_ const BC250_WDDM_OBJECT* Context,
+                                             _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs,
+                                             UINT FenceId, UINT Node, ULONGLONG HipId)
 {
     ULONG seq = 0, vmid = 0;
     NTSTATUS status;
     KIRQL irql;
     BC250_GFX_COMPLETION job;
     BC250_GFX_SUBMIT_IDENTITY identity;
-    BOOLEAN allowed;
 
-    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return FALSE;
+    if (Ibs == NULL || NumIbs == 0 || NumIbs > BC250_GFX_SUBMIT_MAX_IBS) return STATUS_INVALID_PARAMETER;
     identity.Context = (ULONGLONG)(ULONG_PTR)Context;
     identity.ContextSerial = Context->Serial;
     identity.ProcessId = Context->CreatorProcessId;
@@ -3071,10 +3031,10 @@ static BOOLEAN WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout
     ExAcquireFastMutex(&Wddm->ComputeSubmitMutex);
     WddmGpuFenceCompute(Device);
     KeAcquireSpinLock(&Wddm->Lock, &irql);
-    allowed = !Wddm->Stopping && !Wddm->WatchdogFaulted[Node] &&
-              Wddm->ComputePending.Count < BC250_GFX_PENDING_MAX;
+    if (Wddm->Stopping || Wddm->WatchdogFaulted[Node]) status = STATUS_DEVICE_NOT_READY;
+    else status = Wddm->ComputePending.Count < BC250_GFX_PENDING_MAX ? STATUS_SUCCESS : STATUS_DEVICE_BUSY;
     KeReleaseSpinLock(&Wddm->Lock, irql);
-    if (!allowed) { ExReleaseFastMutex(&Wddm->ComputeSubmitMutex); return FALSE; }
+    if (!NT_SUCCESS(status)) { ExReleaseFastMutex(&Wddm->ComputeSubmitMutex); return status; }
     status = GfxSubmitComputeIbs(Device, Context->RootPhysical, Ibs, NumIbs, &identity, &seq, &vmid);
     if (!NT_SUCCESS(status))
     {
@@ -3082,7 +3042,7 @@ static BOOLEAN WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout
         if (status != STATUS_DEVICE_BUSY && InterlockedIncrement(&Wddm->ComputeHwRefused) <= BC250_WDDM_LOG_CALLS)
             GuardLog("wddm: compute ring refused 0x%08X (fence %u, va 0x%llX, %u bytes, %u ibs): NOT completed", status,
                      FenceId, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
-        return FALSE;
+        return status;
     }
     RtlZeroMemory(&job, sizeof(job));
     job.Seq = seq;
@@ -3109,36 +3069,64 @@ static BOOLEAN WddmSubmitComputeHardwareIbs(_Inout_ BC250_DEVICE* Device, _Inout
         GuardLog("wddm: fence %u on compute ring: seq %u, vmid %u, root 0x%llX, va 0x%llX, %u B (%u ibs)",
                  FenceId, seq, vmid, Context->RootPhysical, Ibs[0].GpuAddress, Ibs[0].SizeBytes, NumIbs);
     WddmGpuFenceCompute(Device);
-    return TRUE;
+    return STATUS_SUCCESS;
 }
 
 // The ring channel of a node that runs IBs: node 0 (gfx) or node 2 (compute). Used where the two paths are
 // otherwise one: the UMD submit with its hold, and ResetEngine.
-static BOOLEAN WddmRingAdmits(_In_ const BC250_DEVICE* Device, UINT Node)
-{
-    if (Node == BC250_WDDM_NODE_COMPUTE) return GfxComputeReady(Device) || GfxComputeBusy(Device);
-    return GfxSubmitReady(Device) || GfxSubmitBusy(Device);
-}
-
-static BOOLEAN WddmRingBusy(_In_ const BC250_DEVICE* Device, UINT Node)
-{
-    return Node == BC250_WDDM_NODE_COMPUTE ? GfxComputeBusy(Device) : GfxSubmitBusy(Device);
-}
-
 static void WddmRingFence(_Inout_ BC250_DEVICE* Device, UINT Node)
 {
     if (Node == BC250_WDDM_NODE_COMPUTE) WddmGpuFenceCompute(Device);
     else WddmGpuFence(Device);
 }
 
-static BOOLEAN WddmRingSubmitIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                                 _In_ const BC250_WDDM_OBJECT* Context,
-                                 _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs, UINT FenceId,
-                                 UINT Node, ULONGLONG HipId)
+static NTSTATUS WddmRingSubmitIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
+                                  _In_ const BC250_WDDM_OBJECT* Context,
+                                  _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs, UINT FenceId,
+                                  UINT Node, ULONGLONG HipId)
 {
     if (Node == BC250_WDDM_NODE_COMPUTE)
         return WddmSubmitComputeHardwareIbs(Device, Wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
     return WddmSubmitHardwareIbs(Device, Wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
+}
+
+// Submits, and waits out pressure up to the hold's deadline. APC_LEVEL or below. What names the caller in the
+// held-submission line. Only STATUS_DEVICE_BUSY waits: the status is the answer of the try itself. A separate
+// question about the ring can be out of date before the answer is used, and then a good command is refused and stays
+// outstanding until the OS resets the engine.
+// Each try reads the fence first, so a completion whose interrupt is lost still frees its slot.
+static NTSTATUS WddmSubmitHeld(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WDDM_OBJECT* Context,
+                               _In_reads_(NumIbs) const BC250_GFX_IB_DESC* Ibs, ULONG NumIbs, UINT FenceId,
+                               UINT Node, ULONGLONG HipId, _In_z_ const char* What)
+{
+    // Before the first try, so that a retirement between that try and the first wait is not lost.
+    const LONG generation = ReadAcquire(&Device->GfxRetireGeneration);
+    BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
+    BC250_WDDM_HOLD hold;
+    BOOLEAN again;
+    NTSTATUS status = WddmRingSubmitIbs(Device, wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
+
+    if (status != STATUS_DEVICE_BUSY) return status;    // no clock is read for a submission that does not wait
+    WddmHoldBegin(&hold, generation);
+    do
+    {
+        again = WddmHoldWait(Device, wddm, &hold);
+        status = WddmRingSubmitIbs(Device, wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
+    } while (status == STATUS_DEVICE_BUSY && again);
+    WddmHoldReport(wddm, &hold, FenceId, What);
+    return status;
+}
+
+// The DMA buffers that the driver builds, one IB each. BGP1 may arrive in a burst when CDD stops pacing to vblank
+// (M659), and a RenderGdi buffer arrives while DWM's job is still on the ring: an idle ring is no condition.
+static BOOLEAN WddmSubmitHeldHardware(_Inout_ BC250_DEVICE* Device, _In_ const BC250_WDDM_OBJECT* Context,
+                                      ULONGLONG GpuVa, ULONG Bytes, UINT FenceId, UINT Node, _In_z_ const char* What)
+{
+    BC250_GFX_IB_DESC ib;
+
+    ib.GpuAddress = GpuVa;
+    ib.SizeBytes = Bytes;
+    return NT_SUCCESS(WddmSubmitHeld(Device, Context, &ib, 1u, FenceId, Node, 0, What));
 }
 
 // Caller owns Lock.
@@ -9649,10 +9637,10 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
     unsigned bufLen = Submit->DmaBufferPrivateDataSize;
     const void* bytes = Submit->pDmaBufferPrivateData;
     int st = UMD_BLOB_TOO_SMALL;
-    const char* why = "unknown";
-    unsigned nIbs = 0, i;
+    const char* why;
+    unsigned i;
     ULONGLONG hipId = 0;
-    NTSTATUS journalStatus;
+    NTSTATUS journalStatus, status = STATUS_INVALID_DEVICE_STATE;
     BOOLEAN ringNode;
 
     C_ASSERT(UMD_BLOB_SUBMIT_MAX_IBS == BC250_GFX_SUBMIT_MAX_IBS);
@@ -9736,76 +9724,30 @@ static NTSTATUS WddmSubmitUmdImpl(_Inout_ BC250_DEVICE* Device, _In_opt_ BC250_W
     // The 64 KB ring holds 64 aligned 256-dw slots (driver/shim/bc250_ring.c, bc250_ring_has_space) and the completion
     // queue BC250_GFX_PENDING_MAX. A UMD submit that arrives while either one is full - behind presents,
     // or with dxgkrnl pipelining packets - must not be retired here: dxgkrnl
-    // would signal the monitored fence for an IB the GPU never fetched. This DDI is PASSIVE_LEVEL,
-    // so wait the same bound the watchdog uses, on the retirement event, and try again. Anything else
-    // (gate closed, ring abandoned, a bad blob) does not get that wait.
-    if (st == UMD_BLOB_OK && ib.num_ibs >= 1 && ringNode && Context->RootPhysical != 0 &&
-        Wddm != NULL && KeGetCurrentIrql() == PASSIVE_LEVEL)
+    // would signal the monitored fence for an IB the GPU never fetched. This DDI is PASSIVE_LEVEL, so it waits.
+    if (Context->RootPhysical == 0) why = "no root";
+    else if (Wddm == NULL) why = "no adapter";
+    else if (KeGetCurrentIrql() != PASSIVE_LEVEL) why = "irql";
+    else
     {
-        BC250_WDDM_HOLD hold;
-
         // These CPU mappings and DRAM reads diagnose packet contents; they do not
         // validate or synchronize submission. Keep them optional for performance runs.
         if (Wddm->TraceUmdProbes)
             WddmTraceUmdSubmitProbe(Wddm, Context->RootPhysical, ib.ib_va, ib.ib_bytes);
 
-        // Wave 8C: fast-path first submit attempt avoids WddmHoldBegin (QPC + InterruptTime +
-        // InterlockedCompareExchange) on the uncontended path. On refusal, WddmHoldBegin runs
-        // before the retry loop's condition test, preserving the lost-wakeup ordering of line 2612.
-        if (WddmRingAdmits(Device, Node) &&
-            WddmRingSubmitIbs(Device, Wddm, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId))
+        status = WddmSubmitHeld(Device, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId, "umd");
+        if (NT_SUCCESS(status))
         {
             if (InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128)
                 GuardLog("wddm: umd submit fence %u ib 0x%llX %lu bytes (%u ibs)", Submit->SubmissionFenceId,
                          ib.ib_va, ib.ib_bytes, ib.num_ibs);
             return STATUS_SUCCESS;
         }
-
-        WddmHoldBegin(Device, &hold);
-        for (;;)
-        {
-            if (WddmRingAdmits(Device, Node) &&
-                WddmRingSubmitIbs(Device, Wddm, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId))
-            {
-                WddmHoldReport(Wddm, &hold, Submit->SubmissionFenceId, "umd");
-                if (InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128)
-                    GuardLog("wddm: umd submit fence %u ib 0x%llX %lu bytes (%u ibs)", Submit->SubmissionFenceId,
-                             ib.ib_va, ib.ib_bytes, ib.num_ibs);
-                return STATUS_SUCCESS;
-            }
-            // Refresh retirement before the terminal retry, the same reason WddmSubmitHeldHardware does it:
-            // a completion can race the separate ready/busy observations or release the last queue slot.
-            WddmRingFence(Device, Node);
-            // Not busy: either the ring will not take an IB, or the one it held finished between
-            // the ready check and this one. Try once more in the second case, and do not spin in
-            // the first. A timeout is the same refusal the watchdog already makes.
-            if (!WddmRingBusy(Device, Node) || !WddmHoldWait(Device, Wddm, &hold))
-            {
-                if (WddmRingAdmits(Device, Node) &&
-                    WddmRingSubmitIbs(Device, Wddm, Context, submitIbs, ib.num_ibs, Submit->SubmissionFenceId, Node, hipId))
-                {
-                    WddmHoldReport(Wddm, &hold, Submit->SubmissionFenceId, "umd");
-                    if (InterlockedIncrement(&Wddm->UmdSubmitHw) <= 128)
-                        GuardLog("wddm: umd submit fence %u ib 0x%llX %lu bytes (%u ibs)", Submit->SubmissionFenceId,
-                                 ib.ib_va, ib.ib_bytes, ib.num_ibs);
-                    return STATUS_SUCCESS;
-                }
-                break;
-            }
-        }
-        WddmHoldReport(Wddm, &hold, Submit->SubmissionFenceId, "umd");
+        why = "ring refused";
     }
-    nIbs = ib.num_ibs;
-    if (st != UMD_BLOB_OK) why = UmdBlobStatusText(st);
-    else if (!ringNode) why = "not an IB node";
-    else if (!UmdBlobIpRunsOnNode(ib.ip_type, Node)) why = "ip not of this node";
-    else if (Context->RootPhysical == 0) why = "no root";
-    else if (KeGetCurrentIrql() > APC_LEVEL) why = "irql";
-    else if (!WddmRingAdmits(Device, Node)) why = "ring not ready";
-    else why = "ring refused";
     if (Wddm != NULL && InterlockedIncrement(&Wddm->UmdSubmitSoft) <= 128)
-        GuardLog("wddm: umd submit fence %u not run: %s (%u ibs, private %u/%u, first 0x%08lX)",
-                 Submit->SubmissionFenceId, why, nIbs, umdLen, bufLen, UmdBlobFirstWord(bytes, umdLen));
+        GuardLog("wddm: umd submit fence %u not run: %s 0x%08X (%u ibs, private %u/%u, first 0x%08lX)",
+                 Submit->SubmissionFenceId, why, status, ib.num_ibs, umdLen, bufLen, UmdBlobFirstWord(bytes, umdLen));
     WddmFailSubmission(Device, Submit->SubmissionFenceId, Node);
     HipJournalFailed(hipId, STATUS_DEVICE_NOT_READY);
     return STATUS_SUCCESS;
@@ -10055,7 +9997,7 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
             }
             return STATUS_INVALID_PARAMETER;
         }
-        if (WddmSubmitHeldHardware(device,wddm,context,
+        if (WddmSubmitHeldHardware(device,context,
                 pSubmitCommand->DmaBufferVirtualAddress,pSubmitCommand->DmaBufferSize,
                 pSubmitCommand->SubmissionFenceId,node,"present")) {
             if (InterlockedIncrement64(&wddm->GpuPresentSubmits)<=16)
@@ -10134,12 +10076,12 @@ static NTSTATUS Bc250WddmSubmitCommandVirtualImpl(_In_ const HANDLE hAdapter,
     // A refused nonempty command remains outstanding for recovery; only empty work completes in software.
     // node == BC250_WDDM_NODE_3D: this hardware path is GfxSubmitIbs's, the gfx ring at a VMID gfx.c chooses, and it stays
     // node 0's alone - node 1 has its own arm above, its own ring (SDMA0, no VMID) and its own failure counters.
-    // Ready or busy, through the held submission, as a Present: the ring may hold another job (DWM's composition
-    // or an earlier GDI buffer) when this packet arrives, and that is pressure to wait out, not a refusal.
+    // Through the held submission, as a Present: the ring may hold another job (DWM's composition or an earlier GDI
+    // buffer) when this packet arrives, and that is pressure to wait out, not a refusal.
     if (node == BC250_WDDM_NODE_3D && pSubmitCommand->DmaBufferSize != 0 && context != NULL && context->RootPhysical != 0 &&
         device->Wddm != NULL && device->Profile != NULL &&
         Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile) && KeGetCurrentIrql() <= APC_LEVEL &&
-        WddmSubmitHeldHardware(device, (BC250_WDDM*)device->Wddm, context,
+        WddmSubmitHeldHardware(device, context,
                                (ULONGLONG)pSubmitCommand->DmaBufferVirtualAddress, pSubmitCommand->DmaBufferSize,
                                pSubmitCommand->SubmissionFenceId, node, "kernel"))
         return STATUS_SUCCESS;
