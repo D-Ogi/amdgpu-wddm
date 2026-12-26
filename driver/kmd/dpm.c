@@ -1005,7 +1005,13 @@ static void DpmGiveUp(BC250_DEVICE* Device, BC250_DPM_STATE* S, DPM_TICK* T)
     InterlockedExchange(&Device->Smu.WideUv, 0);
     InterlockedExchange(&S->PowerCapActiveW, 0);
     InterlockedExchange(&Device->Smu.GovernorActive, 0);
+    // A confirmed start at the floor has no mark on the disk, so one goes there first: when the 0 cannot be written, the
+    // next start finds the mark and falls back by itself. This start owns no mark any more (DpmConfirm,
+    // DpmSessionEndClean), because the ones that PersistFallback leaves are for that next start.
+    (void)StoreLogged(DPM_SETTING_PENDING, S->Decision.encoded);
     PersistFallback(BC250_DPM_REASON_SMU_ERROR);
+    S->Pending = FALSE;
+    S->Session.marked = 0;
     GuardLog("dpm: GAVE UP after %lu failed transitions in a row; DpmMode = 0 written, clock left at %lu MHz",
              (ULONG)BC250_DPM_ERROR_LIMIT, bc250_dpm_level_mhz(S->Gov.level));
 }
@@ -2290,11 +2296,13 @@ void DpmComputeContextAdd(BC250_DEVICE* Device, LONG Delta)
 
 // Clears this start's pending mark. PASSIVE_LEVEL. Pending goes first, Confirmed second: a crash in
 // between costs a reconfirmation, never a false DPM. Nothing to do is success.
+// Under TickLock too: DpmGiveUp writes the same mark on the governor's thread, and that one is not to be cleared.
 NTSTATUS DpmConfirm(BC250_DEVICE* Device, _In_z_ const char* Why)
 {
     BC250_DPM_STATE* s = &Device->Dpm;
     NTSTATUS status = STATUS_SUCCESS;
     DpmLock(s);
+    KeWaitForSingleObject(&s->TickLock, Executive, KernelMode, FALSE, NULL);
     if (s->Decision.mode == BC250_DPM_MODE_DPM && s->Pending) {
         status = GuardDeleteSetting(DPM_SETTING_PENDING);
         if (NT_SUCCESS(status)) {
@@ -2304,6 +2312,7 @@ NTSTATUS DpmConfirm(BC250_DEVICE* Device, _In_z_ const char* Why)
         }
         GuardLog("dpm: request 0x%08X confirmed by %s: 0x%08X", s->Decision.encoded, Why, status);
     }
+    KeReleaseMutex(&s->TickLock, FALSE);
     // The stored curve of this start, the same two steps in the same order (0.7.210). Its own failure costs the
     // curve at the next start and never this confirmation, so the result is logged and not returned.
     if (Bc250DpmCurveClearOnConfirm(s->CurvePending, 1, 0, 0u, 0u)) {

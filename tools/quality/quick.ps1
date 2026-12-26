@@ -1220,28 +1220,30 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
 @{n='dpm-curve-mark-sum-seal';s='driver\kmd\test\run_dpm_curve_mark.ps1';a=@('-Root',$Workspace,'-SumSeal');Fails=$true}
   # A fallback whose safe mode does not reach the disk keeps the mark, so the next start does not try the mode again.
   @{n='guard-fallback';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace)}
-  @{n='guard-fallback-mark-always-removed';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace,'-MarkAlwaysRemoved');Fails=$true}
+  @{n='guard-fallback-mark-always-removed';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace,'-Mutation','mark-always-removed');Fails=$true}
+  @{n='guard-fallback-no-mark-first';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace,'-Mutation','no-mark-first');Fails=$true}
+  @{n='guard-fallback-marks-still-owned';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace,'-Mutation','marks-still-owned');Fails=$true}
   # A store of the curve or of the CPU settings that stops in the middle never gives the next start a mix of two sets.
   @{n='dpm-curve-store';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace)}
   @{n='dpm-curve-store-no-mark';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','no-mark');Fails=$true}
   @{n='dpm-curve-store-errors-ignored';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','errors-ignored');Fails=$true}
   @{n='dpm-curve-store-mark-blessed';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','mark-blessed');Fails=$true}
-  @{n='cpu-store-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-unmarked');Fails=$true}
-  @{n='cpu-store-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-errors-ignored');Fails=$true}
   @{n='dpm-curve-store-keep-first';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-first');Fails=$true}
   @{n='dpm-curve-store-not-read-back';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','not-read-back');Fails=$true}
   @{n='dpm-curve-store-any-adapter';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','any-adapter');Fails=$true}
+  @{n='cpu-store-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-unmarked');Fails=$true}
+  @{n='cpu-store-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-errors-ignored');Fails=$true}
   @{n='cpu-keep-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-errors-ignored');Fails=$true}
   @{n='cpu-mask-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-errors-ignored');Fails=$true}
+  @{n='cpu-mark-blessed';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mark-blessed');Fails=$true}
+  @{n='cpu-not-read-back';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','not-read-back');Fails=$true}
+  @{n='cpu-mask-drop-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-drop-unmarked');Fails=$true}
+  @{n='cpu-refused-mask-stays';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','refused-mask-stays');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}
   @{n='gfx-pipeline';s='driver\kmd\test\run_gfx_pipeline.ps1';a=@('-Root',$Workspace,'-KmdOnly')}
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}
   # BD-410: the OPM answers and the DxgkDdiQueryInterface log rule; each control must fail by a FAIL line.
   @{n='opm-policy';s='driver\kmd\test\run_opm_policy.ps1';a=@('-Root',$Workspace)}
-  @{n='cpu-mark-blessed';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mark-blessed');Fails=$true}
-  @{n='cpu-not-read-back';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','not-read-back');Fails=$true}
-  @{n='cpu-mask-drop-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-drop-unmarked');Fails=$true}
-  @{n='cpu-refused-mask-stays';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','refused-mask-stays');Fails=$true}
   @{n='keep-prune';s='driver\kmd\test\run_keep_prune.ps1';a=@('-Root',$Workspace)}
   @{n='keep-prune-ignore-order';s='driver\kmd\test\run_keep_prune.ps1';a=@('-Root',$Workspace,'-IgnoreOrder');Fails=$true}
   @{n='log-rate';s='driver\kmd\test\run_log_rate.ps1';a=@('-Root',$Workspace)}

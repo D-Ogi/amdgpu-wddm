@@ -265,7 +265,8 @@ apart, so the upgrade needs its own record:
   - removes the mark and the confirmation,
   - keeps the reason (`PENDING_UNCONFIRMED`).
 - The same durable fallback follows a 40 that did not hold in hardware (`POWER_GATING`, `STOCK_UNEXPECTED`,
-  `READBACK`, `RESTORE_FAILED`).
+  `READBACK`, `RESTORE_FAILED`). That start writes `CuModePending` again first. When the registry refuses the 24, the
+  next start finds the mark and falls back.
 - 40 is never retried unasked: `cumode set 40` is the retry.
 
 **The record of a fallback** (0.7.216.62, BD-077). While the release default was 40, a 24 in the key was either

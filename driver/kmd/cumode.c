@@ -361,6 +361,9 @@ void CuModeFinish(BC250_DEVICE* Device)
         if (!hw.have_stock) StoreStockRecord(&hw);
         if (bc250_cu_hardware_fallback(s->Decision.mode, applied)) {
             GuardLog("cumode: 40 CU did not hold (reason %lu), stock restored, writing CuMode = 24", reason);
+            // A confirmed 40 has no mark on the disk, so one goes there first: when the 24 cannot be written, the next
+            // start finds the mark and falls back by itself.
+            (void)StoreLogged(CU_SETTING_PENDING, s->Decision.encoded);
             PersistFallback(reason);
             s->Pending = FALSE;
             s->Confirmed = FALSE;

@@ -1026,8 +1026,9 @@ The guard follows the CU-mode pattern. A dpm start with a request not yet confir
 dpm. Start health reaching ready (or `bc250kmd_cli dpm confirm`, administrator) writes `DpmConfirmed` with the
 request's encoding and deletes the pending mark. A start that finds `DpmPending` (the last dpm start never became
 healthy) or `DpmSession` (the machine went down above the floor) writes `DpmMode = 0` and runs fixed-lab, reason
-UNCONFIRMED or UNCLEAN. Changing `DpmMaxMHz` changes the encoding and asks for confirmation again. Settings are read
-at device start: change them, then restart the device or reboot.
+UNCONFIRMED or UNCLEAN. A governor that gives up (SMU_ERROR) writes `DpmPending` first and `DpmMode = 0` after it.
+When the registry refuses the 0, the next start finds the mark and falls back. Changing `DpmMaxMHz` changes the
+encoding and asks for confirmation again. Settings are read at device start: change them, then restart the device or reboot.
 
 A restart or a shutdown does not stop the adapter. dxgkrnl only puts it into D3 (BD-059). Thus the start of a system
 power transition is the point where a start ends clean (BD-275). Two hooks do this, as for the interop marker:
@@ -1191,8 +1192,8 @@ that the machine does not survive costs the curve and not the machine, and the d
 `keep` and `reset` use the same mark. They write `DpmCurvePending` first, then the 11 values and `DpmCurveConfirmed`,
 and delete `DpmCurvePending` last. A store that stops in the middle leaves the mark, and the next start runs the
 table's own line. It does not run the first half of one curve and the second half of another.
-
 A mark that this start did not finish belongs to the next start, so start health does not delete it.
+
 - `bc250kmd_cli dpm curve [set <mV>... | offset <mV> | preset mild|medium|deep | keep | cancel | reset]`. A SET
   starts a trial: the kernel owns the deadline and the revert, and nothing reaches the registry before `keep`.
   `cancel` brings the stored curve back at once, and so do a stop, a pause and a power transition.
