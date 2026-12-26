@@ -75,15 +75,96 @@ typedef struct NagiPhxDmlModeOut {
     uint32_t vactive_margin_us;
 } NagiPhxDmlModeOut;
 
+typedef struct NagiPhxDmlRqDlgTtu {
+    uint32_t plane1_base_address;
+    uint32_t drq_expansion_mode;
+    uint32_t prq_expansion_mode;
+    uint32_t mrq_expansion_mode;
+    uint32_t crq_expansion_mode;
+    uint32_t rq_l_chunk_size;
+    uint32_t rq_l_min_chunk_size;
+    uint32_t rq_l_meta_chunk_size;
+    uint32_t rq_l_min_meta_chunk_size;
+    uint32_t rq_l_dpte_group_size;
+    uint32_t rq_l_mpte_group_size;
+    uint32_t rq_l_swath_height;
+    uint32_t rq_l_pte_row_height_linear;
+    uint32_t rq_c_chunk_size;
+    uint32_t rq_c_min_chunk_size;
+    uint32_t rq_c_meta_chunk_size;
+    uint32_t rq_c_min_meta_chunk_size;
+    uint32_t rq_c_dpte_group_size;
+    uint32_t rq_c_swath_height;
+    uint32_t rq_c_pte_row_height_linear;
+    uint32_t refcyc_h_blank_end;
+    uint32_t dlg_vblank_end;
+    uint32_t min_dst_y_next_start;
+    uint32_t refcyc_per_htotal;
+    uint32_t refcyc_x_after_scaler;
+    uint32_t dst_y_after_scaler;
+    uint32_t ref_freq_to_pix_freq;
+    uint32_t dst_y_prefetch;
+    uint32_t vratio_prefetch;
+    uint32_t vratio_prefetch_c;
+    uint32_t dst_y_per_vm_vblank;
+    uint32_t dst_y_per_row_vblank;
+    uint32_t refcyc_per_pte_group_vblank_l;
+    uint32_t refcyc_per_pte_group_vblank_c;
+    uint32_t refcyc_per_meta_chunk_vblank_l;
+    uint32_t refcyc_per_meta_chunk_vblank_c;
+    uint32_t dst_y_per_vm_flip;
+    uint32_t dst_y_per_row_flip;
+    uint32_t refcyc_per_pte_group_flip_l;
+    uint32_t refcyc_per_meta_chunk_flip_l;
+    uint32_t dst_y_per_pte_row_nom_l;
+    uint32_t refcyc_per_pte_group_nom_l;
+    uint32_t dst_y_per_pte_row_nom_c;
+    uint32_t refcyc_per_pte_group_nom_c;
+    uint32_t dst_y_per_meta_row_nom_l;
+    uint32_t refcyc_per_meta_chunk_nom_l;
+    uint32_t dst_y_per_meta_row_nom_c;
+    uint32_t refcyc_per_meta_chunk_nom_c;
+    uint32_t refcyc_per_line_delivery_pre_l;
+    uint32_t refcyc_per_line_delivery_pre_c;
+    uint32_t refcyc_per_line_delivery_l;
+    uint32_t refcyc_per_line_delivery_c;
+    uint32_t refcyc_per_vm_dmdata;
+    uint32_t vready_at_or_after_vsync;
+    uint32_t qos_level_low_wm;
+    uint32_t qos_level_high_wm;
+    uint32_t min_ttu_vblank;
+    uint32_t qos_level_flip;
+    uint32_t refcyc_per_req_delivery_l;
+    uint32_t refcyc_per_req_delivery_pre_l;
+    uint32_t qos_level_fixed_l;
+    uint32_t qos_ramp_disable_l;
+    uint32_t refcyc_per_req_delivery_c;
+    uint32_t refcyc_per_req_delivery_pre_c;
+    uint32_t qos_level_fixed_c;
+    uint32_t qos_ramp_disable_c;
+    uint32_t refcyc_per_req_delivery_cur0;
+    uint32_t refcyc_per_req_delivery_pre_cur0;
+    uint32_t qos_level_fixed_cur0;
+    uint32_t qos_ramp_disable_cur0;
+    uint32_t refcyc_per_req_delivery_pre_cur1;
+} NagiPhxDmlRqDlgTtu;
+
 int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info);
 NagiPhxDmubState nagi_phx_dmub_classify_hw_state(uint32_t dmub_cntl, uint32_t dmub_scratch0);
 size_t nagi_phx_dml314_workspace_size(void);
 int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
                                   const NagiPhxDmlModeIn *in_mode,
                                   NagiPhxDmlModeOut *out_result);
+int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
+                                    const NagiPhxDmlModeIn *in_mode,
+                                    uint32_t dchub_refclk_khz,
+                                    NagiPhxDmlModeOut *out_mode,
+                                    NagiPhxDmlRqDlgTtu *out_regs);
 #endif
 
 #define PHX_DCN_LOCK_STALL_MAX_US    10u
+#define PHX_DCN_PASSIVE_LOCK_MAX_US  2000u    /* 2 ms bounded keepout wait at PASSIVE */
+#define PHX_DCN_DSCL_PWR_POLL_MAX_US 100u     /* 100 us LUT RAM power-on poll */
 #define PHX_DCN_BL_LOCK_POLL_MAX_US  10000u   /* 10 ms */
 #define PHX_DCN_POLL_STEP_US         100u
 #define PHX_DCN_DPG_POLL_MAX_US      50000u   /* 50 ms */
@@ -666,8 +747,9 @@ PhxDcnCaptureAux0Edid(_In_ const PHOENIX_KMD_STATE *Kmd,
 /* ---- eDP Backlight PWM & OTG0 Vertical Timing Programming Helpers --------- */
 
 static ULONGLONG
-PhxDcnComputeBasePixelHz(_In_ const PHOENIX_DCN314_STATE *Dcn,
-                         _Out_opt_ BOOLEAN *OutUsedDto)
+PhxDcnComputePixelHzFromTiming(_In_ const PHOENIX_DCN314_STATE *Dcn,
+                               _In_ const BC250_PHX_DCN314_OTG_TIMING *Otg,
+                               _Out_opt_ BOOLEAN *OutUsedDto)
 {
     ULONGLONG totalPixels;
     ULONGLONG pixelHz;
@@ -675,7 +757,7 @@ PhxDcnComputeBasePixelHz(_In_ const PHOENIX_DCN314_STATE *Dcn,
 
     usedDto = FALSE;
     pixelHz = 0ULL;
-    totalPixels = (ULONGLONG)Dcn->OtgTiming.HTotal * (ULONGLONG)Dcn->OtgTiming.VTotal;
+    totalPixels = (ULONGLONG)Otg->HTotal * (ULONGLONG)Otg->VTotal;
 
     if ((Dcn->ClockPixelRateCntl & BC250_PHX_DCN314_PIXRATE_DP_DTO0_EN) != 0u &&
         Dcn->ClockDpDtoModulo != 0u && Dcn->ClockDpDtoPhase != 0u) {
@@ -700,6 +782,13 @@ PhxDcnComputeBasePixelHz(_In_ const PHOENIX_DCN314_STATE *Dcn,
         *OutUsedDto = usedDto;
     }
     return pixelHz;
+}
+
+static ULONGLONG
+PhxDcnComputeBasePixelHz(_In_ const PHOENIX_DCN314_STATE *Dcn,
+                         _Out_opt_ BOOLEAN *OutUsedDto)
+{
+    return PhxDcnComputePixelHzFromTiming(Dcn, &Dcn->OtgTiming, OutUsedDto);
 }
 
 static void
@@ -1250,6 +1339,944 @@ PhxDcnFlipWriteSequence(_Inout_ BC250_DEVICE *Device,
     return status;
 }
 
+/* ---- Hot-Swap DSCL0 1:1 Bypass & Native HUBP0/RQ/DLG/TTU Reset (PASSIVE) -- */
+
+typedef struct _PHX_DCN_HOTSWAP_SNAPSHOT {
+    uint32_t GlobalCtrl0;
+    uint32_t GlobalCtrl1;
+    uint32_t GlobalCtrl2;
+    BC250_PHX_DCN314_DSCL_REGS Dscl0;
+    uint32_t PriVpDim;
+    uint32_t PriVpStart;
+    uint32_t SecVpDim;
+    uint32_t SecVpStart;
+    uint32_t PriVpDimC;
+    uint32_t PriVpStartC;
+    uint32_t SecVpDimC;
+    uint32_t SecVpStartC;
+    uint32_t SurfacePitch;
+    uint32_t DchubpCntl;
+    uint32_t HubpreqDebugDb;
+    uint32_t HubpretControl;
+    uint32_t DmdataVmCntl;
+    BC250_PHX_DCN314_RQ_DLG_TTU_REGS RqDlgTtu;
+} PHX_DCN_HOTSWAP_SNAPSHOT;
+
+typedef struct _PHX_DCN_HOTSWAP_WORK {
+    BC250_PHX_DCN314_BYPASS_PLAN Plan;
+    PHX_DCN_HOTSWAP_SNAPSHOT Snap;
+    NagiPhxDmlModeIn DmlIn;
+    NagiPhxDmlModeOut DmlOut;
+    NagiPhxDmlRqDlgTtu DmlRegs;
+    BC250_PHX_DCN314_RQ_DLG_TTU_IN EncIn;
+    BC250_PHX_DCN314_RQ_DLG_TTU_REGS EncRegs;
+    BC250_PHX_DCN314_MC_SPAN ReservedSpans[NAGI_PHX_MAX_RESERVED];
+    BC250_PHX_DCN314_MC_SPAN ActiveVramBos[BC250_PHX_HOST_MAX_BOS];
+} PHX_DCN_HOTSWAP_WORK;
+
+static NTSTATUS
+PhxDcnReadDscl0Regs(_In_ const PHOENIX_KMD_STATE *Kmd,
+                    _In_ const PHOENIX_DCN314_STATE *Dcn,
+                    _Out_ BC250_PHX_DCN314_DSCL_REGS *Out)
+{
+    NTSTATUS status;
+
+    RtlZeroMemory(Out, sizeof(*Out));
+    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_SCL_MODE, &Out->SclMode);
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_CONTROL, &Out->DsclControl);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_AUTOCAL, &Out->DsclAutocal);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_START, &Out->RecoutStart);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_SIZE, &Out->RecoutSize);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_MPC_SIZE, &Out->MpcSize);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_DATA_FORMAT, &Out->LbDataFormat);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_MEMORY_CTRL, &Out->LbMemoryCtrl);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_CTRL, &Out->MemPwrCtrl);
+    }
+    return status;
+}
+
+static NTSTATUS
+PhxDcnCaptureHotswapSnapshot(_In_ const PHOENIX_KMD_STATE *Kmd,
+                             _In_ const PHOENIX_DCN314_STATE *Dcn,
+                             _Out_ PHX_DCN_HOTSWAP_SNAPSHOT *Snap)
+{
+    NTSTATUS status;
+
+    RtlZeroMemory(Snap, sizeof(*Snap));
+    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &Snap->GlobalCtrl0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &Snap->GlobalCtrl1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &Snap->GlobalCtrl2);
+    if (NT_SUCCESS(status)) status = PhxDcnReadDscl0Regs(Kmd, Dcn, &Snap->Dscl0);
+
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, &Snap->PriVpDim);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &Snap->PriVpStart);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION, &Snap->SecVpDim);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START, &Snap->SecVpStart);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION_C, &Snap->PriVpDimC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START_C, &Snap->PriVpStartC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION_C, &Snap->SecVpDimC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START_C, &Snap->SecVpStartC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, &Snap->SurfacePitch);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &Snap->DchubpCntl);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_HUBPREQ_DEBUG_DB, &Snap->HubpreqDebugDb);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPRET0_HUBPRET_CONTROL, &Snap->HubpretControl);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_DMDATA_VM_CNTL, &Snap->DmdataVmCntl);
+
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG, &Snap->RqDlgTtu.ReqSizeConfig);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG_C, &Snap->RqDlgTtu.ReqSizeConfigC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_EXPANSION_MODE, &Snap->RqDlgTtu.ExpansionMode);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, &Snap->RqDlgTtu.BlankOffset0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_1, &Snap->RqDlgTtu.BlankOffset1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DST_DIMENSIONS, &Snap->RqDlgTtu.DstDimensions);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DST_AFTER_SCALER, &Snap->RqDlgTtu.DstAfterScaler);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS, &Snap->RqDlgTtu.PrefetchSettings);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS_C, &Snap->RqDlgTtu.PrefetchSettingsC);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_0, &Snap->RqDlgTtu.VblankParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_1, &Snap->RqDlgTtu.VblankParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_2, &Snap->RqDlgTtu.VblankParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_3, &Snap->RqDlgTtu.VblankParams3);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_4, &Snap->RqDlgTtu.VblankParams4);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_0, &Snap->RqDlgTtu.FlipParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_1, &Snap->RqDlgTtu.FlipParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_2, &Snap->RqDlgTtu.FlipParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_0, &Snap->RqDlgTtu.NomParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_1, &Snap->RqDlgTtu.NomParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_2, &Snap->RqDlgTtu.NomParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_3, &Snap->RqDlgTtu.NomParams3);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_4, &Snap->RqDlgTtu.NomParams4);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_5, &Snap->RqDlgTtu.NomParams5);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_6, &Snap->RqDlgTtu.NomParams6);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_7, &Snap->RqDlgTtu.NomParams7);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY_PRE, &Snap->RqDlgTtu.PerLineDeliveryPre);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY, &Snap->RqDlgTtu.PerLineDelivery);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_REF_FREQ_TO_PIX_FREQ, &Snap->RqDlgTtu.RefFreqToPixFreq);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_TTU_QOS_WM, &Snap->RqDlgTtu.TtuQosWm);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_GLOBAL_TTU_CNTL, &Snap->RqDlgTtu.GlobalTtuCntl);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL0, &Snap->RqDlgTtu.Surf0TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL1, &Snap->RqDlgTtu.Surf0TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL0, &Snap->RqDlgTtu.Surf1TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL1, &Snap->RqDlgTtu.Surf1TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL0, &Snap->RqDlgTtu.Cur0TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL1, &Snap->RqDlgTtu.Cur0TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR1_TTU_CNTL1, &Snap->RqDlgTtu.Cur1TtuCntl1);
+    return status;
+}
+
+/* Disable OTG0 master-update-lock double-buffer mode (Linux optc3_lock_doublebuffer_disable)
+ * and acquire OTG0_MASTER_UPDATE_LOCK with bounded PASSIVE_LEVEL keepout retry. */
+static NTSTATUS
+PhxDcnAcquireOtg0LockPassive(_Inout_ BC250_DEVICE *Device,
+                             _In_ const PHOENIX_KMD_STATE *Kmd,
+                             _In_ const PHOENIX_DCN314_STATE *Dcn,
+                             _Out_ BOOLEAN *OutMutated)
+{
+    uint32_t g0 = 0u, g1 = 0u, g2 = 0u;
+    uint32_t n0 = 0u, n1 = 0u, n2 = 0u;
+    ULONG waited;
+    ULONG lockVal;
+    NTSTATUS status;
+
+    *OutMutated = FALSE;
+    status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &g0);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &g1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadSeg2U32(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &g2);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    Bc250PhxDcn314ClearOtgLockDb(g0, g1, g2, &n0, &n1, &n2);
+    if (n0 != g0) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, n0);
+        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+    }
+    if (NT_SUCCESS(status) && n1 != g1) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, n1);
+        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+    }
+    if (NT_SUCCESS(status) && n2 != g2) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, n2);
+        if (NT_SUCCESS(status)) *OutMutated = TRUE;
+    }
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK,
+                             BC250_PHX_DCN314_OTG_MASTER_LOCK_MASK);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    waited = 0u;
+    for (;;) {
+        ULONG stepUs;
+        lockVal = 0u;
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, &lockVal);
+        if (!NT_SUCCESS(status)) {
+            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+            return status;
+        }
+        if ((lockVal & BC250_PHX_DCN314_OTG_MASTER_LOCK_STATUS_MASK) != 0u) {
+            return STATUS_SUCCESS;
+        }
+        if (waited >= PHX_DCN_PASSIVE_LOCK_MAX_US) {
+            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+            InterlockedIncrement(&Device->DcnLockTimeouts);
+            return STATUS_IO_TIMEOUT;
+        }
+        stepUs = (waited < PHX_DCN_LOCK_STALL_MAX_US) ? 1u : 50u;
+        KeStallExecutionProcessor(stepUs);
+        waited += stepUs;
+    }
+}
+
+static NTSTATUS
+PhxDcnWriteRqDlgTtuRegs(_In_ const PHOENIX_KMD_STATE *Kmd,
+                        _In_ const PHOENIX_DCN314_STATE *Dcn,
+                        _In_ const BC250_PHX_DCN314_RQ_DLG_TTU_REGS *Regs,
+                        uint32_t HubpretOrig,
+                        uint32_t DmdataOrig,
+                        uint32_t DchubpCntlOrig,
+                        BOOLEAN RawRestore)
+{
+    NTSTATUS status;
+    uint32_t hubpretVal;
+    uint32_t dmdataVal;
+    uint32_t dchubpVal;
+
+    /* Disable DLG DV test mode (dcn20_hubp.c:171), but intentionally preserve live
+     * HUBP0_DCHUBP_CNTL.HUBP_VREADY_AT_OR_AFTER_VSYNC unchanged because hot-swap
+     * scaler reset does NOT reprogram live OTG0 VSTARTUP/VUPDATE/VREADY timing. */
+    if (!RawRestore) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_HUBPREQ_DEBUG_DB,
+                                 BC250_PHX_DCN314_HUBPREQ_DEBUG_DB_DISABLE_DV);
+        if (!NT_SUCCESS(status)) return status;
+
+        dchubpVal = Bc250PhxDcn314PreserveHubpCntlForBypass(DchubpCntlOrig);
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, dchubpVal);
+        if (!NT_SUCCESS(status)) return status;
+
+        hubpretVal = (HubpretOrig & ~BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_MASK) |
+                     (Regs->HubpretPlane1BaseField & BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_MASK);
+        dmdataVal = (DmdataOrig & ~BC250_PHX_DCN314_DMDATA_REFCYC_PER_VM_MASK) |
+                    (Regs->DmdataVmRefcyc & BC250_PHX_DCN314_DMDATA_REFCYC_PER_VM_MASK);
+    } else {
+        hubpretVal = HubpretOrig;
+        dmdataVal = DmdataOrig;
+    }
+
+    /* hubp21_program_requestor (dcn21_hubp.c:130-159). */
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPRET0_HUBPRET_CONTROL, hubpretVal);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_EXPANSION_MODE, Regs->ExpansionMode);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG, Regs->ReqSizeConfig);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG_C, Regs->ReqSizeConfigC);
+
+    /* hubp2_program_deadline + hubp3_program_deadline + hubp2_setup_interdependent. */
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, Regs->BlankOffset0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_1, Regs->BlankOffset1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DST_DIMENSIONS, Regs->DstDimensions);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DST_AFTER_SCALER, Regs->DstAfterScaler);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_REF_FREQ_TO_PIX_FREQ, Regs->RefFreqToPixFreq);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS, Regs->PrefetchSettings);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS_C, Regs->PrefetchSettingsC);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_0, Regs->VblankParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_1, Regs->VblankParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_2, Regs->VblankParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_3, Regs->VblankParams3);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_4, Regs->VblankParams4);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_0, Regs->FlipParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_1, Regs->FlipParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_2, Regs->FlipParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_0, Regs->NomParams0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_1, Regs->NomParams1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_2, Regs->NomParams2);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_3, Regs->NomParams3);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_4, Regs->NomParams4);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_5, Regs->NomParams5);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_6, Regs->NomParams6);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_7, Regs->NomParams7);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY_PRE, Regs->PerLineDeliveryPre);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY, Regs->PerLineDelivery);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_TTU_QOS_WM, Regs->TtuQosWm);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_GLOBAL_TTU_CNTL, Regs->GlobalTtuCntl);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL0, Regs->Surf0TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL1, Regs->Surf0TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL0, Regs->Surf1TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL1, Regs->Surf1TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL0, Regs->Cur0TtuCntl0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL1, Regs->Cur0TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_CUR1_TTU_CNTL1, Regs->Cur1TtuCntl1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_DCN_DMDATA_VM_CNTL, dmdataVal);
+    return status;
+}
+
+static NTSTATUS
+PhxDcnWaitDsclLatch(_In_ const PHOENIX_KMD_STATE *Kmd,
+                    _In_ const PHOENIX_DCN314_STATE *Dcn)
+{
+    ULONG waited = 0u;
+    for (;;) {
+        ULONG upd = 0u;
+        NTSTATUS status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_UPDATE, &upd);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if ((upd & BC250_PHX_DCN314_DSCL_UPDATE_PENDING_MASK) == 0u) {
+            return STATUS_SUCCESS;
+        }
+        if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) {
+            return STATUS_IO_TIMEOUT;
+        }
+        KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
+        waited += PHX_DCN_POLL_STEP_US;
+    }
+}
+
+/* Atomically roll back DSCL0, HUBP0, HUBPREQ0/HUBPRET0, and OTG0 global lock
+ * registers from pre-reset snapshot under OTG0_MASTER_UPDATE_LOCK. */
+static NTSTATUS
+PhxDcnRollbackHotswapSnapshot(_Inout_ BC250_DEVICE *Device,
+                              _In_ const PHOENIX_KMD_STATE *Kmd,
+                              _In_ const PHOENIX_DCN314_STATE *Dcn,
+                              _In_ const PHX_DCN_HOTSWAP_SNAPSHOT *Snap)
+{
+    BOOLEAN lockMut = FALSE;
+    NTSTATUS status;
+
+    status = PhxDcnAcquireOtg0LockPassive(Device, Kmd, Dcn, &lockMut);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_CTRL, Snap->Dscl0.MemPwrCtrl);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_AUTOCAL, Snap->Dscl0.DsclAutocal);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_CONTROL, Snap->Dscl0.DsclControl);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_START, Snap->Dscl0.RecoutStart);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_SIZE, Snap->Dscl0.RecoutSize);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_MPC_SIZE, Snap->Dscl0.MpcSize);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_SCL_MODE, Snap->Dscl0.SclMode);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_DATA_FORMAT, Snap->Dscl0.LbDataFormat);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_MEMORY_CTRL, Snap->Dscl0.LbMemoryCtrl);
+
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, Snap->PriVpDim);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, Snap->PriVpStart);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION, Snap->SecVpDim);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START, Snap->SecVpStart);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION_C, Snap->PriVpDimC);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START_C, Snap->PriVpStartC);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION_C, Snap->SecVpDimC);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START_C, Snap->SecVpStartC);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, Snap->SurfacePitch);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_HUBPREQ_DEBUG_DB, Snap->HubpreqDebugDb);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, Snap->DchubpCntl);
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteRqDlgTtuRegs(Kmd, Dcn, &Snap->RqDlgTtu,
+                                         Snap->HubpretControl, Snap->DmdataVmCntl,
+                                         Snap->DchubpCntl, TRUE);
+    }
+
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+    } else {
+        (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+        return status;
+    }
+
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWaitDsclLatch(Kmd, Dcn);
+    }
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, Snap->GlobalCtrl0);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, Snap->GlobalCtrl1);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, Snap->GlobalCtrl2);
+    return status;
+}
+
+/* Atomically reset DPP0/DSCL0 to 1:1 bypass and reprogram HUBP0 viewport, pitch,
+ * and native DML314 RQ/DLG/TTU registers under OTG0_MASTER_UPDATE_LOCK, then
+ * verify VUPDATE latch + 1 active frame scanout with zero OPTC/HUBP underflow. */
+static NTSTATUS
+PhxDcnResetScalerToNativeBypass(_Inout_ BC250_DEVICE *Device,
+                                _In_ const PHOENIX_KMD_STATE *Kmd,
+                                _In_ const PHOENIX_DCN314_STATE *Dcn,
+                                _In_ const BC250_PHX_DCN314_BYPASS_PLAN *Plan,
+                                _In_ const BC250_PHX_DCN314_RQ_DLG_TTU_REGS *RqDlgTtu,
+                                _In_ const PHX_DCN_HOTSWAP_SNAPSHOT *Snap,
+                                _Out_ BOOLEAN *OutHwMutated)
+{
+    NTSTATUS status;
+    ULONG pitchVal;
+    ULONG optcCtrl;
+    ULONG hubpCntl;
+    ULONG frameStart;
+    ULONG frameNow;
+    ULONG waited;
+    BOOLEAN lockMut = FALSE;
+
+    *OutHwMutated = FALSE;
+    if (Device == NULL || Kmd == NULL || Dcn == NULL || Plan == NULL ||
+        RqDlgTtu == NULL || Snap == NULL || Plan->Needed == 0u) {
+        return STATUS_INVALID_PARAMETER;
+    }
+
+    /* 1. Power on DSCL LUT RAM before leaving full bypass if LUT_MEM_PWR_FORCE was set
+     *    (Linux dcn10_dpp_dscl.c: dpp1_power_on_dscl). */
+    if (Plan->NeedsDsclMemPowerOn != 0u) {
+        ULONG pwrCtrl = Snap->Dscl0.MemPwrCtrl & ~BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_FORCE_MASK;
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_CTRL, pwrCtrl);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        *OutHwMutated = TRUE;
+        waited = 0u;
+        for (;;) {
+            ULONG pwrSt = 0u;
+            status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_STATUS, &pwrSt);
+            if (!NT_SUCCESS(status)) {
+                return status;
+            }
+            if ((pwrSt & BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_STATE_MASK) == 0u) {
+                break;
+            }
+            if (waited >= PHX_DCN_DSCL_PWR_POLL_MAX_US) {
+                return STATUS_IO_TIMEOUT;
+            }
+            KeStallExecutionProcessor(5u);
+            waited += 5u;
+        }
+    }
+
+    /* 2. Disable OTG0 master-update-lock DB mode & acquire lock (bounded keepout retry). */
+    status = PhxDcnAcquireOtg0LockPassive(Device, Kmd, Dcn, &lockMut);
+    if (lockMut) {
+        *OutHwMutated = TRUE;
+    }
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    *OutHwMutated = TRUE;
+
+    /* 3. Program DSCL0 1:1 bypass (dcn10_dpp_dscl.c: dpp1_dscl_set_scaler_manual_scale). */
+    status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_AUTOCAL, Plan->DsclAutocalReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_DSCL_CONTROL, Plan->DsclControlReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_START, Plan->RecoutStartReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_RECOUT_SIZE, Plan->RecoutSizeReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_MPC_SIZE, Plan->MpcSizeReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_SCL_MODE, Plan->SclModeVal);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_DATA_FORMAT, Plan->LbDataFormatReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_DSCL0_LB_MEMORY_CTRL, Plan->LbMemoryCtrlReg);
+
+    /* 4. Program HUBP0 primary/secondary luma+chroma viewports, surface pitch, and
+     *    native 1:1 DML314 RQ/DLG/TTU registers inside the same OTG0 lock. */
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, Plan->ViewportDimReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, Plan->ViewportStartReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION, Plan->ViewportDimReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START, Plan->ViewportStartReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION_C, Plan->ViewportDimReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START_C, Plan->ViewportStartReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION_C, Plan->ViewportDimReg);
+    if (NT_SUCCESS(status)) status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START_C, Plan->ViewportStartReg);
+    if (NT_SUCCESS(status)) {
+        pitchVal = (Snap->SurfacePitch & ~BC250_PHX_DCN314_SURFACE_PITCH_MASK) |
+                   (Plan->SurfacePitchVal & BC250_PHX_DCN314_SURFACE_PITCH_MASK);
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, pitchVal);
+    }
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteRqDlgTtuRegs(Kmd, Dcn, RqDlgTtu,
+                                         Snap->HubpretControl, Snap->DmdataVmCntl,
+                                         Snap->DchubpCntl, FALSE);
+    }
+
+    /* Clear sticky OPTC/HUBP underflow flags just before unlock so post-latch
+     * verification detects any underflow induced by the expanded native bandwidth. */
+    if (NT_SUCCESS(status)) {
+        optcCtrl = 0u;
+        if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL, &optcCtrl))) {
+            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL,
+                                  optcCtrl | BC250_PHX_DCN314_OPTC_UNDERFLOW_CLEAR);
+        }
+        hubpCntl = 0u;
+        if (NT_SUCCESS(PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubpCntl))) {
+            (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
+                                  hubpCntl | BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK);
+        }
+    }
+
+    /* 5. Always unlock OTG0_OTG_MASTER_UPDATE_LOCK, even on error. */
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+    } else {
+        (void)PhxDcnWriteSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_MASTER_UPDATE_LOCK, 0u);
+        return status;
+    }
+
+    /* 6. Wait for double-buffered DSCL0 + HUBP0 update to latch on VUPDATE. */
+    status = PhxDcnWaitDsclLatch(Kmd, Dcn);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    /* 7. Wait for one active frame boundary after latch and verify zero OPTC/HUBP underflow. */
+    frameStart = 0u;
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &frameStart);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    frameStart &= BC250_PHX_DCN314_OTG_FRAME_COUNT_MASK;
+    waited = 0u;
+    for (;;) {
+        frameNow = 0u;
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_OTG0_STATUS_FRAME_COUNT, &frameNow);
+        if (!NT_SUCCESS(status)) {
+            return status;
+        }
+        if ((frameNow & BC250_PHX_DCN314_OTG_FRAME_COUNT_MASK) != frameStart) {
+            break;
+        }
+        if (waited >= PHX_DCN_RESTORE_POLL_MAX_US) {
+            return STATUS_IO_TIMEOUT;
+        }
+        KeStallExecutionProcessor(PHX_DCN_POLL_STEP_US);
+        waited += PHX_DCN_POLL_STEP_US;
+    }
+
+    optcCtrl = 0u;
+    hubpCntl = 0u;
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL, &optcCtrl);
+    if (NT_SUCCESS(status)) {
+        status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &hubpCntl);
+    }
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    if ((optcCtrl & (BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_STATUS |
+                     BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_CURRENT)) != 0u ||
+        (hubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_STATUS_MASK) != 0u) {
+        GuardLog("phx-dcn314: hot-swap post-latch UNDERFLOW detected optc=0x%08X hubp=0x%08X",
+                 optcCtrl, hubpCntl);
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    return STATUS_SUCCESS;
+}
+
+static void
+PhxDcnCopyDmlRqDlgTtu(_In_ const NagiPhxDmlRqDlgTtu *Src,
+                      _Out_ BC250_PHX_DCN314_RQ_DLG_TTU_IN *Dst)
+{
+    RtlZeroMemory(Dst, sizeof(*Dst));
+    Dst->Plane1BaseAddress = Src->plane1_base_address;
+    Dst->DrqExpansionMode = Src->drq_expansion_mode;
+    Dst->PrqExpansionMode = Src->prq_expansion_mode;
+    Dst->MrqExpansionMode = Src->mrq_expansion_mode;
+    Dst->CrqExpansionMode = Src->crq_expansion_mode;
+    Dst->RqLChunkSize = Src->rq_l_chunk_size;
+    Dst->RqLMinChunkSize = Src->rq_l_min_chunk_size;
+    Dst->RqLMetaChunkSize = Src->rq_l_meta_chunk_size;
+    Dst->RqLMinMetaChunkSize = Src->rq_l_min_meta_chunk_size;
+    Dst->RqLDpteGroupSize = Src->rq_l_dpte_group_size;
+    Dst->RqLMpteGroupSize = Src->rq_l_mpte_group_size;
+    Dst->RqLSwathHeight = Src->rq_l_swath_height;
+    Dst->RqLPteRowHeightLinear = Src->rq_l_pte_row_height_linear;
+    Dst->RqCChunkSize = Src->rq_c_chunk_size;
+    Dst->RqCMinChunkSize = Src->rq_c_min_chunk_size;
+    Dst->RqCMetaChunkSize = Src->rq_c_meta_chunk_size;
+    Dst->RqCMinMetaChunkSize = Src->rq_c_min_meta_chunk_size;
+    Dst->RqCDpteGroupSize = Src->rq_c_dpte_group_size;
+    Dst->RqCSwathHeight = Src->rq_c_swath_height;
+    Dst->RqCPteRowHeightLinear = Src->rq_c_pte_row_height_linear;
+
+    Dst->RefcycHBlankEnd = Src->refcyc_h_blank_end;
+    Dst->DlgVblankEnd = Src->dlg_vblank_end;
+    Dst->MinDstYNextStart = Src->min_dst_y_next_start;
+    Dst->RefcycPerHtotal = Src->refcyc_per_htotal;
+    Dst->RefcycXAfterScaler = Src->refcyc_x_after_scaler;
+    Dst->DstYAfterScaler = Src->dst_y_after_scaler;
+    Dst->RefFreqToPixFreq = Src->ref_freq_to_pix_freq;
+    Dst->DstYPrefetch = Src->dst_y_prefetch;
+    Dst->VratioPrefetch = Src->vratio_prefetch;
+    Dst->VratioPrefetchC = Src->vratio_prefetch_c;
+    Dst->DstYPerVmVblank = Src->dst_y_per_vm_vblank;
+    Dst->DstYPerRowVblank = Src->dst_y_per_row_vblank;
+    Dst->RefcycPerPteGroupVblankL = Src->refcyc_per_pte_group_vblank_l;
+    Dst->RefcycPerPteGroupVblankC = Src->refcyc_per_pte_group_vblank_c;
+    Dst->RefcycPerMetaChunkVblankL = Src->refcyc_per_meta_chunk_vblank_l;
+    Dst->RefcycPerMetaChunkVblankC = Src->refcyc_per_meta_chunk_vblank_c;
+    Dst->DstYPerVmFlip = Src->dst_y_per_vm_flip;
+    Dst->DstYPerRowFlip = Src->dst_y_per_row_flip;
+    Dst->RefcycPerPteGroupFlipL = Src->refcyc_per_pte_group_flip_l;
+    Dst->RefcycPerMetaChunkFlipL = Src->refcyc_per_meta_chunk_flip_l;
+    Dst->DstYPerPteRowNomL = Src->dst_y_per_pte_row_nom_l;
+    Dst->RefcycPerPteGroupNomL = Src->refcyc_per_pte_group_nom_l;
+    Dst->DstYPerPteRowNomC = Src->dst_y_per_pte_row_nom_c;
+    Dst->RefcycPerPteGroupNomC = Src->refcyc_per_pte_group_nom_c;
+    Dst->DstYPerMetaRowNomL = Src->dst_y_per_meta_row_nom_l;
+    Dst->RefcycPerMetaChunkNomL = Src->refcyc_per_meta_chunk_nom_l;
+    Dst->DstYPerMetaRowNomC = Src->dst_y_per_meta_row_nom_c;
+    Dst->RefcycPerMetaChunkNomC = Src->refcyc_per_meta_chunk_nom_c;
+    Dst->RefcycPerLineDeliveryPreL = Src->refcyc_per_line_delivery_pre_l;
+    Dst->RefcycPerLineDeliveryPreC = Src->refcyc_per_line_delivery_pre_c;
+    Dst->RefcycPerLineDeliveryL = Src->refcyc_per_line_delivery_l;
+    Dst->RefcycPerLineDeliveryC = Src->refcyc_per_line_delivery_c;
+    Dst->RefcycPerVmDmdata = Src->refcyc_per_vm_dmdata;
+    Dst->VreadyAtOrAfterVsync = Src->vready_at_or_after_vsync;
+
+    Dst->QosLevelLowWm = Src->qos_level_low_wm;
+    Dst->QosLevelHighWm = Src->qos_level_high_wm;
+    Dst->MinTtuVblank = Src->min_ttu_vblank;
+    Dst->QosLevelFlip = Src->qos_level_flip;
+    Dst->RefcycPerReqDeliveryL = Src->refcyc_per_req_delivery_l;
+    Dst->RefcycPerReqDeliveryPreL = Src->refcyc_per_req_delivery_pre_l;
+    Dst->QosLevelFixedL = Src->qos_level_fixed_l;
+    Dst->QosRampDisableL = Src->qos_ramp_disable_l;
+    Dst->RefcycPerReqDeliveryC = Src->refcyc_per_req_delivery_c;
+    Dst->RefcycPerReqDeliveryPreC = Src->refcyc_per_req_delivery_pre_c;
+    Dst->QosLevelFixedC = Src->qos_level_fixed_c;
+    Dst->QosRampDisableC = Src->qos_ramp_disable_c;
+    Dst->RefcycPerReqDeliveryCur0 = Src->refcyc_per_req_delivery_cur0;
+    Dst->RefcycPerReqDeliveryPreCur0 = Src->refcyc_per_req_delivery_pre_cur0;
+    Dst->QosLevelFixedCur0 = Src->qos_level_fixed_cur0;
+    Dst->QosRampDisableCur0 = Src->qos_ramp_disable_cur0;
+    Dst->RefcycPerReqDeliveryPreCur1 = Src->refcyc_per_req_delivery_pre_cur1;
+}
+
+static NTSTATUS
+PhxDcnPerformHotswapNativeReset(_Inout_ BC250_DEVICE *Device,
+                                _Inout_ PHOENIX_KMD_STATE *Kmd,
+                                _Inout_ PHOENIX_DCN314_STATE *Dcn,
+                                _In_ const BC250_PHX_DCN314_OTG_REGS *OtgRegs,
+                                _In_ const BC250_PHX_DCN314_OTG_TIMING *OtgTiming,
+                                _In_ const BC250_PHX_DCN314_PREFLIGHT_OUT *InheritedOut,
+                                _Inout_ BC250_PHX_DCN314_PREFLIGHT_IN *PfIn,
+                                _Inout_ BC250_PHX_DCN314_DSCL_REGS *Dscl0)
+{
+    PHX_DCN_HOTSWAP_WORK *work;
+    BC250_PHX_DCN314_PREFLIGHT_IN *pfCheck = NULL;
+    BC250_PHX_DCN314_PREFLIGHT_OUT pfCheckOut;
+    uint32_t resCount = 0u;
+    uint32_t boCount = 0u;
+    uint32_t i;
+    ULONG globalTimer = 0u;
+    uint32_t dchubRefclkKhz;
+    ULONGLONG basePixelHz;
+    size_t wsSize;
+    void *dmlWs = NULL;
+    XSTATE_SAVE xsave;
+    int dmlRc;
+    BOOLEAN postMismatch;
+    PVOID stagedFb = NULL;
+    SIZE_T stagedFbLen = 0u;
+    ULONG stagedProtect = 0u;
+    BOOLEAN hwMutated = FALSE;
+    KIRQL boIrql;
+    NTSTATUS status;
+
+    work = (PHX_DCN_HOTSWAP_WORK *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*work), PHOENIX_KMD_TAG);
+    if (work == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    if (!Bc250PhxDcn314PlanNativeBypass(&PfIn->Pipes[0],
+                                        Dscl0,
+                                        OtgTiming,
+                                        (uint64_t)Device->VramMcBase,
+                                        (uint64_t)Device->VramLength,
+                                        (uint64_t)Device->VramTopReserved,
+                                        &work->Plan)) {
+        Dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS;
+        GuardLog("phx-dcn314: hot-swap native bypass planner refused (usable vram / geometry)");
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    if (work->Plan.Needed == 0u) {
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_SUCCESS;
+    }
+
+    /* C1: Verify zero overlap of BOTH PRIMARY and EARLIEST_INUSE native spans against
+     * usable VRAM, ALL active/quarantined VRAM BOs in Kmd->BoLedger, and ALL non-self
+     * Kmd->Inventory.reserved_ranges before touching hardware or mapping memory. */
+    for (i = 0u; i < Kmd->Inventory.reserved_range_count && i < NAGI_PHX_MAX_RESERVED; i++) {
+        work->ReservedSpans[resCount].Start = Kmd->Inventory.reserved_ranges[i].start;
+        work->ReservedSpans[resCount].Size = Kmd->Inventory.reserved_ranges[i].size;
+        resCount++;
+    }
+    KeAcquireSpinLock(&Kmd->BoLock, &boIrql);
+    for (i = 0u; i < BC250_PHX_HOST_MAX_BOS; i++) {
+        const BC250_PHX_HOST_BO_ENTRY *e = &Kmd->BoLedger.Entries[i];
+        if (e->State != BC250_PHX_BO_SLOT_FREE &&
+            e->Domain == BC250_PHX_DMA_DOMAIN_VRAM &&
+            e->Bo.size != 0ULL) {
+            work->ActiveVramBos[boCount].Start = e->Bo.gpu_mc_addr;
+            work->ActiveVramBos[boCount].Size = e->Bo.size;
+            boCount++;
+        }
+    }
+    KeReleaseSpinLock(&Kmd->BoLock, boIrql);
+
+    if (!Bc250PhxDcn314CheckNativeSpanClear(InheritedOut->PrimaryAddr,
+                                            InheritedOut->FetchSpanBytes,
+                                            work->Plan.FetchSpanBytes,
+                                            (uint64_t)Device->VramMcBase,
+                                            (uint64_t)Device->VramLength,
+                                            (uint64_t)Device->VramTopReserved,
+                                            work->ReservedSpans,
+                                            resCount,
+                                            work->ActiveVramBos,
+                                            boCount) ||
+        !Bc250PhxDcn314CheckNativeSpanClear(InheritedOut->EarliestInuseAddr,
+                                            InheritedOut->FetchSpanBytes,
+                                            work->Plan.FetchSpanBytes,
+                                            (uint64_t)Device->VramMcBase,
+                                            (uint64_t)Device->VramLength,
+                                            (uint64_t)Device->VramTopReserved,
+                                            work->ReservedSpans,
+                                            resCount,
+                                            work->ActiveVramBos,
+                                            boCount)) {
+        Dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS;
+        GuardLog("phx-dcn314: hot-swap native reset refused (C1 overlap/usable-vram) pri=0x%llX inuse=0x%llX span=0x%llX top_res=0x%llX bos=%u res=%u",
+                 (ULONGLONG)InheritedOut->PrimaryAddr, (ULONGLONG)InheritedOut->EarliestInuseAddr,
+                 (ULONGLONG)work->Plan.FetchSpanBytes, (ULONGLONG)Device->VramTopReserved,
+                 boCount, resCount);
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+
+    postMismatch = (Device->Post.Width != OtgTiming->HActive ||
+                    Device->Post.Height != OtgTiming->VActive ||
+                    Device->Post.Pitch != work->Plan.PitchBytes) ? TRUE : FALSE;
+
+    if (postMismatch && Device->Post.PhysicAddress.QuadPart != 0LL) {
+        ULONGLONG postPhys = (ULONGLONG)Device->Post.PhysicAddress.QuadPart;
+        ULONGLONG bar0Phys = (ULONGLONG)Device->Bar0Physical.QuadPart;
+        ULONGLONG bar0Len = (ULONGLONG)Device->Bar0Length;
+        ULONGLONG vramPhys = (ULONGLONG)Device->VramPhysical.QuadPart;
+        uint64_t postMc = 0ULL;
+
+        if (!Device->VramEnabled ||
+            !Bc250PhxDcn314CheckPostPhysNativeClear(postPhys,
+                                                    bar0Phys,
+                                                    bar0Len,
+                                                    vramPhys,
+                                                    (uint64_t)Device->VramMcBase,
+                                                    (uint64_t)Device->VramLength,
+                                                    (uint64_t)Device->VramTopReserved,
+                                                    InheritedOut->FetchSpanBytes,
+                                                    work->Plan.FetchSpanBytes,
+                                                    work->ReservedSpans,
+                                                    resCount,
+                                                    work->ActiveVramBos,
+                                                    boCount,
+                                                    &postMc)) {
+            Dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS;
+            GuardLog("phx-dcn314: hot-swap reset refused: POST phys=0x%llX (bar0=0x%llX/0x%llX vram=0x%llX mc=0x%llX) overlaps/exceeds usable VRAM for %ux%u span=0x%llX",
+                     postPhys, bar0Phys, bar0Len, vramPhys, (ULONGLONG)postMc,
+                     OtgTiming->HActive, OtgTiming->VActive, (ULONGLONG)work->Plan.FetchSpanBytes);
+            ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+            return STATUS_DEVICE_CONFIGURATION_ERROR;
+        }
+    }
+
+    /* H1: Compute native 1:1 DML314 RQ/DLG/TTU register values BEFORE touching HW. */
+    status = PhxDcnReadSeg2(Kmd, Dcn, BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL, &globalTimer);
+    if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return status;
+    }
+    dchubRefclkKhz = Bc250PhxDcn314DecodeDchubRefclkKhz((uint32_t)globalTimer);
+    basePixelHz = PhxDcnComputePixelHzFromTiming(Dcn, OtgTiming, NULL);
+
+    work->DmlIn.h_active = OtgTiming->HActive;
+    work->DmlIn.v_active = OtgTiming->VActive;
+    work->DmlIn.h_total = OtgTiming->HTotal;
+    work->DmlIn.v_total = OtgTiming->VTotal;
+    work->DmlIn.h_blank_start = (OtgRegs->HBlankStartEnd & BC250_PHX_DCN314_OTG_H_BLANK_START_MASK) >>
+                                BC250_PHX_DCN314_OTG_H_BLANK_START_SHIFT;
+    work->DmlIn.h_blank_end = (OtgRegs->HBlankStartEnd & BC250_PHX_DCN314_OTG_H_BLANK_END_MASK) >>
+                              BC250_PHX_DCN314_OTG_H_BLANK_END_SHIFT;
+    work->DmlIn.v_blank_start = (OtgRegs->VBlankStartEnd & BC250_PHX_DCN314_OTG_V_BLANK_START_MASK) >>
+                                BC250_PHX_DCN314_OTG_V_BLANK_START_SHIFT;
+    work->DmlIn.v_blank_end = (OtgRegs->VBlankStartEnd & BC250_PHX_DCN314_OTG_V_BLANK_END_MASK) >>
+                              BC250_PHX_DCN314_OTG_V_BLANK_END_SHIFT;
+    work->DmlIn.h_sync_width = OtgTiming->HSyncWidth;
+    work->DmlIn.v_sync_width = OtgTiming->VSyncWidth;
+    work->DmlIn.pixel_clock_khz = (uint32_t)((basePixelHz + 500ULL) / 1000ULL);
+    work->DmlIn.pitch_pixels = work->Plan.PitchPixels;
+    work->DmlIn.bpp = 32u;
+    work->DmlIn.rotation_deg = 0u;
+    work->DmlIn.dram_channels = 4u;
+    work->DmlIn.dram_width_bits = 32u;
+
+    wsSize = nagi_phx_dml314_workspace_size();
+    if (wsSize == 0u) {
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+    dmlWs = ExAllocatePool2(POOL_FLAG_NON_PAGED, wsSize, PHOENIX_KMD_TAG);
+    if (dmlWs == NULL) {
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    RtlZeroMemory(&xsave, sizeof(xsave));
+    status = KeSaveExtendedProcessorState(XSTATE_MASK_LEGACY_SSE, &xsave);
+    if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(dmlWs, PHOENIX_KMD_TAG);
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return status;
+    }
+    dmlRc = nagi_phx_dml314_calc_rq_dlg_ttu(dmlWs, wsSize, &work->DmlIn, dchubRefclkKhz,
+                                            &work->DmlOut, &work->DmlRegs);
+    KeRestoreExtendedProcessorState(&xsave);
+    ExFreePoolWithTag(dmlWs, PHOENIX_KMD_TAG);
+    dmlWs = NULL;
+
+    if (dmlRc != 0 || work->DmlOut.supported == 0u) {
+        GuardLog("phx-dcn314: hot-swap dml314 RQ/DLG/TTU refused rc=%d sup=%u pclk=%u ref=%u",
+                 dmlRc, work->DmlOut.supported, work->DmlIn.pixel_clock_khz, dchubRefclkKhz);
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_DEVICE_CONFIGURATION_ERROR;
+    }
+    PhxDcnCopyDmlRqDlgTtu(&work->DmlRegs, &work->EncIn);
+    if (!Bc250PhxDcn314EncodeRqDlgTtu(&work->EncIn, &work->EncRegs)) {
+        GuardLog("phx-dcn314: hot-swap RQ/DLG/TTU encode refused");
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+
+    /* H2: Capture full pre-reset register snapshot BEFORE touching HW. */
+    status = PhxDcnCaptureHotswapSnapshot(Kmd, Dcn, &work->Snap);
+    if (!NT_SUCCESS(status)) {
+        GuardLog("phx-dcn314: hot-swap pre-reset snapshot read failed 0x%08X", (ULONG)status);
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return status;
+    }
+
+    /* H2: Pre-stage expanded Framebuffer mapping BEFORE mutating live HW so a
+     * mapping failure never mutates HW or leaves Device->Framebuffer == NULL. */
+    if (postMismatch && Device->Post.PhysicAddress.QuadPart != 0LL) {
+        stagedFbLen = (SIZE_T)work->Plan.PitchBytes * (SIZE_T)OtgTiming->VActive;
+        stagedProtect = (Device->FramebufferCacheProtect != 0u)
+                            ? Device->FramebufferCacheProtect
+                            : PAGE_WRITECOMBINE;
+        stagedFb = MmMapIoSpaceEx(Device->Post.PhysicAddress, stagedFbLen,
+                                  PAGE_READWRITE | stagedProtect);
+        if (stagedFb == NULL) {
+            GuardLog("phx-dcn314: hot-swap staged framebuffer map (%llu B, prot=0x%X) failed; zero HW touch",
+                     (ULONGLONG)stagedFbLen, stagedProtect);
+            ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+            return STATUS_INSUFFICIENT_RESOURCES;
+        }
+    }
+
+    pfCheck = (BC250_PHX_DCN314_PREFLIGHT_IN *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*pfCheck), PHOENIX_KMD_TAG);
+    if (pfCheck == NULL) {
+        if (stagedFb != NULL) {
+            MmUnmapIoSpace(stagedFb, stagedFbLen);
+        }
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+    *pfCheck = *PfIn;
+
+    /* Mutate HW atomically under OTG0_MASTER_UPDATE_LOCK (DSCL0 + HUBP0 + RQ/DLG/TTU). */
+    status = PhxDcnResetScalerToNativeBypass(Device, Kmd, Dcn, &work->Plan,
+                                             &work->EncRegs, &work->Snap, &hwMutated);
+
+    /* H2: Checked post-reset readback (zero unchecked reads!). */
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START, &pfCheck->Pipes[0].ViewportStart);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION, &pfCheck->Pipes[0].ViewportDim);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, &pfCheck->Pipes[0].DchubpCntl);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBPREQ0_SURFACE_PITCH, &pfCheck->Pipes[0].SurfacePitch);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBPREQ0_FLIP_CONTROL, &pfCheck->Pipes[0].FlipControl);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &pfCheck->Pipes[0].EarliestInuseHi1);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE, &pfCheck->Pipes[0].EarliestInuseLo);
+    if (NT_SUCCESS(status)) status = PhxDcnReadPipeU32(Kmd, Dcn, 0u, BC250_PHX_DCN314_HUBPREQ0_EARLIEST_INUSE_HI, &pfCheck->Pipes[0].EarliestInuseHi2);
+    if (NT_SUCCESS(status)) status = PhxDcnReadDscl0Regs(Kmd, Dcn, Dscl0);
+
+    if (NT_SUCCESS(status)) {
+        pfCheck->ExpectedWidth = OtgTiming->HActive;
+        pfCheck->ExpectedHeight = OtgTiming->VActive;
+        RtlZeroMemory(&pfCheckOut, sizeof(pfCheckOut));
+        if (!Bc250PhxDcn314DecodePreflight(
+                pfCheck,
+                (uint64_t)Device->VramMcBase,
+                (uint64_t)Device->VramLength,
+                BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
+                &pfCheckOut) ||
+            pfCheckOut.ViewportXStart != 0u || pfCheckOut.ViewportYStart != 0u ||
+            pfCheckOut.PixelFormat != BC250_PHX_DCN314_PIXEL_FMT_ARGB8888 ||
+            pfCheckOut.PitchBytes != work->Plan.PitchBytes) {
+            Dcn->PreflightReason = (pfCheckOut.Reason != 0u) ? pfCheckOut.Reason : BC250_PHX_DCN314_PF_ERR_VIEWPORT;
+            GuardLog("phx-dcn314: hot-swap post-reset preflight failed reason=%u %ux%u pitch=%u",
+                     Dcn->PreflightReason, pfCheckOut.Width, pfCheckOut.Height, pfCheckOut.PitchBytes);
+            status = STATUS_DEVICE_DATA_ERROR;
+        }
+    }
+
+    if (!NT_SUCCESS(status)) {
+        if (stagedFb != NULL) {
+            MmUnmapIoSpace(stagedFb, stagedFbLen);
+        }
+        if (hwMutated) {
+            NTSTATUS rbStatus = PhxDcnRollbackHotswapSnapshot(Device, Kmd, Dcn, &work->Snap);
+            if (!NT_SUCCESS(rbStatus)) {
+                Dcn->FatalStartMutation = TRUE;
+                Dcn->HwAccessLost = TRUE;
+                GuardLog("phx-dcn314: FATAL hot-swap rollback failed (0x%08X) after err 0x%08X",
+                         (ULONG)rbStatus, (ULONG)status);
+            } else {
+                GuardLog("phx-dcn314: hot-swap failed (0x%08X); hardware rolled back cleanly to pre-reset state",
+                         (ULONG)status);
+            }
+        }
+        ExFreePoolWithTag(pfCheck, PHOENIX_KMD_TAG);
+        ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+        return status;
+    }
+
+    /* Commit verified post-reset state and atomically install staged Framebuffer. */
+    *PfIn = *pfCheck;
+    ExFreePoolWithTag(pfCheck, PHOENIX_KMD_TAG);
+
+    if (stagedFb != NULL) {
+        DXGK_DISPLAY_INFORMATION savedPost = Device->Post;
+        DisplayUnmapFramebuffer(Device);
+        Device->Framebuffer = stagedFb;
+        Device->FramebufferLength = stagedFbLen;
+        Device->FramebufferCacheProtect = stagedProtect;
+        Device->Post.Width = (UINT)OtgTiming->HActive;
+        Device->Post.Height = (UINT)OtgTiming->VActive;
+        Device->Post.Pitch = (UINT)work->Plan.PitchBytes;
+        GuardLog("phx-dcn314: hot-swap POST geometry synced %ux%u(pitch=%u) -> %ux%u(pitch=%u)",
+                 savedPost.Width, savedPost.Height, savedPost.Pitch,
+                 Device->Post.Width, Device->Post.Height, Device->Post.Pitch);
+    }
+
+    GuardLog("phx-dcn314: hot-swap native reset OK %ux%u(pitch=%u,scl=%u) -> %ux%u(pitch=%u,scl=%u) dml(lvl=%u ref=%u kHz)",
+             InheritedOut->Width, InheritedOut->Height, InheritedOut->PitchBytes,
+             (ULONG)(work->Snap.Dscl0.SclMode & BC250_PHX_DCN314_DSCL_MODE_MASK),
+             OtgTiming->HActive, OtgTiming->VActive, work->Plan.PitchBytes,
+             (ULONG)(Dscl0->SclMode & BC250_PHX_DCN314_DSCL_MODE_MASK),
+             work->DmlOut.voltage_level, dchubRefclkKhz);
+
+    ExFreePoolWithTag(work, PHOENIX_KMD_TAG);
+    return STATUS_SUCCESS;
+}
+
 /* ---- OPP DPG0 Visibility Core (PASSIVE_LEVEL / Serialized Stop) ----------- */
 
 static NTSTATUS
@@ -1516,18 +2543,32 @@ PhxDcnDisableVsyncDirect(_Inout_ BC250_DEVICE *Device,
 
 /* ---- Public Entry Points -------------------------------------------------- */
 
+BOOLEAN
+PhoenixDcn314HasFatalMutation(_In_ const BC250_DEVICE *Device)
+{
+    const PHOENIX_DCN314_STATE *dcn = PhxDcnState(Device);
+    return (dcn != NULL && dcn->FatalStartMutation) ? TRUE : FALSE;
+}
+
+typedef struct _PHX_DCN_START_SCRATCH {
+    BC250_PHX_DCN314_PREFLIGHT_IN PfIn;
+    BC250_PHX_DCN314_PREFLIGHT_OUT PfOut;
+    BC250_PHX_DCN314_PREFLIGHT_IN PfTmp;
+    BC250_PHX_DCN314_PREFLIGHT_OUT PfTmpOut;
+} PHX_DCN_START_SCRATCH;
+
 NTSTATUS
 PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
 {
     PHOENIX_KMD_STATE *kmd;
     PHOENIX_DCN314_STATE *dcn;
+    PHX_DCN_START_SCRATCH *scratch;
     uint32_t dmuSeg1;
     uint32_t dmuSeg2;
     uint32_t mp1Seg0;
-    BC250_PHX_DCN314_PREFLIGHT_IN pfIn;
-    BC250_PHX_DCN314_PREFLIGHT_OUT pfOut;
     BC250_PHX_DCN314_OTG_REGS otgRegs;
     BC250_PHX_DCN314_OTG_TIMING otgTiming;
+    BC250_PHX_DCN314_DSCL_REGS dscl0;
     ULONG pipe;
     ULONG dchubbubHostVm;
     ULONG dchubbubCtrl;
@@ -1600,26 +2641,29 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     }
 
     /* 2. Capture and log complete raw DCN 3.1.4 + MP1 telemetry for live bring-up. */
-    RtlZeroMemory(&pfIn, sizeof(pfIn));
-    RtlZeroMemory(&pfOut, sizeof(pfOut));
+    scratch = (PHX_DCN_START_SCRATCH *)ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(*scratch), PHOENIX_KMD_TAG);
+    if (scratch == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
     RtlZeroMemory(&otgRegs, sizeof(otgRegs));
     RtlZeroMemory(&otgTiming, sizeof(otgTiming));
+    RtlZeroMemory(&dscl0, sizeof(dscl0));
 
     dchubbubHostVm = 0u;
     dchubbubCtrl = 0u;
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_LOCATION_BASE, &pfIn.VmFbLocationBase);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_LOCATION_TOP, &pfIn.VmFbLocationTop);
-    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_OFFSET, &pfIn.VmFbOffset);
+    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_LOCATION_BASE, &scratch->PfIn.VmFbLocationBase);
+    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_LOCATION_TOP, &scratch->PfIn.VmFbLocationTop);
+    (void)PhxDcnReadSeg2U32(kmd, dcn, BC250_PHX_DCN314_VM_FB_OFFSET, &scratch->PfIn.VmFbOffset);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_DCHUBBUB_ARB_HOSTVM_CNTL, &dchubbubHostVm);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_DCHUBBUB_CTRL_STATUS, &dchubbubCtrl);
 
     GuardLog("phx-dcn314: bases dmu1=0x%X dmu2=0x%X mp1=0x%X; fb_base=0x%06X fb_top=0x%06X fb_off=0x%06X hostvm=0x%08X ctrl=0x%08X",
              dcn->DmuSeg1Dw, dcn->DmuSeg2Dw, dcn->Mp1Seg0Dw,
-             pfIn.VmFbLocationBase, pfIn.VmFbLocationTop, pfIn.VmFbOffset,
+             scratch->PfIn.VmFbLocationBase, scratch->PfIn.VmFbLocationTop, scratch->PfIn.VmFbOffset,
              dchubbubHostVm, dchubbubCtrl);
 
     for (pipe = 0u; pipe < BC250_PHX_DCN314_HUBP_COUNT; pipe++) {
-        BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &pfIn.Pipes[pipe];
+        BC250_PHX_DCN314_PREFLIGHT_PIPE *p = &scratch->PfIn.Pipes[pipe];
         ULONG flipInt = 0u;
 
         (void)PhxDcnReadPipeU32(kmd, dcn, pipe, BC250_PHX_DCN314_HUBP0_DCSURF_SURFACE_CONFIG, &p->SurfaceConfig);
@@ -1653,7 +2697,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     }
 
     /* Read OTG0 timing & status registers. */
-    otgRegs.OtgControl = pfIn.Pipes[0].OtgControl;
+    otgRegs.OtgControl = scratch->PfIn.Pipes[0].OtgControl;
     otgPos = 0u;
     otgFrame = 0u;
     otgDbuf = 0u;
@@ -1686,6 +2730,12 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
              otgRegs.VTotal, otgRegs.VBlankStartEnd, otgRegs.VSyncA, otgRegs.VSyncACntl);
     GuardLog("phx-dcn314: otg0 vmin=0x%08X vmax=0x%08X vctrl=0x%08X pos=0x%08X frame=0x%08X dbuf=0x%08X gss=0x%08X lock=0x%08X keepout=0x%08X",
              otgVTotalMin, otgVTotalMax, otgVTotalCtrl, otgPos, otgFrame, otgDbuf, otgGss, otgLock, otgKeepout);
+
+    (void)PhxDcnReadDscl0Regs(kmd, dcn, &dscl0);
+    GuardLog("phx-dcn314: dscl0 mode=0x%08X ctrl=0x%08X auto=0x%08X recout=0x%08X/0x%08X mpc=0x%08X lb=0x%08X/0x%08X",
+             dscl0.SclMode, dscl0.DsclControl, dscl0.DsclAutocal,
+             dscl0.RecoutStart, dscl0.RecoutSize, dscl0.MpcSize,
+             dscl0.LbDataFormat, dscl0.LbMemoryCtrl);
 
     /* Read DPG0, seg1 clock regs, and raw MP1 mailbox snapshot. */
     dpgCtrl = 0u;
@@ -1759,6 +2809,7 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     /* 3. Decode & validate OTG0 timing. */
     if (!Bc250PhxDcn314DecodeOtgTiming(&otgRegs, &otgTiming)) {
         GuardLog("phx-dcn314: OTG0 timing decode failed (otg_ctrl=0x%08X)", otgRegs.OtgControl);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_DATA_ERROR;
     }
     GuardLog("phx-dcn314: otg0 decoded active=%ux%u total=%ux%u blank=%u/%u hsync=%u+%u(pos=%u) vsync=%u+%u(pos=%u)",
@@ -1768,75 +2819,100 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
              otgTiming.VSyncOffset, otgTiming.VSyncWidth, otgTiming.VSyncPos);
 
     /* 4. Run full 4-pipe H1 GOP fetch-range preflight validation.
-     * If a prior run left HUBP0 fault-blanked (HUBP_BLANK_EN=1) while OTG0 stayed
-     * active on a valid GOP pipe, verify every other preflight invariant on a
-     * dry-run copy first and unblank HUBP0 (matching dcn.c:1310 hubp1_set_blank(false))
-     * only when every non-blank check passes 100%. */
-    pfIn.ExpectedWidth = (Device->Post.Width != 0u) ? (uint32_t)Device->Post.Width : otgTiming.HActive;
-    pfIn.ExpectedHeight = (Device->Post.Height != 0u) ? (uint32_t)Device->Post.Height : otgTiming.VActive;
-
-    if ((pfIn.Pipes[0].OtgControl & BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK) != 0u &&
-        (pfIn.Pipes[0].DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) {
-        BC250_PHX_DCN314_PREFLIGHT_IN pfDry = pfIn;
-        BC250_PHX_DCN314_PREFLIGHT_OUT pfDryOut;
-
-        pfDry.Pipes[0].DchubpCntl &= ~BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN;
-        RtlZeroMemory(&pfDryOut, sizeof(pfDryOut));
+     * Reuse a single scratch->PfTmp/PfTmpOut pair (L1 stack hygiene). */
+    if ((scratch->PfIn.Pipes[0].OtgControl & BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK) != 0u &&
+        (scratch->PfIn.Pipes[0].DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) {
+        scratch->PfTmp = scratch->PfIn;
+        scratch->PfTmp.ExpectedWidth = 0u;
+        scratch->PfTmp.ExpectedHeight = 0u;
+        scratch->PfTmp.Pipes[0].DchubpCntl &= ~BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN;
+        RtlZeroMemory(&scratch->PfTmpOut, sizeof(scratch->PfTmpOut));
         if (Bc250PhxDcn314DecodePreflight(
-                &pfDry,
+                &scratch->PfTmp,
                 (uint64_t)Device->VramMcBase,
                 (uint64_t)Device->VramLength,
                 BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
-                &pfDryOut) &&
-            pfDryOut.ViewportXStart == 0u && pfDryOut.ViewportYStart == 0u &&
-            pfDryOut.PixelFormat == BC250_PHX_DCN314_PIXEL_FMT_ARGB8888 &&
-            (Device->Post.Pitch == 0u || pfDryOut.PitchBytes == Device->Post.Pitch)) {
-            ULONG oldCntl = (ULONG)pfIn.Pipes[0].DchubpCntl;
+                &scratch->PfTmpOut) &&
+            scratch->PfTmpOut.PixelFormat == BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
+            ULONG oldCntl = (ULONG)scratch->PfIn.Pipes[0].DchubpCntl;
             ULONG newCntl = oldCntl & ~(BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN |
                                         BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE);
             if (NT_SUCCESS(PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL, newCntl))) {
                 (void)PhxDcnReadPipeU32(kmd, dcn, 0u, BC250_PHX_DCN314_HUBP0_DCHUBP_CNTL,
-                                        &pfIn.Pipes[0].DchubpCntl);
+                                        &scratch->PfIn.Pipes[0].DchubpCntl);
                 GuardLog("phx-dcn314: recovered prior HUBP0 blank (0x%08X -> 0x%08X)",
-                         oldCntl, (ULONG)pfIn.Pipes[0].DchubpCntl);
+                         oldCntl, (ULONG)scratch->PfIn.Pipes[0].DchubpCntl);
             }
         }
     }
 
-    if (!Bc250PhxDcn314DecodePreflight(
-            &pfIn,
+    /* 4b. Hot-swap scaled-mode recovery: if a prior driver (e.g., Stock AMD running
+     * 1200x1920 @ 60 Hz scaled via DPP0/DSCL0 onto native 1600x2560 OTG0) left pipe 0
+     * with HUBP0 viewport != OTG0 active size or DSCL0 scaling active, validate C1
+     * usable-VRAM/BoLedger/reserved ranges, compute native DML314 RQ/DLG/TTU, pre-stage
+     * the expanded framebuffer mapping, and atomically reset DSCL0/HUBP0/HUBPREQ0 with
+     * full snapshot rollback on failure. */
+    scratch->PfTmp = scratch->PfIn;
+    scratch->PfTmp.ExpectedWidth = 0u;
+    scratch->PfTmp.ExpectedHeight = 0u;
+    RtlZeroMemory(&scratch->PfTmpOut, sizeof(scratch->PfTmpOut));
+    if (Bc250PhxDcn314DecodePreflight(
+            &scratch->PfTmp,
             (uint64_t)Device->VramMcBase,
             (uint64_t)Device->VramLength,
             BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
-            &pfOut)) {
-        dcn->PreflightReason = pfOut.Reason;
+            &scratch->PfTmpOut) &&
+        scratch->PfTmpOut.PixelFormat == BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
+        status = PhxDcnPerformHotswapNativeReset(Device, kmd, dcn,
+                                                 &otgRegs, &otgTiming,
+                                                 &scratch->PfTmpOut, &scratch->PfIn, &dscl0);
+        if (!NT_SUCCESS(status)) {
+            ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+            return status;
+        }
+    }
+
+    scratch->PfIn.ExpectedWidth = otgTiming.HActive;
+    scratch->PfIn.ExpectedHeight = otgTiming.VActive;
+
+    if (!Bc250PhxDcn314DecodePreflight(
+            &scratch->PfIn,
+            (uint64_t)Device->VramMcBase,
+            (uint64_t)Device->VramLength,
+            BC250_PHX_DCN314_PREFLIGHT_STRICT_LINEAR | BC250_PHX_DCN314_PREFLIGHT_CHECK_FB_LOC,
+            &scratch->PfOut)) {
+        dcn->PreflightReason = scratch->PfOut.Reason;
         GuardLog("phx-dcn314: preflight REFUSED reason=%u pipe=%u fmt=%u rot=%u mir=%u sw=%u dcc=%u vmid=%u vp=%u,%u %ux%u pitch=%u pri=0x%llX inuse=0x%llX span=%llu",
-                 pfOut.Reason, pfOut.FailingPipe, pfOut.PixelFormat, pfOut.Rotation,
-                 pfOut.HMirror, pfOut.SwMode, pfOut.DccEnabled, pfOut.Vmid,
-                 pfOut.ViewportXStart, pfOut.ViewportYStart, pfOut.Width, pfOut.Height,
-                 pfOut.PitchBytes, (ULONGLONG)pfOut.PrimaryAddr,
-                 (ULONGLONG)pfOut.EarliestInuseAddr, (ULONGLONG)pfOut.FetchSpanBytes);
+                 scratch->PfOut.Reason, scratch->PfOut.FailingPipe, scratch->PfOut.PixelFormat, scratch->PfOut.Rotation,
+                 scratch->PfOut.HMirror, scratch->PfOut.SwMode, scratch->PfOut.DccEnabled, scratch->PfOut.Vmid,
+                 scratch->PfOut.ViewportXStart, scratch->PfOut.ViewportYStart, scratch->PfOut.Width, scratch->PfOut.Height,
+                 scratch->PfOut.PitchBytes, (ULONGLONG)scratch->PfOut.PrimaryAddr,
+                 (ULONGLONG)scratch->PfOut.EarliestInuseAddr, (ULONGLONG)scratch->PfOut.FetchSpanBytes);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    if (pfOut.ViewportXStart != 0u || pfOut.ViewportYStart != 0u) {
+    if (scratch->PfOut.ViewportXStart != 0u || scratch->PfOut.ViewportYStart != 0u) {
         dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_VIEWPORT;
         GuardLog("phx-dcn314: preflight REFUSED non-zero GOP viewport start (%u,%u)",
-                 pfOut.ViewportXStart, pfOut.ViewportYStart);
+                 scratch->PfOut.ViewportXStart, scratch->PfOut.ViewportYStart);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    if (pfOut.PixelFormat != BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
+    if (scratch->PfOut.PixelFormat != BC250_PHX_DCN314_PIXEL_FMT_ARGB8888) {
         dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_FORMAT;
         GuardLog("phx-dcn314: preflight REFUSED non-ARGB8888 GOP pixel format %u",
-                 pfOut.PixelFormat);
+                 scratch->PfOut.PixelFormat);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
-    if (Device->Post.Pitch != 0u && pfOut.PitchBytes != Device->Post.Pitch) {
+    if (Device->Post.Pitch != 0u && scratch->PfOut.PitchBytes != Device->Post.Pitch) {
         dcn->PreflightReason = BC250_PHX_DCN314_PF_ERR_PITCH;
         GuardLog("phx-dcn314: preflight REFUSED GOP pitch mismatch hw=%u post=%u",
-                 pfOut.PitchBytes, Device->Post.Pitch);
+                 scratch->PfOut.PitchBytes, Device->Post.Pitch);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_DEVICE_CONFIGURATION_ERROR;
     }
 
@@ -1844,16 +2920,19 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     status = PhxDcnSendSmuAllowZstates(kmd, dcn, 0u);
     if (!NT_SUCCESS(status)) {
         GuardLog("phx-dcn314: SMU AllowZstatesEntry(0) refused admission (0x%08X)", (ULONG)status);
+        ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return status;
     }
 
     /* 6. Save GOP handoff state and publish admission. */
-    dcn->GopPrimaryAddr = (ULONGLONG)pfOut.PrimaryAddr;
-    dcn->GopPitchBytes = (ULONG)pfOut.PitchBytes;
-    dcn->GopWidth = (ULONG)pfOut.Width;
-    dcn->GopHeight = (ULONG)pfOut.Height;
-    dcn->GopSurfaceConfig = (ULONG)pfIn.Pipes[0].SurfaceConfig;
-    dcn->GopSwMode = (ULONG)pfOut.SwMode;
+    dcn->GopPrimaryAddr = (ULONGLONG)scratch->PfOut.PrimaryAddr;
+    dcn->GopPitchBytes = (ULONG)scratch->PfOut.PitchBytes;
+    dcn->GopWidth = (ULONG)scratch->PfOut.Width;
+    dcn->GopHeight = (ULONG)scratch->PfOut.Height;
+    dcn->GopSurfaceConfig = (ULONG)scratch->PfIn.Pipes[0].SurfaceConfig;
+    dcn->GopSwMode = (ULONG)scratch->PfOut.SwMode;
+    ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
+    scratch = NULL;
     dcn->GopDpgControl = dpgCtrl;
     dcn->GopDpgDimensions = dpgDims;
     dcn->GopDpgR = dpgR;

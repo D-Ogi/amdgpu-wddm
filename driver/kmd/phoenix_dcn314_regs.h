@@ -49,6 +49,9 @@ extern "C" {
 #define BC250_PHX_DCN314_VM_FB_OFFSET_MASK                 0x00FFFFFFu
 
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_HOSTVM_CNTL          0x0521u
+#define BC250_PHX_DCN314_DCHUBBUB_GLOBAL_TIMER_CNTL        0x0524u
+#define BC250_PHX_DCN314_GLOBAL_TIMER_REFDIV_MASK          0x0000000Fu
+#define BC250_PHX_DCN314_GLOBAL_TIMER_ENABLE_MASK          0x00001000u
 #define BC250_PHX_DCN314_DCHUBBUB_CTRL_STATUS              0x0537u
 #define BC250_PHX_DCN314_DCHUBBUB_ARB_CTRL_STATUS          0x0537u
 
@@ -82,14 +85,44 @@ extern "C" {
 #define BC250_PHX_DCN314_VIEWPORT_Y_START_MASK             0x3FFF0000u
 
 #define BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION      0x05EAu
+#define BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_START_C        0x05EBu
+#define BC250_PHX_DCN314_HUBP0_PRI_VIEWPORT_DIMENSION_C    0x05ECu
+#define BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START          0x05EDu
+#define BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION      0x05EEu
+#define BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_START_C        0x05EFu
+#define BC250_PHX_DCN314_HUBP0_SEC_VIEWPORT_DIMENSION_C    0x05F0u
+
+#define BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG      0x05F1u
+#define BC250_PHX_DCN314_HUBP0_DCHUBP_REQ_SIZE_CONFIG_C    0x05F2u
+#define BC250_PHX_DCN314_REQ_SWATH_HEIGHT_SHIFT            0u
+#define BC250_PHX_DCN314_REQ_SWATH_HEIGHT_MASK             0x00000007u
+#define BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_SHIFT      4u
+#define BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_MASK       0x00000070u
+#define BC250_PHX_DCN314_REQ_CHUNK_SIZE_SHIFT              8u
+#define BC250_PHX_DCN314_REQ_CHUNK_SIZE_MASK               0x00000700u
+#define BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_SHIFT          11u
+#define BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_MASK           0x00001800u
+#define BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_SHIFT         16u
+#define BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_MASK          0x00030000u
+#define BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_SHIFT     18u
+#define BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_MASK      0x000C0000u
+#define BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_SHIFT         20u
+#define BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_MASK          0x00700000u
+#define BC250_PHX_DCN314_REQ_VM_GROUP_SIZE_SHIFT           24u
+#define BC250_PHX_DCN314_REQ_VM_GROUP_SIZE_MASK            0x07000000u
 
 #define BC250_PHX_DCN314_DCHUBP_CNTL_SOFT_RESET            0x00000004u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_SHIFT         4u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_MASK          0x000000F0u
+#define BC250_PHX_DCN314_DCHUBP_CNTL_VREADY_AFTER_VSYNC    0x00000100u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_UNBOUNDED_REQ_MODE    0x00000400u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_SEG_ALLOC_ERR_STATUS  0x00000800u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_TTU_DISABLE           0x00001000u
 #define BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_STATUS_MASK 0x70000000u
+#define BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK  0x80000000u
+
+#define BC250_PHX_DCN314_HUBP0_HUBPREQ_DEBUG_DB            0x05F6u
+#define BC250_PHX_DCN314_HUBPREQ_DEBUG_DB_DISABLE_DV       0x00000100u
 
 #define BC250_PHX_DCN314_SURFACE_PITCH_META_SHIFT          16u
 #define BC250_PHX_DCN314_SURFACE_PITCH_META_MASK           0x3FFF0000u
@@ -131,10 +164,173 @@ extern "C" {
 #define BC250_PHX_DCN314_EARLIEST_INUSE_ADDR_HIGH_MASK     0x0000FFFFu
 #define BC250_PHX_DCN314_EARLIEST_INUSE_VMID_BITS_MASK     0xF0000000u
 
+/* HUBPREQ0 / HUBPRET0 RQ + DLG + TTU registers (DMU BASE_IDX = 2). */
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_EXPANSION_MODE       0x0629u
+#define BC250_PHX_DCN314_EXP_MODE_DRQ_SHIFT                0u
+#define BC250_PHX_DCN314_EXP_MODE_DRQ_MASK                 0x00000003u
+#define BC250_PHX_DCN314_EXP_MODE_CRQ_SHIFT                2u
+#define BC250_PHX_DCN314_EXP_MODE_CRQ_MASK                 0x0000000Cu
+#define BC250_PHX_DCN314_EXP_MODE_MRQ_SHIFT                4u
+#define BC250_PHX_DCN314_EXP_MODE_MRQ_MASK                 0x00000030u
+#define BC250_PHX_DCN314_EXP_MODE_PRQ_SHIFT                6u
+#define BC250_PHX_DCN314_EXP_MODE_PRQ_MASK                 0x000000C0u
+
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_TTU_QOS_WM           0x062Au
+#define BC250_PHX_DCN314_TTU_QOS_LOW_WM_SHIFT              0u
+#define BC250_PHX_DCN314_TTU_QOS_LOW_WM_MASK               0x00003FFFu
+#define BC250_PHX_DCN314_TTU_QOS_HIGH_WM_SHIFT             16u
+#define BC250_PHX_DCN314_TTU_QOS_HIGH_WM_MASK              0x3FFF0000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_GLOBAL_TTU_CNTL      0x062Bu
+#define BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_SHIFT       0u
+#define BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_MASK        0x00FFFFFFu
+#define BC250_PHX_DCN314_GLOBAL_TTU_QOS_FLIP_SHIFT         28u
+#define BC250_PHX_DCN314_GLOBAL_TTU_QOS_FLIP_MASK          0xF0000000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL0      0x062Cu
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_SURF0_TTU_CNTL1      0x062Du
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL0      0x062Eu
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_SURF1_TTU_CNTL1      0x062Fu
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL0       0x0630u
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_CUR0_TTU_CNTL1       0x0631u
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_CUR1_TTU_CNTL1       0x0633u
+#define BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_SHIFT         0u
+#define BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK          0x007FFFFFu
+#define BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_SHIFT         24u
+#define BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_MASK          0x0F000000u
+#define BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_SHIFT        28u
+#define BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_MASK         0x10000000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_DCN_DMDATA_VM_CNTL       0x0634u
+#define BC250_PHX_DCN314_DMDATA_REFCYC_PER_VM_MASK         0x0000FFFFu
+
+#define BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0           0x0644u
+#define BC250_PHX_DCN314_BLANK_OFF0_H_BLANK_END_SHIFT      0u
+#define BC250_PHX_DCN314_BLANK_OFF0_H_BLANK_END_MASK       0x00001FFFu
+#define BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_SHIFT      16u
+#define BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK       0x7FFF0000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_1           0x0645u
+#define BC250_PHX_DCN314_BLANK_OFF1_MIN_DST_Y_MASK         0x0003FFFFu
+
+#define BC250_PHX_DCN314_HUBPREQ0_DST_DIMENSIONS           0x0646u
+#define BC250_PHX_DCN314_DST_DIM_REFCYC_HTOTAL_MASK        0x001FFFFFu
+
+#define BC250_PHX_DCN314_HUBPREQ0_DST_AFTER_SCALER         0x0647u
+#define BC250_PHX_DCN314_DST_AFTER_SCL_X_SHIFT             0u
+#define BC250_PHX_DCN314_DST_AFTER_SCL_X_MASK              0x00001FFFu
+#define BC250_PHX_DCN314_DST_AFTER_SCL_Y_SHIFT             16u
+#define BC250_PHX_DCN314_DST_AFTER_SCL_Y_MASK              0x00070000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS        0x0648u
+#define BC250_PHX_DCN314_PREFETCH_VRATIO_SHIFT             0u
+#define BC250_PHX_DCN314_PREFETCH_VRATIO_MASK              0x003FFFFFu
+#define BC250_PHX_DCN314_PREFETCH_DST_Y_SHIFT              24u
+#define BC250_PHX_DCN314_PREFETCH_DST_Y_MASK               0xFF000000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_PREFETCH_SETTINGS_C      0x0649u
+
+#define BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_0      0x064Au
+#define BC250_PHX_DCN314_VBLANK0_DST_Y_VM_SHIFT            0u
+#define BC250_PHX_DCN314_VBLANK0_DST_Y_VM_MASK             0x0000007Fu
+#define BC250_PHX_DCN314_VBLANK0_DST_Y_ROW_SHIFT           8u
+#define BC250_PHX_DCN314_VBLANK0_DST_Y_ROW_MASK            0x00003F00u
+
+#define BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_1      0x064Bu
+#define BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_2      0x064Cu
+#define BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_3      0x064Du
+#define BC250_PHX_DCN314_HUBPREQ0_VBLANK_PARAMETERS_4      0x064Eu
+#define BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK             0x007FFFFFu
+
+#define BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_0        0x064Fu
+#define BC250_PHX_DCN314_FLIP0_DST_Y_VM_SHIFT              0u
+#define BC250_PHX_DCN314_FLIP0_DST_Y_VM_MASK               0x0000007Fu
+#define BC250_PHX_DCN314_FLIP0_DST_Y_ROW_SHIFT             8u
+#define BC250_PHX_DCN314_FLIP0_DST_Y_ROW_MASK              0x00003F00u
+
+#define BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_1        0x0650u
+#define BC250_PHX_DCN314_HUBPREQ0_FLIP_PARAMETERS_2        0x0651u
+
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_0         0x0652u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_1         0x0653u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_2         0x0654u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_3         0x0655u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_4         0x0656u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_5         0x0657u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_6         0x0658u
+#define BC250_PHX_DCN314_HUBPREQ0_NOM_PARAMETERS_7         0x0659u
+#define BC250_PHX_DCN314_DLG_DST_Y_17BIT_MASK              0x0001FFFFu
+
+#define BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY_PRE    0x065Au
+#define BC250_PHX_DCN314_HUBPREQ0_PER_LINE_DELIVERY        0x065Bu
+#define BC250_PHX_DCN314_PER_LINE_DELIVERY_L_SHIFT         0u
+#define BC250_PHX_DCN314_PER_LINE_DELIVERY_L_MASK          0x00001FFFu
+#define BC250_PHX_DCN314_PER_LINE_DELIVERY_C_SHIFT         16u
+#define BC250_PHX_DCN314_PER_LINE_DELIVERY_C_MASK          0x1FFF0000u
+
+#define BC250_PHX_DCN314_HUBPREQ0_REF_FREQ_TO_PIX_FREQ     0x065Du
+#define BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK         0x001FFFFFu
+
+#define BC250_PHX_DCN314_HUBPRET0_HUBPRET_CONTROL          0x066Cu
+#define BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_SHIFT         4u
+#define BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_MASK          0x00001FF0u
+
 #define BC250_PHX_DCN314_CURSOR0_0_CURSOR_CONTROL          0x0678u
 #define BC250_PHX_DCN314_CURSOR0_0_CURSOR_SURFACE_ADDRESS  0x0679u
 #define BC250_PHX_DCN314_CURSOR0_0_CURSOR_SURFACE_ADDR_HI  0x067Au
 #define BC250_PHX_DCN314_CURSOR_CONTROL_ENABLE_MASK        0x00000001u
+
+/* ---- DPP0 / DSCL0 (DMU BASE_IDX = 2; dcn_3_1_4_offset.h / dcn10_dpp_dscl.c) */
+#define BC250_PHX_DCN314_DSCL0_SCL_MODE                    0x0CFBu
+#define BC250_PHX_DCN314_DSCL_MODE_MASK                    0x00000007u
+#define BC250_PHX_DCN314_DSCL_MODE_444_BYPASS              0u
+#define BC250_PHX_DCN314_DSCL_MODE_444_RGB_ENABLE          1u
+#define BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS             6u
+
+#define BC250_PHX_DCN314_DSCL0_DSCL_CONTROL                0x0CFDu
+#define BC250_PHX_DCN314_DSCL_BOUNDARY_MODE_MASK           0x00000001u
+
+#define BC250_PHX_DCN314_DSCL0_DSCL_UPDATE                 0x0D0Bu
+#define BC250_PHX_DCN314_DSCL_UPDATE_PENDING_MASK          0x00000001u
+
+#define BC250_PHX_DCN314_DSCL0_DSCL_AUTOCAL                0x0D0Cu
+#define BC250_PHX_DCN314_DSCL_AUTOCAL_MODE_MASK            0x00000003u
+#define BC250_PHX_DCN314_DSCL_AUTOCAL_NUM_PIPE_MASK        0x00000300u
+#define BC250_PHX_DCN314_DSCL_AUTOCAL_PIPE_ID_MASK         0x00003000u
+
+#define BC250_PHX_DCN314_DSCL0_RECOUT_START                0x0D11u
+#define BC250_PHX_DCN314_RECOUT_START_X_SHIFT              0u
+#define BC250_PHX_DCN314_RECOUT_START_X_MASK               0x00001FFFu
+#define BC250_PHX_DCN314_RECOUT_START_Y_SHIFT              16u
+#define BC250_PHX_DCN314_RECOUT_START_Y_MASK               0x1FFF0000u
+
+#define BC250_PHX_DCN314_DSCL0_RECOUT_SIZE                 0x0D12u
+#define BC250_PHX_DCN314_RECOUT_WIDTH_SHIFT                0u
+#define BC250_PHX_DCN314_RECOUT_WIDTH_MASK                 0x00003FFFu
+#define BC250_PHX_DCN314_RECOUT_HEIGHT_SHIFT               16u
+#define BC250_PHX_DCN314_RECOUT_HEIGHT_MASK                0x3FFF0000u
+
+#define BC250_PHX_DCN314_DSCL0_MPC_SIZE                    0x0D13u
+#define BC250_PHX_DCN314_MPC_WIDTH_SHIFT                   0u
+#define BC250_PHX_DCN314_MPC_WIDTH_MASK                    0x00003FFFu
+#define BC250_PHX_DCN314_MPC_HEIGHT_SHIFT                  16u
+#define BC250_PHX_DCN314_MPC_HEIGHT_MASK                   0x3FFF0000u
+
+#define BC250_PHX_DCN314_DSCL0_LB_DATA_FORMAT              0x0D14u
+#define BC250_PHX_DCN314_LB_DATA_FORMAT_INTERLEAVE_MASK    0x00000001u
+#define BC250_PHX_DCN314_LB_DATA_FORMAT_ALPHA_MASK         0x00000010u
+
+#define BC250_PHX_DCN314_DSCL0_LB_MEMORY_CTRL              0x0D15u
+#define BC250_PHX_DCN314_LB_MEMORY_CONFIG_MASK             0x00000003u
+#define BC250_PHX_DCN314_LB_MAX_PARTITIONS_SHIFT           8u
+#define BC250_PHX_DCN314_LB_MAX_PARTITIONS_MASK            0x00003F00u
+#define BC250_PHX_DCN314_LB_MAX_PARTITIONS_DEFAULT         63u
+
+#define BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_CTRL           0x0D17u
+#define BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_FORCE_MASK       0x00000003u
+
+#define BC250_PHX_DCN314_DSCL0_DSCL_MEM_PWR_STATUS         0x0D18u
+#define BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_STATE_MASK       0x00000003u
 
 /* ---- DPG0 (DMU BASE_IDX = 2) ---------------------------------------------- */
 #define BC250_PHX_DCN314_DPG0_CONTROL                      0x1854u
@@ -161,7 +357,12 @@ extern "C" {
 #define BC250_PHX_DCN314_DPG0_STATUS                       0x185Bu
 #define BC250_PHX_DCN314_DPG_STATUS_DBUF_PENDING_MASK      0x00000001u
 
-/* ---- OTG0..3 (DMU BASE_IDX = 2, stride 0x80) ------------------------------ */
+/* ---- ODM0 / OPTC0 Underflow & OTG0..3 (DMU BASE_IDX = 2, stride 0x80) ----- */
+#define BC250_PHX_DCN314_ODM0_OPTC_INPUT_GLOBAL_CONTROL    0x1ACAu
+#define BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_STATUS    0x00000400u
+#define BC250_PHX_DCN314_OPTC_UNDERFLOW_CLEAR              0x00001000u
+#define BC250_PHX_DCN314_OPTC_UNDERFLOW_OCCURRED_CURRENT   0x00002000u
+
 #define BC250_PHX_DCN314_OTG0_H_TOTAL                      0x1B2Au
 #define BC250_PHX_DCN314_OTG_H_TOTAL_MASK                  0x00007FFFu
 
@@ -246,6 +447,20 @@ extern "C" {
 #define BC250_PHX_DCN314_OTG0_VUPDATE_KEEPOUT              0x1B8Eu
 #define BC250_PHX_DCN314_OTG_VUPDATE_KEEPOUT_EN_MASK       0x80000000u
 
+#define BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0              0x1B8Fu
+#define BC250_PHX_DCN314_OTG_LOCK_DB_START_X_MASK          0x00007FFFu
+#define BC250_PHX_DCN314_OTG_LOCK_DB_END_X_MASK            0x7FFF0000u
+#define BC250_PHX_DCN314_OTG_LOCK_DB_EN_MASK               0x80000000u
+
+#define BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1              0x1B90u
+#define BC250_PHX_DCN314_OTG_LOCK_DB_START_Y_MASK          0x00007FFFu
+#define BC250_PHX_DCN314_OTG_LOCK_DB_END_Y_MASK            0x7FFF0000u
+
+#define BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2              0x1B91u
+#define BC250_PHX_DCN314_OTG_GLOBAL_UPDATE_LOCK_EN_MASK    0x00000400u
+#define BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_SHIFT         25u
+#define BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK          0x0E000000u
+
 /* ---- DMU seg1 Clocks (DMU BASE_IDX = 1) ----------------------------------- */
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_CNTL              0x0064u
 #define BC250_PHX_DCN314_DENTIST_DISPCLK_WDIV_MASK         0x0000007Fu
@@ -325,6 +540,7 @@ extern "C" {
 #define BC250_PHX_DCN314_PF_ERR_PRIMARY_BOUNDS             15u
 #define BC250_PHX_DCN314_PF_ERR_INUSE_UNSTABLE_OR_VMID     16u
 #define BC250_PHX_DCN314_PF_ERR_INUSE_BOUNDS               17u
+#define BC250_PHX_DCN314_PF_ERR_VTG_SEL                    18u
 
 /* ---- Data Structures ------------------------------------------------------ */
 
@@ -411,6 +627,163 @@ typedef struct _BC250_PHX_DCN314_PREFLIGHT_OUT {
     uint64_t FbLocTopEndAddr;
     uint64_t FbOffsetAddr;
 } BC250_PHX_DCN314_PREFLIGHT_OUT;
+
+typedef struct _BC250_PHX_DCN314_DSCL_REGS {
+    uint32_t SclMode;
+    uint32_t DsclControl;
+    uint32_t DsclAutocal;
+    uint32_t RecoutStart;
+    uint32_t RecoutSize;
+    uint32_t MpcSize;
+    uint32_t LbDataFormat;
+    uint32_t LbMemoryCtrl;
+    uint32_t MemPwrCtrl;
+} BC250_PHX_DCN314_DSCL_REGS;
+
+typedef struct _BC250_PHX_DCN314_MC_SPAN {
+    uint64_t Start;
+    uint64_t Size;
+} BC250_PHX_DCN314_MC_SPAN;
+
+typedef struct _BC250_PHX_DCN314_BYPASS_PLAN {
+    uint32_t Needed;
+    uint32_t NeedsDsclMemPowerOn;
+    uint32_t Width;
+    uint32_t Height;
+    uint32_t PitchPixels;
+    uint32_t PitchBytes;
+    uint64_t FetchSpanBytes;
+    uint32_t ViewportStartReg;
+    uint32_t ViewportDimReg;
+    uint32_t SurfacePitchVal;
+    uint32_t DsclAutocalReg;
+    uint32_t DsclControlReg;
+    uint32_t RecoutStartReg;
+    uint32_t RecoutSizeReg;
+    uint32_t MpcSizeReg;
+    uint32_t SclModeVal;
+    uint32_t LbDataFormatReg;
+    uint32_t LbMemoryCtrlReg;
+} BC250_PHX_DCN314_BYPASS_PLAN;
+
+typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_IN {
+    uint32_t Plane1BaseAddress;
+    uint32_t DrqExpansionMode;
+    uint32_t PrqExpansionMode;
+    uint32_t MrqExpansionMode;
+    uint32_t CrqExpansionMode;
+    uint32_t RqLChunkSize;
+    uint32_t RqLMinChunkSize;
+    uint32_t RqLMetaChunkSize;
+    uint32_t RqLMinMetaChunkSize;
+    uint32_t RqLDpteGroupSize;
+    uint32_t RqLMpteGroupSize;
+    uint32_t RqLSwathHeight;
+    uint32_t RqLPteRowHeightLinear;
+    uint32_t RqCChunkSize;
+    uint32_t RqCMinChunkSize;
+    uint32_t RqCMetaChunkSize;
+    uint32_t RqCMinMetaChunkSize;
+    uint32_t RqCDpteGroupSize;
+    uint32_t RqCSwathHeight;
+    uint32_t RqCPteRowHeightLinear;
+
+    uint32_t RefcycHBlankEnd;
+    uint32_t DlgVblankEnd;
+    uint32_t MinDstYNextStart;
+    uint32_t RefcycPerHtotal;
+    uint32_t RefcycXAfterScaler;
+    uint32_t DstYAfterScaler;
+    uint32_t RefFreqToPixFreq;
+    uint32_t DstYPrefetch;
+    uint32_t VratioPrefetch;
+    uint32_t VratioPrefetchC;
+    uint32_t DstYPerVmVblank;
+    uint32_t DstYPerRowVblank;
+    uint32_t RefcycPerPteGroupVblankL;
+    uint32_t RefcycPerPteGroupVblankC;
+    uint32_t RefcycPerMetaChunkVblankL;
+    uint32_t RefcycPerMetaChunkVblankC;
+    uint32_t DstYPerVmFlip;
+    uint32_t DstYPerRowFlip;
+    uint32_t RefcycPerPteGroupFlipL;
+    uint32_t RefcycPerMetaChunkFlipL;
+    uint32_t DstYPerPteRowNomL;
+    uint32_t RefcycPerPteGroupNomL;
+    uint32_t DstYPerPteRowNomC;
+    uint32_t RefcycPerPteGroupNomC;
+    uint32_t DstYPerMetaRowNomL;
+    uint32_t RefcycPerMetaChunkNomL;
+    uint32_t DstYPerMetaRowNomC;
+    uint32_t RefcycPerMetaChunkNomC;
+    uint32_t RefcycPerLineDeliveryPreL;
+    uint32_t RefcycPerLineDeliveryPreC;
+    uint32_t RefcycPerLineDeliveryL;
+    uint32_t RefcycPerLineDeliveryC;
+    uint32_t RefcycPerVmDmdata;
+    uint32_t VreadyAtOrAfterVsync;
+
+    uint32_t QosLevelLowWm;
+    uint32_t QosLevelHighWm;
+    uint32_t MinTtuVblank;
+    uint32_t QosLevelFlip;
+    uint32_t RefcycPerReqDeliveryL;
+    uint32_t RefcycPerReqDeliveryPreL;
+    uint32_t QosLevelFixedL;
+    uint32_t QosRampDisableL;
+    uint32_t RefcycPerReqDeliveryC;
+    uint32_t RefcycPerReqDeliveryPreC;
+    uint32_t QosLevelFixedC;
+    uint32_t QosRampDisableC;
+    uint32_t RefcycPerReqDeliveryCur0;
+    uint32_t RefcycPerReqDeliveryPreCur0;
+    uint32_t QosLevelFixedCur0;
+    uint32_t QosRampDisableCur0;
+    uint32_t RefcycPerReqDeliveryPreCur1;
+} BC250_PHX_DCN314_RQ_DLG_TTU_IN;
+
+typedef struct _BC250_PHX_DCN314_RQ_DLG_TTU_REGS {
+    uint32_t ReqSizeConfig;
+    uint32_t ReqSizeConfigC;
+    uint32_t ExpansionMode;
+    uint32_t HubpretPlane1BaseField;
+    uint32_t VreadyAtOrAfterVsync;
+    uint32_t BlankOffset0;
+    uint32_t BlankOffset1;
+    uint32_t DstDimensions;
+    uint32_t DstAfterScaler;
+    uint32_t PrefetchSettings;
+    uint32_t PrefetchSettingsC;
+    uint32_t VblankParams0;
+    uint32_t VblankParams1;
+    uint32_t VblankParams2;
+    uint32_t VblankParams3;
+    uint32_t VblankParams4;
+    uint32_t FlipParams0;
+    uint32_t FlipParams1;
+    uint32_t FlipParams2;
+    uint32_t NomParams0;
+    uint32_t NomParams1;
+    uint32_t NomParams2;
+    uint32_t NomParams3;
+    uint32_t NomParams4;
+    uint32_t NomParams5;
+    uint32_t NomParams6;
+    uint32_t NomParams7;
+    uint32_t PerLineDeliveryPre;
+    uint32_t PerLineDelivery;
+    uint32_t RefFreqToPixFreq;
+    uint32_t TtuQosWm;
+    uint32_t GlobalTtuCntl;
+    uint32_t Surf0TtuCntl0;
+    uint32_t Surf0TtuCntl1;
+    uint32_t Surf1TtuCntl0;
+    uint32_t Surf1TtuCntl1;
+    uint32_t Cur0TtuCntl0;
+    uint32_t Cur0TtuCntl1;
+    uint32_t Cur1TtuCntl1;
+    uint32_t DmdataVmRefcyc;
+} BC250_PHX_DCN314_RQ_DLG_TTU_REGS;
 
 /* ---- IP Discovery Segment Extractors -------------------------------------- */
 
@@ -873,11 +1246,18 @@ Bc250PhxDcn314DecodePreflight(const BC250_PHX_DCN314_PREFLIGHT_IN *In,
     Out->PitchBytes = (bpp != 0u && pitchPixels <= (0xFFFFFFFFu / bpp)) ? (pitchPixels * bpp) : 0u;
     Out->PrimaryAddr = priAddr;
 
-    /* 1. Pipe 0 must be actively scanning out (not blanked, OTG0 master enabled). */
+    /* 1. Pipe 0 must be actively scanning out (not blanked, OTG0 master enabled)
+     *    and routed directly to VTG/OTG 0 (HUBP_VTG_SEL == 0). */
     blankEn = ((p0->DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_BLANK_EN) != 0u) ? 1u : 0u;
     otgEn = ((p0->OtgControl & BC250_PHX_DCN314_OTG_CONTROL_MASTER_EN_MASK) != 0u) ? 1u : 0u;
     if (blankEn != 0u || otgEn == 0u) {
         Out->Reason = BC250_PHX_DCN314_PF_ERR_PIPE0_INACTIVE;
+        Out->FailingPipe = 0u;
+        return 0;
+    }
+    if (((p0->DchubpCntl & BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_MASK) >>
+         BC250_PHX_DCN314_DCHUBP_CNTL_VTG_SEL_SHIFT) != 0u) {
+        Out->Reason = BC250_PHX_DCN314_PF_ERR_VTG_SEL;
         Out->FailingPipe = 0u;
         return 0;
     }
@@ -924,10 +1304,13 @@ Bc250PhxDcn314DecodePreflight(const BC250_PHX_DCN314_PREFLIGHT_IN *In,
         return 0;
     }
 
-    /* 6. DCC must be disabled and no secondary DCC enabled. */
+    /* 6. DCC must be disabled and no secondary DCC enabled.
+     *    When PRIMARY_SURFACE_DCC_EN == 0 and SECONDARY_SURFACE_DCC_EN == 0,
+     *    DCN hardware does not fetch metadata, so a stale non-zero
+     *    PRIMARY_META_SURFACE_ADDRESS left by a prior driver (e.g. Stock AMD
+     *    hot-swap with sctrl=0x0, meta=0x00FE_7FD6D000) is inert. */
     if (dccEn != 0u ||
-        (p0->SurfaceControl & BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN) != 0u ||
-        p0->MetaAddrLo != 0u || (p0->MetaAddrHi & BC250_PHX_DCN314_PRI_ADDR_HIGH_MASK) != 0u) {
+        (p0->SurfaceControl & BC250_PHX_DCN314_SURFACE_CONTROL_SECONDARY_DCC_EN) != 0u) {
         Out->Reason = BC250_PHX_DCN314_PF_ERR_DCC_ENABLED;
         Out->FailingPipe = 0u;
         return 0;
@@ -1248,6 +1631,570 @@ Bc250PhxDcn314EncodeOtgVTiming(uint32_t VActive,
     *OutVSyncAReg =
         ((vSyncStart << BC250_PHX_DCN314_OTG_V_SYNC_A_START_SHIFT) & BC250_PHX_DCN314_OTG_V_SYNC_A_START_MASK) |
         ((vSyncEnd << BC250_PHX_DCN314_OTG_V_SYNC_A_END_SHIFT) & BC250_PHX_DCN314_OTG_V_SYNC_A_END_MASK);
+    return 1;
+}
+
+/* ---- Hot-Swap DSCL0 1:1 Bypass & Native HUBP0 Reset Planner --------------- */
+
+/* Decode DCHUBBUB DLG reference clock in kHz from DCHUBBUB_GLOBAL_TIMER_CNTL
+ * matching Linux v7.3 hubbub31_get_dchub_ref_freq (dcn31_hubbub.c:568). */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314DecodeDchubRefclkKhz(uint32_t GlobalTimerCntl)
+{
+    uint32_t refEn = ((GlobalTimerCntl & BC250_PHX_DCN314_GLOBAL_TIMER_ENABLE_MASK) != 0u) ? 1u : 0u;
+    uint32_t refDiv = GlobalTimerCntl & BC250_PHX_DCN314_GLOBAL_TIMER_REFDIV_MASK;
+    if (refEn != 0u && refDiv == 2u) {
+        return 12000u;
+    }
+    return 24000u;
+}
+
+/* Clear OTG0 master-update-lock double-buffer fields and select OTG0 as lock
+ * source, matching Linux v7.3 optc3_lock_doublebuffer_disable + optc3_lock. */
+BC250_PHX_DCN314_INLINE void
+Bc250PhxDcn314ClearOtgLockDb(uint32_t GlobalCtrl0,
+                             uint32_t GlobalCtrl1,
+                             uint32_t GlobalCtrl2,
+                             uint32_t *OutCtrl0,
+                             uint32_t *OutCtrl1,
+                             uint32_t *OutCtrl2)
+{
+    if (OutCtrl0 != 0) {
+        *OutCtrl0 = GlobalCtrl0 & ~(BC250_PHX_DCN314_OTG_LOCK_DB_START_X_MASK |
+                                    BC250_PHX_DCN314_OTG_LOCK_DB_END_X_MASK |
+                                    BC250_PHX_DCN314_OTG_LOCK_DB_EN_MASK);
+    }
+    if (OutCtrl1 != 0) {
+        *OutCtrl1 = GlobalCtrl1 & ~(BC250_PHX_DCN314_OTG_LOCK_DB_START_Y_MASK |
+                                    BC250_PHX_DCN314_OTG_LOCK_DB_END_Y_MASK);
+    }
+    if (OutCtrl2 != 0) {
+        *OutCtrl2 = GlobalCtrl2 & ~(BC250_PHX_DCN314_OTG_GLOBAL_UPDATE_LOCK_EN_MASK |
+                                    BC250_PHX_DCN314_OTG_MASTER_LOCK_SEL_MASK);
+    }
+}
+
+/* Compute the 4 KiB-aligned native 32-bpp 64-pixel-aligned scanout span for an
+ * active OTG0 timing. Used both during early PhoenixScanDcnPlanes reservation
+ * (before kernel VRAM BO allocation) and hot-swap validation. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314CalcNativeSpanBytes(const BC250_PHX_DCN314_OTG_TIMING *Otg,
+                                  uint64_t *OutSpanBytes)
+{
+    uint32_t pitchPixels;
+    uint64_t pitchBytes64;
+    uint64_t rawSpanBytes;
+
+    if (OutSpanBytes != 0) {
+        *OutSpanBytes = 0ULL;
+    }
+    if (Otg == 0 || OutSpanBytes == 0 ||
+        Otg->MasterEnabled == 0u ||
+        Otg->HActive == 0u || Otg->VActive == 0u ||
+        Otg->HActive > BC250_PHX_DCN314_VIEWPORT_WIDTH_MASK ||
+        Otg->VActive > BC250_PHX_DCN314_VIEWPORT_HEIGHT_MASK) {
+        return 0;
+    }
+    pitchPixels = (Otg->HActive + 63u) & ~63u;
+    if (pitchPixels < Otg->HActive ||
+        pitchPixels > (BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u)) {
+        return 0;
+    }
+    pitchBytes64 = (uint64_t)pitchPixels * 4ULL;
+    if (pitchBytes64 > 0xFFFFFFFFULL ||
+        (uint64_t)Otg->VActive > (((~(uint64_t)0ULL) - 4095ULL) / pitchBytes64)) {
+        return 0;
+    }
+    rawSpanBytes = pitchBytes64 * (uint64_t)Otg->VActive;
+    *OutSpanBytes = (rawSpanBytes + 4095ULL) & ~4095ULL;
+    return 1;
+}
+
+/* Overflow-safe half-open range overlap test on [AStart, AStart + ASize) and
+ * [BStart, BStart + BSize). Returns 1 if overlapping or overflowing, 0 if disjoint. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314SpansOverlap(uint64_t AStart, uint64_t ASize,
+                           uint64_t BStart, uint64_t BSize)
+{
+    uint64_t aEnd;
+    uint64_t bEnd;
+
+    if (ASize == 0ULL || BSize == 0ULL) {
+        return 0;
+    }
+    if (AStart > ((~(uint64_t)0ULL) - ASize) ||
+        BStart > ((~(uint64_t)0ULL) - BSize)) {
+        return 1;
+    }
+    aEnd = AStart + ASize;
+    bEnd = BStart + BSize;
+    return (AStart < bEnd && BStart < aEnd) ? 1 : 0;
+}
+
+/* Verify that expanding a scanout surface at SurfaceAddr to NativeSpanBytes stays
+ * strictly within usable VRAM [VramMcBase, VramMcBase + VramLength - VramTopReserved)
+ * and has zero overlap with any active/quarantined VRAM BO or any non-self
+ * inventory reserved range. Returns 1 iff completely clear, 0 otherwise. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314CheckNativeSpanClear(uint64_t SurfaceAddr,
+                                   uint64_t CurrentSpanBytes,
+                                   uint64_t NativeSpanBytes,
+                                   uint64_t VramMcBase,
+                                   uint64_t VramLength,
+                                   uint64_t VramTopReserved,
+                                   const BC250_PHX_DCN314_MC_SPAN *ReservedRanges,
+                                   uint32_t ReservedCount,
+                                   const BC250_PHX_DCN314_MC_SPAN *ActiveBos,
+                                   uint32_t ActiveBoCount)
+{
+    uint64_t usableLen;
+    uint64_t usableEnd;
+    uint32_t i;
+
+    if (NativeSpanBytes == 0ULL || VramLength == 0ULL || VramTopReserved >= VramLength) {
+        return 0;
+    }
+    usableLen = VramLength - VramTopReserved;
+    if (VramMcBase > ((~(uint64_t)0ULL) - usableLen)) {
+        return 0;
+    }
+    usableEnd = VramMcBase + usableLen;
+
+    if (SurfaceAddr < VramMcBase || SurfaceAddr >= usableEnd ||
+        NativeSpanBytes > (usableEnd - SurfaceAddr)) {
+        return 0;
+    }
+
+    if (ActiveBoCount != 0u && ActiveBos == 0) {
+        return 0;
+    }
+    for (i = 0u; i < ActiveBoCount; i++) {
+        if (ActiveBos[i].Size == 0ULL) {
+            continue;
+        }
+        if (Bc250PhxDcn314SpansOverlap(SurfaceAddr, NativeSpanBytes,
+                                       ActiveBos[i].Start, ActiveBos[i].Size)) {
+            return 0;
+        }
+    }
+
+    if (ReservedCount != 0u && ReservedRanges == 0) {
+        return 0;
+    }
+    for (i = 0u; i < ReservedCount; i++) {
+        uint64_t rStart = ReservedRanges[i].Start;
+        uint64_t rSize = ReservedRanges[i].Size;
+        if (rSize == 0ULL) {
+            continue;
+        }
+        /* Skip ONLY the exact pre-existing scanout reservation for SurfaceAddr itself. */
+        if (rStart == SurfaceAddr &&
+            (rSize == CurrentSpanBytes || rSize == NativeSpanBytes)) {
+            continue;
+        }
+        if (Bc250PhxDcn314SpansOverlap(SurfaceAddr, NativeSpanBytes, rStart, rSize)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Preserve live HUBP0_DCHUBP_CNTL control bits (specifically HUBP_VREADY_AT_OR_AFTER_VSYNC)
+ * during scaler-only hot-swap reset where live OTG0 VSTARTUP/VUPDATE/VREADY timing is
+ * not reprogrammed, while masking off the W1C HUBP_UNDERFLOW_CLEAR bit. */
+BC250_PHX_DCN314_INLINE uint32_t
+Bc250PhxDcn314PreserveHubpCntlForBypass(uint32_t DchubpCntlOrig)
+{
+    return DchubpCntlOrig & ~BC250_PHX_DCN314_DCHUBP_CNTL_UNDERFLOW_CLEAR_MASK;
+}
+
+/* Translate Device->Post.PhysicAddress (either PCI BAR0 alias [Bar0Phys, +Bar0Length)
+ * or UMA carve-out [VramPhys, +usableVram)) into GPU MC space and verify its expanded
+ * native span fits within its physical window + usable VRAM and has zero overlap with
+ * active VRAM BOs and non-self reserved ranges before MmMapIoSpaceEx maps it. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314CheckPostPhysNativeClear(uint64_t PostPhys,
+                                       uint64_t Bar0Phys,
+                                       uint64_t Bar0Length,
+                                       uint64_t VramPhys,
+                                       uint64_t VramMcBase,
+                                       uint64_t VramLength,
+                                       uint64_t VramTopReserved,
+                                       uint64_t CurrentSpanBytes,
+                                       uint64_t NativeSpanBytes,
+                                       const BC250_PHX_DCN314_MC_SPAN *ReservedRanges,
+                                       uint32_t ReservedCount,
+                                       const BC250_PHX_DCN314_MC_SPAN *ActiveBos,
+                                       uint32_t ActiveBoCount,
+                                       uint64_t *OutPostMc)
+{
+    uint64_t usableLen;
+    uint64_t relOff = 0ULL;
+    uint64_t postMc;
+    int matched = 0;
+
+    if (OutPostMc != 0) {
+        *OutPostMc = 0ULL;
+    }
+    if (NativeSpanBytes == 0ULL || VramLength == 0ULL || VramTopReserved >= VramLength) {
+        return 0;
+    }
+    usableLen = VramLength - VramTopReserved;
+    if (VramMcBase > ((~(uint64_t)0ULL) - usableLen)) {
+        return 0;
+    }
+
+    if (Bar0Length != 0ULL &&
+        Bar0Phys <= ((~(uint64_t)0ULL) - Bar0Length) &&
+        PostPhys >= Bar0Phys &&
+        PostPhys < (Bar0Phys + Bar0Length)) {
+        relOff = PostPhys - Bar0Phys;
+        if (NativeSpanBytes > (Bar0Length - relOff) ||
+            relOff >= usableLen ||
+            NativeSpanBytes > (usableLen - relOff)) {
+            return 0;
+        }
+        matched = 1;
+    }
+
+    if (!matched &&
+        VramPhys <= ((~(uint64_t)0ULL) - usableLen) &&
+        PostPhys >= VramPhys &&
+        PostPhys < (VramPhys + usableLen)) {
+        relOff = PostPhys - VramPhys;
+        if (NativeSpanBytes > (usableLen - relOff)) {
+            return 0;
+        }
+        matched = 1;
+    }
+
+    if (!matched) {
+        return 0;
+    }
+
+    postMc = VramMcBase + relOff;
+    if (!Bc250PhxDcn314CheckNativeSpanClear(postMc,
+                                            CurrentSpanBytes,
+                                            NativeSpanBytes,
+                                            VramMcBase,
+                                            VramLength,
+                                            VramTopReserved,
+                                            ReservedRanges,
+                                            ReservedCount,
+                                            ActiveBos,
+                                            ActiveBoCount)) {
+        return 0;
+    }
+    if (OutPostMc != 0) {
+        *OutPostMc = postMc;
+    }
+    return 1;
+}
+
+/* Encode Linux v7.3 DCN 3.1.4 HUBP0/HUBPREQ0/HUBPRET0 RQ + DLG + TTU register words
+ * (hubp21_program_requestor + hubp3_program_deadline + hubp2_setup_interdependent).
+ * Returns 1 on valid non-zero critical deadlines, 0 on invalid/zeroed input. */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314EncodeRqDlgTtu(const BC250_PHX_DCN314_RQ_DLG_TTU_IN *In,
+                             BC250_PHX_DCN314_RQ_DLG_TTU_REGS *Out)
+{
+    if (Out != 0) {
+        Bc250PhxDcn314ZeroBytes(Out, sizeof(*Out));
+    }
+    if (In == 0 || Out == 0) {
+        return 0;
+    }
+    if (In->RefFreqToPixFreq == 0u ||
+        In->RefcycPerHtotal == 0u ||
+        In->DstYPrefetch == 0u ||
+        In->VratioPrefetch == 0u ||
+        In->RefcycPerLineDeliveryL == 0u ||
+        In->RefcycPerReqDeliveryL == 0u) {
+        return 0;
+    }
+
+    Out->ReqSizeConfig =
+        ((In->RqLSwathHeight << BC250_PHX_DCN314_REQ_SWATH_HEIGHT_SHIFT) & BC250_PHX_DCN314_REQ_SWATH_HEIGHT_MASK) |
+        ((In->RqLPteRowHeightLinear << BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_SHIFT) & BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_MASK) |
+        ((In->RqLChunkSize << BC250_PHX_DCN314_REQ_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_CHUNK_SIZE_MASK) |
+        ((In->RqLMinChunkSize << BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_MASK) |
+        ((In->RqLMetaChunkSize << BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_MASK) |
+        ((In->RqLMinMetaChunkSize << BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_MASK) |
+        ((In->RqLDpteGroupSize << BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_MASK) |
+        ((In->RqLMpteGroupSize << BC250_PHX_DCN314_REQ_VM_GROUP_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_VM_GROUP_SIZE_MASK);
+
+    Out->ReqSizeConfigC =
+        ((In->RqCSwathHeight << BC250_PHX_DCN314_REQ_SWATH_HEIGHT_SHIFT) & BC250_PHX_DCN314_REQ_SWATH_HEIGHT_MASK) |
+        ((In->RqCPteRowHeightLinear << BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_SHIFT) & BC250_PHX_DCN314_REQ_PTE_ROW_HEIGHT_LIN_MASK) |
+        ((In->RqCChunkSize << BC250_PHX_DCN314_REQ_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_CHUNK_SIZE_MASK) |
+        ((In->RqCMinChunkSize << BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_MIN_CHUNK_SIZE_MASK) |
+        ((In->RqCMetaChunkSize << BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_META_CHUNK_SIZE_MASK) |
+        ((In->RqCMinMetaChunkSize << BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_MIN_META_CHUNK_SIZE_MASK) |
+        ((In->RqCDpteGroupSize << BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_SHIFT) & BC250_PHX_DCN314_REQ_DPTE_GROUP_SIZE_MASK);
+
+    Out->ExpansionMode =
+        ((In->DrqExpansionMode << BC250_PHX_DCN314_EXP_MODE_DRQ_SHIFT) & BC250_PHX_DCN314_EXP_MODE_DRQ_MASK) |
+        ((In->CrqExpansionMode << BC250_PHX_DCN314_EXP_MODE_CRQ_SHIFT) & BC250_PHX_DCN314_EXP_MODE_CRQ_MASK) |
+        ((In->MrqExpansionMode << BC250_PHX_DCN314_EXP_MODE_MRQ_SHIFT) & BC250_PHX_DCN314_EXP_MODE_MRQ_MASK) |
+        ((In->PrqExpansionMode << BC250_PHX_DCN314_EXP_MODE_PRQ_SHIFT) & BC250_PHX_DCN314_EXP_MODE_PRQ_MASK);
+
+    Out->HubpretPlane1BaseField =
+        (In->Plane1BaseAddress << BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_SHIFT) &
+        BC250_PHX_DCN314_HUBPRET_PLANE1_BASE_MASK;
+    Out->VreadyAtOrAfterVsync = (In->VreadyAtOrAfterVsync != 0u) ? 1u : 0u;
+
+    Out->BlankOffset0 =
+        ((In->RefcycHBlankEnd << BC250_PHX_DCN314_BLANK_OFF0_H_BLANK_END_SHIFT) & BC250_PHX_DCN314_BLANK_OFF0_H_BLANK_END_MASK) |
+        ((In->DlgVblankEnd << BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_SHIFT) & BC250_PHX_DCN314_BLANK_OFF0_V_BLANK_END_MASK);
+    Out->BlankOffset1 = In->MinDstYNextStart & BC250_PHX_DCN314_BLANK_OFF1_MIN_DST_Y_MASK;
+    Out->DstDimensions = In->RefcycPerHtotal & BC250_PHX_DCN314_DST_DIM_REFCYC_HTOTAL_MASK;
+    Out->DstAfterScaler =
+        ((In->RefcycXAfterScaler << BC250_PHX_DCN314_DST_AFTER_SCL_X_SHIFT) & BC250_PHX_DCN314_DST_AFTER_SCL_X_MASK) |
+        ((In->DstYAfterScaler << BC250_PHX_DCN314_DST_AFTER_SCL_Y_SHIFT) & BC250_PHX_DCN314_DST_AFTER_SCL_Y_MASK);
+    Out->PrefetchSettings =
+        ((In->VratioPrefetch << BC250_PHX_DCN314_PREFETCH_VRATIO_SHIFT) & BC250_PHX_DCN314_PREFETCH_VRATIO_MASK) |
+        ((In->DstYPrefetch << BC250_PHX_DCN314_PREFETCH_DST_Y_SHIFT) & BC250_PHX_DCN314_PREFETCH_DST_Y_MASK);
+    Out->PrefetchSettingsC =
+        (In->VratioPrefetchC << BC250_PHX_DCN314_PREFETCH_VRATIO_SHIFT) & BC250_PHX_DCN314_PREFETCH_VRATIO_MASK;
+
+    Out->VblankParams0 =
+        ((In->DstYPerVmVblank << BC250_PHX_DCN314_VBLANK0_DST_Y_VM_SHIFT) & BC250_PHX_DCN314_VBLANK0_DST_Y_VM_MASK) |
+        ((In->DstYPerRowVblank << BC250_PHX_DCN314_VBLANK0_DST_Y_ROW_SHIFT) & BC250_PHX_DCN314_VBLANK0_DST_Y_ROW_MASK);
+    Out->VblankParams1 = In->RefcycPerPteGroupVblankL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->VblankParams2 = In->RefcycPerPteGroupVblankC & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->VblankParams3 = In->RefcycPerMetaChunkVblankL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->VblankParams4 = In->RefcycPerMetaChunkVblankC & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+
+    Out->FlipParams0 =
+        ((In->DstYPerVmFlip << BC250_PHX_DCN314_FLIP0_DST_Y_VM_SHIFT) & BC250_PHX_DCN314_FLIP0_DST_Y_VM_MASK) |
+        ((In->DstYPerRowFlip << BC250_PHX_DCN314_FLIP0_DST_Y_ROW_SHIFT) & BC250_PHX_DCN314_FLIP0_DST_Y_ROW_MASK);
+    Out->FlipParams1 = In->RefcycPerPteGroupFlipL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->FlipParams2 = In->RefcycPerMetaChunkFlipL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+
+    Out->NomParams0 = In->DstYPerPteRowNomL & BC250_PHX_DCN314_DLG_DST_Y_17BIT_MASK;
+    Out->NomParams1 = In->RefcycPerPteGroupNomL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->NomParams2 = In->DstYPerPteRowNomC & BC250_PHX_DCN314_DLG_DST_Y_17BIT_MASK;
+    Out->NomParams3 = In->RefcycPerPteGroupNomC & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->NomParams4 = In->DstYPerMetaRowNomL & BC250_PHX_DCN314_DLG_DST_Y_17BIT_MASK;
+    Out->NomParams5 = In->RefcycPerMetaChunkNomL & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+    Out->NomParams6 = In->DstYPerMetaRowNomC & BC250_PHX_DCN314_DLG_DST_Y_17BIT_MASK;
+    Out->NomParams7 = In->RefcycPerMetaChunkNomC & BC250_PHX_DCN314_DLG_REFCYC_23BIT_MASK;
+
+    Out->PerLineDeliveryPre =
+        ((In->RefcycPerLineDeliveryPreL << BC250_PHX_DCN314_PER_LINE_DELIVERY_L_SHIFT) & BC250_PHX_DCN314_PER_LINE_DELIVERY_L_MASK) |
+        ((In->RefcycPerLineDeliveryPreC << BC250_PHX_DCN314_PER_LINE_DELIVERY_C_SHIFT) & BC250_PHX_DCN314_PER_LINE_DELIVERY_C_MASK);
+    Out->PerLineDelivery =
+        ((In->RefcycPerLineDeliveryL << BC250_PHX_DCN314_PER_LINE_DELIVERY_L_SHIFT) & BC250_PHX_DCN314_PER_LINE_DELIVERY_L_MASK) |
+        ((In->RefcycPerLineDeliveryC << BC250_PHX_DCN314_PER_LINE_DELIVERY_C_SHIFT) & BC250_PHX_DCN314_PER_LINE_DELIVERY_C_MASK);
+    Out->RefFreqToPixFreq = In->RefFreqToPixFreq & BC250_PHX_DCN314_REF_FREQ_TO_PIX_FREQ_MASK;
+
+    Out->TtuQosWm =
+        ((In->QosLevelLowWm << BC250_PHX_DCN314_TTU_QOS_LOW_WM_SHIFT) & BC250_PHX_DCN314_TTU_QOS_LOW_WM_MASK) |
+        ((In->QosLevelHighWm << BC250_PHX_DCN314_TTU_QOS_HIGH_WM_SHIFT) & BC250_PHX_DCN314_TTU_QOS_HIGH_WM_MASK);
+    Out->GlobalTtuCntl =
+        ((In->MinTtuVblank << BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_SHIFT) & BC250_PHX_DCN314_GLOBAL_TTU_MIN_VBLANK_MASK) |
+        ((In->QosLevelFlip << BC250_PHX_DCN314_GLOBAL_TTU_QOS_FLIP_SHIFT) & BC250_PHX_DCN314_GLOBAL_TTU_QOS_FLIP_MASK);
+    Out->Surf0TtuCntl0 =
+        ((In->RefcycPerReqDeliveryL << BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_SHIFT) & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK) |
+        ((In->QosLevelFixedL << BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_SHIFT) & BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_MASK) |
+        ((In->QosRampDisableL << BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_SHIFT) & BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_MASK);
+    Out->Surf0TtuCntl1 = In->RefcycPerReqDeliveryPreL & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    Out->Surf1TtuCntl0 =
+        ((In->RefcycPerReqDeliveryC << BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_SHIFT) & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK) |
+        ((In->QosLevelFixedC << BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_SHIFT) & BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_MASK) |
+        ((In->QosRampDisableC << BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_SHIFT) & BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_MASK);
+    Out->Surf1TtuCntl1 = In->RefcycPerReqDeliveryPreC & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    Out->Cur0TtuCntl0 =
+        ((In->RefcycPerReqDeliveryCur0 << BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_SHIFT) & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK) |
+        ((In->QosLevelFixedCur0 << BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_SHIFT) & BC250_PHX_DCN314_TTU_QOS_LEVEL_FIXED_MASK) |
+        ((In->QosRampDisableCur0 << BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_SHIFT) & BC250_PHX_DCN314_TTU_QOS_RAMP_DISABLE_MASK);
+    Out->Cur0TtuCntl1 = In->RefcycPerReqDeliveryPreCur0 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    Out->Cur1TtuCntl1 = In->RefcycPerReqDeliveryPreCur1 & BC250_PHX_DCN314_TTU_REFCYC_DELIVERY_MASK;
+    Out->DmdataVmRefcyc = In->RefcycPerVmDmdata & BC250_PHX_DCN314_DMDATA_REFCYC_PER_VM_MASK;
+    return 1;
+}
+
+/* Plan a 1:1 DSCL0 bypass + native OTG0 HUBP0 viewport/pitch reset when a prior
+ * driver (e.g., Stock AMD hot-swap from a scaled 1200x1920 -> 1600x2560 mode)
+ * leaves HUBP0/DSCL0 scaled or offset relative to native OTG0 active timing.
+ *
+ * Bounds BOTH PRIMARY and EARLIEST_INUSE against usable VRAM
+ * [VramMcBase, VramMcBase + VramLength - VramTopReserved), and preserves
+ * DSCL_MODE_DSCL_BYPASS (6) when already in full bypass (or flags LUT RAM
+ * power-on via NeedsDsclMemPowerOn when entering DSCL_MODE_444_BYPASS). */
+BC250_PHX_DCN314_INLINE int
+Bc250PhxDcn314PlanNativeBypass(const BC250_PHX_DCN314_PREFLIGHT_PIPE *Pipe0,
+                               const BC250_PHX_DCN314_DSCL_REGS *Dscl0,
+                               const BC250_PHX_DCN314_OTG_TIMING *Otg,
+                               uint64_t VramMcBase,
+                               uint64_t VramLength,
+                               uint64_t VramTopReserved,
+                               BC250_PHX_DCN314_BYPASS_PLAN *Out)
+{
+    uint32_t vpX;
+    uint32_t vpY;
+    uint32_t vpW;
+    uint32_t vpH;
+    uint32_t curPitchPixels;
+    uint32_t targetPitchPixels;
+    uint32_t sclMode;
+    uint32_t autocalActive;
+    uint32_t recoutX;
+    uint32_t recoutY;
+    uint32_t recoutW;
+    uint32_t recoutH;
+    uint32_t mpcW;
+    uint32_t mpcH;
+    uint32_t needed;
+    uint64_t usableLen;
+    uint64_t usableEnd;
+    uint64_t pitchBytes64;
+    uint64_t rawSpanBytes;
+    uint64_t alignedSpanBytes;
+    uint64_t priAddr;
+    uint64_t inuseAddr;
+
+    if (Out != 0) {
+        Bc250PhxDcn314ZeroBytes(Out, sizeof(*Out));
+    }
+    if (Pipe0 == 0 || Dscl0 == 0 || Otg == 0 || Out == 0 ||
+        Otg->MasterEnabled == 0u ||
+        Otg->HActive == 0u || Otg->VActive == 0u ||
+        Otg->HActive > BC250_PHX_DCN314_VIEWPORT_WIDTH_MASK ||
+        Otg->VActive > BC250_PHX_DCN314_VIEWPORT_HEIGHT_MASK ||
+        VramLength == 0ULL || VramTopReserved >= VramLength) {
+        return 0;
+    }
+    usableLen = VramLength - VramTopReserved;
+    if (VramMcBase > ((~(uint64_t)0ULL) - usableLen)) {
+        return 0;
+    }
+    usableEnd = VramMcBase + usableLen;
+
+    vpX = (Pipe0->ViewportStart & BC250_PHX_DCN314_VIEWPORT_X_START_MASK) >>
+          BC250_PHX_DCN314_VIEWPORT_X_START_SHIFT;
+    vpY = (Pipe0->ViewportStart & BC250_PHX_DCN314_VIEWPORT_Y_START_MASK) >>
+          BC250_PHX_DCN314_VIEWPORT_Y_START_SHIFT;
+    vpW = Pipe0->ViewportDim & BC250_PHX_DCN314_VIEWPORT_WIDTH_MASK;
+    vpH = (Pipe0->ViewportDim >> BC250_PHX_DCN314_VIEWPORT_HEIGHT_SHIFT) &
+          BC250_PHX_DCN314_VIEWPORT_HEIGHT_MASK;
+    curPitchPixels = (Pipe0->SurfacePitch & BC250_PHX_DCN314_SURFACE_PITCH_MASK) + 1u;
+
+    sclMode = Dscl0->SclMode & BC250_PHX_DCN314_DSCL_MODE_MASK;
+    autocalActive = Dscl0->DsclAutocal & (BC250_PHX_DCN314_DSCL_AUTOCAL_MODE_MASK |
+                                          BC250_PHX_DCN314_DSCL_AUTOCAL_NUM_PIPE_MASK |
+                                          BC250_PHX_DCN314_DSCL_AUTOCAL_PIPE_ID_MASK);
+    recoutX = (Dscl0->RecoutStart & BC250_PHX_DCN314_RECOUT_START_X_MASK) >>
+              BC250_PHX_DCN314_RECOUT_START_X_SHIFT;
+    recoutY = (Dscl0->RecoutStart & BC250_PHX_DCN314_RECOUT_START_Y_MASK) >>
+              BC250_PHX_DCN314_RECOUT_START_Y_SHIFT;
+    recoutW = (Dscl0->RecoutSize & BC250_PHX_DCN314_RECOUT_WIDTH_MASK) >>
+              BC250_PHX_DCN314_RECOUT_WIDTH_SHIFT;
+    recoutH = (Dscl0->RecoutSize & BC250_PHX_DCN314_RECOUT_HEIGHT_MASK) >>
+              BC250_PHX_DCN314_RECOUT_HEIGHT_SHIFT;
+    mpcW = (Dscl0->MpcSize & BC250_PHX_DCN314_MPC_WIDTH_MASK) >>
+           BC250_PHX_DCN314_MPC_WIDTH_SHIFT;
+    mpcH = (Dscl0->MpcSize & BC250_PHX_DCN314_MPC_HEIGHT_MASK) >>
+           BC250_PHX_DCN314_MPC_HEIGHT_SHIFT;
+
+    needed = 0u;
+    if (vpX != 0u || vpY != 0u || vpW != Otg->HActive || vpH != Otg->VActive ||
+        curPitchPixels < Otg->HActive || autocalActive != 0u) {
+        needed = 1u;
+    } else if (sclMode == BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS) {
+        /* Full DSCL hardware bypass on native 1:1 viewport needs no reprogramming. */
+        needed = 0u;
+    } else if (sclMode != BC250_PHX_DCN314_DSCL_MODE_444_BYPASS ||
+               recoutX != 0u || recoutY != 0u ||
+               recoutW != Otg->HActive || recoutH != Otg->VActive ||
+               mpcW != Otg->HActive || mpcH != Otg->VActive) {
+        needed = 1u;
+    }
+
+    if (needed == 0u) {
+        Out->Needed = 0u;
+        Out->Width = Otg->HActive;
+        Out->Height = Otg->VActive;
+        Out->PitchPixels = curPitchPixels;
+        Out->PitchBytes = curPitchPixels * 4u;
+        return 1;
+    }
+
+    /* Preserve an existing valid 64-pixel (256 B) aligned native pitch when only
+     * DSCL0 bypass needed cleaning; otherwise compute standard 64-pixel aligned pitch. */
+    if (vpW == Otg->HActive && vpH == Otg->VActive &&
+        curPitchPixels >= Otg->HActive &&
+        curPitchPixels <= (BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u) &&
+        (curPitchPixels & 63u) == 0u) {
+        targetPitchPixels = curPitchPixels;
+    } else {
+        targetPitchPixels = (Otg->HActive + 63u) & ~63u;
+    }
+    if (targetPitchPixels < Otg->HActive ||
+        targetPitchPixels > (BC250_PHX_DCN314_SURFACE_PITCH_MASK + 1u)) {
+        return 0;
+    }
+
+    pitchBytes64 = (uint64_t)targetPitchPixels * 4ULL;
+    if (pitchBytes64 > 0xFFFFFFFFULL ||
+        (uint64_t)Otg->VActive > (((~(uint64_t)0ULL) - 4095ULL) / pitchBytes64)) {
+        return 0;
+    }
+    rawSpanBytes = pitchBytes64 * (uint64_t)Otg->VActive;
+    alignedSpanBytes = (rawSpanBytes + 4095ULL) & ~4095ULL;
+
+    priAddr = (((uint64_t)(Pipe0->PrimaryAddrHi & BC250_PHX_DCN314_PRI_ADDR_HIGH_MASK)) << 32) |
+              (((uint64_t)Pipe0->PrimaryAddrLo) & ~0xFFULL);
+    if (priAddr < VramMcBase || priAddr >= usableEnd || alignedSpanBytes > (usableEnd - priAddr)) {
+        return 0;
+    }
+
+    inuseAddr = 0ULL;
+    if (!Bc250PhxDcn314DecodeEarliestInuse(Pipe0->EarliestInuseHi1,
+                                           Pipe0->EarliestInuseLo,
+                                           Pipe0->EarliestInuseHi2,
+                                           0u,
+                                           &inuseAddr)) {
+        return 0;
+    }
+    if (inuseAddr < VramMcBase || inuseAddr >= usableEnd || alignedSpanBytes > (usableEnd - inuseAddr)) {
+        return 0;
+    }
+
+    Out->Needed = 1u;
+    Out->Width = Otg->HActive;
+    Out->Height = Otg->VActive;
+    Out->PitchPixels = targetPitchPixels;
+    Out->PitchBytes = (uint32_t)pitchBytes64;
+    Out->FetchSpanBytes = alignedSpanBytes;
+    Out->ViewportStartReg = 0u;
+    Out->ViewportDimReg =
+        (Otg->HActive & BC250_PHX_DCN314_VIEWPORT_WIDTH_MASK) |
+        ((Otg->VActive & BC250_PHX_DCN314_VIEWPORT_HEIGHT_MASK) << BC250_PHX_DCN314_VIEWPORT_HEIGHT_SHIFT);
+    Out->SurfacePitchVal = (targetPitchPixels - 1u) & BC250_PHX_DCN314_SURFACE_PITCH_MASK;
+    Out->DsclAutocalReg = 0u;
+    Out->DsclControlReg = 0u;
+    Out->RecoutStartReg = 0u;
+    Out->RecoutSizeReg =
+        ((Otg->HActive << BC250_PHX_DCN314_RECOUT_WIDTH_SHIFT) & BC250_PHX_DCN314_RECOUT_WIDTH_MASK) |
+        ((Otg->VActive << BC250_PHX_DCN314_RECOUT_HEIGHT_SHIFT) & BC250_PHX_DCN314_RECOUT_HEIGHT_MASK);
+    Out->MpcSizeReg =
+        ((Otg->HActive << BC250_PHX_DCN314_MPC_WIDTH_SHIFT) & BC250_PHX_DCN314_MPC_WIDTH_MASK) |
+        ((Otg->VActive << BC250_PHX_DCN314_MPC_HEIGHT_SHIFT) & BC250_PHX_DCN314_MPC_HEIGHT_MASK);
+    if (sclMode == BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS) {
+        /* Keep DSCL_MODE_DSCL_BYPASS (6): bypasses scaler without powering on LUT RAM. */
+        Out->SclModeVal = (Dscl0->SclMode & ~BC250_PHX_DCN314_DSCL_MODE_MASK) |
+                          BC250_PHX_DCN314_DSCL_MODE_DSCL_BYPASS;
+        Out->NeedsDsclMemPowerOn = 0u;
+    } else {
+        Out->SclModeVal = Dscl0->SclMode & ~BC250_PHX_DCN314_DSCL_MODE_MASK;
+        Out->NeedsDsclMemPowerOn =
+            ((Dscl0->MemPwrCtrl & BC250_PHX_DCN314_DSCL_LUT_MEM_PWR_FORCE_MASK) != 0u) ? 1u : 0u;
+    }
+    Out->LbDataFormatReg = 0u;
+    Out->LbMemoryCtrlReg =
+        (BC250_PHX_DCN314_LB_MAX_PARTITIONS_DEFAULT << BC250_PHX_DCN314_LB_MAX_PARTITIONS_SHIFT) &
+        BC250_PHX_DCN314_LB_MAX_PARTITIONS_MASK;
     return 1;
 }
 

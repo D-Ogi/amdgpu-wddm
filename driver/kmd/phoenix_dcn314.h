@@ -42,6 +42,7 @@ typedef struct _PHOENIX_DCN314_STATE {
     BOOLEAN Initialized;
     BOOLEAN Admitted;
     BOOLEAN HwAccessLost;
+    BOOLEAN FatalStartMutation;
     BOOLEAN Blanked;
     BOOLEAN Unwound;
     BOOLEAN MonitorPoweredOff;
@@ -123,6 +124,7 @@ typedef struct _PHOENIX_DCN314_STATE {
 } PHOENIX_DCN314_STATE;
 
 NTSTATUS PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device);
+BOOLEAN PhoenixDcn314HasFatalMutation(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314PrepareInheritedTiming(_Inout_ BC250_DEVICE *Device);
 BOOLEAN PhoenixDcn314IsActive(_In_ const BC250_DEVICE *Device);
 NTSTATUS PhoenixDcn314QueryEdid(_In_ const BC250_DEVICE *Device,

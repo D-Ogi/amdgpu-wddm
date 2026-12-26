@@ -84,12 +84,98 @@ typedef struct NagiPhxDmlModeOut {
     uint32_t vactive_margin_us;
 } NagiPhxDmlModeOut;
 
+/* Linux v7.3 DCN 3.1.4 HUBP0/HUBPREQ0/HUBPRET0 RQ + DLG + TTU register field values
+ * produced by dml314_rq_dlg_get_rq_reg() and dml314_rq_dlg_get_dlg_reg(). */
+typedef struct NagiPhxDmlRqDlgTtu {
+    /* RQ (hubp21_program_requestor) */
+    uint32_t plane1_base_address;
+    uint32_t drq_expansion_mode;
+    uint32_t prq_expansion_mode;
+    uint32_t mrq_expansion_mode;
+    uint32_t crq_expansion_mode;
+    uint32_t rq_l_chunk_size;
+    uint32_t rq_l_min_chunk_size;
+    uint32_t rq_l_meta_chunk_size;
+    uint32_t rq_l_min_meta_chunk_size;
+    uint32_t rq_l_dpte_group_size;
+    uint32_t rq_l_mpte_group_size;
+    uint32_t rq_l_swath_height;
+    uint32_t rq_l_pte_row_height_linear;
+    uint32_t rq_c_chunk_size;
+    uint32_t rq_c_min_chunk_size;
+    uint32_t rq_c_meta_chunk_size;
+    uint32_t rq_c_min_meta_chunk_size;
+    uint32_t rq_c_dpte_group_size;
+    uint32_t rq_c_swath_height;
+    uint32_t rq_c_pte_row_height_linear;
+
+    /* DLG (hubp2_program_deadline + hubp3_program_deadline + hubp2_setup_interdependent) */
+    uint32_t refcyc_h_blank_end;
+    uint32_t dlg_vblank_end;
+    uint32_t min_dst_y_next_start;
+    uint32_t refcyc_per_htotal;
+    uint32_t refcyc_x_after_scaler;
+    uint32_t dst_y_after_scaler;
+    uint32_t ref_freq_to_pix_freq;
+    uint32_t dst_y_prefetch;
+    uint32_t vratio_prefetch;
+    uint32_t vratio_prefetch_c;
+    uint32_t dst_y_per_vm_vblank;
+    uint32_t dst_y_per_row_vblank;
+    uint32_t refcyc_per_pte_group_vblank_l;
+    uint32_t refcyc_per_pte_group_vblank_c;
+    uint32_t refcyc_per_meta_chunk_vblank_l;
+    uint32_t refcyc_per_meta_chunk_vblank_c;
+    uint32_t dst_y_per_vm_flip;
+    uint32_t dst_y_per_row_flip;
+    uint32_t refcyc_per_pte_group_flip_l;
+    uint32_t refcyc_per_meta_chunk_flip_l;
+    uint32_t dst_y_per_pte_row_nom_l;
+    uint32_t refcyc_per_pte_group_nom_l;
+    uint32_t dst_y_per_pte_row_nom_c;
+    uint32_t refcyc_per_pte_group_nom_c;
+    uint32_t dst_y_per_meta_row_nom_l;
+    uint32_t refcyc_per_meta_chunk_nom_l;
+    uint32_t dst_y_per_meta_row_nom_c;
+    uint32_t refcyc_per_meta_chunk_nom_c;
+    uint32_t refcyc_per_line_delivery_pre_l;
+    uint32_t refcyc_per_line_delivery_pre_c;
+    uint32_t refcyc_per_line_delivery_l;
+    uint32_t refcyc_per_line_delivery_c;
+    uint32_t refcyc_per_vm_dmdata;
+    uint32_t vready_at_or_after_vsync;
+
+    /* TTU (hubp2_program_deadline + hubp2_setup_interdependent) */
+    uint32_t qos_level_low_wm;
+    uint32_t qos_level_high_wm;
+    uint32_t min_ttu_vblank;
+    uint32_t qos_level_flip;
+    uint32_t refcyc_per_req_delivery_l;
+    uint32_t refcyc_per_req_delivery_pre_l;
+    uint32_t qos_level_fixed_l;
+    uint32_t qos_ramp_disable_l;
+    uint32_t refcyc_per_req_delivery_c;
+    uint32_t refcyc_per_req_delivery_pre_c;
+    uint32_t qos_level_fixed_c;
+    uint32_t qos_ramp_disable_c;
+    uint32_t refcyc_per_req_delivery_cur0;
+    uint32_t refcyc_per_req_delivery_pre_cur0;
+    uint32_t qos_level_fixed_cur0;
+    uint32_t qos_ramp_disable_cur0;
+    uint32_t refcyc_per_req_delivery_pre_cur1;
+} NagiPhxDmlRqDlgTtu;
+
 int nagi_phx_dmub_calc_window(const void *fw_blob, uint32_t fw_bytes, NagiPhxDmubWindowInfo *out_info);
 NagiPhxDmubState nagi_phx_dmub_classify_hw_state(uint32_t dmub_cntl, uint32_t dmub_scratch0);
 size_t nagi_phx_dml314_workspace_size(void);
 int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
                                   const NagiPhxDmlModeIn *in_mode,
                                   NagiPhxDmlModeOut *out_result);
+int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
+                                    const NagiPhxDmlModeIn *in_mode,
+                                    uint32_t dchub_refclk_khz,
+                                    NagiPhxDmlModeOut *out_mode,
+                                    NagiPhxDmlRqDlgTtu *out_regs);
 
 #ifdef __cplusplus
 }

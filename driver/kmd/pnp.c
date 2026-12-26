@@ -370,6 +370,12 @@ NTSTATUS Bc250StartDevice(_In_ const PVOID MiniportDeviceContext, _In_ PDXGK_STA
                         (void)PhoenixDcn314Stop(device);
                     }
                 } else {
+                    if (PhoenixDcn314HasFatalMutation(device)) {
+                        GuardLog("display: phoenix dcn314 fatal hw mutation on start failure 0x%08X; refusing Phase 1 fallback",
+                                 (ULONG)dcnStatus);
+                        status = dcnStatus;
+                        goto failed;
+                    }
                     GuardLog("display: phoenix dcn314 start skipped/refused 0x%08X; keeping Phase 1 fallback",
                              (ULONG)dcnStatus);
                 }

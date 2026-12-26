@@ -14,13 +14,18 @@
 #include "linux_compat.h"
 #include "dml/display_mode_lib.h"
 #include "dml/dcn314/display_mode_vba_314.h"
+#include "dml/dcn314/display_rq_dlg_calc_314.h"
 
 #define PHX_DML_NUM_STATES 4u
+#define PHX_DML_DEFAULT_REFCLK_KHZ 24000u
 
 /* Caller-owned DML314 workspace: zero stack bloat, zero mutable globals. */
 typedef struct NagiPhxDml314Workspace {
     struct display_mode_lib     lib;
     display_e2e_pipe_params_st  pipe;
+    display_rq_regs_st          rq_regs;
+    display_dlg_regs_st         dlg_regs;
+    display_ttu_regs_st         ttu_regs;
 } NagiPhxDml314Workspace;
 
 /* Read-only Phoenix DCN 3.1.4 IP parameters (copied per-call into caller workspace). */
@@ -194,21 +199,30 @@ size_t nagi_phx_dml314_workspace_size(void)
     return sizeof(NagiPhxDml314Workspace);
 }
 
-int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
-                                  const NagiPhxDmlModeIn *in_mode,
-                                  NagiPhxDmlModeOut *out_result)
+static int phx_dml314_run_common(void *workspace, size_t workspace_bytes,
+                                 const NagiPhxDmlModeIn *in_mode,
+                                 uint32_t dchub_refclk_khz,
+                                 NagiPhxDmlModeOut *out_result,
+                                 NagiPhxDmlRqDlgTtu *out_regs)
 {
     NagiPhxDml314Workspace *ws;
     uint32_t chans;
     uint32_t width_bits;
+    uint32_t refclk_khz;
     uint32_t hblank;
     uint32_t vblank;
     uint32_t hfront_porch;
     uint32_t vfront_porch;
+    uint32_t v_back_porch;
     uint32_t hblank_start;
     uint32_t hblank_end;
     uint32_t vblank_start;
     uint32_t vblank_end;
+    uint32_t vblank_nom;
+    uint32_t min_vblank_nom;
+    double line_time_us;
+    double nom_lines_d;
+    uint32_t num_lines;
     unsigned int vl;
     unsigned int mpc;
     double dispclk_mhz;
@@ -218,6 +232,9 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
 
     if (out_result) {
         memset(out_result, 0, sizeof(*out_result));
+    }
+    if (out_regs) {
+        memset(out_regs, 0, sizeof(*out_regs));
     }
     if (!workspace || workspace_bytes < sizeof(NagiPhxDml314Workspace) ||
         (((uintptr_t)workspace) & 7u) != 0u ||
@@ -252,33 +269,17 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
         return NAGI_PHX_ERR_INVALID;
     }
 
-    /* Undersized pitch or zero pitch is rejected cleanly (never divide by zero in DML). */
-    if (in_mode->pitch_pixels < in_mode->h_active) {
-        out_result->supported = 0u;
-        return NAGI_PHX_OK;
-    }
-
-    ws = (NagiPhxDml314Workspace *)workspace;
-    memset(ws, 0, sizeof(*ws));
-
-    ws->lib.project = DML_PROJECT_DCN314;
-    ws->lib.funcs.validate = dml314_ModeSupportAndSystemConfigurationFull;
-    ws->lib.funcs.recalculate = dml314_recalculate;
-    ws->lib.ip = k_phx_dcn314_ip;
-    ws->lib.soc = k_phx_dcn314_soc;
-    ws->lib.soc.num_chans = chans;
-    ws->lib.soc.dram_channel_width_bytes = width_bits / 8u;
-
-    /* Overflow-safe front porch derivation. */
-    if (vblank > 2u && in_mode->v_sync_width < (vblank - 2u)) {
-        uint32_t v_rem = vblank - in_mode->v_sync_width;
-        vfront_porch = (v_rem > 16u) ? 16u : v_rem;
-    } else {
-        vfront_porch = 1u;
+    refclk_khz = (dchub_refclk_khz != 0u) ? dchub_refclk_khz : PHX_DML_DEFAULT_REFCLK_KHZ;
+    if (refclk_khz < 10000u || refclk_khz > 100000u) {
+        return NAGI_PHX_ERR_INVALID;
     }
 
     /* OTG register blank convention: blank_end = blank - front_porch < blank_start = blank_end + active. */
     if (in_mode->h_blank_start != 0u && in_mode->h_blank_end != 0u) {
+        if (in_mode->h_blank_start <= in_mode->h_blank_end ||
+            in_mode->h_blank_start > in_mode->h_total) {
+            return NAGI_PHX_ERR_INVALID;
+        }
         hblank_start = in_mode->h_blank_start;
         hblank_end = in_mode->h_blank_end;
     } else {
@@ -293,12 +294,67 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
     }
 
     if (in_mode->v_blank_start != 0u && in_mode->v_blank_end != 0u) {
+        if (in_mode->v_blank_start <= in_mode->v_blank_end ||
+            in_mode->v_blank_start > in_mode->v_total) {
+            return NAGI_PHX_ERR_INVALID;
+        }
         vblank_start = in_mode->v_blank_start;
         vblank_end = in_mode->v_blank_end;
+        vfront_porch = (in_mode->v_total > vblank_start) ? (in_mode->v_total - vblank_start) : 1u;
     } else {
+        if (vblank > 2u && in_mode->v_sync_width < (vblank - 2u)) {
+            uint32_t v_rem = vblank - in_mode->v_sync_width;
+            vfront_porch = (v_rem > 16u) ? 16u : v_rem;
+        } else {
+            vfront_porch = 1u;
+        }
         vblank_end = vblank - vfront_porch;
         vblank_start = vblank_end + in_mode->v_active;
     }
+    v_back_porch = (vblank_end > in_mode->v_sync_width) ? (vblank_end - in_mode->v_sync_width) : 0u;
+
+    /* Undersized pitch or zero pitch is rejected cleanly (never divide by zero in DML). */
+    if (in_mode->pitch_pixels < in_mode->h_active) {
+        out_result->supported = 0u;
+        return NAGI_PHX_OK;
+    }
+
+    /* Compute vblank_nom matching Linux v7.3 dcn314_fpu.c:332-349:
+     *   num_lines = floor(VBlankNomDefaultUS / line_time_us)
+     *   vblank_nom = clamp(min(vblank, num_lines), v_sync_width + v_back_porch + 2, min(vblank, 1023)) */
+    line_time_us = ((double)in_mode->h_total * 1000.0) / (double)in_mode->pixel_clock_khz;
+    nom_lines_d = (line_time_us > 0.0) ? ((double)k_phx_dcn314_ip.VBlankNomDefaultUS / line_time_us) : (double)vblank;
+    if (nom_lines_d >= 1023.0) {
+        num_lines = 1023u;
+    } else if (nom_lines_d > 0.0) {
+        num_lines = (uint32_t)nom_lines_d;
+    } else {
+        num_lines = 0u;
+    }
+    vblank_nom = (vblank < num_lines) ? vblank : num_lines;
+    min_vblank_nom = in_mode->v_sync_width + v_back_porch + 2u;
+    if (vblank_nom < min_vblank_nom) {
+        vblank_nom = min_vblank_nom;
+    }
+    if (vblank_nom > 1023u) {
+        vblank_nom = 1023u;
+    }
+    if (vblank_nom > vblank) {
+        vblank_nom = vblank;
+    }
+
+    ws = (NagiPhxDml314Workspace *)workspace;
+    memset(ws, 0, sizeof(*ws));
+
+    ws->lib.project = DML_PROJECT_DCN314;
+    ws->lib.funcs.validate = dml314_ModeSupportAndSystemConfigurationFull;
+    ws->lib.funcs.recalculate = dml314_recalculate;
+    ws->lib.funcs.rq_dlg_get_rq_reg = dml314_rq_dlg_get_rq_reg;
+    ws->lib.funcs.rq_dlg_get_dlg_reg = dml314_rq_dlg_get_dlg_reg;
+    ws->lib.ip = k_phx_dcn314_ip;
+    ws->lib.soc = k_phx_dcn314_soc;
+    ws->lib.soc.num_chans = chans;
+    ws->lib.soc.dram_channel_width_bytes = width_bits / 8u;
 
     ws->pipe.pipe.src.source_format = dm_444_32;
     ws->pipe.pipe.src.source_scan =
@@ -326,7 +382,7 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
     ws->pipe.pipe.dest.vblank_start = vblank_start;
     ws->pipe.pipe.dest.vblank_end = vblank_end;
     ws->pipe.pipe.dest.vfront_porch = vfront_porch;
-    ws->pipe.pipe.dest.vblank_nom = vblank;
+    ws->pipe.pipe.dest.vblank_nom = vblank_nom;
     ws->pipe.pipe.dest.pixel_rate_mhz = (double)in_mode->pixel_clock_khz / 1000.0;
     ws->pipe.pipe.dest.otg_inst = 0;
     ws->pipe.pipe.dest.recout_width = in_mode->h_active;
@@ -345,6 +401,8 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
     ws->pipe.dout.output_bpp = 24.0;
     ws->pipe.dout.dp_lanes = 4;
     ws->pipe.dout.dp_rate = dm_dp_rate_hbr3;
+
+    ws->pipe.clks_cfg.refclk_mhz = (double)refclk_khz / 1000.0;
 
     vl = dml_get_voltage_level(&ws->lib, &ws->pipe, 1u);
     if (vl >= ws->lib.soc.num_states || !ws->lib.vba.ModeIsSupported) {
@@ -366,6 +424,7 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
     ws->pipe.clks_cfg.dispclk_mhz = dispclk_mhz;
     ws->pipe.clks_cfg.dppclk_mhz = dppclk_mhz;
     ws->pipe.clks_cfg.socclk_mhz = ws->lib.soc.clock_limits[vl].socclk_mhz;
+    ws->pipe.clks_cfg.refclk_mhz = (double)refclk_khz / 1000.0;
     ws->lib.vba.cache_pipes[0] = ws->pipe;
     dml314_recalculate(&ws->lib);
 
@@ -377,7 +436,140 @@ int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
     out_result->dcfclk_khz = phx_dml_double_to_u32(dcfclk_mhz * 1000.0);
     out_result->dppclk_khz = phx_dml_double_to_u32(dppclk_mhz * 1000.0);
     out_result->vactive_margin_us = phx_dml_double_to_u32(margin_us);
+
+    if (out_regs) {
+        bool cstate_en;
+        bool pstate_en;
+        uint32_t vstartup;
+        uint32_t vupdate_off;
+        uint32_t vupdate_w;
+        uint32_t vready_off;
+        uint32_t sync_lines;
+
+        vstartup = (uint32_t)get_vstartup(&ws->lib, &ws->pipe, 1u, 0u);
+        vupdate_off = (uint32_t)get_vupdate_offset(&ws->lib, &ws->pipe, 1u, 0u);
+        vupdate_w = (uint32_t)get_vupdate_width(&ws->lib, &ws->pipe, 1u, 0u);
+        vready_off = (uint32_t)get_vready_offset(&ws->lib, &ws->pipe, 1u, 0u);
+
+        ws->pipe.pipe.dest.vstartup_start = vstartup;
+        ws->pipe.pipe.dest.vupdate_offset = vupdate_off;
+        ws->pipe.pipe.dest.vupdate_width = vupdate_w;
+        ws->pipe.pipe.dest.vready_offset = vready_off;
+
+        cstate_en = (ws->lib.vba.PrefetchMode[vl][mpc] != 2u);
+        pstate_en = (ws->lib.vba.DRAMClockChangeSupport[vl][mpc] != dm_dram_clock_change_unsupported);
+
+        dml314_rq_dlg_get_rq_reg(&ws->lib, &ws->rq_regs, &ws->pipe.pipe);
+        dml314_rq_dlg_get_dlg_reg(&ws->lib, &ws->dlg_regs, &ws->ttu_regs,
+                                  &ws->pipe, 1u, 0u,
+                                  cstate_en, pstate_en, false, false, true);
+
+        out_regs->plane1_base_address = ws->rq_regs.plane1_base_address;
+        out_regs->drq_expansion_mode = ws->rq_regs.drq_expansion_mode;
+        out_regs->prq_expansion_mode = ws->rq_regs.prq_expansion_mode;
+        out_regs->mrq_expansion_mode = ws->rq_regs.mrq_expansion_mode;
+        out_regs->crq_expansion_mode = ws->rq_regs.crq_expansion_mode;
+        out_regs->rq_l_chunk_size = ws->rq_regs.rq_regs_l.chunk_size;
+        out_regs->rq_l_min_chunk_size = ws->rq_regs.rq_regs_l.min_chunk_size;
+        out_regs->rq_l_meta_chunk_size = ws->rq_regs.rq_regs_l.meta_chunk_size;
+        out_regs->rq_l_min_meta_chunk_size = ws->rq_regs.rq_regs_l.min_meta_chunk_size;
+        out_regs->rq_l_dpte_group_size = ws->rq_regs.rq_regs_l.dpte_group_size;
+        out_regs->rq_l_mpte_group_size = ws->rq_regs.rq_regs_l.mpte_group_size;
+        out_regs->rq_l_swath_height = ws->rq_regs.rq_regs_l.swath_height;
+        out_regs->rq_l_pte_row_height_linear = ws->rq_regs.rq_regs_l.pte_row_height_linear;
+        out_regs->rq_c_chunk_size = ws->rq_regs.rq_regs_c.chunk_size;
+        out_regs->rq_c_min_chunk_size = ws->rq_regs.rq_regs_c.min_chunk_size;
+        out_regs->rq_c_meta_chunk_size = ws->rq_regs.rq_regs_c.meta_chunk_size;
+        out_regs->rq_c_min_meta_chunk_size = ws->rq_regs.rq_regs_c.min_meta_chunk_size;
+        out_regs->rq_c_dpte_group_size = ws->rq_regs.rq_regs_c.dpte_group_size;
+        out_regs->rq_c_swath_height = ws->rq_regs.rq_regs_c.swath_height;
+        out_regs->rq_c_pte_row_height_linear = ws->rq_regs.rq_regs_c.pte_row_height_linear;
+
+        out_regs->refcyc_h_blank_end = ws->dlg_regs.refcyc_h_blank_end;
+        out_regs->dlg_vblank_end = ws->dlg_regs.dlg_vblank_end;
+        out_regs->min_dst_y_next_start = ws->dlg_regs.min_dst_y_next_start;
+        out_regs->refcyc_per_htotal = ws->dlg_regs.refcyc_per_htotal;
+        out_regs->refcyc_x_after_scaler = ws->dlg_regs.refcyc_x_after_scaler;
+        out_regs->dst_y_after_scaler = ws->dlg_regs.dst_y_after_scaler;
+        out_regs->ref_freq_to_pix_freq = ws->dlg_regs.ref_freq_to_pix_freq;
+        out_regs->dst_y_prefetch = ws->dlg_regs.dst_y_prefetch;
+        out_regs->vratio_prefetch = ws->dlg_regs.vratio_prefetch;
+        out_regs->vratio_prefetch_c = ws->dlg_regs.vratio_prefetch_c;
+        out_regs->dst_y_per_vm_vblank = ws->dlg_regs.dst_y_per_vm_vblank;
+        out_regs->dst_y_per_row_vblank = ws->dlg_regs.dst_y_per_row_vblank;
+        out_regs->refcyc_per_pte_group_vblank_l = ws->dlg_regs.refcyc_per_pte_group_vblank_l;
+        out_regs->refcyc_per_pte_group_vblank_c = ws->dlg_regs.refcyc_per_pte_group_vblank_c;
+        out_regs->refcyc_per_meta_chunk_vblank_l = ws->dlg_regs.refcyc_per_meta_chunk_vblank_l;
+        out_regs->refcyc_per_meta_chunk_vblank_c = ws->dlg_regs.refcyc_per_meta_chunk_vblank_c;
+        out_regs->dst_y_per_vm_flip = ws->dlg_regs.dst_y_per_vm_flip;
+        out_regs->dst_y_per_row_flip = ws->dlg_regs.dst_y_per_row_flip;
+        out_regs->refcyc_per_pte_group_flip_l = ws->dlg_regs.refcyc_per_pte_group_flip_l;
+        out_regs->refcyc_per_meta_chunk_flip_l = ws->dlg_regs.refcyc_per_meta_chunk_flip_l;
+        out_regs->dst_y_per_pte_row_nom_l = ws->dlg_regs.dst_y_per_pte_row_nom_l;
+        out_regs->refcyc_per_pte_group_nom_l = ws->dlg_regs.refcyc_per_pte_group_nom_l;
+        out_regs->dst_y_per_pte_row_nom_c = ws->dlg_regs.dst_y_per_pte_row_nom_c;
+        out_regs->refcyc_per_pte_group_nom_c = ws->dlg_regs.refcyc_per_pte_group_nom_c;
+        out_regs->dst_y_per_meta_row_nom_l = ws->dlg_regs.dst_y_per_meta_row_nom_l;
+        out_regs->refcyc_per_meta_chunk_nom_l = ws->dlg_regs.refcyc_per_meta_chunk_nom_l;
+        out_regs->dst_y_per_meta_row_nom_c = ws->dlg_regs.dst_y_per_meta_row_nom_c;
+        out_regs->refcyc_per_meta_chunk_nom_c = ws->dlg_regs.refcyc_per_meta_chunk_nom_c;
+        out_regs->refcyc_per_line_delivery_pre_l = ws->dlg_regs.refcyc_per_line_delivery_pre_l;
+        out_regs->refcyc_per_line_delivery_pre_c = ws->dlg_regs.refcyc_per_line_delivery_pre_c;
+        out_regs->refcyc_per_line_delivery_l = ws->dlg_regs.refcyc_per_line_delivery_l;
+        out_regs->refcyc_per_line_delivery_c = ws->dlg_regs.refcyc_per_line_delivery_c;
+        out_regs->refcyc_per_vm_dmdata = ws->dlg_regs.refcyc_per_vm_dmdata;
+
+        /* hubp2_vready_at_or_After_vsync (dcn20_hubp.c:176-184). */
+        sync_lines = (vready_off + vupdate_w + vupdate_off) / in_mode->h_total;
+        if (vstartup <= sync_lines || (vstartup - sync_lines) <= vblank_end) {
+            out_regs->vready_at_or_after_vsync = 1u;
+        } else {
+            out_regs->vready_at_or_after_vsync = 0u;
+        }
+
+        out_regs->qos_level_low_wm = ws->ttu_regs.qos_level_low_wm;
+        out_regs->qos_level_high_wm = ws->ttu_regs.qos_level_high_wm;
+        out_regs->min_ttu_vblank = ws->ttu_regs.min_ttu_vblank;
+        out_regs->qos_level_flip = ws->ttu_regs.qos_level_flip;
+        out_regs->refcyc_per_req_delivery_l = ws->ttu_regs.refcyc_per_req_delivery_l;
+        out_regs->refcyc_per_req_delivery_pre_l = ws->ttu_regs.refcyc_per_req_delivery_pre_l;
+        out_regs->qos_level_fixed_l = ws->ttu_regs.qos_level_fixed_l;
+        out_regs->qos_ramp_disable_l = ws->ttu_regs.qos_ramp_disable_l;
+        out_regs->refcyc_per_req_delivery_c = ws->ttu_regs.refcyc_per_req_delivery_c;
+        out_regs->refcyc_per_req_delivery_pre_c = ws->ttu_regs.refcyc_per_req_delivery_pre_c;
+        out_regs->qos_level_fixed_c = ws->ttu_regs.qos_level_fixed_c;
+        out_regs->qos_ramp_disable_c = ws->ttu_regs.qos_ramp_disable_c;
+        out_regs->refcyc_per_req_delivery_cur0 = ws->ttu_regs.refcyc_per_req_delivery_cur0;
+        out_regs->refcyc_per_req_delivery_pre_cur0 = ws->ttu_regs.refcyc_per_req_delivery_pre_cur0;
+        out_regs->qos_level_fixed_cur0 = ws->ttu_regs.qos_level_fixed_cur0;
+        out_regs->qos_ramp_disable_cur0 = ws->ttu_regs.qos_ramp_disable_cur0;
+        out_regs->refcyc_per_req_delivery_pre_cur1 = ws->ttu_regs.refcyc_per_req_delivery_pre_cur1;
+    }
+
     return NAGI_PHX_OK;
+}
+
+int nagi_phx_dml314_validate_mode(void *workspace, size_t workspace_bytes,
+                                  const NagiPhxDmlModeIn *in_mode,
+                                  NagiPhxDmlModeOut *out_result)
+{
+    return phx_dml314_run_common(workspace, workspace_bytes, in_mode, 0u, out_result, NULL);
+}
+
+int nagi_phx_dml314_calc_rq_dlg_ttu(void *workspace, size_t workspace_bytes,
+                                    const NagiPhxDmlModeIn *in_mode,
+                                    uint32_t dchub_refclk_khz,
+                                    NagiPhxDmlModeOut *out_mode,
+                                    NagiPhxDmlRqDlgTtu *out_regs)
+{
+    if (!out_regs) {
+        if (out_mode) {
+            memset(out_mode, 0, sizeof(*out_mode));
+        }
+        return NAGI_PHX_ERR_INVALID;
+    }
+    return phx_dml314_run_common(workspace, workspace_bytes, in_mode,
+                                 dchub_refclk_khz, out_mode, out_regs);
 }
 
 /* Unreachable HDMI FRL helper referenced by display_mode_vba_314.c (eDP only). */

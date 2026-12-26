@@ -802,6 +802,29 @@ static NTSTATUS PhoenixReadDcnPipeReg(_Inout_ PHOENIX_KMD_STATE *State,
     return STATUS_SUCCESS;
 }
 
+static NTSTATUS PhoenixReadDcnOtg0Reg(_Inout_ PHOENIX_KMD_STATE *State,
+                                      uint32_t Bar5Dwords,
+                                      uint32_t Reg0Offset,
+                                      _Out_ uint32_t *OutVal)
+{
+    uint32_t dwOff;
+    ULONG rawVal;
+    NTSTATUS status;
+
+    *OutVal = 0u;
+    dwOff = 0u;
+    rawVal = 0u;
+    if (!Bc250PhxDcn314OtgRegOffset(State->DmuSeg2Dw, 0u, Reg0Offset, Bar5Dwords, &dwOff)) {
+        return STATUS_DEVICE_DATA_ERROR;
+    }
+    status = PhoenixHostReadMmio32(State, dwOff, &rawVal);
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+    *OutVal = (uint32_t)rawVal;
+    return STATUS_SUCCESS;
+}
+
 static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
                                      _Inout_ PHOENIX_START_SCRATCH *Scratch)
 {
@@ -887,23 +910,96 @@ static NTSTATUS PhoenixScanDcnPlanes(_Inout_ PHOENIX_KMD_STATE *State,
                 return STATUS_DEVICE_DATA_ERROR;
             }
 
-            status = PhoenixAppendReservedPair(Scratch,
-                                               Scratch->Plane.PrimaryAddr,
-                                               Scratch->Plane.SurfaceBytes,
-                                               TRUE);
-            if (!NT_SUCCESS(status)) {
-                return status;
-            }
-
-            if (Scratch->Plane.EarliestInuseAddr != 0ULL &&
-                Scratch->Plane.EarliestInuseAddr != Scratch->Plane.PrimaryAddr)
             {
+                uint64_t priReserveBytes = Scratch->Plane.SurfaceBytes;
+                uint64_t inuseReserveBytes = Scratch->Plane.SurfaceBytes;
+
+                /* C1 pre-reservation: if pipe 0 is scanning a scaled/cropped viewport
+                 * (e.g. Stock AMD hot-swap 1200x1920 -> 1600x2560), also read OTG0
+                 * active geometry and reserve the full native 32-bpp 64-px-aligned
+                 * span BEFORE PhoenixHostAllocDmaBo allocates kernel VRAM BOs. */
+                if (pipe == 0u && Scratch->Plane.Vmid == 0u && Scratch->Plane.BytesPerPixel == 4u) {
+                    BC250_PHX_DCN314_OTG_REGS otgRegs;
+                    BC250_PHX_DCN314_OTG_TIMING otgTiming;
+                    uint64_t nativeSpanBytes = 0ULL;
+                    NTSTATUS otgSt;
+
+                    RtlZeroMemory(&otgRegs, sizeof(otgRegs));
+                    RtlZeroMemory(&otgTiming, sizeof(otgTiming));
+                    otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_H_TOTAL, &otgRegs.HTotal);
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_H_BLANK_START_END, &otgRegs.HBlankStartEnd);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_H_SYNC_A, &otgRegs.HSyncA);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_H_SYNC_A_CNTL, &otgRegs.HSyncACntl);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_V_TOTAL, &otgRegs.VTotal);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_V_BLANK_START_END, &otgRegs.VBlankStartEnd);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_V_SYNC_A, &otgRegs.VSyncA);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_V_SYNC_A_CNTL, &otgRegs.VSyncACntl);
+                    }
+                    if (NT_SUCCESS(otgSt)) {
+                        otgSt = PhoenixReadDcnOtg0Reg(State, bar5Dwords, BC250_PHX_DCN314_OTG0_CONTROL, &otgRegs.OtgControl);
+                    }
+                    if (NT_SUCCESS(otgSt) &&
+                        Bc250PhxDcn314DecodeOtgTiming(&otgRegs, &otgTiming) &&
+                        Bc250PhxDcn314CalcNativeSpanBytes(&otgTiming, &nativeSpanBytes) &&
+                        nativeSpanBytes > Scratch->Plane.SurfaceBytes &&
+                        Scratch->Geo.VramLength > PHX_WDDM_VRAM_TOP_RESERVED)
+                    {
+                        uint64_t usableEnd = Scratch->Geo.VramMcBase +
+                                             (Scratch->Geo.VramLength - PHX_WDDM_VRAM_TOP_RESERVED);
+                        if (Scratch->Plane.PrimaryAddr >= Scratch->Geo.VramMcBase &&
+                            Scratch->Plane.PrimaryAddr < usableEnd &&
+                            nativeSpanBytes <= (usableEnd - Scratch->Plane.PrimaryAddr))
+                        {
+                            priReserveBytes = nativeSpanBytes;
+                        }
+                        if (Scratch->Plane.EarliestInuseAddr >= Scratch->Geo.VramMcBase &&
+                            Scratch->Plane.EarliestInuseAddr < usableEnd &&
+                            nativeSpanBytes <= (usableEnd - Scratch->Plane.EarliestInuseAddr))
+                        {
+                            inuseReserveBytes = nativeSpanBytes;
+                        }
+                        if (priReserveBytes > Scratch->Plane.SurfaceBytes ||
+                            inuseReserveBytes > Scratch->Plane.SurfaceBytes)
+                        {
+                            GuardLog("phx: dcn pipe=0 scaled %ux%u -> pre-reserved native otg0 %ux%u pri=0x%llX inuse=0x%llX",
+                                     Scratch->Plane.Width, Scratch->Plane.Height,
+                                     otgTiming.HActive, otgTiming.VActive,
+                                     priReserveBytes, inuseReserveBytes);
+                        }
+                    }
+                }
+
                 status = PhoenixAppendReservedPair(Scratch,
-                                                   Scratch->Plane.EarliestInuseAddr,
-                                                   Scratch->Plane.SurfaceBytes,
+                                                   Scratch->Plane.PrimaryAddr,
+                                                   priReserveBytes,
                                                    TRUE);
                 if (!NT_SUCCESS(status)) {
                     return status;
+                }
+
+                if (Scratch->Plane.EarliestInuseAddr != 0ULL &&
+                    Scratch->Plane.EarliestInuseAddr != Scratch->Plane.PrimaryAddr)
+                {
+                    status = PhoenixAppendReservedPair(Scratch,
+                                                       Scratch->Plane.EarliestInuseAddr,
+                                                       inuseReserveBytes,
+                                                       TRUE);
+                    if (!NT_SUCCESS(status)) {
+                        return status;
+                    }
                 }
             }
 

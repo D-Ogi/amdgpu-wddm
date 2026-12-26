@@ -478,6 +478,127 @@ static void test_dml314_modes_and_isolation(void)
                out_1ch.supported, out_1ch.voltage_level);
     }
 
+    /* Native 1:1 RQ/DLG/TTU register calculation for Legion Go 60 Hz & 144 Hz + negatives. */
+    {
+        NagiPhxDmlModeOut out_mode_60;
+        NagiPhxDmlModeOut out_mode_144;
+        NagiPhxDmlRqDlgTtu regs_60;
+        NagiPhxDmlRqDlgTtu regs_144;
+        NagiPhxDmlRqDlgTtu regs_144_repeat;
+        NagiPhxDmlRqDlgTtu regs_bad;
+        NagiPhxDmlModeOut out_mode_bad;
+
+        rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_60_edid, 24000u,
+                                             &out_mode_60, &regs_60);
+        CHECK(rc == 0 && out_mode_60.supported == 1u &&
+              regs_60.ref_freq_to_pix_freq > 0u &&
+              regs_60.refcyc_per_htotal > 0u &&
+              regs_60.dst_y_prefetch > 0u &&
+              regs_60.vratio_prefetch > 0u &&
+              regs_60.refcyc_per_line_delivery_l > 0u &&
+              regs_60.refcyc_per_req_delivery_l > 0u &&
+              regs_60.min_ttu_vblank > 0u,
+              "DML314_RQ_DLG_TTU_LEGION_60HZ_PASS");
+
+        rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_144, 24000u,
+                                             &out_mode_144, &regs_144);
+        CHECK(rc == 0 && out_mode_144.supported == 1u &&
+              regs_144.ref_freq_to_pix_freq > 0u &&
+              regs_144.ref_freq_to_pix_freq < regs_60.ref_freq_to_pix_freq &&
+              regs_144.refcyc_per_htotal > 0u &&
+              regs_144.dst_y_prefetch > 0u &&
+              regs_144.vratio_prefetch > 0u &&
+              regs_144.refcyc_per_line_delivery_l > 0u &&
+              regs_144.refcyc_per_line_delivery_l < regs_60.refcyc_per_line_delivery_l &&
+              regs_144.refcyc_per_req_delivery_l > 0u &&
+              regs_144.refcyc_per_req_delivery_l < regs_60.refcyc_per_req_delivery_l &&
+              regs_144.min_ttu_vblank > 0u,
+              "DML314_RQ_DLG_TTU_LEGION_144HZ_TIGHTER_DEADLINES");
+
+        /* Deterministic repeatability across calls. */
+        rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws_b, ws_size, &m_144, 0u,
+                                             &out_mode_bad, &regs_144_repeat);
+        CHECK(rc == 0 && memcmp(&regs_144, &regs_144_repeat, sizeof(regs_144)) == 0,
+              "DML314_RQ_DLG_TTU_DEFAULT_24MHZ_EXACT_MATCH");
+
+        /* Negative: NULL out_regs, out-of-range refclk_khz, and unsupported mode. */
+        CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_144, 24000u,
+                                              &out_mode_bad, NULL) < 0,
+              "DML314_RQ_DLG_TTU_NULL_OUT_REJECTED");
+        CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_144, 5000u,
+                                              &out_mode_bad, &regs_bad) < 0,
+              "DML314_RQ_DLG_TTU_LOW_REFCLK_REJECTED");
+        CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_144, 200000u,
+                                              &out_mode_bad, &regs_bad) < 0,
+              "DML314_RQ_DLG_TTU_HIGH_REFCLK_REJECTED");
+
+        m_bad = m_144;
+        m_bad.pitch_pixels = 1200u;
+        memset(&regs_bad, 0xA5, sizeof(regs_bad));
+        rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_bad, 24000u,
+                                             &out_mode_bad, &regs_bad);
+        CHECK(rc == 0 && out_mode_bad.supported == 0u && regs_bad.ref_freq_to_pix_freq == 0u,
+              "DML314_RQ_DLG_TTU_UNSUPPORTED_ZEROED");
+        printf("  INFO: dml314 rq/dlg/ttu 144Hz: ref2pix=0x%X htot_ref=%u dst_y_pre=%u vratio_pre=0x%X line_del_l=%u req_del_l=%u min_ttu=%u vready=%u\n",
+               regs_144.ref_freq_to_pix_freq, regs_144.refcyc_per_htotal,
+               regs_144.dst_y_prefetch, regs_144.vratio_prefetch,
+               regs_144.refcyc_per_line_delivery_l, regs_144.refcyc_per_req_delivery_l,
+               regs_144.min_ttu_vblank, regs_144.vready_at_or_after_vsync);
+
+        /* H1-P2: Legion Go VTotal-extended 60 Hz hot-swap timing (1600x2560,
+         * HTotal=1852, VTotal=6314, pclk=704990 kHz, v_blank_start=2626,
+         * v_blank_end=66, v_sync_width=4). Must derive real vfront_porch=3688
+         * and Linux dcn314_fpu vblank_nom (254) so min_dst_y_next_start < VTotal*4. */
+        {
+            NagiPhxDmlModeIn m_vext60;
+            NagiPhxDmlModeOut out_vext60;
+            NagiPhxDmlRqDlgTtu regs_vext60;
+
+            memset(&m_vext60, 0, sizeof(m_vext60));
+            m_vext60.h_active = 1600u;
+            m_vext60.v_active = 2560u;
+            m_vext60.h_total = 1852u;
+            m_vext60.v_total = 6314u;
+            m_vext60.h_blank_end = 192u;
+            m_vext60.h_blank_start = 1792u;
+            m_vext60.v_blank_end = 66u;
+            m_vext60.v_blank_start = 2626u;
+            m_vext60.h_sync_width = 30u;
+            m_vext60.v_sync_width = 4u;
+            m_vext60.pixel_clock_khz = 704990u;
+            m_vext60.pitch_pixels = 1600u;
+            m_vext60.bpp = 32u;
+            m_vext60.rotation_deg = 0u;
+            m_vext60.dram_channels = 4u;
+            m_vext60.dram_width_bits = 32u;
+
+            rc = nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_vext60, 24000u,
+                                                 &out_vext60, &regs_vext60);
+            CHECK(rc == 0 && out_vext60.supported == 1u &&
+                  regs_vext60.min_dst_y_next_start > 0u &&
+                  regs_vext60.min_dst_y_next_start < (m_vext60.v_total * 4u) &&
+                  regs_vext60.refcyc_per_line_delivery_l > 0u &&
+                  regs_vext60.refcyc_per_req_delivery_l > 0u,
+                  "DML314_RQ_DLG_TTU_LEGION_VEXT_60HZ_MIN_DST_Y_BOUNDED");
+            printf("  INFO: dml314 vext 60Hz (1852x6314): min_dst_y_next_start=%u (lines=%u < vtotal=%u)\n",
+                   regs_vext60.min_dst_y_next_start,
+                   regs_vext60.min_dst_y_next_start / 4u,
+                   m_vext60.v_total);
+
+            /* Negative controls: invalid OTG v_blank_start <= v_blank_end or > v_total. */
+            m_bad = m_vext60;
+            m_bad.v_blank_start = 66u;
+            CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_bad, 24000u,
+                                                  &out_mode_bad, &regs_bad) < 0,
+                  "DML314_VBLANK_START_LE_END_REJECTED");
+            m_bad = m_vext60;
+            m_bad.v_blank_start = m_vext60.v_total + 1u;
+            CHECK(nagi_phx_dml314_calc_rq_dlg_ttu(ws_a, ws_size, &m_bad, 24000u,
+                                                  &out_mode_bad, &regs_bad) < 0,
+                  "DML314_VBLANK_START_GT_VTOTAL_REJECTED");
+        }
+    }
+
     free(ws_a);
     free(ws_b);
 }

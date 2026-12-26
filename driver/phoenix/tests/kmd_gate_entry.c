@@ -180,7 +180,8 @@ static const void *const g_keep_refs[] = {
     (const void *)nagi_phx_dmub_calc_window,
     (const void *)nagi_phx_dmub_classify_hw_state,
     (const void *)nagi_phx_dml314_workspace_size,
-    (const void *)nagi_phx_dml314_validate_mode
+    (const void *)nagi_phx_dml314_validate_mode,
+    (const void *)nagi_phx_dml314_calc_rq_dlg_ttu
 };
 
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
