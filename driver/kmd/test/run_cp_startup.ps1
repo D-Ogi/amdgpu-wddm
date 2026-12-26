@@ -11,14 +11,13 @@ param([string]$Root=$(if ($env:BC250_ROOT) { $env:BC250_ROOT } else { (Resolve-P
     [string]$Out="$Root\scratch\build\cp-startup",[ValidateSet('release','lab')][string]$Flavour='release',[switch]$FailedStepIgnored)
 $ErrorActionPreference='Stop'
 . "$PSScriptRoot\host_native.ps1"
-$repo=(Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
 $msvc=Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name | Select-Object -Last 1
 $sdk="$Root\toolchain\nuget\microsoft.windows.sdk.cpp\c"
 $libs="$Root\toolchain\nuget\microsoft.windows.sdk.cpp.x64\c"
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out=(Resolve-Path $Out).Path
-$env:TEMP="$Root\scratch\tmp"; $env:TMP=$env:TEMP
+$env:TEMP=$Out; $env:TMP=$Out
 $arguments=@("$PSScriptRoot\generate_cp_startup_test.py","$Out\cp_startup_test.c")
 if($FailedStepIgnored){$arguments+='--failed-step-ignored'}
 & python @arguments
