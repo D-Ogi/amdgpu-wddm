@@ -352,6 +352,7 @@ typedef struct _BC250_DEVICE {
     NTSTATUS PostDisplayStopStatus;    // separate from the ordinary StopDevice completion result
     BOOLEAN StopDone;                  // the teardown ran; a StopDevice after a refused release is a no-op (BD-090)
     ULONG StartBudgetEpoch;            // guard.c: nonzero confirmation epoch when this start flushed one count; 0 = none
+    BOOLEAN StartsConfirmed;           // guard.c: this start counted from zero: no start before it waits for a confirmation
     // Per-adapter start record state (guard.c StartRecord & DxgkDdiCollectDiagnosticInfo). Zeroed at AddDevice.
     struct {
         PCWSTR volatile Step;
@@ -889,6 +890,7 @@ BC250_STAGE GuardLastStage(void);
 NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireDurable); // full table needs a durably recorded start
 void GuardMarkStopUnconfirmed(void);        // a remove after an unconfirmed GPU stop: refuse starts until reboot
 BOOLEAN GuardStopUnconfirmedThisBoot(void);  // TRUE when an earlier image of this boot left that mark
+BOOLEAN GuardBootConfirmed(void);           // TRUE when a start of this boot was confirmed (gone at reboot)
 void GuardReleaseStart(_In_opt_ BC250_DEVICE* Device); // orderly stop of a started device: give the count back in a confirmed boot (BD-090)
 void GuardLog(_In_z_ const char* Format, ...);                  // DbgPrintEx and the log ring; IRQL <= DISPATCH_LEVEL
 ULONG GuardReadSetting(_In_z_ PCWSTR Name, ULONG Default);     // REG_DWORD under Parameters, PASSIVE_LEVEL

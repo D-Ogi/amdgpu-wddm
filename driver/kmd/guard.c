@@ -1060,11 +1060,12 @@ NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireD
 {
     HANDLE key;
     ULONG starts;
-    BOOLEAN countWritten;
+    BOOLEAN countWritten, countRead;
     NTSTATUS status;
 
     if (Device != NULL) {
         Device->StartBudgetEpoch = 0;   // set below only when this start's count is on the disk
+        Device->StartsConfirmed = FALSE;
     }
     if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
         return RequireDurable ? STATUS_INVALID_DEVICE_STATE : STATUS_SUCCESS;
@@ -1079,7 +1080,8 @@ NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireD
     status=ReadDword(key, L"UnconfirmedStarts", &starts);
     // A genuinely absent value starts at zero. Unreadable or malformed data is
     // not a fresh budget for the full table. ReadDword initializes starts to zero.
-    if (!NT_SUCCESS(status) && status!=STATUS_OBJECT_NAME_NOT_FOUND) {
+    countRead = NT_SUCCESS(status) || status==STATUS_OBJECT_NAME_NOT_FOUND;
+    if (!countRead) {
         GuardLog("guard: read failed 0x%08X, durable required %u",status,RequireDurable);
         if (RequireDurable) { ZwClose(key); KeReleaseMutex(&g_GuardBudgetLock, FALSE); return status; }
     }
@@ -1105,6 +1107,7 @@ NTSTATUS GuardCheckAndCountStart(_In_opt_ BC250_DEVICE* Device, BOOLEAN RequireD
     } else if (countWritten) {
         if (Device != NULL) {
             Device->StartBudgetEpoch = g_StartConfirmEpoch;
+            Device->StartsConfirmed = countRead && starts == 0;
         }
         KeReleaseMutex(&g_GuardBudgetLock, FALSE);
         GuardLog("guard: count %u -> %u flushed, durable required %u",starts,starts+1,RequireDurable);
@@ -2500,6 +2503,15 @@ static void GuardStartConfirmed(void)
     g_StartConfirmEpoch = (g_StartConfirmEpoch + 1u) != 0u ? (g_StartConfirmEpoch + 1u) : 1u;
     status = GuardVolatileStore(GUARD_BOOT_KEY, GUARD_BOOT_CONFIRMED, 1);
     GuardLog("guard: boot marked confirmed 0x%08X", status);
+}
+
+BOOLEAN GuardBootConfirmed(void)
+{
+    ULONG confirmed = 0;
+    NTSTATUS status = GuardVolatileQuery(GUARD_BOOT_KEY, GUARD_BOOT_CONFIRMED, &confirmed);
+    // The callers forget a death of the machine when this start is the first one of its boot. An answer that cannot be
+    // read is no permission to forget.
+    return NT_SUCCESS(status) ? confirmed == 1 : status != STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
 void GuardReleaseStart(_In_opt_ BC250_DEVICE* Device)

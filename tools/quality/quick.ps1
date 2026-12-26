@@ -841,7 +841,7 @@ Check 'escape-admission-admit-fence' { & pwsh -NoProfile -File "$repo\driver\kmd
    { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_firmware_metadata.ps1" -Root $Workspace -Out "$Out\firmware-metadata" -Kits "$Kits" }
  Check 'interop-policy' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_interop_policy.ps1" -Root $Workspace -Out "$Out\interop-policy" -Kits "$Kits" }
  Check 'interop-policy-controls' {
-     foreach($rule in @('interop-skip-unsupported','interop-start-clears-sibling','interop-unmark-deletes-sibling','interop-unlisted-begin','interop-remove-orphans-marker')){
+     foreach($rule in @('interop-skip-unsupported','interop-start-clears-sibling','interop-unmark-deletes-sibling','interop-unlisted-begin','interop-remove-orphans-marker','interop-marker-ignored','interop-mark-forgets','interop-unmark-forgets','interop-failed-close-forgets','interop-restart-forgets','interop-confirmation-ignored')){
          & pwsh -NoProfile -File "$repo\driver\kmd\test\run_interop_policy.ps1" -Root $Workspace -Out "$Out\interop-policy-controls\$rule" -Kits "$Kits" -Mutation $rule
          if($LASTEXITCODE -ne 0){ exit 1 }
      }
@@ -1191,6 +1191,7 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='guard-start-not-durable';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreDurability');Fails=$true}
   @{n='guard-start-ignore-confirm-epoch';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreConfirmEpoch');Fails=$true}
   @{n='guard-start-ignore-stage-lock';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreStageLock');Fails=$true}
+  @{n='guard-start-ignore-waiting-starts';s='driver\kmd\test\run_guard_start.ps1';a=@('-Root',$Workspace,'-IgnoreWaitingStarts');Fails=$true}
   @{n='start-health';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace)}
   @{n='start-health-no-flush';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-IgnoreFlush');Fails=$true}
   # BD-120: the witness re-arms after a recovered engine reset, and after nothing else.

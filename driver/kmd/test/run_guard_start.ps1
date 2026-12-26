@@ -5,7 +5,8 @@ param(
     [string]$Out = "$Root\scratch\build\guard144",
     [switch]$IgnoreDurability,
     [switch]$IgnoreConfirmEpoch,
-    [switch]$IgnoreStageLock
+    [switch]$IgnoreStageLock,
+    [switch]$IgnoreWaitingStarts
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
@@ -32,6 +33,9 @@ if ($IgnoreDurability) {
     $code = Edit-Count $code 'return RequireDurable ? status : STATUS_SUCCESS;' 'return STATUS_SUCCESS;' 1 'IgnoreDurability-open'
     $code = Edit-Count $code 'if (RequireDurable) { ZwClose(key); KeReleaseMutex(&g_GuardBudgetLock, FALSE); return status; }' 'if (RequireDurable) { /* old ignored error */ }' 2 'IgnoreDurability-read-write'
     $code = Edit-Count $code 'if (RequireDurable) return status;' 'if (RequireDurable) { /* old ignored error */ }' 1 'IgnoreDurability-flush'
+}
+if ($IgnoreWaitingStarts) {
+    $code = Edit-One $code 'Device->StartsConfirmed = countRead && starts == 0;' 'Device->StartsConfirmed = countRead;' 'IgnoreWaitingStarts'
 }
 [IO.File]::WriteAllText((Join-Path $Out 'guard_actual.inc'), $code)
 

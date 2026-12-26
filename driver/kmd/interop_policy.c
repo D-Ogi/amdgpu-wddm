@@ -3,7 +3,7 @@
 #include "interop_policy.h"
 
 static const char* const g_InteropReason[BC250_INTEROP_REASON_COUNT] = {
-    "none", "not-requested", "invalid-setting", "unused", "unclean", "registry", "unused", "not-run"
+    "none", "not-requested", "invalid-setting", "unused", "unclean", "registry", "kept-after-unclean", "not-run"
 };
 
 const char* bc250_interop_reason_name(unsigned int reason)
@@ -20,34 +20,48 @@ static void Switch(const struct bc250_interop_value* v, unsigned int bit, unsign
     if (v->value != 0u) { *invalid = 1; *explicit_zero = 0; }
 }
 
+// The plan for InteropSession. A marker that cannot be read gives no plan: nothing is known, so nothing is written.
+static void Marker(const struct bc250_interop_inputs* in, int against, int both_zero, struct end_marker_plan* plan)
+{
+    struct end_marker_facts facts;
+    facts.present = in->session.state == BC250_INTEROP_PRESENT;
+    facts.value = in->session.value;
+    facts.this_boot = in->boot_record || in->shared;
+    facts.boot_confirmed = in->boot_confirmed;
+    facts.starts_confirmed = in->starts_confirmed;
+    facts.against = against;
+    end_marker_start(&facts, plan);
+    if (both_zero) {
+        // Nobody asks for the path, so there is nothing to close and nothing to remember.
+        plan->close = plan->unclean = plan->store = 0;
+        plan->remove = facts.present;
+    }
+    if (in->shared) plan->store = plan->remove = 0;
+}
+
 void bc250_interop_decide(const struct bc250_interop_inputs* in, struct bc250_interop_decision* out)
 {
+    static const struct bc250_interop_decision nothing = {0};
     unsigned int requested = 0, previous = 0;
-    int invalid = 0, unreadable = 0, both_zero = 1, unclean = 0;
+    int invalid = 0, unreadable = 0, both_zero = 1;
 
-    out->requested = out->effective = out->closed_reason = out->flags = 0;
+    *out = nothing;
     out->reason = BC250_INTEROP_REASON_NOT_RUN;
-    out->persist_close = out->clear_closed = out->clear_session = 0;
     if (in == 0) return;
 
     Switch(&in->blit, BC250_INTEROP_BLIT, &requested, &invalid, &unreadable, &both_zero);
     Switch(&in->cdd, BC250_INTEROP_CDD, &requested, &invalid, &unreadable, &both_zero);
     out->requested = requested;
 
-    // The marker. A record of this boot means an earlier start of this boot marked it and ended without the
-    // unmark (a failed stop, a surprise removal): the machine did not die, so nothing closes. Without that
-    // record the marker outlived a boot. An unreadable marker counts as unclean: the safe side.
-    if (in->session.state == BC250_INTEROP_PRESENT && in->boot_record) {
+    // A session of this boot in the marker means an earlier start of this boot marked it and ended without the
+    // unmark (a failed stop, a surprise removal): the machine did not die, so nothing closes.
+    Marker(in, unreadable || invalid, both_zero, &out->marker);
+    if (out->marker.died) out->flags |= BC250_INTEROP_DECISION_UNCLEAN;
+    else if (in->session.state == BC250_INTEROP_PRESENT && end_marker_is_use(in->session.value) && !in->shared)
         out->flags |= BC250_INTEROP_DECISION_STALE;
-        out->clear_session = 1;
-    } else if (in->session.state != BC250_INTEROP_ABSENT) {
-        out->flags |= BC250_INTEROP_DECISION_UNCLEAN;
-        out->clear_session = 1;
-        unclean = 1;
-    }
     if (in->closed.state == BC250_INTEROP_PRESENT) previous = in->closed.value;
 
-    if (unclean && !both_zero) {
+    if (out->marker.close) {
         // Everything not explicitly 0 closes, durably: an unreadable or invalid value is overwritten as well.
         out->reason = BC250_INTEROP_REASON_UNCLEAN;
         out->closed_reason = BC250_INTEROP_REASON_UNCLEAN;
@@ -56,15 +70,15 @@ void bc250_interop_decide(const struct bc250_interop_inputs* in, struct bc250_in
         return;
     }
     out->closed_reason = previous;
-    if (unreadable) { out->reason = BC250_INTEROP_REASON_REGISTRY; return; }
-    if (invalid) { out->reason = BC250_INTEROP_REASON_INVALID_SETTING; return; }
-    if (requested == 0) {
+    if (both_zero) {
         out->reason = BC250_INTEROP_REASON_NOT_REQUESTED;
         if (previous) out->flags |= BC250_INTEROP_DECISION_CLOSED_BY_DRIVER;
         return;
     }
+    if (unreadable || in->session.state == BC250_INTEROP_UNREADABLE) { out->reason = BC250_INTEROP_REASON_REGISTRY; return; }
+    if (invalid) { out->reason = BC250_INTEROP_REASON_INVALID_SETTING; return; }
     out->effective = requested;
-    out->reason = BC250_INTEROP_REASON_NONE;
+    out->reason = out->marker.unclean ? BC250_INTEROP_REASON_KEPT : BC250_INTEROP_REASON_NONE;
     if (in->closed.state != BC250_INTEROP_ABSENT) {
         // The driver had closed them and the operator wrote a 1 (or deleted the values) since: forget it.
         out->clear_closed = 1;

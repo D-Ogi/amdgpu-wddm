@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5815,
+  "ours": 5817,
   "mixed": 79,
   "foreign": 120
  },
@@ -4507,6 +4507,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/test/end_history.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/test/escape_admission_test.c": {
    "state": "tracked",
    "class": "ours",
@@ -8189,6 +8194,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/shim/include/bc250_wave.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/shim/include/end_marker.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

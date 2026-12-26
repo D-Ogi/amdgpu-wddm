@@ -9,22 +9,26 @@
 //   EnableCddDwmInterop    bit 2: DRIVERCAPS.PresentationCaps.DriverSupportsCddDwmInterop
 // Since 0.7.181 an absent value means 1 (on). 0 turns a switch off, 1 on, any other value closes both.
 //
-// The session marker (InteropSession) is on disk while a device that used the path is alive; a start that
-// finds it, and no volatile record of the same boot, knows the machine died with the path in use and closes
-// both switches durably (both written 0, InteropClosedReason 4), the way DPM falls back to fixed-lab.
+// The session marker (InteropSession) has the boot id while a device that used the path is alive; a start that
+// finds one, and no volatile record of the same boot, knows the machine died with the path in use.
+// end_marker.h (driver/shim/include) has the states of the marker and the rule: the path stays open after one such
+// death, and a second one in a row closes both switches durably (InteropClosedReason 4, both written 0). A switch
+// that holds an invalid value is evidence against the path: one death closes it.
 #pragma once
+#include "end_marker.h"
 
 #define BC250_INTEROP_BLIT 1u               // EnableGpuPresentBlit
 #define BC250_INTEROP_CDD 2u                // EnableCddDwmInterop
 #define BC250_INTEROP_ALL 3u
 
-// Numbered like enum bc250_dpm_reason where the meaning is the same; 3 (unconfirmed), 6 and 8 are unused.
+// Numbered like enum bc250_dpm_reason where the meaning is the same; 3 (unconfirmed) and 8 are unused.
 enum bc250_interop_reason {
     BC250_INTEROP_REASON_NONE = 0,              // open as requested
     BC250_INTEROP_REASON_NOT_REQUESTED = 1,     // both switches explicitly 0
     BC250_INTEROP_REASON_INVALID_SETTING = 2,   // a switch holds neither 0 nor 1: both closed this start
-    BC250_INTEROP_REASON_UNCLEAN = 4,           // the last boot died with the path in use: both closed durably
+    BC250_INTEROP_REASON_UNCLEAN = 4,           // the last boot died with the path in use, not the first time: both closed durably
     BC250_INTEROP_REASON_REGISTRY = 5,          // a switch or the marker could not be read: both closed this start
+    BC250_INTEROP_REASON_KEPT = 6,              // open as requested, with one death of the machine to remember
     BC250_INTEROP_REASON_NOT_RUN = 7,           // no full WDDM start (display-only, or before the first start)
     BC250_INTEROP_REASON_COUNT = 8
 };
@@ -43,9 +47,12 @@ struct bc250_interop_value {
 
 struct bc250_interop_inputs {
     struct bc250_interop_value blit, cdd;       // the two operator switches
-    struct bc250_interop_value session;         // InteropSession: present while a session is marked
+    struct bc250_interop_value session;         // InteropSession, the marker of end_marker.h: the boot id of a session
     struct bc250_interop_value closed;          // InteropClosedReason: the driver closed the switches itself
+    int shared;                                 // another adapter has a live session now: the marker is not ours to change
     int boot_record;                            // the volatile record says this boot marked a session already
+    int boot_confirmed;                         // an earlier start of this same boot was confirmed (guard.c)
+    int starts_confirmed;                       // no start before this one still waits for its confirmation (guard.c)
 };
 
 // Decision flags; the escape's BC250_INTEROP_FLAG_* carry the same bit values.
@@ -59,17 +66,17 @@ struct bc250_interop_decision {
     unsigned int reason;                        // enum bc250_interop_reason
     unsigned int closed_reason;                 // InteropClosedReason after the decision, 0 when none
     unsigned int flags;                         // BC250_INTEROP_DECISION_*
-    int persist_close;                          // write both switches 0 and InteropClosedReason = reason
+    int persist_close;                          // write InteropClosedReason = reason, then both switches 0
     int clear_closed;                           // delete InteropClosedReason: the operator opened them again
-    int clear_session;                          // delete InteropSession (only after persist_close succeeded)
+    struct end_marker_plan marker;              // what to do with InteropSession
 };
 
 void bc250_interop_decide(const struct bc250_interop_inputs* in, struct bc250_interop_decision* out);
 const char* bc250_interop_reason_name(unsigned int reason);
 
 // The session marker's life within one start (BD-059). interop.c feeds every event in, under its lock, and
-// carries out the answer: write the marker (mark), or delete it with InteropLastEnd = unmark. It sets marked
-// itself, after the registry write or delete succeeded, so that a failed one is retried by the next event.
+// carries out the answer: write the marker (mark), or take the use out of it with InteropLastEnd = unmark. It sets
+// marked itself, after the registry write or delete succeeded, so that a failed one is retried by the next event.
 //
 // A system power transition ends the session: at a clean restart DWM's devices are never destroyed and dxgkrnl
 // does not stop the adapter, so the marker goes at the transition's start, while the registry is still up
@@ -94,13 +101,14 @@ enum bc250_interop_event {
 
 struct bc250_interop_session {
     unsigned int users;                     // counted devices alive
-    int marked;                             // InteropSession is on disk for this start (set by the caller)
+    int marked;                             // InteropSession has a use of this start (set by the caller)
+    int unclean;                            // end_marker_plan.unclean of this start (set by the caller)
     int down;                               // a system power transition began and has not come back: no mark
 };
 
 struct bc250_interop_step {
     int mark;                               // write the volatile record, then InteropSession
-    unsigned int unmark;                    // delete InteropSession, InteropLastEnd = this; 0 = nothing
+    unsigned int unmark;                    // take the use out of InteropSession, InteropLastEnd = this; 0 = nothing
 };
 
 void bc250_interop_session_step(struct bc250_interop_session* s, unsigned int event, struct bc250_interop_step* out);

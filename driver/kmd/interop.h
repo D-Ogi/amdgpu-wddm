@@ -19,7 +19,7 @@ typedef struct _BC250_INTEROP_SNAP {
 typedef struct _BC250_INTEROP_STATE {
     KMUTEX Lock;                            // start, user begin/end, stop, power: PASSIVE_LEVEL registry transitions
     KSPIN_LOCK SnapLock;                    // Snap, read by the escape and the summary
-    struct bc250_interop_session Session;   // under Lock: users, marked (InteropSession on disk), down
+    struct bc250_interop_session Session;   // under Lock: users, marked (InteropSession has a use), down
     LIST_ENTRY Link;                        // in the power callback's list from InteropStart to InteropStop/Remove
     BOOLEAN Listed;                         // under the list's lock
     BC250_INTEROP_SNAP Work;                // under Lock

@@ -14,8 +14,10 @@ static const struct bc250_interop_value g_Switch[] = {
     {BC250_INTEROP_ABSENT, 0}, {BC250_INTEROP_PRESENT, 0}, {BC250_INTEROP_PRESENT, 1},
     {BC250_INTEROP_PRESENT, 2}, {BC250_INTEROP_PRESENT, 0xFFFFFFFFu}, {BC250_INTEROP_UNREADABLE, 0}
 };
+// The four states of the marker (end_marker.h) and one that cannot be read.
 static const struct bc250_interop_value g_Marker[] = {
-    {BC250_INTEROP_ABSENT, 0}, {BC250_INTEROP_PRESENT, 7}, {BC250_INTEROP_UNREADABLE, 0}
+    {BC250_INTEROP_ABSENT, 0}, {BC250_INTEROP_PRESENT, 7}, {BC250_INTEROP_PRESENT, 0x20000000u},
+    {BC250_INTEROP_PRESENT, 0x20000007u}, {BC250_INTEROP_UNREADABLE, 0}
 };
 static const struct bc250_interop_value g_Closed[] = {
     {BC250_INTEROP_ABSENT, 0}, {BC250_INTEROP_PRESENT, 4}, {BC250_INTEROP_PRESENT, 2}, {BC250_INTEROP_UNREADABLE, 0}
@@ -24,11 +26,11 @@ static const struct bc250_interop_value g_Closed[] = {
 static void Oracle(const struct bc250_interop_inputs* in, struct bc250_interop_decision* o)
 {
     const struct bc250_interop_value* s[2] = {&in->blit, &in->cdd};
-    unsigned int req = 0, i;
-    int zero = 1, badRead = 0, badValue = 0;
-    int stale = in->session.state == BC250_INTEROP_PRESENT && in->boot_record;
-    int dirty = in->session.state != BC250_INTEROP_ABSENT && !stale;
-    unsigned int previous = in->closed.state == BC250_INTEROP_PRESENT ? in->closed.value : 0;
+    const int there = in->session.state == BC250_INTEROP_PRESENT, blind = in->session.state == BC250_INTEROP_UNREADABLE;
+    const int session = there && in->session.value != 0x20000000u, death = there && in->session.value >= 0x20000000u;
+    const int here = in->boot_record || in->shared;
+    unsigned int previous = in->closed.state == BC250_INTEROP_PRESENT ? in->closed.value : 0, req = 0, i;
+    int zero = 1, badRead = 0, badValue = 0, died = session && !here, close, remember;
     memset(o, 0, sizeof(*o));
     for (i = 0; i < 2; i++) {
         unsigned int bit = i ? BC250_INTEROP_CDD : BC250_INTEROP_BLIT;
@@ -37,18 +39,26 @@ static void Oracle(const struct bc250_interop_inputs* in, struct bc250_interop_d
         if (s[i]->state == BC250_INTEROP_UNREADABLE) badRead = 1;
         if (s[i]->state == BC250_INTEROP_PRESENT && s[i]->value > 1) badValue = 1;
     }
+    // The path stays open after the first death that follows a confirmed start, and only then.
+    close = !zero && died && (death || !in->starts_confirmed || badRead || badValue);
+    // A death is forgotten by the first start of the boot after a confirmed one, or with the wish for the path.
+    remember = !zero && (died || (death && (here || in->boot_confirmed || !in->starts_confirmed)));
     o->requested = req;
-    o->flags = (stale ? BC250_INTEROP_DECISION_STALE : 0) | (dirty ? BC250_INTEROP_DECISION_UNCLEAN : 0);
-    o->clear_session = stale || dirty;
+    o->flags = died ? BC250_INTEROP_DECISION_UNCLEAN : session && !in->shared ? BC250_INTEROP_DECISION_STALE : 0;
     o->closed_reason = previous;
-    if (dirty && !zero) {
+    o->marker.died = died; o->marker.close = close; o->marker.unclean = remember;
+    if (!in->shared) {
+        o->marker.store = close ? !death : remember && session;
+        o->marker.remove = close || (there && !remember);
+    }
+    if (close) {
         o->reason = 4; o->closed_reason = 4; o->persist_close = 1;
         o->flags |= BC250_INTEROP_DECISION_CLOSED_BY_DRIVER;
-    } else if (badRead) o->reason = 5;
+    } else if (zero) { o->reason = 1; if (previous) o->flags |= BC250_INTEROP_DECISION_CLOSED_BY_DRIVER; }
+    else if (badRead || blind) o->reason = 5;
     else if (badValue) o->reason = 2;
-    else if (!req) { o->reason = 1; if (previous) o->flags |= BC250_INTEROP_DECISION_CLOSED_BY_DRIVER; }
     else {
-        o->effective = req; o->reason = 0;
+        o->effective = req; o->reason = remember ? 6u : 0u;
         if (in->closed.state != BC250_INTEROP_ABSENT) { o->clear_closed = 1; o->closed_reason = 0; }
     }
 }
@@ -56,7 +66,7 @@ static void Oracle(const struct bc250_interop_inputs* in, struct bc250_interop_d
 // ---- a simulated Parameters key and the start/stop sequence interop.c runs ----------------------------------------
 
 typedef struct { int present; unsigned int value; } VALUE;
-typedef struct { VALUE blit, cdd, session, closed; int bootRecord; int failWrites; } REGISTRY;
+typedef struct { VALUE blit, cdd, session, closed; int bootRecord; int failWrites; int unconfirmed; } REGISTRY;
 
 static struct bc250_interop_value Read(const VALUE* v)
 {
@@ -66,23 +76,26 @@ static struct bc250_interop_value Read(const VALUE* v)
     return r;
 }
 
-// What InteropStart does with the decision (interop.c InteropStart), with the same ordering: the durable
-// close first, the marker is deleted only after the close reached the disk.
+// What InteropStart does with the decision (interop.c). interop_lifecycle_test.c runs InteropStart itself, with every
+// write that can fail; here all writes work or none does.
 static struct bc250_interop_decision Start(REGISTRY* r)
 {
     struct bc250_interop_inputs in;
     struct bc250_interop_decision d;
+    memset(&in, 0, sizeof(in));
     in.blit = Read(&r->blit); in.cdd = Read(&r->cdd); in.session = Read(&r->session); in.closed = Read(&r->closed);
     in.boot_record = r->bootRecord;
+    in.starts_confirmed = r->unconfirmed == 0;
     bc250_interop_decide(&in, &d);
+    if (r->failWrites) return d;
+    if (d.marker.store) r->session.value = d.marker.value;
     if (d.persist_close) {
-        if (r->failWrites) return d;
         r->blit.present = r->cdd.present = r->closed.present = 1;
         r->blit.value = r->cdd.value = 0;
         r->closed.value = d.reason;
     }
-    if (d.clear_closed && !r->failWrites) r->closed.present = 0;
-    if (d.clear_session && !r->failWrites) r->session.present = 0;
+    if (d.clear_closed) r->closed.present = 0;
+    if (d.marker.remove) r->session.present = 0;
     return d;
 }
 static void Use(REGISTRY* r) { r->bootRecord = 1; r->session.present = 1; r->session.value = 42; }  // InteropUserBegin
@@ -159,7 +172,8 @@ static void SessionLifecycles(void)
     REGISTRY r;
 
 #define BOOT() do { Reboot(&r); got = Start(&r); memset(&s, 0, sizeof(s)); lastEnd = 0; } while (0)
-#define FRESH() do { memset(&r, 0, sizeof(r)); got = Start(&r); memset(&s, 0, sizeof(s)); lastEnd = 0; } while (0)
+// The starts here are not confirmed, so an unclean end closes the path at once and shows that the marker was read.
+#define FRESH() do { memset(&r, 0, sizeof(r)); r.unconfirmed = 1; got = Start(&r); memset(&s, 0, sizeof(s)); lastEnd = 0; } while (0)
 
     // The BD-059 lab case before the fix: DWM presented, a clean restart, no hook ran (end none). Unclean.
     FRESH();
@@ -271,10 +285,11 @@ int main(void)
     struct bc250_interop_decision got, want;
     REGISTRY r;
 
-    for (a = 0; a < 6; a++) for (b = 0; b < 6; b++) for (m = 0; m < 3; m++) for (c = 0; c < 4; c++) for (k = 0; k < 2; k++) {
+    for (a = 0; a < 6; a++) for (b = 0; b < 6; b++) for (m = 0; m < 5; m++) for (c = 0; c < 4; c++) for (k = 0; k < 16; k++) {
         struct bc250_interop_inputs in;
         in.blit = g_Switch[a]; in.cdd = g_Switch[b]; in.session = g_Marker[m]; in.closed = g_Closed[c];
-        in.boot_record = (int)k;
+        in.boot_record = (k & 1) != 0; in.starts_confirmed = (k & 2) != 0; in.boot_confirmed = (k & 4) != 0;
+        in.shared = (k & 8) != 0;
         memset(&got, 0xA5, sizeof(got));
         bc250_interop_decide(&in, &got);
         Oracle(&in, &want);
@@ -285,17 +300,28 @@ int main(void)
         CHECK(got.flags == want.flags);
         CHECK(got.persist_close == want.persist_close);
         CHECK(got.clear_closed == want.clear_closed);
-        CHECK(got.clear_session == want.clear_session);
+        CHECK(!got.marker.died == !want.marker.died && !got.marker.close == !want.marker.close);
+        CHECK(!got.marker.unclean == !want.marker.unclean);
+        CHECK(!got.marker.store == !want.marker.store && !got.marker.remove == !want.marker.remove);
         // Invariants, independent of the oracle's shape.
         CHECK((got.effective & ~got.requested) == 0);
-        CHECK(got.effective == 0 || got.reason == BC250_INTEROP_REASON_NONE);
-        CHECK(!(got.flags & BC250_INTEROP_DECISION_UNCLEAN) || got.effective == 0);
+        CHECK(got.effective == 0 || got.reason == BC250_INTEROP_REASON_NONE || got.reason == BC250_INTEROP_REASON_KEPT);
+        CHECK(!(got.flags & BC250_INTEROP_DECISION_UNCLEAN) || got.effective == 0 || got.reason == BC250_INTEROP_REASON_KEPT);
+        CHECK(got.reason != BC250_INTEROP_REASON_KEPT || got.effective == got.requested);
         CHECK(!got.persist_close || (got.effective == 0 && got.reason == BC250_INTEROP_REASON_UNCLEAN));
         CHECK(!(got.flags & BC250_INTEROP_DECISION_STALE) || !got.persist_close);
         CHECK(!got.clear_closed || got.effective != 0);
+        // A stored marker always has the death, and it keeps the boot of the session that a close is about.
+        CHECK(!got.marker.store || got.marker.value == (got.marker.close ? 0x20000007u : 0x20000000u));
+        // A marker of another adapter, or one that cannot be read, is not written.
+        CHECK(!(in.shared || m == 4) || (!got.marker.store && !got.marker.remove));
         cases++;
     }
-    CHECK(cases == 6u * 6u * 3u * 4u * 2u);
+    CHECK(cases == 6u * 6u * 5u * 4u * 16u);
+    // The value of a session is never one that reads as no session.
+    CHECK(end_marker_in_use(0u, 0) == 1u && end_marker_in_use(0u, 1) == 0x20000001u);
+    CHECK(end_marker_in_use(0x20000000u, 1) == 0x20000001u && end_marker_in_use(42u, 1) == 0x2000002Au);
+    CHECK(end_marker_in_use(42u, 0) == 42u && end_marker_is_use(42u) && !end_marker_is_use(0x20000000u));
 
     // Named cases. Nothing set: the new default is on, both.
     memset(&r, 0, sizeof(r));
@@ -313,6 +339,7 @@ int main(void)
     CHECK(got.requested == BC250_INTEROP_CDD && got.effective == BC250_INTEROP_CDD);
     CHECK(strcmp(bc250_interop_reason_name(4), "unclean") == 0 && strcmp(bc250_interop_reason_name(99), "unknown") == 0);
     CHECK(strcmp(bc250_interop_reason_name(BC250_INTEROP_REASON_NOT_RUN), "not-run") == 0);
+    CHECK(strcmp(bc250_interop_reason_name(BC250_INTEROP_REASON_KEPT), "kept-after-unclean") == 0);
 
     // A clean life: used, last user gone before the reboot, open again after it.
     memset(&r, 0, sizeof(r));
@@ -326,8 +353,9 @@ int main(void)
     got = Start(&r);
     CHECK(got.effective == BC250_INTEROP_ALL && got.flags == BC250_INTEROP_DECISION_STALE && !r.session.present);
 
-    // Death in a session: the next start closes both, durably, and says why.
+    // Death in a session after a start that nobody confirmed: the next start closes both, durably, and says why.
     memset(&r, 0, sizeof(r));
+    r.unconfirmed = 1;
     got = Start(&r); Use(&r); Reboot(&r);
     got = Start(&r);
     CHECK(got.effective == 0 && got.reason == BC250_INTEROP_REASON_UNCLEAN && got.persist_close);
@@ -338,13 +366,18 @@ int main(void)
     got = Start(&r);
     CHECK(got.effective == 0 && got.reason == BC250_INTEROP_REASON_NOT_REQUESTED);
     CHECK(got.closed_reason == 4 && (got.flags & BC250_INTEROP_DECISION_CLOSED_BY_DRIVER));
-    // The operator opens them again (a 1 each, or deleting both): the driver's mark goes.
-    r.blit.value = r.cdd.value = 1; Reboot(&r);
+    // The operator opens them again (a 1 each, or deleting both): the driver's mark goes, and the death with it.
+    r.blit.value = r.cdd.value = 1; r.unconfirmed = 0; Reboot(&r);
     got = Start(&r);
     CHECK(got.effective == BC250_INTEROP_ALL && got.clear_closed && !r.closed.present && got.closed_reason == 0);
+    CHECK(got.reason == BC250_INTEROP_REASON_NONE);
+    Use(&r); Reboot(&r);
+    got = Start(&r);
+    CHECK(got.effective == BC250_INTEROP_ALL && got.reason == BC250_INTEROP_REASON_KEPT);
 
     // The durable close did not reach the disk: the marker stays, so the next start closes again.
     memset(&r, 0, sizeof(r));
+    r.unconfirmed = 1;
     got = Start(&r); Use(&r); Reboot(&r);
     r.failWrites = 1;
     got = Start(&r);
@@ -366,7 +399,7 @@ int main(void)
 
     steps = SessionSequences();
     SessionLifecycles();
-    printf("interop policy: %u combinations and 8 lifecycles PASS; session: %u sequence steps and 9 lifecycles PASS\n",
+    printf("interop policy: %u combinations and 11 lifecycles PASS; session: %u sequence steps and 9 lifecycles PASS\n",
            cases, steps);
     return 0;
 }

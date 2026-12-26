@@ -160,6 +160,7 @@ typedef struct _BC250_DEVICE {
     const BC250_DEVICE_PROFILE* Profile;
     BC250_DISPLAY_BACKEND DisplayBackend;
     BC250_START_HEALTH_STATE StartHealth;
+    BOOLEAN StartsConfirmed;
     BC250_INTEROP_STATE Interop;
 } BC250_DEVICE;
 
@@ -233,6 +234,11 @@ static struct {
     int VolatileMarked;
     int FailWrites;
     int FailDeletes;
+    unsigned Changes;               /* stores and deletes so far; the ones numbered FaultFrom..FaultUntil fail */
+    unsigned FaultFrom, FaultUntil;
+    int FaultApplies;               /* the value changes all the same, as when only the flush fails */
+    const wchar_t* Unreadable;      /* this value gives an error */
+    NTSTATUS FaultStatus;           /* success: a power cut, which the driver does not see */
     unsigned Reads;
     unsigned Writes;
     unsigned Deletes;
@@ -265,29 +271,45 @@ static NTSTATUS GuardQuerySetting(PCWSTR name, ULONG* outValue)
 {
     REG_SLOT* s = RegFind(name);
     g_Reg.Reads++;
+    if (g_Reg.Unreadable != NULL && wcscmp(g_Reg.Unreadable, name) == 0) return STATUS_IO_DEVICE_ERROR;
     if (s == NULL || !s->Present) return STATUS_OBJECT_NAME_NOT_FOUND;
     *outValue = s->Value;
     return STATUS_SUCCESS;
 }
 
+/* One more change of the registry. FALSE: it does not reach the value. */
+static BOOLEAN RegChange(NTSTATUS* status)
+{
+    const unsigned n = ++g_Reg.Changes;
+    const int faulty = n >= g_Reg.FaultFrom && n <= g_Reg.FaultUntil;
+    *status = faulty ? g_Reg.FaultStatus : STATUS_SUCCESS;
+    return (!faulty || g_Reg.FaultApplies) ? TRUE : FALSE;
+}
+
 static NTSTATUS GuardStoreSetting(PCWSTR name, ULONG value)
 {
     REG_SLOT* s = RegFind(name);
+    NTSTATUS status;
     g_Reg.Writes++;
     if (g_Reg.FailWrites || s == NULL) return STATUS_IO_DEVICE_ERROR;
-    s->Present = 1;
-    s->Value = value;
-    return STATUS_SUCCESS;
+    if (RegChange(&status)) {
+        s->Present = 1;
+        s->Value = value;
+    }
+    return status;
 }
 
 static NTSTATUS GuardDeleteSetting(PCWSTR name)
 {
     REG_SLOT* s = RegFind(name);
+    NTSTATUS status;
     g_Reg.Deletes++;
     if (g_Reg.FailDeletes || s == NULL) return STATUS_IO_DEVICE_ERROR;
-    s->Present = 0;
-    s->Value = 0u;
-    return STATUS_SUCCESS;
+    if (RegChange(&status)) {
+        s->Present = 0;
+        s->Value = 0u;
+    }
+    return status;
 }
 
 static NTSTATUS GuardVolatileQuery(PCWSTR subkey, PCWSTR name, ULONG* outValue)
@@ -323,8 +345,13 @@ static void PowerNotifyUnregister(BC250_POWER_NOTIFY* n)
     n->Context = NULL;
 }
 
+static BOOLEAN g_BootConfirmed;
+static BOOLEAN GuardBootConfirmed(void) { return g_BootConfirmed; }
+
 /* Spliced production driver/kmd/interop.c */
 /* ACTUAL_INTEROP_C */
+
+#include "end_history.h"
 
 static void InitDev(BC250_DEVICE* d, const BC250_DEVICE_PROFILE* prof, BC250_DISPLAY_BACKEND backend, ULONGLONG gen)
 {
@@ -589,6 +616,157 @@ static void TestFaultInjectionAndEdgeCases(void)
     CHECK(g_LockOrderViolations == 0 && g_ListLockDepth == 0 && g_AdapterLockDepth == 0 && g_SpinLockDepth == 0);
 }
 
+/* Another start of the driver in the same boot. */
+static BOOLEAN Restart(BC250_DEVICE* d)
+{
+    BOOLEAN gpu = FALSE, cdd = FALSE;
+    InteropStart(d, &gpu, &cdd);
+    return gpu;
+}
+
+/* ---- the end marker over several boots (end_history.h) -------------------------------------------------------- */
+
+static BC250_DEVICE g_Part[2];
+static unsigned g_Parts;                /* one adapter with the path, or two that share the marker */
+static BOOLEAN g_PartOpen[2];
+static unsigned g_PartErrors;           /* the adapters or the two switches do not agree */
+
+static void PartFresh(void)
+{
+    RegReset();
+    g_BootConfirmed = FALSE;
+}
+
+/* 1: a start opened the path. The second adapter counts after the first one, so for it a start always waits. */
+static int PartStart(int new_boot, int starts_confirmed, int boot_confirmed)
+{
+    unsigned i;
+
+    if (new_boot) {
+        g_Reg.VolatileMarked = 0;
+        g_MockSharedUserData.BootId++;
+        InteropDriverInit();
+        g_KnownListMutex = &g_InteropListLock;
+    } else {
+        for (i = 0; i < g_Parts; i++) InteropStop(&g_Part[i]);
+    }
+    g_BootConfirmed = boot_confirmed ? TRUE : FALSE;
+    for (i = 0; i < g_Parts; i++) {
+        BOOLEAN gpu = FALSE, cdd = FALSE;
+        InitDev(&g_Part[i], &g_Bc250DeviceProfiles[0], BC250_DISPLAY_BACKEND_DCN_2_01, 1ull);
+        g_Part[i].StartsConfirmed = (starts_confirmed && i == 0u) ? TRUE : FALSE;
+        InteropStart(&g_Part[i], &gpu, &cdd);
+        g_PartOpen[i] = gpu;
+        if (gpu != cdd || (g_Reg.FaultFrom == 0u && gpu != g_PartOpen[0])) g_PartErrors++;
+    }
+    return g_PartOpen[0] || (g_Parts > 1u && g_PartOpen[1]);
+}
+
+static int PartRemembers(void)
+{
+    BC250_ESCAPE_INTEROP esc;
+    unsigned i, kept = 0;
+
+    for (i = 0; i < g_Parts; i++) {
+        QuerySnap(&g_Part[i], &esc);
+        kept += esc.Reason == BC250_INTEROP_REASON_KEPT;
+    }
+    if (kept != 0u && kept != g_Parts) g_PartErrors++;
+    return kept != 0u;
+}
+
+static int PartClosed(void)
+{
+    const REG_SLOT *blit = RegFind(L"EnableGpuPresentBlit"), *cdd = RegFind(L"EnableCddDwmInterop");
+
+    return blit->Present && blit->Value == 0u && cdd->Present && cdd->Value == 0u && !RegFind(L"InteropSession")->Present &&
+           RegFind(L"InteropClosedReason")->Value == BC250_INTEROP_REASON_UNCLEAN;
+}
+
+static void PartUse(void)
+{
+    unsigned i;
+    for (i = 0; i < g_Parts; i++)
+        if (g_PartOpen[i]) CHECK(InteropUserBegin(&g_Part[i]) && g_Part[i].Interop.Session.marked);
+}
+
+static void PartStop(void)
+{
+    unsigned i;
+    for (i = 0; i < g_Parts; i++) InteropAdapterPower(&g_Part[i], PowerDeviceD3, PowerActionShutdownReset);
+}
+
+static void PartFault(unsigned n, int lasts, int applies, int sees)
+{
+    g_Reg.FaultFrom = g_Reg.Changes + n;
+    g_Reg.FaultUntil = lasts ? ~0u : g_Reg.FaultFrom;
+    g_Reg.FaultApplies = applies;
+    g_Reg.FaultStatus = sees ? STATUS_IO_DEVICE_ERROR : STATUS_SUCCESS;
+}
+
+static int PartFaulted(void)
+{
+    const int hit = g_Reg.Changes >= g_Reg.FaultFrom;
+    g_Reg.FaultFrom = g_Reg.FaultUntil = 0u;
+    return hit;
+}
+
+static void TestUncleanEnds(void)
+{
+    static const struct end_history_part one = { "the desktop path", PartFresh, PartStart, PartRemembers, PartClosed, PartUse,
+                                                 PartStop, PartFault, PartFaulted };
+    static const struct end_history_part two = { "the desktop path of two adapters", PartFresh, PartStart, PartRemembers,
+                                                 PartClosed, PartUse, PartStop, PartFault, PartFaulted };
+    BC250_ESCAPE_INTEROP esc;
+    unsigned i;
+
+    g_LockOrderViolations = 0;
+    g_Parts = 1;
+    EndHistories(&one);
+    g_Parts = 2;
+    EndHistories(&two);
+    CHECK(g_PartErrors == 0u);
+
+    /* What the tools read after the first death. */
+    g_Parts = 1;
+    PartFresh();
+    CHECK(PartStart(1, 1, 0));
+    PartUse();
+    i = g_MockSharedUserData.BootId;
+    CHECK(PartStart(1, 1, 0));
+    QuerySnap(&g_Part[0], &esc);
+    CHECK(esc.Reason == BC250_INTEROP_REASON_KEPT && esc.Effective == BC250_INTEROP_ALL && esc.ClosedReason == 0u);
+    CHECK((esc.Flags & BC250_INTEROP_FLAG_UNCLEAN) != 0u && (esc.Flags & BC250_INTEROP_FLAG_CLOSED_BY_DRIVER) == 0u);
+    CHECK(esc.SessionBootId == i && esc.BootId == i + 1u);
+    CHECK(RegFind(L"InteropSession")->Value == END_MARKER_UNCLEAN && !RegFind(L"EnableGpuPresentBlit")->Present);
+    /* The session after it has both: its own boot and the death. The next start still shows the boot alone. */
+    PartUse();
+    CHECK(RegFind(L"InteropSession")->Value == ((i + 1u) | END_MARKER_UNCLEAN));
+    CHECK(!PartStart(1, 1, 0));
+    QuerySnap(&g_Part[0], &esc);
+    CHECK(esc.SessionBootId == i + 1u && esc.Reason == BC250_INTEROP_REASON_UNCLEAN);
+
+    /* A disk that refuses every write from the first death on: no start of any later boot opens the path. */
+    PartFresh();
+    CHECK(PartStart(1, 1, 0));
+    PartUse();
+    g_Reg.FailWrites = 1;
+    for (i = 0; i < 3u; i++) CHECK(!PartStart(1, 1, 0));
+    QuerySnap(&g_Part[0], &esc);
+    CHECK(esc.Reason == BC250_INTEROP_REASON_REGISTRY && esc.Effective == 0u && RegFind(L"InteropSession")->Present);
+    /* A marker that nobody can read says nothing: closed for this start, and nothing is written over it. */
+    PartFresh();
+    CHECK(PartStart(1, 1, 0));
+    PartUse();
+    g_Reg.Unreadable = L"InteropSession";
+    CHECK(!PartStart(1, 1, 0) && RegFind(L"InteropSession")->Present && !RegFind(L"InteropClosedReason")->Present);
+    QuerySnap(&g_Part[0], &esc);
+    CHECK(esc.Reason == BC250_INTEROP_REASON_REGISTRY);
+    g_Reg.Unreadable = NULL;
+    CHECK(PartStart(1, 1, 0) && PartRemembers());
+    CHECK(g_LockOrderViolations == 0);
+}
+
 static void TestNullAndIrqlGuards(void)
 {
     const BC250_DEVICE_PROFILE* cyan = &g_Bc250DeviceProfiles[0];
@@ -661,6 +839,7 @@ int main(void)
     TestRenderOnlyAndNonCyanIsolation();
     TestTwoInteropAdaptersSharedSession();
     TestFaultInjectionAndEdgeCases();
+    TestUncleanEnds();
     TestNullAndIrqlGuards();
     printf("%s interop_lifecycle_test: %u checks, %u failures\n",
            g_Failures ? "FAIL" : "PASS", g_Checks, g_Failures);

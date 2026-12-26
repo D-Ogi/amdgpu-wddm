@@ -1177,7 +1177,7 @@ typedef struct _BC250_ESCAPE_FAN {
 // write operation: the operator changes EnableGpuPresentBlit/EnableCddDwmInterop in the registry and restarts.
 // Requested/Effective are BC250_INTEROP_SWITCH_* bits, Reason and ClosedReason enum bc250_interop_reason
 // (driver/kmd/interop_policy.h). BlitSetting/CddSetting are the raw values read at start, 0 when the matching
-// *_ABSENT or *_UNREADABLE flag is set. SessionBootId is the InteropSession value the start found (0 when none),
+// *_ABSENT or *_UNREADABLE flag is set. SessionBootId is the boot in the InteropSession the start found (0 when none),
 // BootId this boot's KUSER_SHARED_DATA.BootId. PreviousEnd is InteropLastEnd as the start found it, LastEnd this
 // start's last unmark: BC250_INTEROP_END_*. Reserved: zero in, zero out.
 #define BC250_INTEROP_ABI 1u
@@ -1185,8 +1185,8 @@ typedef struct _BC250_ESCAPE_FAN {
 #define BC250_INTEROP_SWITCH_BLIT 1u             // EnableGpuPresentBlit: a Blt present is one GPU copy
 #define BC250_INTEROP_SWITCH_CDD 2u              // EnableCddDwmInterop: DRIVERCAPS DriverSupportsCddDwmInterop
 #define BC250_INTEROP_FLAG_VALID 1u              // a full WDDM start decided; else Reason is not-run
-#define BC250_INTEROP_FLAG_SESSION 2u            // InteropSession is on disk now: a device of this start uses the path
-#define BC250_INTEROP_FLAG_UNCLEAN 4u            // the start found a marker of an earlier boot
+#define BC250_INTEROP_FLAG_SESSION 2u            // InteropSession has a use: a device of this start uses the path
+#define BC250_INTEROP_FLAG_UNCLEAN 4u            // the start found a marker of an earlier boot; reason 6: it stayed open
 #define BC250_INTEROP_FLAG_STALE 8u              // the start found a marker of this boot (a restart without unmark)
 #define BC250_INTEROP_FLAG_CLOSED_BY_DRIVER 16u  // the switches are 0 because the driver wrote them so (ClosedReason)
 #define BC250_INTEROP_FLAG_PERSISTED 32u         // this start wrote the durable close and it reached the disk

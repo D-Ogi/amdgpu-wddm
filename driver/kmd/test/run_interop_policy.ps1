@@ -5,13 +5,14 @@ param(
     [string]$Out = "$Root\scratch\interop-policy",
     [string]$Kits = "$Root\toolchain\nuget",
     [string]$KitVersion = '10.0.26100.0',
-    [ValidateSet('none', 'interop-skip-unsupported', 'interop-start-clears-sibling', 'interop-unmark-deletes-sibling', 'interop-unlisted-begin', 'interop-remove-orphans-marker')]
+    [ValidateSet('none', 'interop-skip-unsupported', 'interop-start-clears-sibling', 'interop-unmark-deletes-sibling', 'interop-unlisted-begin', 'interop-remove-orphans-marker', 'interop-marker-ignored', 'interop-mark-forgets', 'interop-unmark-forgets', 'interop-failed-close-forgets', 'interop-restart-forgets', 'interop-confirmation-ignored')]
     [string]$Mutation = 'none'
 )
 
 $ErrorActionPreference = 'Stop'
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $kmd = Split-Path -Parent $here
+$repo = Split-Path -Parent (Split-Path -Parent $kmd)
 $wdk = Join-Path $Kits 'microsoft.windows.wdk.x64\c'
 $sdk = Join-Path $Kits 'microsoft.windows.sdk.cpp\c'
 $sdklib = Join-Path $Kits 'microsoft.windows.sdk.cpp.x64\c'
@@ -33,7 +34,7 @@ $env:TEMP = Join-Path $Root 'scratch\tmp'; $env:TMP = $env:TEMP
 $env:INCLUDE = ''
 $env:LIB = ''
 
-$incUser = @("/I$kmd", "/I$sdk\Include\$KitVersion\ucrt", "/I$sdk\Include\$KitVersion\um",
+$incUser = @("/I$here", "/I$kmd", "/I$repo\driver\shim\include", "/I$sdk\Include\$KitVersion\ucrt", "/I$sdk\Include\$KitVersion\um",
     "/I$sdk\Include\$KitVersion\shared", "/I$($msvc.FullName)\include")
 
 function Edit-Source([string]$Text, [string]$Old, [string]$New) {
@@ -64,6 +65,24 @@ switch ($Mutation) {
     'interop-remove-orphans-marker' {
         $interopSlice = Edit-Source $interopSlice "    if (s->Session.users != 0 || s->Session.marked != 0)`n        InteropEvent(s, BC250_INTEROP_EVENT_STOP, `"`");" "    (void)s;"
     }
+    'interop-marker-ignored' {
+        $interopSlice = Edit-Source $interopSlice '} else if (!NT_SUCCESS(marked)) {' '} else if (!marked && 0) {'
+    }
+    'interop-mark-forgets' {
+        $interopSlice = Edit-Source $interopSlice 'end_marker_in_use(bootId, S->Session.unclean)' 'end_marker_in_use(bootId, 0)'
+    }
+    'interop-unmark-forgets' {
+        $interopSlice = Edit-Source $interopSlice 'status = S->Session.unclean ? InteropStore(' 'status = !S ? InteropStore('
+    }
+    'interop-failed-close-forgets' {
+        $interopSlice = Edit-Source $interopSlice 'if (d.marker.remove && NT_SUCCESS(persist))' 'if (d.marker.remove)'
+    }
+    'interop-restart-forgets' {
+        $interopSlice = Edit-Source $interopSlice 'in.boot_confirmed = GuardBootConfirmed();' 'in.boot_confirmed = 0;'
+    }
+    'interop-confirmation-ignored' {
+        $interopSlice = Edit-Source $interopSlice 'in.starts_confirmed = Device->StartsConfirmed;' 'in.starts_confirmed = 1;'
+    }
 }
 
 $lifecycleTemplate = (Get-Content -Raw (Join-Path $here 'interop_lifecycle_test.c')).Replace("`r`n", "`n")
@@ -71,7 +90,7 @@ $lifecycleActual = Edit-Source $lifecycleTemplate '/* ACTUAL_INTEROP_C */' $inte
 $lifecycleSrc = Join-Path $Out 'interop_lifecycle_actual.c'
 [IO.File]::WriteAllText($lifecycleSrc, $lifecycleActual)
 
-$lifecycleFlags = @('/nologo', '/TC', '/W4', '/WX', '/Od', '/Zi', '/wd4201', '/wd4214')
+$lifecycleFlags = @('/nologo', '/TC', '/W4', '/WX', '/O2', '/Zi', '/wd4201', '/wd4214')
 if ($Mutation -ne 'none') { $lifecycleFlags += @('/wd4189', '/wd4702', '/wd4101', '/wd4505') }
 
 Write-Host "compile and link interop_lifecycle_test (mutation: $Mutation)"
@@ -106,7 +125,7 @@ $code = $LASTEXITCODE
 Write-Host 'compile-check (kernel flags, same source, no link)'
 $kernFlags = @('/nologo', '/c', '/TC', '/kernel', '/GS-', '/W4', '/WX', '/O2', '/Zi', '/Zp8', '/GF', '/Gy',
     '/D_AMD64_', '/DAMD64', '/D_WIN64', '/DWINNT=1', '/DNTDDI_VERSION=0x0A00000C', '/D_WIN32_WINNT=0x0A00', '/DNDEBUG',
-    "/I$wdk\Include\$KitVersion\km", "/I$wdk\Include\$KitVersion\km\crt", "/I$kmd", "/Fo$obj\kernel-", "/Fd$obj\clkernel.pdb")
+    "/I$wdk\Include\$KitVersion\km", "/I$wdk\Include\$KitVersion\km\crt", "/I$kmd", "/I$repo\driver\shim\include", "/Fo$obj\kernel-", "/Fd$obj\clkernel.pdb")
 Invoke-Tool (Join-Path $bin 'cl.exe') ($kernFlags + @((Join-Path $kmd 'interop_policy.c')))
 
 Write-Host ''

@@ -51,6 +51,7 @@ typedef struct {
     BOOLEAN InheritedSignalValid, GpuStopUnconfirmed, StopDone, SourceVisible;
     BOOLEAN IhQuiet, GfxStopQuiet, PspStopQuiet, GartStopQuiet, GfxStopPrepared, GartStopPrepared;
     ULONG StartBudgetEpoch;
+    BOOLEAN StartsConfirmed;
     void* PhysicalDeviceObject;
     unsigned long long DisplayReservationEnd, RuntimeFramebufferLength;
     long RuntimePostValid, RuntimeDisplayChanged, StartVisibilityPending, CommitBlankPending;
@@ -321,7 +322,7 @@ int main(void)
     /* BD-090 (b21 v2-restart): boot start confirmed at logon, then three runtime restarts in the same boot. Each
        orderly stop gives its own count back, so none is refused, and the count never goes below zero. */
     Reset(); settingGate = 2; CHECK(WddmGateOpen());
-    CHECK(Start() == STATUS_SUCCESS && durable == 1 && g_SingleDev.StartBudgetEpoch == 1u);
+    CHECK(Start() == STATUS_SUCCESS && durable == 1 && g_SingleDev.StartBudgetEpoch == 1u && g_SingleDev.StartsConfirmed);
     Confirm(); CHECK(bootMark == 1 && g_StartConfirmEpoch == 2u);
     GuardReleaseStart(&g_SingleDev); CHECK(durable == 0 && g_SingleDev.StartBudgetEpoch == 0u); /* confirmed start: nothing to give back */
     {int i; for (i = 0; i < 3; i++) {
@@ -334,9 +335,10 @@ int main(void)
     cached = durable = 1; GuardReleaseStart(&g_SingleDev); CHECK(durable == 1);
     /* A boot never confirmed (the volatile mark is gone after a reboot): the count stays, the third start is refused. */
     Reset(); settingGate = 2; CHECK(WddmGateOpen());
-    CHECK(Start() == STATUS_SUCCESS); GuardReleaseStart(&g_SingleDev); CHECK(durable == 1);
-    CHECK(Start() == STATUS_SUCCESS); GuardReleaseStart(&g_SingleDev); CHECK(durable == 2);
-    CHECK(Start() == STATUS_DEVICE_CONFIGURATION_ERROR && admissions == 2 && g_SingleDev.StartBudgetEpoch == 0u);
+    CHECK(Start() == STATUS_SUCCESS && g_SingleDev.StartsConfirmed); GuardReleaseStart(&g_SingleDev); CHECK(durable == 1);
+    CHECK(Start() == STATUS_SUCCESS && !g_SingleDev.StartsConfirmed); GuardReleaseStart(&g_SingleDev); CHECK(durable == 2);
+    CHECK(Start() == STATUS_DEVICE_CONFIGURATION_ERROR && admissions == 2 && g_SingleDev.StartBudgetEpoch == 0u &&
+          !g_SingleDev.StartsConfirmed);
     /* A crash in a confirmed boot never reaches the stop; the reboot drops the mark: the boot-loop budget holds. */
     Reset(); settingGate = 2; CHECK(WddmGateOpen());
     CHECK(Start() == STATUS_SUCCESS); Confirm(); CHECK(Start() == STATUS_SUCCESS && durable == 1);
@@ -350,6 +352,18 @@ int main(void)
     /* The give-back itself must reach the disk, and a refused flush is only logged. */
     Reset(); bootMark = 1; CHECK(Start() == STATUS_SUCCESS && durable == 1); flushStatus = STATUS_REGISTRY_IO_FAILED;
     GuardReleaseStart(&g_SingleDev); CHECK(cached == 0 && durable == 1 && g_SingleDev.StartBudgetEpoch == 0u);
+    /* StartsConfirmed needs a count that was read as zero and that reached the disk. */
+    Reset(); g_SingleDev.StartsConfirmed = TRUE; readStatus = STATUS_OBJECT_TYPE_MISMATCH;
+    CHECK(Start() == STATUS_SUCCESS && !g_SingleDev.StartsConfirmed);
+    Reset(); g_SingleDev.StartsConfirmed = TRUE; writeStatus = STATUS_ACCESS_DENIED;
+    CHECK(Start() == STATUS_SUCCESS && !g_SingleDev.StartsConfirmed);
+    Reset(); g_SingleDev.StartsConfirmed = TRUE; flushStatus = STATUS_REGISTRY_IO_FAILED;
+    CHECK(Start() == STATUS_SUCCESS && !g_SingleDev.StartsConfirmed);
+    Reset(); g_SingleDev.StartsConfirmed = TRUE; openStatus = STATUS_ACCESS_DENIED;
+    CHECK(Start() == STATUS_SUCCESS && !g_SingleDev.StartsConfirmed);
+    /* Whether this boot was confirmed: a death of the machine is forgotten only when the answer is a clear no. */
+    Reset(); CHECK(!GuardBootConfirmed()); bootMark = 1; CHECK(GuardBootConfirmed());
+    volatileStatus = STATUS_ACCESS_DENIED; CHECK(GuardBootConfirmed());
     /* An unreadable mark is no mark. */
     Reset(); bootMark = 1; volatileStatus = STATUS_ACCESS_DENIED; CHECK(Start() == STATUS_SUCCESS); GuardReleaseStart(&g_SingleDev); CHECK(durable == 1);
 

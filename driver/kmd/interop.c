@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 // GPU DWM interop switches: EnableGpuPresentBlit and EnableCddDwmInterop, on unless set to 0, closed by the
-// driver itself after a boot that died with the path in use.
+// driver itself after two boots in a row that died with the path in use (interop_policy.h).
 //
 // What lives where:
 //   interop_policy.c   the start decision (host-tested, test/interop_policy_test.c)
@@ -14,7 +14,8 @@
 //
 // Settings, all REG_DWORD under Services\bc250kmd\Parameters:
 //   EnableGpuPresentBlit, EnableCddDwmInterop   operator's; absent = 1 since 0.7.181, 0 off, else invalid
-//   InteropSession        this boot's BootId, on disk while a DDI device that used the path is alive
+//   InteropSession        this boot's BootId, on disk while a DDI device that used the path is alive. The bit
+//                         END_MARKER_UNCLEAN (end_marker.h) says that the machine died in a session before that one
 //   InteropClosedReason   the reason the driver wrote both switches 0 (4, unclean); deleted when they open again
 //   InteropLastState      effective bits | requested bits << 8, written every full start
 //   InteropLastReason     enum bc250_interop_reason, written every full start
@@ -33,7 +34,7 @@
 // The transitions themselves are interop_policy.c's bc250_interop_session_step, host-tested; this file writes.
 // Both switches stay start-latched: dxgkrnl reads DRIVERCAPS once per adapter start and keeps it, and the
 // identity binding of wddm_allocation_identity.inc happens only at OpenAllocation, so a mid-start change would
-// leave opens unbound. Closing takes effect at the next start, which after an unclean boot is this one.
+// leave opens unbound. Closing takes effect at the start that finds the marker.
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"
 
@@ -188,7 +189,7 @@ static void InteropMark(BC250_INTEROP_STATE* S, PCSTR Why)
 {
     ULONG bootId = SharedUserData->BootId;
     NTSTATUS status = GuardVolatileStore(INTEROP_BOOT_KEY, INTEROP_BOOT_VALUE, 1);
-    if (NT_SUCCESS(status)) status = InteropStore(INTEROP_SETTING_SESSION, bootId);
+    if (NT_SUCCESS(status)) status = InteropStore(INTEROP_SETTING_SESSION, end_marker_in_use(bootId, S->Session.unclean));
     if (NT_SUCCESS(status)) {
         S->Session.marked = 1;
         S->Work.Marks++;
@@ -200,9 +201,9 @@ static void InteropMark(BC250_INTEROP_STATE* S, PCSTR Why)
              status);
 }
 
-// Caller holds g_InteropListLock and Lock. Only the last marked adapter deletes the shared InteropSession on disk;
-// while a sibling adapter still holds a live session, keep the marker intact. A failed delete keeps the marker and
-// marked so the next event that ends the session tries again.
+// Caller holds g_InteropListLock and Lock. Only the last marked adapter takes the session out of the shared
+// InteropSession on disk; while a sibling adapter still holds a live session, keep the marker intact. A failed write
+// keeps the marker and marked so the next event that ends the session tries again.
 static void InteropUnmark(BC250_INTEROP_STATE* S, ULONG End)
 {
     static const char* const why[] = {"none", "device stop", "last user gone", "system power transition",
@@ -211,7 +212,9 @@ static void InteropUnmark(BC250_INTEROP_STATE* S, ULONG End)
     if (!siblingMarked) {
         NTSTATUS status;
         (void)InteropStore(INTEROP_SETTING_LAST_END, End);
-        status = InteropDelete(INTEROP_SETTING_SESSION);
+        // A death before this boot is not forgotten: only the start of the next boot does that.
+        status = S->Session.unclean ? InteropStore(INTEROP_SETTING_SESSION, END_MARKER_UNCLEAN)
+                                    : InteropDelete(INTEROP_SETTING_SESSION);
         GuardLog("interop: session unmarked (%s), status 0x%08X", End < RTL_NUMBER_OF(why) ? why[End] : "?", status);
         if (!NT_SUCCESS(status)) return;
     } else {
@@ -284,6 +287,26 @@ void InteropDriverUnload(void)
     if (g_InteropPowerAbove) GuardLog("interop: %ld power notifications came above PASSIVE_LEVEL", g_InteropPowerAbove);
 }
 
+// What the start did with the marker that it found. No marker, no line.
+static void InteropLogMarker(const struct bc250_interop_decision* D, const BC250_INTEROP_SNAP* Snap, NTSTATUS Persist,
+                             NTSTATUS Marked)
+{
+    if (!NT_SUCCESS(Marked) && !D->persist_close)
+        GuardLog("interop: the session marker is not on the disk 0x%08X: the GPU DWM path is closed for this start", Marked);
+    else if (D->persist_close)
+        GuardLog("interop: the last boot died with the GPU DWM path in use (marker of boot %lu, this boot %lu): "
+                 "EnableGpuPresentBlit and EnableCddDwmInterop closed, reason %lu (%s), durable status 0x%08X",
+                 Snap->SessionBootId, Snap->BootId, D->reason, bc250_interop_reason_name(D->reason), Persist);
+    else if (D->reason == BC250_INTEROP_REASON_KEPT && (D->flags & BC250_INTEROP_DECISION_UNCLEAN))
+        GuardLog("interop: the last boot died with the GPU DWM path in use (marker of boot %lu, this boot %lu), the first "
+                 "time: it stays open", Snap->SessionBootId, Snap->BootId);
+    else if (D->flags & BC250_INTEROP_DECISION_UNCLEAN)
+        GuardLog("interop: the last boot died in a session (marker of boot %lu); both switches were already 0",
+                 Snap->SessionBootId);
+    else if (D->flags & BC250_INTEROP_DECISION_STALE)
+        GuardLog("interop: a marker of this boot (%lu) left by an earlier start was cleared", Snap->SessionBootId);
+}
+
 // WddmStart, before the adapter state is published: decides both switches for this start. PASSIVE_LEVEL.
 // Never fails the start; every read or write failure closes toward "off".
 // Render-only and non-Cyan-Skillfish adapters skip interop completely so they never advertise Cyan Skillfish DWM
@@ -296,7 +319,7 @@ void InteropStart(BC250_DEVICE* Device, _Out_opt_ BOOLEAN* GpuPresent, _Out_opt_
     struct bc250_interop_decision d;
     struct bc250_interop_value lastEnd;
     ULONG bootRecord = 0, bootId = SharedUserData->BootId;
-    NTSTATUS persist = STATUS_SUCCESS;
+    NTSTATUS persist = STATUS_SUCCESS, marked = STATUS_SUCCESS;
     BOOLEAN otherMarked;
 
     if (GpuPresent != NULL) *GpuPresent = FALSE;
@@ -326,29 +349,33 @@ void InteropStart(BC250_DEVICE* Device, _Out_opt_ BOOLEAN* GpuPresent, _Out_opt_
     RtlZeroMemory(&s->Session, sizeof(s->Session));
     in.blit = InteropQuery(INTEROP_SETTING_BLIT);
     in.cdd = InteropQuery(INTEROP_SETTING_CDD);
-    if (otherMarked) {
-        // Another live adapter owns the active session marker of this boot; do not treat it as stale or delete it.
-        in.session.state = BC250_INTEROP_ABSENT;
-        in.session.value = 0;
-    } else {
-        in.session = InteropQuery(INTEROP_SETTING_SESSION);
-    }
+    in.session = InteropQuery(INTEROP_SETTING_SESSION);
+    in.shared = otherMarked;
     in.closed = InteropQuery(INTEROP_SETTING_CLOSED);
+    in.starts_confirmed = Device->StartsConfirmed;
+    in.boot_confirmed = GuardBootConfirmed();
     lastEnd = InteropQuery(INTEROP_SETTING_LAST_END);
     in.boot_record = NT_SUCCESS(GuardVolatileQuery(INTEROP_BOOT_KEY, INTEROP_BOOT_VALUE, &bootRecord)) && bootRecord == 1;
     bc250_interop_decide(&in, &d);
 
+    // The marker first: without it the next death would read as the first one again.
+    if (d.marker.store) marked = InteropStore(INTEROP_SETTING_SESSION, d.marker.value);
     if (d.persist_close) {
-        // Durable first, like DPM's PersistFallback: the next start must not open them again by itself.
-        persist = InteropStore(INTEROP_SETTING_BLIT, 0);
+        // Durable, like DPM's PersistFallback: the next start must not open them again by itself. The reason before the
+        // zeros that it explains, so no zero of the driver reads as a choice of a person.
+        persist = InteropStore(INTEROP_SETTING_CLOSED, d.reason);
+        if (NT_SUCCESS(persist)) persist = InteropStore(INTEROP_SETTING_BLIT, 0);
         if (NT_SUCCESS(persist)) persist = InteropStore(INTEROP_SETTING_CDD, 0);
-        if (NT_SUCCESS(persist)) persist = InteropStore(INTEROP_SETTING_CLOSED, d.reason);
+    } else if (!NT_SUCCESS(marked)) {
+        d.effective = 0;
+        d.reason = BC250_INTEROP_REASON_REGISTRY;
     }
+    // A failed close keeps the marker: the next start sees the same dead session and closes again.
+    if (d.marker.remove && NT_SUCCESS(persist)) (void)InteropDelete(INTEROP_SETTING_SESSION);
     if (d.clear_closed) (void)InteropDelete(INTEROP_SETTING_CLOSED);
-    // A failed close keeps the marker: the next start sees the same dead session and tries again.
-    if (d.clear_session && !otherMarked && NT_SUCCESS(persist)) (void)InteropDelete(INTEROP_SETTING_SESSION);
-    (void)InteropStore(INTEROP_SETTING_LAST_STATE, d.effective | (d.requested << 8));
     (void)InteropStore(INTEROP_SETTING_LAST_REASON, d.reason);
+    (void)InteropStore(INTEROP_SETTING_LAST_STATE, d.effective | (d.requested << 8));
+    s->Session.unclean = d.marker.unclean;
 
     s->Work.Flags = BC250_INTEROP_FLAG_VALID | d.flags |
         (d.persist_close ? (NT_SUCCESS(persist) ? BC250_INTEROP_FLAG_PERSISTED : BC250_INTEROP_FLAG_PERSIST_FAILED) : 0) |
@@ -361,7 +388,8 @@ void InteropStart(BC250_DEVICE* Device, _Out_opt_ BOOLEAN* GpuPresent, _Out_opt_
     s->Work.BlitSetting = in.blit.value;
     s->Work.CddSetting = in.cdd.value;
     s->Work.BootId = bootId;
-    s->Work.SessionBootId = in.session.state == BC250_INTEROP_PRESENT ? in.session.value : 0;
+    s->Work.SessionBootId = in.session.state == BC250_INTEROP_PRESENT && !otherMarked ?
+                                in.session.value & ~END_MARKER_UNCLEAN : 0;
     s->Work.PreviousEnd = lastEnd.state == BC250_INTEROP_PRESENT ? lastEnd.value : BC250_INTEROP_END_NONE;
     s->Work.Generation = Device->StartHealth.Generation;
     if (g_InteropPower.Registration) s->Work.Flags |= BC250_INTEROP_FLAG_POWER_CALLBACK;
@@ -373,15 +401,7 @@ void InteropStart(BC250_DEVICE* Device, _Out_opt_ BOOLEAN* GpuPresent, _Out_opt_
 
     *GpuPresent = (d.effective & BC250_INTEROP_BLIT) != 0;
     *CddInterop = (d.effective & BC250_INTEROP_CDD) != 0;
-    if (d.persist_close)
-        GuardLog("interop: the last boot died with the GPU DWM path in use (marker of boot %lu, this boot %lu): "
-                 "EnableGpuPresentBlit and EnableCddDwmInterop closed, reason %lu (%s), durable status 0x%08X",
-                 snap.SessionBootId, bootId, d.reason, bc250_interop_reason_name(d.reason), persist);
-    else if (d.flags & BC250_INTEROP_DECISION_UNCLEAN)
-        GuardLog("interop: the last boot died in a session (marker of boot %lu); both switches were already 0",
-                 snap.SessionBootId);
-    else if (d.flags & BC250_INTEROP_DECISION_STALE)
-        GuardLog("interop: a marker of this boot (%lu) left by an earlier start was cleared", snap.SessionBootId);
+    InteropLogMarker(&d, &snap, persist, marked);
     GuardLog("interop: requested 0x%lX effective 0x%lX reason %lu (%s) closed-reason %lu flags 0x%lX "
              "blit %lu cdd %lu previous-end %lu",
              d.requested, d.effective, d.reason, bc250_interop_reason_name(d.reason), d.closed_reason,
