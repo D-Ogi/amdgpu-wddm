@@ -65,7 +65,7 @@ namespace AmdgpuWddmControl
                 PreviousMiB = BitConverter.ToUInt32(b, 44), Reason = BitConverter.ToUInt32(b, 28),
                 Operation = BitConverter.ToUInt32(b, 20), ResultCode = BitConverter.ToInt32(b, 76) };
             if (s.Supported) {
-                if (!Visible(s) || s.Reason == 2 || s.Reason == 3) throw new FormatException("BC-250 board capability mismatch");
+                if (!Known(s) || s.Reason == 2 || s.Reason == 3) throw new FormatException("BC-250 board capability mismatch");
             } else {
                 if (s.Operation != 0 || flags != 0 || s.ProviderId != 0 || s.AllowedFirstMiB != 0 || s.AllowedSecondMiB != 0 || s.NeedsRestart != 0 ||
                     (s.Reason != 2 && s.Reason != 3)) throw new FormatException("Unsupported board reply mismatch");
@@ -103,11 +103,13 @@ namespace AmdgpuWddmControl
             return Visible(result) && OfferedBy(result,target) && result.ReadValid && BlockValid(result.ObservedBlock, target) && result.Reason == 0 && result.Operation == operation &&
                 (result.ResultCode == 0 || result.ResultCode == 1) && result.RequestedMiB == target;
         }
-        public static bool Visible(UmaState state)
+        // A reply about the one memory setting that this application knows.
+        static bool Known(UmaState state)
         {
-            return BoardCapabilities.Current.Allows(BoardCapabilities.Memory) && state != null && state.Supported && state.ProviderId == 1 && state.AllowedFirstMiB == 8192 &&
+            return state != null && state.Supported && state.ProviderId == 1 && state.AllowedFirstMiB == 8192 &&
                 state.AllowedSecondMiB == 12288 && state.NeedsRestart == 1;
         }
+        public static bool Visible(UmaState state) { return BoardCapabilities.Current.Allows(BoardCapabilities.Memory) && Known(state); }
         public static bool OfferedBy(UmaState state,uint target)
         {
             return Visible(state) && Offered(target) && (target == state.AllowedFirstMiB || target == state.AllowedSecondMiB);

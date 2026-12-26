@@ -871,6 +871,10 @@ static partial class UnitTests
         Equal("", string.Join(",", where(@"(?i)/(restart|remove|disable|enable|delete)-device|\bRestartDevice\b|(Disable|Enable)-PnpDevice", null)), "G-SRC: no device restart, removal, disable or enable");
         Equal("", string.Join(",", where(@"\b(EWX_FORCE\w*|Restart-Computer|shutdown(\.exe)?\s+/r)\b", null)), "G-SRC: no forced restart");
         Equal("", string.Join(",", where(@"(?i)\b(oauth|access_token|Authorization)\b", null)), "G-SRC: no sign-in or token code");
+        // One decision of the tuning pages reads several values of the board. The window reads the driver on another thread
+        // at its start, so that reading only carries the answer and the window puts it in force between two decisions.
+        // The other files here are a run without a window, which does it before its work.
+        Equal("", string.Join(",", where(@"\bBoardCapabilities\.Replace\(", new[] { "MainForm.cs", "Program.cs", "RecoveryActions.cs", "UmaActions.cs" })), "G-SRC: no reading puts a board in force itself");
         foreach (var f in window)
         {
             var text = Regex.Replace(files[f], @"//[^\n]*", "");
@@ -879,7 +883,7 @@ static partial class UnitTests
                 // published snapshot answered with NoAdapterSynchronization alone, so none of them idles GPU
                 // scheduling, and the fan reply touches no port of its own. Fan (the fan control's READ) is the same
                 // kind of snapshot; its writes go through the elevated helper like every other change.
-                Check(new[] { "Dpm", "Interop", "StartHealth", "CuMode", "VideoMemory", "Hwmon", "Curve", "Cpu", "Fan", "BoardMemoryQuery", "RefreshBoardCapabilities" }.Contains(m.Groups[1].Value) && m.Groups[2].Value.Trim().Length == 0,
+                Check(new[] { "Dpm", "Interop", "StartHealth", "CuMode", "VideoMemory", "Hwmon", "Curve", "Cpu", "Fan", "BoardMemoryQuery" }.Contains(m.Groups[1].Value) && m.Groups[2].Value.Trim().Length == 0,
                     "G-SRC: " + f + " calls only Level-One reads: " + m.Value);
             Check(!Regex.IsMatch(text, @"Registry\.LocalMachine[^;]*(SetValue|DeleteValue|CreateSubKey|DeleteSubKey)|OpenSubKey\([^)]*,\s*true\)"), "G-SRC: " + f + " writes no HKLM value itself");
             Check(!text.Contains("Process.GetProcessesByName(\"dwm\")") && !Regex.IsMatch(text, @"(?i)""dwm(\.exe)?""\s*\)\s*\.\s*Kill"), "G-SRC: " + f + " does not touch DWM");

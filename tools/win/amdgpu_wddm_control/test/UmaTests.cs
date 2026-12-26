@@ -38,11 +38,22 @@ static partial class UnitTests
         Action<int,uint> word = (offset,value) => Array.Copy(BitConverter.GetBytes(value), 0, reply, offset, 4);
         word(0,KmdReply.Magic); word(4,32); word(16,2); word(24,17); word(80,1);word(84,8192);word(88,12288);word(92,1); word(28,1);
         Array.Copy(BitConverter.GetBytes(8ul<<30),0,reply,32,8);
+        bool refused;
         var unavailable = UmaSetting.Parse(reply,32);
         Check(unavailable.ActiveValid && !unavailable.ReadValid && !UmaSetting.Pending(unavailable), "UMA unavailable transport exposes active only");
+        // The reply is judged by its own words, so a reading needs no board in force. The board decides what is shown.
+        var board = BoardCapabilities.Current;
+        BoardCapabilities.Replace(null);
+        try
+        {
+            refused=false;UmaState early=null;try{early=UmaSetting.Parse(reply,32);}catch(FormatException){refused=true;}
+            Check(!refused && early != null && early.Supported,"UMA reply is parsed without a board in force");
+            Check(!UmaSetting.Visible(s) && !UmaSetting.CanSet(s,8192) && !UmaSetting.CanRestore(s) && !UmaSetting.Visible(early),"UMA is hidden and refused without a board in force");
+        }
+        finally { BoardCapabilities.Replace(board); }
         Check(!UmaSetting.CanSet(unavailable,12288) && !UmaSetting.CanRestore(unavailable), "UMA unavailable transport cannot write");
         Check(UmaSetting.Request(0,0,null).Length==48, "UMA exact query ABI length");
-        bool refused=false;try{UmaSetting.Request(1,12288,unavailable);}catch(ArgumentException){refused=true;}
+        refused=false;try{UmaSetting.Request(1,12288,unavailable);}catch(ArgumentException){refused=true;}
         Check(refused,"UMA native request builder rejects unavailable mutation");
         s.ReadValid=true;s.RequestedMiB=8192;s.ObservedBlock=UmaBlock(8192);
         var request=UmaSetting.Request(1,12288,s);

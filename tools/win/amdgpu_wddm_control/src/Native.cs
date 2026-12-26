@@ -69,7 +69,8 @@ namespace AmdgpuWddmControl
         const string Dll = "bc250control.dll";
         [DllImport(Dll, ExactSpelling = true, CallingConvention = CallingConvention.Winapi)]
         static extern int Bc250BoardCapabilities([Out] byte[] reply, uint bytes);
-        public static KmdResult<BoardCapabilities> RefreshBoardCapabilities()
+        // The answer only. The caller puts it in force (BoardCapabilities.Replace).
+        public static KmdResult<BoardCapabilities> Board()
         {
             var result = Call(BoardCapabilities.Bytes, b => Bc250BoardCapabilities(b, (uint)b.Length), BoardCapabilities.Parse);
             bool refusedSize = result.Value == null && (uint)result.Status == 0xC000000D && result.Error == KmdReply.StatusText(result.Status);
@@ -80,7 +81,6 @@ namespace AmdgpuWddmControl
             }
             if (refusedSize)
                 result = Call(BoardCapabilities.Abi3Bytes, b => Bc250BoardCapabilities(b, (uint)b.Length), BoardCapabilities.Parse);
-            BoardCapabilities.Replace(result.Value);
             return result;
         }
 

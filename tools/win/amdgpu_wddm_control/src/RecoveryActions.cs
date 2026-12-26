@@ -967,7 +967,7 @@ namespace AmdgpuWddmControl
                 try { BoardCapabilities.Replace(BoardCapabilities.Parse(File.ReadAllBytes(o.BoardFixtureFile))); }
                 catch (Exception e) { Emit(o, "board fixture failed: " + e.Message + "\n"); return Failed; }
             }
-            else Kmd.RefreshBoardCapabilities();
+            else BoardCapabilities.Replace(Kmd.Board().Value);
             uint[] fanC, fanPct;
             if (o.More.Curve != null && TunerPlan.ParseCurve(o.More.Curve) == null) return Usage;
             if (o.More.FanCurve != null && !FanCurves.ParseCurve(o.More.FanCurve, out fanC, out fanPct)) return Usage;
@@ -1111,7 +1111,7 @@ namespace AmdgpuWddmControl
         // lock and under it.
         static ActionPlan PlanNow(Options o, DriverStateBatch batch, out RecoverySnapshot s)
         {
-            Kmd.RefreshBoardCapabilities();
+            BoardCapabilities.Replace(Kmd.Board().Value);
             s = RecoveryProbe.Read(o.Action == Recovery.OperatorEscape ? "escape" : "helper", batch);
             RecoveryProbe.ReadBoot(s, o.Action);
             return Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);

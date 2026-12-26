@@ -625,6 +625,7 @@ namespace AmdgpuWddmControl
         // What a reading puts in the window. On the user-interface thread; the reading itself can come from any.
         void Apply(WindowReading r)
         {
+            BoardCapabilities.Replace(r.Board);
             _inv = r.Inventory;
             _snap = r.Snapshot;
             _vram = r.Vram;

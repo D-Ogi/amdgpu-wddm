@@ -14,6 +14,7 @@ namespace AmdgpuWddmControl
     public sealed class WindowReading
     {
         public InventoryState Inventory = new InventoryState();
+        public BoardCapabilities Board;             // null: no answer, so no control of a board
         public RecoverySnapshot Snapshot = new RecoverySnapshot();
         public VideoMemoryState Vram;
         public UmaState Uma;
@@ -32,7 +33,7 @@ namespace AmdgpuWddmControl
             try { r.Inventory = AmdgpuWddmControl.Inventory.Read(false); } catch (Exception) { r.Inventory = new InventoryState(); }
             try
             {
-                Kmd.RefreshBoardCapabilities();
+                r.Board = Kmd.Board().Value;
                 r.Snapshot = RecoveryProbe.Read("window");
             }
             catch (Exception) { r.Snapshot = new RecoverySnapshot { DriverError = "unreadable", ReadFailed = true }; }

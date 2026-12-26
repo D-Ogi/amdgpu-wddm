@@ -15,6 +15,8 @@ namespace AmdgpuWddmControl
         public const uint WideGpu = 1, WideCpu = 2, WidePowerCap = 4;
         readonly uint[] words;
         BoardCapabilities(uint[] value) { words = value; }
+        // The board in force for the whole process. A decision reads several of its values, so it changes only between two
+        // decisions: on the thread of the window (MainForm.Apply), or before the work of a run without a window.
         public static BoardCapabilities Current { get; private set; } = new BoardCapabilities(new uint[328]);
         public static void Replace(BoardCapabilities value) { Current = value ?? new BoardCapabilities(new uint[328]); }
         public uint this[int i] { get { return words[i]; } }
