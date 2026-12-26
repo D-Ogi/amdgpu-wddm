@@ -1992,8 +1992,21 @@ NTSTATUS VidMmCopyPageTableCpu(_Inout_ BC250_DEVICE *Device, _In_ const DXGKARG_
 NTSTATUS VidMmFillTablesCpu(_In_ BC250_DEVICE *Device, _In_ ULONGLONG OffsetInBytes, _In_ ULONGLONG SizeInBytes, _In_ ULONG FillPattern);
 void VidMmForgetContextRoot(_Inout_ BC250_DEVICE* Device, _In_opt_ HANDLE Context);
 #endif
-LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device);
-LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device);
+// The paging writer publishes each mutation with a full interlocked increment.
+// Readers sample PagingSubmitInFlight first, then acquire the aligned generation.
+C_ASSERT((FIELD_OFFSET(BC250_DEVICE, VidMmPteGen) & 7) == 0);
+static FORCEINLINE LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device)
+{
+    if (Device == NULL) return 0;
+    return InterlockedIncrement64(&Device->VidMmPteGen);
+}
+
+static FORCEINLINE LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device)
+{
+    if (Device == NULL) return 0;
+    return ReadAcquire64(&Device->VidMmPteGen);
+}
+
 BOOLEAN VidMmSystemMtypeUc(_In_ const BC250_DEVICE* Device);
 void VidMmSetRootPageTable(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_SETROOTPAGETABLE* Root);
 BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);

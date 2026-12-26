@@ -152,7 +152,14 @@ static void MmUnmapIoSpace(void* Mapping, SIZE_T Bytes) { (void)Bytes; free(Mapp
 void VidMmStop(_Inout_ BC250_DEVICE* Device);
 BOOLEAN VidMmRootPhysical(_In_ const BC250_DEVICE* Device, _In_ const D3DGPU_PHYSICAL_ADDRESS* Address, _Out_ ULONGLONG* Physical);
 
+// The reader must acquire the full generation without an interlocked write.
+static unsigned g_Acquires, g_CompareExchanges;
+#define ReadAcquire64(p) (++g_Acquires, ReadAcquire64(p))
+#undef InterlockedCompareExchange64
+#define InterlockedCompareExchange64(p,v,e) (++g_CompareExchanges, _InterlockedCompareExchange64(p,v,e))
 /* ACTUAL_SOURCE */
+#undef InterlockedCompareExchange64
+#undef ReadAcquire64
 
 // WddmCreateAdmit for a UMD allocation, from the segment of its heap to the end of the 64 KiB sizes.
 static void CreateAdmitPlacement(const BC250_DEVICE* device, BC250_WDDM* wddm, struct umd_alloc_view view,
@@ -872,8 +879,12 @@ static void TwoAdapterIsolation(void)
 
     // Independent PTE generations: bumping A does not touch B, and bumping B does not touch A.
     {
+        CHECK(VidMmReadPteGen(NULL) == 0 && VidMmBumpPteGen(NULL) == 0);
+        g_Acquires = g_CompareExchanges = 0;
+        devA.VidMmPteGen = 0xffffffffLL;
         const LONG64 genA0 = VidMmReadPteGen(&devA);
         const LONG64 genB0 = VidMmReadPteGen(&devB);
+        CHECK(g_Acquires == 2 && g_CompareExchanges == 0);
         CHECK(VidMmBumpPteGen(&devA) == genA0 + 1);
         CHECK(VidMmReadPteGen(&devA) == genA0 + 1 && VidMmReadPteGen(&devB) == genB0);
         CHECK(VidMmBumpPteGen(&devB) == genB0 + 1);

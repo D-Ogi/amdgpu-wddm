@@ -127,21 +127,6 @@ typedef struct _BC250_VIDMM {
 #endif
 } BC250_VIDMM;
 
-// Monotonic per-adapter generation bumped on every CPU or SDMA page-table mutation and TLB flush event
-// (vm_flush_elide.h). Lock-free interlocked operations on BC250_DEVICE::VidMmPteGen so DISPATCH_LEVEL
-// paging submit/retire paths can bump safely even before VidMmStartLayout or after VidMmStop.
-LONG64 VidMmBumpPteGen(_Inout_ BC250_DEVICE* Device)
-{
-    if (Device == NULL) return 0;
-    return InterlockedIncrement64(&Device->VidMmPteGen);
-}
-
-LONG64 VidMmReadPteGen(_Inout_ BC250_DEVICE* Device)
-{
-    if (Device == NULL) return 0;
-    return InterlockedCompareExchange64(&Device->VidMmPteGen, 0, 0);
-}
-
 BOOLEAN VidMmSystemMtypeUc(_In_ const BC250_DEVICE* Device)
 {
     if (Device == NULL || Device->VidMm == NULL) return FALSE;

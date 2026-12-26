@@ -70,8 +70,6 @@ constants = '\n'.join([
 # The state of vidmm.c as one text: its constants, the C_ASSERTs that tie them to bc250_pte.h, and BC250_VIDMM.
 state = between(vidmm, '#define BC250_VIDMM_SHADOW_TAG', '} BC250_VIDMM;', 'vidmm.c')
 vidmm_functions = [
-    'LONG64 VidMmBumpPteGen(',
-    'LONG64 VidMmReadPteGen(',
     'static NTSTATUS VidMmLargePageContext(',
     'NTSTATUS VidMmStartLayout(',
     'void VidMmStop(',
@@ -96,6 +94,8 @@ vidmm_functions = [
     'void VidMmSummary(',
 ]
 parts = [constants, state]
+parts += [function(header, 'static FORCEINLINE LONG64 ' + name + '(', 'bc250kmd.h')
+          for name in ['VidMmBumpPteGen', 'VidMmReadPteGen']]
 parts += [function(vidmm, name, 'vidmm.c') for name in vidmm_functions]
 parts += [function(vram, name, 'vram.c') for name in ['BOOLEAN VramFramebufferOffset(', 'BOOLEAN VramFramebufferExtent(']]
 parts += [function(wddm, name, 'wddm.c') for name in ['static BOOLEAN WddmMemoryLayout(',
