@@ -1026,8 +1026,8 @@ class WarningAndUnknown(unittest.TestCase):
 class OutputBuffer(unittest.TestCase):
     """R58: one function reads pOutputData, in all driver code."""
 
-    HELPER = ("static __inline PVOID QueryOutput(const DXGKARG_QUERYADAPTERINFO* Query, SIZE_T Bytes)\n{\n"
-              "    return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL;\n}\n")
+    HELPER = ("// a comment\n#pragma once\n\nstatic __inline PVOID QueryOutput(_In_ const DXGKARG_QUERYADAPTERINFO* Query, "
+              "_In_ SIZE_T Bytes)\n{\n    return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL;\n}\n")
 
     def judge(self, files, helper=HELPER):
         with tempfile.TemporaryDirectory() as driver:
@@ -1047,9 +1047,10 @@ class OutputBuffer(unittest.TestCase):
 
     def test_a_name_in_any_driver_file(self):
         use = "/* pOutputData */\nvoid f(void) { g(q->pOutputData); }\n"
-        for name in ("kmd/other.c", "kmd/other.h", "kmd/table.inc", "shim/a.c", "common/board/b.c"):
+        for name in ("kmd/other.c", "kmd/other.h", "kmd/table.inc", "shim/a.c", "common/board/b.c", "kmd/umd/c.c",
+                     "common/query_output.h", "shim/query_output.h", "kmd/sub/query_output.h"):
             verdict, why = self.judge({name: use})
-            self.assertEqual((False, True), (verdict, name.split("/")[-1] + ":2" in why), name + ": " + why)
+            self.assertEqual((False, True), (verdict, name + ":2" in why), name + ": " + why)
         verdict, why = self.judge({"kmd/wddm.c": GOOD_WDDM + "\nstatic void* p = Query->pOutputData;\n"})
         self.assertEqual((False, True), (verdict, "wddm.c:" in why), why)
 
@@ -1061,8 +1062,18 @@ class OutputBuffer(unittest.TestCase):
     def test_a_helper_that_does_not_compare(self):
         for wrong in ("Query->OutputDataSize > 0) ?", "Query->OutputDataSize <= Bytes) ?"):
             self.assertEqual(False, self.judge({}, self.HELPER.replace("Query->OutputDataSize >= Bytes) ?", wrong))[0])
-        self.assertEqual(False, self.judge({}, "// " + check.OUTPUT_HELPER + "\n")[0])
+        self.assertEqual(False, self.judge({}, "// " + self.HELPER.replace("\n", " ") + "\n")[0])
         self.assertEqual(None, self.judge({}, None)[0])
+        self.assertEqual(None, self.judge({"common/query_output.h": self.HELPER.replace("pOutputData", "p")}, None)[0])
+
+    def test_more_than_the_helper_in_its_file(self):
+        second = "static __inline PVOID Raw(const DXGKARG_QUERYADAPTERINFO* q) { return q->pOutputData; }\n"
+        text = 'static const char* const Text = "%s";\n' % self.HELPER.split("\n")[5].strip()
+        for wrong in (self.HELPER + second, second + self.HELPER, text + self.HELPER,
+                      self.HELPER.replace("{\n", "{\n    if (1) return Query->pOutputData;\n"),
+                      self.HELPER.replace("#pragma once\n", "#pragma once\n#if 0\n") + "#endif\n" + second,
+                      text + second):
+            self.assertEqual(False, self.judge({}, wrong)[0], wrong)
 
 
 class RealTree(unittest.TestCase):

@@ -45,7 +45,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 
 # The one line that hands out the output buffer of QueryAdapterInfo (R58), as query_output.h must hold it.
-OUTPUT_HELPER = "return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL;"
+# All of driver/kmd/query_output.h without its comments (R58).
+OUTPUT_HELPER = ("#pragma once static __inline PVOID QueryOutput(_In_ const DXGKARG_QUERYADAPTERINFO* Query, _In_ SIZE_T Bytes) "
+                 "{ return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL; }")
 
 # DXGK_QUERYADAPTERINFOTYPE, from the WDK's d3dkmddi.h. Only the names that can appear at or below
 # WDDM 2.0 plus the two the lab's dxgkrnl really asked for (15 and 47, E16 run 003).
@@ -305,8 +307,8 @@ class Facts:
         self.ctx = {}                   # DXGK_CONTEXTINFO member -> {"raw", "value", "line"}
         self.ctx_flags_read = set()     # DXGK_CREATECONTEXTFLAGS members the handler looks at
         self.ctx_node_checked = False   # NodeOrdinal is bounds-checked
-        self.output_names = []          # "file:line" of each pOutputData outside query_output.h
-        self.output_helper = True       # query_output.h holds OUTPUT_HELPER; None: there is no such file
+        self.output_names = []          # "file:line" of each pOutputData outside kmd/query_output.h
+        self.output_helper = True       # kmd/query_output.h is OUTPUT_HELPER; None: there is no such file
         self.interface_version = None
         self.table_version = None
         self.inf_umd_active = False
@@ -345,18 +347,20 @@ def output_names(text, name):
 
 def read_output_owner(facts, driver):
     """R58 reads all code of the kernel driver, because any file can answer a query. The user-mode drivers have a
-    pOutputData of their own, and a host test fills the buffer that it hands to the driver."""
+    pOutputData of their own, and a host test fills the buffer that it hands to the driver. The file with the one
+    function is compared as a whole, so nothing else can stand in it."""
     facts.output_names, facts.output_helper = [], None
     for folder, folders, names in os.walk(driver):
-        folders[:] = sorted(f for f in folders if f not in ("umd", "test"))
+        folders[:] = sorted(f for f in folders if f != "test" and (f != "umd" or folder != driver))
         for name in sorted(names):
             if not name.endswith((".c", ".h", ".inc")):
                 continue
+            path = os.path.relpath(os.path.join(folder, name), driver).replace(os.sep, "/")
             text = read_file(os.path.join(folder, name))
-            if name == "query_output.h":
-                facts.output_helper = " ".join(strip_comments(text).split()).count(OUTPUT_HELPER) == 1
+            if path == "kmd/query_output.h":
+                facts.output_helper = " ".join(strip_comments(text).split()) == OUTPUT_HELPER
             elif "pOutputData" in text:
-                facts.output_names += output_names(strip_comments(text), name)
+                facts.output_names += output_names(strip_comments(text), path)
 
 
 def read_facts(wddm_path, header_path, inf_path, build_path, level_path=None):
@@ -739,8 +743,8 @@ def predicate(facts: Facts, pred: dict):
             return False, "pOutputData outside query_output.h: " + ", ".join(facts.output_names)
         if facts.output_helper is None:
             return None, "driver/kmd/query_output.h not found"
-        return facts.output_helper, "only query_output.h names pOutputData, and QueryOutput %s" % (
-            "compares the size" if facts.output_helper else "does not hold: " + OUTPUT_HELPER)
+        return facts.output_helper, "only query_output.h names pOutputData, and the file %s" % (
+            "holds nothing but QueryOutput" if facts.output_helper else "is not exactly: " + OUTPUT_HELPER)
     if "gpummu_true" in pred:
         name = pred["gpummu_true"]
         entry = facts.gpummu.get(name)

@@ -115,7 +115,7 @@ obeys the source, fix the rule in the same commit and add a test of the new form
 that the tool cannot read the code of a rule. It also fails, because a rule that nothing checks protects nothing.
 
 `R58-QAI-OUTPUT-BUFFER` is a check of a name. Only `QueryOutput` in `driver/kmd/query_output.h` can name `pOutputData`,
-the output buffer of `QueryAdapterInfo`. An answer calls `QueryOutput` with the number of bytes that it writes and gets
+the output buffer of `QueryAdapterInfo`, and that file holds nothing else. An answer calls `QueryOutput` with the number of bytes that it writes and gets
 `NULL` when the buffer is smaller. The rule does not compare that number with the structure, so read the argument when
 you review a new answer.
 
