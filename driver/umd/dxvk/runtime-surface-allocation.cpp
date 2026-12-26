@@ -221,15 +221,4 @@ HRESULT wait_paging_fence(RuntimeDevice &device,const SurfacePagingQueue &queue,
 HRESULT wait_surface_paging(RuntimeDevice &device,const SurfacePagingQueue &queue,const SurfaceGpuMapping &mapping,DWORD timeoutMs) {
     if (!mapping.address) return E_INVALIDARG;
     return wait_paging_fence(device,queue,mapping.fence,timeoutMs);
-}
-HRESULT unmap_runtime_surface(RuntimeDevice &device,const SurfacePagingQueue &queue,SurfaceGpuMapping &mapping) {
-    if (!device.domain.entered()) return E_INVALIDARG;
-    if (!mapping.address) return mapping.bytes ? E_UNEXPECTED : S_OK;
-    HRESULT hr=surface_paging_status(queue,mapping);
-    if (hr==S_FALSE) return E_PENDING; // Cleanup is not complete; retain ownership.
-    if (FAILED(hr)) return hr;
-    if (!device.KTCallbacks.pfnFreeGpuVirtualAddressCb) return E_NOTIMPL;
-    D3DDDICB_FREEGPUVIRTUALADDRESS free{}; free.BaseAddress=mapping.address; free.Size=mapping.bytes;
-    hr=device.KTCallbacks.pfnFreeGpuVirtualAddressCb(device.hDevice,&free);
-    if (SUCCEEDED(hr)) mapping={}; return hr;
 }}

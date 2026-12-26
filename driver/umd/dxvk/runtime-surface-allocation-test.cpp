@@ -31,7 +31,7 @@ HRESULT APIENTRY deallocate(HANDLE h,const D3DDDICB_DEALLOCATE2 *a) {
 }
 }
 namespace {
-UINT64 pagingCpu=0,mapVaAnswer=BC250_HOSTED_VA_MIN; unsigned unmaps=0; bool rejectResident=false,rejectUnmap=false,immediateResident=false;
+UINT64 pagingCpu=0,mapVaAnswer=BC250_HOSTED_VA_MIN; bool rejectResident=false,immediateResident=false;
 HRESULT APIENTRY createQueue(HANDLE,D3DDDICB_CREATEPAGINGQUEUE *q) { q->hPagingQueue=7; q->hSyncObject=8; q->FenceValueCPUVirtualAddress=&pagingCpu; return S_OK; }
 HRESULT APIENTRY destroyQueue(HANDLE,const D3DDDI_DESTROYPAGINGQUEUE *q) { check(q->hPagingQueue==7); return S_OK; }
 HRESULT APIENTRY mapVa(HANDLE,D3DDDI_MAPGPUVIRTUALADDRESS *m) {
@@ -46,9 +46,6 @@ HRESULT APIENTRY resident(HANDLE,D3DDDI_MAKERESIDENT *r) {
     if (rejectResident) return E_OUTOFMEMORY;
     if (immediateResident) { r->PagingFenceValue=UINT64_MAX; return S_OK; }
     r->PagingFenceValue=9; return E_PENDING;
-}
-HRESULT APIENTRY freeVa(HANDLE,const D3DDDICB_FREEGPUVIRTUALADDRESS *f) {
-    ++unmaps; check(f->BaseAddress==BC250_HOSTED_VA_MIN && f->Size==8192); return rejectUnmap ? E_FAIL : S_OK;
 }
 }
 namespace {
@@ -107,11 +104,10 @@ int main() {
     check(allocate_runtime_surface(device,request,surface)==S_OK && deallocate_runtime_surface(device,surface)==S_OK);
     device.KTCallbacks.pfnCreatePagingQueueCb=createQueue; device.KTCallbacks.pfnDestroyPagingQueueCb=destroyQueue;
     device.KTCallbacks.pfnMapGpuVirtualAddressCb=mapVa; device.KTCallbacks.pfnMakeResidentCb=resident;
-    device.KTCallbacks.pfnFreeGpuVirtualAddressCb=freeVa;
     SurfacePagingQueue queue{}; SurfaceGpuMapping mapping{};
     check(create_surface_paging_queue(device,queue)==S_OK);
     check(map_runtime_surface(device,queue,41,4097,mapping)==S_FALSE && mapping.fence==9 && mapping.resident);
-    pagingCpu=5; check(surface_paging_status(queue,mapping)==S_FALSE && unmap_runtime_surface(device,queue,mapping)==E_PENDING && !unmaps);
+    pagingCpu=5; check(surface_paging_status(queue,mapping)==S_FALSE);
     device.KTCallbacks.pfnWaitForSynchronizationObjectFromCpuCb=waitPaging;
     waitMode=1; check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED && pagingCpu==5);
     waitMode=2; check(wait_surface_paging(device,queue,mapping,0)==D3DDDIERR_DEVICEREMOVED);
@@ -147,16 +143,14 @@ int main() {
         check(outer.handle()!=nullptr && inner.handle()!=nullptr && outer.handle()!=inner.handle());
         outer.mark_reusable();
     }
-    pagingCpu=9; rejectUnmap=true;
-    check(unmap_runtime_surface(device,queue,mapping)==E_FAIL && mapping.address==BC250_HOSTED_VA_MIN);
-    rejectUnmap=false; check(unmap_runtime_surface(device,queue,mapping)==S_OK && !mapping.address);
+    // deallocate_runtime_surface retires the range together with its allocation: no path frees a range alone.
+    mapping={};
     rejectResident=true; pagingCpu=0;
     check(map_runtime_surface(device,queue,41,4097,mapping)==E_OUTOFMEMORY && mapping.address==BC250_HOSTED_VA_MIN && !mapping.resident && mapping.fence==5);
     pagingCpu=UINT64_MAX; check(surface_paging_status(queue,mapping)==D3DDDIERR_DEVICEREMOVED);
-    pagingCpu=5; check(unmap_runtime_surface(device,queue,mapping)==S_OK);
+    pagingCpu=5; mapping={};
     rejectResident=false; immediateResident=true;
     check(map_runtime_surface(device,queue,41,4097,mapping)==S_OK && mapping.fence==5 && mapping.resident);
-    check(unmap_runtime_surface(device,queue,mapping)==S_OK);
     // BD-436: out-of-window VAs (including bit 46 = 0x40020b600000, above max, or below min) are rejected before residency.
     for (UINT64 badVa:{UINT64_C(0x40020b600000),BC250_HOSTED_VA_MAX-4096,BC250_HOSTED_VA_MIN-65536}) {
         mapVaAnswer=badVa; SurfaceGpuMapping bad{};
