@@ -273,7 +273,7 @@ class RealClangTidyComplexity(unittest.TestCase):
                 self.assertEqual(code, 2, txt)
                 self.assertEqual(base.read_text(encoding='utf-8'), kept_base)
 
-            # Partial compile database omitting an existing baselined .c file MUST refuse --prune with exit 2.
+            # Partial compile database omitting an existing baselined .c file MUST refuse --prune and --accept with exit 2.
             other_local = kmd_dir / 'other.c'
             other_local.write_text(self.SIMPLE, encoding='utf-8')
             partial_db = d / 'partial_compile_commands.json'
@@ -281,9 +281,10 @@ class RealClangTidyComplexity(unittest.TestCase):
                 {'directory': str(d), 'file': str(other_local),
                  'arguments': ['cl.exe', '/c', '/W4', str(other_local)]},
             ]), encoding='utf-8')
-            code, _, txt = self._run(d, ['--database', str(partial_db), '--prune'])
-            self.assertEqual(code, 2, txt)
-            self.assertEqual(base.read_text(encoding='utf-8'), kept_base)
+            for flag in ('--prune', '--accept'):
+                code, _, txt = self._run(d, ['--database', str(partial_db), flag])
+                self.assertEqual(code, 2, txt)
+                self.assertEqual(base.read_text(encoding='utf-8'), kept_base)
 
 
 if __name__ == '__main__':

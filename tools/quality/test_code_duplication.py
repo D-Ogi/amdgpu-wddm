@@ -15,20 +15,27 @@ import code_duplication  # noqa: E402
 
 OUT = os.environ.get('BC250_TEST_OUT') or None
 
+# >= 130 normalized tokens and >= 18 lines so CLI ratchet tests run with the real defaults (120 / 12).
 SAMPLE_FN_A = """\
 int compute_a(int x, int y, int z) {
     int total = 0;
+    int bias = x + y - z;
     if (x > 0) {
         for (int i = 0; i < y; ++i) {
             if ((i & 1) == 0) {
-                total += x * i + z;
+                total += x * i + z + bias;
             } else {
-                total -= x + i - z;
+                total -= x + i - z - bias;
+            }
+            if (total > 100) {
+                total -= x + 3;
+            } else if (total < -100) {
+                total += y + 5;
             }
         }
     }
     if (total < 0) {
-        return -total;
+        return -total + bias;
     }
     return total + 1;
 }
@@ -38,17 +45,23 @@ SAMPLE_FN_B_RENAMED = """\
 int compute_b(int alpha, int beta, int gamma) {
     /* Renamed identifiers and changed literals: still a structural clone. */
     int acc = 42;
+    int offset = alpha + beta - gamma;
     if (alpha > 7) {
         for (int k = 0; k < beta; ++k) {
             if ((k & 3) == 0) {
-                acc += alpha * k + gamma;
+                acc += alpha * k + gamma + offset;
             } else {
-                acc -= alpha + k - gamma;
+                acc -= alpha + k - gamma - offset;
+            }
+            if (acc > 200) {
+                acc -= alpha + 9;
+            } else if (acc < -200) {
+                acc += beta + 11;
             }
         }
     }
     if (acc < 9) {
-        return -acc;
+        return -acc + offset;
     }
     return acc + 99;
 }
@@ -68,8 +81,7 @@ int unrelated_fn(const char *name) {
 
 class CodeDuplicationTests(unittest.TestCase):
     def _run(self, root, baseline, out_dir, extra=()):
-        argv = ['--root', str(root), '--baseline', str(baseline), '--out', str(out_dir),
-                '--min-tokens', '45', '--min-lines', '8', *extra]
+        argv = ['--root', str(root), '--baseline', str(baseline), '--out', str(out_dir), *extra]
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
@@ -86,17 +98,17 @@ class CodeDuplicationTests(unittest.TestCase):
             baseline = Path(tmp) / 'baseline.txt'
             out_dir = Path(tmp) / 'out'
 
-            # Clean: two distinct functions produce zero clones.
+            # Clean: two distinct functions produce zero duplicated pairs.
             (kmd / 'a.c').write_text(SAMPLE_FN_A, encoding='utf-8')
             (kmd / 'b.c').write_text(SAMPLE_DISTINCT, encoding='utf-8')
             code, rep, txt = self._run(root, baseline, out_dir)
-            self.assertEqual((code, rep['clones'], rep['new']), (0, 0, 0), txt)
+            self.assertEqual((code, rep['pairs'], rep['new']), (0, 0, 0), txt)
 
             # Plant a renamed copy-paste clone -> strict mode fails, advisory warns with exit 0.
             (kmd / 'b.c').write_text(SAMPLE_FN_B_RENAMED, encoding='utf-8')
             code, rep, txt = self._run(root, baseline, out_dir, ['--advisory'])
             self.assertEqual(code, 0, txt)
-            self.assertEqual((rep['clones'], rep['new']), (1, 1), txt)
+            self.assertEqual((rep['pairs'], rep['new']), (1, 1), txt)
             code, rep, txt = self._run(root, baseline, out_dir)
             self.assertEqual(code, 1, txt)
             self.assertEqual(rep['new'], 1, txt)
@@ -112,21 +124,21 @@ class CodeDuplicationTests(unittest.TestCase):
 
             (kmd / 'a.c').write_text('\n\n// Added lines above\n\n' + SAMPLE_FN_A, encoding='utf-8')
             code, rep, txt = self._run(root, baseline, out_dir)
-            self.assertEqual((code, rep['clones'], rep['new']), (0, 1, 0), txt)
+            self.assertEqual((code, rep['pairs'], rep['new']), (0, 1, 0), txt)
 
-            # Verify hand-written reason survives --accept rewrite and --prune lowering (2 -> 1).
+            # Verify hand-written reason survives --accept rewrite and --prune lowering.
             code, _, txt = self._run(root, baseline, out_dir, ['--accept'])
             self.assertEqual(code, 0, txt)
             self.assertIn('intentional test reason', baseline.read_text(encoding='utf-8'))
 
-            # Bump baseline token cap +10 manually so --prune lowers it while keeping the reason.
+            # Bump baseline token cap +20 manually so --prune lowers it while keeping the reason.
             orig_rows, _ = code_duplication.read_baseline(baseline)
             orig_tok = next(iter(orig_rows.values()))
             bumped = []
             for ln in baseline.read_text(encoding='utf-8').splitlines():
                 if not ln.startswith('#') and ln.strip():
                     parts = ln.split('\t')
-                    parts[0] = str(int(parts[0]) + 10)
+                    parts[0] = str(int(parts[0]) + 20)
                     ln = '\t'.join(parts)
                 bumped.append(ln)
             baseline.write_text('\n'.join(bumped) + '\n', encoding='utf-8', newline='\n')
@@ -148,7 +160,7 @@ class CodeDuplicationTests(unittest.TestCase):
             # Deduplicate b.c -> passes with improvement note, and --prune removes the baseline entry.
             (kmd / 'b.c').write_text(SAMPLE_DISTINCT, encoding='utf-8')
             code, rep, txt = self._run(root, baseline, out_dir)
-            self.assertEqual((code, rep['clones'], rep['lower']), (0, 0, 1), txt)
+            self.assertEqual((code, rep['pairs'], rep['lower']), (0, 0, 1), txt)
             code, _, txt = self._run(root, baseline, out_dir, ['--prune'])
             self.assertEqual(code, 0, txt)
             rows, _ = code_duplication.read_baseline(baseline)
@@ -161,11 +173,12 @@ class CodeDuplicationTests(unittest.TestCase):
                             code_duplication.tokenize('x.c', 'uint32_t b;')[0])
         struct_a = 'typedef struct A {\n' + '\n'.join(f'    unsigned int field_{i};' for i in range(40)) + '\n} A;\n'
         struct_b = 'typedef struct B {\n' + '\n'.join(f'    unsigned long item_{i};' for i in range(40)) + '\n} B;\n'
-        clones = code_duplication.find_clones(
+        totals, _, details = code_duplication.find_duplication(
             [('driver/kmd/a.h', struct_a), ('compute/hip/b.h', struct_b)],
             min_tokens=40, min_lines=10,
         )
-        self.assertEqual(clones, [])
+        self.assertEqual(totals, {})
+        self.assertEqual(details, [])
 
     def test_csharp_verbatim_string_cpp_raw_string_and_if0_block(self):
         cs = 'string a = @"C:\\dir\\"; string b = @$"C:\\{x}\\"; string c = $@"D:\\{y}\\"; string d = "ok";'
@@ -233,43 +246,17 @@ class CodeDuplicationTests(unittest.TestCase):
         endif_cmt = '#if 0\nint dead = 1;\n#endif /* start\ncomment line\n*/\nint live = 2;\n'
         self.assertEqual(code_duplication.tokenize('a.c', endif_cmt)[0], ['int', '$ID', '=', '$NUM', ';'])
 
-    def test_unique_suffix_after_frequent_preamble_still_detected(self):
-        # All 17 files share the exact same signature and preamble (>= 45 tokens) so every
-        # prefix window exceeds max_window_hits=16 and enters skipped_hashes; f00 and f01 share
-        # a unique suffix that must still seed immediately after the skipped prefix.
-        preamble = '\n'.join(f'    int p{i} = {i};' for i in range(15))
-        files = []
-        for idx in range(17):
-            if idx in (0, 1):
-                body = f'int shared_entry(int x, int y, int z) {{\n{preamble}\n' + SAMPLE_FN_A.split('{', 1)[1]
-            else:
-                body = (
-                    f'int shared_entry(int x, int y, int z) {{\n{preamble}\n'
-                    f'    int u{idx} = x + y + z + {idx};\n'
-                    f'    return u{idx} ^ p{idx % 15};\n}}\n'
-                )
-            files.append((f'driver/kmd/f{idx:02d}.c', body))
-        clones = code_duplication.find_clones(files, min_tokens=45, min_lines=8, max_window_hits=16)
-        matching = [c for c in clones if (c['file_a'], c['file_b']) == ('driver/kmd/f00.c', 'driver/kmd/f01.c')]
-        self.assertTrue(matching, clones)
-        # Must seed after the skipped prefix (line > 1), proving skipped_hashes was hit and bypassed cleanly.
-        self.assertGreater(matching[0]['line_a1'], 1)
-
     def test_self_clone_and_lexicographical_pair_order(self):
-        clones = code_duplication.find_clones(
+        totals, _, _ = code_duplication.find_duplication(
             [('tools/win/z.c', SAMPLE_FN_A), ('compute/hip/a.c', SAMPLE_FN_B_RENAMED)],
-            min_tokens=45, min_lines=8,
         )
-        self.assertEqual(len(clones), 1)
-        self.assertEqual((clones[0]['file_a'], clones[0]['file_b']), ('compute/hip/a.c', 'tools/win/z.c'))
+        self.assertEqual(list(totals.keys()), [('compute/hip/a.c', 'tools/win/z.c')])
 
-        self_clones = code_duplication.find_clones(
+        self_totals, _, _ = code_duplication.find_duplication(
             [('driver/kmd/self.c', SAMPLE_FN_A + '\n' + SAMPLE_FN_B_RENAMED)],
-            min_tokens=45, min_lines=8,
         )
-        self.assertEqual(len(self_clones), 1)
-        self.assertEqual((self_clones[0]['file_a'], self_clones[0]['file_b']),
-                         ('driver/kmd/self.c', 'driver/kmd/self.c'))
+        self.assertEqual(list(self_totals.keys()), [('driver/kmd/self.c', 'driver/kmd/self.c')])
+        self.assertGreaterEqual(self_totals[('driver/kmd/self.c', 'driver/kmd/self.c')], 240)
 
     def test_generated_foreign_and_test_files_excluded_by_default(self):
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
@@ -338,13 +325,11 @@ function Invoke-Beta($List, $Cap) {
     return $sum
 }
 """
-        clones = code_duplication.find_clones(
+        totals, _, _ = code_duplication.find_duplication(
             [('tools/release/a.ps1', ps_a), ('tools/release/b.ps1', ps_b)],
             min_tokens=40, min_lines=8,
         )
-        self.assertEqual(len(clones), 1)
-        self.assertEqual((clones[0]['file_a'], clones[0]['file_b']),
-                         ('tools/release/a.ps1', 'tools/release/b.ps1'))
+        self.assertEqual(list(totals.keys()), [('tools/release/a.ps1', 'tools/release/b.ps1')])
 
         # Empty here-string and multi-line single-quoted string keep subsequent code tokenized and line numbers accurate.
         ps_str = '@"\n"@\n$x = 1\n$s = \'line1\nline2\'\n$y = 2\n'
@@ -356,21 +341,27 @@ function Invoke-Beta($List, $Cap) {
         table = 'static const int t[] = {\n' + '\n'.join(
             f'    {{ {i}, {i+1}, {i+2}, {i+3}, {i+4}, {i+5} }},' for i in range(24)
         ) + '\n};\n'
-        clones = code_duplication.find_clones(
+        totals, _, _ = code_duplication.find_duplication(
             [('driver/kmd/t1.c', table), ('driver/kmd/t2.c', table)],
             min_tokens=40, min_lines=8,
         )
-        self.assertEqual(clones, [])
+        self.assertEqual(totals, {})
 
-    def test_invalid_thresholds_and_missing_root_or_bad_baseline_rejected(self):
+    def test_invalid_thresholds_nondefault_writes_and_bad_baseline_rejected(self):
         with self.assertRaises(ValueError):
-            code_duplication.find_clones([], min_tokens=0, min_lines=10)
+            code_duplication.find_duplication([], min_tokens=0, min_lines=10)
         with self.assertRaises(ValueError):
-            code_duplication.find_clones([], min_tokens=10, min_lines=0)
+            code_duplication.find_duplication([], min_tokens=10, min_lines=0)
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            root = Path(tmp) / 'repo'
+            kmd = root / 'driver' / 'kmd'
+            kmd.mkdir(parents=True)
+            (kmd / 'a.c').write_text(SAMPLE_FN_A, encoding='utf-8')
+            (kmd / 'b.c').write_text(SAMPLE_FN_B_RENAMED, encoding='utf-8')
             baseline = Path(tmp) / 'baseline.txt'
-            baseline.write_text('120\ta.c\tb.c\tsum\n', encoding='utf-8')
+            baseline.write_text('260\tdriver/kmd/a.c\tdriver/kmd/b.c\tsum\n', encoding='utf-8')
             orig = baseline.read_text(encoding='utf-8')
+
             # Missing root and empty root must return exit 2 and never wipe the baseline on --prune.
             code, _, _ = self._run(Path(tmp) / 'missing', baseline, Path(tmp) / 'out1', ['--prune'])
             self.assertEqual(code, 2)
@@ -380,6 +371,19 @@ function Invoke-Beta($List, $Cap) {
             code, _, _ = self._run(empty_root, baseline, Path(tmp) / 'out2', ['--prune'])
             self.assertEqual(code, 2)
             self.assertEqual(baseline.read_text(encoding='utf-8'), orig)
+
+            # Non-default thresholds or --include-tests MUST be refused on --accept and --prune (exit 2).
+            for extra in (
+                ['--min-tokens', '60', '--accept'],
+                ['--min-tokens', '60', '--prune'],
+                ['--min-lines', '6', '--accept'],
+                ['--min-lines', '6', '--prune'],
+                ['--include-tests', '--accept'],
+                ['--include-tests', '--prune'],
+            ):
+                code, _, txt = self._run(root, baseline, Path(tmp) / 'out_bad', extra)
+                self.assertEqual(code, 2, f'expected exit 2 for {extra}, got {code}: {txt}')
+                self.assertEqual(baseline.read_text(encoding='utf-8'), orig)
 
             # Malformed, duplicate, and <= 0 baseline entries must raise ValueError.
             for bad in (
@@ -408,7 +412,7 @@ function Invoke-Beta($List, $Cap) {
             code, _, txt = self._run(root, baseline, out_dir, ['--accept'])
             self.assertEqual(code, 0, txt)
 
-            # Grow the same clone (same starting 45-token key!) by appending extra shared logic inside both functions.
+            # Grow the same clone by appending extra shared logic inside both functions (+50+ tokens > tolerance).
             extra = """\
     if (total > 10) {
         for (int j = 0; j < z; ++j) {
@@ -436,47 +440,25 @@ function Invoke-Beta($List, $Cap) {
             self.assertEqual(code, 1, txt)
             self.assertEqual(rep['new'], 1, txt)
 
-    def test_overcap_frequent_clone_never_vanishes(self):
-        """Crossing max_window_hits must report a <frequent> kind, not drop to 0."""
-        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
-            root = Path(tmp) / 'repo'
-            kmd = root / 'driver' / 'kmd'
-            kmd.mkdir(parents=True)
-            baseline = Path(tmp) / 'baseline.txt'
-            out_dir = Path(tmp) / 'out'
-
-            # 3 copies at max-window-hits=3 -> 3 pair entries (accepted).
-            for idx in range(3):
-                (kmd / f'f{idx}.c').write_text(SAMPLE_FN_A.replace('compute_a', f'compute_{idx}'), encoding='utf-8')
-            code, rep, txt = self._run(root, baseline, out_dir, ['--max-window-hits', '3', '--accept'])
-            self.assertEqual((code, rep['clones']), (0, 3), txt)
-
-            # Adding a 4th copy crosses max-window-hits=3 -> MUST fail as a new <frequent> kind (4 hits), NOT pass as improved!
-            (kmd / 'f3.c').write_text(SAMPLE_FN_A.replace('compute_a', 'compute_3'), encoding='utf-8')
-            code, rep, txt = self._run(root, baseline, out_dir, ['--max-window-hits', '3'])
-            self.assertEqual(code, 1, txt)
-            self.assertGreaterEqual(rep['new'], 1, txt)
-            self.assertIn('<frequent>', txt)
-
-            # Accept the 4-hit <frequent> kind, then add a 5th copy -> MUST fail again (5 > 4)!
-            code, _, txt = self._run(root, baseline, out_dir, ['--max-window-hits', '3', '--accept'])
-            self.assertEqual(code, 0, txt)
-            (kmd / 'f4.c').write_text(SAMPLE_FN_A.replace('compute_a', 'compute_4'), encoding='utf-8')
-            code, rep, txt = self._run(root, baseline, out_dir, ['--max-window-hits', '3'])
-            self.assertEqual(code, 1, txt)
-            self.assertGreaterEqual(rep['new'], 1, txt)
-
-    def test_editing_middle_of_long_baselined_clone_passes_and_lowers_cap(self):
-        """Breaking the middle of a long baselined clone lowers duplicated tokens and must pass, not fail as NEW."""
-        half_a = (
+    def test_editing_middle_of_long_and_periodic_clones_passes_without_false_new(self):
+        """Inserting a statement in the middle of a long clone or periodic assignment block must never fail as NEW."""
+        # 1. Long two-half clone split in the middle.
+        half = (
             '    for (int i = 0; i < b; ++i) {\n'
-            '        if ((i & 1) == 0) { s += a * i; }\n'
-            '        else { s -= a + i; }\n'
-            '        if (s > 10) { s -= 3; }\n'
-            '        if (s < -10) { s += 5; }\n'
+            '        if ((i & 1) == 0) { s += a * i + b; }\n'
+            '        else { s -= a + i - b; }\n'
+            '        if (s > 10) { s -= a + 3; }\n'
+            '        if (s < -10) { s += b + 5; }\n'
+            '        if (s == 0) { s ^= a + i; }\n'
+            '        if (s > 50) { s -= 7; }\n'
+            '        if (s < -50) { s += 9; }\n'
+            '        s += (i & 3) ? a : b;\n'
+            '        s -= (i & 7) ? 1 : 2;\n'
+            '        if (s > 90) { s -= 11; }\n'
+            '        if (s < -90) { s += 13; }\n'
             '    }\n'
         )
-        long_fn = 'int big(int a, int b) {\n    int s = a + b;\n' + half_a + '    s ^= a;\n' + half_a + '    return s;\n}\n'
+        long_fn = 'int big(int a, int b) {\n    int s = a + b;\n' + half + '    s ^= a;\n' + half + '    return s;\n}\n'
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
             root = Path(tmp) / 'repo'
             kmd = root / 'driver' / 'kmd'
@@ -492,94 +474,129 @@ function Invoke-Beta($List, $Cap) {
             pair = ('driver/kmd/a.c', 'driver/kmd/b.c')
             self.assertIn(pair, before_rows)
 
-            # Insert a distinct statement in the middle of b.c, splitting the clone into two smaller halves.
             edited_b = long_fn.replace('big', 'big_b').replace(
                 '    s ^= a;\n',
-                '    if (a > 7) { s = (s * 3) + (b << 2) - 11; }\n',
+                '    zz ? 1 : 2;\n',
             )
             (kmd / 'b.c').write_text(edited_b, encoding='utf-8')
             code, rep, txt = self._run(root, baseline, out_dir)
             self.assertEqual((code, rep['new'], rep['lower']), (0, 0, 1), txt)
-            self.assertGreaterEqual(rep['clones'], 2, txt)
 
-            # --prune lowers the baseline token cap cleanly.
             code, _, txt = self._run(root, baseline, out_dir, ['--prune'])
             self.assertEqual(code, 0, txt)
             after_rows, _ = code_duplication.read_baseline(baseline)
             self.assertLess(after_rows[pair], before_rows[pair])
 
-    def test_frequent_body_after_diverging_short_prefix_and_compare(self):
-        """Diverging frequent prefix never hides or truncates a frequent body,
-        and pair-total compare flags increases as new and decreases as lower."""
-        header = (
-            'int h_fn(int a, int b) {\n'
-            '    int s = a + b;\n'
-            '    if (s > 1) { s += a; }\n'
-            '    if (s > 2) { s += b; }\n'
-            '    if (s > 3) { s += a * b; }\n'
-        )
-        body = (
-            '    for (int i = 0; i < b; ++i) {\n'
-            '        if ((i & 1) == 0) { s += a * i; }\n'
-            '        else { s -= a + i; }\n'
-            '        if (s > 10) { s -= 3; }\n'
-            '        if (s < -10) { s += 5; }\n'
-            '    }\n'
-            '    if (s > 0) { s += 7; }\n'
-            '    return s;\n'
-            '}\n'
-        )
-        # 5 files share short header (5 lines < min_lines=10) + qualifying body;
-        # 1 extra file shares only the header and diverges immediately.
-        files = [(f'driver/kmd/p{idx}.c', header.replace('h_fn', f'fn_{idx}') + body) for idx in range(5)]
-        files.append(('driver/kmd/div.c', header.replace('h_fn', 'fn_div') + '    return s;\n}\n'))
-        clones = code_duplication.find_clones(files, min_tokens=40, min_lines=10, max_window_hits=4)
-        freq = [c for c in clones if c['file_a'] == '<frequent>']
-        self.assertTrue(len(freq) >= 1, f'expected <frequent> body after diverging prefix, got {clones}')
-        self.assertGreaterEqual(max(c['tokens'] for c in freq), 70)
-
-        k = ('a.c', 'b.c')
-        new, lower = code_duplication.compare({k: 200}, {k: 150})
-        self.assertIn(k, new)
-        self.assertNotIn(k, lower)
-        new2, lower2 = code_duplication.compare({k: 120}, {k: 150})
-        self.assertNotIn(k, new2)
-        self.assertIn(k, lower2)
-
-    def test_frequent_back_to_back_and_periodic_runs_collapse_to_single_entry(self):
-        """Back-to-back repeated functions and periodic assignment blocks produce one <frequent> entry."""
-        fn = (
-            'int repeat_fn(int a, int b) {\n'
-            '    int s = a + b;\n'
-            '    for (int i = 0; i < b; ++i) {\n'
-            '        if ((i & 1) == 0) { s += a * i; }\n'
-            '        else { s -= a + i; }\n'
-            '        if (s > 10) { s -= 3; }\n'
-            '        if (s < -10) { s += 5; }\n'
-            '    }\n'
-            '    return s;\n'
-            '}\n'
-        )
-        src_repeated = '\n'.join(fn.replace('repeat_fn', f'repeat_fn_{idx}') for idx in range(10))
-        clones = code_duplication.find_clones(
-            [('driver/kmd/rep.c', src_repeated)],
-            min_tokens=48, min_lines=8, max_window_hits=4,
-        )
-        freq = [c for c in clones if c['file_a'] == '<frequent>']
-        self.assertEqual(len(freq), 1, f'expected 1 <frequent> entry for 10 back-to-back copies, got {len(freq)}')
-        self.assertEqual(freq[0]['occurrences'], 10)
-
-        # Periodic assignment run (period 6 tokens: out->fN = src->fN;).
+        # 2. Periodic assignment run inside one file (the exact pattern where maximal-match sums jumped upward).
         periodic_lines = ['void copy_tbl(struct T *out, const struct T *src) {']
-        for idx in range(60):
+        for idx in range(80):
             periodic_lines.append(f'    out->f{idx} = src->f{idx};')
         periodic_lines.append('}\n')
-        clones_p = code_duplication.find_clones(
-            [('driver/kmd/tbl.c', '\n'.join(periodic_lines))],
-            min_tokens=48, min_lines=6, max_window_hits=4,
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            root = Path(tmp) / 'repo'
+            kmd = root / 'driver' / 'kmd'
+            kmd.mkdir(parents=True)
+            baseline = Path(tmp) / 'baseline.txt'
+            out_dir = Path(tmp) / 'out'
+            (kmd / 'tbl.c').write_text('\n'.join(periodic_lines), encoding='utf-8')
+            code, _, txt = self._run(root, baseline, out_dir, ['--accept'])
+            self.assertEqual(code, 0, txt)
+
+            # Break the middle of the periodic run -> MUST pass with 0 new!
+            edited_lines = periodic_lines[:40] + ['    zz ? 1 : 2;'] + periodic_lines[40:]
+            (kmd / 'tbl.c').write_text('\n'.join(edited_lines), encoding='utf-8')
+            code, rep, txt = self._run(root, baseline, out_dir)
+            self.assertEqual((code, rep['new']), (0, 0), txt)
+
+    def test_compare_tolerance_applies_only_to_baselined_pairs(self):
+        k = ('a.c', 'b.c')
+        # New pair (allow == 0) has zero tolerance.
+        new, lower = code_duplication.compare({k: 1}, {})
+        self.assertEqual(new, {k: (1, 0)})
+        self.assertEqual(lower, {})
+
+        # Baselined pair absorbs small edge jitter <= PAIR_TOLERANCE without flagging NEW or lower.
+        new, lower = code_duplication.compare({k: 500 + code_duplication.PAIR_TOLERANCE}, {k: 500})
+        self.assertEqual(new, {})
+        self.assertEqual(lower, {})
+
+        # Exceeding PAIR_TOLERANCE fails strictly as NEW.
+        new, lower = code_duplication.compare({k: 500 + code_duplication.PAIR_TOLERANCE + 1}, {k: 500})
+        self.assertEqual(new, {k: (500 + code_duplication.PAIR_TOLERANCE + 1, 500)})
+        self.assertEqual(lower, {})
+
+        # Lower count passes and is reported as an improvement.
+        new, lower = code_duplication.compare({k: 499}, {k: 500})
+        self.assertEqual(new, {})
+        self.assertEqual(lower, {k: (499, 500)})
+
+    def test_exact_covered_counts_for_pair_merge_and_self_overlap(self):
+        # 1. Exact 2 * N covered tokens across a pair catches broken interval merging and single-file counting.
+        norm_a, _, _ = code_duplication.tokenize('driver/kmd/a.c', SAMPLE_FN_A)
+        self.assertGreater(len(norm_a), code_duplication.DEFAULT_MIN_TOKENS)
+        totals, _, _ = code_duplication.find_duplication([
+            ('driver/kmd/a.c', SAMPLE_FN_A),
+            ('driver/kmd/b.c', SAMPLE_FN_B_RENAMED),
+        ])
+        self.assertEqual(totals, {('driver/kmd/a.c', 'driver/kmd/b.c'): 2 * len(norm_a)})
+
+        # 2. Self-pair with 30-token period P repeated 3 times + 12-token prefix (102 tokens total, W=42):
+        #    window starts at 0, 30, 60; middle start 30 overlaps both 0 and 60 (< 42 away) and must be excluded,
+        #    leaving [0, 42) U [60, 102) = 84 covered tokens (not 102).
+        p_block = '\n'.join([
+            'r0 = c0 + 1;',
+            'r1 = c1 - 2;',
+            'r2 = c2 * 3;',
+            'r3 = c3 & 4;',
+            'r4 = c4 | 5;',
+        ])
+        p_prefix = '\n'.join(['r0 = c0 + 1;', 'r1 = c1 - 2;'])
+        src = p_block + '\n' + p_block + '\n' + p_block + '\n' + p_prefix + '\n'
+        norm_s, _, _ = code_duplication.tokenize('driver/kmd/self_gap.c', src)
+        self.assertEqual(len(norm_s), 102)
+        self_tot, _, _ = code_duplication.find_duplication(
+            [('driver/kmd/self_gap.c', src)], min_tokens=42, min_lines=4,
         )
-        freq_p = [c for c in clones_p if c['file_a'] == '<frequent>']
-        self.assertEqual(len(freq_p), 1, f'expected 1 <frequent> entry for periodic run, got {len(freq_p)}')
+        self.assertEqual(self_tot, {('driver/kmd/self_gap.c', 'driver/kmd/self_gap.c'): 84})
+
+    def test_prune_never_raises_cap_within_tolerance(self):
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            root = Path(tmp) / 'repo'
+            kmd = root / 'driver' / 'kmd'
+            kmd.mkdir(parents=True)
+            baseline = Path(tmp) / 'baseline.txt'
+            out_dir = Path(tmp) / 'out'
+            (kmd / 'a.c').write_text(SAMPLE_FN_A, encoding='utf-8')
+            (kmd / 'b.c').write_text(SAMPLE_FN_B_RENAMED, encoding='utf-8')
+
+            code, _, txt = self._run(root, baseline, out_dir, ['--accept'])
+            self.assertEqual(code, 0, txt)
+            pair = ('driver/kmd/a.c', 'driver/kmd/b.c')
+            orig_cap = code_duplication.read_baseline(baseline)[0][pair]
+            lowered_cap = orig_cap - 10
+            # Lower baseline cap by 10 so current total sits inside PAIR_TOLERANCE (12) above cap.
+            lines = []
+            for ln in baseline.read_text(encoding='utf-8').splitlines():
+                if not ln.startswith('#') and ln.strip():
+                    parts = ln.split('\t')
+                    parts[0] = str(lowered_cap)
+                    ln = '\t'.join(parts)
+                lines.append(ln)
+            baseline.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+
+            code, rep, txt = self._run(root, baseline, out_dir, ['--prune'])
+            self.assertEqual((code, rep['new']), (0, 0), txt)
+            after_cap = code_duplication.read_baseline(baseline)[0][pair]
+            self.assertEqual(after_cap, lowered_cap)
+
+    def test_low_token_diversity_repetitive_assignments_ignored(self):
+        # >= 120 tokens, >= 12 lines, and >= 6 '=' logic tokens, but only 6 distinct raw tokens (< 10).
+        rep = ''.join('a = 1; b = 0;\n' for _ in range(20))
+        totals, _, _ = code_duplication.find_duplication([
+            ('driver/kmd/r1.c', rep),
+            ('driver/kmd/r2.c', rep),
+        ])
+        self.assertEqual(totals, {})
 
 
 if __name__ == '__main__':

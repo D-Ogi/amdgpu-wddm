@@ -24,7 +24,7 @@ without a compiler.
 The first six gates are ratchets. The baseline records the findings of the day that each gate started. A
 finding that is not in the baseline fails the gate. A finding in the baseline does not fail the gate. For
 `kmd-complexity`, each baseline line holds the maximum allowed metric for one function. For `code-duplication`,
-each line holds the maximum allowed total duplicated tokens for one file pair (or `<frequent>`). A lower value
+each line holds the maximum allowed covered duplicate tokens for one file pair. A lower value
 passes and prints a prune note (`--prune` lowers the cap, `--accept` records intentional baseline updates). No key
 contains a line number, so an edit above a finding does not move it out of its baseline line. The last column of a
 baseline line says why the code is right as it stands. A line without that column is a finding of the day that
@@ -70,12 +70,12 @@ refactor lowers a metric, the gate passes and prints a prune note (`--prune` low
 ## Read a code-duplication finding
 
 `code-duplication` normalizes identifiers and literals (`$ID`, `$NUM`, `$STR`) across authored C, C++, C# and
-PowerShell production sources. It reports matching logic blocks of at least 120 tokens and 12 lines. The gate
+PowerShell production sources. It finds repeated logic windows of at least 120 tokens and 12 lines. The gate
 excludes generated files, imported third-party files, static data tables and plain struct field lists. Each
-baseline line records total duplicated tokens and the sorted file pair (or `<frequent>` for blocks repeated
-past the pair cap). Editing inside a known duplicate lowers its token total and passes the gate. Adding
-duplication raises the token total and fails the gate. When `--out` is set, `clones.json` records per-block
-window hashes and line ranges.
+baseline line records the union of covered tokens for one sorted file pair. Editing inside a known duplicate
+shrinks the covered token set and passes the gate (with a small edge tolerance of 12 tokens for existing pairs).
+Adding duplication raises the covered count and fails the gate. When `--out` is set, `clones.json` records
+per-pair covered line spans.
 
 ## Read a kmd-ism candidate
 

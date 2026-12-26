@@ -14,14 +14,13 @@ duplicated authored production logic.
 
 Identifiers and literals are normalized ($ID, $NUM, $STR) while language keywords and
 structural operators stay verbatim, catching copy-pasted blocks even after renaming variables.
-The ratchet baseline is keyed by sorted file pair (file_a, file_b) (or <frequent> for blocks
-repeated past max_window_hits) and tracks total duplicated tokens per pair without line
-numbers or window hashes, so refactoring inside a known clone always lowers the total and
-passes. Per-block window hashes remain in clones.json when --out is used.
+The ratchet baseline is keyed by sorted file pair (file_a, file_b) and counts the union of
+tokens covered by repeated qualifying windows across the pair without line numbers or window
+hashes, so editing inside a known clone shrinks the covered set and passes. Per-pair covered
+line spans are written to clones.json when --out is used.
 """
 import argparse
 from collections import defaultdict
-import hashlib
 import json
 from pathlib import Path
 import re
@@ -30,6 +29,9 @@ import sys
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 DEFAULT_BASELINE = HERE / 'code_duplication_baseline.txt'
+DEFAULT_MIN_TOKENS = 120
+DEFAULT_MIN_LINES = 12
+PAIR_TOLERANCE = 12
 
 SCAN_ROOTS = (
     'driver/kmd',
@@ -145,11 +147,11 @@ _RAW_START_RE = re.compile(r'(?:u8|u|U|L)?R"(?P<delim>[^()\\\s]{0,16})\(')
 BASELINE_HEAD = [
     '# Copyright (c) 2026 D-Ogi',
     '# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0',
-    '# code-duplication ratchet baseline: total duplicated tokens per file pair (and <frequent> blocks).',
+    '# code-duplication ratchet baseline: covered duplicated tokens per file pair (union of windows).',
     '# Gate: tools/quality/code_duplication.py. One line per pair:',
     '#   <tokens><tab><file_a><tab><file_b><tab><summary>[<tab><reason>]',
-    '# Total duplicated tokens per pair are ratcheted without line numbers or window hashes, so editing',
-    '# inside a known clone lowers its total and passes; --prune lowers caps, --accept records today.',
+    '# Covered tokens per pair are ratcheted without line numbers or window hashes, so editing inside',
+    '# a known clone shrinks its covered set and passes; --prune lowers caps, --accept records today.',
     '# Add a hand-written reason after a tab when duplication is intentional; --prune/--accept keep it.',
 ]
 
@@ -360,21 +362,11 @@ def tokenize(rel_path, text):
     return norm, raw, lines
 
 
-def _is_nontrivial_window(norm_slice, raw_slice):
-    """Filter out static data tables and plain struct field lists with no executable logic."""
-    if len(set(raw_slice)) < 10:
-        return False
-    # Require assignments or control-flow tokens (bare ';' alone matches struct field lists).
-    logic_tokens = sum(
-        1 for t in norm_slice
-        if t in ('=', '+=', '-=', '*=', '/=', '|=', '&=', '^=', 'if', 'elseif', 'else',
-                 'for', 'foreach', 'while', 'return', 'switch', 'case', 'try', 'catch', 'throw')
-    )
-    return logic_tokens >= 6
-
-
-def _clone_key(norm_tokens):
-    return hashlib.sha256('\x1f'.join(norm_tokens).encode('utf-8')).hexdigest()[:16]
+_LOGIC_TOKENS = frozenset({
+    '=', '+=', '-=', '*=', '/=', '|=', '&=', '^=',
+    'if', 'elseif', 'else', 'for', 'foreach', 'while', 'return',
+    'switch', 'case', 'try', 'catch', 'throw',
+})
 
 
 def _rolling_hashes(token_ids, width):
@@ -392,245 +384,128 @@ def _rolling_hashes(token_ids, width):
     return hashes
 
 
-def find_clones(files, min_tokens=120, min_lines=12, max_window_hits=64):
-    """Find maximal normalized token clone pairs across (and within) files."""
+def _merge_window_starts(starts, width):
+    """Merge window start indices [s, s + width) into disjoint sorted [start, end) intervals."""
+    merged = []
+    for s in sorted(starts):
+        e = s + width
+        if merged and s <= merged[-1][1]:
+            if e > merged[-1][1]:
+                merged[-1] = (merged[-1][0], e)
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def find_duplication(files, min_tokens=DEFAULT_MIN_TOKENS, min_lines=DEFAULT_MIN_LINES):
+    """Measure per-file-pair union of tokens covered by repeated qualifying windows.
+
+    Returns (totals, summaries, details) where:
+      - totals[(file_a, file_b)] is the exact count of tokens in file_a (plus file_b when
+        file_a != file_b) covered by at least one repeated qualifying window of min_tokens.
+      - summaries[(file_a, file_b)] is a compact human-readable span summary for the baseline.
+      - details is a deterministic list of per-pair span records for clones.json.
+    """
     if min_tokens < 1 or min_lines < 1:
         raise ValueError('min_tokens and min_lines must be >= 1')
     sorted_files = sorted(files, key=lambda item: item[0])
     vocab = {}
     tokenized = []
-    for rel, text in sorted_files:
-        norm, raw, lines = tokenize(rel, text)
-        if len(norm) >= min_tokens:
-            ids = [vocab.setdefault(t, len(vocab) + 1) for t in norm]
-            hashes = _rolling_hashes(ids, min_tokens)
-            tokenized.append((rel, norm, raw, lines, hashes))
-
-    # Index min_tokens windows by 64-bit rolling hash in O(total_tokens).
-    # Keep all hits so windows exceeding max_window_hits are reported as <frequent>
-    # entries instead of silently disappearing.
     index = defaultdict(list)
-    for fi, (_, _, _, _, hashes) in enumerate(tokenized):
-        for pos, h in enumerate(hashes):
-            index[h].append((fi, pos))
 
-    skipped_hashes = {h for h, hits in index.items() if len(hits) > max_window_hits}
-
-    # Collect maximal matches; if the preceding window was skipped due to max_window_hits,
-    # still seed here so unique suffixes immediately following common boilerplate are never hidden.
-    raw_matches = []
-    seen_starts = set()
-    for h, hits in index.items():
-        if len(hits) < 2 or h in skipped_hashes:
+    for fi, (rel, text) in enumerate(sorted_files):
+        norm, raw, lines = tokenize(rel, text)
+        tokenized.append((rel, norm, raw, lines))
+        if len(norm) < min_tokens:
             continue
-        for a_idx in range(len(hits)):
-            f1, i1 = hits[a_idx]
-            for b_idx in range(a_idx + 1, len(hits)):
-                f2, i2 = hits[b_idx]
-                if f1 == f2 and abs(i2 - i1) < min_tokens:
-                    continue
-                if (f1, i1) > (f2, i2):
-                    f1_, i1_, f2_, i2_ = f2, i2, f1, i1
-                else:
-                    f1_, i1_, f2_, i2_ = f1, i1, f2, i2
-                n_a = tokenized[f1_][1]
-                n_b = tokenized[f2_][1]
-                # Left-maximality check (respecting skipped_hashes so suffixes still seed).
-                if i1_ > 0 and i2_ > 0 and n_a[i1_ - 1] == n_b[i2_ - 1]:
-                    prev_h = tokenized[f1_][4][i1_ - 1]
-                    if prev_h not in skipped_hashes:
-                        continue
-                # Verify exact token equality (eliminates hash collisions).
-                if n_a[i1_:i1_ + min_tokens] != n_b[i2_:i2_ + min_tokens]:
-                    continue
-                pair_start = (f1_, i1_, f2_, i2_)
-                if pair_start in seen_starts:
-                    continue
-                seen_starts.add(pair_start)
-                # Extend right while tokens match (and without overlapping self).
-                length = min_tokens
-                max_len = min(len(n_a) - i1_, len(n_b) - i2_)
-                if f1_ == f2_:
-                    max_len = min(max_len, i2_ - i1_)
-                while length < max_len and n_a[i1_ + length] == n_b[i2_ + length]:
-                    length += 1
-                l_a = tokenized[f1_][3]
-                l_b = tokenized[f2_][3]
-                span_a = l_a[i1_ + length - 1] - l_a[i1_] + 1
-                span_b = l_b[i2_ + length - 1] - l_b[i2_] + 1
-                if span_a < min_lines or span_b < min_lines:
-                    continue
-                if not _is_nontrivial_window(n_a[i1_:i1_ + length], tokenized[f1_][2][i1_:i1_ + length]):
-                    continue
-                raw_matches.append({
-                    'f1': f1_, 'i1': i1_, 'f2': f2_, 'i2': i2_, 'tokens': length,
-                    'file_a': tokenized[f1_][0], 'line_a1': l_a[i1_], 'line_a2': l_a[i1_ + length - 1],
-                    'file_b': tokenized[f2_][0], 'line_b1': l_b[i2_], 'line_b2': l_b[i2_ + length - 1],
-                    'lines': min(span_a, span_b),
-                    'key': _clone_key(n_a[i1_:i1_ + min_tokens]),
-                })
+        ids = [vocab.setdefault(t, len(vocab) + 1) for t in norm]
+        hashes = _rolling_hashes(ids, min_tokens)
+        span_offset = min_tokens - 1
+        for at, h in enumerate(hashes):
+            if lines[at + span_offset] - lines[at] + 1 >= min_lines:
+                index[h].append((fi, at))
 
-    # Suppress sub-matches contained inside a longer match on the same file pair.
-    raw_matches.sort(key=lambda m: (-m['tokens'], m['file_a'], m['file_b'], m['i1'], m['i2']))
-    kept = []
-    for m in raw_matches:
-        subsumed = False
-        for k in kept:
-            if k['f1'] == m['f1'] and k['f2'] == m['f2']:
-                if (m['i1'] >= k['i1'] and m['i1'] + m['tokens'] <= k['i1'] + k['tokens'] and
-                        m['i2'] >= k['i2'] and m['i2'] + m['tokens'] <= k['i2'] + k['tokens']):
-                    subsumed = True
-                    break
-        if not subsumed:
-            kept.append(m)
-
-    # Record frequent (over-cap) windows as dedicated <frequent> entries so growing a
-    # clone past max_window_hits never drops its pairs silently to zero.
-    # Use a subsumption pass over qualifying candidates (instead of heuristic left-maximality)
-    # so a diverging prefix or short/trivial leading window can never hide or truncate a
-    # longer frequent body.
-    frequent_candidates = []
-    for h in sorted(skipped_hashes):
+    marks = {}
+    for hits in index.values():
+        if len(hits) < 2:
+            continue
         by_window = defaultdict(list)
-        for fi, pos in index[h]:
-            win = tuple(tokenized[fi][1][pos:pos + min_tokens])
-            by_window[win].append((fi, pos))
+        for fi, at in hits:
+            by_window[tuple(tokenized[fi][1][at:at + min_tokens])].append((fi, at))
         for win, whits in by_window.items():
-            # Keep non-overlapping occurrences per file.
-            filtered = []
-            last_pos_by_file = {}
-            for fi, pos in sorted(whits):
-                prev = last_pos_by_file.get(fi, -min_tokens)
-                if pos - prev < min_tokens:
-                    continue
-                last_pos_by_file[fi] = pos
-                filtered.append((fi, pos))
-            if len(filtered) < 2:
+            if len(whits) < 2:
                 continue
-            # Extend right while every occurrence matches (without overlapping the next hit in the same file).
-            first_fi, first_pos = filtered[0]
-            max_ext = min(len(tokenized[fi][1]) - pos for fi, pos in filtered)
-            for idx_hit in range(len(filtered) - 1):
-                if filtered[idx_hit][0] == filtered[idx_hit + 1][0]:
-                    max_ext = min(max_ext, filtered[idx_hit + 1][1] - filtered[idx_hit][1])
-            length = min_tokens
-            while length < max_ext:
-                tok = tokenized[first_fi][1][first_pos + length]
-                if all(tokenized[fi][1][pos + length] == tok for fi, pos in filtered):
-                    length += 1
-                else:
-                    break
-            # Verify line span and nontrivial executable logic on the group occurrences.
-            qualifying = []
-            for fi, pos in filtered:
-                l_f = tokenized[fi][3]
-                span = l_f[pos + length - 1] - l_f[pos] + 1
-                if span < min_lines:
-                    continue
-                if not _is_nontrivial_window(
-                        tokenized[fi][1][pos:pos + length],
-                        tokenized[fi][2][pos:pos + length]):
-                    continue
-                qualifying.append((fi, pos, span))
-            if len(qualifying) < 2:
+            if sum(1 for t in win if t in _LOGIC_TOKENS) < 6:
                 continue
-            q0_fi, q0_pos, _ = qualifying[0]
-            l0 = tokenized[q0_fi][3]
-            distinct_files = len({fi for fi, _, _ in qualifying})
-            intervals = [(fi, pos, pos + length) for fi, pos, _ in qualifying]
-            frequent_candidates.append((intervals, {
-                'f1': q0_fi, 'i1': q0_pos, 'f2': q0_fi, 'i2': q0_pos, 'tokens': length,
-                'file_a': '<frequent>', 'line_a1': l0[q0_pos], 'line_a2': l0[q0_pos + length - 1],
-                'file_b': '<frequent>', 'line_b1': l0[q0_pos], 'line_b2': l0[q0_pos + length - 1],
-                'lines': min(span for _, _, span in qualifying),
-                'key': _clone_key(win),
-                'occurrences': len(qualifying),
-                'distinct_files': distinct_files,
-                'sample_file': tokenized[q0_fi][0],
-            }))
-
-    # Suppress frequent candidates whose every occurrence adds fewer than min_tokens
-    # uncovered tokens beyond already-kept merged coverage (eliminates back-to-back
-    # boundary shifts and cyclic phase shifts of periodic runs without hiding a
-    # distinct copy in another file or a longer body after a diverging prefix).
-    def _uncovered_tokens(merged, start, end):
-        uncovered = 0
-        cursor = start
-        for ks, ke in merged:
-            if ke <= cursor:
+            by_file = defaultdict(list)
+            for fi, at in whits:
+                if len(set(tokenized[fi][2][at:at + min_tokens])) >= 10:
+                    by_file[fi].append(at)
+            if not by_file:
                 continue
-            if ks >= end:
-                break
-            if ks > cursor:
-                uncovered += ks - cursor
-            if ke > cursor:
-                cursor = ke
-        if cursor < end:
-            uncovered += end - cursor
-        return uncovered
+            fids = sorted(by_file)
+            for idx_a, fa in enumerate(fids):
+                pa = by_file[fa]
+                if pa[-1] - pa[0] >= min_tokens:
+                    pmin, pmax = pa[0], pa[-1]
+                    valid = [p for p in pa if p - pmin >= min_tokens or pmax - p >= min_tokens]
+                    if valid:
+                        pair = (fa, fa)
+                        entry = marks.get(pair)
+                        if entry is None:
+                            entry = (set(),)
+                            marks[pair] = entry
+                        entry[0].update(valid)
+                for fb in fids[idx_a + 1:]:
+                    pb = by_file[fb]
+                    pair = (fa, fb)
+                    entry = marks.get(pair)
+                    if entry is None:
+                        entry = (set(), set())
+                        marks[pair] = entry
+                    entry[0].update(pa)
+                    entry[1].update(pb)
 
-    def _add_merged_interval(merged, start, end):
-        merged.append((start, end))
-        merged.sort()
-        out = [merged[0]]
-        for ks, ke in merged[1:]:
-            ps, pe = out[-1]
-            if ks <= pe:
-                if ke > pe:
-                    out[-1] = (ps, ke)
-            else:
-                out.append((ks, ke))
-        merged[:] = out
-
-    frequent_candidates.sort(key=lambda item: (
-        -item[1]['tokens'], -item[1]['occurrences'], item[1]['f1'], item[1]['i1'], item[1]['key'],
-    ))
-    kept_frequent = []
-    kept_intervals_by_file = defaultdict(list)
-    for intervals, entry in frequent_candidates:
-        if all(
-            _uncovered_tokens(kept_intervals_by_file[fi], s, e) < min_tokens
-            for fi, s, e in intervals
-        ):
-            continue
-        kept_frequent.append(entry)
-        for fi, s, e in intervals:
-            _add_merged_interval(kept_intervals_by_file[fi], s, e)
-
-    kept.extend(kept_frequent)
-    kept.sort(key=lambda m: (m['file_a'], m['file_b'], m['key'], m['line_a1'], m['line_b1']))
-    return kept
-
-
-def count_clones(clones):
     totals = {}
-    blocks = defaultdict(list)
-    for c in clones:
-        k = (c['file_a'], c['file_b'])
-        weight = c['tokens'] * c.get('occurrences', 1)
-        totals[k] = totals.get(k, 0) + weight
-        blocks[k].append(c)
-
     summaries = {}
-    for k, items in blocks.items():
-        top = max(items, key=lambda c: (c['tokens'] * c.get('occurrences', 1), c['tokens'], -c['line_a1']))
-        n_blocks = len(items)
-        blk_word = 'block' if n_blocks == 1 else 'blocks'
-        if k == ('<frequent>', '<frequent>'):
-            total_hits = sum(c.get('occurrences', 1) for c in items)
-            unit = 'file' if top['distinct_files'] == 1 else 'files'
-            summaries[k] = (
-                f"{n_blocks} {blk_word}, {total_hits} hits "
-                f"(top {top['tokens']} tokens / {top['lines']} lines x{top['occurrences']} "
-                f"across {top['distinct_files']} {unit}, e.g. {top['sample_file']}:L{top['line_a1']}-L{top['line_a2']})"
+    details = []
+    for fa, fb in sorted(marks):
+        rel_a, _, _, lines_a = tokenized[fa]
+        rel_b, _, _, lines_b = tokenized[fb]
+        key = (rel_a, rel_b)
+        entry = marks[(fa, fb)]
+        iv_a = _merge_window_starts(entry[0], min_tokens)
+        spans_a = [{'line1': lines_a[s], 'line2': lines_a[e - 1], 'tokens': e - s} for s, e in iv_a]
+        if fa == fb:
+            total = sum(sp['tokens'] for sp in spans_a)
+            top = max(spans_a, key=lambda sp: (sp['tokens'], -sp['line1']))
+            n_spans = len(spans_a)
+            word = 'span' if n_spans == 1 else 'spans'
+            summaries[key] = (
+                f"{n_spans} {word} (largest {top['tokens']} tokens, L{top['line1']}-L{top['line2']})"
             )
+            details.append({
+                'file_a': rel_a, 'file_b': rel_b, 'tokens': total,
+                'spans_a': spans_a, 'spans_b': spans_a,
+            })
         else:
-            summaries[k] = (
-                f"{n_blocks} {blk_word} "
-                f"(top {top['tokens']} tokens / {top['lines']} lines, "
-                f"L{top['line_a1']}-L{top['line_a2']} ~ L{top['line_b1']}-L{top['line_b2']})"
+            iv_b = _merge_window_starts(entry[1], min_tokens)
+            spans_b = [{'line1': lines_b[s], 'line2': lines_b[e - 1], 'tokens': e - s} for s, e in iv_b]
+            total = sum(sp['tokens'] for sp in spans_a) + sum(sp['tokens'] for sp in spans_b)
+            top_a = max(spans_a, key=lambda sp: (sp['tokens'], -sp['line1']))
+            top_b = max(spans_b, key=lambda sp: (sp['tokens'], -sp['line1']))
+            summaries[key] = (
+                f"{len(spans_a)}+{len(spans_b)} spans "
+                f"(largest {top_a['tokens']}+{top_b['tokens']} tokens, "
+                f"L{top_a['line1']}-L{top_a['line2']} ~ L{top_b['line1']}-L{top_b['line2']})"
             )
-    return totals, summaries
+            details.append({
+                'file_a': rel_a, 'file_b': rel_b, 'tokens': total,
+                'spans_a': spans_a, 'spans_b': spans_b,
+            })
+        totals[key] = total
+
+    return totals, summaries, details
 
 
 def read_baseline(path):
@@ -669,12 +544,15 @@ def write_baseline(path, totals, summaries, reasons=None):
     Path(path).write_text('\n'.join(out) + '\n', encoding='utf-8', newline='\n')
 
 
-def compare(totals, allowance):
+def compare(totals, allowance, tolerance=PAIR_TOLERANCE):
     new = {}
     lower = {}
     for k, tok in totals.items():
         allow = allowance.get(k, 0)
-        if tok > allow:
+        if allow == 0:
+            if tok > 0:
+                new[k] = (tok, 0)
+        elif tok > allow + tolerance:
             new[k] = (tok, allow)
     for k, allow in allowance.items():
         tok = totals.get(k, 0)
@@ -688,9 +566,8 @@ def main(argv=None):
     ap.add_argument('--root', default=str(REPO), help='Repository root to scan.')
     ap.add_argument('--baseline', default=str(DEFAULT_BASELINE), help='Ratchet baseline file.')
     ap.add_argument('--out', default='', help='Optional output directory for report.json and clones.json.')
-    ap.add_argument('--min-tokens', type=int, default=120, help='Minimum normalized tokens per clone.')
-    ap.add_argument('--min-lines', type=int, default=12, help='Minimum source lines per clone.')
-    ap.add_argument('--max-window-hits', type=int, default=64, help='Threshold above which a repeated window is tracked as a <frequent> kind.')
+    ap.add_argument('--min-tokens', type=int, default=DEFAULT_MIN_TOKENS, help='Minimum normalized tokens per window.')
+    ap.add_argument('--min-lines', type=int, default=DEFAULT_MIN_LINES, help='Minimum source lines per window.')
     ap.add_argument('--include-tests', action='store_true', help='Also scan test directories and test files.')
     ap.add_argument('--advisory', action='store_true', help='Report new clones as warnings without failing.')
     mode = ap.add_mutually_exclusive_group()
@@ -702,8 +579,17 @@ def main(argv=None):
         ap.error('--min-tokens must be >= 1')
     if args.min_lines < 1:
         ap.error('--min-lines must be >= 1')
-    if args.max_window_hits < 2:
-        ap.error('--max-window-hits must be >= 2')
+    if (args.prune or args.accept) and (
+        args.min_tokens != DEFAULT_MIN_TOKENS
+        or args.min_lines != DEFAULT_MIN_LINES
+        or args.include_tests
+    ):
+        print(
+            'code-duplication: --prune and --accept require the default thresholds '
+            f'(--min-tokens {DEFAULT_MIN_TOKENS}, --min-lines {DEFAULT_MIN_LINES}, without --include-tests)',
+            file=sys.stderr,
+        )
+        return 2
 
     if not Path(args.root).is_dir():
         print(f'code-duplication: root directory not found: {args.root}', file=sys.stderr)
@@ -714,15 +600,13 @@ def main(argv=None):
         print(f'code-duplication: no source files found under {args.root}', file=sys.stderr)
         return 2
 
-    clones = find_clones(files, min_tokens=args.min_tokens, min_lines=args.min_lines,
-                         max_window_hits=args.max_window_hits)
-    totals, summaries = count_clones(clones)
+    totals, summaries, details = find_duplication(files, min_tokens=args.min_tokens, min_lines=args.min_lines)
     allowance, reasons = read_baseline(args.baseline)
     new, lower = compare(totals, allowance)
 
     if args.accept:
         write_baseline(args.baseline, totals, summaries, reasons)
-        print(f'code-duplication: accepted {len(totals)} pair(s) ({len(clones)} block(s)) across {len(files)} file(s)')
+        print(f'code-duplication: accepted {len(totals)} pair(s) ({sum(totals.values())} tokens) across {len(files)} file(s)')
         allowance, _ = read_baseline(args.baseline)
         new, lower = compare(totals, allowance)
         code = 0
@@ -740,22 +624,22 @@ def main(argv=None):
             print('code-duplication: baseline not pruned while new clones exist')
         if lower:
             print(f'code-duplication: {len(lower)} baseline pair(s) improved (--prune lowers the line)')
-        print(f'code-duplication: {len(files)} file(s), {len(totals)} pair(s) ({len(clones)} block(s)), {len(new)} new')
+        print(f'code-duplication: {len(files)} file(s), {len(totals)} pair(s) ({sum(totals.values())} tokens), {len(new)} new')
         code = 0 if (not new or args.advisory) else 1
 
     if args.out:
         out_dir = Path(args.out)
         out_dir.mkdir(parents=True, exist_ok=True)
-        (out_dir / 'clones.json').write_text(json.dumps(clones, indent=2) + '\n', encoding='utf-8', newline='\n')
+        (out_dir / 'clones.json').write_text(json.dumps(details, indent=2) + '\n', encoding='utf-8', newline='\n')
         (out_dir / 'report.json').write_text(json.dumps({
             'files': len(files),
-            'clones': len(clones),
             'pairs': len(totals),
+            'tokens': sum(totals.values()),
             'new': len(new),
             'lower': len(lower),
             'min_tokens': args.min_tokens,
             'min_lines': args.min_lines,
-            'max_window_hits': args.max_window_hits,
+            'tolerance': PAIR_TOLERANCE,
             'advisory': args.advisory,
         }, indent=2) + '\n', encoding='utf-8', newline='\n')
     return code

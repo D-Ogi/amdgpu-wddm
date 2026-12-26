@@ -306,7 +306,7 @@ def main(argv=None):
         )
         return 2
     analyzed_units = set(in_scope_units)
-    if args.prune:
+    if args.prune or args.accept:
         existing_caps, _ = read_baseline(args.baseline)
         missing_units = sorted({
             k[1] for k in existing_caps
@@ -314,7 +314,7 @@ def main(argv=None):
         })
         if missing_units:
             print(
-                f'kmd-complexity: refusing --prune on partial compile database '
+                f'kmd-complexity: refusing --prune/--accept on partial compile database '
                 f'({len(missing_units)} baselined source file(s) not analyzed, e.g. {missing_units[0]})',
                 file=sys.stderr,
             )
