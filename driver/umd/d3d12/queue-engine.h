@@ -63,6 +63,7 @@ class QueueEngineRegistry final {
     UINT64 serial_{};
     QueueEngineOwner* find(void* cookie, UINT64 serial) noexcept;
     void erase(QueueEngineOwner*) noexcept;
+    void retire_detached(QueueEngineOwner*) noexcept;
     HRESULT release_context(QueueEngineOwner*) noexcept;
     void teardown_failed_create(QueueEngineOwner* q, bool remove_on_close_failure) noexcept;
     // One operation of a queue at a time: execute and the tile mappings share this admission.

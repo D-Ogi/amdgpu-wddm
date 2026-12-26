@@ -53,6 +53,14 @@ void QueueEngineRegistry::erase(QueueEngineOwner* q) noexcept {
     ReleaseSRWLockExclusive(&lock_);
     delete q;
 }
+void QueueEngineRegistry::retire_detached(QueueEngineOwner* q) noexcept {
+    q->context.invalidate_runtime();
+    AcquireSRWLockShared(&lock_);
+    AcquireSRWLockExclusive(&q->state_lock);
+    q->state = QueueEngineState::Retired;
+    ReleaseSRWLockExclusive(&q->state_lock);
+    ReleaseSRWLockShared(&lock_);
+}
 HRESULT QueueEngineRegistry::release_context(QueueEngineOwner* q) noexcept {
     // Engine destruction may report a timeout through ShellHooks. In that case
     // its return alone is not retirement proof: retain the runtime context.
@@ -67,12 +75,7 @@ HRESULT QueueEngineRegistry::release_context(QueueEngineOwner* q) noexcept {
     HRESULT hr = pinned ? E_PENDING :
         device_.lost.load() ? D3DDDIERR_DEVICEREMOVED : q->context.close();
     if (hr != S_OK) {
-        q->context.invalidate_runtime();
-        AcquireSRWLockShared(&lock_);
-        AcquireSRWLockExclusive(&q->state_lock);
-        q->state = QueueEngineState::Retired;
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
+        retire_detached(q);
         device_.remove();
     } else {
         erase(q);
@@ -89,12 +92,7 @@ void QueueEngineRegistry::teardown_failed_create(QueueEngineOwner* q, bool remov
     if (close_hr == S_OK && !q->engine) {
         release_context(q);
     } else {
-        q->context.invalidate_runtime();
-        AcquireSRWLockShared(&lock_);
-        AcquireSRWLockExclusive(&q->state_lock);
-        q->state = QueueEngineState::Retired;
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
+        retire_detached(q);
         if (remove_on_close_failure) device_.remove();
     }
 }
@@ -147,12 +145,7 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
         if (q->engine) {
             // Malformed engine ownership result: do not dereference an object
             // that the failed create never transferred. Keep its context.
-            q->context.invalidate_runtime();
-            AcquireSRWLockShared(&lock_);
-            AcquireSRWLockExclusive(&q->state_lock);
-            q->state = QueueEngineState::Retired;
-            ReleaseSRWLockExclusive(&q->state_lock);
-            ReleaseSRWLockShared(&lock_);
+            retire_detached(q);
             device_.remove();
         } else {
             release_context(q);
