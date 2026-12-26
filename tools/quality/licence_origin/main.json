@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5794,
+  "ours": 5795,
   "mixed": 79,
   "foreign": 120
  },
@@ -3876,6 +3876,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/query_interface_policy.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/query_output.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

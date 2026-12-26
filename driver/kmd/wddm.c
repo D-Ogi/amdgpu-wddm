@@ -20,6 +20,7 @@
 #include "umd_caps.h"
 #include "gpu_clock.h"            // BD-056: the SMUIO TSC read and its pairing with the QPC
 #include "history_buffer.h"       // BD-506: WDDM history buffer precision & formatting
+#include "query_output.h"         // the output buffer of QueryAdapterInfo
 
 C_ASSERT(sizeof(DXGK_HISTORY_BUFFER_HEADER) == BC250_HISTORY_HEADER_BYTES);
 C_ASSERT(FIELD_OFFSET(DXGK_HISTORY_BUFFER_HEADER, NumTimestamps) == 4u);
@@ -6191,12 +6192,12 @@ BOOLEAN WddmPreparePhysicalTransfer(const BC250_DEVICE* Device,
 // fills the array, which is iterated with the stride dxgkrnl gives and never with sizeof.
 static NTSTATUS WddmQuerySegment4(_Inout_ BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_QUERYSEGMENTOUT4* out = (DXGK_QUERYSEGMENTOUT4*)Query->pOutputData;
+    DXGK_QUERYSEGMENTOUT4* out = (DXGK_QUERYSEGMENTOUT4*)QueryOutput(Query, sizeof(*out));
     DXGK_SEGMENTDESCRIPTOR4* descriptor;
     ULONGLONG offset, length, tableOffset, tableLength;
     UINT count;
 
-    if (Query->OutputDataSize < sizeof(*out) || out == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     count = WddmMemoryLayout(Device, &offset, &length, &tableOffset, &tableLength) ? 1u : 0u;
 
     // Geometry is captured before publishing WDDM state; queries never run setup. Since 0.7.216.8 the size is
@@ -6337,7 +6338,7 @@ void WddmLevelStart(_Inout_ BC250_DEVICE* Device)
 
 static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)Query->pOutputData;
+    DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)QueryOutput(Query, sizeof(*caps));
     BC250_WDDM* wddm = (BC250_WDDM*)Device->Wddm;
     // A query before a successful start uses the gate-closed node count.
     // Required WDDM/VidMm resource failures now fail StartDevice.
@@ -6345,7 +6346,7 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
 
     const BOOLEAN hasDisplay = Bc250DisplayBackendHasDisplay(Device->DisplayBackend) ? TRUE : FALSE;
 
-    if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     // The caller's buffer, not our sizeof: this driver is compiled at interface 2.9 and will run under a dxgkrnl that
     // knows a longer DXGK_DRIVERCAPS. Zeroing all of it means the members we have never heard of read as zero
     // rather than as whatever was on the stack. The same rule applies everywhere below.
@@ -6627,9 +6628,9 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
 
 static NTSTATUS WddmGpuMmuCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_GPUMMUCAPS* caps = (DXGK_GPUMMUCAPS*)Query->pOutputData;
+    DXGK_GPUMMUCAPS* caps = (DXGK_GPUMMUCAPS*)QueryOutput(Query, sizeof(*caps));
 
-    if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(caps, Query->OutputDataSize);
     // Page directories live in a local memory segment, where CPU_VIRTUAL is documented as not allowed.
     // bc250_pte_from_dxgk_level preserves CacheCoherent as AMDGPU_PTE_SNOOPED for
@@ -6669,12 +6670,12 @@ static NTSTATUS WddmGpuMmuCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
 static NTSTATUS WddmPhysicalAdapterCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
     const DXGK_QUERYPHYSICALADAPTERCAPSIN* in = (const DXGK_QUERYPHYSICALADAPTERCAPSIN*)Query->pInputData;
-    DXGK_PHYSICALADAPTERCAPS* caps = (DXGK_PHYSICALADAPTERCAPS*)Query->pOutputData;
+    DXGK_PHYSICALADAPTERCAPS* caps = (DXGK_PHYSICALADAPTERCAPS*)QueryOutput(Query, sizeof(*caps));
     const BC250_WDDM* wddm = (const BC250_WDDM*)Device->Wddm;
     UINT nodeCount = (wddm != NULL) ? wddm->NodeCount : BC250_WDDM_NODE_COUNT;
 
     if (Query->InputDataSize < sizeof(*in) || in == NULL) return STATUS_INVALID_PARAMETER;
-    if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     if (in->PhysicalAdapterIndex != 0) return STATUS_INVALID_PARAMETER;
     // The handle exists only after StartDevice; a zero handle would be a wrong answer, not a cautious one.
     if (Device->Dxgk.DeviceHandle == NULL) return STATUS_DEVICE_NOT_READY;
@@ -6692,11 +6693,11 @@ static NTSTATUS WddmPhysicalAdapterCaps(_In_ const BC250_DEVICE* Device, _In_ co
 static NTSTATUS WddmPageTableLevelDesc(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
     const DXGK_QUERYPAGETABLELEVELDESCIN* in = (const DXGK_QUERYPAGETABLELEVELDESCIN*)Query->pInputData;
-    DXGK_PAGE_TABLE_LEVEL_DESC* desc = (DXGK_PAGE_TABLE_LEVEL_DESC*)Query->pOutputData;
+    DXGK_PAGE_TABLE_LEVEL_DESC* desc = (DXGK_PAGE_TABLE_LEVEL_DESC*)QueryOutput(Query, sizeof(*desc));
     ULONGLONG offset, length, tableOffset, tableLength;
 
     if (Query->InputDataSize < sizeof(*in) || in == NULL) return STATUS_INVALID_PARAMETER;
-    if (Query->OutputDataSize < sizeof(*desc) || desc == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (desc == NULL) return STATUS_BUFFER_TOO_SMALL;
     if (in->LevelIndex >= BC250_WDDM_LEVEL_COUNT) return STATUS_INVALID_PARAMETER;
 
     RtlZeroMemory(desc, Query->OutputDataSize);
@@ -6741,11 +6742,13 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_PHYSICAL_MEMORY_CAPS:
         // Pre-StartDevice safe (device->Wddm may be NULL): latched from Device->Profile in Bc250AddDevice.
         if (!device->DmaRemappingCapable) { status = STATUS_NOT_SUPPORTED; break; }
-        if (QueryAdapterInfo->pOutputData == NULL ||
-            QueryAdapterInfo->OutputDataSize < sizeof(DXGK_PHYSICAL_MEMORY_CAPS)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
-        ((DXGK_PHYSICAL_MEMORY_CAPS*)QueryAdapterInfo->pOutputData)->HighestVisibleAddress.QuadPart =
-            (LONGLONG)Bc250DmaAddressMask(Bc250DeviceProfileDmaAddressBits(device->Profile));
+        {
+            DXGK_PHYSICAL_MEMORY_CAPS* memory = (DXGK_PHYSICAL_MEMORY_CAPS*)QueryOutput(QueryAdapterInfo, sizeof(*memory));
+            if (memory == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            RtlZeroMemory(memory, QueryAdapterInfo->OutputDataSize);
+            memory->HighestVisibleAddress.QuadPart =
+                (LONGLONG)Bc250DmaAddressMask(Bc250DeviceProfileDmaAddressBits(device->Profile));
+        }
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_IOMMU_CAPS:
@@ -6758,11 +6761,10 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                                            BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
                                            &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
-            if (QueryAdapterInfo->pOutputData == NULL ||
-                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_IOMMU_CAPS)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-            RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
             {
-                DXGK_IOMMU_CAPS* iommu = (DXGK_IOMMU_CAPS*)QueryAdapterInfo->pOutputData;
+                DXGK_IOMMU_CAPS* iommu = (DXGK_IOMMU_CAPS*)QueryOutput(QueryAdapterInfo, sizeof(*iommu));
+                if (iommu == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+                RtlZeroMemory(iommu, QueryAdapterInfo->OutputDataSize);
                 iommu->IommuIsolationSupported = iommuPolicy.IommuIsolationSupported;
                 iommu->DmaRemappingSupported = iommuPolicy.DmaRemappingSupported;
                 iommu->IommuIsolationRequired = 0;
@@ -6781,10 +6783,12 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }
-            if (QueryAdapterInfo->pOutputData == NULL ||
-                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_FRAMEBUFFERSAVEAREA)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-            RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
-            ((DXGK_FRAMEBUFFERSAVEAREA*)QueryAdapterInfo->pOutputData)->MaximumSize = 0;
+            {
+                DXGK_FRAMEBUFFERSAVEAREA* area = (DXGK_FRAMEBUFFERSAVEAREA*)QueryOutput(QueryAdapterInfo, sizeof(*area));
+                if (area == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+                RtlZeroMemory(area, QueryAdapterInfo->OutputDataSize);
+                area->MaximumSize = 0;
+            }
             status = STATUS_SUCCESS;
         }
         break;
@@ -6799,9 +6803,12 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                 status = STATUS_INVALID_PARAMETER;
                 break;
             }
-            if (QueryAdapterInfo->pOutputData == NULL ||
-                QueryAdapterInfo->OutputDataSize < sizeof(DXGK_HARDWARERESERVEDRANGES)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-            ((DXGK_HARDWARERESERVEDRANGES*)QueryAdapterInfo->pOutputData)->NumRanges = 0;
+            {
+                DXGK_HARDWARERESERVEDRANGES* reserved =
+                    (DXGK_HARDWARERESERVEDRANGES*)QueryOutput(QueryAdapterInfo, sizeof(*reserved));
+                if (reserved == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+                reserved->NumRanges = 0;
+            }
             status = STATUS_SUCCESS;
         }
         break;
@@ -6821,26 +6828,30 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         // Four bytes and no WDK structure. dxgkrnl ignores a refusal; the answer sets only SupportsOnly64Bit (static
         // reading of 26100.9549, BD-134). Zero: this driver has 32-bit user-mode drivers too. VirtualBox's WDDM
         // miniport also answers this type with a zeroed buffer.
-        if (QueryAdapterInfo->pOutputData == NULL || QueryAdapterInfo->OutputDataSize < sizeof(UINT)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+        {
+            PVOID answer = QueryOutput(QueryAdapterInfo, sizeof(UINT));
+            if (answer == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            RtlZeroMemory(answer, QueryAdapterInfo->OutputDataSize);
+        }
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:
         // Zero by default (no secure display, no virtual modes, no FP16 HDR, no VRR).
         // When the display IP Hdr10 gate is open (WITNESS in lab, PROVEN in release),
         // advertise 10-bit ARGB10 HDR scan-out (WDDM 2.5+) and HDR10 metadata (WDDM 2.7+).
-        if (QueryAdapterInfo->pOutputData == NULL ||
-            QueryAdapterInfo->OutputDataSize < sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
-        if (Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
-            if (Bc250DcnCapsHdr10(device->DcnCaps)) {
-                DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
-                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
-                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
-            }
-            if (Bc250DcnCapsVrr(device->DcnCaps)) {
-                DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext = (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryAdapterInfo->pOutputData;
-                if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
+        {
+            DXGK_DISPLAY_DRIVERCAPS_EXTENSION* ext =
+                (DXGK_DISPLAY_DRIVERCAPS_EXTENSION*)QueryOutput(QueryAdapterInfo, sizeof(*ext));
+            if (ext == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            RtlZeroMemory(ext, QueryAdapterInfo->OutputDataSize);
+            if (Bc250DisplayBackendHasDisplay(device->DisplayBackend)) {
+                if (Bc250DcnCapsHdr10(device->DcnCaps)) {
+                    if (device->WddmLevel >= BC250_WDDM_LEVEL_2_5) ext->HdrARGB10ScanoutSupport = 1;
+                    if (device->WddmLevel >= BC250_WDDM_LEVEL_2_7) ext->Hdr10MetadataSupport = 1;
+                }
+                if (Bc250DcnCapsVrr(device->DcnCaps)) {
+                    if (device->WddmLevel >= BC250_WDDM_LEVEL_2_9) ext->VirtualRefreshRateSupport = 1;
+                }
             }
         }
         status = STATUS_SUCCESS;
@@ -6848,8 +6859,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_NUMPOWERCOMPONENTS:
         // No runtime power management of our own: zero components, and the power DDIs stay as the display-only
         // driver has them.
-        if (QueryAdapterInfo->OutputDataSize < sizeof(UINT)) { status = STATUS_BUFFER_TOO_SMALL; break; }
-        *(UINT*)QueryAdapterInfo->pOutputData = 0;
+        {
+            UINT* components = (UINT*)QueryOutput(QueryAdapterInfo, sizeof(*components));
+            if (components == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
+            *components = 0;
+        }
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_NODEPERFDATA:
@@ -6874,7 +6888,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         const int hasInput = (QueryAdapterInfo->InputDataSize != 0u);
         const unsigned adapterIndex = hasInput ?
             ((const DXGK_QUERYHISTORYBUFFERPRECISIONIN*)QueryAdapterInfo->pInputData)->PhysicalAdapterIndex : 0u;
-        const int r = Bc250HistoryPrecisionFill(BC250_HISTORY_PRECISION_64, QueryAdapterInfo->pOutputData,
+        const int r = Bc250HistoryPrecisionFill(BC250_HISTORY_PRECISION_64, QueryOutput(QueryAdapterInfo, sizeof(UINT)),
                                                 QueryAdapterInfo->OutputDataSize, hasInput, adapterIndex);
         status = (r == BC250_HIST_OK) ? STATUS_SUCCESS :
                  (r == BC250_HIST_TOO_SMALL) ? STATUS_BUFFER_TOO_SMALL : STATUS_INVALID_PARAMETER;
@@ -6885,11 +6899,12 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         struct bc250_umd_firmware firmware;
         ULONG smuVersion;
         BC250_UMD_CAPS_FAMILY capsFamily;
+        PUCHAR reply, trailer;
         // Keep the measured hardware template for GC 10.1.3, replacing its historical
         // firmware replies with this session's successful load/start snapshot.
         // Dispatch GC 11.0.x (Phoenix / Hawk Point) to the pure-C v3 serializer and fail
         // closed for any unknown graphics family. No file or mailbox I/O in this DDI.
-        if (QueryAdapterInfo->pOutputData == NULL) { status = STATUS_INVALID_PARAMETER; break; }
+        if (QueryOutput(QueryAdapterInfo, 0) == NULL) { status = STATUS_INVALID_PARAMETER; break; }
         if (!Bc250CapsQueryExtentSupported(QueryAdapterInfo->OutputDataSize)) {
             status = STATUS_INVALID_PARAMETER;
             break;
@@ -6898,10 +6913,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         if (Bc250AmdIdentityExtent(QueryAdapterInfo->OutputDataSize)) {
             status = AmdIdentityQuery(WddmProcessIdentity(QueryAdapterInfo->hKmdProcessHandle),
                 device->GpuCapabilityValid ? &device->GpuCapability : NULL, &device->AmdIdentityLogLines,
-                QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+                QueryOutput(QueryAdapterInfo, BC250_AMD_IDENTITY_BYTES), QueryAdapterInfo->OutputDataSize);
             break;
         }
-        if (QueryAdapterInfo->OutputDataSize < UMD_CAPS_BYTES) { status = STATUS_BUFFER_TOO_SMALL; break; }
+        reply = (PUCHAR)QueryOutput(QueryAdapterInfo, UMD_CAPS_BYTES);
+        if (reply == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
         capsFamily = Bc250UmdCapsFamilyOf(device->Profile != NULL ? device->Profile->GcVersion : 0u);
         if (capsFamily == BC250_UMD_CAPS_FAMILY_GC_10_1_3) {
             status=PspReadFirmware(device,&firmware);
@@ -6909,16 +6925,16 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             status=SmuReadFirmwareVersion(&device->Smu,&smuVersion);
             if(!NT_SUCCESS(status))break;
             firmware.smc_version=smuVersion;
-            RtlCopyMemory(QueryAdapterInfo->pOutputData, umd_caps_blob, UMD_CAPS_BYTES);
-            RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));
+            RtlCopyMemory(reply, umd_caps_blob, UMD_CAPS_BYTES);
+            RtlCopyMemory(reply+UMD_CAPS_FIRMWARE_OFFSET,&firmware,sizeof(firmware));
             // num_cu, and with it RADV's scratch sizing, follows the registers of this start (cumode.c).
-            CuModePatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
-            VramPatchCaps(device,QueryAdapterInfo->pOutputData,UMD_CAPS_BYTES);
+            CuModePatchCaps(device,reply,UMD_CAPS_BYTES);
+            VramPatchCaps(device,reply,UMD_CAPS_BYTES);
             // Node 2 is a node a UMD may open a context on and submit to (bc250_umd_private.h, submittable_node_mask).
             if (wddm != NULL && wddm->NodeCount > BC250_WDDM_NODE_COMPUTE)
-                UmdCapsOpenNode(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, BC250_WDDM_NODE_COMPUTE);
+                UmdCapsOpenNode(reply, UMD_CAPS_BYTES, BC250_WDDM_NODE_COMPUTE);
             // Advertise native multi-IB BC2S submission (1..UMD_BLOB_SUBMIT_MAX_IBS) on GFX and COMPUTE.
-            UmdCapsSetFlags(QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES, UMD_CAPS_F_MULTI_IB_SUBMIT);
+            UmdCapsSetFlags(reply, UMD_CAPS_BYTES, UMD_CAPS_F_MULTI_IB_SUBMIT);
         } else if (capsFamily == BC250_UMD_CAPS_FAMILY_PHOENIX) {
             struct bc250_umd_private* scratch;
             int phxRc;
@@ -6926,10 +6942,10 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
             scratch = (struct bc250_umd_private*)ExAllocatePool2(POOL_FLAG_PAGED, sizeof(*scratch), BC250_TAG);
             if (scratch == NULL) { status = STATUS_INSUFFICIENT_RESOURCES; break; }
             phxRc = Bc250UmdCapsFillPhoenix(device->PhoenixCaps, wddm != NULL ? wddm->NodeCount : 0u,
-                                            scratch, QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+                                            scratch, reply, QueryAdapterInfo->OutputDataSize);
             ExFreePoolWithTag(scratch, BC250_TAG);
             if (phxRc != BC250_PHX_CAPS_OK) { status = STATUS_DEVICE_DATA_ERROR; break; }
-            VramPatchCaps(device, QueryAdapterInfo->pOutputData, UMD_CAPS_BYTES);
+            VramPatchCaps(device, reply, UMD_CAPS_BYTES);
             status = STATUS_SUCCESS;
         } else {
             status = STATUS_NOT_SUPPORTED;
@@ -6937,14 +6953,15 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         }
         // DXGK_START_INFO.AdapterLuid is supplied by dxgkrnl at StartDevice.
         // Keep old-sized queries byte-compatible; never emit a partial trailer.
-        if (QueryAdapterInfo->OutputDataSize >= BC250_ADAPTER_CAPS_BYTES) {
+        trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_ADAPTER_CAPS_BYTES);
+        if (trailer != NULL) {
             struct bc250_adapter_identity identity = {0};
             identity.magic = BC250_ADAPTER_IDENTITY_MAGIC;
             identity.version = BC250_ADAPTER_IDENTITY_VERSION;
             identity.size = sizeof(identity);
             identity.luid_low = device->StartInfo.AdapterLuid.LowPart;
             identity.luid_high = (unsigned int)device->StartInfo.AdapterLuid.HighPart;
-            RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+BC250_ADAPTER_IDENTITY_OFFSET,
+            RtlCopyMemory(trailer+BC250_ADAPTER_IDENTITY_OFFSET,
                           &identity,sizeof(identity));
         }
         // M15.14 increment 2: the second optional trailer, by the same rule. Two start-latched facts the
@@ -6960,8 +6977,8 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         // with the switch closed is then byte for byte 0.7.207.1 for every buffer size, and a reader that
         // keys on the magic and forgets the flag cannot act on a closed switch or read a live geometry
         // out of a start that offers no flip.
-        if (wddm != NULL && wddm->DirectFlipHandshake &&
-            QueryAdapterInfo->OutputDataSize >= BC250_SCANOUT_CAPS_TOTAL) {
+        trailer = (PUCHAR)QueryOutput(QueryAdapterInfo, BC250_SCANOUT_CAPS_TOTAL);
+        if (wddm != NULL && wddm->DirectFlipHandshake && trailer != NULL) {
             struct bc250_scanout_caps scanout = {0};
             scanout.magic = BC250_SCANOUT_CAPS_MAGIC;
             scanout.version = BC250_SCANOUT_CAPS_VERSION;
@@ -6996,7 +7013,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
                 scanout.flags |= BC250_SCANOUT_CAPS_DESKTOP_GPU;
             scanout.post_width = (unsigned int)DisplaySourceWidth(device);
             scanout.post_height = (unsigned int)DisplaySourceHeight(device);
-            RtlCopyMemory((PUCHAR)QueryAdapterInfo->pOutputData+BC250_SCANOUT_CAPS_OFFSET,
+            RtlCopyMemory(trailer+BC250_SCANOUT_CAPS_OFFSET,
                           &scanout,sizeof(scanout));
             // BD-247: one line each time the answer changes (a rotation opens or closes DirectFlip), not one per query.
             if (InterlockedExchange(&wddm->ScanoutCapsLogged, (LONG)scanout.flags + 1) != (LONG)scanout.flags + 1)

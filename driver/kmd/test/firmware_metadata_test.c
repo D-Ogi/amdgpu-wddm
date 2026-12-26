@@ -112,6 +112,14 @@ static BOOLEAN DcnPlaneFormatsOpen(BC250_DEVICE* d){planeFormatQuestions++;retur
 static ULONG DisplaySourceWidth(const BC250_DEVICE* d){return d->SourceWidth?d->SourceWidth:d->Post.Width;}
 static ULONG DisplaySourceHeight(const BC250_DEVICE* d){return d->SourceHeight?d->SourceHeight:d->Post.Height;}
 typedef struct {void* pOutputData;ULONG OutputDataSize;void* hKmdProcessHandle;} QUERY;
+/* query_output.h is the driver's own; these are the WDK names that it needs. */
+typedef QUERY DXGKARG_QUERYADAPTERINFO;
+typedef void* PVOID;
+typedef size_t SIZE_T;
+#ifndef _In_
+#define _In_
+#endif
+#include "../query_output.h"
 // The 608-byte identity block goes to amd_identity.c (its own gate is amd-identity). Here only the route counts:
 // that size reaches the identity answer with the query's process, and no firmware or SMU read runs for it.
 static unsigned identityQueries;

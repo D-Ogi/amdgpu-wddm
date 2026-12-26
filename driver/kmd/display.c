@@ -10,6 +10,7 @@
 #include "escape_commands.h"
 #include "amd_identity.h"
 #include "log_rate.h"
+#include "query_output.h"
 #include "display_timing.h"
 #include "hdmi_link.h"
 #include "display_timing_refused.h"   // BD-122: the registers of a refused inherited timing, for #38
@@ -240,11 +241,12 @@ NTSTATUS Bc250QueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const DXGKARG_QU
     UNREFERENCED_PARAMETER(hAdapter);
 
     if (QueryAdapterInfo->Type != DXGKQAITYPE_DRIVERCAPS) return STATUS_NOT_SUPPORTED;
-    if (QueryAdapterInfo->OutputDataSize < RTL_SIZEOF_THROUGH_FIELD(DXGK_DRIVERCAPS, SupportSmoothRotation))
-        return STATUS_BUFFER_TOO_SMALL;
 
     {
-        DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)QueryAdapterInfo->pOutputData;
+        // This answer sets no member after SupportSmoothRotation, so a shorter structure is enough.
+        DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)QueryOutput(
+            QueryAdapterInfo, RTL_SIZEOF_THROUGH_FIELD(DXGK_DRIVERCAPS, SupportSmoothRotation));
+        if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
         RtlZeroMemory(caps, QueryAdapterInfo->OutputDataSize);
         caps->WDDMVersion = DXGKDDI_WDDMv1_2;
         caps->HighestAcceptableAddress.QuadPart = -1;
