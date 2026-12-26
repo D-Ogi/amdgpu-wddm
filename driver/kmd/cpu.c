@@ -2194,14 +2194,18 @@ static ULONG CpuReplyState(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Reply)
 static ULONG CpuReplySnapshot(BC250_CPU_STATE* S, BC250_ESCAPE_CPU* Reply, NTSTATUS Status)
 {
     BC250_CPU_SNAP snap;
-    struct bc250_cpu_search search;
     ULONG serial, remaining = 0, i;
-    BOOLEAN onTrial, revertOwed;
+    ULONG searchStep, searchBest, searchFail, searchTested;
+    BOOLEAN onTrial, searching, revertOwed;
     KIRQL irql;
 
     KeAcquireSpinLock(&S->SnapLock, &irql);
     snap = S->Snap;
-    search = S->Search;
+    searchStep = S->Search.step;
+    searchBest = S->Search.best;
+    searchFail = S->Search.fail;
+    searchTested = S->Search.tested;
+    searching = S->Search.running ? TRUE : FALSE;
     serial = S->TrialSerial;
     onTrial = S->OnTrial;
     revertOwed = (S->RevertOwed || S->LeftoverOwed) ? TRUE : FALSE;     // BD-295: a leftover is a way back owed
@@ -2225,10 +2229,10 @@ static ULONG CpuReplySnapshot(BC250_CPU_STATE* S, BC250_ESCAPE_CPU* Reply, NTSTA
     Reply->LastStatus = snap.LastStatus;
     Reply->LastParameter = snap.LastParameter;
     Reply->TemperatureMc = snap.TemperatureMc;
-    Reply->SearchStep = search.step;
-    Reply->SearchBest = search.best;
-    Reply->SearchFail = search.fail;
-    Reply->SearchTested = search.tested;
+    Reply->SearchStep = searchStep;
+    Reply->SearchBest = searchBest;
+    Reply->SearchFail = searchFail;
+    Reply->SearchTested = searchTested;
     Reply->Reads = snap.Reads;
     Reply->Writes = snap.Writes;
     Reply->Refusals = snap.Refusals;
@@ -2236,7 +2240,7 @@ static ULONG CpuReplySnapshot(BC250_CPU_STATE* S, BC250_ESCAPE_CPU* Reply, NTSTA
     Reply->RevertRetries = snap.RevertRetries;
     Reply->RevertFailures = snap.RevertFailures;
     return (onTrial ? BC250_CPU_FLAG_ON_TRIAL : 0) |
-           (search.running ? BC250_CPU_FLAG_SEARCHING : 0) |
+           (searching ? BC250_CPU_FLAG_SEARCHING : 0) |
            (Status == STATUS_DEVICE_BUSY ? BC250_CPU_FLAG_BUSY : 0) |
            (revertOwed ? BC250_CPU_FLAG_REVERT_OWED : 0) |
            (snap.TemperatureValid ? BC250_CPU_FLAG_TEMP_VALID : 0);
