@@ -1627,6 +1627,72 @@ Bc250PhxGfxOffHystFinishClose(BC250_PHX_GFXOFF_HYST *Hyst, uint32_t *OutWasHeld)
 
 #define BC250_PHX_SMU_SAMPLE_INTERVAL_100NS 20000000ULL /* 2.0 s */
 
+/* Save successful metrics reads in the existing adapter allocation. A busy
+ * start can evict the first load samples from the normal log. Only the stop
+ * path formats them, after the sample worker has drained. The adapter's
+ * metrics count is the sole write cursor. Resetting it starts a new trace. */
+#define BC250_PHX_SMU_TRACE_CAPACITY 192u
+
+typedef struct _BC250_PHX_SMU_TRACE_ENTRY {
+    NagiPhxSmuMetrics Metrics;
+    uint32_t Milliseconds;
+    uint32_t GfxclkMhz;
+    uint32_t FclkMhz;
+    uint8_t ValidClocks;
+    char Phase;
+} BC250_PHX_SMU_TRACE_ENTRY;
+
+typedef struct _BC250_PHX_SMU_TRACE {
+    BC250_PHX_SMU_TRACE_ENTRY Entries[BC250_PHX_SMU_TRACE_CAPACITY];
+} BC250_PHX_SMU_TRACE;
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxSmuTraceRecord(BC250_PHX_SMU_TRACE *Trace, uint32_t Index,
+                       uint32_t Milliseconds, char Phase,
+                       const NagiPhxSmuMetrics *Metrics, const NagiPhxSmuClocks *Clocks)
+{
+    BC250_PHX_SMU_TRACE_ENTRY *entry = &Trace->Entries[Index % BC250_PHX_SMU_TRACE_CAPACITY];
+    uint32_t valid = Clocks ? Clocks->valid_mask : 0u;
+
+    entry->Metrics = *Metrics;
+    entry->Milliseconds = Milliseconds;
+    entry->Phase = Phase;
+    entry->ValidClocks = (uint8_t)(valid & (NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_FCLK_VALID));
+    entry->GfxclkMhz = (valid & NAGI_PHX_SMU_CLK_GFXCLK_VALID) ? Clocks->gfxclk_mhz : 0u;
+    entry->FclkMhz = (valid & NAGI_PHX_SMU_CLK_FCLK_VALID) ? Clocks->fclk_mhz : 0u;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxSmuTraceLog(const BC250_PHX_SMU_TRACE *Trace, uint32_t Count,
+                    void (*WriteLine)(const char *, ...))
+{
+    uint32_t kept = Count < BC250_PHX_SMU_TRACE_CAPACITY ? Count : BC250_PHX_SMU_TRACE_CAPACITY;
+    uint32_t i;
+
+    WriteLine("phx: smu trace v1 n=%u kept=%u ms from log start B=boot P=periodic S=stop",
+              Count, kept);
+    for (i = Count - kept; i < Count; ++i) {
+        const BC250_PHX_SMU_TRACE_ENTRY *entry = &Trace->Entries[i % BC250_PHX_SMU_TRACE_CAPACITY];
+        const NagiPhxSmuMetrics *m = &entry->Metrics;
+
+        /* Up to 157 bytes plus NUL. The outside log timestamp is the dump time.
+         * Number, capture ms, phase, table counter (hex), STAPM current/OPN W,
+         * socket/average socket/APU mW, throttle bits (hex), GFX activity and
+         * temperature (hundredths)/ceiling MHz, table clocks in MHz, then
+         * valid bits and the separate direct GFX/FCLK reads from this pass. */
+        WriteLine("phx: smu t1 %u %u %c %X %u/%u %u/%u/%u %X %u/%u/%u %u/%u/%u/%u/%u %u/%u/%u.",
+                  i + 1u, entry->Milliseconds, entry->Phase, m->metrics_counter,
+                  (unsigned)m->stapm_current_limit_w, (unsigned)m->stapm_opn_limit_w,
+                  (unsigned)m->current_socket_power_mw, (unsigned)m->average_socket_power_mw,
+                  m->apu_power_mw, (unsigned)m->throttler_status,
+                  (unsigned)m->gfx_activity_centi, (unsigned)m->gfx_temp_centi_c,
+                  (unsigned)m->infra_gfx_max_freq_mhz, (unsigned)m->gfxclk_mhz,
+                  (unsigned)m->avg_gfxclk_mhz, (unsigned)m->avg_fclk_mhz,
+                  (unsigned)m->memclk_mhz, (unsigned)m->socclk_mhz,
+                  (unsigned)entry->ValidClocks, entry->GfxclkMhz, entry->FclkMhz);
+    }
+}
+
 typedef struct _BC250_PHX_SMU_CLOCK_STATS {
     uint32_t LastAvgGfxclkMhz;
     uint32_t PeakAvgGfxclkMhz;

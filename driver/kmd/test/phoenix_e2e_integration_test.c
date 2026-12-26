@@ -39,6 +39,7 @@
  */
 #include <stddef.h>
 #include <stdint.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2678,6 +2679,103 @@ TestWave3dSmuUnlockMetricsAndAsyncSample(void)
     free(h);
 }
 
+/* Capture the same lines as the lab log. Keep its 160-byte limit, including NUL. */
+static char g_TraceLines[BC250_PHX_SMU_TRACE_CAPACITY + 1u][160];
+static uint32_t g_TraceCount;
+
+static void
+TestTraceLine(const char *Format, ...)
+{
+    va_list args;
+    int length;
+
+    if (g_TraceCount >= BC250_PHX_SMU_TRACE_CAPACITY + 1u) {
+        CHECK(0);
+        return;
+    }
+    va_start(args, Format);
+    length = vsnprintf(g_TraceLines[g_TraceCount], sizeof(g_TraceLines[0]), Format, args);
+    va_end(args);
+    CHECK(length > 0 && (size_t)length < sizeof(g_TraceLines[0]));
+    ++g_TraceCount;
+}
+
+static void
+TestSmuTrace(void)
+{
+    static BC250_PHX_SMU_TRACE first, second;
+    NagiPhxSmuMetrics m = { 0 };
+    NagiPhxSmuClocks clk = { 0 };
+    uint32_t i;
+
+    Bc250PhxSmuTraceLog(&first, 0u, TestTraceLine);
+    CHECK(g_TraceCount == 1u && strstr(g_TraceLines[0], "trace v1 n=0 kept=0 ") != NULL);
+    m.metrics_counter = 0xA1Bu;
+    m.stapm_current_limit_w = 20u;
+    m.stapm_opn_limit_w = 30u;
+    m.current_socket_power_mw = 11000u;
+    m.average_socket_power_mw = 10000u;
+    m.apu_power_mw = 12345u;
+    m.throttler_status = 0x60Eu;
+    m.gfx_activity_centi = 9876u;
+    m.gfx_temp_centi_c = 4567u;
+    m.infra_gfx_max_freq_mhz = 2700u;
+    m.gfxclk_mhz = 2200u;
+    m.avg_gfxclk_mhz = 2100u;
+    m.avg_fclk_mhz = 1050u;
+    m.memclk_mhz = 800u;
+    m.socclk_mhz = 600u;
+    clk.valid_mask = NAGI_PHX_SMU_CLK_GFXCLK_VALID | NAGI_PHX_SMU_CLK_DPM_VALID;
+    clk.gfxclk_mhz = 2211u;
+    clk.fclk_mhz = 1200u;
+    Bc250PhxSmuTraceRecord(&first, 0u, 1266u, 'B', &m, &clk);
+    memset(&m, 0, sizeof(m));
+    clk.valid_mask = NAGI_PHX_SMU_CLK_FCLK_VALID;
+    Bc250PhxSmuTraceRecord(&first, 1u, 3400u, 'P', &m, &clk);
+    Bc250PhxSmuTraceRecord(&first, 2u, 3400u, 'S', &m, NULL);
+    Bc250PhxSmuTraceRecord(&second, 0u, 77u, 'P', &m, NULL);
+
+    g_TraceCount = 0u;
+    Bc250PhxSmuTraceLog(&first, 3u, TestTraceLine);
+    CHECK(g_TraceCount == 4u && strstr(g_TraceLines[0], "trace v1 n=3 kept=3 ") != NULL);
+    CHECK(strcmp(g_TraceLines[1], "phx: smu t1 1 1266 B A1B 20/30 11000/10000/12345 60E "
+                                  "9876/4567/2700 2200/2100/1050/800/600 1/2211/0.") == 0);
+    CHECK(strcmp(g_TraceLines[2], "phx: smu t1 2 3400 P 0 0/0 0/0/0 0 0/0/0 0/0/0/0/0 2/0/1200.") == 0);
+    CHECK(strcmp(g_TraceLines[3], "phx: smu t1 3 3400 S 0 0/0 0/0/0 0 0/0/0 0/0/0/0/0 0/0/0.") == 0);
+    g_TraceCount = 0u;
+    Bc250PhxSmuTraceLog(&second, 1u, TestTraceLine);
+    CHECK(g_TraceCount == 2u && strstr(g_TraceLines[1], " 1 77 P ") != NULL);
+
+    /* A full trace keeps a chronological suffix. The next start resets only the count. */
+    for (i = 0u; i < BC250_PHX_SMU_TRACE_CAPACITY * 2u + 5u; ++i) {
+        Bc250PhxSmuTraceRecord(&first, i, 100u + i, 'P', &m, NULL);
+    }
+    g_TraceCount = 0u;
+    Bc250PhxSmuTraceLog(&first, i, TestTraceLine);
+    CHECK(g_TraceCount == BC250_PHX_SMU_TRACE_CAPACITY + 1u);
+    for (i = 0u; i < BC250_PHX_SMU_TRACE_CAPACITY; ++i) {
+        char expected[64];
+        uint32_t j = BC250_PHX_SMU_TRACE_CAPACITY + 5u + i;
+        snprintf(expected, sizeof(expected), "phx: smu t1 %u %u P ", j + 1u, 100u + j);
+        CHECK(strstr(g_TraceLines[i + 1u], expected) == g_TraceLines[i + 1u]);
+    }
+    Bc250PhxSmuTraceRecord(&first, 0u, 8u, 'B', &m, NULL);
+    g_TraceCount = 0u;
+    Bc250PhxSmuTraceLog(&first, 1u, TestTraceLine);
+    CHECK(g_TraceCount == 2u && strstr(g_TraceLines[1], " 1 8 B ") != NULL);
+
+    memset(&m, 0xFF, sizeof(m));
+    memset(&clk, 0xFF, sizeof(clk));
+    for (i = UINT32_MAX - BC250_PHX_SMU_TRACE_CAPACITY; i < UINT32_MAX; ++i) {
+        Bc250PhxSmuTraceRecord(&first, i, UINT32_MAX, 'P', &m, &clk);
+    }
+    g_TraceCount = 0u;
+    Bc250PhxSmuTraceLog(&first, UINT32_MAX, TestTraceLine);
+    CHECK(g_TraceCount == BC250_PHX_SMU_TRACE_CAPACITY + 1u);
+    CHECK(strlen(g_TraceLines[BC250_PHX_SMU_TRACE_CAPACITY]) == 157u);
+    CHECK(strstr(g_TraceLines[BC250_PHX_SMU_TRACE_CAPACITY], " 3/4294967295/4294967295.") != NULL);
+}
+
 int
 main(void)
 {
@@ -2687,6 +2785,7 @@ main(void)
     TestHibernateS4ZeroMmioFence();
     TestGfxOffHysteresisBurstAndLifecycle();
     TestWave3dSmuUnlockMetricsAndAsyncSample();
+    TestSmuTrace();
 
     printf("phoenix_e2e_integration_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

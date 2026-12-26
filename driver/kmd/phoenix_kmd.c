@@ -2104,12 +2104,58 @@ static BOOLEAN PhoenixVerifyTablesReadback(_In_ const PHOENIX_START_SCRATCH *Scr
     return tblOk;
 }
 
+static void PhoenixLogSmuBootClocks(_In_ const NagiPhxSmuClocks *Clocks, int Result)
+{
+    GuardLog("phx: smu clocks gfxclk=%u MHz fclk=%u MHz dpm=0x%llX valid=0x%X rc=%d",
+             Clocks->gfxclk_mhz,
+             Clocks->fclk_mhz,
+             (ULONGLONG)Clocks->dpm_enabled_mask,
+             Clocks->valid_mask,
+             Result);
+}
+
+static void PhoenixLogSmuStop(_In_ const PHOENIX_KMD_STATE *State)
+{
+    GuardLog("phx: smu load telemetry samples=%lu boot=%lu/%lu last=%lu/%lu peak=%lu/%lu min=%lu/%lu MHz (gfx/fclk)",
+             State->SmuSampleCount,
+             State->SmuBootGfxclkMhz, State->SmuBootFclkMhz,
+             State->SmuLastGfxclkMhz, State->SmuLastFclkMhz,
+             State->SmuPeakGfxclkMhz, State->SmuPeakFclkMhz,
+             State->SmuMinGfxclkMhz, State->SmuMinFclkMhz);
+    GuardLog("phx: smu metrics n=%lu throt_or=0x%lX last=0x%lX sock_pk=%lu apu_pk=%lu mW",
+             State->SmuMetricsSampleCount,
+             State->SmuThrottlerOrMask,
+             State->SmuLastThrottlerMask,
+             State->SmuPeakSocketPowerMw,
+             State->SmuPeakApuPowerMw);
+    GuardLog("phx: smu metrics stapm=%lu/%lu/%lu W gfx_t_pk=%lu.%02lu C infra=%lu/%lu MHz act=%lu.%02lu%%",
+             State->SmuMinStapmLimitW,
+             State->SmuLastStapmLimitW,
+             State->SmuStapmOpnLimitW,
+             State->SmuPeakGfxTempCentiC / 100u,
+             State->SmuPeakGfxTempCentiC % 100u,
+             State->SmuMinInfraGfxMaxMhz,
+             State->SmuLastInfraGfxMaxMhz,
+             State->SmuPeakGfxActivityCenti / 100u,
+             State->SmuPeakGfxActivityCenti % 100u);
+    GuardLog("phx: smu clocks avg_gfx=%u/%u avg_fclk=%u/%u mem=%u/%u soc=%u/%u MHz (last/pk)",
+             State->SmuClockStats.LastAvgGfxclkMhz, State->SmuClockStats.PeakAvgGfxclkMhz,
+             State->SmuClockStats.LastAvgFclkMhz, State->SmuClockStats.PeakAvgFclkMhz,
+             State->SmuClockStats.LastMemclkMhz, State->SmuClockStats.PeakMemclkMhz,
+             State->SmuClockStats.LastSocclkMhz, State->SmuClockStats.PeakSocclkMhz);
+    Bc250PhxSmuTraceLog(&State->SmuTrace, State->SmuMetricsSampleCount, GuardLog);
+}
+
 static void PhoenixRecordSmuMetricsSample(_Inout_ PHOENIX_KMD_STATE *State,
-                                          _In_ const NagiPhxSmuMetrics *M)
+                                          _In_ const NagiPhxSmuMetrics *M,
+                                          _In_opt_ const NagiPhxSmuClocks *Clocks,
+                                          char Phase)
 {
     if (State == NULL || M == NULL) {
         return;
     }
+    Bc250PhxSmuTraceRecord(&State->SmuTrace, State->SmuMetricsSampleCount,
+                           (uint32_t)GuardLogMilliseconds(), Phase, M, Clocks);
     State->SmuMetricsSampleCount++;
     State->SmuThrottlerOrMask |= (ULONG)M->throttler_status;
     State->SmuLastThrottlerMask = (ULONG)M->throttler_status;
@@ -2191,13 +2237,17 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
     NagiPhxAdapter *adapter;
     NagiPhxSmuClocks clk;
     NagiPhxSmuMetrics metrics;
+    const NagiPhxSmuClocks *sampled = NULL;
+    char samplePhase;
 
     if (CheckInterval) {
+        samplePhase = 'P';
         if (PhoenixGetPhase(State) != PHOENIX_PHASE_STARTED || !State->LiveWddmActive) {
             return;
         }
     } else {
         PHOENIX_KMD_PHASE phase = PhoenixGetPhase(State);
+        samplePhase = 'S';
         if (phase != PHOENIX_PHASE_STARTED && phase != PHOENIX_PHASE_STOPPING) {
             return;
         }
@@ -2227,11 +2277,12 @@ static void PhoenixKmdSampleSmuClocksRun(_Inout_ PHOENIX_KMD_STATE *State, BOOLE
     RtlZeroMemory(&clk, sizeof(clk));
     if (nagi_phx_smu_read_clocks_fast(adapter, &clk) == NAGI_PHX_OK) {
         PhoenixRecordSmuClockSample(State, &clk, FALSE);
+        sampled = &clk;
     }
     if (State->SmuTableReady) {
         RtlZeroMemory(&metrics, sizeof(metrics));
         if (nagi_phx_smu_read_metrics(adapter, &metrics) == NAGI_PHX_OK) {
-            PhoenixRecordSmuMetricsSample(State, &metrics);
+            PhoenixRecordSmuMetricsSample(State, &metrics, sampled, samplePhase);
         }
     }
     (void)InterlockedExchange64(&State->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
@@ -2736,6 +2787,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     PHOENIX_START_SCRATCH *scratch;
     PHOENIX_KMD_PHASE phase;
     BOOLEAN liveWddm;
+    const NagiPhxSmuClocks *bootClocks = NULL;
     int rc;
     NTSTATUS status;
 
@@ -2900,15 +2952,11 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     {
         int smuClkRc = nagi_phx_smu_read_clocks(state->Adapter, &scratch->SmuClocks);
         if (smuClkRc == NAGI_PHX_OK) {
+            bootClocks = &scratch->SmuClocks;
             PhoenixRecordSmuClockSample(state, &scratch->SmuClocks, TRUE);
             (void)InterlockedExchange64(&state->SmuLastSampleTicks, (LONGLONG)KeQueryInterruptTime());
         }
-        GuardLog("phx: smu clocks gfxclk=%u MHz fclk=%u MHz dpm=0x%llX valid=0x%X rc=%d",
-                 scratch->SmuClocks.gfxclk_mhz,
-                 scratch->SmuClocks.fclk_mhz,
-                 (ULONGLONG)scratch->SmuClocks.dpm_enabled_mask,
-                 scratch->SmuClocks.valid_mask,
-                 smuClkRc);
+        PhoenixLogSmuBootClocks(&scratch->SmuClocks, smuClkRc);
     }
 
     /* Read-only SMU 13.0.4 DPM clocks + initial metrics table telemetry (fail-soft).
@@ -2932,7 +2980,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
 
         metRc = nagi_phx_smu_read_metrics(state->Adapter, &scratch->SmuMetrics);
         if (metRc == NAGI_PHX_OK) {
-            PhoenixRecordSmuMetricsSample(state, &scratch->SmuMetrics);
+            PhoenixRecordSmuMetricsSample(state, &scratch->SmuMetrics, bootClocks, 'B');
         }
         if (dpmRc == NAGI_PHX_OK || metRc == NAGI_PHX_OK) {
             state->SmuTableReady = TRUE;
@@ -3121,33 +3169,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
 
     if (state->Adapter != NULL && state->HwProgrammed) {
         PhoenixKmdSampleSmuClocksThrottled(state, TRUE);
-        GuardLog("phx: smu load telemetry samples=%lu boot=%lu/%lu last=%lu/%lu peak=%lu/%lu min=%lu/%lu MHz (gfx/fclk)",
-                 state->SmuSampleCount,
-                 state->SmuBootGfxclkMhz, state->SmuBootFclkMhz,
-                 state->SmuLastGfxclkMhz, state->SmuLastFclkMhz,
-                 state->SmuPeakGfxclkMhz, state->SmuPeakFclkMhz,
-                 state->SmuMinGfxclkMhz, state->SmuMinFclkMhz);
-        GuardLog("phx: smu metrics n=%lu throt_or=0x%lX last=0x%lX sock_pk=%lu apu_pk=%lu mW",
-                 state->SmuMetricsSampleCount,
-                 state->SmuThrottlerOrMask,
-                 state->SmuLastThrottlerMask,
-                 state->SmuPeakSocketPowerMw,
-                 state->SmuPeakApuPowerMw);
-        GuardLog("phx: smu metrics stapm=%lu/%lu/%lu W gfx_t_pk=%lu.%02lu C infra=%lu/%lu MHz act=%lu.%02lu%%",
-                 state->SmuMinStapmLimitW,
-                 state->SmuLastStapmLimitW,
-                 state->SmuStapmOpnLimitW,
-                 state->SmuPeakGfxTempCentiC / 100u,
-                 state->SmuPeakGfxTempCentiC % 100u,
-                 state->SmuMinInfraGfxMaxMhz,
-                 state->SmuLastInfraGfxMaxMhz,
-                 state->SmuPeakGfxActivityCenti / 100u,
-                 state->SmuPeakGfxActivityCenti % 100u);
-        GuardLog("phx: smu clocks avg_gfx=%u/%u avg_fclk=%u/%u mem=%u/%u soc=%u/%u MHz (last/pk)",
-                 state->SmuClockStats.LastAvgGfxclkMhz, state->SmuClockStats.PeakAvgGfxclkMhz,
-                 state->SmuClockStats.LastAvgFclkMhz, state->SmuClockStats.PeakAvgFclkMhz,
-                 state->SmuClockStats.LastMemclkMhz, state->SmuClockStats.PeakMemclkMhz,
-                 state->SmuClockStats.LastSocclkMhz, state->SmuClockStats.PeakSocclkMhz);
+        PhoenixLogSmuStop(state);
         if (state->SmuWorkload3dActive) {
             (void)nagi_phx_smu_set_workload_3d(state->Adapter, false);
             state->SmuWorkload3dActive = FALSE;

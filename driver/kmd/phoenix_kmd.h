@@ -151,6 +151,7 @@ typedef struct _PHOENIX_KMD_STATE {
     ULONG SmuLastInfraGfxMaxMhz;
     ULONG SmuMinInfraGfxMaxMhz;
     BC250_PHX_SMU_CLOCK_STATS SmuClockStats;
+    BC250_PHX_SMU_TRACE SmuTrace;
     ULONGLONG AdapterId;
     ULONG SmuioSeg1Dw;
     ULONG FlushInvEng;
