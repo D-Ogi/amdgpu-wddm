@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "queue-engine.h"
 #include "present-copy-sync.h"
+#include "queue-request.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>

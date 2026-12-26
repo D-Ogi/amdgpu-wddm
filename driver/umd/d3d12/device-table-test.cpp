@@ -4,7 +4,6 @@
 // No engine, runtime device, Vulkan loader or GPU is opened.
 #include <windows.h>
 #include "device-table.h"
-#include "queue-ddi.h"
 #include "fence-ddi.h"
 #include "ddi-entry.h"
 #include "entry-owner.h"
@@ -26,11 +25,14 @@ engine_ddi::DeviceContext* APIENTRY other_resolve(D3D12DDI_HDEVICE) { ++other_re
 void APIENTRY present(D3D12DDI_HCOMMANDLIST, D3D12DDI_HCOMMANDQUEUE,
     const D3D12DDIARG_PRESENT_0001*, D3D12DDI_PRESENT_0051*, D3D12DDI_PRESENT_CONTEXTS_0051*, D3D12DDI_PRESENT_HWQUEUES_0051*) {}
 
-// Test-only implementations of the 12 shell slots that have no production DDI
-// wrapper yet. They are never invoked, and never linked into the driver.
+// Test-only implementations of every shell slot but the fence slots. The production entries have tests of their own,
+// and they would pull the engine queues in here. They are never invoked, and never linked into the driver.
 D3D12DDI_DEVICE_FUNCS_CORE_0088 shell_entries() {
     D3D12DDI_DEVICE_FUNCS_CORE_0088 t{};
-    native12::install_queue_entries(t);
+    t.pfnCalcPrivateCommandQueueSize = [](D3D12DDI_HDEVICE, const D3D12DDIARG_CREATECOMMANDQUEUE_0050*) -> SIZE_T { return 0; };
+    t.pfnCreateCommandQueue = [](D3D12DDI_HDEVICE, const D3D12DDIARG_CREATECOMMANDQUEUE_0050*,
+        D3D12DDI_HCOMMANDQUEUE, D3D12DDI_HRTCOMMANDQUEUE) -> HRESULT { return E_NOTIMPL; };
+    t.pfnDestroyCommandQueue = [](D3D12DDI_HDEVICE, D3D12DDI_HCOMMANDQUEUE) {};
     native12::install_fence_entries(t);
     t.pfnMakeResident = [](D3D12DDI_HDEVICE, D3D12DDIARG_MAKERESIDENT_0001*) -> HRESULT { return E_NOTIMPL; };
     t.pfnEvict = [](D3D12DDI_HDEVICE, const D3D12DDIARG_EVICT*) -> HRESULT { return E_NOTIMPL; };
@@ -280,7 +282,6 @@ int main() {
     assert(all_nonzero(core));
     std::apply([&](auto... member) { assert(((core.*member == shell.*member) && ...)); },
         native12::table_detail::shell_core_members);
-    assert(core.pfnCalcPrivateCommandQueueSize == native12::queue_size);
     assert(core.pfnCreateFence == native12::fence_create);
     D3D12DDIARG_CREATE_FENCE invalid_fence{};
     assert(core.pfnCalcPrivateFenceSize({}, &invalid_fence) == sizeof(native12::FenceState));

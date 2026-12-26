@@ -1,7 +1,6 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "shell-core-ddi.h"
-#include "queue-ddi.h"
 #include "fence-ddi.h"
 #include <cassert>
 #include <cstdio>
@@ -23,18 +22,21 @@ struct Fixture {
     D3D12DDI_HDEVICE handle() { return {&device}; }
 };
 template<class T> bool equal(const T& a, const T& b) { return !std::memcmp(&a, &b, sizeof(T)); }
+// A slot of another installer, which install_shell_core_entries must leave alone.
+HRESULT APIENTRY other_queue_create(D3D12DDI_HDEVICE, const D3D12DDIARG_CREATECOMMANDQUEUE_0050*,
+    D3D12DDI_HCOMMANDQUEUE, D3D12DDI_HRTCOMMANDQUEUE) { return E_NOTIMPL; }
 } // namespace
 
 int main() {
     D3D12DDI_DEVICE_FUNCS_CORE_0088 table{};
-    native12::install_queue_entries(table);
+    table.pfnCreateCommandQueue = other_queue_create;
     native12::install_fence_entries(table);
     native12::install_shell_core_entries(table);
     assert(table.pfnGetImplicitPhysicalAdapterMask && table.pfnQueryNodeMap &&
         table.pfnCalcPrivateSchedulingGroupSize &&
         table.pfnCreateSchedulingGroup && table.pfnDestroySchedulingGroup &&
         table.pfnSetBackgroundProcessingMode);
-    assert(table.pfnCreateCommandQueue == native12::queue_create);
+    assert(table.pfnCreateCommandQueue == other_queue_create);
     assert(table.pfnCreateFence == native12::fence_create);
     // BD-312 and D91: offer, reclaim and debug allocation info belong to
     // install_native_residency_entries (native-residency-ddi-test.cpp).

@@ -17,6 +17,7 @@
 #include "queue-engine.h"
 #include "present-context.h"
 #include "present-copy-sync.h"
+#include "queue-request.h"
 #include <cassert>
 #include <cstdio>
 #include <cstdlib>

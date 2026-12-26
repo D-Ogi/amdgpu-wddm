@@ -160,14 +160,6 @@ try {
   if($LASTEXITCODE){throw 'Queue request build failed'}
   & .\queue-request-test.exe
   if($LASTEXITCODE){throw 'Queue request tests failed'}
-  & cl.exe @flags "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" /Fe:queue-registry-test.exe "$repo\driver\umd\d3d12\queue-registry-test.cpp"
-  if($LASTEXITCODE){throw 'Queue registry build failed'}
-  & .\queue-registry-test.exe
-  if($LASTEXITCODE){throw 'Queue registry tests failed'}
-  & cl.exe @flags "/I$repo\driver\contract\third_party" "/I$repo\driver\contract\uapi-shim" /Fe:queue-ddi-test.exe "$repo\driver\umd\d3d12\queue-ddi-test.cpp"
-  if($LASTEXITCODE){throw 'Queue DDI build failed'}
-  & .\queue-ddi-test.exe
-  if($LASTEXITCODE){throw 'Queue DDI tests failed'}
   & cl.exe @flags /Fe:fence-ddi-test.exe "$repo\driver\umd\d3d12\fence-ddi-test.cpp"
   if($LASTEXITCODE){throw 'Fence DDI test build failed'}
   & .\fence-ddi-test.exe
@@ -202,10 +194,6 @@ try {
   if($LASTEXITCODE){throw 'Residency test build failed'}
   & .\residency-test.exe
   if($LASTEXITCODE){throw 'Residency tests failed'}
-  & cl.exe @flags /Fe:memory-registry-test.exe "$repo\driver\umd\d3d12\memory-registry-test.cpp"
-  if($LASTEXITCODE){throw 'Memory registry test build failed'}
-  & .\memory-registry-test.exe
-  if($LASTEXITCODE){throw 'Memory registry tests failed'}
   & cl.exe @flags "/external:I$MesaSource\src\util" "/external:I$VulkanInclude" /Fe:adapter-query-scope-test.exe "$repo\driver\umd\d3d12\adapter-query-scope-test.cpp"
   if($LASTEXITCODE){throw 'Adapter query scope test build failed'}
   & .\adapter-query-scope-test.exe

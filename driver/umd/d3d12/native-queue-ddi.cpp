@@ -3,6 +3,7 @@
 #include "native-queue-ddi.h"
 #include "device-engine.h"
 #include "device-state.h"
+#include "queue-request.h"
 #include "fence-ddi.h"
 #include "ddi-trace.h"
 #include <atomic>

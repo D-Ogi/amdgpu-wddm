@@ -1,6 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "hosted-queue.h"
+#include "queue-request.h"
 #include <d3dkmthk.h>
 #include <cassert>
 #include <cstdio>

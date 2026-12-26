@@ -3,6 +3,7 @@
 #include "native-queue-ddi.h"
 #include "fence-ddi.h"
 #include "device-engine.h"
+#include "queue-request.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>

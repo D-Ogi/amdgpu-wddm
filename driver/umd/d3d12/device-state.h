@@ -1,8 +1,6 @@
 /* Copyright (c) 2026 D-Ogi */
 /* SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 */
 #pragma once
-#include "queue-registry.h"
-#include "memory-registry.h"
 #include "extended-features.h"
 #include <atomic>
 #include "adapter-contract.h"
@@ -63,8 +61,6 @@ struct Device {
     D3D12DDI_HRTDEVICE runtime{};
     D3D12DDI_CORELAYER_DEVICECALLBACKS_0062 callbacks{};
     D3DDDI_DEVICECALLBACKS kernel_callbacks{};
-    QueueRegistry queues;
-    MemoryRegistry memory;
     DeviceEngine* engine{};
     // The D3D12DDIARG_CREATEDEVICE_0003 Version the runtime negotiated (build << 16),
     // bounded by the header-selected ladder in adapter.cpp.

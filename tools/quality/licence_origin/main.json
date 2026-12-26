@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5795,
+  "ours": 5789,
   "mixed": 79,
   "foreign": 120
  },
@@ -10311,16 +10311,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "driver/umd/d3d12/memory-registry-test.cpp": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/d3d12/memory-registry.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "driver/umd/d3d12/native-queue-ddi-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10426,16 +10416,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "driver/umd/d3d12/queue-ddi-test.cpp": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/d3d12/queue-ddi.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "driver/umd/d3d12/queue-engine-test.cpp": {
    "state": "tracked",
    "class": "ours",
@@ -10447,16 +10427,6 @@
    "reason": "no sign of content of another author"
   },
   "driver/umd/d3d12/queue-engine.h": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/d3d12/queue-registry-test.cpp": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "driver/umd/d3d12/queue-registry.h": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
