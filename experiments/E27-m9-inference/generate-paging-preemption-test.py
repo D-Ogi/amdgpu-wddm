@@ -101,6 +101,9 @@ if len(sys.argv)>3:
         # The rejected id completed at once, before the packets ahead of it on the node have finished.
         code=sub(code,'        if (wddm->RejectedPending[node] && !wddm->RefusalPending[node] &&\n'
                       '            wddm->ActiveSubmissions[node] == 0 && wddm->CompletionPending[node] == 0 &&\n'
+                      '#if defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD)\n'
+                      '            !phoenixBusy &&\n'
+                      '#endif\n'
                       '            !(node == BC250_WDDM_NODE_COPY ? (wddm->PagingHead != NULL) : WddmRingPendingLocked(wddm, node)))\n',
                  '        if (wddm->RejectedPending[node] && !wddm->RefusalPending[node])\n')
     else: fail('unknown mutation %r' % sys.argv[3])

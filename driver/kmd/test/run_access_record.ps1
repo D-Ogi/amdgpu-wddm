@@ -104,7 +104,7 @@ switch($Mutation) {
     'foreign' {$source=Edit $source ' && device != NULL && AdapterOwnerIs(device->PhysicalDeviceObject)' ''}
     'open'    {$source=Edit $source 'if ((InterlockedCompareExchange(&g_Access.Gate, 0, 0) & GATE_OPEN) == 0) return 0;' ''}
     'prior'   {$source=Edit $source 'g_Access.InventorySaved = FALSE;' '(void)0;'}
-    'keeplog' {$source=Edit $source 'GuardLogKeepRecording();' 'GuardLogKeep();'}
+    'keeplog' {$source=Edit $source "attempt, written);`n        GuardLogKeepRecording();" "attempt, written);`n        GuardLogKeep();"}
     'logapcs' {$rules=Edit $rules ' || KeAreAllApcsDisabled()' ''}
     'clock'   {$source=Edit $source 'ULONGLONG attempt = AccessAttempt();' 'LARGE_INTEGER now; KeQuerySystemTime(&now); ULONGLONG attempt = (ULONGLONG)now.QuadPart;'}
     'answer'  {$source=Edit $source ', status, attempt, written);' ', STATUS_REQUEST_ABORTED, attempt, written);'}
