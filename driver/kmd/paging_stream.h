@@ -9,18 +9,12 @@ typedef int (*PAGING_EMIT)(void*, unsigned*, unsigned, PAGING_U64, PAGING_U64, u
 enum { PagingStreamDone=0, PagingStreamMore=1, PagingStreamAddress=2, PagingStreamInvalid=3 };
 // Independent endpoint resolvers allow the same offset to name different MDLs.
 // Source resolver may be NULL for fill, since fill never reads the source.
+// Byte progress is independent of the bounded DWORD packet buffer. Callers must
+// explicitly encode it when their external resume token has a narrower type.
 int PagingStreamBuildEndpoints64(void* context, PAGING_RESOLVE sourceResolve,
                       PAGING_RESOLVE destinationResolve, PAGING_EMIT emit,
                       int fill, PAGING_U64 src, PAGING_U64 dst, PAGING_U64 total, PAGING_U64 start,
                       unsigned* buffer, unsigned capacity, unsigned* written, PAGING_U64* next);
-// Byte progress is independent of the bounded DWORD packet buffer. Callers must
-// explicitly encode it when their external resume token has a narrower type.
-int PagingStreamBuild64(void* context, PAGING_RESOLVE resolve, PAGING_EMIT emit,
-                      int fill, PAGING_U64 src, PAGING_U64 dst, PAGING_U64 total, PAGING_U64 start,
-                      unsigned* buffer, unsigned capacity, unsigned* written, PAGING_U64* next);
-int PagingStreamBuild(void* context, PAGING_RESOLVE resolve, PAGING_EMIT emit,
-                      int fill, PAGING_U64 src, PAGING_U64 dst, unsigned total, unsigned start,
-                      unsigned* buffer, unsigned capacity, unsigned* written, unsigned* next);
 // Limit the entire accumulated DMA buffer to one live-ring reservation, including
 // the submission fence and final alignment padding. Byte offset is independent of remaining bytes.
 unsigned PagingStreamCapacity(unsigned remaining, unsigned offset, unsigned shadow,

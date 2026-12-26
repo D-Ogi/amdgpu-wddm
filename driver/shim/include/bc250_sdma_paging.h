@@ -10,9 +10,8 @@
  * BuildPagingBuffer's DXGK_OPERATION_VIRTUAL_TRANSFER/VIRTUAL_FILL packet building. Physical (MC)
  * addresses in, SDMA0 packets out - no DXGK type, no VidMmTranslate() and no hSystemContext lookup
  * in reach of this file, which is what makes it host-testable the way bc250_sdma_copy.c already is
- * (driver/shim/test/sdma_copy_packets.c, M95). GfxPagingBuild() (driver/kmd/gfx.c) resolves the
- * operation's virtual addresses with VidMmTranslate() first, then calls one of these two with the
- * result.
+ * (driver/shim/test/sdma_copy_packets.c, M95). The GfxPagingBuild* functions (driver/kmd/gfx.c) resolve
+ * the addresses of the operation first. PagingEmit() there then calls one of these two with the result.
  *
  * Both wrap a throwaway struct amdgpu_ring around the caller's buffer - the same trick
  * sdma_copy_packets.c's ring_init() uses - and call amdgpu_ring_alloc() for the room check before

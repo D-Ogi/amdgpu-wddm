@@ -255,7 +255,7 @@ typedef struct _BC250_GFX {
     // ---- ADR 0008 stage D: node 1, the paging node on SDMA0 ---------------------------------
     BOOLEAN PagingGate;                   // EnablePagingNode, read once at GfxStart
     // GfxEscape's RUN arm has captured PagingRing/PagingDevicePtr. Read with no lock by
-    // GfxPagingBuild (PASSIVE_LEVEL, BuildPagingBuffer - under GfxPagingLock, this field's own
+    // the GfxPagingBuild* functions (PASSIVE_LEVEL, BuildPagingBuffer - under GfxPagingLock, this field's own
     // publish/clear stays under GartLock) and by the DISPATCH_LEVEL trio (GfxSubmitPaging/GfxPagingFenceArrived/
     // GfxPagingSubmitReady), the ih.c DpcAdev shape.
     struct bc250_mem PagingCopyStaging; // private VRAM page, retained across copy submissions
@@ -5058,57 +5058,6 @@ NTSTATUS GfxPagingBuildAperture(BC250_DEVICE* Device, const BC250_PAGING_APERTUR
     } else if (result==BC250_SDMA_PAGING_INSUFFICIENT) status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
 Done:
     ExReleasePushLockShared(&Device->GfxPagingLock);KeLeaveCriticalRegion();
-    return status;
-}
-
-// PASSIVE_LEVEL. Resolve each page independently and emit into this call's
-// dxgkrnl-owned private payload. The caller copies emitted bytes to pDmaBuffer.
-// No global command shadow. The device lock protects pointer lookup and engine use.
-NTSTATUS GfxPagingBuild(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, BOOLEAN Fill, ULONGLONG SrcVa,
-                        ULONGLONG DstVa, ULONGLONG Bytes, ULONG FillPattern, _Inout_ PVOID DmaBuffer,
-                        ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONG StartByte,
-                        _Out_ ULONG* DwordsWritten, _Out_ ULONG* NextByte,
-                        _Out_ BC250_WDDM_PAGING_UNSUPPORTED* Unsupported)
-{
-    BC250_GFX* gfx;
-    BC250_PAGING_STREAM stream;
-    unsigned int budget, written = 0, next = StartByte;
-    u32* payload;
-    int result;
-    NTSTATUS status = STATUS_SUCCESS;
-    *DwordsWritten = 0; *NextByte = StartByte; *Unsupported = BC250PagingSupported;
-    if (DmaBuffer == NULL || Bytes == 0 || Bytes > 0xFFFFFFFFu || StartByte > Bytes)
-        return STATUS_INVALID_PARAMETER;
-    KeEnterCriticalRegion();
-    ExAcquirePushLockShared(&Device->GfxPagingLock);
-    gfx = (BC250_GFX*)Device->Gfx;
-    if (gfx == NULL) { status = STATUS_INVALID_PARAMETER; goto Done; }
-    if (!gfx->PagingReady || gfx->PagingDevicePtr == NULL) { *Unsupported = BC250PagingNotReady; goto Done; }
-    if (RootPhysical == 0) { *Unsupported = BC250PagingNoRoot; goto Done; }
-    if ((DmaBufferOffset & 3u) != 0 || DmaBufferOffset > BC250_GFX_PAGING_BUFFER_BYTES) {
-        status = STATUS_INVALID_PARAMETER; goto Done;
-    }
-    // The 64KiB OS command buffer is larger than the live SDMA reservation. Bound
-    // accumulated packets too, reserving fence and amdgpu_ring_alloc alignment.
-    budget = PagingStreamCapacity(DmaBufferFree,DmaBufferOffset,BC250_GFX_PAGING_BUFFER_BYTES,
-                                  gfx->PagingRing->max_dw,gfx->PagingRing->funcs->align_mask,
-                                  bc250_sdma_fence_size(gfx->PagingRing,AMDGPU_FENCE_FLAG_INT));
-    payload = (u32*)DmaBuffer; // this call's dxgkrnl-owned private payload
-    stream.Device=Device; stream.Gfx=gfx; stream.Root=RootPhysical;
-    stream.CommandOffset=DmaBufferOffset; stream.Payload=payload;
-    stream.Fill=Fill; stream.Pattern=FillPattern;stream.StagingMc=0; stream.Unsupported=BC250PagingSupported;
-    result=PagingStreamBuild(&stream,PagingResolve,PagingEmit,Fill,SrcVa,DstVa,(unsigned)Bytes,
-                            StartByte,payload,budget,&written,&next);
-    if (result==PagingStreamAddress) { *Unsupported=stream.Unsupported; goto Done; }
-    if (result==PagingStreamInvalid) { status=STATUS_INVALID_PARAMETER; goto Done; }
-    // Publish only complete packets. On translation/emit failure no part of this
-    // batch is exposed to dxgkrnl. Earlier submitted batches need fault handling.
-    // Packet bytes already reside in this DMA buffer's private payload.
-    *DwordsWritten=written; *NextByte=next;
-    if (result==PagingStreamMore) status=STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER;
-Done:
-    ExReleasePushLockShared(&Device->GfxPagingLock);
-    KeLeaveCriticalRegion();
     return status;
 }
 

@@ -1660,7 +1660,7 @@ void GfxVmidCounters(_In_ const BC250_DEVICE* Device, _Out_ BC250_GFX_VMID_COUNT
 // narrowly, around their own ring push. VidMmTranslate returns a system physical address; paging_mc.c turns
 // that into the MC address the packet wants (the number M95 ran) before anything is emitted. No VMID is
 // pointed at anything for this path (design note section 2).
-// GfxPagingBuild emits page-wise AMD packets into a caller-owned private payload.
+// GfxPagingBuildPhysical emits page-wise AMD packets into a caller-owned private payload.
 // It returns both command DWORD count and cumulative data-byte progress. A partial
 // prefix may accompany STATUS_GRAPHICS_INSUFFICIENT_DMA_BUFFER.
 // Reasons a TRANSFER_VIRTUAL/FILL_VIRTUAL is not built, for the caller's own counters:
@@ -1758,11 +1758,6 @@ NTSTATUS GfxPagingBuildPhysical(_Inout_ BC250_DEVICE* Device,
     ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONGLONG StartByte,
     _Out_ ULONG* DwordsWritten, _Out_ ULONGLONG* NextByte);
 BOOLEAN GfxPagingMdlAddress(_In_ PMDL Mdl, ULONG FirstPage, ULONGLONG ByteOffset, ULONG Bytes, _Out_ ULONGLONG* Address);
-NTSTATUS GfxPagingBuild(_Inout_ BC250_DEVICE* Device, ULONGLONG RootPhysical, BOOLEAN Fill, ULONGLONG SrcVa,
-                        ULONGLONG DstVa, ULONGLONG Bytes, ULONG FillPattern, _Inout_ PVOID DmaBuffer,
-                        ULONG DmaBufferOffset, ULONG DmaBufferFree, ULONG StartByte,
-                        _Out_ ULONG* DwordsWritten, _Out_ ULONG* NextByte,
-                        _Out_ BC250_WDDM_PAGING_UNSUPPORTED* Unsupported);
 NTSTATUS GfxPagingBuildCopyRange(_Inout_ BC250_DEVICE* Device, ULONGLONG Root,
     _In_ const DXGK_BUILDPAGINGBUFFER_COPY_RANGE* Range, _Inout_ PVOID DmaBuffer,
     ULONG DmaBufferOffset, ULONG DmaBufferFree, _Out_ ULONG* DwordsWritten,
