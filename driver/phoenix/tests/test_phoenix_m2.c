@@ -1494,7 +1494,7 @@ int main(void)
     }
     uint32_t cat_cnt = 0u;
     const NagiPhxServiceDesc *cat = nagi_phx_service_catalog(&cat_cnt);
-    bool cat_invariants_ok = (cat != NULL && cat_cnt == 271u);
+    bool cat_invariants_ok = (cat != NULL && cat_cnt == 321u);
     for (uint32_t i = 0u; cat_invariants_ok && i < cat_cnt; i++) {
         if (!cat[i].name || cat[i].name[0] == '\0' ||
             !cat[i].owner || cat[i].owner[0] == '\0' ||
@@ -1504,7 +1504,7 @@ int main(void)
             cat_invariants_ok = false;
         }
     }
-    EXPECT(cat_invariants_ok, "SERVICE_CATALOG_EXACT_271_AND_ALL_INVARIANTS");
+    EXPECT(cat_invariants_ok, "SERVICE_CATALOG_EXACT_321_AND_ALL_INVARIANTS");
     nagi_phx_adapter_destroy(a);
     a = NULL;
 

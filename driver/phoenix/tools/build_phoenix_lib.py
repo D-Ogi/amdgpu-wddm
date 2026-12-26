@@ -43,6 +43,8 @@ PHOENIX_BLOCKS = [
     "amdgpu/athub_v3_0.c",
     "amdgpu/lsdma_v6_0.c",
     "amdgpu/smuio_v13_0_6.c",
+    "amdgpu/vcn_v4_0.c",
+    "amdgpu/amdgpu_vcn.c",
     "pm/swsmu/smu13/smu_v13_0_4_ppt.c",
     "pm/swsmu/smu13/smu_v13_0.c",
     "pm/swsmu/smu_cmn.c",
@@ -69,6 +71,7 @@ SVC_CLANG_SOURCES = [
     "svc/nagi_phx_svc_ring_irq.c",
     "svc/nagi_phx_svc_fw_psp.c",
     "svc/nagi_phx_svc_gfx_mes_sdma.c",
+    "svc/nagi_phx_svc_vcn.c",
     "svc/nagi_phx_svc_config.c",
     "svc/nagi_phx_svc_traps.c",
     "svc/nagi_phx_svc_dmub.c",
@@ -109,6 +112,9 @@ APPROVED_AMD_WRITABLE_GLOBALS = {
     "dmub_srv_dcn32_regs",
     "dmub_srv_dcn35_regs",
     "dmub_srv_dcn42_regs",
+    # Read-only upstream VCN 4.0 RAS/sysfs descriptors lacking `const`.
+    "vcn_v4_0_ras",
+    "dev_attr_vcn_reset_mask",
 }
 
 # Approved svc globals: Linux non-const extern module params (constant after start) + lock-free per-thread scope table.
@@ -117,6 +123,7 @@ APPROVED_SVC_WRITABLE_GLOBALS = {
     "amdgpu_agp", "amdgpu_async_gfx_ring", "amdgpu_dpm", "amdgpu_emu_mode",
     "amdgpu_pp_feature_mask", "amdgpu_reset_method", "amdgpu_smu_pptable_id",
     "amdgpu_user_queue", "amdgpu_vm_fault_stop", "amdgpu_mes_log_enable",
+    "amdgpu_vcnfw_log", "amdgpu_ras_in_intr",
 }
 
 KEEP_UNPREFIXED = {
@@ -747,6 +754,12 @@ def main() -> int:
         "sdma_v6_0_ring_init_cond_exec",
         "ih_v6_0_get_wptr",
         "ih_v6_0_set_rptr",
+        "vcn_v2_0_enc_ring_emit_fence",
+        "vcn_v2_0_enc_ring_emit_ib",
+        "vcn_v2_0_enc_ring_emit_reg_wait",
+        "vcn_v2_0_enc_ring_emit_vm_flush",
+        "vcn_v2_0_enc_ring_emit_wreg",
+        "vcn_v2_0_enc_ring_insert_end",
     }
     dispatch_roots = dispatch_catalog_syms | {
         "nagi_phx_irq_drain_dpc",
@@ -771,6 +784,8 @@ def main() -> int:
         "gfx_v11_0_rlc_gc_fed_irq",
         "smu_v13_0_set_irq_state",
         "smu_v13_0_irq_process",
+        "vcn_v4_0_process_interrupt",
+        "vcn_v4_0_set_ras_interrupt_state",
     }
     scope_syms = {
         "g_phx_thread_scopes", "g_phx_tid_fn",

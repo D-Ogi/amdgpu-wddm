@@ -439,7 +439,9 @@ if ($PhoenixPackage) {
     $phxPin = Get-Content (Join-Path $repo 'tools\firmware\phoenix.json') -Raw | ConvertFrom-Json
     if ($phxPin.commit -cne $fwSource.commit) { throw 'Phoenix firmware pin and release pin differ' }
     if (@($phxPin.files).Count -ne 11) { throw 'Phoenix baseline firmware pin must contain 11 binaries' }
-    foreach ($f in @($phxPin.files)) {
+    $phxFwList = @($phxPin.files)
+    if ($phxPin.optional_vcn_files) { $phxFwList += @($phxPin.optional_vcn_files) }
+    foreach ($f in $phxFwList) {
         $srcFw = Join-Path $FirmwareDir $f.name
         if (-not [IO.File]::Exists($srcFw) -or (Get-Item -LiteralPath $srcFw).Length -ne $f.size -or
             (Get-FileHash -LiteralPath $srcFw -Algorithm SHA256).Hash -ine $f.sha256) {

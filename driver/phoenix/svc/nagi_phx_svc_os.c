@@ -138,7 +138,30 @@ void kfree(const void *ptr)
     owner->ops.free_mem(owner->ops.ctx, hdr);
 }
 
+void *kvmalloc(size_t size, gfp_t flags)
+{
+    (void)flags;
+    return phx_alloc_impl(size, "kvmalloc");
+}
+
+void kvfree(const void *ptr)
+{
+    kfree(ptr);
+}
+
 /* ---- IO memory copy/fill (<= DIRQL, no wait) ---- */
+void memset_io(volatile void *s, int c, size_t count)
+{
+    volatile u8 *dst = (volatile u8 *)s;
+    u8 val = (u8)c;
+    if (!dst) {
+        return;
+    }
+    for (size_t i = 0u; i < count; i++) {
+        dst[i] = val;
+    }
+}
+
 void memset32(u32 *s, u32 v, size_t count)
 {
     if (!s) {
@@ -177,6 +200,43 @@ void memcpy_toio(volatile void *to, const void *from, size_t count)
 int atomic_read(const atomic_t *v)
 {
     return v ? __atomic_load_n(&v->counter, __ATOMIC_ACQUIRE) : 0;
+}
+
+void atomic_set(atomic_t *v, int i)
+{
+    if (v) {
+        __atomic_store_n(&v->counter, i, __ATOMIC_RELEASE);
+    }
+}
+
+void atomic_inc(atomic_t *v)
+{
+    if (v) {
+        (void)__atomic_add_fetch(&v->counter, 1, __ATOMIC_ACQ_REL);
+    }
+}
+
+void atomic_dec(atomic_t *v)
+{
+    if (v) {
+        (void)__atomic_sub_fetch(&v->counter, 1, __ATOMIC_ACQ_REL);
+    }
+}
+
+int atomic_dec_and_test(atomic_t *v)
+{
+    if (!v) {
+        return 0;
+    }
+    return (__atomic_sub_fetch(&v->counter, 1, __ATOMIC_ACQ_REL) == 0) ? 1 : 0;
+}
+
+int atomic_fetch_inc(atomic_t *v)
+{
+    if (!v) {
+        return 0;
+    }
+    return __atomic_fetch_add(&v->counter, 1, __ATOMIC_ACQ_REL);
 }
 
 s64 atomic64_read(const atomic64_t *v)
@@ -331,6 +391,13 @@ void mutex_init(struct mutex *lock)
 {
     if (lock) {
         memset(lock, 0, sizeof(*lock));
+    }
+}
+
+void mutex_destroy(struct mutex *lock)
+{
+    if (lock) {
+        __atomic_store_n((uintptr_t *)&lock->w[0], 0u, __ATOMIC_RELEASE);
     }
 }
 

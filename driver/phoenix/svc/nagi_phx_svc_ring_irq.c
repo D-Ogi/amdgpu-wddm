@@ -7,9 +7,12 @@
 #include "nagi_phx_internal.h"
 #include "soc15_ih_clientid.h"
 #include "ivsrcid/gfx/irqsrcs_gfx_11_0_0.h"
+#include "ivsrcid/vcn/irqsrcs_vcn_4_0.h"
 
 _Static_assert(NAGI_PHX_IH_CLIENTID_GFX == SOC21_IH_CLIENTID_GFX,
                "Public IH GFX client ID must match Linux v7.3 SOC21_IH_CLIENTID_GFX");
+_Static_assert(NAGI_PHX_IH_CLIENTID_VCN == SOC15_IH_CLIENTID_VCN,
+               "Public IH VCN client ID must match Linux v7.3 SOC15_IH_CLIENTID_VCN");
 _Static_assert(NAGI_PHX_IH_CLIENTID_VMC == SOC21_IH_CLIENTID_VMC,
                "Public IH VMC client ID must match Linux v7.3 SOC21_IH_CLIENTID_VMC");
 _Static_assert(NAGI_PHX_IH_CLIENTID_GRBM_CP == SOC21_IH_CLIENTID_GRBM_CP,
@@ -20,6 +23,8 @@ _Static_assert(NAGI_PHX_IRQSRC_SDMA_TRAP == GFX_11_0_0__SRCID__SDMA_TRAP,
                "Public SDMA_TRAP src ID must match Linux v7.3 GFX_11_0_0__SRCID__SDMA_TRAP");
 _Static_assert(NAGI_PHX_IRQSRC_SDMA_FENCE == GFX_11_0_0__SRCID__SDMA_FENCE,
                "Public SDMA_FENCE src ID must match Linux v7.3 GFX_11_0_0__SRCID__SDMA_FENCE");
+_Static_assert(NAGI_PHX_IRQSRC_VCN_UNIFIED == VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE,
+               "Public VCN_UNIFIED src ID must match Linux v7.3 VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE");
 _Static_assert(NAGI_PHX_IRQSRC_CP_EOP == GFX_11_0_0__SRCID__CP_EOP_INTERRUPT,
                "Public CP_EOP src ID must match Linux v7.3 GFX_11_0_0__SRCID__CP_EOP_INTERRUPT");
 _Static_assert(NAGI_PHX_IRQSRC_CP_BAD_OP == GFX_11_0_0__SRCID__CP_BAD_OPCODE_ERROR,
@@ -368,8 +373,12 @@ int amdgpu_ring_alloc(struct amdgpu_ring *ring, unsigned ndw)
     if (ndw > max_allowed || (uint64_t)ndw > ring_dw) {
         return -ENOMEM;
     }
-    /* Check consumer rptr ring space so we never overwrite unconsumed ring packets. */
-    if (ring->funcs && ring->funcs->get_rptr && ring_dw > 0ULL) {
+    /* Check consumer rptr ring space so we never overwrite unconsumed ring packets.
+     * For VCN unified ring, get_rptr() reads BAR5 regUVD_RB_RPTR: never issue VCN MMIO while
+     * VCN is power-gated (begin_use() powers VCN up right after allocation). */
+    if (ring->funcs && ring->funcs->get_rptr && ring_dw > 0ULL &&
+        !(ring->funcs->type == AMDGPU_RING_TYPE_VCN_ENC && ring->adev &&
+          nagi_phx_from_adev(ring->adev) && !nagi_phx_from_adev(ring->adev)->vcn_powered_up)) {
         NagiPhxAdapter *a = ring->adev ? nagi_phx_from_adev(ring->adev) : NULL;
         uint64_t hw_rptr = ring->funcs->get_rptr(ring);
         uint64_t drained = (a && ring->idx < AMDGPU_MAX_RINGS)
@@ -488,6 +497,32 @@ void amdgpu_ring_generic_pad_ib(struct amdgpu_ring *ring, struct amdgpu_ib *ib)
     while (ib->length_dw & ring->funcs->align_mask) {
         ib->ptr[ib->length_dw++] = ring->funcs->nop;
     }
+}
+
+void amdgpu_ring_emit_reg_write_reg_wait_helper(struct amdgpu_ring *ring,
+                                                uint32_t reg0, uint32_t val0,
+                                                uint32_t reg1, uint32_t val1)
+{
+    if (!ring || !ring->funcs) {
+        return;
+    }
+    if (ring->funcs->emit_wreg) {
+        ring->funcs->emit_wreg(ring, reg0, val0);
+    }
+    if (ring->funcs->emit_reg_wait) {
+        ring->funcs->emit_reg_wait(ring, reg1, val1, 0xFFFFFFFFu);
+    }
+}
+
+unsigned amdgpu_fence_count_emitted(struct amdgpu_ring *ring)
+{
+    uint32_t hw_seq, pub_seq;
+    if (!ring || !ring->fence_drv.initialized || !ring->fence_drv.cpu_addr) {
+        return 0u;
+    }
+    hw_seq = __atomic_load_n(ring->fence_drv.cpu_addr, __ATOMIC_ACQUIRE);
+    pub_seq = __atomic_load_n(&ring->fence_drv.sync_seq, __ATOMIC_ACQUIRE);
+    return (unsigned)(pub_seq - hw_seq);
 }
 
 int amdgpu_ring_test_helper(struct amdgpu_ring *ring)
@@ -767,6 +802,41 @@ int nagi_phx_confirm_gpu_halt(NagiPhxAdapter *adapter)
     return NAGI_PHX_OK;
 }
 
+void nagi_phx_reclaim_signaled_ib_slots(NagiPhxAdapter *a)
+{
+    bool halt_ok;
+    if (!a || a->magic != NAGI_PHX_ADAPTER_MAGIC) {
+        return;
+    }
+    halt_ok = __atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE);
+    for (uint32_t i = 0u; i < NAGI_PHX_MAX_IB_SLOTS; i++) {
+        NagiPhxDmaBo dma_copy;
+        bool do_free = false;
+        uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+        NagiPhxIbSlot *s = &a->ib_slots[i];
+        if (s->allocated && s->caller_refs == 0u) {
+            bool sig = __atomic_load_n(&s->signaled, __ATOMIC_ACQUIRE);
+            uint32_t eref = __atomic_load_n(&s->engine_refs, __ATOMIC_ACQUIRE);
+            if ((eref == 0u && sig) || halt_ok) {
+                dma_copy = s->dma;
+                if (s->quarantined && a->quarantined_resources > 0u) {
+                    a->quarantined_resources--;
+                }
+                if (a->live_resources > 0u) {
+                    a->live_resources--;
+                }
+                a->completed_releases++;
+                memset(s, 0, sizeof(*s));
+                do_free = true;
+            }
+        }
+        a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+        if (do_free && a->ops.free_dma_bo) {
+            a->ops.free_dma_bo(a->ops.ctx, &dma_copy);
+        }
+    }
+}
+
 int amdgpu_ib_get(struct amdgpu_device *adev, struct amdgpu_vm *vm,
                   unsigned size, enum amdgpu_ib_pool_type pool_type,
                   struct amdgpu_ib *ib)
@@ -787,6 +857,7 @@ int amdgpu_ib_get(struct amdgpu_device *adev, struct amdgpu_vm *vm,
     if (nagi_phx_require_irql(a, "amdgpu_ib_get", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return NAGI_PHX_ERR_IRQL;
     }
+    nagi_phx_reclaim_signaled_ib_slots(a);
     if (!a->ops.alloc_dma_bo) {
         return nagi_phx_record_trap(a, "amdgpu_ib_get", NAGI_PHX_ERR_NOTSUPP);
     }
@@ -855,13 +926,13 @@ int amdgpu_ib_get(struct amdgpu_device *adev, struct amdgpu_vm *vm,
 void amdgpu_ib_free(struct amdgpu_ib *ib, struct dma_fence *f)
 {
     NagiPhxIbSlot *slot;
+    NagiPhxFenceSlot *fslot = NULL;
     NagiPhxAdapter *a;
     NagiPhxDmaBo dma_copy;
     struct amdgpu_bo *ring_bo_to_quarantine = NULL;
     bool do_free = false;
     uint64_t tok;
 
-    (void)f;
     if (!ib) {
         return;
     }
@@ -876,6 +947,12 @@ void amdgpu_ib_free(struct amdgpu_ib *ib, struct dma_fence *f)
     if (nagi_phx_require_irql(a, "amdgpu_ib_free", NAGI_PHX_IRQL_PASSIVE) != NAGI_PHX_OK) {
         return;
     }
+    if (f) {
+        fslot = fence_slot_from_fence(f);
+        if (fslot && fslot->owner != a) {
+            fslot = NULL;
+        }
+    }
     tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
     if (slot->allocated) {
         if (slot->caller_refs > 0u) {
@@ -885,7 +962,11 @@ void amdgpu_ib_free(struct amdgpu_ib *ib, struct dma_fence *f)
             bool sig = __atomic_load_n(&slot->signaled, __ATOMIC_ACQUIRE);
             uint32_t eref = __atomic_load_n(&slot->engine_refs, __ATOMIC_ACQUIRE);
             bool halt = __atomic_load_n(&a->gpu_halt_confirmed, __ATOMIC_ACQUIRE);
-            if ((eref == 0u && (sig || slot->ring == NULL)) || halt) {
+            bool live_fence = (fslot != NULL && fslot->allocated && !fslot->timed_out);
+            bool fence_done = (fslot != NULL && fslot->allocated &&
+                               __atomic_load_n(&fslot->signaled, __ATOMIC_ACQUIRE));
+
+            if (halt || (eref == 0u && (sig || (slot->ring == NULL && (!f || fence_done))))) {
                 dma_copy = slot->dma;
                 if (slot->quarantined && a->quarantined_resources > 0u) {
                     a->quarantined_resources--;
@@ -896,9 +977,28 @@ void amdgpu_ib_free(struct amdgpu_ib *ib, struct dma_fence *f)
                 a->completed_releases++;
                 memset(slot, 0, sizeof(*slot));
                 do_free = true;
+            } else if (live_fence && !fence_done) {
+                /* Deferred-on-live-fence cleanup (e.g. amdgpu_vcn_dec_sw_send_msg /
+                 * amdgpu_job_submit_direct): keep BO pinned until fence f signals (zero DMA UAF),
+                 * attaching payload IBs to fslot so amdgpu_fence_process signals them too. */
+                int32_t sidx = (int32_t)(slot - &a->ib_slots[0]);
+                bool already_attached = false;
+                for (uint32_t k = 0u; k < fslot->ib_slot_count && k < NAGI_PHX_MAX_IBS_PER_SUBMIT; k++) {
+                    if (fslot->ib_slot_idx[k] == sidx) {
+                        already_attached = true;
+                        break;
+                    }
+                }
+                if (!already_attached && fslot->ib_slot_count < NAGI_PHX_MAX_IBS_PER_SUBMIT) {
+                    fslot->ib_slot_idx[fslot->ib_slot_count++] = sidx;
+                    slot->ring = fslot->ring;
+                    slot->fence_seq = fslot->seq;
+                    __atomic_store_n(&slot->signaled, false, __ATOMIC_RELEASE);
+                    __atomic_add_fetch(&slot->engine_refs, 1u, __ATOMIC_ACQ_REL);
+                }
             } else {
-                /* Unhalted and unsignaled: quarantine IB BO, ALL active WB slots, ring BO, and any
-                 * associated caller-less (f == NULL) fence slot; zero free_dma_bo, forbid same-boot rebind! */
+                /* Unhalted and unsignaled (or timed-out fence): quarantine IB BO, ALL active WB slots,
+                 * ring BO, and any associated caller-less fence slot; forbid same-boot rebind! */
                 if (!slot->quarantined) {
                     slot->quarantined = true;
                     a->quarantined_resources++;
@@ -926,6 +1026,7 @@ void amdgpu_ib_free(struct amdgpu_ib *ib, struct dma_fence *f)
     if (do_free && a->ops.free_dma_bo) {
         a->ops.free_dma_bo(a->ops.ctx, &dma_copy);
     }
+    nagi_phx_reclaim_signaled_ib_slots(a);
     nagi_phx_sync_journal_quarantine(a);
 }
 
@@ -942,6 +1043,9 @@ static struct mutex *ring_producer_mutex(NagiPhxAdapter *a, const struct amdgpu_
     }
     if (ring == &a->adev.sdma.instance[0].ring) {
         return &a->queue_submit_mutex[NAGI_PHX_QUEUE_SDMA];
+    }
+    if (ring == &a->adev.vcn.inst[0].ring_enc[0]) {
+        return &a->queue_submit_mutex[NAGI_PHX_QUEUE_VCN];
     }
     if (ring == &a->adev.gfx.kiq[0].ring) {
         return &a->kiq_producer_mutex;
@@ -1074,6 +1178,10 @@ int amdgpu_ib_schedule(struct amdgpu_ring *ring, unsigned num_ibs,
         ring->funcs->emit_ib(ring, job, &ibs[k], 0u);
     }
     ring->funcs->emit_fence(ring, ring->fence_drv.gpu_addr, (u64)seq, AMDGPU_FENCE_FLAG_INT);
+    /* Linux v7.3 amdgpu_ib.c:309: VCN unified ring requires VCN_ENC_CMD_END before commit. */
+    if (ring->funcs->insert_end) {
+        ring->funcs->insert_end(ring);
+    }
 
     /* check traps BEFORE amdgpu_ring_commit()! ring->fence_drv.sync_seq has NOT been
      * mutated yet, so pre-commit abort causes ZERO 1->2->1 sequence flicker to public readers! */
@@ -1314,6 +1422,31 @@ signed long amdgpu_fence_wait_polling(struct amdgpu_ring *ring, uint32_t wait_se
     return 0;
 }
 
+struct dma_fence *dma_fence_get(struct dma_fence *fence)
+{
+    NagiPhxFenceSlot *slot = fence_slot_from_fence(fence);
+    NagiPhxAdapter *a;
+    uint64_t tok;
+
+    if (!slot) {
+        return fence;
+    }
+    a = slot->owner;
+    tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+    if (slot->allocated) {
+        slot->caller_refs++;
+        slot->fence.refcount.refcount.c++;
+    }
+    a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
+    return fence;
+}
+
+long dma_fence_wait(struct dma_fence *fence, bool intr)
+{
+    long rc = dma_fence_wait_timeout(fence, intr, 10000L);
+    return (rc > 0L) ? 0L : ((rc == 0L) ? -ETIMEDOUT : rc);
+}
+
 void dma_fence_put(struct dma_fence *fence)
 {
     NagiPhxFenceSlot *slot = fence_slot_from_fence(fence);
@@ -1349,6 +1482,9 @@ void dma_fence_put(struct dma_fence *fence)
                     (void)__atomic_sub_fetch(&a->active_fence_slots, 1u, __ATOMIC_ACQ_REL);
                 }
                 memset(slot, 0, sizeof(*slot));
+            } else if (!slot->timed_out && slot->ring == &a->adev.vcn.inst[0].ring_enc[0]) {
+                /* Fire-and-forget VCN create_msg fence (caller waits on subsequent destroy_msg
+                 * fence in ring order): amdgpu_fence_process reclaims caller_refs == 0 on completion. */
             } else {
                 /* Unhalted timeout: quarantine fence slot, ALL active WB slots, and ring BO! */
                 if (!slot->quarantined) {
@@ -1367,6 +1503,7 @@ void dma_fence_put(struct dma_fence *fence)
     if (ring_bo_to_quarantine) {
         nagi_phx_quarantine_tracked_bo(a, ring_bo_to_quarantine);
     }
+    nagi_phx_reclaim_signaled_ib_slots(a);
     nagi_phx_sync_journal_quarantine(a);
 }
 
@@ -1438,7 +1575,23 @@ long dma_fence_wait_timeout(struct dma_fence *fence, bool intr, long timeout)
 
     (void)amdgpu_fence_process(slot->ring);
     if (__atomic_load_n(&slot->signaled, __ATOMIC_ACQUIRE)) {
+        nagi_phx_reclaim_signaled_ib_slots(a);
         return 1L;
+    }
+    {
+        uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->pool_lock, true);
+        slot->timed_out = true;
+        for (uint32_t j = 0u; j < slot->ib_slot_count && j < NAGI_PHX_MAX_IBS_PER_SUBMIT; j++) {
+            int32_t idx = slot->ib_slot_idx[j];
+            if (idx >= 0 && idx < (int32_t)NAGI_PHX_MAX_IB_SLOTS) {
+                NagiPhxIbSlot *ibs = &a->ib_slots[idx];
+                if (ibs->allocated && ibs->caller_refs == 0u && !ibs->quarantined) {
+                    ibs->quarantined = true;
+                    a->quarantined_resources++;
+                }
+            }
+        }
+        a->ops.lock_release(a->ops.ctx, &a->pool_lock, tok, true);
     }
     return 0L; /* Timed out; NEVER fabricate completion! */
 }
@@ -2172,6 +2325,7 @@ static struct amdgpu_ring *select_queue_ring(struct amdgpu_device *adev, uint32_
     case NAGI_PHX_QUEUE_GFX:     return &adev->gfx.gfx_ring[0];
     case NAGI_PHX_QUEUE_COMPUTE: return &adev->gfx.compute_ring[0];
     case NAGI_PHX_QUEUE_SDMA:    return &adev->sdma.instance[0].ring;
+    case NAGI_PHX_QUEUE_VCN:     return &adev->vcn.inst[0].ring_enc[0];
     default:                     return NULL;
     }
 }
@@ -2340,6 +2494,9 @@ int nagi_phx_queue_submit_ibs_ex(NagiPhxAdapter *adapter,
          * publish sync_seq atomically ONLY at commit so public readers NEVER see uncommitted 1->2->1! */
         seq = (prev_seq == UINT32_MAX) ? 1u : (prev_seq + 1u);
         ring->funcs->emit_fence(ring, ring->fence_drv.gpu_addr, (u64)seq, AMDGPU_FENCE_FLAG_INT);
+        if (ring->funcs->insert_end) {
+            ring->funcs->insert_end(ring);
+        }
         if (__atomic_load_n(&adapter->trap_count, __ATOMIC_ACQUIRE) != before_traps ||
             __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
             amdgpu_ring_undo(ring);
@@ -2686,6 +2843,27 @@ int nagi_phx_irq_drain_dpc(NagiPhxAdapter *adapter,
                 (void)__atomic_add_fetch(&adapter->vm_fault_total, 1u, __ATOMIC_ACQ_REL);
                 nagi_phx_log(adapter, 3u, "IH6 DPC: MMHUB VMC VM fault (unregistered)");
             }
+        } else if (entry.client_id == SOC15_IH_CLIENTID_VCN &&
+                   entry.src_id == VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE) {
+            struct amdgpu_ring *vring = &adapter->adev.vcn.inst[0].ring_enc[0];
+            st.vcn_unified_count++;
+            if (vring->fence_drv.cpu_addr && vring->idx < AMDGPU_MAX_RINGS) {
+                NagiPhxRingIrqState *ri = &adapter->ring_irq[vring->idx];
+                uint32_t hw_seq = __atomic_load_n(vring->fence_drv.cpu_addr, __ATOMIC_ACQUIRE);
+                uint32_t cur_epoch = __atomic_load_n(&ri->irq_epoch, __ATOMIC_ACQUIRE);
+                __atomic_store_n(&ri->last_irq_seq, hw_seq, __ATOMIC_RELEASE);
+                __atomic_store_n(&ri->last_irq_ts, entry.timestamp, __ATOMIC_RELEASE);
+                __atomic_store_n(&ri->has_last_irq_ts, true, __ATOMIC_RELEASE);
+                __atomic_store_n(&ri->last_matched_epoch, cur_epoch, __ATOMIC_RELEASE);
+                (void)__atomic_add_fetch(&ri->irq_count, 1u, __ATOMIC_ACQ_REL);
+                __atomic_store_n(&adapter->in_irq_dispatch_ring, vring->idx + 1u, __ATOMIC_RELEASE);
+            }
+            if (src && src->funcs && src->funcs->process) {
+                (void)src->funcs->process(&adapter->adev, src, &entry);
+            } else if (vring->fence_drv.cpu_addr) {
+                (void)amdgpu_fence_process(vring);
+            }
+            __atomic_store_n(&adapter->in_irq_dispatch_ring, 0u, __ATOMIC_RELEASE);
         } else if (entry.client_id == SOC21_IH_CLIENTID_DF &&
                    entry.src_id == NAGI_PHX_IRQSRC_VM_FAULT) {
             st.df_fault_count++;

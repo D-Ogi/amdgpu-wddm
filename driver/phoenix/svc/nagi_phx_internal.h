@@ -27,6 +27,8 @@
 #include "athub_v3_0.h"
 #include "lsdma_v6_0.h"
 #include "smuio_v13_0_6.h"
+#include "vcn_v4_0.h"
+#include "vcn_v2_0.h"
 #include "amdgpu_smu.h"
 
 #define NAGI_PHX_ADAPTER_MAGIC 0x4E504858u /* "NPHX" */
@@ -109,6 +111,7 @@ typedef struct NagiPhxFenceSlot {
     bool                   quarantined;
     bool                   signaled;
     bool                   signaled_by_irq;
+    bool                   timed_out;
     uint32_t               caller_refs;
     uint32_t               engine_refs;
     uint32_t               seq;
@@ -247,7 +250,7 @@ struct NagiPhxAdapter {
     /* M5 off-stack PSP command buffer, MQD prop scratch, PSP load trace, ring drained WPTR, & fault counters. */
     struct psp_gfx_cmd_resp psp_cmd_buf;
     struct amdgpu_mqd_prop  mqd_prop_scratch;
-    struct amdgpu_job       submit_job[3];
+    struct amdgpu_job       submit_job[4];
     struct mutex            mqd_prop_mutex;
     struct mutex            kiq_producer_mutex;
     struct mutex            queue_submit_mutex[4];
@@ -261,6 +264,8 @@ struct NagiPhxAdapter {
     bool                    compute_eop_irq_enabled;
     bool                    vm_fault_irq_enabled;
     bool                    sdma_trap_irq_enabled;
+    bool                    vcn_powered_up;
+    bool                    vcn_hw_started;
     bool                    mode2_reset_halted_gc;
     bool                    mes_cap_legacy_map;
     bool                    mes_cap_hw_rsrc_1;
@@ -268,6 +273,8 @@ struct NagiPhxAdapter {
     bool                    mes_cap_suspend_resume;
     uint32_t                chip_family;
     uint32_t                external_rev_id;
+    int32_t                 vcn_enc_ib_rc;
+    int32_t                 vcn_dec_ib_rc;
     uint32_t                mes_doorbell_reserved_bytes;
     uint32_t                quarantined_bos;
     uint64_t                ring_committed_wptr[AMDGPU_MAX_RINGS];
@@ -493,9 +500,13 @@ bool nagi_phx_range_conflicts_reserved(const NagiPhxInventory *inv, uint64_t sta
 
 /* Internal M4/M5 resource, PSP, and MES helpers. */
 void nagi_phx_release_ib_fence_pools(NagiPhxAdapter *a, bool respect_quarantine);
+void nagi_phx_reclaim_signaled_ib_slots(NagiPhxAdapter *a);
 void nagi_phx_quarantine_tracked_bo(NagiPhxAdapter *a, struct amdgpu_bo *bo);
 void nagi_phx_quarantine_mes_dma(NagiPhxAdapter *a);
 void nagi_phx_quarantine_gfx_dma(NagiPhxAdapter *a);
+void nagi_phx_quarantine_vcn_dma(NagiPhxAdapter *a);
+int  nagi_phx_vcn_power_up_smu(NagiPhxAdapter *a, int inst);
+int  nagi_phx_vcn_power_down_smu(NagiPhxAdapter *a, int inst);
 void nagi_phx_release_quarantined_tracked_bos(NagiPhxAdapter *a);
 void nagi_phx_sync_journal_quarantine(NagiPhxAdapter *a);
 void nagi_phx_vm_fault_work_handler(struct work_struct *w);

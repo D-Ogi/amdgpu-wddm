@@ -556,7 +556,7 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
                         return 0;
                     }
                 }
-            } else if (row->hw_id == NAGI_PHX_HWID_VCN) {
+            } else if (row->hw_id == NAGI_PHX_HWID_VCN && !Inv->enable_vcn) {
                 uint8_t s;
 
                 for (s = 0u; s < row->base_count && s < NAGI_PHX_MAX_BASES; s++) {
@@ -564,7 +564,7 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
                     if (bv != 0u &&
                         ((uint64_t)bv * 4ULL) < Bar5Len &&
                         DwordOff >= bv &&
-                        (DwordOff - bv) < 0x600u)
+                        (DwordOff - bv) < 0x800u)
                     {
                         return 0;
                     }
@@ -598,7 +598,9 @@ Bc250PhxHostAllowBar5Offset(const NagiPhxInventory *Inv,
             if (((uint64_t)baseDw * 4ULL) >= Bar5Len) {
                 continue;
             }
-            spanDw = Bc250PhxHostBar5SegmentSpan(row->hw_id, s, IsWrite);
+            spanDw = (row->hw_id == NAGI_PHX_HWID_VCN && Inv->enable_vcn)
+                         ? 0x800u
+                         : Bc250PhxHostBar5SegmentSpan(row->hw_id, s, IsWrite);
             if (spanDw != 0u && DwordOff >= baseDw && (DwordOff - baseDw) < spanDw) {
                 return 1;
             }

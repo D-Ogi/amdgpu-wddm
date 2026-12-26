@@ -45,6 +45,8 @@ PHOENIX_BLOCK_SOURCES = [
     "drivers/gpu/drm/amd/amdgpu/athub_v3_0.c",
     "drivers/gpu/drm/amd/amdgpu/lsdma_v6_0.c",
     "drivers/gpu/drm/amd/amdgpu/smuio_v13_0_6.c",
+    "drivers/gpu/drm/amd/amdgpu/vcn_v4_0.c",
+    "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.c",
     "drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0_4_ppt.c",
     "drivers/gpu/drm/amd/pm/swsmu/smu13/smu_v13_0.c",
     "drivers/gpu/drm/amd/pm/swsmu/smu_cmn.c",

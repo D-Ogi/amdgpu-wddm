@@ -78,7 +78,22 @@
 #define REG_NBIO_PCIE_TX_POWER_CTRL_1   0x420187u /* NBIO base 5 -> PCIe indirect (nbio_7_7_0_offset.h) */
 #define REG_NBIO_PCIE_MST_CTRL_3        0x4201C6u /* NBIO base 5 -> PCIe indirect */
 
+/* VCN 4.0.2 relative register offsets (VCN base 1, vcn_4_0_0_offset.h). */
+#define REG_VCN_UVD_PGFSM_CONFIG        0x0000u /* VCN base 1 */
+#define REG_VCN_UVD_PGFSM_STATUS        0x0001u /* VCN base 1 */
+#define REG_VCN_UVD_POWER_STATUS        0x0002u /* VCN base 1 */
+#define REG_VCN_UVD_RB_RPTR             0x00ACu /* VCN base 1 */
+#define REG_VCN_UVD_RB_WPTR             0x00ADu /* VCN base 1 */
+#define REG_VCN_UVD_RB_BASE_LO          0x00EAu /* VCN base 1 */
+#define REG_VCN_UVD_RB_BASE_HI          0x00EBu /* VCN base 1 */
+#define REG_VCN_UVD_RB_SIZE             0x00ECu /* VCN base 1 */
+#define REG_VCN_UVD_STATUS              0x0143u /* VCN base 1 */
+#define REG_VCN_UVD_VCPU_CNTL           0x0196u /* VCN base 1 */
+#define REG_VCN_UVD_LMI_STATUS          0x02B1u /* VCN base 1 */
+
 /* SMU 13.0.4 PPSMC message IDs. */
+#define PPSMC_MSG_POWER_DOWN_VCN        0x06u
+#define PPSMC_MSG_POWER_UP_VCN          0x07u
 #define PPSMC_MSG_PREPARE_MP1_UNLOAD    0x0Cu
 #define PPSMC_MSG_SET_DRIVER_DRAM_HI    0x0Du
 #define PPSMC_MSG_SET_DRIVER_DRAM_LO    0x0Eu
@@ -112,6 +127,7 @@
 #define PSP_FW_CP_MEC                   4u
 #define PSP_FW_CP_MEC_ME1               5u  /* CP_MEC1_JT (skipped on RLC autoload) */
 #define PSP_FW_RLC_G                    8u
+#define PSP_FW_VCN                      13u
 #define PSP_FW_CP_MES                   33u
 #define PSP_FW_MES_STACK                34u
 #define PSP_FW_SDMA_TH0                 71u
@@ -148,6 +164,7 @@
 #define DB_MES_RING1                    (0x00Cu << 1)
 #define DB_GFX_RING0                    (0x08Bu << 1)
 #define DB_SDMA_ENGINE0                 (0x100u << 1)
+#define DB_VCN_RING0                    ((0x188u << 1) + 2u) /* 0x312 */
 
 /* PM4 Packet3 opcodes. */
 #define PM4_CONTEXT_CONTROL             0x28u
@@ -206,6 +223,8 @@ typedef struct M5Host {
     uint32_t  nbio_base5;
     uint32_t  mp0_base0;
     uint32_t  mp1_base1;
+    uint32_t  vcn_base0;
+    uint32_t  vcn_base1;
 
     /* Resource counters (must hit 0 leaks on teardown). */
     uint32_t  alloc_count;
@@ -290,6 +309,33 @@ typedef struct M5Host {
     uint32_t  mes_fw_ver_override;
     uint32_t  psp_fw_size_mec;
     bool      psp_saw_mec1_jt;
+    bool      psp_saw_vcn_fw;
+    bool      psp_zero_vcn_tmr;
+    bool      missing_vcn_fw;
+    uint32_t  vcn_mmio_accesses;
+    uint32_t  vcn_mmio_before_powerup;
+    uint32_t  vcn_powerup_count;
+    uint32_t  vcn_powerdown_count;
+    bool      vcn_powered_in_mock;
+    bool      vcn_saw_powerdown_before_stop;
+    bool      vcn_saw_powerdown_after_smu_unload;
+    bool      vcn_saw_powerdown_after_psp_destroy;
+    bool      vcn_saw_stop_pgfsm_write;
+    bool      vcn_saw_hotswap_log;
+    bool      vcn_saw_ib_test_pass_log;
+    bool      vcn_pgfsm_stop_timeout;
+    bool      vcn_ring_test_timeout;
+    bool      vcn_ib_test_timeout;
+    uint32_t  vcn_doorbell32_writes;
+    uint32_t  vcn_last_doorbell_wptr;
+    uint32_t  vcn_rb_base_lo;
+    uint32_t  vcn_rb_base_hi;
+    uint32_t  vcn_rb_size_dw;
+    uint64_t  vcn_ring_mc;
+    uint32_t  vcn_ring_rptr_dw;
+    bool      vcn_saw_cmd_end_on_ring;
+    bool      smu_saw_prepare_unload;
+    bool      psp_saw_destroy_tmr;
 
     /* SDMA0 regSDMA0_CNTL trap IRQ, ring buffer base & RPTR writeback telemetry. */
     uint32_t  sdma_cntl_writes;
@@ -586,11 +632,20 @@ static void m5_process_psp_ring(M5Host *h, uint32_t wptr_dw)
                     h->psp_fw_size_mec = fw_sz;
                 } else if (fw_type == PSP_FW_CP_MEC_ME1) {
                     h->psp_saw_mec1_jt = true;
+                } else if (fw_type == PSP_FW_VCN) {
+                    h->psp_saw_vcn_fw = true;
+                    if (!h->psp_zero_vcn_tmr) {
+                        wr32_le(cmd_cpu + 864u + 8u, 0x12340000u);  /* resp.fw_addr_lo */
+                        wr32_le(cmd_cpu + 864u + 12u, 0x000000F4u); /* resp.fw_addr_hi */
+                    }
                 }
             } else if (cmd_id == PSP_CMD_AUTOLOAD_RLC && h->psp_fail_autoload) {
                 status = 0x100u;
-            } else if (cmd_id == PSP_CMD_DESTROY_TMR && h->psp_fail_destroy_tmr) {
-                status = 0x200u;
+            } else if (cmd_id == PSP_CMD_DESTROY_TMR) {
+                h->psp_saw_destroy_tmr = true;
+                if (h->psp_fail_destroy_tmr) {
+                    status = 0x200u;
+                }
             }
             wr32_le(cmd_cpu + 864u + 0u, status); /* resp.status */
         }
@@ -709,8 +764,7 @@ static void m5_run_pending_works(M5Host *h)
 static bool m5_schedule_work(void *ctx, void (*fn)(void *), void *arg, uint32_t delay_ms)
 {
     M5Host *h = (M5Host *)ctx;
-    (void)delay_ms;
-    if (h && (h->defer_works || h->irql > NAGI_PHX_IRQL_PASSIVE)) {
+    if (h && (h->defer_works || delay_ms > 0u || h->irql > NAGI_PHX_IRQL_PASSIVE)) {
         for (uint32_t i = 0u; i < 16u; i++) {
             if (!h->works[i].pending) {
                 h->works[i].pending = true;
@@ -871,10 +925,10 @@ static bool m5_check_legion_bar5_allowlist(const NagiPhxInventory *inv, uint32_t
                     dword_off >= row->bases[3] && (dword_off - row->bases[3]) < 0x1000u) {
                     return false;
                 }
-            } else if (row->hw_id == NAGI_PHX_HWID_VCN) {
+            } else if (row->hw_id == NAGI_PHX_HWID_VCN && !inv->enable_vcn) {
                 for (uint8_t s = 0u; s < row->base_count && s < NAGI_PHX_MAX_BASES; s++) {
                     if (row->bases[s] != 0u && dword_off >= row->bases[s] &&
-                        (dword_off - row->bases[s]) < 0x600u) {
+                        (dword_off - row->bases[s]) < 0x800u) {
                         return false;
                     }
                 }
@@ -911,7 +965,7 @@ static bool m5_check_legion_bar5_allowlist(const NagiPhxInventory *inv, uint32_t
             case NAGI_PHX_HWID_GC:
             case NAGI_PHX_HWID_SDMA0:  span = (s == 0u) ? 0x2200u : ((s == 1u) ? 0x6000u : 0x1000u); break;
             case NAGI_PHX_HWID_DMU:    span = is_write ? 0u : 0x2000u; break;
-            case NAGI_PHX_HWID_VCN:    span = is_write ? 0u : 0x600u; break;
+            case NAGI_PHX_HWID_VCN:    span = inv->enable_vcn ? 0x800u : (is_write ? 0u : 0x600u); break;
             default:                   span = 0u; break;
             }
             if (span != 0u && dword_off >= b && (dword_off - b) < span) {
@@ -1025,6 +1079,13 @@ static bool is_gc_mmio_reg(const M5Host *h, uint32_t off)
     return false;
 }
 
+static bool is_vcn_mmio_reg(const M5Host *h, uint32_t off)
+{
+    if (h->vcn_base0 != 0u && off >= h->vcn_base0 && off < (h->vcn_base0 + 0x800u)) return true;
+    if (h->vcn_base1 != 0u && off >= h->vcn_base1 && off < (h->vcn_base1 + 0x800u)) return true;
+    return false;
+}
+
 static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
 {
     M5Host *h = (M5Host *)ctx;
@@ -1039,6 +1100,12 @@ static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
     }
     if (is_gc_mmio_reg(h, dword_off)) {
         h->gc_mmio_accesses++;
+    }
+    if (is_vcn_mmio_reg(h, dword_off)) {
+        h->vcn_mmio_accesses++;
+        if (h->vcn_powerup_count == 0u || !h->vcn_powered_in_mock) {
+            h->vcn_mmio_before_powerup++;
+        }
     }
     if (dword_off == (h->gc_base1 + REG_GC_RLC_SPM_MC_CNTL)) {
         h->spm_mc_cntl_accesses++;
@@ -1105,6 +1172,10 @@ static uint32_t m5_rreg32(void *ctx, uint32_t dword_off, uint32_t acc_flags)
         dword_off == (h->gc_base1 + REG_GC_CP_MES_GP3_LO)) {
         val = h->mes_fw_ver_override ? h->mes_fw_ver_override : 0x00000093u;
     }
+    /* VCN 4.0.2 LMI status clean bits (all read/write/UMC clean flags set when idle). */
+    if (h->vcn_base1 != 0u && dword_off == (h->vcn_base1 + REG_VCN_UVD_LMI_STATUS)) {
+        val = 0xFFFFFFFFu;
+    }
     return val;
 }
 
@@ -1139,6 +1210,12 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
     }
     if (is_gc_mmio_reg(h, dword_off)) {
         h->gc_mmio_accesses++;
+    }
+    if (is_vcn_mmio_reg(h, dword_off)) {
+        h->vcn_mmio_accesses++;
+        if (h->vcn_powerup_count == 0u || !h->vcn_powered_in_mock) {
+            h->vcn_mmio_before_powerup++;
+        }
     }
     if (dword_off == (h->gc_base1 + REG_GC_RLC_SPM_MC_CNTL)) {
         h->spm_mc_cntl_accesses++;
@@ -1212,6 +1289,34 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
         h->sdma_rptr_addr_hi = val;
         h->sdma_rptr_mc = (uint64_t)h->sdma_rptr_addr_lo | ((uint64_t)h->sdma_rptr_addr_hi << 32);
     }
+    /* VCN 4.0.2 PGFSM power-gating handshake, VCPU start -> IDLE, and unified ring base tracking. */
+    if (h->vcn_base1 != 0u) {
+        if (dword_off == (h->vcn_base1 + REG_VCN_UVD_PGFSM_CONFIG)) {
+            uint32_t target_status = (val & 0xAAAAAAAAu) & 0x3F3FFFFFu;
+            if ((val & 0x3u) == 2u) {
+                h->vcn_saw_stop_pgfsm_write = true;
+                if (!h->vcn_pgfsm_stop_timeout) {
+                    h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = target_status;
+                }
+            } else {
+                h->regs[h->vcn_base1 + REG_VCN_UVD_PGFSM_STATUS] = target_status;
+            }
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_VCPU_CNTL)) {
+            if ((val & 0x200u) != 0u) { /* CLK_EN set -> VCPU booted & idle */
+                h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0x2u; /* UVD_STATUS__IDLE */
+            }
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_RB_BASE_LO)) {
+            h->vcn_rb_base_lo = val;
+            h->vcn_ring_mc = (uint64_t)h->vcn_rb_base_lo | ((uint64_t)h->vcn_rb_base_hi << 32);
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_RB_BASE_HI)) {
+            h->vcn_rb_base_hi = val;
+            h->vcn_ring_mc = (uint64_t)h->vcn_rb_base_lo | ((uint64_t)h->vcn_rb_base_hi << 32);
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_RB_SIZE)) {
+            h->vcn_rb_size_dw = val;
+        } else if (dword_off == (h->vcn_base1 + REG_VCN_UVD_RB_RPTR)) {
+            h->vcn_ring_rptr_dw = val;
+        }
+    }
     /* PSP KM ring base + wptr handling. */
     if (dword_off == (h->mp0_base0 + REG_MP0_C2PMSG_69)) {
         h->psp_ring_mc = (h->psp_ring_mc & 0xFFFFFFFF00000000ULL) | (uint64_t)val;
@@ -1232,7 +1337,25 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
         if (h->smu_reject_msg != 0u && val == h->smu_reject_msg) {
             h->regs[h->mp1_base1 + REG_MP1_C2PMSG_90] = 0xFEu; /* SMU_RESP_Failed */
         } else {
-            if (val == PPSMC_MSG_GET_GFXCLK_FREQ) {
+            if (val == PPSMC_MSG_POWER_UP_VCN) {
+                h->vcn_powerup_count++;
+                h->vcn_powered_in_mock = true;
+                h->vcn_saw_stop_pgfsm_write = false;
+            } else if (val == PPSMC_MSG_POWER_DOWN_VCN) {
+                h->vcn_powerdown_count++;
+                h->vcn_powered_in_mock = false;
+                if (!h->vcn_saw_stop_pgfsm_write) {
+                    h->vcn_saw_powerdown_before_stop = true;
+                }
+                if (h->smu_saw_prepare_unload) {
+                    h->vcn_saw_powerdown_after_smu_unload = true;
+                }
+                if (h->psp_saw_destroy_tmr) {
+                    h->vcn_saw_powerdown_after_psp_destroy = true;
+                }
+            } else if (val == PPSMC_MSG_PREPARE_MP1_UNLOAD) {
+                h->smu_saw_prepare_unload = true;
+            } else if (val == PPSMC_MSG_GET_GFXCLK_FREQ) {
                 h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] = h->smu_mock_gfxclk_mhz;
             } else if (val == PPSMC_MSG_GET_FCLK_FREQ) {
                 h->regs[h->mp1_base1 + REG_MP1_C2PMSG_82] = h->smu_mock_fclk_mhz;
@@ -1422,9 +1545,64 @@ static void m5_pciep_wreg32(void *ctx, uint32_t reg_addr, uint32_t val)
 
 static void m5_wdoorbell32(void *ctx, uint32_t index, uint32_t val)
 {
-    (void)ctx;
-    (void)index;
-    (void)val;
+    M5Host *h = (M5Host *)ctx;
+    if (!h) {
+        return;
+    }
+    if (index == DB_VCN_RING0) {
+        h->vcn_doorbell32_writes++;
+        h->vcn_last_doorbell_wptr = val;
+        if (!h->vcn_ring_test_timeout && h->vcn_ring_mc != 0ULL) {
+            uint8_t *ring_cpu = NULL;
+            uint32_t ring_dw = 0u;
+            for (uint32_t i = 0u; i < M5_MAX_DMA_TRACK; i++) {
+                if (h->dmas[i].active && h->dmas[i].mc_addr == h->vcn_ring_mc && h->dmas[i].size >= 256u) {
+                    ring_cpu = h->dmas[i].cpu_va;
+                    ring_dw = (h->vcn_rb_size_dw > 0u && ((uint64_t)h->vcn_rb_size_dw * 4ULL) <= h->dmas[i].size)
+                                  ? h->vcn_rb_size_dw
+                                  : (uint32_t)(h->dmas[i].size / 4u);
+                    break;
+                }
+            }
+            if (ring_cpu && ring_dw > 0u && (ring_dw & (ring_dw - 1u)) == 0u) {
+                uint32_t mask = ring_dw - 1u;
+                uint32_t cur = h->vcn_ring_rptr_dw & mask;
+                uint32_t target = val & mask;
+                uint32_t guard = 0u;
+                while (cur != target && guard < ring_dw) {
+                    uint32_t cmd = rd32_le(ring_cpu + (size_t)cur * 4u);
+                    if (cmd == 0x1u) { /* VCN_ENC_CMD_END */
+                        h->vcn_saw_cmd_end_on_ring = true;
+                        cur = (cur + 1u) & mask;
+                    } else if (cmd == 0x2u) { /* VCN_ENC_CMD_IB (5 dw) */
+                        cur = (cur + 5u) & mask;
+                    } else if (cmd == 0x3u) { /* VCN_ENC_CMD_FENCE (4 dw) */
+                        uint32_t f_lo = rd32_le(ring_cpu + (size_t)((cur + 1u) & mask) * 4u);
+                        uint32_t f_hi = rd32_le(ring_cpu + (size_t)((cur + 2u) & mask) * 4u);
+                        uint32_t f_seq = rd32_le(ring_cpu + (size_t)((cur + 3u) & mask) * 4u);
+                        if (!h->vcn_ib_test_timeout) {
+                            uint8_t *f_cpu = dma_mc_to_cpu(h, (uint64_t)f_lo | ((uint64_t)f_hi << 32), 4u);
+                            if (f_cpu) {
+                                wr32_le(f_cpu, f_seq);
+                            }
+                        }
+                        cur = (cur + 4u) & mask;
+                    } else if (cmd == 0xBu) { /* VCN_ENC_CMD_REG_WRITE (3 dw) */
+                        cur = (cur + 3u) & mask;
+                    } else if (cmd == 0xCu) { /* VCN_ENC_CMD_REG_WAIT (4 dw) */
+                        cur = (cur + 4u) & mask;
+                    } else { /* NO_OP (0x0), TRAP (0x4), or padding */
+                        cur = (cur + 1u) & mask;
+                    }
+                    guard++;
+                }
+                h->vcn_ring_rptr_dw = val;
+            }
+        }
+        if (!h->vcn_ring_test_timeout && h->vcn_base1 != 0u) {
+            h->regs[h->vcn_base1 + REG_VCN_UVD_RB_RPTR] = val;
+        }
+    }
 }
 
 static void m5_wdoorbell64(void *ctx, uint32_t index, uint64_t val)
@@ -1556,6 +1734,10 @@ static void m5_log_msg(void *ctx, uint32_t level, const char *msg)
             h->saw_overlong_dpm_log = true;
         }
         snprintf(h->last_dpm_dpp_log, sizeof(h->last_dpm_dpp_log), "%s", msg);
+    } else if (strncmp(msg, "vcn: hotswap dirty", 18u) == 0) {
+        h->vcn_saw_hotswap_log = true;
+    } else if (strcmp(msg, "vcn: ib test enc_rc=0 dec_rc=0") == 0) {
+        h->vcn_saw_ib_test_pass_log = true;
     } else if (strstr(msg, "pwr_vdd=12345") != NULL &&
                strstr(msg, "pwr_soc=4321") != NULL &&
                strstr(msg, "vclk=600") != NULL &&
@@ -1714,6 +1896,19 @@ static int m5_load_firmware(void *ctx, const char *name, const uint8_t **out_dat
         wr32_le(img + 52u, 1280u);       /* mes_ucode_data_offset_bytes */
         /* Version dword at sizeof(union amdgpu_firmware_header) (256) + 24*4 = 352. */
         wr32_le(img + 256u + 24u * 4u, 0x00000093u);
+    } else if (strcmp(name, "vcn_4_0_2.bin") == 0) {
+        if (h->missing_vcn_fw) return NAGI_PHX_ERR_NODEV;
+        sz = 4096u;
+        img = (uint8_t *)calloc(1u, sz);
+        if (!img) return NAGI_PHX_ERR_NOMEM;
+        /* common_firmware_header (32 B) + 1024 B VCN 4.0.2 payload at offset 256 */
+        wr32_le(img + 0u, (uint32_t)sz);
+        wr32_le(img + 4u, 32u);
+        wr16_le(img + 8u, 1u);
+        wr16_le(img + 10u, 0u);
+        wr32_le(img + 16u, 0x0111900Au); /* VCN 4.0.2 fw_version */
+        wr32_le(img + 20u, 1024u);       /* ucode_size_bytes */
+        wr32_le(img + 24u, 256u);        /* ucode_array_offset_bytes */
     } else {
         return NAGI_PHX_ERR_NODEV;
     }
@@ -1767,7 +1962,7 @@ static void make_m5_inventory(NagiPhxInventory *inv, uint32_t base_delta)
     uint32_t dmu_b[5]    = { 0x00004000u + base_delta, 0x00005000u + base_delta, 0x00006000u + base_delta,
                              0x00007000u + base_delta, 0x00008000u + base_delta };
     uint32_t oss_b[2]    = { 0x000010A0u + base_delta, 0x000020A0u + base_delta };
-    uint32_t dummy_b[2]  = { 0x00001000u + base_delta, 0x00002000u + base_delta };
+    uint32_t vcn_b[2]    = { 0x00018000u + base_delta, 0x00018800u + base_delta };
 
     memset(inv, 0, sizeof(*inv));
     inv->vendor_id = NAGI_PHX_PCI_VENDOR_AMD;
@@ -1785,7 +1980,7 @@ static void make_m5_inventory(NagiPhxInventory *inv, uint32_t base_delta)
     add_ip_row(inv, NAGI_PHX_HWID_MP0,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp0_b);
     add_ip_row(inv, NAGI_PHX_HWID_MP1,    NAGI_PHX_IP_VER(13, 0, 4), 6u, mp1_b);
     add_ip_row(inv, NAGI_PHX_HWID_DMU,    NAGI_PHX_IP_VER(3, 1, 4),  5u, dmu_b);
-    add_ip_row(inv, NAGI_PHX_HWID_VCN,    NAGI_PHX_IP_VER(4, 0, 2),  2u, dummy_b);
+    add_ip_row(inv, NAGI_PHX_HWID_VCN,    NAGI_PHX_IP_VER(4, 0, 2),  2u, vcn_b);
 
     inv->bar0_fb_start = 0x0000000100000000ULL;
     inv->bar0_fb_len = 0x100000000ULL;
@@ -1840,6 +2035,8 @@ static void init_m5_host(M5Host *h, NagiPhxHostOps *ops, uint32_t id, uint32_t b
     h->nbio_base5  = 0x00028000u + base_delta;
     h->mp0_base0   = 0x00015400u + base_delta; /* MP0 base 1 (mp_13_0_4_offset.h BASE_IDX=1) */
     h->mp1_base1   = 0x00016400u + base_delta;
+    h->vcn_base0   = 0x00018000u + base_delta;
+    h->vcn_base1   = 0x00018800u + base_delta;
 
     h->dma_next_mc = 0x000000F401000000ULL + ((uint64_t)id << 32);
     h->dma_next_pa = 0x0000000720000000ULL + ((uint64_t)id << 28);
@@ -1949,7 +2146,7 @@ static void test_m5_full_bringup_and_runtime(void)
     EXPECT(rc == NAGI_PHX_OK && a != NULL, "M5_FULL_CREATE");
 
     /* Part A: IP block table & Vega10+ full-page doorbell geometry before start (M1: 0x800 = 2048 dwords). */
-    EXPECT(nagi_phx_check_m5_runtime(a, "check_ip_block_mes", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 8u,
+    EXPECT(nagi_phx_check_m5_runtime(a, "check_ip_block_mes", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 9u,
            "M5_IP_BLOCK_MES_AND_KIQ_FLAG");
     EXPECT(nagi_phx_check_m5_runtime(a, "check_doorbell_geom", 0u, 0u, &out_val) == NAGI_PHX_OK && out_val == 0x800u,
            "M5_VEGA10_FULL_PAGE_MES_DOORBELL_2048_DW");
@@ -1975,8 +2172,8 @@ static void test_m5_full_bringup_and_runtime(void)
     EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M5_FULL_ORDER_START_OK");
 
     EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
-           j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
-           j.acquired_mask == ((1u << NAGI_PHX_STEP_COUNT) - 1u) &&
+           j.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN &&
+           j.acquired_mask == ((1u << NAGI_PHX_STEP_VCN) - 1u) &&
            j.failed_step == -1,
            "M5_B_ALL_11_STEPS_ACQUIRED_IN_ORDER");
     EXPECT(h->saw_pcie_mst_ctrl3_write, "M5_NBIO_INIT_REGISTERS_WROTE_MST_CTRL3");
@@ -3224,7 +3421,7 @@ static void test_m5_real_legion_go_512k_bar5_nbio_smn(void)
     rc = nagi_phx_order_start(a);
     EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M5_LEGION512K_ORDER_START_ZERO_TRAPS");
     EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
-           j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+           j.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN &&
            j.failed_step == -1,
            "M5_LEGION512K_ALL_11_STEPS_ACQUIRED");
 
@@ -3305,7 +3502,7 @@ static void test_m5_m4_live_silicon_regressions(void)
         rc = nagi_phx_order_start(a);
         EXPECT(rc == NAGI_PHX_OK && h->trap_calls == 0u, "M4_REG_F32_ORDER_START_OK");
         EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
-               j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+               j.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN &&
                j.failed_step == -1,
                "M4_REG_F32_ALL_11_STEPS_ACQUIRED");
 
@@ -4074,7 +4271,7 @@ static void test_m5r7_silicon_fixes(void)
         mes_before_restart = ht->mes_log_count;
         EXPECT(nagi_phx_order_start(at) == NAGI_PHX_OK && ht->trap_calls == 0u &&
                nagi_phx_get_journal(at, &jt) == NAGI_PHX_OK &&
-               jt.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+               jt.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN &&
                jt.failed_step == -1 && !jt.same_boot_rebind_forbidden,
                "M5R7_TDR_SECOND_START_OK");
 
@@ -5238,8 +5435,8 @@ static void test_m5_phoenix_cg_pg_parity(void)
                "CGPG_GFXOFF_REFCOUNT_1_INVARIANT_NO_PREMATURE_ALLOW");
 
         EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
-               j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
-               j.acquired_mask == ((1u << NAGI_PHX_STEP_COUNT) - 1u) &&
+               j.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN &&
+               j.acquired_mask == ((1u << NAGI_PHX_STEP_VCN) - 1u) &&
                j.last_substage_step == (int32_t)NAGI_PHX_STEP_SDMA &&
                j.last_substage_mask == 0x1Fu,
                "CGPG_JOURNAL_ALL_5_SUBSTAGES_ACQUIRED");
@@ -5605,6 +5802,283 @@ static void test_m5_phoenix_dpm_table_boot_logs(void)
     free(h);
 }
 
+/*
+ * P013 Milestone V1a: Non-DPG VCN 4.0.2 KMD Bring-Up Verification Suite.
+ * Covers:
+ *  1. Default-off (enable_vcn=false): ZERO VCN MMIO, ZERO PowerUpVcn/PowerDownVcn, ZERO PSP FW13.
+ *  2. Full V1a start + stop: PSP GFX_FW_TYPE_VCN=13 + non-zero tmr_mc_addr, PowerUpVcn(0x07) strictly
+ *     before first VCN MMIO, NBIO doorbell 0x312 + VCN_ENC_CMD_END on ring, MMHUB0 VM inv eng,
+ *     encode & decode IB self-tests passing (enc_rc=0 dec_rc=0), IH 0x10/0x77 decode,
+ *     and safe vcn_v4_0_stop() -> PowerDownVcn(0x06) strictly before PrepareMp1ForUnload & DESTROY_TMR.
+ *  3. Stock AMD hot-swap dirty state (UVD_STATUS != 0 and UVD_PG_MODE armed): quiesce runs before hw_init.
+ *  4. PGFSM stop failure: PowerDownVcn(0x06) is NOT sent, VCN DMA BOs quarantined, rebind forbidden.
+ *  5. PowerUpVcn(0x07) rejection: ZERO VCN BAR5 MMIO touched, clean reverse unwind.
+ *  6. S0ix Modern Standby & S4 Hibernate stop VCN cleanly before AllowGfxOff / Mode 2 / PrepareMp1ForUnload.
+ */
+static void test_m5_phoenix_vcn_v1a(void)
+{
+    /* 1. Default-off regression guard: enable_vcn=false => ZERO VCN MMIO / SMU / PSP FW13. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+
+        init_m5_host(h, &ops, 250u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = false;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_OFF_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_OFF_START_OK");
+        EXPECT(h->vcn_mmio_accesses == 0u &&
+               h->vcn_powerup_count == 0u &&
+               h->vcn_powerdown_count == 0u &&
+               !h->psp_saw_vcn_fw &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.acquire_count == (uint32_t)NAGI_PHX_STEP_VCN,
+               "VCN_OFF_ZERO_MMIO_SMU_PSP");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->vcn_mmio_accesses == 0u &&
+               h->vcn_powerdown_count == 0u,
+               "VCN_OFF_STOP_ZERO_VCN");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_OFF_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 2. Full Non-DPG VCN 4.0.2 start, IB self-tests, IH 0x10/0x77, and ordered teardown. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+        NagiPhxGfxConfig cfg;
+        NagiPhxIrqDrainStats dstats;
+        uint32_t vstate = 0u, tmr_lo = 0u, tmr_hi = 0u, pg_fl = 0u;
+        uint32_t packed_vcn_iv = (uint32_t)NAGI_PHX_IH_CLIENTID_VCN |
+                                 ((uint32_t)NAGI_PHX_IRQSRC_VCN_UNIFIED << 8);
+
+        init_m5_host(h, &ops, 251u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->strict_legion_allowlist = true;
+        h->strict_inv = &inv;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_V1A_CREATE");
+        h->self_adapter = a;
+
+        /* Confirm AMD_PG_SUPPORT_VCN (1<<14) set, AMD_PG_SUPPORT_VCN_DPG (1<<15) strictly NOT set! */
+        EXPECT(nagi_phx_check_m5_runtime(a, "get_cg_pg_flags", 2u, 0u, &pg_fl) == NAGI_PHX_OK &&
+               (pg_fl & (1u << 14)) != 0u &&
+               (pg_fl & (1u << 15)) == 0u,
+               "VCN_V1A_NON_DPG_PG_FLAGS");
+
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->strict_bar5_denials == 0u &&
+               h->strict_smn_denials == 0u,
+               "VCN_V1A_START_OK_STRICT_ALLOWLIST");
+
+        EXPECT(nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.acquire_count == (uint32_t)NAGI_PHX_STEP_COUNT &&
+               j.acquired_mask == ((1u << NAGI_PHX_STEP_COUNT) - 1u) &&
+               j.failed_step == -1,
+               "VCN_V1A_ALL_12_STEPS_ACQUIRED");
+
+        EXPECT(h->psp_saw_vcn_fw &&
+               nagi_phx_check_m5_runtime(a, "get_vcn_state", 0u, 0u, &tmr_lo) == NAGI_PHX_OK &&
+               nagi_phx_check_m5_runtime(a, "get_vcn_state", 1u, 0u, &tmr_hi) == NAGI_PHX_OK &&
+               tmr_lo == 0x12340000u && tmr_hi == 0x000000F4u,
+               "VCN_V1A_PSP_FW13_AND_TMR_ADDR_CAPTURED");
+
+        EXPECT(nagi_phx_gfx_get_config(a, &cfg) == NAGI_PHX_OK &&
+               cfg.vcn_fw_version == 0x0111900Au,
+               "VCN_V1A_FW_VERSION_EXPORTED");
+
+        EXPECT(h->vcn_powerup_count >= 1u &&
+               h->vcn_mmio_accesses > 0u &&
+               h->vcn_mmio_before_powerup == 0u,
+               "VCN_V1A_POWERUP_STRICTLY_BEFORE_MMIO");
+
+        {
+            uint32_t db_idx = 0u, vm_hub = 0u;
+            EXPECT(h->vcn_doorbell32_writes >= 3u &&
+                   h->vcn_saw_cmd_end_on_ring &&
+                   h->vcn_saw_ib_test_pass_log &&
+                   !h->saw_overlong_log &&
+                   nagi_phx_check_m5_runtime(a, "get_vcn_state", 2u, 0u, &db_idx) == NAGI_PHX_OK &&
+                   db_idx == DB_VCN_RING0 &&
+                   nagi_phx_check_m5_runtime(a, "get_vcn_state", 5u, 0u, &vstate) == NAGI_PHX_OK &&
+                   vstate == 1u &&
+                   nagi_phx_check_m5_runtime(a, "get_vcn_state", 7u, 0u, &vm_hub) == NAGI_PHX_OK &&
+                   vm_hub == 8u, /* AMDGPU_MMHUB0(0) == 8 */
+                   "VCN_V1A_DB312_CMD_END_AND_ENC_DEC_IB_PASS");
+        }
+
+        /* Inject VCN unified IH vector (client 0x10, src 119 = 0x77) and verify DPC dispatch. */
+        EXPECT(nagi_phx_check_m5_runtime(a, "inject_ih_iv_full", packed_vcn_iv, 0u, NULL) == NAGI_PHX_OK,
+               "VCN_V1A_INJECT_IH_0x10_0x77");
+        h->irql = NAGI_PHX_IRQL_DISPATCH;
+        memset(&dstats, 0, sizeof(dstats));
+        EXPECT(nagi_phx_irq_drain_dpc(a, 16u, &dstats) == NAGI_PHX_OK &&
+               dstats.vcn_unified_count == 1u &&
+               h->trap_calls == 0u,
+               "VCN_V1A_IH_0x10_0x77_DECODED_AT_DISPATCH");
+        h->irql = NAGI_PHX_IRQL_PASSIVE;
+
+        /* Clean stop: vcn_v4_0_stop() -> PowerDownVcn(0x06) strictly BEFORE SMU unload & PSP destroy. */
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->trap_calls == 0u, "VCN_V1A_STOP_OK");
+        EXPECT(h->vcn_powerdown_count == 1u &&
+               !h->vcn_powered_in_mock &&
+               !h->vcn_saw_powerdown_before_stop &&
+               !h->vcn_saw_powerdown_after_smu_unload &&
+               !h->vcn_saw_powerdown_after_psp_destroy &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.unwind_order[0] == (uint32_t)NAGI_PHX_STEP_VCN &&
+               !j.same_boot_rebind_forbidden,
+               "VCN_V1A_STOP_BEFORE_0x06_SMU_AND_PSP");
+
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_V1A_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 3. Stock AMD hot-swap dirty state (UVD_STATUS != 0 and UVD_PG_MODE armed) -> clean quiesce. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+
+        init_m5_host(h, &ops, 252u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        /* Simulate dirty Stock AMD VCN registers left powered/armed on hot-swap! */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_STATUS] = 0x2u;       /* UVD_STATUS__IDLE (non-zero) */
+        h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] = 0x5u; /* UVD_PG_MODE (0x4) | UVD_POWER_STATUS (0x1) */
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_HOTSWAP_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               h->vcn_saw_hotswap_log &&
+               h->vcn_powerup_count >= 2u &&
+               h->vcn_powerdown_count == 1u &&
+               h->vcn_mmio_before_powerup == 0u &&
+               !h->vcn_saw_powerdown_before_stop &&
+               (h->regs[h->vcn_base1 + REG_VCN_UVD_POWER_STATUS] & 0x4u) == 0u,
+               "VCN_HOTSWAP_DIRTY_QUIESCED_AND_STARTED");
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK && h->vcn_powerdown_count == 2u, "VCN_HOTSWAP_STOP_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_HOTSWAP_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 4. PGFSM stop failure: PowerDownVcn(0x06) MUST NOT be sent; quarantine + rebind forbidden! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+
+        init_m5_host(h, &ops, 253u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_STOPFAIL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_STOPFAIL_START_OK");
+
+        h->vcn_pgfsm_stop_timeout = true;
+        {
+            uint32_t qbos = 0u;
+            EXPECT(nagi_phx_order_stop(a) != NAGI_PHX_OK &&
+                   h->vcn_powerdown_count == 0u &&
+                   nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+                   j.same_boot_rebind_forbidden &&
+                   nagi_phx_check_m5_runtime(a, "get_quarantined_bos", 0u, 0u, &qbos) == NAGI_PHX_OK &&
+                   qbos >= 2u &&
+                   (j.unwind_failed_mask & (1u << NAGI_PHX_STEP_VCN)) != 0u,
+                   "VCN_STOPFAIL_NO_0x06_QUARANTINE_AND_FORBID_REBIND");
+        }
+
+        nagi_phx_adapter_destroy(a);
+        /* Quarantined VCN BOs stay intentionally leaked (not freed to host DMA pool). */
+        EXPECT(h->alloc_count == h->free_count &&
+               h->fw_load_count == h->fw_release_count &&
+               h->dma_alloc_count > h->dma_free_count,
+               "VCN_STOPFAIL_QUARANTINED_BOS_RETAINED");
+        free(h);
+    }
+
+    /* 5. PowerUpVcn(0x07) rejected by PMFW -> ZERO VCN BAR5 MMIO touched, clean unwind! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        NagiPhxAcquireJournal j;
+
+        init_m5_host(h, &ops, 254u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+        h->smu_reject_msg = PPSMC_MSG_POWER_UP_VCN;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_PWRUP_FAIL_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) != NAGI_PHX_OK &&
+               h->vcn_mmio_accesses == 0u &&
+               h->vcn_powerdown_count == 0u &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.failed_step == (int32_t)NAGI_PHX_STEP_VCN &&
+               !j.same_boot_rebind_forbidden,
+               "VCN_PWRUP_FAIL_ZERO_MMIO_CLEAN_UNWIND");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_PWRUP_FAIL_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 6. S0ix Modern Standby & S4 Hibernate stop VCN cleanly before AllowGfxOff / Mode 2 / MP1 unload. */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(*h));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        int idx_pd = -1, idx_allow = -1;
+
+        init_m5_host(h, &ops, 255u, 0u);
+        make_m5_inventory(&inv, 0u);
+        inv.enable_vcn = true;
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "VCN_S0IX_S4_CREATE");
+        h->self_adapter = a;
+        EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK, "VCN_S0IX_S4_START_OK");
+
+        EXPECT(nagi_phx_order_modern_standby_enter(a) == NAGI_PHX_OK &&
+               h->vcn_powerdown_count == 1u &&
+               !h->vcn_saw_powerdown_before_stop,
+               "VCN_S0IX_STOPS_VCN_CLEANLY");
+        for (uint32_t i = 0u; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_POWER_DOWN_VCN && idx_pd < 0) idx_pd = (int)i;
+            if (h->smu_msgs[i] == PPSMC_MSG_ALLOW_GFXOFF && idx_allow < 0) idx_allow = (int)i;
+        }
+        EXPECT(idx_pd >= 0 && idx_allow > idx_pd, "VCN_S0IX_0x06_STRICTLY_BEFORE_ALLOW_GFXOFF");
+
+        EXPECT(nagi_phx_order_modern_standby_exit(a) == NAGI_PHX_OK, "VCN_S0IX_EXIT_OK");
+        EXPECT(nagi_phx_order_hibernate(a) == NAGI_PHX_OK &&
+               !h->vcn_saw_powerdown_after_smu_unload &&
+               !h->vcn_saw_powerdown_after_psp_destroy,
+               "VCN_S4_HIBERNATE_OK");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "VCN_S0IX_S4_ZERO_LEAKS");
+        free(h);
+    }
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -5621,6 +6095,7 @@ int main(void)
     test_m5_wave3d_smu_unlock_auto_dpm();
     test_m5_phoenix_cg_pg_parity();
     test_m5_phoenix_dpm_table_boot_logs();
+    test_m5_phoenix_vcn_v1a();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

@@ -21,6 +21,7 @@ int amdgpu_smu_pptable_id = 0;
 int amdgpu_user_queue = 0;
 int amdgpu_vm_fault_stop = 0;
 int amdgpu_mes_log_enable = 0;
+int amdgpu_vcnfw_log = 0;
 
 bool amdgpu_device_has_dc_support(struct amdgpu_device *adev)
 {

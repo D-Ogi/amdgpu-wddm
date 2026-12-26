@@ -97,12 +97,14 @@ extern "C" {
 /* IH client / IRQ source IDs verified at compile time against Linux v7.3 headers
  * (soc15_ih_clientid.h & ivsrcid/gfx/irqsrcs_gfx_11_0_0.h). */
 #define NAGI_PHX_IH_CLIENTID_GFX       0x0Au /* SOC21_IH_CLIENTID_GFX (UTCL2 + SDMA6) */
+#define NAGI_PHX_IH_CLIENTID_VCN       0x10u /* SOC15_IH_CLIENTID_VCN (VCN 4.0.2 unified) */
 #define NAGI_PHX_IH_CLIENTID_VMC       0x12u /* SOC21_IH_CLIENTID_VMC (MMHUB VM fault) */
 #define NAGI_PHX_IH_CLIENTID_GRBM_CP   0x14u /* SOC21_IH_CLIENTID_GRBM_CP (CP EOP & CP faults) */
 #define NAGI_PHX_IH_CLIENTID_DF        0x17u /* SOC21_IH_CLIENTID_DF (DF fault) */
 #define NAGI_PHX_IRQSRC_VM_FAULT       0u    /* UTCL2 / VMC / DF fault src_id */
 #define NAGI_PHX_IRQSRC_SDMA_TRAP      49u   /* GFX_11_0_0__SRCID__SDMA_TRAP (0x31) */
 #define NAGI_PHX_IRQSRC_SDMA_FENCE     67u   /* GFX_11_0_0__SRCID__SDMA_FENCE (0x43) */
+#define NAGI_PHX_IRQSRC_VCN_UNIFIED    119u  /* VCN_4_0__SRCID__UVD_ENC_GENERAL_PURPOSE (0x77) */
 #define NAGI_PHX_IRQSRC_CP_EOP         181u  /* GFX_11_0_0__SRCID__CP_EOP_INTERRUPT (0xB5) */
 #define NAGI_PHX_IRQSRC_CP_BAD_OP      183u  /* GFX_11_0_0__SRCID__CP_BAD_OPCODE_ERROR (0xB7) */
 #define NAGI_PHX_IRQSRC_CP_PRIV_REG    184u  /* GFX_11_0_0__SRCID__CP_PRIV_REG_FAULT (0xB8) */
@@ -122,6 +124,7 @@ extern "C" {
 #define NAGI_PHX_QUEUE_GFX     0u
 #define NAGI_PHX_QUEUE_COMPUTE 1u
 #define NAGI_PHX_QUEUE_SDMA    2u
+#define NAGI_PHX_QUEUE_VCN     3u
 #define NAGI_PHX_MAX_SUBMIT_IBS 16u
 
 /* Optional per-submit barrier and context-reload flags for nagi_phx_queue_submit_ibs_ex. */
@@ -217,7 +220,8 @@ typedef struct NagiPhxInventory {
     bool     gart_pd_in_system;       /* true: gart_pd_addr is host system DMA/PA (sets SYSTEM|SNOOPED|VALID); false: VRAM PA (sets VALID) */
     bool     require_m4_memory_proof; /* true: enforce strict M4 pre-create memory, extent, reserved-range & DMU proof */
     bool     enable_m5_runtime;       /* true: run full M5 IH+PSP+SMU+GFX+MES+SDMA runtime bring-up in order_start */
-    uint8_t  reserved_m5_pad[7];
+    bool     enable_vcn;              /* true: bring up non-DPG VCN 4.0.2 (lab opt-in, default false) */
+    uint8_t  reserved_m5_pad[6];
 
     /* Aperture and VM geometry (ADR 0022).
      * gart_pd_addr is a raw 4 KiB-aligned physical address (bits [63:48] and [11:0] must be 0);
@@ -337,7 +341,8 @@ typedef enum NagiPhxStepId {
     NAGI_PHX_STEP_GFX         = 8,
     NAGI_PHX_STEP_MES         = 9,
     NAGI_PHX_STEP_SDMA        = 10,
-    NAGI_PHX_STEP_COUNT       = 11
+    NAGI_PHX_STEP_VCN         = 11,
+    NAGI_PHX_STEP_COUNT       = 12
 } NagiPhxStepId;
 
 typedef struct NagiPhxAcquireJournal {
@@ -567,6 +572,7 @@ typedef struct NagiPhxGfxConfig {
     uint32_t tcc_disabled_mask;
     uint32_t conformant_trunc_coord;
     uint32_t smc_fw_version;
+    uint32_t vcn_fw_version;
 } NagiPhxGfxConfig;
 
 /* M5 Indirect Buffer descriptor (plain C). */
@@ -586,6 +592,7 @@ typedef struct NagiPhxIrqDrainStats {
     uint32_t gfxhub_vm_fault_count;
     uint32_t mmhub_vm_fault_count;
     uint32_t df_fault_count;
+    uint32_t vcn_unified_count;
     uint32_t unhandled_count;
     uint32_t sdma_trap_recorded;
     uint32_t sdma_trap_rejected;

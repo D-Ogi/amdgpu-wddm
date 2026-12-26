@@ -1,0 +1,23 @@
+# Reason: P013 V1a / ADR 0022: On Windows x64 (LLP64), unsigned long is 32 bits.
+# Casting ib->ptr to (unsigned long) truncates 64-bit kernel virtual addresses to 32 bits
+# in amdgpu_vcn_dec_get_create_msg() and amdgpu_vcn_dec_get_destroy_msg(). Use uintptr_t.
+--- a/drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.c
++++ b/drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.c
+@@ -680,7 +680,7 @@
+ 	if (r)
+ 		return r;
+ 
+-	msg = (uint32_t *)AMDGPU_GPU_PAGE_ALIGN((unsigned long)ib->ptr);
++	msg = (uint32_t *)AMDGPU_GPU_PAGE_ALIGN((uintptr_t)ib->ptr);
+ 	msg[0] = cpu_to_le32(0x00000028);
+ 	msg[1] = cpu_to_le32(0x00000038);
+ 	msg[2] = cpu_to_le32(0x00000001);
+@@ -715,7 +715,7 @@
+ 	if (r)
+ 		return r;
+ 
+-	msg = (uint32_t *)AMDGPU_GPU_PAGE_ALIGN((unsigned long)ib->ptr);
++	msg = (uint32_t *)AMDGPU_GPU_PAGE_ALIGN((uintptr_t)ib->ptr);
+ 	msg[0] = cpu_to_le32(0x00000028);
+ 	msg[1] = cpu_to_le32(0x00000018);
+ 	msg[2] = cpu_to_le32(0x00000000);

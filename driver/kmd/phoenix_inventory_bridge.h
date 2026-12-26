@@ -116,6 +116,7 @@ typedef struct _BC250_PHX_INV_HOST_INPUT {
     uint32_t GartPdInSystem;
     uint32_t RequireM4MemoryProof;
     uint32_t EnableM5Runtime;
+    uint32_t EnableVcn;
 
     /* Aperture and VM page-table geometry. */
     uint64_t VramStart;
@@ -422,7 +423,7 @@ Bc250PhxInvBuildFromIpTable(const BC250_IP_TABLE *Table,
     if (Host->IsApu > 1u || Host->IsPassthrough > 1u || Host->EnableMes > 1u ||
         Host->EnableUniMes > 1u || Host->EnableUmschMm > 1u || Host->HasDcSupport > 1u ||
         Host->GartPdInSystem > 1u || Host->RequireM4MemoryProof > 1u ||
-        Host->EnableM5Runtime > 1u || Host->HasGopFb > 1u ||
+        Host->EnableM5Runtime > 1u || Host->EnableVcn > 1u || Host->HasGopFb > 1u ||
         Host->ReserveIpDiscoveryTmr > 1u) {
         return BC250_PHX_INV_ERR_FLAGS;
     }
@@ -504,6 +505,7 @@ Bc250PhxInvBuildFromIpTable(const BC250_IP_TABLE *Table,
     Out->gart_pd_in_system = (Host->GartPdInSystem != 0u);
     Out->require_m4_memory_proof = (Host->RequireM4MemoryProof != 0u);
     Out->enable_m5_runtime = (Host->EnableM5Runtime != 0u);
+    Out->enable_vcn = (Host->EnableVcn != 0u);
 
     Out->vram_start = Host->VramStart;
     Out->vram_size = Host->VramSize;

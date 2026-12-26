@@ -775,6 +775,21 @@ static void test_bar5_and_smn_allowlists(void)
     CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7E00u + 0x5FFu, 0) == 1);
     CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x7E00u + 0x5FFu, 1) == 0);
 
+    /* When enable_vcn == true, VCN BAR5 RW span expands to 0x800u per PRESENT segment;
+     * +0x7FFu allowed (read & write), +0x800u rejected. DMU writes remain unconditionally denied. */
+    {
+        NagiPhxInventory vcnOn = mockInv;
+        vcnOn.enable_vcn = true;
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7800u, 0) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7800u, 1) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7800u + 0x5FFu, 1) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7E00u + 0x7FFu, 0) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7E00u + 0x7FFu, 1) == 1);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7E00u + 0x800u, 0) == 0);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x7E00u + 0x800u, 1) == 0);
+        CHECK(Bc250PhxHostAllowBar5Offset(&vcnOn, bar5Mock, 0x34C0u, 0x34C0u, 1) == 0);
+    }
+
     /* Unowned BAR5 space rejected for both read and write. */
     CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x38000u, 0) == 0);
     CHECK(Bc250PhxHostAllowBar5Offset(&mockInv, bar5Mock, 0x34C0u, 0x38000u, 1) == 0);

@@ -47,11 +47,11 @@ _Static_assert(NAGI_PHX_HARVEST_PRESENT == 1 && NAGI_PHX_HARVEST_HARVESTED == 2,
 /* Linux amdgpu_vm.h indexes invalidation engines by hub. */
 _Static_assert(NAGI_PHX_HUB_GFX0 == 0 && NAGI_PHX_HUB_MM0 == 8, "VM hub indices");
 /* API v2. The step IDs index both masks. The two order arrays use the public limit. */
-_Static_assert(NAGI_PHX_API_VERSION == 2 && NAGI_PHX_STEP_COUNT == 11, "review journal step IDs");
+_Static_assert(NAGI_PHX_API_VERSION == 2 && NAGI_PHX_STEP_COUNT == 12, "review journal step IDs");
 _Static_assert(NAGI_PHX_STEP_INVENTORY == 0 && NAGI_PHX_STEP_NBIO == 1 && NAGI_PHX_STEP_MMHUB == 2 &&
                NAGI_PHX_STEP_GMC == 3 && NAGI_PHX_STEP_IH == 4 && NAGI_PHX_STEP_PSP == 5 &&
                NAGI_PHX_STEP_SMU == 6 && NAGI_PHX_STEP_GFXHUB == 7 && NAGI_PHX_STEP_GFX == 8 &&
-               NAGI_PHX_STEP_MES == 9 && NAGI_PHX_STEP_SDMA == 10, "journal step ID");
+               NAGI_PHX_STEP_MES == 9 && NAGI_PHX_STEP_SDMA == 10 && NAGI_PHX_STEP_VCN == 11, "journal step ID");
 typedef unsigned int JournalOrder[NAGI_PHX_MAX_JOURNAL_STEPS];
 _Static_assert(FIELD_IS(NagiPhxAcquireJournal, acquire_order, JournalOrder), "acquire order capacity");
 _Static_assert(FIELD_IS(NagiPhxAcquireJournal, unwind_order, JournalOrder), "unwind order capacity");
@@ -72,16 +72,20 @@ _Static_assert(NAGI_PHX_MAX_PSP_CMDS > NAGI_PHX_ESCAPE_PSP_CMDS, "internal comma
 _Static_assert(NAGI_PHX_ERR_NOT_READY != NAGI_PHX_OK, "unreadable power state");
 
 /* API v2 IH client/source IDs and runtime submission/config contracts (Linux c03c1a145). */
-_Static_assert(NAGI_PHX_IH_CLIENTID_GFX == 0x0Au && NAGI_PHX_IH_CLIENTID_VMC == 0x12u &&
-               NAGI_PHX_IH_CLIENTID_GRBM_CP == 0x14u && NAGI_PHX_IH_CLIENTID_DF == 0x17u,
+_Static_assert(NAGI_PHX_IH_CLIENTID_GFX == 0x0Au && NAGI_PHX_IH_CLIENTID_VCN == 0x10u &&
+               NAGI_PHX_IH_CLIENTID_VMC == 0x12u && NAGI_PHX_IH_CLIENTID_GRBM_CP == 0x14u &&
+               NAGI_PHX_IH_CLIENTID_DF == 0x17u,
                "IH client IDs");
 _Static_assert(NAGI_PHX_IRQSRC_SDMA_TRAP == 49u && NAGI_PHX_IRQSRC_SDMA_FENCE == 67u &&
-               NAGI_PHX_IRQSRC_CP_EOP == 181u, "IH IRQ source IDs");
+               NAGI_PHX_IRQSRC_VCN_UNIFIED == 119u && NAGI_PHX_IRQSRC_CP_EOP == 181u,
+               "IH IRQ source IDs");
 _Static_assert(NAGI_PHX_QUEUE_GFX == 0u && NAGI_PHX_QUEUE_COMPUTE == 1u &&
-               NAGI_PHX_QUEUE_SDMA == 2u && NAGI_PHX_MAX_SUBMIT_IBS == 16u,
+               NAGI_PHX_QUEUE_SDMA == 2u && NAGI_PHX_QUEUE_VCN == 3u &&
+               NAGI_PHX_MAX_SUBMIT_IBS == 16u,
                "queue and submit limits");
 _Static_assert(FIELD_IS(NagiPhxInventory, require_m4_memory_proof, bool) &&
-               FIELD_IS(NagiPhxInventory, enable_m5_runtime, bool), "runtime enable flags");
+               FIELD_IS(NagiPhxInventory, enable_m5_runtime, bool) &&
+               FIELD_IS(NagiPhxInventory, enable_vcn, bool), "runtime enable flags");
 _Static_assert(FIELD_IS(NagiPhxGfxConfig, gb_addr_config, unsigned int) &&
                FIELD_IS(NagiPhxGfxConfig, external_rev, unsigned int), "GFX config fields");
 _Static_assert(FIELD_IS(NagiPhxIbDesc, gpu_mc_addr, unsigned long long) &&

@@ -89,6 +89,8 @@ struct drm_connector_state { struct drm_connector *connector; struct drm_crtc *c
 #define X86_FEATURE_HYPERVISOR 31
 #define boot_cpu_has(x) 0
 struct dmi_header { u8 type, length; u16 handle; };
+enum dmi_field { DMI_BIOS_VERSION = 1 };
+const char *dmi_get_system_info(int field);
 struct dev_pagemap { void *w[8]; };
 struct debugfs_blob_wrapper { void *data; unsigned long size; };
 typedef int suspend_state_t;

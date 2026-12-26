@@ -19,6 +19,8 @@
 #include "gc/gc_11_0_0_sh_mask.h"
 #include "mmhub/mmhub_3_0_1_offset.h"
 #include "mmhub/mmhub_3_0_1_sh_mask.h"
+#include "vcn/vcn_4_0_0_offset.h"
+#include "vcn/vcn_4_0_0_sh_mask.h"
 
 /* Exact GC 11.0.1 RLC bootload status offset (matches Linux v7.3 gfx_v11_0.c:62-63). */
 #define regRLC_RLCS_BOOTLOAD_STATUS_gc_11_0_1          0x4e7eu
@@ -194,6 +196,11 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     memset(&blk, 0, sizeof(blk));
     blk.adev = &a->adev;
 
+    if (a->adev.ip_blocks[8].status.sw && vcn_v4_0_ip_block.funcs && vcn_v4_0_ip_block.funcs->sw_fini) {
+        cancel_delayed_work_sync(&a->adev.vcn.inst[0].idle_work);
+        (void)vcn_v4_0_ip_block.funcs->sw_fini(&blk);
+        a->adev.ip_blocks[8].status.sw = false;
+    }
     if (a->adev.ip_blocks[7].status.sw && sdma_v6_0_ip_funcs.sw_fini) {
         (void)sdma_v6_0_ip_funcs.sw_fini(&blk);
         a->adev.ip_blocks[7].status.sw = false;
@@ -221,6 +228,7 @@ static void m5_sw_fini_engines(NagiPhxAdapter *a)
     amdgpu_ucode_release(&a->adev.gfx.rlc_fw);
     amdgpu_ucode_release(&a->adev.gfx.imu_fw);
     amdgpu_ucode_release(&a->adev.sdma.instance[0].fw);
+    amdgpu_ucode_release(&a->adev.vcn.inst[0].fw);
     if (a->adev.ip_blocks[2].status.sw && ih_v6_0_ip_block.funcs && ih_v6_0_ip_block.funcs->sw_fini) {
         (void)ih_v6_0_ip_block.funcs->sw_fini(&blk);
         a->adev.ip_blocks[2].status.sw = false;
@@ -290,6 +298,18 @@ static int m5_sw_init_engines(NagiPhxAdapter *a)
     rc = mes_v11_0_ip_block.funcs->sw_init(&blk);
     if (rc != 0) goto err;
     a->adev.ip_blocks[6].status.sw = true;
+
+    /* 4b. P013 V1a: VCN 4.0.2 early_init + sw_init (non-DPG, lab opt-in). Runs BEFORE STEP_PSP
+     * so vcn_4_0_2.bin populates adev->firmware.ucode[AMDGPU_UCODE_ID_VCN] before PSP loads it,
+     * and BEFORE amdgpu_gmc_allocate_vm_inv_eng() so the VCN unified ring gets an MMHUB0 slot. */
+    if (a->inv.enable_vcn && a->vcn_state == NAGI_PHX_HARVEST_PRESENT) {
+        rc = vcn_v4_0_ip_block.funcs->early_init(&blk);
+        if (rc != 0) goto err;
+        rc = vcn_v4_0_ip_block.funcs->sw_init(&blk);
+        if (rc != 0) goto err;
+        a->adev.vcn.inst[0].idle_work.work.owner = a;
+        a->adev.ip_blocks[8].status.sw = true;
+    }
 
     /* 5. Allocate VM invalidation engines for all scheduled rings. */
     rc = amdgpu_gmc_allocate_vm_inv_eng(&a->adev);
@@ -568,6 +588,156 @@ static int phx_cg_pg_activate(NagiPhxAdapter *adapter)
     return NAGI_PHX_OK;
 }
 
+/* P013 V1a: Safe non-DPG VCN 4.0.2 stop helper (Stop / D3 / Hibernate / S0ix / error unwind).
+ * Cancels idle_work, runs vcn_v4_0_hw_fini() -> vcn_v4_0_stop() which verifies UVD_STATUS == IDLE,
+ * LMI/UMC clean raw masks, and UVD_PGFSM_STATUS tiles OFF BEFORE sending PowerDownVcn (0x06).
+ * On stop failure or hw_access_lost: skips 0x06, quarantines VCN BOs, forbids same-boot rebind. */
+static int phx_vcn_stop_safe(NagiPhxAdapter *a, bool lost)
+{
+    struct amdgpu_ip_block blk;
+    uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+    int rc = NAGI_PHX_OK;
+
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = &a->adev;
+
+    cancel_delayed_work_sync(&a->adev.vcn.inst[0].idle_work);
+
+    if (lost) {
+        if (a->vcn_hw_started || a->vcn_powered_up || a->adev.ip_blocks[8].status.hw) {
+            nagi_phx_quarantine_vcn_dma(a);
+            rc = NAGI_PHX_ERR_NOT_READY;
+        }
+    } else if (a->vcn_hw_started || a->vcn_powered_up ||
+               a->adev.vcn.inst[0].cur_state != AMD_PG_STATE_GATE) {
+        if (a->vcn_powered_up && a->adev.vcn.inst[0].cur_state == AMD_PG_STATE_GATE) {
+            a->adev.vcn.inst[0].cur_state = AMD_PG_STATE_UNGATE;
+        }
+        if (vcn_v4_0_ip_block.funcs && vcn_v4_0_ip_block.funcs->hw_fini) {
+            rc = vcn_v4_0_ip_block.funcs->hw_fini(&blk);
+        }
+        if (rc == NAGI_PHX_OK && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+            rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+        }
+        if (rc != NAGI_PHX_OK) {
+            /* Stop failed: Patch 0008 already skipped PowerDownVcn (0x06). Quarantine VCN DMA! */
+            nagi_phx_quarantine_vcn_dma(a);
+        }
+    }
+
+    a->vcn_hw_started = false;
+    a->adev.ip_blocks[8].status.hw = false;
+    return rc;
+}
+
+/* P013 V1a: Non-DPG VCN 4.0.2 bring-up step (called strictly after STEP_SDMA & CG/PG activation):
+ *   1. Always send PPSMC_MSG_PowerUpVcn (0x07, param 0) BEFORE any VCN BAR5 MMIO read/write.
+ *   2. Detect hot-swap dirty state (UVD_STATUS != 0 or UVD_POWER_STATUS.UVD_PG_MODE armed) and
+ *      run clean vcn_v4_0_stop() quiesce before vcn_v4_0_hw_init().
+ *   3. Run vcn_v4_0_hw_init() (nbio vcn_doorbell_range + vcn_v4_0_start + unified ring test).
+ *   4. Run both encode & decode IB self-tests (amdgpu_vcn_enc_ring_test_ib + dec_sw_ring_test_ib). */
+static int phx_vcn_start_step(NagiPhxAdapter *adapter)
+{
+    struct amdgpu_device *adev = &adapter->adev;
+    struct amdgpu_vcn_inst *vinst = &adev->vcn.inst[0];
+    struct amdgpu_ring *vring = &vinst->ring_enc[0];
+    struct amdgpu_ip_block blk;
+    uint32_t uvd_status, uvd_pwr_status;
+    int rc, enc_rc, dec_rc;
+    char msg[96];
+
+    memset(&blk, 0, sizeof(blk));
+    blk.adev = adev;
+    adapter->vcn_enc_ib_rc = 0;
+    adapter->vcn_dec_ib_rc = 0;
+
+    /* 1. PowerUpVcn (0x07) MUST precede the very first VCN BAR5 MMIO access! */
+    rc = nagi_phx_vcn_power_up_smu(adapter, 0);
+    if (rc != NAGI_PHX_OK || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                   ? nagi_phx_first_or_last_error(adapter)
+                   : rc;
+    }
+
+    /* 2. Stock AMD hot-swap dirty-state check (UVD_STATUS != 0 or UVD_PG_MODE armed). */
+    uvd_status = RREG32_SOC15(VCN, 0, regUVD_STATUS);
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    uvd_pwr_status = RREG32_SOC15(VCN, 0, regUVD_POWER_STATUS);
+    if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        return nagi_phx_first_or_last_error(adapter);
+    }
+    if (uvd_status != 0u || (uvd_pwr_status & UVD_POWER_STATUS__UVD_PG_MODE_MASK) != 0u) {
+        (void)snprintf(msg, sizeof(msg),
+                       "vcn: hotswap dirty st=0x%x pwr=0x%x, quiescing",
+                       (unsigned)uvd_status, (unsigned)uvd_pwr_status);
+        nagi_phx_log(adapter, 1u, msg);
+        if ((uvd_pwr_status & UVD_POWER_STATUS__UVD_PG_MODE_MASK) != 0u) {
+            /* Disarm Stock AMD DPG mode cleanly before non-DPG static stop quiesce. */
+            (void)SOC15_WAIT_ON_RREG(VCN, 0, regUVD_POWER_STATUS, 1u,
+                                     UVD_POWER_STATUS__UVD_POWER_STATUS_MASK);
+            WREG32_P(SOC15_REG_OFFSET(VCN, 0, regUVD_POWER_STATUS), 0u,
+                     ~UVD_POWER_STATUS__UVD_PG_MODE_MASK);
+            (void)RREG32_SOC15(VCN, 0, regUVD_STATUS);
+            if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                nagi_phx_quarantine_vcn_dma(adapter);
+                return nagi_phx_first_or_last_error(adapter);
+            }
+        }
+        vinst->cur_state = AMD_PG_STATE_UNGATE;
+        rc = vinst->set_pg_state(vinst, AMD_PG_STATE_GATE);
+        if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            nagi_phx_quarantine_vcn_dma(adapter);
+            return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                       ? nagi_phx_first_or_last_error(adapter)
+                       : rc;
+        }
+        /* Re-power VCN (0x07) after clean quiesce so vcn_v4_0_hw_init starts with power ON. */
+        rc = nagi_phx_vcn_power_up_smu(adapter, 0);
+        if (rc != NAGI_PHX_OK || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            return __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                       ? nagi_phx_first_or_last_error(adapter)
+                       : rc;
+        }
+    }
+
+    /* 3. Program NBIO VCN doorbell range, start VCN 4.0.2 (non-DPG), and run unified ring test. */
+    rc = vcn_v4_0_ip_block.funcs->hw_init(&blk);
+    if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                      ? nagi_phx_first_or_last_error(adapter)
+                      : rc;
+        nagi_phx_unwind_enter(adapter);
+        (void)phx_vcn_stop_safe(adapter, nagi_phx_hw_access_lost(adapter));
+        nagi_phx_unwind_leave(adapter);
+        return err;
+    }
+
+    adapter->vcn_hw_started = true;
+    adev->ip_blocks[8].status.hw = true;
+    journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_VCN);
+
+    /* 4. Run encode & decode unified-ring IB self-tests and log exact enc_rc / dec_rc. */
+    enc_rc = amdgpu_vcn_enc_ring_test_ib(vring, 1000L);
+    dec_rc = (enc_rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE))
+                 ? amdgpu_vcn_dec_sw_ring_test_ib(vring, 1000L)
+                 : 0;
+    nagi_phx_reclaim_signaled_ib_slots(adapter);
+    adapter->vcn_enc_ib_rc = enc_rc;
+    adapter->vcn_dec_ib_rc = dec_rc;
+    (void)snprintf(msg, sizeof(msg), "vcn: ib test enc_rc=%d dec_rc=%d", enc_rc, dec_rc);
+    nagi_phx_log(adapter, 1u, msg);
+
+    if (enc_rc != 0 || dec_rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        if (__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            return nagi_phx_first_or_last_error(adapter);
+        }
+        return (enc_rc != 0) ? enc_rc : dec_rc;
+    }
+    return NAGI_PHX_OK;
+}
+
 static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_access_lost)
 {
     struct amdgpu_ip_block blk;
@@ -578,6 +748,9 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
     blk.adev = &a->adev;
 
     switch (step) {
+    case NAGI_PHX_STEP_VCN:
+        rc = phx_vcn_stop_safe(a, lost);
+        break;
     case NAGI_PHX_STEP_SDMA:
         if (a->mode2_reset_halted_gc) {
             a->sdma_trap_irq_enabled = false;
@@ -737,6 +910,8 @@ static int unwind_single_step(NagiPhxAdapter *a, NagiPhxStepId step, bool hw_acc
             nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_UNKNOWN);
         }
         a->smu_gfxoff_disallowed = false;
+        a->adev.pm.dpm_enabled = false;
+        a->vcn_powered_up = false;
         a->adev.gfx.is_poweron = false;
         a->adev.ip_blocks[4].status.hw = false;
         break;
@@ -937,6 +1112,9 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     m5_sw_fini_engines(a);
     a->started = false;
     a->adev.in_s0ix = false;
+    a->adev.pm.dpm_enabled = false;
+    a->vcn_powered_up = false;
+    a->vcn_hw_started = false;
     a->smu_gfxoff_disallowed = false;
     a->gfxoff_refcount = 0u;
     a->smu.smc_fw_state = SMU_FW_INIT;
@@ -1312,6 +1490,9 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
         goto out;
     }
     adapter->adev.ip_blocks[4].status.hw = true;
+    if (adapter->inv.enable_m5_runtime) {
+        adapter->adev.pm.dpm_enabled = true;
+    }
     journal_record_acquire(&adapter->journal, NAGI_PHX_STEP_SMU);
 
     /* Step 7: GFXHUB 3.0 init & gart_enable (once, with readback + direct VMID0 ENG17 TLB flush
@@ -1602,6 +1783,15 @@ int nagi_phx_order_start(NagiPhxAdapter *adapter)
             rc = fail_start_at(adapter, NAGI_PHX_STEP_SDMA, rc);
             goto out;
         }
+
+        /* Step 11 (P013 V1a): Non-DPG VCN 4.0.2 bring-up (lab opt-in, default off). */
+        if (adapter->inv.enable_vcn && adapter->vcn_state == NAGI_PHX_HARVEST_PRESENT) {
+            rc = phx_vcn_start_step(adapter);
+            if (rc != NAGI_PHX_OK) {
+                rc = fail_start_at(adapter, NAGI_PHX_STEP_VCN, rc);
+                goto out;
+            }
+        }
     }
 
     adapter->started = true;
@@ -1691,6 +1881,19 @@ int nagi_phx_order_modern_standby_enter(NagiPhxAdapter *adapter)
         return rc;
     }
     nagi_phx_clear_trap_state(adapter);
+    /* P013 V1a: Cleanly stop & power-gate VCN 4.0.2 BEFORE entering Modern Standby (S0ix). */
+    if (adapter->vcn_hw_started || adapter->vcn_powered_up) {
+        int vcn_rc = phx_vcn_stop_safe(adapter, nagi_phx_hw_access_lost(adapter));
+        if (vcn_rc != NAGI_PHX_OK || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)
+                          ? nagi_phx_first_or_last_error(adapter)
+                          : vcn_rc;
+            nagi_phx_scope_leave(adapter);
+            __atomic_store_n(&adapter->last_error, err, __ATOMIC_RELEASE);
+            gfxoff_unlock(adapter);
+            return err;
+        }
+    }
     adapter->adev.in_s0ix = true;
     /* Avoid sending a duplicate SMU_MSG_AllowGfxOff if runtime autonomous GFXOFF is already active. */
     if (nagi_phx_get_power_state(adapter) == NAGI_PHX_GFX_POWER_GFXOFF &&
@@ -1795,6 +1998,29 @@ int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
     /* Leaving S0ix into S4: clear in_s0ix and reset SMU hang state so Mode 2 + PrepareMp1ForUnload run. */
     adapter->adev.in_s0ix = false;
     adapter->smu.smc_fw_state = SMU_FW_INIT;
+    /* P013 V1a: Cleanly stop & power-gate VCN 4.0.2 strictly BEFORE Mode 2 reset & PrepareMp1ForUnload. */
+    {
+        uint32_t vcn_bit = (1u << (uint32_t)NAGI_PHX_STEP_VCN);
+        uint32_t vcn_pending = (adapter->journal.acquired_mask &
+                                ~(adapter->journal.unwound_mask | adapter->journal.unwind_failed_mask)) & vcn_bit;
+        if (vcn_pending != 0u || adapter->vcn_hw_started || adapter->vcn_powered_up) {
+            int vcn_rc = phx_vcn_stop_safe(adapter, nagi_phx_hw_access_lost(adapter));
+            if (vcn_pending != 0u) {
+                if (vcn_rc != NAGI_PHX_OK) {
+                    adapter->journal.unwind_failed_mask |= vcn_bit;
+                    if (adapter->journal.first_cleanup_step < 0) {
+                        adapter->journal.first_cleanup_step = (int32_t)NAGI_PHX_STEP_VCN;
+                        adapter->journal.first_cleanup_error = vcn_rc;
+                    }
+                } else {
+                    adapter->journal.unwound_mask |= vcn_bit;
+                }
+                if (adapter->journal.unwind_count < NAGI_PHX_MAX_JOURNAL_STEPS) {
+                    adapter->journal.unwind_order[adapter->journal.unwind_count++] = (uint32_t)NAGI_PHX_STEP_VCN;
+                }
+            }
+        }
+    }
     /* ADR 0022: graphics Mode 2 reset comes BEFORE MP1 unload, and its failure is recorded on its own. */
     reset_rc = amdgpu_dpm_mode2_reset(&adapter->adev);
     if (reset_rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {

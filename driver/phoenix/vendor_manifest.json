@@ -2,7 +2,7 @@
   "upstream_repo": "torvalds/linux",
   "upstream_tag": "v7.3",
   "upstream_commit": "c03c1a14507dfaf8b856c2608f9ac216021fc222",
-  "file_count": 316,
+  "file_count": 326,
   "files": [
     {
       "path": "drivers/gpu/drm/amd/amdgpu/ObjectID.h",
@@ -474,6 +474,13 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.c",
+      "sha256": "f4fa6fa891cb1b56d4bd5602dd97801a4fc12d3fbdb385a10388ddc6c883e670",
+      "bytes": 45469,
+      "license": "MIT",
+      "kind": "source"
+    },
+    {
       "path": "drivers/gpu/drm/amd/amdgpu/amdgpu_vcn.h",
       "sha256": "aae122032df161880e34d2e17cfd546e128e2572bcc8fc505fb434b3a14a3ac3",
       "bytes": 19258,
@@ -768,6 +775,13 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/amdgpu/mmsch_v4_0.h",
+      "sha256": "76f39d8caedcde974badb879431e47d01118eb191cb5e9a27142148ab1781c31",
+      "bytes": 4395,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/amdgpu/mxgpu_nv.h",
       "sha256": "f9983b12acd8816ae353074c4d02c849ff4d80dfbdfcd5d5107d4abfb6e65a4c",
       "bytes": 3188,
@@ -953,6 +967,27 @@
       "path": "drivers/gpu/drm/amd/amdgpu/umc_v8_10.h",
       "sha256": "7f3972173f3f6a43231707140c8deb35f95ccfb56e2944f17dce8bbe2c19e8f8",
       "bytes": 2893,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/amdgpu/vcn_v2_0.h",
+      "sha256": "c175434c7e0cd5bb710d2e86b8696e8da378ad16d9f0109b76efa8820deb4083",
+      "bytes": 2761,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/amdgpu/vcn_v4_0.c",
+      "sha256": "77d8deb3284df7522134fccf41f59a30990a0dd242ea01f29cd3e713ee86392b",
+      "bytes": 74573,
+      "license": "MIT",
+      "kind": "source"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/amdgpu/vcn_v4_0.h",
+      "sha256": "5eea449d5ced6b1406ff585379bdac006bde30f5ced26d4a02d8f84c8f761ad2",
+      "bytes": 1381,
       "license": "MIT",
       "kind": "header"
     },
@@ -1972,6 +2007,20 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_4_0_0_offset.h",
+      "sha256": "32d4a6e10c1852591102a5dd4ad2905c4453663e0ec9fafbb21cbd31175cd0fe",
+      "bytes": 212890,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/include/asic_reg/vcn/vcn_4_0_0_sh_mask.h",
+      "sha256": "a4bb1dadf3e9caa6188692c2e4a2b4ebc0faa7c7317809b0ec625b2f62ac6ee7",
+      "bytes": 955544,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/include/atom-types.h",
       "sha256": "ca242c70b270fa2fe3e182dce87e7838fe909c44ec8ddefd0df546b1f851e223",
       "bytes": 1430,
@@ -2021,6 +2070,13 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/include/ivsrcid/vcn/irqsrcs_vcn_4_0.h",
+      "sha256": "e0522e7e4f3da0c0f8e7344641280ff9a2d08ea0108ff20aa971f96e5da98cbe",
+      "bytes": 2371,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/include/ivsrcid/vmc/irqsrcs_vmc_1_0.h",
       "sha256": "dfd9bd398a623299a2af4b68e6dc53cc99e23b4f764c92592668e7fa47f2f8ea",
       "bytes": 1756,
@@ -2063,6 +2119,13 @@
       "kind": "header"
     },
     {
+      "path": "drivers/gpu/drm/amd/include/soc15_hw_ip.h",
+      "sha256": "c5600b5f4d64c76eae11c2bc28b8c40a316d0b6831a7adfc26ff22a508838813",
+      "bytes": 6144,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
       "path": "drivers/gpu/drm/amd/include/soc15_ih_clientid.h",
       "sha256": "9797586db00d3d6e0b080032a40b94e266f4290816164d2638602fbf12541ecd",
       "bytes": 3902,
@@ -2101,6 +2164,13 @@
       "path": "drivers/gpu/drm/amd/pm/inc/amdgpu_dpm.h",
       "sha256": "55289b7aea323b7693c841713d0eff0499dd1559f09b2c91cf7a85ee4818ea71",
       "bytes": 21769,
+      "license": "MIT",
+      "kind": "header"
+    },
+    {
+      "path": "drivers/gpu/drm/amd/pm/inc/amdgpu_pm.h",
+      "sha256": "c84443315d6e87330f9042079fb0df36050c4e56e819f9f227a1fc41a38fba96",
+      "bytes": 4217,
       "license": "MIT",
       "kind": "header"
     },
