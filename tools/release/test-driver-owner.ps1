@@ -102,6 +102,39 @@ foreach ($c in @(
     Check ($got.ok -eq $c.ok -and $got.shared -ceq $c.shared -and $got.card_stays -eq $c.stays -and ($got.ok -or $got.detail)) "$($c.name): ok $($got.ok), shared $($got.shared), card stays $($got.card_stays) ($($got.detail))"
 }
 
+$strict = & { Set-StrictMode -Version 2.0; Get-DriverRemovalScope -Owners @() -Service $null }
+Check (-not $strict.ok -and $strict.shared -ceq 'keep' -and $strict.detail) "no answer about the service is a failed reading: $($strict.detail)"
+
+'whose file: ours, of nobody, or of another program'
+$lockedFile = New-File (Join-Path $work 'locked\mft.dll')
+$me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$deny = New-Object Security.AccessControl.FileSystemAccessRule($me, 'ReadAndExecute', 'Deny')
+$lockedParts = @($lockedFile, (Split-Path $lockedFile))
+foreach ($part in $lockedParts) { $acl = Get-Acl -LiteralPath $part; $acl.AddAccessRule($deny); Set-Acl -LiteralPath $part -AclObject $acl }
+$root = Join-Path $work 'root'
+try {
+    foreach ($c in @(
+        @{ name = 'a file of ours'; path = "$root\mft.dll"; want = $false }, @{ name = 'a file of another program'; path = $otherFile; want = $true },
+        @{ name = 'a file that is gone'; path = $goneFile; want = $false }, @{ name = 'a file on a drive that is not there'; path = 'Q:\none\mft.dll'; want = $false },
+        @{ name = 'a file that Windows does not let us look for'; path = $lockedFile; want = $true },
+        @{ name = 'out of our folder with two dots'; path = "$root\..\other\mft.dll"; want = $true },
+        @{ name = 'out of our folder with slashes'; path = "$root\x/../../other/mft.dll"; want = $true },
+        @{ name = 'out of our folder with dots and a blank'; path = "$root\.. \other\mft.dll"; want = $true },
+        @{ name = 'a folder with dots in its name'; path = "$root\v1..2\mft.dll"; want = $false },
+        @{ name = 'a character that a path cannot have'; path = 'C:\bad|path.dll'; want = $true },
+        @{ name = 'a path that is too long for this PowerShell'; path = ('C:\' + ('a' * 260) + '\mft.dll'); want = $true },
+        @{ name = 'a whole drive is no folder of ours'; path = $otherFile; ours = @($otherFile.Substring(0, 2), $otherFile.Substring(0, 3)); want = $true })) {
+        $threw = ''; $got = $null
+        foreach ($mode in 'Continue', 'Stop') {
+            $got = & { $ErrorActionPreference = $mode; try { Test-ForeignFile $c.path $(if ($c.ours) { $c.ours } else { @($root) }) 2>$null } catch { "threw $($_.Exception.GetType().Name)" } }
+            Check ($got -is [bool] -and $got -eq $c.want) "$($c.name) ($mode): $got"
+        }
+    }
+} finally {
+    [array]::Reverse($lockedParts)
+    foreach ($part in $lockedParts) { $acl = Get-Acl -LiteralPath $part; [void]$acl.RemoveAccessRuleAll($deny); Set-Acl -LiteralPath $part -AclObject $acl }
+}
+
 'whose package: the file that our service starts'
 $script:serviceKey = $null
 $realGetItem = Get-Command Get-Item -CommandType Cmdlet
@@ -173,9 +206,9 @@ $src = [IO.File]::ReadAllText((Join-Path $Installer 'install.ps1'))
 $tokens = $null; $errors = $null
 $ast = [Management.Automation.Language.Parser]::ParseInput($src, [ref]$tokens, [ref]$errors)
 Check (-not $errors.Count) 'install.ps1 parses'
-function Find-Statement([string]$Start) {
-    $found = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.StatementAst] -and $n.Extent.Text.StartsWith($Start) }.GetNewClosure(), $true) | Sort-Object { $_.Extent.Text.Length })
-    if (-not $found.Count) { throw "install.ps1 has no statement that starts with '$Start'" }
+function Find-Statement([string]$Start, [string]$With = '', $In = $ast) {
+    $found = @($In.FindAll({ param($n) $n -is [Management.Automation.Language.StatementAst] -and $n.Extent.Text.StartsWith($Start) -and $n.Extent.Text.Contains($With) }.GetNewClosure(), $true) | Sort-Object { $_.Extent.Text.Length })
+    if (-not $found.Count) { throw "the script has no statement that starts with '$Start' and has '$With'" }
     return $found[0].Extent.Text
 }
 $preflight = [scriptblock]::Create((@("`$ownerCheck = ''", (Find-Statement 'if ($script:DriverOwner -and -not $legacyRollback)'), (Find-Statement '$rank = $(')) -join "`r`n"))
@@ -189,6 +222,8 @@ foreach ($c in @(
     @{ name = 'after a restart, the package of the start'; o = $otherOwner; logon = $true; state = $otherKey; want = 'driver-owner.foreign=warn,rank' },
     @{ name = 'after a restart, ours at the start'; o = $otherOwner; logon = $true; state = (Get-DriverOwnerKey $ownOwner); want = 'driver-owner.changed=fail,rank' },
     @{ name = 'after a restart, no state'; o = $otherOwner; logon = $true; want = 'driver-owner.changed=fail,rank' },
+    @{ name = 'after a restart and a refusal, a person saw the new package'; o = $otherOwner; logon = $true; state = (Get-DriverOwnerKey $ownOwner); seen = $otherKey; want = 'driver-owner.foreign=warn,rank' },
+    @{ name = 'after a restart and a refusal, one more package came after that'; o = $otherOwner; logon = $true; state = $otherKey; seen = (Get-DriverOwnerKey $ownOwner); want = 'driver-owner.changed=fail,rank' },
     @{ name = 'not read: one refusal with one remedy'; o = (Get-DriverOwnerDecision $lost); want = 'driver-owner.unknown=fail' },
     @{ name = 'a rollback has its own rule'; o = $otherOwner; rollback = $true; want = 'rank' })) {
     $script:found = @(); $script:DriverOwner = $c.o
@@ -198,6 +233,17 @@ foreach ($c in @(
     Check (($script:found -join ',') -ceq $c.want) "$($c.name): $($script:found -join ',')"
 }
 Check ($src -match 'driver_owner = \(Get-DriverOwnerKey \$script:DriverOwner\)') 'the decision event carries the key for the setup window'
+$record = [scriptblock]::Create((Find-Statement 'if (' "Set-StateValue `$state 'accepted_driver_owner'"))
+$realSet = ${function:Set-StateValue}
+function Set-StateValue($State, $Name, $Value) { $script:recorded = $Value }
+$script:DriverOwner = $otherOwner
+foreach ($c in @(@{ name = 'a person started setup'; want = $otherKey }, @{ name = 'the setup window started it'; seen = $otherKey; want = $otherKey },
+    @{ name = 'a run after a restart answers nothing'; logon = $true; want = '' }, @{ name = 'a person answered again after a restart'; logon = $true; seen = $otherKey; want = $otherKey })) {
+    $script:recorded = ''; $LogonContinuation = [bool]$c.logon; $SeenDriverOwner = [string]$c.seen
+    . $record
+    Check ($script:recorded -ceq $c.want) "$($c.name): the answer for the next restart is '$($script:recorded)'"
+}
+${function:Set-StateValue} = $realSet
 
 'the verification: whose driver is bound'
 $boundStep = [scriptblock]::Create((Find-Statement "Add-Result 'driver bound'"))
@@ -222,11 +268,15 @@ foreach ($c in @(
     @{ name = 'resumed, ours'; r = $ours; s = $captured; ok = $true }, @{ name = 'resumed, our package is gone'; r = $inbox; s = $captured; ok = $true },
     @{ name = 'resumed, the disabled card still names our package'; r = $removed; s = $captured; ok = $true },
     @{ name = 'resumed, foreign'; r = $foreignSame; s = $captured; ok = $false }, @{ name = 'resumed, not read'; r = $lost; s = $captured; ok = $false },
+    @{ name = 'resumed, not read, and the provider is another program'; r = (New-Reading 'oem11.inf' '' 'Other Program' 'bc250kmd' 'Windows does not have oem11.inf'); s = $captured; ok = $false },
+    @{ name = 'resumed, not read, and no provider either'; r = (New-Reading 'oem11.inf' '' '' '' 'synthetic reading error'); s = $captured; ok = $true },
     @{ name = 'resumed, foreign with the number of our package'; r = (New-Reading 'oem11.inf' 'ps5gpu.inf' 'Other Program' 'bc250kmd'); s = $captured; ok = $false })) {
     $refusal = Get-LegacyRollbackOwnerRefusal (Get-DriverOwnerDecision $c.r) $c.s
     Check (($null -eq $refusal) -eq $c.ok) "$($c.name): $(if ($refusal) { $refusal } else { 'goes on' })"
 }
 Check ((Get-LegacyRollbackOwnerRefusal $null $captured) -match 'no graphics card') 'no card: refusal'
+$strict = & { Set-StrictMode -Version 2.0; Get-LegacyRollbackOwnerRefusal $otherOwner $fresh }
+Check ($strict -match 'another program') 'a state without a rollback: refusal, no error'
 $early = $src.IndexOf('Get-LegacyRollbackOwnerRefusal $script:DriverOwner $early'); $late = $src.IndexOf('Get-LegacyRollbackOwnerRefusal (Read-DeviceDriverOwner')
 Check ($early -gt 0 -and $early -lt $src.IndexOf("Enter-Stage 'test-signing'") -and $late -gt $early -and $late -lt $src.IndexOf('[void](Start-LegacyRollback')) 'the installer asks before its first change, and again right before the capture'
 
@@ -248,6 +298,29 @@ Check (-not $b.ours -and $b.owner -ceq 'foreign' -and $b.service -ceq 'bc250kmd'
 Set-Answers 'oem11.inf' 'amdgpu-wddm' 'bc250kmd' 'bc250kmd.inf'
 Check ((Read-DriverSetBinding -InstanceId 'fixture').ours) 'the binding of our package is ours'
 ${function:Get-OriginalInfName} = $realOriginal
+
+'the uninstaller: the old names in the class key of our card'
+$unAst = [Management.Automation.Language.Parser]::ParseFile((Join-Path $Installer 'uninstall.ps1'), [ref]$null, [ref]$null)
+$classStep = [scriptblock]::Create((Find-Statement 'if ($dev.Count -eq 1)' 'UserModeDriverNameWow' $unAst))
+$real = @{}; foreach ($n in 'Get-DeviceDriverKey', 'Test-DriverPackageClassKey', 'Invoke-Change') { $real[$n] = (Get-Item "function:$n").ScriptBlock }
+$realRead = ${function:Read-DeviceDriverOwner}
+function Get-DeviceDriverKey([string]$InstanceId) { return 'HKLM:\fixture' }
+function Test-DriverPackageClassKey([string]$ClassKey) { return $script:packageKey }
+function Invoke-Change([string]$Text, [scriptblock]$Action) { $script:removals++ }
+function Read-DeviceDriverOwner([string]$InstanceId) { return $script:cards[$InstanceId] }
+$dev = @([pscustomobject]@{ DeviceID = 'our-card' })
+foreach ($c in @(@{ name = 'our package'; r = $ours; want = 1 }, @{ name = 'our package, the names are in the package'; r = $ours; package = $true; want = 0 },
+    @{ name = 'our package, and a second card with our package for another card'; r = $ours; second = $handheld; want = 1 },
+    @{ name = 'our package for another card, which stays'; r = $handheld; want = 0 }, @{ name = 'another package with our service name'; r = $foreignSame; want = 0 },
+    @{ name = 'not read'; r = $lost; want = 0 })) {
+    $script:removals = 0; $script:packageKey = [bool]$c.package; $script:cards = @{ 'our-card' = (Get-DriverOwnerDecision $c.r) }
+    if ($c.second) { $script:cards['second-card'] = Get-DriverOwnerDecision $c.second }
+    $owners = @($script:cards.Values)
+    . $classStep
+    Check ($script:removals -eq $c.want) "$($c.name): $($script:removals) removals"
+}
+foreach ($n in $real.Keys) { Set-Item "function:$n" $real[$n] }
+${function:Read-DeviceDriverOwner} = $realRead
 
 'the uninstaller as a dry run'
 $ps = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'

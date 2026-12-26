@@ -349,8 +349,9 @@ function Invoke-Preflight {
     # of its own (Get-LegacyRollbackOwnerRefusal).
     $ownerCheck = ''
     if ($script:DriverOwner -and -not $legacyRollback) {
+        # The last answer of a person counts: the plan screen of this run, else the start before the restart.
         $accepted = $SeenDriverOwner
-        if ($LogonContinuation) { $accepted = $(if ($st -and $st.PSObject.Properties['accepted_driver_owner']) { [string]$st.accepted_driver_owner } else { '' }) }
+        if (-not $accepted -and $st -and $st.PSObject.Properties['accepted_driver_owner']) { $accepted = [string]$st.accepted_driver_owner }
         $ownerCheck = Get-DriverOwnerCheck -Owner $script:DriverOwner -Answered ([bool]($LogonContinuation -or $SeenDriverOwner)) -AcceptedKey $accepted
         # One literal id per outcome, as for the rank below.
         if ($ownerCheck -eq 'pass') { Add-Check 'driver in use' 'ok' $script:DriverOwner.detail 'driver-owner.ok' }
@@ -1678,8 +1679,8 @@ if ($abandonPendingEfiCks) {
 }
 
 # A person who starts setup has seen whose driver it replaces. A run after a restart replaces only that one
-# (Get-DriverOwnerCheck).
-if (-not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
+# (Get-DriverOwnerCheck), until a person answers again on the plan screen.
+if ($SeenDriverOwner -or -not $LogonContinuation) { Set-StateValue $state 'accepted_driver_owner' (Get-DriverOwnerKey $script:DriverOwner) }
 if ($state.phase -in @('new', 'recovered-for-uninstall')) {
     Enter-Stage 'test-signing' 'Phase 1: save state, restore point, kernel trust'
     Set-StateValue $state 'previous_service' $script:DeviceService

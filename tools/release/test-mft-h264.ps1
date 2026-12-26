@@ -124,6 +124,15 @@ try {
     $step = @($ast.EndBlock.Statements | Where-Object { $_.Extent.Text.StartsWith('$mftKeys = ') -or $_.Extent.Text.StartsWith('$mftForeign = ') -or $_.Extent.Text.StartsWith('if ($mftForeign)') })
     Check ($step.Count -eq 3) 'the uninstaller has the three statements of this step'
     $step = [scriptblock]::Create((@($step | ForEach-Object { $_.Extent.Text }) -join "`r`n"))
+    # A registration that Windows does not let us read can be the one of another program, so it stays.
+    $realGetItem = Get-Command Get-Item -CommandType Cmdlet
+    function Get-Item { param($LiteralPath, $ErrorAction)
+        if (-not $script:lockedKey) { return (& $realGetItem -LiteralPath $LiteralPath -ErrorAction $ErrorAction) }
+        if ($ErrorAction -eq 'Stop') { throw (New-Object Security.SecurityException 'synthetic: no access') }
+    }
+    $script:lockedKey = $true; Check (Test-MftRegistrationForeign -ClassesKey $classes -OurFolders $ourFolders) 'a registration that cannot be read stays'
+    $script:lockedKey = $false; Check (-not (Test-MftRegistrationForeign -ClassesKey "$classes\none" -OurFolders $ourFolders)) 'no registration is nothing of another program'
+    Remove-Item -LiteralPath function:Get-Item
     $realClasses = $script:ClassesKey
     function Invoke-Change([string]$Text, [scriptblock]$Action) { $script:removals++ }
     function Write-Info([string]$Text) { }

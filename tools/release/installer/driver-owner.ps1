@@ -135,15 +135,21 @@ function Read-DriverServiceImage {
 }
 
 # Does this file belong to another program? $OurFolders: the folders that this run removes. A full path to a file that is
-# not there any more belongs to nobody. A path that this function does not understand counts as foreign, so it stays.
+# not there any more belongs to nobody. What is not certain counts as foreign, so it stays: a path that is not a full
+# one, that is too long for this PowerShell or that goes back with '..', and a file that Windows does not let us look for.
 function Test-ForeignFile {
     param([string]$Path, [AllowEmptyCollection()][string[]]$OurFolders = @())
     if (-not $Path) { return $false }
-    foreach ($folder in @($OurFolders | Where-Object { $_ })) {
+    if ($Path -notmatch '\A[A-Za-z]:\\' -or $Path.Length -ge 260 -or $Path -match '[\\/][. ]+([\\/]|\z)') { return $true }
+    foreach ($folder in @($OurFolders | Where-Object { $_ -match '\A[A-Za-z]:\\[^\\]' })) {
         if ($Path.StartsWith($folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { return $false }
     }
-    return ($Path -notmatch '\A[A-Za-z]:\\') -or (Test-Path -LiteralPath $Path -PathType Leaf)
+    # Without Stop, Test-Path answers "not there" for a file that it has no access to.
+    try { return (Test-Path -LiteralPath $Path -PathType Leaf -ErrorAction Stop) } catch { return $true }
 }
+
+# Pure: is this the package that this uninstaller removes? A package of ours for another card is not.
+function Test-RemovedPackage($Owner) { return ($Owner.state -eq 'ours' -and $Owner.original -ieq $script:ReleaseInfName) }
 
 # What a removal of our program may take away. It asks Windows for one thing only: is the file of the service there?
 #   ok           $false: a reading failed. The caller stops before its first change.
@@ -156,9 +162,10 @@ function Test-ForeignFile {
 # $Service is the answer of Read-DriverServiceImage, $OurFolders the folders of the packages that this run removes.
 function Get-DriverRemovalScope {
     param([AllowEmptyCollection()][object[]]$Owners = @(), $Service, [AllowEmptyCollection()][string[]]$OurFolders = @())
+    if (-not $Service) { $Service = [pscustomobject]@{ error = "the service '$($script:ServiceName)' was not read"; path = '' } }
     $failed = @(@($Owners | Where-Object { $_.state -eq 'unknown' } | ForEach-Object { $_.detail }) + @($Service.error) | Where-Object { $_ })
     if ($failed.Count) { return [pscustomobject]@{ ok = $false; shared = 'keep'; card_stays = $true; detail = $failed[0] } }
-    $leaves = @($Owners | Where-Object { $_.state -eq 'ours' -and (Get-InfLeafName $_.original) -ieq $script:ReleaseInfName })
+    $leaves = @($Owners | Where-Object { Test-RemovedPackage $_ })
     $stays = @($Owners | Where-Object { $_.state -in @('ours', 'foreign') -and $leaves -notcontains $_ })
     $users = @($stays | Where-Object { $_.service -ieq $script:ServiceName })
     $shared = 'remove'; $detail = $(if ($stays.Count) { $stays[0].detail } else { '' })

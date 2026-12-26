@@ -219,11 +219,13 @@ function Remove-MftRegistration {
 
 # Does the registration name a DLL that is not ours? Another build of this driver writes the same keys for its own copy,
 # and the package installed last wins. $OurFolders: our install root and the driver store folders of our packages
-# (driver-owner.ps1, Test-ForeignFile). A registration without a DLL name is a rest of ours.
+# (driver-owner.ps1, Test-ForeignFile). A registration without a DLL name is a rest of ours. One that cannot be read stays.
 function Test-MftRegistrationForeign {
     param([Parameter(Mandatory)][string]$ClassesKey, [AllowEmptyCollection()][string[]]$OurFolders = @())
-    $inproc = Get-Item -LiteralPath (Get-MftKeys $ClassesKey).inproc -ErrorAction SilentlyContinue
-    return (Test-ForeignFile $(if ($inproc) { [string]$inproc.GetValue('') } else { '' }) $OurFolders)
+    try { $dll = [string](Get-Item -LiteralPath (Get-MftKeys $ClassesKey).inproc -ErrorAction Stop).GetValue('') }
+    catch [Management.Automation.ItemNotFoundException] { return $false }
+    catch { return $true }
+    return (Test-ForeignFile $dll $OurFolders)
 }
 
 # Is the registration on the computer, and does it say what this package says? Returns ok, the reasons it is not, and

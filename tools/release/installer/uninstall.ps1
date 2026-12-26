@@ -276,7 +276,7 @@ Write-Step 'Graphics registration and driver'
 $dev = @(Get-Bc250Device)
 if ($dev.Count -eq 1) {
     $key = Get-DeviceDriverKey -InstanceId $dev[0].DeviceID
-    if ($key -and $owners.Count -eq 1 -and $owners[0].state -eq 'ours' -and -not (Test-DriverPackageClassKey -ClassKey $key)) {
+    if ($key -and (Test-RemovedPackage (Read-DeviceDriverOwner $dev[0].DeviceID)) -and -not (Test-DriverPackageClassKey -ClassKey $key)) {
         Invoke-Change "remove UserModeDriverName, UserModeDriverNameWow, VulkanDriverName and VulkanDriverNameWow from $key" {
             foreach ($n in 'UserModeDriverName', 'UserModeDriverNameWow', 'VulkanDriverName', 'VulkanDriverNameWow') { Remove-ItemProperty -LiteralPath $key -Name $n -ErrorAction SilentlyContinue }
         } | Out-Null
