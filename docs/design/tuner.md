@@ -19,7 +19,7 @@ Both are off until somebody asks for them. A start that asks for nothing behaves
 
 ## What makes a change safe
 
-Four rules hold for every control on this page. They are in the code, not in the documentation alone.
+Five rules hold for every control on this page. They are in the code, not in the documentation alone.
 
 1. **The kernel is the single SMU owner.** Every change is an escape into `bc250kmd`. There is no user-mode
    mailbox, no second writer and no return of a legacy direct writer.
@@ -31,6 +31,10 @@ Four rules hold for every control on this page. They are in the code, not in the
 4. **A kept value still faces the boot guard.** The next start writes a pending mark before it applies the value
    and a confirmed mark after the start is healthy. A start that finds the pending mark of an earlier start drops
    the value and runs the shipped settings. One bad keep costs the setting, never the machine.
+5. **A set of values is stored whole or dropped.** A curve is eleven values and the processor settings are three, and
+   each write reaches the disk by itself. So a keep and a reset write the pending mark first, then the values and the
+   confirmed mark, and remove the pending mark last (`driver/kmd/marked_store.h`). A power cut or a refused write in
+   the middle leaves the mark, and the next start drops the set. It never runs a mix of two sets that nobody tried.
 
 ## The GPU voltage curve
 
@@ -77,9 +81,9 @@ shipped table.
 |---|---|
 | Set | The candidate becomes active at the next tick. The window starts. |
 | Set again inside a window | The new candidate replaces the old one and the window restarts. The revert target stays the stored curve. |
-| Keep inside the window | The candidate becomes the stored curve, the eleven values reach the registry, and the guard's marks follow. |
+| Keep inside the window | The candidate becomes the stored curve, and the eleven values and the guard's marks reach the registry. |
+| Keep, and the registry refuses a write | The reply has the error, and `DpmCurveLastReason` is 4. The candidate runs until the end of this start. The next start runs the table's line. |
 | Keep before the governor's tick | Refused with `UNTRIED`, because the candidate has run on nothing. The governor applies it within 25 ms. The application offers Keep only once the reply says it did. |
-
 | Cancel | The stored curve comes back at the next tick. |
 | The window ends | The same as a cancel, without anybody asking. |
 | A stop, or a power transition | The trial ends first, before the driver puts the floor back. |
@@ -92,10 +96,10 @@ All `REG_DWORD` under `Services\bc250kmd\Parameters`.
 | Value | Meaning |
 |---|---|
 | `DpmCurve1000` .. `DpmCurve2000` | The stored voltage of that level, in millivolts. Absent means the table's line. |
-| `DpmCurvePending` | A start applied the stored curve and was never confirmed healthy. |
+| `DpmCurvePending` | A start applied the stored curve and was never confirmed healthy, or a keep or a reset did not end. |
 | `DpmCurveConfirmed` | The checksum of the curve a healthy start confirmed. |
 | `DpmCurveTrialMs` | The window a set gets when it asks for none. |
-| `DpmCurveLastReason` | 0 none, 1 the stored curve runs, 2 refused, 3 an unconfirmed start, 4 the registry refused the mark, 5 this start does not govern. |
+| `DpmCurveLastReason` | 0 none, 1 the stored curve runs, 2 refused, 3 an unconfirmed start or an unfinished store. 4 the registry refused a write. 5 this start does not govern. |
 
 A curve acts only while the governor runs. A fixed-lab start, a start whose governor gave up and a start without
 the SMU owner all leave the state at the table's line and say so in the driver log.
@@ -345,8 +349,8 @@ that ends with a hang or a power cut keeps its mark, and the next start puts the
 | `CpuLab` | 1 admits the lab clock range, with an undervolt. |
 | `CpuMaxMHz`, `CpuUvSteps`, `CpuTempC` | the stored settings, applied at start, absent for none. An absent `CpuTempC` gives the default cap of 87 C. |
 | `CpuTrialMs` | the window a set gets when it asks for none |
-| `CpuPending`, `CpuConfirmed` | the two guard marks of the stored settings |
-| `CpuLastReason` | 0 none. 1 applied. 2 refused. 3 an unconfirmed start. 4 the registry refused the mark. 5 `CpuTune` is 0. 6 queue 3 did not answer. 7 the firmware or the voltage readback refused |
+| `CpuPending`, `CpuConfirmed` | the two guard marks of the stored settings. `CpuPending` also stays after a keep or a reset that did not end |
+| `CpuLastReason` | 0 none. 1 applied. 2 refused. 3 an unconfirmed start or an unfinished store. 4 the registry refused a write. 5 `CpuTune` is 0. 6 queue 3 did not answer. 7 the firmware or the voltage readback refused |
 | `CoreMask` | 119 (`0x77`, stock) or 255 (`0xFF`) |
 | `CoreMaskPending`, `CoreMaskConfirmed` | the mask's two guard marks |
 
@@ -367,6 +371,9 @@ release the driver still admits the `HardwareAccess` word keep asked for up to 0
 control application keeps working. A tool of this release sends the new word, and sends it again with the old one
 when a driver of 0.7.212 or older refuses it (`Status` REFUSED, `NtStatus` `STATUS_INVALID_PARAMETER`), so a keep
 is not lost on a machine whose device restart is still pending.
+
+A processor keep that the registry refuses does not end the trial. The reply has the error, and the settings go back
+at the deadline. A request for a core count sends nothing until the mark and the mask are on the disk.
 
 The readback asks for an administrator although it changes nothing: it holds the surface for 19 messages, which
 is not something an unprivileged loop may do to a shared mailbox.

@@ -441,20 +441,38 @@ static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+/* The writes From..Until fail, counted from 1. Applies: the value changes all the same, as when only the flush to the
+ * disk fails. A power cut is a fault that the driver does not see: the status is success and nothing applies. */
+static struct { ULONG Count, From, Until; BOOLEAN Applies; NTSTATUS Status; } native_fault;
+
+static NTSTATUS NativeWrite(BOOLEAN *applies)
+{
+    ULONG n = ++native_fault.Count;
+    BOOLEAN faulty = n >= native_fault.From && n <= native_fault.Until;
+
+    *applies = (BOOLEAN)(!faulty || native_fault.Applies);
+    return faulty ? native_fault.Status : STATUS_SUCCESS;
+}
+
 static NTSTATUS GuardStoreSetting(const WCHAR *name, ULONG value)
 {
-    NativeSetSetting(name, value);
-    return STATUS_SUCCESS;
+    BOOLEAN applies;
+    NTSTATUS status = NativeWrite(&applies);
+
+    if (applies) NativeSetSetting(name, value);
+    return status;
 }
 
 static NTSTATUS GuardDeleteSetting(const WCHAR *name)
 {
+    BOOLEAN applies;
+    NTSTATUS status = NativeWrite(&applies);
     int i;
 
-    for (i = 0; i < NATIVE_SETTINGS; i++)
+    for (i = 0; applies && i < NATIVE_SETTINGS; i++)
         if (native_settings[i].Name != NULL && wcscmp(native_settings[i].Name, name) == 0)
             native_settings[i].Name = L"";
-    return STATUS_SUCCESS;
+    return status;
 }
 
 /* The volatile store (guard.c GuardVolatileStore), which outlives a driver stop and start and ends with the boot

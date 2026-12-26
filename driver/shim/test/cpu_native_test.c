@@ -101,6 +101,7 @@ static void Reset(void)
     native_affinity_reverts = 0;
     native_processor = 3;
     NativeClearSettings();
+    memset(&native_fault, 0, sizeof(native_fault));
     NativeBoot();                           /* a cold boot: no record of an earlier start (BD-295) */
     for (i = 0; i < BC250_CPU_PSTATES; i++) native_firmware.pstate_mhz[i] = i == 0 ? 3200u : 1600u;
     native_firmware.cpu_mv = 1300u;
@@ -1105,6 +1106,179 @@ static void test_an_orderly_end_keeps_the_settings(void)
     printf("  %-31s 3 orderly ends keep 3000 MHz and mask 0x%02X; a sleep gives the marks back; a fault keeps them\n",
            "orderly_end", (unsigned int)BC250_CPU_MASK_FULL);
 }
+
+/* ---- a store that stops in the middle ------------------------------------------------------------------- */
+
+static const struct { ULONG given, max_mhz, uv_steps, temp_c; } sets[] = {
+    { BC250_CPU_GIVEN_MAX, 3000u, 0u, 0u },
+    { BC250_CPU_GIVEN_MAX | BC250_CPU_GIVEN_UV, BC250_CPU_MAX_MHZ, 5u, 0u },
+    { BC250_CPU_GIVEN_MAX | BC250_CPU_GIVEN_UV | BC250_CPU_GIVEN_TEMP, 3200u, BC250_CPU_UV_MAX_STEPS, BC250_CPU_TEMP_MIN_C },
+    { BC250_CPU_GIVEN_TEMP, 0u, 0u, BC250_CPU_TEMP_MAX_C },
+};
+
+static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
+    { "power cut", STATUS_SUCCESS, FALSE, TRUE },
+    { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
+    { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
+    { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
+    { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
+};
+
+static void Break(int fault, ULONG write)
+{
+    native_fault.Count = 0;
+    native_fault.From = write;
+    native_fault.Until = faults[fault].lasts ? MAXULONG : write;
+    native_fault.Applies = faults[fault].applies;
+    native_fault.Status = faults[fault].status;
+}
+
+static int Same(const struct bc250_cpu_settings *a, const struct bc250_cpu_settings *b)
+{
+    return !a->max_given == !b->max_given && !a->uv_given == !b->uv_given && !a->temp_given == !b->temp_given &&
+           (!a->max_given || a->max_mhz == b->max_mhz) && (!a->uv_given || a->uv_steps == b->uv_steps) &&
+           (!a->temp_given || a->temp_c == b->temp_c);
+}
+
+/* The next start of the driver, with a disk that works again. */
+static void Restart(void)
+{
+    memset(&native_fault, 0, sizeof(native_fault));
+    CpuStop(&device);
+    Chip(1200u, 3500u);
+    Load();
+}
+
+static void Try(BC250_ESCAPE_CPU *d, int set)
+{
+    D3DDDI_ESCAPEFLAGS flags;
+
+    memset(d, 0, sizeof(*d));
+    memset(&flags, 0, sizeof(flags));
+    flags.HardwareAccess = 1;
+    d->AbiVersion = BC250_CPU_ABI;
+    d->Op = BC250_CPU_OP_SET;
+    d->Given = sets[set].given;
+    d->MaxMHz = sets[set].max_mhz;
+    d->UvSteps = sets[set].uv_steps;
+    d->TempC = sets[set].temp_c;
+    d->ExpectedGeneration = device.Cpu.Generation;
+    CpuRequest(&device, d, sizeof(*d), TRUE, flags.Value);
+    CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
+}
+
+/* A start that applies the kept set `old` under its pending mark, with the set `new` on trial. `new` past the end: no trial. */
+static struct bc250_cpu_settings Prepare(BC250_ESCAPE_CPU *d, int old, int new)
+{
+    struct bc250_cpu_settings kept;
+
+    Boot();
+    Chip(1200u, 3500u);
+    Load();
+    Try(d, old);
+    CpuEscape(d, BC250_CPU_OP_KEEP, 0u, 0u, 0u);
+    CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
+    kept = device.Cpu.Stored;
+    Restart();
+    CHECK(Same(&device.Cpu.Stored, &kept) && device.Cpu.Mark == BC250_CPU_MARK_PENDING);
+    if (new < (int)ARRAYSIZE(sets)) Try(d, new);
+    return kept;
+}
+
+/* The kept settings are three registry values, and a clock limit of one set with the undervolt of another is a pair
+ * that nobody tried. A KEEP or a RESET can stop after each write, so the next start must find the old set, the new set
+ * or none. A request that reports an error keeps the trial, and a request that reports success is on the disk. */
+static void test_an_interrupted_store_never_mixes_two_sets(void)
+{
+    static const struct bc250_cpu_settings none = { 0 };
+    struct bc250_cpu_settings kept, wanted;
+    BC250_ESCAPE_CPU d;
+    static const char *const healthy[] = { "never", "before the request", "after the request" };
+    int old, new, k, when, cases = 0;
+    ULONG n, writes;
+    long before = native_failures;
+
+    for (old = 0; old < (int)ARRAYSIZE(sets); old++)
+        for (new = 0; new <= (int)ARRAYSIZE(sets); new++) {
+            const BOOLEAN keep = new < (int)ARRAYSIZE(sets);
+            const ULONG op = keep ? BC250_CPU_OP_KEEP : BC250_CPU_OP_RESET;
+
+            Prepare(&d, old, new);
+            wanted = keep ? device.Cpu.Applied : none;
+            native_fault.Count = 0;
+            CpuEscape(&d, op, 0u, 0u, 0u);
+            writes = native_fault.Count;
+            CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+            Restart();
+            CHECK(Same(&device.Cpu.Stored, &wanted) && !native_log_has("never became healthy"));
+            for (k = 0; k < (int)ARRAYSIZE(faults); k++)
+                for (n = 1; n <= writes; n++)
+                    for (when = 0; when < (int)ARRAYSIZE(healthy); when++, cases++) {
+                        const struct bc250_cpu_settings *now = &device.Cpu.Stored;
+                        BOOLEAN done;
+
+                        kept = Prepare(&d, old, new);
+                        if (when == 1) CpuConfirm(&device, "start-health");     /* no mark is on the disk now */
+                        Break(k, n);
+                        CpuEscape(&d, op, 0u, 0u, 0u);
+                        done = d.Status == BC250_ESCAPE_STATUS_DONE;
+                        if (keep && !done) {
+                            CHECK(device.Cpu.OnTrial);
+                            CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
+                            CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Same(&device.Cpu.Stored, &kept));
+                        }
+                        /* A start that becomes healthy after the request must not bless a half-written set. */
+                        if (when == 2 && !NT_SUCCESS(faults[k].status)) {
+                            memset(&native_fault, 0, sizeof(native_fault));
+                            CpuConfirm(&device, "start-health");
+                        }
+                        Restart();
+                        CHECK(Same(now, &kept) || Same(now, &wanted) || Same(now, &none));
+                        if (!NT_SUCCESS(faults[k].status)) CHECK(!done || Same(now, &wanted));
+                        if (native_failures != before) {
+                            printf("  first failure: set %d to %d, %s, write %lu of %lu, healthy %s\n", old, new,
+                                   faults[k].name, n, writes, healthy[when]);
+                            before = native_failures;
+                        }
+                    }
+        }
+    CpuStop(&device);
+    printf("  %-31s %d cases: the next start has the old set, the new set or none\n", "interrupted_store", cases);
+}
+
+/* The core mask is sent only when its value and its mark are on the disk, and success means that the next start has it. */
+static void test_a_refused_core_mask_store_sends_nothing(void)
+{
+    static const ULONG masks[] = { BC250_CPU_MASK_STOCK, BC250_CPU_MASK_FULL };
+    BC250_ESCAPE_CPU d;
+    int from, k;
+    ULONG n;
+
+    for (from = 0; from < 2; from++)
+        for (k = 1; k < (int)ARRAYSIZE(faults); k++)
+            for (n = 1; n <= 2; n++) {
+                const ULONG old = masks[from], new = masks[!from];
+                unsigned int sent;
+
+                Boot();
+                Chip(1200u, 3500u);
+                Load();
+                CoresEscape(&d, old);
+                CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
+                CpuConfirm(&device, "start-health");
+                sent = MaskSends(BC250_CPU_MASK_FULL);
+                Break(k, n);
+                CoresEscape(&d, new);
+                if (n == 1) CHECK(d.Status != BC250_ESCAPE_STATUS_DONE);
+                if (d.Status != BC250_ESCAPE_STATUS_DONE) CHECK(MaskSends(BC250_CPU_MASK_FULL) == sent);
+                CHECK(device.Cpu.CoreMask == (d.Status == BC250_ESCAPE_STATUS_DONE ? new : old));
+                Restart();
+                if (d.Status == BC250_ESCAPE_STATUS_DONE) CHECK(device.Cpu.CoreMask == new);
+            }
+    CpuStop(&device);
+    printf("  %-31s a mask that is not on the disk is refused and not sent\n", "core_mask_store");
+}
+
 int main(void)
 {
     test_ramp();
@@ -1133,6 +1307,8 @@ int main(void)
     test_a_confirmed_start_keeps_the_kept_settings();
     test_the_core_mask_guard();
     test_an_orderly_end_keeps_the_settings();
+    test_an_interrupted_store_never_mixes_two_sets();
+    test_a_refused_core_mask_store_sends_nothing();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

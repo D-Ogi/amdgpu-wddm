@@ -41,13 +41,15 @@ foreach($call in @('if (Bc250DpmCurveDropAtStart(any, pendingPresent)) {',
                    'if (Bc250DpmCurveClearOnConfirm(s->CurvePending, 1, 0, 0u, 0u)) {',
                    'if (Bc250DpmCurveClearOnConfirm(1, 0, present, confirmed, seal)) {',
                    'curveStatus = GuardStoreSetting(DPM_SETTING_CURVE_CONFIRMED, seal);',
-                   'StoreLogged(DPM_SETTING_CURVE_CONFIRMED, seal);',
+                   'const ULONG seal = Curve != NULL ? DpmCurveSeal(Curve) : 0;',
+                   'values[BC250_CURVE_POINTS].Name = DPM_SETTING_CURVE_CONFIRMED;',
+                   'values[BC250_CURVE_POINTS].Value = seal;',
                    'return Bc250DpmCurveSeal(Curve->mv, BC250_CURVE_POINTS);')){
     $n=([regex]::Matches($c,[regex]::Escape($call))).Count
     if($n -ne 1){throw "dpm.c has $n of: $call"}
 }
 $w=([regex]::Matches($c,'(GuardStoreSetting|StoreLogged)\(DPM_SETTING_CURVE_CONFIRMED,')).Count
-if($w -ne 2){throw "dpm.c writes DpmCurveConfirmed at $w places, the test models 2"}
+if($w -ne 1){throw "dpm.c writes DpmCurveConfirmed at $w places beside DpmStoreCurve, the test models 1"}
 $s=Get-Content "$repo\driver\kmd\start_health.c" -Raw
 if(!$s.Contains('if (NT_SUCCESS(status) && !recovered && !display) (void)DpmConfirmKnownCurve(Device,"start-health");')){
     throw 'start_health.c does not call DpmConfirmKnownCurve for a confirmation without output'

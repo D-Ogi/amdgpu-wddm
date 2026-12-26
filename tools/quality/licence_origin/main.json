@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5809,
+  "ours": 5812,
   "mixed": 79,
   "foreign": 120
  },
@@ -3510,6 +3510,11 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
+  "driver/kmd/marked_store.h": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
   "driver/kmd/memory_limits.h": {
    "state": "tracked",
    "class": "ours",
@@ -4457,6 +4462,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/dpm_curve_mark_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/dpm_curve_store_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
@@ -5478,6 +5488,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/run_dpm_curve_mark.ps1": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/run_dpm_curve_store.ps1": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

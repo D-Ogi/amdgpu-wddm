@@ -15,7 +15,8 @@
 #
 #   pwsh driver\shim\test\run_cpu.ps1
 #   pwsh driver\shim\test\run_cpu.ps1 -Out P:\BC-250\scratch\build\cpu
-#   pwsh driver\shim\test\run_cpu.ps1 -Source <a copy of cpu.c>   # the negative control's tree
+#   pwsh driver\shim\test\run_cpu.ps1 -Source <a copy of cpu.c>   # an earlier revision of the binding
+#   pwsh driver\shim\test\run_cpu.ps1 -Mutation <name>             # a negative control: must fail
 #
 # Host-side only: nothing here touches the lab machine, and no mailbox message is sent anywhere but in the model.
 # Everything is written under -Out, never into the repository and never onto drive C:.
@@ -24,7 +25,9 @@ param(
     [string]$Out = 'P:\BC-250\scratch\build\cpu',
     [string]$Kits = 'P:\BC-250\toolchain\nuget',
     [string]$KitVersion = '10.0.26100.0',
-    [string]$Source = ''
+    [string]$Source = '',
+    [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored')]
+    [string]$Mutation = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -81,6 +84,22 @@ Write-Host 'generate (the binding, with the kernel primitives and the mailbox ow
 $cpuSource = Get-Content -LiteralPath $Source -Raw
 $needle = '#include "bc250kmd.h"'
 if (-not $cpuSource.Contains($needle)) { throw "$Source no longer includes the miniport header: the mock cannot replace it" }
+# A negative control changes one line of the copies, never the tree. marked_store.h is copied in every run, so that a
+# changed copy of an earlier run in the same -Out cannot stay behind.
+$storeSource = Get-Content -LiteralPath (Join-Path $kmd 'marked_store.h') -Raw
+$mutations = @{
+    'store-unmarked'       = @('store', 'NTSTATUS status = GuardStoreSetting(Pending, Mark);', 'NTSTATUS status = STATUS_SUCCESS; (void)Mark;')
+    'store-errors-ignored' = @('store', 'i < Count && NT_SUCCESS(status); i++', 'i < Count; i++')
+    'keep-errors-ignored'  = @('cpu', 'status = CpuStoreSettings(&s->Applied);', '(void)CpuStoreSettings(&s->Applied); status = STATUS_SUCCESS;')
+    'mask-errors-ignored'  = @('cpu', 'if (NT_SUCCESS(status)) status = GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask);', '(void)GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask); status = STATUS_SUCCESS;')
+}
+if ($Mutation) {
+    $file, $live, $broken = $mutations[$Mutation]
+    $text = if ($file -eq 'cpu') { $cpuSource } else { $storeSource }
+    if (([regex]::Matches($text, [regex]::Escape($live))).Count -ne 1) { throw "negative control ${Mutation}: its line moved" }
+    if ($file -eq 'cpu') { $cpuSource = $text.Replace($live, $broken) } else { $storeSource = $text.Replace($live, $broken) }
+}
+[IO.File]::WriteAllText((Join-Path $Out 'marked_store.h'), $storeSource, [Text.UTF8Encoding]::new($false))
 [IO.File]::WriteAllText((Join-Path $Out 'cpu-native.inc'), $cpuSource.Replace($needle, '#include "cpu_native_mock.h"').Replace('#include "state_kernel.h"',''),
     [Text.UTF8Encoding]::new($false))
 
@@ -101,8 +120,9 @@ Invoke-Tool (Join-Path $bin 'link.exe') ($link +
 
 Write-Host 'run'
 $code = 0
+. "$kmd\test\host_native.ps1"
 foreach ($test in 'cpu_test', 'cpu_native_test') {
-    & "$Out\$test.exe"
+    Invoke-NativeStep "$Out\$test.exe"
     if ($LASTEXITCODE -ne 0) { $code = $LASTEXITCODE; break }
 }
 Write-Host "cpu host tests exit code $code"

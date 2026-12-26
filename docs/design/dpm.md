@@ -1188,6 +1188,10 @@ The guard is the `DpmPending` pattern applied to the curve alone. A start with a
 deletes the pending mark. A start that finds `DpmCurvePending` runs the table's own line and says so. So a curve
 that the machine does not survive costs the curve and not the machine, and the driver still starts.
 
+`keep` and `reset` use the same mark. They write `DpmCurvePending` first, then the 11 values and `DpmCurveConfirmed`,
+and delete `DpmCurvePending` last. A store that stops in the middle leaves the mark, and the next start runs the
+table's own line. It does not run the first half of one curve and the second half of another.
+
 - `bc250kmd_cli dpm curve [set <mV>... | offset <mV> | preset mild|medium|deep | keep | cancel | reset]`. A SET
   starts a trial: the kernel owns the deadline and the revert, and nothing reaches the registry before `keep`.
   `cancel` brings the stored curve back at once, and so do a stop, a pause and a power transition.

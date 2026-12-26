@@ -55,6 +55,7 @@
 #include "bc250kmd.h"
 #include "bc250kmd_escape.h"
 #include "state_kernel.h"
+#include "marked_store.h"
 
 #define CPU_SETTING_TUNE L"CpuTune"
 #define CPU_SETTING_LAB L"CpuLab"
@@ -176,6 +177,20 @@ static ULONG CpuMark(const struct bc250_cpu_settings* S)
 {
     return ((S->max_given ? S->max_mhz : 0u) & 0xFFFFu) | ((S->uv_given ? S->uv_steps : 0u) & 0xFFu) << 16 |
            ((S->temp_given ? S->temp_c : 0u) & 0xFFu) << 24;
+}
+
+// Writes the settings, or deletes them all when S names none. On an error the next start drops them (marked_store.h).
+static NTSTATUS CpuStoreSettings(const struct bc250_cpu_settings* S)
+{
+    const BC250_STORED_VALUE values[] = {
+        { CPU_SETTING_MAX, S->max_mhz, S->max_given != 0 },
+        { CPU_SETTING_UV, S->uv_steps, S->uv_given != 0 },
+        { CPU_SETTING_TEMP, S->temp_c, S->temp_given != 0 },
+        { CPU_SETTING_CONFIRMED, CpuMark(S), S->max_given || S->uv_given || S->temp_given },
+    };
+    NTSTATUS status = MarkedStore(CPU_SETTING_PENDING, CpuMark(S), values, ARRAYSIZE(values));
+    if (!NT_SUCCESS(status)) GuardLog("cpu: the settings are not on the disk 0x%08X: the next start drops them", status);
+    return status;
 }
 
 static void CpuLogSettings(const char* What, const struct bc250_cpu_settings* S)
@@ -1351,13 +1366,9 @@ void CpuStart(BC250_DEVICE* Device)
         if (pendingPresent) {
             GuardLog("cpu: the stored settings (mark 0x%08X) ran a start that never became healthy: they are "
                      "deleted and the shipped settings stand", pending);
-            CpuDeleteLogged(CPU_SETTING_MAX);
-            CpuDeleteLogged(CPU_SETTING_UV);
-            CpuDeleteLogged(CPU_SETTING_TEMP);
-            CpuDeleteLogged(CPU_SETTING_PENDING);
-            CpuDeleteLogged(CPU_SETTING_CONFIRMED);
-            CpuStoreLogged(CPU_SETTING_REASON, CPU_REASON_UNCONFIRMED);
             RtlZeroMemory(&s->Stored, sizeof(s->Stored));
+            (void)CpuStoreSettings(&s->Stored);
+            CpuStoreLogged(CPU_SETTING_REASON, CPU_REASON_UNCONFIRMED);
             dropped = TRUE;
         } else if (error != BC250_CPU_OK) {
             GuardLog("cpu: the stored settings are refused (error %d): the shipped settings stand", (int)error);
@@ -1730,6 +1741,111 @@ void CpuLogSummary(BC250_DEVICE* Device)
                  s->JointFault ? ", off after a failed readback" : "");
 }
 
+// The three requests that change what is stored, each with the surface lock held (CpuRequest).
+
+// KEEP. A disk that refuses the store changes nothing in this start: the trial goes on and ends at its deadline.
+static NTSTATUS CpuKeepLocked(BC250_CPU_STATE* s)
+{
+    NTSTATUS status;
+    BOOLEAN onTrial;
+    KIRQL irql;
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    onTrial = s->OnTrial;
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    if (!onTrial) return STATUS_INVALID_DEVICE_STATE;
+    status = CpuStoreSettings(&s->Applied);
+    s->Mark = BC250_CPU_MARK_NONE;      // a mark that a failed store left must stay: CpuConfirm takes none away now
+    s->Confirmed = NT_SUCCESS(status) ? TRUE : FALSE;
+    CpuStoreLogged(CPU_SETTING_REASON, NT_SUCCESS(status) ? CPU_REASON_OK : CPU_REASON_REGISTRY);
+    if (!NT_SUCCESS(status)) return status;
+    s->Stored = s->Applied;
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    s->OnTrial = FALSE;
+    s->TrialDeadline = 0;
+    s->TrialSerial++;
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    CpuLogSettings("kept", &s->Stored);
+    GuardLog("cpu: the settings are kept, mark 0x%08X; the next start applies them again and marks them pending until "
+             "it is healthy", CpuMark(&s->Stored));
+    return status;
+}
+
+// RESET. The shipped settings back into the chip, and the stored values off the disk. Every control this driver has
+// sent is named by bc250_cpu_restore_target: the clock limit out of the baseline, no undervolt, and the cap at
+// BC250_CPU_TEMP_DEFAULT_C (2026-11-04), which is also what the next start applies with nothing stored. A clock limit
+// the baseline cannot name is reported and left: 0.7.210 substituted BC250_CPU_MAX_MHZ here, which raised the ceiling
+// to 3600 MHz and called it a restore.
+static NTSTATUS CpuResetLocked(BC250_DEVICE* Device)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    struct bc250_cpu_settings none;
+    NTSTATUS status, stored;
+    KIRQL irql;
+    RtlZeroMemory(&none, sizeof(none));
+    status = CpuRestoreTo(Device, &none, "reset");
+    stored = CpuStoreSettings(&none);
+    CpuStoreLogged(CPU_SETTING_REASON, CPU_REASON_NONE);
+    s->Stored = none;
+    s->Confirmed = FALSE;
+    s->Mark = BC250_CPU_MARK_NONE;
+    KeAcquireSpinLock(&s->SnapLock, &irql);
+    s->OnTrial = FALSE;
+    s->TrialDeadline = 0;
+    RtlZeroMemory(&s->Search, sizeof(s->Search));
+    KeReleaseSpinLock(&s->SnapLock, irql);
+    GuardLog("cpu: reset to the recorded baseline clock and the default cap of %lu C: 0x%08X, stored values 0x%08X",
+             (ULONG)BC250_CPU_TEMP_DEFAULT_C, status, stored);
+    return NT_SUCCESS(status) ? stored : status;
+}
+
+// CORES. The mask is a restart's business: it is written to the disk, and the processor count moves only at a reset.
+// The full mask is sent now and the cores come up at the next Windows restart. The stock mask has no message (BD-368):
+// it is stored, this driver stops sending the full mask, and the six-core count comes back at the next power-off,
+// where the firmware starts from 0x77. The mark goes to the disk before the mask, and a mask that is not on the disk
+// is not sent.
+static NTSTATUS CpuCoresLocked(BC250_DEVICE* Device, ULONG Mask)
+{
+    BC250_CPU_STATE* s = &Device->Cpu;
+    const BOOLEAN stock = Mask == BC250_CPU_MASK_STOCK;
+    NTSTATUS status = STATUS_SUCCESS;
+    if (!bc250_cpu_mask_allowed(Mask)) return STATUS_INVALID_PARAMETER;
+    if (!stock) status = GuardStoreSetting(CPU_SETTING_CORE_PENDING, Mask);
+    if (NT_SUCCESS(status)) status = GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask);
+    if (!NT_SUCCESS(status)) {
+        GuardLog("cpu: core mask 0x%02X is not on the disk 0x%08X: nothing is sent", Mask, status);
+        return status;
+    }
+    s->CoreMaskStored = Mask;
+    s->CoreMark = stock ? BC250_CPU_MARK_NONE : BC250_CPU_MARK_PENDING;     // the request owns the mark from here
+    if (!stock) {
+        if (SmuCpuBegin(&Device->Smu)) {
+            status = CpuSendFullCoreMask(Device);
+            SmuCpuEnd(&Device->Smu);
+        } else status = STATUS_DEVICE_BUSY;
+        GuardLog("cpu: core mask 0x%02X (%lu cores) sent on request: 0x%08X; the count changes at the next restart",
+                 Mask, bc250_cpu_mask_cores(Mask), status);
+    } else {
+        CpuDeleteLogged(CPU_SETTING_CORE_PENDING);
+        CpuDeleteLogged(CPU_SETTING_CORE_CONFIRMED);
+        s->CoreConfirmed = FALSE;
+        GuardLog("cpu: core mask 0x%02X (%lu cores) stored on request, no message: the count changes at the next "
+                 "power-off", Mask, bc250_cpu_mask_cores(Mask));
+    }
+    if (!NT_SUCCESS(status)) return status;
+    s->CoreMask = Mask;
+    // BD-368: the mark was written before the send, so a send that the machine does not survive gives the stock mask
+    // back. The firmware took the mask and this start is at its healthy milestone (the rule of the CU mode's and the
+    // DPM's own confirmation): the mark goes now, because the start's confirmation has run already and nothing else
+    // would take it. Before the milestone the mark stays, and CpuConfirm takes it. The next start writes its own mark
+    // before it sends the mask.
+    if (s->CoreMark == BC250_CPU_MARK_PENDING) {
+        ULONGLONG ready = 0;
+        if (StartHealthIsReady(Device, &ready) && ready == s->Generation)
+            CpuConfirmCoreLocked(s, "the request, start healthy");
+    }
+    return status;
+}
+
 // ---- the escape ------------------------------------------------------------------------------------------------
 // BC250_ESCAPE_RUN_CPU. Unlike every other escape of this driver, the write operations send mailbox messages, so
 // display.c admits them only with HardwareAccess=1 (the Level Two exclusion) and an administrator, exactly as
@@ -1858,34 +1974,7 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
                 }
             }
         } else if (op == BC250_CPU_OP_KEEP) {
-            KeAcquireSpinLock(&s->SnapLock, &irql);
-            onTrial = s->OnTrial;
-            KeReleaseSpinLock(&s->SnapLock, irql);
-            if (!onTrial) status = STATUS_INVALID_DEVICE_STATE;
-            else {
-                ULONG mark;
-                s->Stored = s->Applied;
-                mark = CpuMark(&s->Stored);
-                if (s->Stored.max_given) CpuStoreLogged(CPU_SETTING_MAX, s->Stored.max_mhz);
-                else CpuDeleteLogged(CPU_SETTING_MAX);
-                if (s->Stored.uv_given) CpuStoreLogged(CPU_SETTING_UV, s->Stored.uv_steps);
-                else CpuDeleteLogged(CPU_SETTING_UV);
-                if (s->Stored.temp_given) CpuStoreLogged(CPU_SETTING_TEMP, s->Stored.temp_c);
-                else CpuDeleteLogged(CPU_SETTING_TEMP);
-                CpuDeleteLogged(CPU_SETTING_PENDING);
-                s->Mark = BC250_CPU_MARK_NONE;
-                CpuStoreLogged(CPU_SETTING_CONFIRMED, mark);
-                CpuStoreLogged(CPU_SETTING_REASON, CPU_REASON_OK);
-                s->Confirmed = TRUE;
-                KeAcquireSpinLock(&s->SnapLock, &irql);
-                s->OnTrial = FALSE;
-                s->TrialDeadline = 0;
-                s->TrialSerial++;
-                KeReleaseSpinLock(&s->SnapLock, irql);
-                CpuLogSettings("kept", &s->Stored);
-                GuardLog("cpu: the settings are kept, mark 0x%08X; the next start applies them again and marks "
-                         "them pending until it is healthy", mark);
-            }
+            status = CpuKeepLocked(s);
         } else if (op == BC250_CPU_OP_CANCEL) {
             KeAcquireSpinLock(&s->SnapLock, &irql);
             onTrial = s->OnTrial;
@@ -1893,68 +1982,9 @@ void CpuRequest(BC250_DEVICE* Device, BC250_ESCAPE_CPU* Data, ULONG Size, BOOLEA
             if (!onTrial) status = STATUS_INVALID_DEVICE_STATE;
             else CpuRevert(Device, "cancelled");
         } else if (op == BC250_CPU_OP_RESET) {
-            // The shipped settings back into the chip, and the stored values off the disk. Every control this
-            // driver has sent is named by bc250_cpu_restore_target: the clock limit out of the baseline, no
-            // undervolt, and the cap at BC250_CPU_TEMP_DEFAULT_C (2026-11-04), which is also what the next start
-            // applies with nothing stored. A clock limit the baseline cannot name is reported and left: 0.7.210
-            // substituted BC250_CPU_MAX_MHZ here, which raised the ceiling to 3600 MHz and called it a restore.
-            struct bc250_cpu_settings none;
-            RtlZeroMemory(&none, sizeof(none));
-            status = CpuRestoreTo(Device, &none, "reset");
-            CpuDeleteLogged(CPU_SETTING_MAX);
-            CpuDeleteLogged(CPU_SETTING_UV);
-            CpuDeleteLogged(CPU_SETTING_TEMP);
-            CpuDeleteLogged(CPU_SETTING_PENDING);
-            CpuDeleteLogged(CPU_SETTING_CONFIRMED);
-            CpuStoreLogged(CPU_SETTING_REASON, CPU_REASON_NONE);
-            RtlZeroMemory(&s->Stored, sizeof(s->Stored));
-            s->Confirmed = FALSE;
-            s->Mark = BC250_CPU_MARK_NONE;
-            KeAcquireSpinLock(&s->SnapLock, &irql);
-            s->OnTrial = FALSE;
-            s->TrialDeadline = 0;
-            RtlZeroMemory(&s->Search, sizeof(s->Search));
-            KeReleaseSpinLock(&s->SnapLock, irql);
-            GuardLog("cpu: reset to the recorded baseline clock and the default cap of %lu C: 0x%08X",
-                     (ULONG)BC250_CPU_TEMP_DEFAULT_C, status);
+            status = CpuResetLocked(Device);
         } else if (op == BC250_CPU_OP_CORES) {
-            ULONG mask = Data->CoreMask;
-            if (!bc250_cpu_mask_allowed(mask)) status = STATUS_INVALID_PARAMETER;
-            else {
-                // The mask is a restart's business: it is written to the disk, and the processor count moves only
-                // at a reset. The full mask is sent now and the cores come up at the next Windows restart. The
-                // stock mask has no message (BD-368): it is stored, this driver stops sending the full mask, and
-                // the six-core count comes back at the next power-off, where the firmware starts from 0x77.
-                CpuStoreLogged(CPU_SETTING_CORE_MASK, mask);
-                s->CoreMaskStored = mask;
-                s->CoreMark = BC250_CPU_MARK_NONE;               // the request owns the mark from here
-                if (mask != BC250_CPU_MASK_STOCK) {
-                    if (NT_SUCCESS(GuardStoreSetting(CPU_SETTING_CORE_PENDING, mask))) s->CoreMark = BC250_CPU_MARK_PENDING;
-                    if (SmuCpuBegin(&Device->Smu)) {
-                        status = CpuSendFullCoreMask(Device);
-                        SmuCpuEnd(&Device->Smu);
-                    } else status = STATUS_DEVICE_BUSY;
-                    GuardLog("cpu: core mask 0x%02X (%lu cores) sent on request: 0x%08X; the count changes at the "
-                             "next restart", mask, bc250_cpu_mask_cores(mask), status);
-                } else {
-                    CpuDeleteLogged(CPU_SETTING_CORE_PENDING);
-                    CpuDeleteLogged(CPU_SETTING_CORE_CONFIRMED);
-                    s->CoreConfirmed = FALSE;
-                    GuardLog("cpu: core mask 0x%02X (%lu cores) stored on request, no message: the count changes at "
-                             "the next power-off", mask, bc250_cpu_mask_cores(mask));
-                }
-                if (NT_SUCCESS(status)) s->CoreMask = mask;
-                // BD-368: the mark was written before the send, so a send that the machine does not survive gives
-                // the stock mask back. The firmware took the mask and this start is at its healthy milestone (the
-                // rule of the CU mode's and the DPM's own confirmation): the mark goes now, because the start's
-                // confirmation has run already and nothing else would take it. Before the milestone the mark
-                // stays, and CpuConfirm takes it. The next start writes its own mark before it sends the mask.
-                if (NT_SUCCESS(status) && s->CoreMark == BC250_CPU_MARK_PENDING) {
-                    ULONGLONG ready = 0;
-                    if (StartHealthIsReady(Device, &ready) && ready == s->Generation)
-                        CpuConfirmCoreLocked(s, "the request, start healthy");
-                }
-            }
+            status = CpuCoresLocked(Device, Data->CoreMask);
         } else if (op == BC250_CPU_OP_SEARCH_BEGIN) {
             ULONG steps = Data->UvSteps ? Data->UvSteps : BC250_CPU_SEARCH_MAX_STEPS;
             ULONG window = Data->TrialMs ? Data->TrialMs : s->TrialMs;
