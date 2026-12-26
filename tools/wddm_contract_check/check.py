@@ -819,12 +819,12 @@ def predicate(facts: Facts, pred: dict):
     return None, "unknown predicate %s" % sorted(pred)
 
 
-RANK = {"VIOLATION": 4, "WARNING": 3, "UNKNOWN": 2, "OK": 1, "n/a": 0}
+RANK = {"VIOLATION": 4, "UNKNOWN": 3, "WARNING": 2, "OK": 1, "n/a": 0}
 
 
 def evaluate(facts: Facts, rules: dict):
     """Every rule at every WDDMVersion the start can report. A rule takes its worst status over the levels
-    (violation, warning, unknown, OK, n/a), and the detail names the level of that status."""
+    (violation, unknown, warning, OK, n/a), and the detail names the level of that status."""
     if not facts.wddm_levels or facts.wddm_levels_from != LEVEL_ARRAY:
         return evaluate_once(facts, rules)
     runs = []
@@ -859,9 +859,10 @@ def evaluate_once(facts: Facts, rules: dict):
             requires = []
         else:
             requires = [(p, predicate(facts, p)) for p in rule["require"]]
+            unknown = any(r[1][0] is None for r in requires) or any(w[0] is None for w in whens)
             if any(r[1][0] is False for r in requires):
                 status = VIOLATION
-            elif any(r[1][0] is None for r in requires) or any(w[0] is None for w in whens):
+            elif unknown:
                 status = UNKNOWN
             else:
                 status = OK
@@ -869,9 +870,9 @@ def evaluate_once(facts: Facts, rules: dict):
         if status == VIOLATION:
             why = "; ".join(r[1][1] for r in requires if r[1][0] is not True)
             # A rule whose obligation is a recommendation rather than a refusal we can point at is
-            # reported and does not fail the run; rules.json says which.
+            # reported and does not fail the run; rules.json says which. It does not hide a part that cannot be judged.
             if rule.get("severity", "violation") == "warning":
-                status = WARNING
+                status = UNKNOWN if unknown else WARNING
         results.append({
             "id": rule["id"],
             "declaration": rule["declaration"],
