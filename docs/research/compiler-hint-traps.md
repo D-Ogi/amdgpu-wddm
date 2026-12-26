@@ -49,6 +49,17 @@ C++20 code can use `[[likely]]` and `[[unlikely]]`. They need no guard.
 We read four code bases for the same mistake. This driver has no such guard. In vkd3d-proton one guard switches off only
 the check of format strings and a warning. In DXVK the file above was the only one with an effect on speed.
 
+Mesa has the same trap in one central file. `src/util/detect_cc.h` sets `DETECT_CC_GCC` to 1 only when `__GNUC__` exists. With
+clang-cl it is 0, and these parts change:
+
+| File in `src/util` | What our build gets |
+|---|---|
+| `half_float.h` | a function in C for each conversion between 16-bit and 32-bit floats, not one F16C instruction |
+| `u_memset.h` | a plain loop, not `rep stos` (no code in `src/amd`, `src/compiler` or `src/vulkan` calls it) |
+| `macros.h` (reads `__GNUC__` itself) | `container_of` without the check of the pointer type |
+
+The shader compiler uses the conversion. We did not measure what it costs. These guards are not repaired.
+
 ## 3. A build tool that answers "no" without a test
 
 Mesa asks Meson which function attributes the compiler knows. The log of our build says this:
@@ -71,13 +82,14 @@ The result is that macros such as `PACKED`, `MALLOCLIKE` and `PRINTFLIKE` are em
 |---|---|---|
 | Header of the shader cache database | 24 bytes | 20 bytes |
 | Index entry of the shader cache database | 32 bytes | 28 bytes |
-| Description of an encrypted video sample | 12 bytes | 10 bytes |
+| `subsample_description`, one part of an encrypted video sample | 12 bytes | 10 bytes |
 | Two keys of the shader type tables | same size | same size |
 
 - **The shader cache database** is written and read by the same build, so it works. A file from a build with the
   attribute has a different layout. Do not mix them.
-- **The encrypted video sample** is a layout that the video firmware reads. It is wrong in our build. We do not
-  decode encrypted video, so nothing uses it today. Repair this trap before somebody adds that function.
+- **The parts of an encrypted video sample** are in a layout that the video firmware reads. One sample holds 288 of them, so
+  `sample_description` has 3,484 bytes and not 2,908. It is wrong in our build. We do not decode encrypted video, so nothing
+  uses it today. Repair this trap before somebody adds that function.
 - **The type tables** have a static assertion on the size of each key. That is good protection: the build stops when the
   layout changes.
 - **`PRINTFLIKE`** is the loss in daily work. The compiler does not check the arguments of a log line. In our sample the
@@ -168,10 +180,10 @@ The program wrote a line to the log when the test passed. It wrote nothing when 
 1. Search for guards that name one compiler:
 
    ```powershell
-   git grep -n -E 'if(def| defined\()? ?\(?__GNUC__' -- '*.h' '*.hpp' '*.c' '*.cpp'
+   git grep -n '__GNUC__' -- '*.h' '*.hpp' '*.c' '*.cpp'
    ```
 
-   Read each hit that has no `__clang__` next to it.
+   Read each hit that has no `__clang__` next to it. When a hit defines a new name, search for that name too.
 2. Read the configure log of the build tool. A group of answers that are all "no" is a sign of a test that did not run.
 3. Compile a small sample with the flags of the real build and read the machine code.
 4. Read the frame of each hot function from the unwind data of the DLL (`.pdata` and `.xdata`). No symbols are necessary.
