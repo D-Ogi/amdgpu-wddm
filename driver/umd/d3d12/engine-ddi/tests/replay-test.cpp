@@ -1826,6 +1826,13 @@ struct Fixture {
     Replay* replay() const { return context.replay; }
     uint64_t calls(Drain kind) const { return context.replay->drains[static_cast<size_t>(kind)].calls.load(); }
     uint64_t waits(Drain kind) const { return context.replay->drains[static_cast<size_t>(kind)].waits.load(); }
+    // Priority lifts, less the waits of 1 ms or more. The engine lifts the worker only in such a wait. A busy PC can make
+    // a wait that long, so a test cannot demand zero lifts. A lift in a shorter wait makes this number larger.
+    int64_t early_lifts() const {
+        int64_t n = static_cast<int64_t>(context.replay->boosts.load());
+        for (const ReplayDrainCounter& d : context.replay->drains) n -= static_cast<int64_t>(d.over_1ms.load());
+        return n;
+    }
     void make_pool(PoolBox& p) {
         const D3D12DDIARG_CREATE_COMMAND_POOL_0040 pool_args{D3D12DDI_COMMAND_POOL_FLAG_NONE};
         const D3D12DDIARG_CREATE_COMMAND_RECORDER_0040 recorder_args{D3D12DDI_COMMAND_QUEUE_FLAG_3D,
@@ -4634,18 +4641,20 @@ int main() {
                 lifted = GetThreadPriority(worker);
             });
             after = GetThreadPriority(worker);
-            const uint64_t boosts_after_stall = f.replay()->boosts.load();
-            // 64 ecl drains: the summary at ecl drain 64. Short uncontended drains must not lift priority.
+            const int64_t lifts_after_stall = f.early_lifts();
+            // 64 ecl drains: the summary at ecl drain 64. Drains below 1 ms must not lift priority. Each engine call takes
+            // 0.1 ms, so that each drain is longer than the spin and gets to the place that can lift.
             m.engine.caller = GetCurrentThreadId();
+            m.engine.delay_ns = 100000;
             for (int k = 0; k < 64; ++k) {
                 f.reset(m);
                 f.draws(m, 1, 2);
                 g_list.pfnCloseCommandList(m.h);
                 drain_list(const_cast<CommandListRecord*>(&m.record), Drain::Ecl);
             }
-            check(f.replay()->boosts.load() == boosts_after_stall,
-                  "priority: 64 short ecl drains added 0 priority lifts (before=%llu after=%llu)",
-                  ull(boosts_after_stall), ull(f.replay()->boosts.load()));
+            m.engine.delay_ns = 0;
+            check(f.early_lifts() <= lifts_after_stall, "priority: 64 short ecl drains added no early lift (%lld, %lld)",
+                  static_cast<long long>(lifts_after_stall), static_cast<long long>(f.early_lifts()));
         }).join();
         // The second Present, at least 100 ms after the first (the 30 ms hold and the 64 drains took part of it): one
         // frame-stall line with the held drain's wait as a teardown wait and the long wait's entry. A third Present
@@ -9052,8 +9061,8 @@ int main() {
         f.close(l);
 
         // 32 lightweight single-threaded frames (~40 draws each, < 6 KiB/frame, matching nagi_bench scale) with
-        // realistic inter-frame idle gaps so the worker sleeps between frames: 0 priority lifts and 0 asleep waits.
-        const uint64_t boosts_before = f.replay()->boosts.load();
+        // realistic inter-frame idle gaps so the worker sleeps between frames: no early priority lift and 0 asleep waits.
+        const int64_t lifts_before = f.early_lifts();
         const uint64_t asleep_before = f.replay()->asleep_waits.load();
         const uint64_t ecl_qpc_before = f.replay()->drains[static_cast<size_t>(Drain::Ecl)].qpc.load();
         UINT next_v = 3;
@@ -9067,20 +9076,20 @@ int main() {
         }
         const uint64_t ecl_qpc = f.replay()->drains[static_cast<size_t>(Drain::Ecl)].qpc.load() - ecl_qpc_before;
         const double ecl_avg_us = 1e6 * static_cast<double>(ecl_qpc) / static_cast<double>(qpf()) / 32.0;
-        check(f.replay()->boosts.load() == boosts_before && f.replay()->asleep_waits.load() == asleep_before &&
+        check(f.early_lifts() <= lifts_before && f.replay()->asleep_waits.load() == asleep_before &&
                   l.engine.disorder.load() == 0 && l.engine.crossed.load() == 0 && l.engine.unexpected.load() == 0,
-              "Wave 1 replay: 32 lightweight frames had 0 boosts (%llu), 0 asleep waits (%llu), avg ECL wait %.1f us, "
+              "Wave 1 replay: 32 lightweight frames had no early lift (%lld), 0 asleep waits (%llu), avg ECL wait %.1f us, "
               "0 disorder/crossed",
-              ull(f.replay()->boosts.load() - boosts_before),
+              static_cast<long long>(f.early_lifts() - lifts_before),
               ull(f.replay()->asleep_waits.load() - asleep_before), ecl_avg_us);
 
-        // Multi-threaded recording across 2 threads remains exact and race-free with 0 priority boosts.
+        // Multi-threaded recording across 2 threads remains exact and race-free with no early priority lift.
         ListBox& l2 = f.list();
         l2.engine.quiet = true;
         l2.engine.ordered = true;
         PoolBox pool2{};
         f.make_pool(pool2);
-        const uint64_t mt_boosts_before = f.replay()->boosts.load();
+        const int64_t mt_lifts_before = f.early_lifts();
         std::thread t2([&] {
             UINT v = 1;
             for (int iter = 0; iter < 8; ++iter) {
@@ -9099,17 +9108,17 @@ int main() {
             drain_list(&l.record, Drain::Ecl);
         }
         t2.join();
-        check(f.replay()->count.load() == 2 && f.replay()->boosts.load() == mt_boosts_before &&
+        check(f.replay()->count.load() == 2 && f.early_lifts() <= mt_lifts_before &&
                   l.engine.disorder.load() == 0 && l2.engine.disorder.load() == 0 &&
                   l.engine.crossed.load() == 0 && l2.engine.crossed.load() == 0 &&
                   l2.engine.next_vertex == 801,
-              "Wave 1 replay: multi-threaded 2-ring recording intact (rings=%u boosts=%llu l2_next=%u)",
-              f.replay()->count.load(), ull(f.replay()->boosts.load() - mt_boosts_before), l2.engine.next_vertex);
+              "Wave 1 replay: multi-threaded 2-ring recording intact (rings=%u early lifts=%lld l2_next=%u)",
+              f.replay()->count.load(), static_cast<long long>(f.early_lifts() - mt_lifts_before), l2.engine.next_vertex);
 
         // Adaptive yield_window decay + 64-sleep full-yield re-probe: drive ring 0 through > 64 sleep cycles
-        // cleanly, then verify a follow-up burst completes with 0 boosts, 0 disorder, and 0 crossed calls.
+        // cleanly, then verify a follow-up burst completes with no early lift, 0 disorder, and 0 crossed calls.
         const uint64_t sleeps_start = r0->sleeps.load();
-        const uint64_t probe_boosts = f.replay()->boosts.load();
+        const int64_t probe_lifts = f.early_lifts();
         for (int s = 0; s < 66; ++s) {
             const uint64_t target_sleeps = r0->sleeps.load() + 1;
             f.reset(l);
@@ -9127,10 +9136,10 @@ int main() {
         next_v += 16;
         g_list.pfnCloseCommandList(l.h);
         drain_list(&l.record, Drain::Ecl);
-        check(sleeps_delta >= 66 && f.replay()->boosts.load() == probe_boosts &&
+        check(sleeps_delta >= 66 && f.early_lifts() <= probe_lifts &&
                   l.engine.disorder.load() == 0 && l.engine.crossed.load() == 0,
-              "Wave 1 replay: adaptive yield decay + 64-sleep full re-probe clean (sleeps_delta=%llu boosts=%llu)",
-              ull(sleeps_delta), ull(f.replay()->boosts.load() - probe_boosts));
+              "Wave 1 replay: adaptive yield decay + 64-sleep full re-probe clean (sleeps_delta=%llu early lifts=%lld)",
+              ull(sleeps_delta), static_cast<long long>(f.early_lifts() - probe_lifts));
         f.off();
     }
 
