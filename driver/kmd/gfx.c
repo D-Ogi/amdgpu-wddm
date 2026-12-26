@@ -4878,14 +4878,6 @@ NTSTATUS GfxPagingBuildVirtualCopyPage(BC250_DEVICE* Device, ULONGLONG Root,
         Buffer,Offset,Free,Written,Slice);
 }
 
-NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOINT* Source,
-    const BC250_PAGING_ENDPOINT* Destination, ULONGLONG Progress, ULONG Bytes,
-    PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice)
-{
-    return GfxPagingBuildCopyPageEx(Device,Source,Destination,Progress,Bytes,FALSE,
-        Buffer,Offset,Free,Written,Slice);
-}
-
 // Build in OS-owned aperture DMA memory. CSA is outside the executable IB.
 // A192-byte minimum span pays for the worst34DWORD root/TLB/IB ring expansion,
 // so the existing whole-DMA ring budget also bounds mixed native/direct work.

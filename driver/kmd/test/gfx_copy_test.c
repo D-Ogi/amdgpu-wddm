@@ -14,8 +14,8 @@ static void check(unsigned int bytes)
     unsigned long long src=0x100000000ull,dst=0x900000000ull,total=0;
     memset(buffer,0xcc,sizeof(buffer));memcpy(saved,buffer,sizeof(buffer));
     count=Bc250GfxCopyDwords(bytes);CHECK(count>0 && count<512);
-    CHECK(!Bc250EmitGfxCopy(buffer,count-1,src,dst,bytes));CHECK(!memcmp(buffer,saved,sizeof(buffer)));
-    CHECK(Bc250EmitGfxCopy(buffer,count,src,dst,bytes)==count);
+    CHECK(!Bc250EmitGfxCopySpan(buffer,count-1,src,dst,bytes,1,1));CHECK(!memcmp(buffer,saved,sizeof(buffer)));
+    CHECK(Bc250EmitGfxCopySpan(buffer,count,src,dst,bytes,1,1)==count);
     for(i=0;i<count;i+=7){
         unsigned int amount=buffer[i+6]&S_506_BYTE_COUNT(~0u);
         unsigned int control=S_501_SRC_SEL(V_501_SRC_ADDR_USING_L2)|S_501_DST_SEL(V_501_DST_ADDR_USING_L2);
@@ -37,15 +37,15 @@ int main(void)
     unsigned int i;
     for(i=0;i<sizeof(sizes)/sizeof(sizes[0]);i++)check(sizes[i]);
     memset(buffer,0xcc,sizeof(buffer));memcpy(saved,buffer,sizeof(buffer));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,0,8,16));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,8,0,16));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,0,0,16));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,~0ull,0,2));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,0,~0ull,2));
-    CHECK(!Bc250EmitGfxCopy(buffer,32,0,4096,0));
-    CHECK(!Bc250EmitGfxCopy(NULL,32,0,4096,4));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,0,8,16,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,8,0,16,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,0,0,16,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,~0ull,0,2,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,0,~0ull,2,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(buffer,32,0,4096,0,1,1));
+    CHECK(!Bc250EmitGfxCopySpan(NULL,32,0,4096,4,1,1));
     CHECK(!memcmp(buffer,saved,sizeof(buffer)));
-    CHECK(Bc250EmitGfxCopy(buffer,7,0,16,16)==7); /* adjacent is not overlapping */
+    CHECK(Bc250EmitGfxCopySpan(buffer,7,0,16,16,1,1)==7); /* adjacent is not overlapping */
     memset(buffer,0xcc,sizeof(buffer));memcpy(saved,buffer,sizeof(buffer));
     CHECK(!Bc250EmitGfxAcquire(NULL,8));
     for(i=0;i<8;i++) {

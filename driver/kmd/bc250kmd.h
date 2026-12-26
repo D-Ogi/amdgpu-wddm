@@ -1700,9 +1700,6 @@ BOOLEAN VidMmApertureRangeValid(_In_ const BC250_DEVICE* Device, ULONGLONG Mc, U
 NTSTATUS VidMmCommitPagingAperture(_Inout_ BC250_DEVICE* Device, const DXGKARG_BUILDPAGINGBUFFER* Build, ULONG Start, ULONG Next);
 NTSTATUS VidMmCommitPagingTransfer(_Inout_ BC250_DEVICE* Device, const BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS VidMmCommitPagingGraph(_Inout_ BC250_DEVICE* Device, const PAGING_GRAPH_BATCH* Graph);
-NTSTATUS GfxPagingBuildCopyPage(BC250_DEVICE* Device, const BC250_PAGING_ENDPOINT* Source,
-    const BC250_PAGING_ENDPOINT* Destination, ULONGLONG Progress, ULONG Bytes,
-    PVOID Buffer, ULONG Offset, ULONG Free, ULONG* Written, BC250_PAGING_COPY_SLICE* Slice);
 NTSTATUS GfxPagingBuildPageGraph(BC250_DEVICE* Device,const BC250_PAGING_ENDPOINT* Source,
     const BC250_PAGING_ENDPOINT* Destination,ULONGLONG Bytes,PVOID Buffer,
     ULONG Offset,ULONG Free,ULONG FreshBytes,unsigned Resume,ULONG* Written,unsigned* NextResume);

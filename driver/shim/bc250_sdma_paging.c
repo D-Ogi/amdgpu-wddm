@@ -241,23 +241,6 @@ int bc250_sdma_paging_invalidate_vmid_mask(struct amdgpu_device *adev, u32 *buff
 	return BC250_SDMA_PAGING_OK;
 }
 
-int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
-                                     unsigned int buffer_dwords, unsigned int vmid, unsigned int *dwords_written)
-{
-	if (dwords_written == NULL)
-		return BC250_SDMA_PAGING_EINVAL;
-	*dwords_written = 0;
-	if (vmid >= 16u)
-		return BC250_SDMA_PAGING_EINVAL;
-	return bc250_sdma_paging_invalidate_vmid_mask(adev, buffer, buffer_dwords, 1u << vmid, dwords_written);
-}
-
-int bc250_sdma_paging_invalidate_gart(struct amdgpu_device *adev, u32 *buffer,
-                                     unsigned int buffer_dwords, unsigned int *dwords_written)
-{
-    return bc250_sdma_paging_invalidate_vmid(adev, buffer, buffer_dwords, 0, dwords_written);
-}
-
 /* sdma_v5_0_ring_emit_pipeline_sync waits for the preceding scheduler fence.
  * Within one paging transaction we emit an explicit noninterrupting fence first,
  * then the same memory poll. The caller must provide three fresh marker values

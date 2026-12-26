@@ -3140,16 +3140,6 @@ static BOOLEAN WddmRingSubmitIbs(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDD
     return WddmSubmitHardwareIbs(Device, Wddm, Context, Ibs, NumIbs, FenceId, Node, HipId);
 }
 
-static BOOLEAN WddmRingSubmit(_Inout_ BC250_DEVICE* Device, _Inout_ BC250_WDDM* Wddm,
-                              _In_ const BC250_WDDM_OBJECT* Context, ULONGLONG GpuVa, ULONG Bytes, UINT FenceId,
-                              UINT Node, ULONGLONG HipId)
-{
-    BC250_GFX_IB_DESC ib;
-    ib.GpuAddress = GpuVa;
-    ib.SizeBytes = Bytes;
-    return WddmRingSubmitIbs(Device, Wddm, Context, &ib, 1u, FenceId, Node, HipId);
-}
-
 // Caller owns Lock.
 static BC250_GFX_COMPLETION_QUEUE* WddmRingQueue(_In_ BC250_WDDM* Wddm, UINT Node)
 {

@@ -70,19 +70,11 @@ int bc250_sdma_paging_update_ptes(struct amdgpu_device *adev, u32 *buffer,
  * SDMA0 engine0 write + reset-cycle poll + masked ACK poll across all bits in
  * vmid_mask (15 dwords instead of 15 * popcount(vmid_mask)).
  * Does not choose a process/VMID, change a root, or synchronize other engines.
+ * Uses the initialized AMD hub offsets and request encoder, without CPU MMIO. Mask 1 is the GART (VMID0).
  * Caller must keep the target VMID bindings valid through execution/completion. */
 int bc250_sdma_paging_invalidate_vmid_mask(struct amdgpu_device *adev, u32 *buffer,
                                            unsigned int buffer_dwords, unsigned int vmid_mask,
                                            unsigned int *dwords_written);
-/* GFXHUB only, VMID0..15. Convenience wrapper over invalidate_vmid_mask. */
-int bc250_sdma_paging_invalidate_vmid(struct amdgpu_device *adev, u32 *buffer,
-                                     unsigned int buffer_dwords, unsigned int vmid,
-                                     unsigned int *dwords_written);
-/* VMID0 GART invalidate on GFXHUB engine0, reserved for SDMA0 paging.
- * Uses initialized AMD hub offsets/request encoder. No root change or CPU MMIO.
- * Submit only within an ordered PTE-write/copy/unmap sequence, not independently. */
-int bc250_sdma_paging_invalidate_gart(struct amdgpu_device *adev, u32 *buffer,
-                                     unsigned int buffer_dwords, unsigned int *dwords_written);
 
 /* Permanent aperture update: explicit PTEs, ordered write/barrier/GART flush.
  * No zero-PTE unmap assumption: caller repeats the OS DummyPage encoding.
