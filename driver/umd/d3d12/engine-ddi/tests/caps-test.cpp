@@ -855,17 +855,22 @@ void test_mesh_shader_tier(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
         engine_ddi::AdapterCaps* caps =
             query_stub(engine_with(D3D12_MESH_SHADER_TIER_1), info, "engine at tier 1, shader model ceiling");
         if (!caps) return;
+        MeshAnswer below_floor = floor;   // raytracing tier 1.1 needs 6_5 too
+        below_floor.options.RaytracingTier = D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
         const HRESULT h64 = engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_4);
         const MeshAnswer below = mesh_answer(caps);
         const HRESULT h65 = engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_5);
         const MeshAnswer at = mesh_answer(caps);
-        check(h64 == S_OK && h65 == S_OK && below.hr == S_OK && at.hr == S_OK &&
+        const HRESULT h66 = engine_ddi::set_shader_model_ceiling(caps, D3D_SHADER_MODEL_6_6);
+        const MeshAnswer above = mesh_answer(caps);
+        check(h64 == S_OK && h65 == S_OK && h66 == S_OK && below.hr == S_OK && at.hr == S_OK && above.hr == S_OK &&
                   below.tier == D3D12DDI_MESH_SHADER_TIER_NOT_SUPPORTED && !below.full_range &&
-                  !below.culled_primitives && !below.derivatives && rest_of_1006_unchanged(below, floor) &&
+                  !below.culled_primitives && !below.derivatives && rest_of_1006_unchanged(below, below_floor) &&
                   at.tier == D3D12DDI_MESH_SHADER_TIER_1 && at.full_range && at.culled_primitives &&
-                  at.derivatives,
+                  !at.derivatives && above.tier == D3D12DDI_MESH_SHADER_TIER_1 && above.derivatives,
               "mesh shaders, ceiling 6_4 on an engine at tier 1: no tier, no full range render target array index, "
-              "no culled primitives flag and no derivatives; a ceiling of 6_5 reports them again (tiers %d then %d)",
+              "no culled primitives flag and no derivatives; a ceiling of 6_5 reports them again (tiers %d then %d) "
+              "but the derivatives, which a ceiling of 6_6 reports",
               static_cast<int>(below.tier), static_cast<int>(at.tier));
         engine_ddi::free_adapter_caps(caps);
     }
@@ -1447,6 +1452,80 @@ void test_shader_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     }
 }
 
+// An answer never names a feature whose programs need a newer shader model than the reported one. The engine of this
+// test answers yes to every such feature, and the ceiling goes through every model from 5_1 to 6_8.
+void test_features_need_their_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
+    Answers a = fl12_0();
+    a.max_model = D3D_SHADER_MODEL_6_8;
+    a.options3.BarycentricsSupported = TRUE;
+    a.options7.MeshShaderTier = D3D12_MESH_SHADER_TIER_1;
+    a.options7.SamplerFeedbackTier = D3D12_SAMPLER_FEEDBACK_TIER_1_0;
+    a.options21.SampleCmpGradientAndBiasSupported = TRUE;
+    a.options21.ExtendedCommandInfoSupported = TRUE;
+    a.options21.WorkGraphsTier = D3D12_WORK_GRAPHS_TIER_1_0;
+    engine_ddi::AdapterCaps* caps = query_stub(a, info, "engine with every shader model feature");
+    if (!caps) return;
+
+    struct All {
+        D3D12DDI_D3D12_OPTIONS_DATA_0089 o;
+        D3D12DDI_SHADER_CAPS_0084 s;
+        int o1091;
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+        D3D12DDI_OPTIONS_DATA_0103 graphs;
+#endif
+    };
+    struct Feature { const char* name; D3D_SHADER_MODEL model; bool (*reported)(const All&); };
+    const Feature features[] = {
+        {"wave operations", D3D_SHADER_MODEL_6_0, [](const All& r) { return r.s.WaveOps != FALSE; }},
+        {"64-bit integers", D3D_SHADER_MODEL_6_0, [](const All& r) { return r.s.Int64Ops != FALSE; }},
+        {"barycentrics", D3D_SHADER_MODEL_6_1, [](const All& r) { return r.o.BarycentricsSupported != FALSE; }},
+        {"native 16-bit operations", D3D_SHADER_MODEL_6_2, [](const All& r) { return r.s.Native16BitOps != FALSE; }},
+        {"raytracing tier 1.1", D3D_SHADER_MODEL_6_5,
+         [](const All& r) { return r.o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1; }},
+        {"mesh shaders", D3D_SHADER_MODEL_6_5,
+         [](const All& r) { return r.o.MeshShaderTier == D3D12DDI_MESH_SHADER_TIER_1; }},
+        {"sampler feedback", D3D_SHADER_MODEL_6_5,
+         [](const All& r) { return r.o.SamplerFeedbackTier == D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0; }},
+        {"64-bit atomics on typed resources", D3D_SHADER_MODEL_6_6,
+         [](const All& r) { return r.s.AtomicInt64OnTypedResource != FALSE; }},
+        {"64-bit atomics on group shared memory", D3D_SHADER_MODEL_6_6,
+         [](const All& r) { return r.s.AtomicInt64OnGroupShared != FALSE; }},
+        {"64-bit atomics on descriptor heap resources", D3D_SHADER_MODEL_6_6,
+         [](const All& r) { return r.s.AtomicInt64OnDescriptorHeapResource != FALSE; }},
+        {"derivatives in mesh programs", D3D_SHADER_MODEL_6_6,
+         [](const All& r) { return r.s.DerivativesInMeshAndAmplificationShaders != FALSE; }},
+        {"comparison samples with gradient and bias", D3D_SHADER_MODEL_6_8, [](const All& r) { return (r.o1091 & 1) != 0; }},
+        {"extended command info", D3D_SHADER_MODEL_6_8, [](const All& r) { return (r.o1091 & 2) != 0; }},
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+        {"work graphs", D3D_SHADER_MODEL_6_8,
+         [](const All& r) { return r.graphs.WorkGraphsTier == D3D12DDI_WORK_GRAPHS_TIER_1_0; }},
+#endif
+    };
+    const D3D_SHADER_MODEL ceilings[] = {
+        D3D_SHADER_MODEL_5_1, D3D_SHADER_MODEL_6_0, D3D_SHADER_MODEL_6_1, D3D_SHADER_MODEL_6_2, D3D_SHADER_MODEL_6_3,
+        D3D_SHADER_MODEL_6_4, D3D_SHADER_MODEL_6_5, D3D_SHADER_MODEL_6_6, D3D_SHADER_MODEL_6_7, D3D_SHADER_MODEL_6_8};
+    for (const D3D_SHADER_MODEL ceiling : ceilings) {
+        All r{};
+        const bool read = engine_ddi::set_shader_model_ceiling(caps, ceiling) == S_OK &&
+                          get(caps, D3D12DDICAPS_TYPE_D3D12_OPTIONS, r.o) == S_OK &&
+                          get(caps, D3D12DDICAPS_TYPE_SHADER, r.s) == S_OK
+#if defined(D3D12DDI_BUILD_VERSION_0119)
+                          && get(caps, D3D12DDICAPS_TYPE_OPTIONS1_0103, r.graphs) == S_OK
+#endif
+            ;
+        r.o1091 = options_1091(caps);
+        check(read, "ceiling %x: every answer is given", static_cast<unsigned>(ceiling));
+        for (const Feature& f : features)
+            check(f.reported(r) == (ceiling >= f.model), "ceiling %x: %s %s", static_cast<unsigned>(ceiling), f.name,
+                  ceiling >= f.model ? "reported" : "not reported");
+        // What no shader model carries stays the engine's answer.
+        check(r.s.DoubleOps && r.s.TypedUAVLoadAdditionalFormats && r.s.ShaderSpecifiedStencilRef &&
+                  r.o.EnhancedBarriersSupported && r.o.ResourceBindingTier == D3D12DDI_RESOURCE_BINDING_TIER_3,
+              "ceiling %x: the answers without a shader model stay", static_cast<unsigned>(ceiling));
+    }
+    engine_ddi::free_adapter_caps(caps);
+}
+
 // Raytracing tier 1.2 and shader model 6.9: off in the library, and with the switch on only when every condition
 // holds (the engine at 6_9 and 1_2, the 6.9 floor of OPTIONS1 and OPTIONS4, raytracing reporting on, a negotiated
 // build version of 0094 or higher). At 0092 and 0093 the answers are 6_8 and 1_1. The shell turns the switch on
@@ -1607,6 +1686,7 @@ void test_ladder_caps(const BC250_VKD3D_DEVICE_CREATE_INFO& info) {
     a.options19.MaxSamplerDescriptorHeapSize = 4096;
     a.options19.MaxSamplerDescriptorHeapSizeWithStaticSamplers = 2048;
     a.options19.MaxViewDescriptorHeapSize = 1000000;
+    a.max_model = D3D_SHADER_MODEL_6_8;   // the model of a work graph program
     a.options21.WorkGraphsTier = D3D12_WORK_GRAPHS_TIER_1_0;
     a.options21.ExecuteIndirectTier = D3D12_EXECUTE_INDIRECT_TIER_1_1;
     auto* caps = query_stub(a, info, "DDI ladder");
@@ -3107,6 +3187,7 @@ int wmain(int argc, wchar_t** argv) {
         test_write_buffer_immediate(info);
         test_enhanced_barriers(info);
         test_shader_model(info);
+        test_features_need_their_model(info);
         test_raytracing_tier12(info);
         test_sm610_agility621(info);
         test_surface_layouts(info);

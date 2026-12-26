@@ -218,6 +218,11 @@ D3D_SHADER_MODEL reported_shader_model(const AdapterCaps& c) noexcept {
     return m;
 }
 
+// Whether a feature whose programs need shader model m may be reported. No application can make such a program below
+// that model, so the answer would name a path that cannot be taken. The engine's own answer to the feature comes on
+// top of this one.
+bool has_model(const AdapterCaps& c, D3D_SHADER_MODEL m) noexcept { return reported_shader_model(c) >= m; }
+
 // What 1012 lists at the negotiated build version: reported_shader_model, clamped to 6_9 below DDI 0120, because
 // Agility 1.621 carries the SM 6.10 release value 0x000600A5 from 0120, and to 6_8 below kTier12DdiVersion (0094).
 D3D_SHADER_MODEL listed_shader_model(const AdapterCaps& c, uint32_t ddi_version) noexcept {
@@ -260,11 +265,18 @@ bool tier12_reported(const AdapterCaps& c, uint32_t ddi_version) noexcept {
 //     both meshShader and taskShader (vkd3d-proton device.c, d3d12_device_determine_mesh_shader_tier); an engine
 //     that does not answer OPTIONS7 leaves the zeroed structure, which is NOT_SUPPORTED;
 //   - a reported shader model of 6_5 or higher, because a mesh or amplification program is a DXIL program of
-//     shader model 6.5 (DirectX-Specs MeshShader.md). Below that no application can make one, so the tier would
-//     name a path that cannot be taken.
+//     shader model 6.5 (DirectX-Specs MeshShader.md).
 bool mesh_shaders(const AdapterCaps& c) noexcept {
-    return c.options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1 &&
-           reported_shader_model(c) >= D3D_SHADER_MODEL_6_5;
+    return c.options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1 && has_model(c, D3D_SHADER_MODEL_6_5);
+}
+
+// Whether 1006 reports raytracing: the engine's tier 1_1 or higher, the switch, and a reported shader model of 6_5 or
+// higher, because tier 1_1 has inline raytracing, a shader model 6.5 feature (DirectX-Specs Raytracing.md). Tier 1_0,
+// which needs 6_3 only, is not an answer of this driver: it demands acceleration structure copy modes that the engine
+// drops.
+bool raytracing(const AdapterCaps& c) noexcept {
+    return c.report_raytracing_tier && c.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 &&
+           has_model(c, D3D_SHADER_MODEL_6_5);
 }
 
 #ifndef BC250_VKD3D_VRS_FLAG_SOFTWARE_TIER1
@@ -316,7 +328,7 @@ D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noe
 
 D3D12DDI_SAMPLER_FEEDBACK_TIER effective_sampler_feedback_tier(const AdapterCaps& c) noexcept {
     if (!c.report_sampler_feedback) return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
-    if (reported_shader_model(c) < D3D_SHADER_MODEL_6_5) return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+    if (!has_model(c, D3D_SHADER_MODEL_6_5)) return D3D12DDI_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
     if (c.options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_1_0)
         return D3D12DDI_SAMPLER_FEEDBACK_TIER_1_0;
     if (c.options7.SamplerFeedbackTier >= D3D12_SAMPLER_FEEDBACK_TIER_0_9)
@@ -329,12 +341,12 @@ bool fl12_2_admitted(const AdapterCaps& c) noexcept {
     if (!c.report_feature_level_12_2) return false;
     if (c.levels.MaxSupportedFeatureLevel < D3D_FEATURE_LEVEL_12_2) return false;
     // The 4 DX12 Ultimate pillars (all evaluated after M922/contract/switch gates):
-    if (!(c.report_raytracing_tier && c.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1)) return false;
+    if (!raytracing(c)) return false;
     if (!mesh_shaders(c)) return false;
     if (effective_vrs_tier(c) < D3D12DDI_VARIABLE_SHADING_RATE_TIER_2) return false;
     if (effective_sampler_feedback_tier(c) < D3D12DDI_SAMPLER_FEEDBACK_TIER_0_9) return false;
     // DirectX-Specs D3D12_FeatureLevel12_2.md mandatory baseline tiers and features:
-    if (reported_shader_model(c) < D3D_SHADER_MODEL_6_5) return false;
+    if (!has_model(c, D3D_SHADER_MODEL_6_5)) return false;
     if (c.options.ResourceBindingTier < D3D12_RESOURCE_BINDING_TIER_3) return false;
     if (c.options.TiledResourcesTier < D3D12_TILED_RESOURCES_TIER_3) return false;
     if (c.options.ResourceHeapTier < D3D12_RESOURCE_HEAP_TIER_2) return false;
@@ -483,7 +495,7 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     o.OutputMergerLogicOp = c.options.OutputMergerLogicOp;
     o.ResourceHeapTier = static_cast<D3D12DDI_RESOURCE_HEAP_TIER>(c.options.ResourceHeapTier);
     o.CopyQueueTimestampQueriesSupported = c.options3.CopyQueueTimestampQueriesSupported;
-    o.BarycentricsSupported = c.options3.BarycentricsSupported;
+    o.BarycentricsSupported = has_model(c, D3D_SHADER_MODEL_6_1) && c.options3.BarycentricsSupported;
     o.ReservedBufferPlacementSupported = c.options4.MSAA64KBAlignedTextureSupported;   // "just 64KB aligned MSAA", H:11094
     o.SRVOnlyTiledResourceTier3 = c.options5.SRVOnlyTiledResourceTier3;
     // Depth bounds test: the engine's own OPTIONS2 answer, which is its Vulkan device's depthBounds feature
@@ -512,12 +524,10 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     o.DriverManagedShaderCachePresent =
         (c.shader_cache.SupportFlags & D3D12_SHADER_CACHE_SUPPORT_AUTOMATIC_DISK_CACHE) ? TRUE : FALSE;
     o.RenderPassTier = render_pass_tier(c);
-    // The engine's 1_1 or higher as 1_1, never more than the engine says, and NOT_SUPPORTED below that
-    // (tier 1_0 demands acceleration structure copy modes the engine drops). set_raytracing_tier_reporting
-    // takes the whole answer back to NOT_SUPPORTED. 1_2 only by tier12_reported, so 1_1 below kTier12DdiVersion.
-    o.RaytracingTier = c.report_raytracing_tier && c.options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1
-                           ? D3D12DDI_RAYTRACING_TIER_1_1
-                           : D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
+    // The engine's 1_1 or higher as 1_1, never more than the engine says, and NOT_SUPPORTED below that.
+    // set_raytracing_tier_reporting takes the whole answer back to NOT_SUPPORTED. 1_2 only by tier12_reported, so 1_1
+    // below kTier12DdiVersion.
+    o.RaytracingTier = raytracing(c) ? D3D12DDI_RAYTRACING_TIER_1_1 : D3D12DDI_RAYTRACING_TIER_NOT_SUPPORTED;
     if (tier12_reported(c, ddi_version)) o.RaytracingTier = static_cast<D3D12DDI_RAYTRACING_TIER>(rt12::kTier);
     o.VariableShadingRateTier = effective_vrs_tier(c);
     o.AdditionalShadingRatesSupported =
@@ -580,20 +590,21 @@ void fill_shader(const AdapterCaps& c, D3D12DDI_SHADER_CAPS_0084& s) noexcept {
     s.ShaderSpecifiedStencilRef = c.options.PSSpecifiedStencilRefSupported;
     s.TypedUAVLoadAdditionalFormats = c.options.TypedUAVLoadAdditionalFormats;
     s.ROVs = c.options.ROVsSupported;
-    s.WaveOps = c.options1.WaveOps;
+    const bool sm60 = has_model(c, D3D_SHADER_MODEL_6_0), sm66 = has_model(c, D3D_SHADER_MODEL_6_6);
+    s.WaveOps = sm60 && c.options1.WaveOps;
     s.WaveLaneCountMin = c.options1.WaveLaneCountMin;
     s.WaveLaneCountMax = c.options1.WaveLaneCountMax;
     s.TotalLaneCount = c.options1.TotalLaneCount;
-    s.Int64Ops = c.options1.Int64ShaderOps;
-    s.Native16BitOps = c.options4.Native16BitShaderOpsSupported;
-    s.AtomicInt64OnTypedResource = c.options9.AtomicInt64OnTypedResourceSupported;
-    s.AtomicInt64OnGroupShared = c.options9.AtomicInt64OnGroupSharedSupported;
-    s.AtomicInt64OnDescriptorHeapResource = c.options11.AtomicInt64OnDescriptorHeapResourceSupported;
+    s.Int64Ops = sm60 && c.options1.Int64ShaderOps;
+    s.Native16BitOps = has_model(c, D3D_SHADER_MODEL_6_2) && c.options4.Native16BitShaderOpsSupported;
+    s.AtomicInt64OnTypedResource = sm66 && c.options9.AtomicInt64OnTypedResourceSupported;
+    s.AtomicInt64OnGroupShared = sm66 && c.options9.AtomicInt64OnGroupSharedSupported;
+    s.AtomicInt64OnDescriptorHeapResource = sm66 && c.options11.AtomicInt64OnDescriptorHeapResourceSupported;
     // Derivatives in mesh and amplification programs: the engine's OPTIONS9 answer, and only with mesh shaders
     // reported (fill_options). The only wave MMA tier at 0092 is experimental (H:10436-10439), so that stays a
     // constant.
     s.DerivativesInMeshAndAmplificationShaders =
-        mesh_shaders(c) && c.options9.DerivativesInMeshAndAmplificationShadersSupported;
+        sm66 && mesh_shaders(c) && c.options9.DerivativesInMeshAndAmplificationShadersSupported;
     s.WaveMMATier = D3D12DDI_WAVE_MMA_TIER_NOT_SUPPORTED;
 }
 
@@ -1210,8 +1221,10 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         if (!d) return E_INVALIDARG;
         // The engine's own answer (OPTIONS21, queried above): tier 1.0 only in a process where the engine has work
         // graphs on (vkd3d-proton device.c, d3d12_device_supports_workgraphs). The DDI work graph slots (CORE_0108,
-        // COMMAND_LIST_3D_0108) exist at build version 0108 and later (work-graphs.cpp).
-        d->WorkGraphsTier = ddi_version >= 108 && c.options21.WorkGraphsTier >= D3D12_WORK_GRAPHS_TIER_1_0
+        // COMMAND_LIST_3D_0108) exist at build version 0108 and later (work-graphs.cpp). A node program is a program of
+        // shader model 6.8 (DirectX-Specs WorkGraphs.md).
+        d->WorkGraphsTier = ddi_version >= 108 && has_model(c, D3D_SHADER_MODEL_6_8) &&
+                                    c.options21.WorkGraphsTier >= D3D12_WORK_GRAPHS_TIER_1_0
                                 ? D3D12DDI_WORK_GRAPHS_TIER_1_0
                                 : D3D12DDI_WORK_GRAPHS_TIER_NOT_SUPPORTED;
         return S_OK;
@@ -1249,7 +1262,7 @@ static HRESULT build_engine_caps(const AdapterCaps& c, uint32_t ddi_version, con
         // FALSE otherwise ("only queried if the device supports >= shader model 6.8", H:13672).
         auto* d = payload<D3D12DDI_SHADER_MODEL_6_8_OPTIONS_0110>(r);
         if (!d) return E_INVALIDARG;
-        const bool sm68 = reported_shader_model(c) >= D3D_SHADER_MODEL_6_8;
+        const bool sm68 = has_model(c, D3D_SHADER_MODEL_6_8);
         d->SampleCmpGradientAndBiasSupported = sm68 && c.options21.SampleCmpGradientAndBiasSupported;
         d->ExtendedCommandInfoSupported = sm68 && c.options21.ExtendedCommandInfoSupported;
         return S_OK;
