@@ -804,7 +804,7 @@ tuner.curve.error.untried|rev|6ae732ce|Sterownik jeszcze nie użył tego ustawie
 tuner.refuse.curve-not-applied|rev|28020c45|Sterownik jeszcze nie użył testowanego ustawienia. Odczekaj chwilę i spróbuj ponownie.
 tuner.curve.preview.standard|rev|0c38511f|przy każdym taktowaniu wraca standardowe napięcie
 tuner.note.curve-risk|rev|28bb65b2|Mniejsze napięcie sprawia, że układ graficzny jest przy tym samym taktowaniu chłodniejszy i cichszy. Zbyt niskie objawia się zawieszeniem gry lub obrazu, a nie komunikatem; po zakończeniu testu ustawienie wraca samo.
-tuner.note.cpu-risk|rev|0e0c4e70|Te wartości procesora pochodzą z płyt innych osób. Zbyt wysokie taktowanie lub zbyt niskie napięcie objawia się zawieszeniem komputera. Aplikacja tylko obniża napięcie i po każdej zmianie odczytuje je ponownie.
+tuner.note.cpu-risk|rev|4827c2b4|Zbyt wysokie taktowanie lub zbyt niskie napięcie objawia się zawieszeniem komputera. Aplikacja tylko obniża napięcie i po każdej zmianie odczytuje je ponownie.
 tuner.note.cores-risk|rev|9540b34f|Osiem rdzeni daje więcej ciepła i pobiera więcej mocy niż sześć. Dwa dodatkowe rdzenie sprawdzono tylko na jednej płycie.
 
 # ---- case fan control (docs/archive/design/fan.md Part B) ----
@@ -840,7 +840,6 @@ perf.fan.add|rev|d6d9d451|Dodaj punkt
 perf.fan.remove|rev|a6ebf703|Usuń ostatni punkt
 perf.fan.reset|rev|b03f57c8|Przywróć krzywą
 perf.fan.apply|rev|185c5444|Zastosuj krzywą
-perf.fan.note|rev|238b862b|Od 87 °C wentylator zawsze pracuje na pełnych obrotach, niezależnie od krzywej.
 perf.fan.error.points|rev|51203614|Krzywa musi mieć od {0} do {1} punktów.
 perf.fan.error.temperature|rev|13cdba76|Punkt {0}: temperatura musi wynosić od {1} do {2} °C i być wyższa niż w poprzednim punkcie.
 perf.fan.error.duty|rev|1542faac|Punkt {0}: obroty muszą wynosić od {1} do {2} % i nie mogą być niższe niż w poprzednim punkcie.
@@ -1368,7 +1367,7 @@ plan.full-res.refuse.already|mt|4299d1d9|To ustawienie uruchamiania jest już wy
 oc.title|mt|681c1eb4|Wyższe taktowania dla Twojego chłodzenia
 oc.now|mt|fe18013d|Teraz
 oc.next|mt|57faee03|Po ponownym uruchomieniu
-oc.intro|mt|46fb7272|Standardowe limity: {0} MHz dla grafiki i {1} MHz dla procesora. Z dobrym chłodzeniem powietrzem albo chłodzeniem cieczą all-in-one możesz pozwolić na wyższe limity. Aplikacja pyta, jakie masz chłodzenie, i prosi o potwierdzenie trzech ryzyk.
+oc.intro|mt|863a3019|Standardowe limity: {0} MHz dla grafiki i {1} MHz dla procesora. Z dobrym chłodzeniem powietrzem albo chłodzeniem cieczą all-in-one możesz pozwolić na wyższe limity. Aplikacja raz pyta, jakie masz chłodzenie, i mówi o ryzyku.
 oc.lock.short|mt|df47f387|Niektóre płyty przy wysokich taktowaniach i dużym obciążeniu same wyłączają zasilanie. Taka płyta uruchamia się ponownie dopiero po krótkim wyjęciu kabla zasilającego.
 oc.unlock|mt|ddc6743b|Zezwól na wyższe taktowania...
 oc.off|mt|13536552|Standardowe limity
@@ -1387,10 +1386,11 @@ oc.q.cooling|mt|e91ef188|Jakie chłodzenie jest na Twojej płycie? Od tego zale�
 oc.q.air.text|mt|8906447d|Chłodzenie powietrzem: radiator z jednym lub kilkoma wentylatorami, które przez niego dmuchają. Do {0} MHz dla grafiki i {1} MHz dla procesora.
 oc.q.liquid.text|mt|773b1c27|Chłodzenie cieczą all-in-one: blok z pompą na układzie i chłodnica z wentylatorami. Do {0} MHz dla grafiki i {1} MHz dla procesora.
 oc.q.stock.text|mt|2d6ac64a|Własny radiator płyty bez wentylatora albo nie mam pewności. Zostają standardowe limity.
-oc.warn.title|mt|af439211|Potwierdź każdy z tych trzech punktów
-oc.warn.1|mt|2a2849f3|Wiem, że wyższe taktowania wytwarzają więcej ciepła i pobierają więcej prądu. Każdy układ jest inny: płyta może działać niestabilnie, a w najgorszym razie ulec uszkodzeniu. Korzystam z wyższych limitów na własne ryzyko.
-oc.warn.2|mt|7f827b7a|Wiem, że niektóre płyty, głównie te z włączonymi wszystkimi 40 rdzeniami graficznymi, przy dużym obciążeniu i około 1850 do 2200 MHz wyłączają zasilanie, a wyższe taktowanie procesora sprawia, że dzieje się to wcześniej. Taka płyta uruchomi się ponownie dopiero po krótkim wyjęciu kabla zasilającego.
-oc.warn.3|mt|aea96309|Używam dobrego zasilacza o mocy wystarczającej dla płyty. Zmieniam jedną rzecz naraz i sprawdzam ją w grach, w które gram.
+oc.warn.title|mt|7fc0266a|Zanim podniesiesz limity
+oc.warn.1|mt|44ed8625|Wyższe taktowania wytwarzają więcej ciepła i pobierają więcej prądu. Każdy układ jest inny: płyta może działać niestabilnie, a w najgorszym razie ulec uszkodzeniu.
+oc.warn.2|mt|a5e26b79|Niektóre płyty, głównie te z włączonymi wszystkimi 40 rdzeniami graficznymi, przy dużym obciążeniu i około 1850 do 2200 MHz wyłączają zasilanie. Wyższe taktowanie procesora sprawia, że dzieje się to wcześniej. Taka płyta uruchomi się ponownie dopiero po krótkim wyjęciu kabla zasilającego.
+oc.warn.3|mt|6645f37b|Użyj dobrego zasilacza o mocy wystarczającej dla płyty. Zmieniaj jedną rzecz naraz i sprawdzaj ją w grach, w które grasz.
+oc.accept|mt|ec4de31f|Rozumiem to i korzystam z wyższych limitów na własne ryzyko.
 oc.note.limits|mt|0abc2857|Po ponownym uruchomieniu sam wybierz wyższe taktowania w ustawieniu maksymalnego taktowania i limitu procesora. Standardowe wartości nie zmieniają się same.
 plan.title.oc-tier|mt|681c1eb4|Wyższe taktowania dla Twojego chłodzenia
 plan.line.oc-off|mt|db80c552|Wyższe limity taktowania zostają wyłączone; obowiązują standardowe limity.

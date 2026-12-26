@@ -322,7 +322,6 @@ namespace AmdgpuWddmControl
             p.Preview.Add(Strings.T("plan.line.fan-curve", Strings.T("perf.fan.choice." + name)));
             p.Preview.Add(Strings.T("plan.line.fan-points", FanCurves.Describe(c, pct)));
             p.Notes.Add("From 87 C the driver runs the fan at full speed whatever the curve says.");
-            p.PlainNotes.Add(Strings.T("perf.fan.note"));
             p.Tune = request;
             return null;
         }

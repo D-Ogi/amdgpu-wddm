@@ -256,7 +256,8 @@ titles seen at 120/144 DPI on the lab. The Applications page hides the switches 
 `Parameters` values, the release's `DesktopRouter` key, the modules of the running DWM, the start-confirm task's
 last result and `start-confirm.log`, and the `"defaults"` of `<InstallDir>\manifest.json`). The window, the dry run and
 the elevated helper plan every action through it, so the confirmation dialog, `--dry-run` and the helper's writes are
-the same list. The states: driver start (confirmed or not, `UnconfirmedStarts` against the limit of 2, `LastStage`),
+the same list. A change of a clock, a voltage, the cores, the cooler or the fan has no confirmation dialog: its card
+displays the values and the risk, and only Windows asks (`PlainPlan.AsksFirst`). The states: driver start (confirmed or not, `UnconfirmedStarts` against the limit of 2, `LastStage`),
 GPU desktop path (`EnableGpuPresentBlit`, `EnableCddDwmInterop`, `InteropClosedReason`, the escape's effective
 switches, users and last session end), desktop composition (the selected route, `DwmForceCpu`, and the active route,
 the modules the running DWM loaded), clock

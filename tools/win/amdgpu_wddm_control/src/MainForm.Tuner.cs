@@ -160,6 +160,7 @@ namespace AmdgpuWddmControl
             if (v.ErrorText != null)
                 card.Add(Ui.Label(v.ErrorText, Theme.Bold, Theme.Warn, card.Inner));
 
+            card.Add(Ui.Dim(Strings.T("tuner.note.curve-risk"), card.Inner));
             var row = Ui.WrapRow(card.Inner);
             var apply = Ui.Button(Strings.T("graphics.tuning.apply"), (s, e) => RunAction("tune-trial", TunerView.CurveRequest(v), null, null, false, ok => { if (ok) ClearCurveEdit(); }, "curve"), true);
             apply.Enabled = v.ApplyEnabled;
@@ -289,6 +290,7 @@ namespace AmdgpuWddmControl
             temp.Stepped += (s, e) => { var uNow = CpuNow; _cpuTempEdit = uNow != null && uNow.AppliedTempC != 0 && temp.Value == uNow.AppliedTempC ? (uint?)null : temp.Value; edited(); };
             card.Add(Ui.WrapRow(card.Inner, PickerName(Strings.T("graphics.cpu.temp.label"), card.Inner), temp));
             card.Add(Ui.Dim(Strings.T("tuner.cpu.choose.help"), card.Inner));
+            card.Add(Ui.Dim(Strings.T("tuner.note.cpu-risk"), card.Inner));
             card.Add(error);
 
             row.Controls.Add(apply);
@@ -424,6 +426,7 @@ namespace AmdgpuWddmControl
             r8.CheckedChanged += (s, e) => { if (r8.Checked) { _coresEdit = CpuTuning.FullCores; ShowPage(_page, null, false); } };
             card.Add(Ui.WrapRow(card.Inner, r6, r8, Explain("cpu-cores", Strings.T("graphics.cpu.cores.title"))));
             card.Add(Ui.Dim(Strings.T("graphics.cpu.cores.note"), card.Inner));
+            if (chosen == CpuTuning.FullCores) card.Add(Ui.Dim(Strings.T("tuner.note.cores-risk"), card.Inner));
             // The reset a stored count waits for (BD-368). CoreMask is the count that runs, read from the processors
             // of this boot. Eight cores come up at a restart; six return only at a power-off, where the firmware
             // starts from its own six.

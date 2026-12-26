@@ -820,7 +820,7 @@ tuner.curve.error.untried|src|-|The driver has not used this setting yet. Wait a
 tuner.refuse.curve-not-applied|src|-|The driver has not used the setting under test yet. Wait a moment and try again.
 tuner.curve.preview.standard|src|-|the standard voltage comes back at every speed
 tuner.note.curve-risk|src|-|Less voltage makes the graphics chip cooler and quieter at the same speed. Too little shows up as a game or the screen freezing, not as a message, and the setting goes back by itself when the test ends.
-tuner.note.cpu-risk|src|-|These processor numbers come from other people’s boards. A speed that is too high or a voltage that is too low shows up as the computer freezing. The app only lowers the voltage and reads it back after every change.
+tuner.note.cpu-risk|src|-|A speed that is too high or a voltage that is too low shows up as the computer freezing. The app only lowers the voltage and reads it back after every change.
 tuner.note.cores-risk|src|-|Eight cores make more heat and use more power than six. The other two cores were tested on one board only.
 
 # ---- case fan control (docs/archive/design/fan.md Part B) ----
@@ -856,7 +856,6 @@ perf.fan.add|src|-|Add a point
 perf.fan.remove|src|-|Remove the last point
 perf.fan.reset|src|-|Reset curve
 perf.fan.apply|src|-|Apply curve
-perf.fan.note|src|-|From 87 °C the fan always runs at full speed, whatever the curve says.
 perf.fan.error.points|src|-|A curve needs {0} to {1} points.
 perf.fan.error.temperature|src|-|Point {0}: the temperature must be {1} to {2} °C and higher than the point before.
 perf.fan.error.duty|src|-|Point {0}: the speed must be {1} to {2} % and not lower than the point before.
@@ -1385,7 +1384,7 @@ plan.full-res.refuse.already|src|-|The start setting is made already. Restart Wi
 oc.title|src|-|Higher clocks for your cooler
 oc.now|src|-|Now
 oc.next|src|-|After the restart
-oc.intro|src|-|Standard limits: {0} MHz for the graphics and {1} MHz for the processor. With a good air cooler or an all-in-one liquid cooler you can allow higher limits. The app asks which cooler you have and asks you to confirm three risks.
+oc.intro|src|-|Standard limits: {0} MHz for the graphics and {1} MHz for the processor. With a good air cooler or an all-in-one liquid cooler you can allow higher limits. The app asks once which cooler you have and tells you the risks.
 oc.lock.short|src|-|Some boards switch off their power under heavy load at high clocks. Such a board starts again only after you pull out the power cable for a short time.
 oc.unlock|src|-|Allow higher clocks...
 oc.off|src|-|Standard limits
@@ -1404,10 +1403,11 @@ oc.q.cooling|src|-|Which cooler is on your board? The higher limits depend on it
 oc.q.air.text|src|-|Air cooler: a heatsink with one or more fans that blow through it. Up to {0} MHz for the graphics and {1} MHz for the processor.
 oc.q.liquid.text|src|-|All-in-one liquid cooler: a pump block on the chip and a radiator with fans. Up to {0} MHz for the graphics and {1} MHz for the processor.
 oc.q.stock.text|src|-|The board's own heatsink with no fan on it, or I am not sure. The standard limits stay.
-oc.warn.title|src|-|Confirm each of these three points
-oc.warn.1|src|-|I know that higher clocks make more heat and use more power. Every chip is different: the board can become unstable and, in the worst case, be damaged. I use the higher limits at my own risk.
-oc.warn.2|src|-|I know that some boards, mostly those with all 40 graphics cores turned on, switch off their power under heavy load at about 1850 to 2200 MHz, and that a higher processor clock makes it happen sooner. Such a board starts again only after the power cable is pulled out for a short time.
-oc.warn.3|src|-|I use a good power supply with enough power for the board. I change one thing at a time and test it with the games I play.
+oc.warn.title|src|-|Before you go higher
+oc.warn.1|src|-|Higher clocks make more heat and use more power. Every chip is different: the board can become unstable and, in the worst case, be damaged.
+oc.warn.2|src|-|Some boards, mostly those with all 40 graphics cores turned on, switch off their power under heavy load at about 1850 to 2200 MHz. A higher processor clock makes it happen sooner. Such a board starts again only after the power cable is pulled out for a short time.
+oc.warn.3|src|-|Use a good power supply with enough power for the board. Change one thing at a time and test it with the games you play.
+oc.accept|src|-|I understand this and use the higher limits at my own risk.
 oc.note.limits|src|-|After the restart, choose the higher clocks yourself under the clock ceiling and the processor limit. The standard values do not change by themselves.
 plan.title.oc-tier|src|-|Higher clocks for your cooler
 plan.line.oc-off|src|-|The higher clock limits are turned off; the standard limits apply.

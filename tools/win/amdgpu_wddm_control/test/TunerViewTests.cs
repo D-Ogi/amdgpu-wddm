@@ -522,7 +522,7 @@ static partial class UnitTests
         CpuAgree(d, v, 3000u, 4u, null, "cpu trial: edited");
         var plan = TunePlan("cpu-trial", d.Read(), TunerView.CpuRequest(3000u, 4u, null));
         Check(!plan.Refused && plan.Tune.MaxMHz == 3000 && plan.Tune.UvSteps == 4 && plan.Tune.TempC == null, "cpu trial: only the stepped values travel");
-        Check(plan.Preview.Count >= 3 && plan.PlainNotes.Count == 1, "cpu trial: the dialog lists the values, the way back and the risk");
+        Check(plan.Preview.Count >= 3, "cpu trial: the plan lists the values and the way back");
         Check(d.Run(plan), "cpu trial: runs");
         v = CpuOf(d, w);
         Check(v.OnTrial && v.KeepEnabled && v.StopEnabled && v.Status.Contains("120 s left"), "cpu trial: countdown, Keep and Stop");

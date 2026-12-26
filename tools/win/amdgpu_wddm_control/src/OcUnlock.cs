@@ -1,7 +1,7 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The overclock unlock by cooling type (docs/design/dpm.md, "Overclock tiers"; docs/hardware.md). The person names the
-// cooler on the board and confirms three risks one by one; the app then stores a tier, never a clock or a voltage:
+// cooler on the board and accepts the risks once; the app then stores a tier, never a clock or a voltage:
 // the driver takes every number from its own compiled envelope of that tier (driver/shim/include/bc250_oc.h) and
 // reports the envelopes in the board capability query (ABI 2, BoardCapabilities.cs). The tier is tied to this board:
 // OcTierBoard holds the board fingerprint the driver reports, and a start on another board deletes both values.
@@ -61,16 +61,16 @@ namespace AmdgpuWddmControl
             return C[165 + (int)((mhz - 3501) / 100)];
         }
 
-        // ---- the questions ------------------------------------------------------------------------------------
+        // ---- the question -------------------------------------------------------------------------------------
 
-        // The answers of the one dialog (MainForm.Oc.cs): the cooler, and each of the three risks (oc.warn.1 to 3)
-        // confirmed on its own. Nothing is written before all four are there. A board with the stock passive heatsink
-        // and no fan, or a person who does not know, gets no tier.
+        // The answer of the one dialog (MainForm.Oc.cs): the cooler, and the risks (oc.warn.1 to 3) accepted together.
+        // Nothing is written before both are there. A board with the stock passive heatsink and no fan, or a person
+        // who does not know, gets no tier. The tier stays with the board, so the next change does not ask again.
         public sealed class Answers
         {
             public uint Tier = None;
-            public readonly bool[] Accepted = new bool[3];
-            public bool Complete { get { return (Tier == Air || Tier == Liquid) && Accepted.All(x => x); } }
+            public bool Accepted;
+            public bool Complete { get { return (Tier == Air || Tier == Liquid) && Accepted; } }
             // The cooler is enough for this processor speed (0: no speed was asked for).
             public bool Reaches(uint cpuMHz) { return cpuMHz <= CpuMaxMHz(Tier); }
         }
@@ -103,10 +103,16 @@ namespace AmdgpuWddmControl
             return writes;
         }
 
-        // The writes of PlanWrites that lower a stored value to the new limits, for the note that says so.
-        public static bool Lowers(RegWrite w)
+        // The writes of PlanWrites that lower a stored value to the new limits. The card does not show them, so the plan
+        // says so and the window asks before it (PlainPlan.AsksFirst).
+        public static void NoteLowered(ActionPlan p)
         {
-            return !w.Delete && (w.Name == "DpmMaxMHz" || w.Name == CpuMaxName || w.Name == CpuUvName);
+            var lowered = p.Writes.Where(w => !w.Delete && (w.Name == "DpmMaxMHz" || w.Name == CpuMaxName || w.Name == CpuUvName)).ToList();
+            if (lowered.Count == 0) return;
+            p.LowersSaved = true;
+            p.Notes.Add("Stored values above the limits of the new choice are lowered to those limits: " +
+                string.Join(", ", lowered.Select(w => w.Name + " = " + w.Number)) + ".");
+            p.PlainNotes.Add(Strings.T("oc.note.lowered"));
         }
 
         // ---- the texts ----------------------------------------------------------------------------------------

@@ -347,7 +347,7 @@ static partial class UnitTests
         Check(p.Tune != null && p.Tune.Kind == "fan-curve" && p.Tune.FanProfile == FanState.ProfileQuiet && p.Tune.FanC == null, "the plan carries the profile");
         Equal("at once", p.Effect, "a fan choice applies at once");
         Check(p.Preview.Count == 2 && p.Preview.All(x => !x.StartsWith("[", StringComparison.Ordinal)), "the dialog lists the choice and its speeds");
-        Check(!PlainWords.Findings(p.Preview.Concat(p.PlainNotes).Concat(new[] { PlainPlan.Describe(p).Title }).ToList()).Any(), "G-NOINT: the fan dialog");
+        Check(!PlainWords.Findings(p.Preview.Concat(new[] { PlainPlan.Describe(p).Title }).ToList()).Any(), "G-NOINT: the fan dialog");
         Check(p.Text().Contains("tuning request fan-curve, fan profile quiet"), "the log names the request");
 
         var custom = new Recovery.PlanArgs { FanProfile = "custom", FanCurve = "40:30,70:60,85:100" };

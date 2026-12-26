@@ -126,12 +126,12 @@ static partial class UnitTests
         }
 
         BoardCapabilities.Replace(BoardCapabilities.Parse(OcCaps(raw, 0, 0, 0, 0x1234)));
-        // The answers of the dialog: the cooler and each of the three risks, else no tier.
+        // The answer of the dialog: the cooler and the accepted risks, else no tier.
         var a = new OcUnlock.Answers();
         Check(!a.Complete, "no answer yet");
-        a.Tier = OcUnlock.Air; a.Accepted[0] = a.Accepted[1] = true;
-        Check(!a.Complete, "two of three risks: not complete");
-        a.Accepted[2] = true;
+        a.Tier = OcUnlock.Air;
+        Check(!a.Complete, "a cooler without the accepted risks: not complete");
+        a.Accepted = true;
         Check(a.Complete && a.Reaches(0) && a.Reaches(3900) && !a.Reaches(4000), "air reaches 3900 MHz and not 4000 MHz");
         a.Tier = OcUnlock.None;
         Check(!a.Complete && !a.Reaches(3600), "not sure: no tier");
@@ -146,6 +146,7 @@ static partial class UnitTests
         var d = PlainPlan.Describe(p);
         Check(d.Changes.Count == 2 && d.Changes.Contains(Strings.T("plan.line.oc-liquid")) && d.Changes.Contains(Strings.T("plan.line.oc-board")), "the dialog names the tier and the board");
         Check(d.Notes.Contains(Strings.T("oc.note.limits")), "the dialog says that the limits stay until raised");
+        Check(!PlainPlan.AsksFirst(p), "the dialog about the cooler was the whole question");
         foreach (var w in p.Writes) Check(PlainPlan.LineId(w) != null, "G-PLAN: " + w.Name + " has a plain sentence");
         s.Parameters["OcTier"] = 2; s.Parameters["OcTierBoard"] = 0x1234;
         Check(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Liquid }).Refusal.Contains("already"), "the same tier is refused");
@@ -155,6 +156,7 @@ static partial class UnitTests
         s.Parameters["DpmMaxMHz"] = 2300;
         var off = Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.None });
         Check(!off.Refused && Writes(off, "OcTier-", "OcTierBoard-", "DpmMaxMHz=2000"), "standard limits: the tier and the binding go, the ceiling comes to 2000 MHz");
+        Check(PlainPlan.AsksFirst(off), "a lowered ceiling is on no card: the app asks before it");
         s.Parameters["DpmMaxMHz"] = 2300;
         Check(Writes(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Air }), "OcTier=1", "OcTierBoard=4660", "DpmMaxMHz=2200"), "air under a 2300 ceiling: 2200 MHz");
         Check(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Air }).PlainNotes.Contains(Strings.T("oc.note.lowered")),
@@ -176,6 +178,7 @@ static partial class UnitTests
         s.Parameters["CpuMaxMHz"] = 3400; s.Parameters["CpuUvSteps"] = 0; s.Parameters["DpmMaxMHz"] = 1800;
         var keep = Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.Air });
         Check(Writes(keep, "OcTier=1") && !keep.PlainNotes.Contains(Strings.T("oc.note.lowered")), "values inside the limits: only the tier");
+        Check(PlainPlan.AsksFirst(down) && !PlainPlan.AsksFirst(keep), "the app asks only when saved values come down");
         s.Parameters.Remove("CpuMaxMHz"); s.Parameters.Remove("CpuUvSteps");
         s.Parameters.Remove("OcTier"); s.Parameters.Remove("OcTierBoard"); s.Parameters.Remove("DpmMaxMHz");
         Check(Recovery.Plan(OcUnlock.Action, s, more: new Recovery.PlanArgs { OcTier = OcUnlock.None }).Refusal.Contains("already"), "nothing stored: the standard limits are in force already");

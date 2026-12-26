@@ -819,7 +819,7 @@ tuner.curve.error.untried|mt|6ae732ce|O driver ainda não usou esta configuraç�
 tuner.refuse.curve-not-applied|mt|28020c45|O driver ainda não usou a configuração em teste. Aguarde um momento e tente de novo.
 tuner.curve.preview.standard|mt|0c38511f|a tensão padrão volta em todas as velocidades
 tuner.note.curve-risk|mt|28bb65b2|Menos tensão deixa o chip gráfico mais frio e silencioso na mesma velocidade. Tensão de menos aparece como um jogo ou a tela travando, não como uma mensagem, e a configuração volta sozinha quando o teste termina.
-tuner.note.cpu-risk|mt|0e0c4e70|Esses números do processador vêm de placas de outras pessoas. Uma velocidade alta demais ou uma tensão baixa demais aparece como o computador travando. O aplicativo só reduz a tensão e a lê de volta depois de cada alteração.
+tuner.note.cpu-risk|mt|4827c2b4|Uma velocidade alta demais ou uma tensão baixa demais aparece como o computador travando. O aplicativo só reduz a tensão e a lê de volta depois de cada alteração.
 tuner.note.cores-risk|mt|9540b34f|Oito núcleos geram mais calor e consomem mais energia do que seis. Os outros dois núcleos foram testados em apenas uma placa.
 
 # ---- case fan control (docs/archive/design/fan.md Part B) ----
@@ -855,7 +855,6 @@ perf.fan.add|mt|d6d9d451|Adicionar um ponto
 perf.fan.remove|mt|a6ebf703|Remover o último ponto
 perf.fan.reset|mt|b03f57c8|Redefinir curva
 perf.fan.apply|mt|185c5444|Aplicar curva
-perf.fan.note|mt|238b862b|A partir de 87 °C a ventoinha sempre roda na velocidade máxima, independentemente da curva.
 perf.fan.error.points|mt|51203614|Uma curva precisa de {0} a {1} pontos.
 perf.fan.error.temperature|mt|13cdba76|Ponto {0}: a temperatura deve ser de {1} a {2} °C e maior que a do ponto anterior.
 perf.fan.error.duty|mt|1542faac|Ponto {0}: a velocidade deve ser de {1} a {2} % e não menor que a do ponto anterior.
@@ -1382,7 +1381,7 @@ plan.full-res.refuse.already|mt|4299d1d9|A configuração de inicialização já
 oc.title|mt|681c1eb4|Clocks mais altos para o seu cooler
 oc.now|mt|fe18013d|Agora
 oc.next|mt|57faee03|Após a reinicialização
-oc.intro|mt|46fb7272|Limites padrão: {0} MHz para os gráficos e {1} MHz para o processador. Com um bom cooler a ar ou um water cooler all-in-one, você pode permitir limites mais altos. O aplicativo pergunta qual refrigeração você tem e pede que você confirme três riscos.
+oc.intro|mt|863a3019|Limites padrão: {0} MHz para os gráficos e {1} MHz para o processador. Com um bom cooler a ar ou um water cooler all-in-one, você pode permitir limites mais altos. O aplicativo pergunta uma vez qual refrigeração você tem e explica os riscos.
 oc.lock.short|mt|df47f387|Algumas placas desligam a energia sob carga pesada em clocks altos. Uma placa assim só liga de novo depois que você tira o cabo de energia por um instante.
 oc.unlock|mt|ddc6743b|Permitir clocks mais altos...
 oc.off|mt|13536552|Limites padrão
@@ -1401,10 +1400,11 @@ oc.q.cooling|mt|e91ef188|Qual cooler está na sua placa? Os limites mais altos d
 oc.q.air.text|mt|8906447d|Cooler a ar: um dissipador com uma ou mais ventoinhas que sopram através dele. Até {0} MHz para a parte gráfica e {1} MHz para o processador.
 oc.q.liquid.text|mt|773b1c27|Water cooler all-in-one: um bloco com bomba sobre o chip e um radiador com ventoinhas. Até {0} MHz para a parte gráfica e {1} MHz para o processador.
 oc.q.stock.text|mt|2d6ac64a|O dissipador próprio da placa sem ventoinha, ou não tenho certeza. Os limites padrão continuam.
-oc.warn.title|mt|af439211|Confirme cada um destes três pontos
-oc.warn.1|mt|2a2849f3|Sei que clocks mais altos geram mais calor e consomem mais energia. Cada chip é diferente: a placa pode ficar instável e, no pior caso, ser danificada. Uso os limites mais altos por minha conta e risco.
-oc.warn.2|mt|7f827b7a|Sei que algumas placas, principalmente as que têm todos os 40 núcleos gráficos ligados, desligam a energia sob carga pesada em cerca de 1850 a 2200 MHz, e que um clock de processador mais alto faz isso acontecer antes. Uma placa assim só volta a ligar depois que o cabo de energia é retirado por um momento.
-oc.warn.3|mt|aea96309|Uso uma boa fonte de alimentação com potência suficiente para a placa. Mudo uma coisa de cada vez e testo com os jogos que jogo.
+oc.warn.title|mt|7fc0266a|Antes de aumentar os limites
+oc.warn.1|mt|44ed8625|Clocks mais altos geram mais calor e consomem mais energia. Cada chip é diferente: a placa pode ficar instável e, no pior caso, ser danificada.
+oc.warn.2|mt|a5e26b79|Algumas placas, principalmente as que têm todos os 40 núcleos gráficos ligados, desligam a energia sob carga pesada em cerca de 1850 a 2200 MHz. Um clock de processador mais alto faz isso acontecer antes. Uma placa assim só volta a ligar depois que o cabo de energia é retirado por um momento.
+oc.warn.3|mt|6645f37b|Use uma boa fonte de alimentação com potência suficiente para a placa. Mude uma coisa de cada vez e teste com os jogos que você joga.
+oc.accept|mt|ec4de31f|Entendo isso e uso os limites mais altos por minha conta e risco.
 oc.note.limits|mt|0abc2857|Depois da reinicialização, escolha você mesmo os clocks mais altos no teto de clock e no limite do processador. Os valores padrão não mudam sozinhos.
 plan.title.oc-tier|mt|681c1eb4|Clocks mais altos para o seu cooler
 plan.line.oc-off|mt|db80c552|Os limites de clock mais altos estão desligados; valem os limites padrão.

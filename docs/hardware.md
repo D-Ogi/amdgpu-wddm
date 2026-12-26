@@ -54,7 +54,7 @@ Things marked TBD are filled in from the first diagnostic run (E01). Community k
 - Over-current protection: the community reports a board-level lock band on 40-CU boards. It starts between about 1850 and 2200 MHz and catches every tested board at 2400 MHz. AC removal is the only exit ([M790](facts/hardware.md#m790), third-party, no log). Our hard ceiling of 2000 MHz lies inside that band. The release DPM upper limit is 2000 MHz since 2026-10-10. Keep the smart plug ready for runs near the reported lock band. Without an overclock tier, nothing above the 2000 MHz hard ceiling is admitted.
 - Overclock tiers (a project decision, `docs/design/dpm.md` "Overclock tiers"). A positively identified BC-250 can
   run one of two higher envelopes when its owner chooses one in the control app. The app asks for the cooling type
-  and for the confirmation of three risks first. The defaults do not change: 2000 MHz for the GPU and 3500 MHz for the CPU.
+  and tells the risks once first. The defaults do not change: 2000 MHz for the GPU and 3500 MHz for the CPU.
 
   | Tier | GPU ceiling | GPU voltage cap | CPU limit |
   |---|---|---|---|

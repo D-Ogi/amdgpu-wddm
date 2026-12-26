@@ -189,7 +189,6 @@ namespace AmdgpuWddmControl
                     p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(request.WindowMs)));
                     p.Notes.Add("A voltage that is too low shows as a hang or a reset under load, not as a refusal. "
                         + "The driver reverts the curve when the window passes, and after a reset the stored curve comes back.");
-                    p.PlainNotes.Add(Strings.T("tuner.note.curve-risk"));
                     break;
                 case "tune-keep":
                     if (!c.Has(CurveState.FlagOnTrial)) return No(p, "No curve trial is running.", "tuner.refuse.no-trial");
@@ -263,6 +262,7 @@ namespace AmdgpuWddmControl
                     p.Undoable = true;
                     p.OfferRestart = true;
                     p.PlainNotes.Add(Strings.T("speed.note.after-restart", mhz));
+                    OcUnlock.NoteLowered(p);
                     return null;
             }
             // The driver refuses a step that does not cool a hot part, and its answer would reach the person as a
@@ -339,7 +339,6 @@ namespace AmdgpuWddmControl
                     p.Preview.Add(Strings.T("tuner.curve.preview.revert", Seconds(request.WindowMs)));
                     p.Notes.Add("Every bound here is a community report, measured by nobody on this part. The driver "
                         + "reads the voltage back after each write and undoes a change that raises it over the refusal line.");
-                    p.PlainNotes.Add(Strings.T("tuner.note.cpu-risk"));
                     break;
                 case "cpu-keep":
                     if (!u.Has(CpuState.FlagOnTrial)) return No(p, "No processor trial is running.", "tuner.refuse.no-trial");
@@ -364,7 +363,6 @@ namespace AmdgpuWddmControl
                     p.Preview.Add(Strings.T(request.CoreMask == CpuTuning.MaskFull ? "graphics.cpu.cores.8" : "graphics.cpu.cores.6"));
                     p.Notes.Add("The two extra cores were measured on one board only. If Windows does not reach the desktop, "
                         + "power the computer off and on: it starts with six cores, and the driver stores the stock count.");
-                    if (request.CoreMask == CpuTuning.MaskFull) p.PlainNotes.Add(Strings.T("tuner.note.cores-risk"));
                     p.Effect = "at the next restart of Windows";
                     p.OfferRestart = true;
                     break;

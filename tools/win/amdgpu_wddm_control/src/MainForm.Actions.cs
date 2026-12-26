@@ -1,9 +1,10 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
-// Changes from the window: one planned action each (Recovery.Plan from a fresh reading), shown in plain words
-// (PlainPlan), then the elevated helper, which plans again from its own reading and writes. The window shows the
-// result in plain words; the helper's log goes to the support view and the report. A restart is offered after a
-// change that needs one, with the hints of WU-060, and is never forced; "Later" leaves it pending on Home.
+// Changes from the window: one planned action each (Recovery.Plan from a fresh reading), shown in plain words when the
+// card did not show it already (PlainPlan), then the elevated helper, which plans again from its own reading and
+// writes. The window shows the result in plain words; the helper's log goes to the support view and the report. A
+// restart is offered after a change that needs one, with the hints of WU-060, and is never forced; "Later" leaves it
+// pending on Home.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -23,12 +24,15 @@ namespace AmdgpuWddmControl
             catch (Exception) { Result(Strings.T("action.cannot-read"), false, resultCard); return; }
             var plan = Recovery.Plan(action, snapshot, mode, ceiling, RecoveryProbe.Backups(), false, more);
             if (plan.Refused) { Result(PlainPlan.Refusal(plan), false, resultCard); return; }
-            var dialog = PlainPlan.Describe(plan);
-            var hints = dialog.Restart ? Hints.Decide(Hints.Read(_recent)) : null;
-            // A cancelled dialog changes nothing, so the page is drawn again from the machine's own state: a check
-            // box the person clicked (the fan's load boost, fan.md rule 10) would otherwise keep the position of a
-            // setting that was never written, until something else rebuilt its card.
-            if (!ConfirmDialog.Ask(this, dialog, hints)) { ShowPage(_page, null, false); return; }
+            if (PlainPlan.AsksFirst(plan))
+            {
+                var dialog = PlainPlan.Describe(plan);
+                var hints = dialog.Restart ? Hints.Decide(Hints.Read(_recent)) : null;
+                // A cancelled dialog changes nothing, so the page is drawn again from the machine's own state: a check
+                // box the person clicked (a driver switch) would otherwise keep the position of a setting that was
+                // never written, until something else rebuilt its card.
+                if (!ConfirmDialog.Ask(this, dialog, hints)) { ShowPage(_page, null, false); return; }
+            }
 
             string runId = Guid.NewGuid().ToString("N").Substring(0, 12);
             var verb = new List<string> { "--action", action, "--run-id", runId };

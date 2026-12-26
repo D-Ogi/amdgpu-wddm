@@ -819,7 +819,7 @@ tuner.curve.error.untried|mt|6ae732ce|El controlador todavía no usó esta confi
 tuner.refuse.curve-not-applied|mt|28020c45|El controlador todavía no usó la configuración en prueba. Espere un momento e intente de nuevo.
 tuner.curve.preview.standard|mt|0c38511f|el voltaje estándar vuelve en cada velocidad
 tuner.note.curve-risk|mt|28bb65b2|Menos voltaje hace que el chip gráfico esté más frío y silencioso a la misma velocidad. Si es demasiado bajo, se nota porque un juego o la pantalla se congelan, no con un mensaje, y la configuración se revierte sola al terminar la prueba.
-tuner.note.cpu-risk|mt|0e0c4e70|Estos valores del procesador provienen de placas de otras personas. Una velocidad demasiado alta o un voltaje demasiado bajo se nota porque el equipo se congela. La aplicación solo reduce el voltaje y lo vuelve a leer después de cada cambio.
+tuner.note.cpu-risk|mt|4827c2b4|Una velocidad demasiado alta o un voltaje demasiado bajo se nota porque el equipo se congela. La aplicación solo reduce el voltaje y lo vuelve a leer después de cada cambio.
 tuner.note.cores-risk|mt|9540b34f|Ocho núcleos generan más calor y consumen más energía que seis. Los otros dos núcleos se han probado en una sola placa.
 
 # ---- case fan control (docs/archive/design/fan.md Part B) ----
@@ -855,7 +855,6 @@ perf.fan.add|mt|d6d9d451|Agregar un punto
 perf.fan.remove|mt|a6ebf703|Quitar el último punto
 perf.fan.reset|mt|b03f57c8|Restablecer curva
 perf.fan.apply|mt|185c5444|Aplicar curva
-perf.fan.note|mt|238b862b|Desde 87 °C, el ventilador siempre funciona a velocidad máxima, diga lo que diga la curva.
 perf.fan.error.points|mt|51203614|Una curva necesita de {0} a {1} puntos.
 perf.fan.error.temperature|mt|13cdba76|Punto {0}: la temperatura debe estar entre {1} y {2} °C y ser mayor que la del punto anterior.
 perf.fan.error.duty|mt|1542faac|Punto {0}: la velocidad debe estar entre {1} y {2} % y no ser menor que la del punto anterior.
@@ -1383,7 +1382,7 @@ plan.full-res.refuse.already|mt|4299d1d9|La configuración de inicio ya está he
 oc.title|mt|681c1eb4|Relojes más altos según su refrigeración
 oc.now|mt-safe|fe18013d|Ahora
 oc.next|mt|57faee03|Después del reinicio
-oc.intro|mt|46fb7272|Límites estándar: {0} MHz para los gráficos y {1} MHz para el procesador. Con un buen disipador de aire o una refrigeración líquida todo en uno, puede permitir límites más altos. La aplicación pregunta qué refrigeración tiene y le pide que confirme tres riesgos.
+oc.intro|mt|863a3019|Límites estándar: {0} MHz para los gráficos y {1} MHz para el procesador. Con un buen disipador de aire o una refrigeración líquida todo en uno, puede permitir límites más altos. La aplicación pregunta una vez qué refrigeración tiene y le explica los riesgos.
 oc.lock.short|mt|df47f387|Algunas placas se apagan bajo carga alta a relojes altos. Una placa así solo vuelve a encender después de desconectar el cable de alimentación por un momento.
 oc.unlock|mt|ddc6743b|Permitir relojes más altos...
 oc.off|mt|13536552|Límites estándar
@@ -1402,10 +1401,11 @@ oc.q.cooling|mt|e91ef188|¿Qué refrigeración tiene su placa? Los límites más
 oc.q.air.text|mt|8906447d|Refrigeración por aire: un disipador con uno o más ventiladores que soplan a través de él. Hasta {0} MHz para los gráficos y {1} MHz para el procesador.
 oc.q.liquid.text|mt|773b1c27|Refrigeración líquida todo en uno: un bloque de bomba sobre el chip y un radiador con ventiladores. Hasta {0} MHz para los gráficos y {1} MHz para el procesador.
 oc.q.stock.text|mt|2d6ac64a|El disipador propio de la placa sin ventilador, o no lo sé con seguridad. Se mantienen los límites estándar.
-oc.warn.title|mt|af439211|Confirme cada uno de estos tres puntos
-oc.warn.1|mt|2a2849f3|Sé que los relojes más altos producen más calor y consumen más energía. Cada chip es distinto: la placa puede volverse inestable y, en el peor caso, dañarse. Uso los límites más altos bajo mi propia responsabilidad.
-oc.warn.2|mt|7f827b7a|Sé que algunas placas, sobre todo las que tienen activados los 40 núcleos gráficos, cortan su alimentación con mucha carga a unos 1850 a 2200 MHz, y que un reloj del procesador más alto hace que ocurra antes. Una placa así solo vuelve a arrancar después de desconectar el cable de alimentación un momento.
-oc.warn.3|mt|aea96309|Uso una buena fuente de alimentación con potencia suficiente para la placa. Cambio una sola cosa cada vez y la pruebo con los juegos que uso.
+oc.warn.title|mt|7fc0266a|Antes de subir los límites
+oc.warn.1|mt|44ed8625|Los relojes más altos producen más calor y consumen más energía. Cada chip es distinto: la placa puede volverse inestable y, en el peor caso, dañarse.
+oc.warn.2|mt|a5e26b79|Algunas placas, sobre todo las que tienen activados los 40 núcleos gráficos, cortan su alimentación con mucha carga a unos 1850 a 2200 MHz. Un reloj del procesador más alto hace que ocurra antes. Una placa así solo vuelve a arrancar después de desconectar el cable de alimentación un momento.
+oc.warn.3|mt|6645f37b|Use una buena fuente de alimentación con potencia suficiente para la placa. Cambie una sola cosa cada vez y pruébela con los juegos que usa.
+oc.accept|mt|ec4de31f|Lo entiendo y uso los límites más altos bajo mi propia responsabilidad.
 oc.note.limits|mt|0abc2857|Después del reinicio, elija usted mismo los relojes más altos en el tope de reloj y el límite del procesador. Los valores estándar no cambian solos.
 plan.title.oc-tier|mt|681c1eb4|Relojes más altos según su refrigeración
 plan.line.oc-off|mt|db80c552|Los límites de reloj más altos están desactivados; se aplican los límites estándar.

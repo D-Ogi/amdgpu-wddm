@@ -69,6 +69,13 @@ static partial class UnitTests
         Check(p.OfferRestart && p.Undoable && p.Tune == null && p.TuneSteps.Count == 0, "the profile waits for a restart and sends nothing to the processor");
         Check(p.Effect == "at the next restart of Windows", "the profile applies at the next restart");
         Check(PlainPlan.Describe(p).Notes.Contains(Strings.T("speed.note.after-restart", 3900)), "the dialog says that the test comes after the restart");
+        Check(!PlainPlan.AsksFirst(p), "the cooler was the whole question");
+        // A smaller cooler than before: the saved graphics ceiling comes down with it. The card does not show that, so the app asks.
+        var small = SpeedState(raw, OcUnlock.None, null, null);
+        small.Parameters["DpmMaxMHz"] = 2300;
+        var lower = SpeedPlan(small, 3700, OcUnlock.Air);
+        Check(Writes(lower, "OcTier=1", "OcTierBoard=4660", "DpmMaxMHz=2200") && PlainPlan.AsksFirst(lower), "a saved ceiling of 2300 MHz comes down to 2200 MHz: " + lower.Refusal);
+        Check(PlainPlan.Describe(lower).Notes.Contains(Strings.T("oc.note.lowered")), "the dialog says why the ceiling comes down");
         // The cooler that the person has is stored, not the least one for this speed.
         Check(Writes(SpeedPlan(s, 3700, OcUnlock.Liquid), "OcTier=2", "OcTierBoard=4660"), "a liquid cooler stays a liquid cooler");
         // Processor tuning off as well: one plan and one restart for both.

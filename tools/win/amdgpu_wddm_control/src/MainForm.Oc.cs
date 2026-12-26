@@ -1,16 +1,16 @@
 // Copyright (c) 2026 D-Ogi
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The overclock unlock card of the tuning section (OcUnlock.cs): what this start runs, a button that asks for the
-// cooler and the three risks, and a button that takes the unlock away. The answers are the gate; the plan of the
-// oc-tier action and its confirmation dialog come after them, as for every other change.
+// cooler and shows the risks, and a button that takes the unlock away. The answer is the gate, and no second question
+// comes after it, except when the plan lowers saved values (PlainPlan.AsksFirst).
 using System;
 using System.Windows.Forms;
 
 namespace AmdgpuWddmControl
 {
-    // The one dialog before a higher limit: the cooler on the board, and three risks that the person confirms one by
-    // one. "Continue" opens when all four answers are there and the cooler is enough for the processor speed that the
-    // person picked (cpuMHz, 0: none). It starts at "not sure" with nothing confirmed, and Enter and Escape both cancel.
+    // The one dialog before a higher limit: the cooler on the board, three facts about the risk, and one box for all of
+    // them. "Continue" opens when both answers are there and the cooler is enough for the processor speed that the
+    // person picked (cpuMHz, 0: none). It starts at "not sure" with an empty box, and Enter and Escape both cancel.
     sealed class OcDialog : ThemedDialog
     {
         readonly OcUnlock.Answers _answers = new OcUnlock.Answers();
@@ -27,15 +27,12 @@ namespace AmdgpuWddmControl
             Cooler(OcUnlock.Liquid, Strings.T("oc.q.liquid.text", OcUnlock.GpuMaxMHz(OcUnlock.Liquid), OcUnlock.CpuMaxMHz(OcUnlock.Liquid)));
             _short = Line(Strings.T(CpuSpeed.CoolerFor(cpuMHz) == OcUnlock.Liquid ? "oc.q.needs-liquid" : "oc.q.needs-air", cpuMHz), Theme.Warn, Theme.Bold);
             Line(Strings.T("oc.warn.title"), null, Theme.Bold).Margin = Theme.Pad(0, 12, 0, 0);
-            for (int i = 0; i < _answers.Accepted.Length; i++)
-            {
-                int risk = i;
-                var c = Ui.Check(Strings.T("oc.warn." + (i + 1)), Inner);
-                c.Font = Theme.Body;
-                c.CheckedChanged += (s, e) => { _answers.Accepted[risk] = c.Checked; Changed(); };
-                Body.Controls.Add(c);
-            }
-            Line(Strings.T("oc.warn.safety"), Theme.Dim).Margin = Theme.Pad(0, 12, 0, 0);
+            foreach (var id in new[] { "oc.warn.1", "oc.warn.2", "oc.warn.3" }) Line(Strings.T(id)).Margin = Theme.Pad(0, 4, 0, 4);
+            Line(Strings.T("oc.warn.safety"), Theme.Dim).Margin = Theme.Pad(0, 4, 0, 0);
+            var accept = Ui.Check(Strings.T("oc.accept"), Inner);
+            accept.Margin = Theme.Pad(0, 12, 0, 0);
+            accept.CheckedChanged += (s, e) => { _answers.Accepted = accept.Checked; Changed(); };
+            Body.Controls.Add(accept);
             _go = Add(Strings.T("ui.continue"), DialogResult.OK, true);
             var cancel = Add(Strings.T("ui.cancel"), DialogResult.Cancel);
             CancelButton = cancel;
@@ -89,7 +86,10 @@ namespace AmdgpuWddmControl
             uint? stored = _snap != null ? _snap.P(OcUnlock.TierName) : null;
             card.Pair(Strings.T("oc.now"), OcUnlock.StateText(_snap != null ? _snap.P(OcUnlock.LastReasonName) : null));
             if ((stored ?? OcUnlock.None) != OcUnlock.Effective)
+            {
                 card.Pair(Strings.T("oc.next"), OcUnlock.TierText(stored ?? OcUnlock.None));
+                if (stored != null && stored != OcUnlock.None) card.Add(Ui.Label(Strings.T("oc.note.limits"), null, null, card.Inner));
+            }
             card.Add(Ui.Dim(Strings.T("oc.intro", OcUnlock.GpuMaxMHz(OcUnlock.None), OcUnlock.CpuMaxMHz(OcUnlock.None)), card.Inner));
             card.Add(Ui.Dim(Strings.T("oc.lock.short"), card.Inner));
             var unlock = Ui.Button(Strings.T("oc.unlock"), (s, e) => RunOcUnlock());
@@ -102,7 +102,7 @@ namespace AmdgpuWddmControl
             return card;
         }
 
-        // The answers, then the ordinary plan and its confirmation. A cancel writes nothing.
+        // The answer, then the ordinary plan. A cancel writes nothing.
         void RunOcUnlock()
         {
             uint tier = OcDialog.Ask(this);

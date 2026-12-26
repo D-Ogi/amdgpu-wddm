@@ -91,6 +91,16 @@ namespace AmdgpuWddmControl
             return on.Count == 0 ? Strings.T("plan.game.none") : string.Join(", ", on);
         }
 
+        // Whether the window shows Describe before the helper starts. A change of a clock, a voltage, the cores, the
+        // cooler or the fan does not ask a second time: its card shows the values and the risk, Windows asks for the
+        // administrator, and a test goes back by itself. One of these plans still asks: the one that also lowers saved
+        // values, because no card shows them.
+        public static bool AsksFirst(ActionPlan p)
+        {
+            bool fromCard = p.Action == "set-clocks" || p.Action == OcUnlock.Action || TunerPlan.Owns(p.Action) || FanPlan.Owns(p.Action);
+            return !fromCard || p.LowersSaved;
+        }
+
         public static PlainDialog Describe(ActionPlan p)
         {
             var d = new PlainDialog { Title = Strings.Has("plan.title." + p.Action) ? Strings.T("plan.title." + p.Action) : Strings.T("plan.title.other") };
@@ -102,8 +112,7 @@ namespace AmdgpuWddmControl
             // CU steps are already above (Recovery copies them into Preview as well), hence the duplicate check.
             foreach (var line in p.Preview) if (!d.Changes.Contains(line)) d.Changes.Add(line);
             if (p.Action == "cu-mode" && p.Cu != null && p.Cu.Target == CuMode.Full) d.Notes.Add(CuMode.EffectText());
-            // WU-042: before a tuning change the person reads what it does to heat, noise and stability. Notes is
-            // English for the log and the support report; PlainNotes is the same risk in the window's language.
+            // Notes is English for the log and the support report; PlainNotes is for the person.
             foreach (var n in p.PlainNotes) if (!d.Notes.Contains(n)) d.Notes.Add(n);
             if (p.CuConfirm) d.Changes.Add(Strings.T("plan.line.cu-confirm"));
             if (p.ConfirmStart) d.Changes.Add(Strings.T("plan.line.confirm-start"));

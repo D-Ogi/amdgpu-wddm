@@ -225,6 +225,8 @@ namespace AmdgpuWddmControl
         // game-log-on: the helper also prepares %ProgramData%\amdgpu-wddm\logs\games (its access list) and prunes
         // the folder to GameLog.FolderBytesLimit. No registry value of its own, so it is a flag and not a write.
         public bool GameLogFolder;
+        // The plan of a cooler profile also lowers values that the person saved before (OcUnlock.NoteLowered).
+        public bool LowersSaved;
         public string UndoOf;                  // undo: the backup file it restores
         // The CU setter's steps (section 7 S1-S6), run after Writes, never restored; CuConfirm: the CU CONFIRM escape.
         public CuSetterPlan Cu;
@@ -239,8 +241,8 @@ namespace AmdgpuWddmControl
         // Only requests to the driver: there is no old value to save, and an empty backup would take the place of the last
         // real one in "Undo".
         public bool OnlySteps { get { return TuneSteps.Count > 0 && Writes.Count == 0 && GameWrites.Count == 0 && Cu == null && !ConfirmStart && !GameLogFolder; } }
-        // The notes of this plan in the window's language. Notes is English for the log and the support report;
-        // these are the same sentences for the person, which WU-042 asks for before a tuning change.
+        // The notes of this plan in the window's language, for the confirmation dialog. Notes is English for the log and
+        // the support report. The risk of a tuning change stands on its card, because its button asks no second time.
         public readonly List<string> PlainNotes = new List<string>();
         // Per-game switches: image -> new Experiment value, "" = remove the game's key. Backed up and undoable per game.
         public readonly SortedDictionary<string, string> GameWrites = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1844,7 +1846,7 @@ namespace AmdgpuWddmControl
 
                 case OcUnlock.Action:
                 {
-                    // The overclock unlock (OcUnlock.cs). The window asked for the cooler and the three risks before it
+                    // The overclock unlock (OcUnlock.cs). The window asked for the cooler and showed the risks before it
                     // planned this; the plan writes the tier and this board's fingerprint as the driver reports it now,
                     // never a number the window chose. The driver reads both at its next start.
                     p.Title = "Higher clocks for the cooling";
@@ -1856,12 +1858,7 @@ namespace AmdgpuWddmControl
                     p.Writes.AddRange(OcUnlock.PlanWrites(s.P(OcUnlock.TierName), s.P(OcUnlock.BoardName), s.P("DpmMaxMHz"), tier, OcUnlock.Board,
                         s.P(OcUnlock.CpuMaxName), s.P(OcUnlock.CpuUvName)));
                     if (p.Writes.Count == 0) return Refuse(p, "This cooling type is stored already.");
-                    if (p.Writes.Any(OcUnlock.Lowers))
-                    {
-                        p.Notes.Add("Stored values above the limits of the new choice are lowered to those limits: " +
-                            string.Join(", ", p.Writes.Where(OcUnlock.Lowers).Select(w => w.Name + " = " + w.Number)) + ".");
-                        p.PlainNotes.Add(Strings.T("oc.note.lowered"));
-                    }
+                    OcUnlock.NoteLowered(p);
                     p.Change = tier == OcUnlock.None ? "Removes the cooling type: the standard limits of " + OcUnlock.GpuMaxMHz(0) + " MHz (graphics) and "
                         + OcUnlock.CpuMaxMHz(0) + " MHz (processor) apply." : "Cooling type " + tier + " (OcTier) on board " + OcUnlock.Board.ToString("X8") + ": up to "
                         + OcUnlock.GpuMaxMHz(tier) + " MHz graphics at " + OcUnlock.GpuMaxMv(tier) + " mV and " + OcUnlock.CpuMaxMHz(tier) + " MHz processor.";

@@ -70,6 +70,7 @@ static partial class UnitTests
         TunerCpuModel();
         TunerPlans();
         TunerInputGate(root);
+        TunerAsksOnce(root);
         TunerDesignDoc(root);
     }
 
@@ -457,21 +458,22 @@ static partial class UnitTests
         Check(!r.Writes.Any(w => w.Name == "CpuTune"), "and, under a release that names no CpuTune, CpuTune is not touched when it is not there");
 
         TunerResetCpuTune(c, u);
+    }
 
-        // WU-042 asks for the risk before the change: the dialog says it in the window's language.
-        var trial = TunePlan("tune-trial", Tuned(), new Recovery.PlanArgs
-            { Curve = TunerPlan.CurveText(Tuner.Preset("mild", Tuner.Table(), Tuner.Floors())) });
-        Check(trial.PlainNotes.Count == 1, "a curve trial carries one plain risk sentence");
-        var dialog = PlainPlan.Describe(trial);
-        Check(dialog.Notes.Contains(trial.PlainNotes[0]), "and the dialog shows it");
-        Check(dialog.Changes.Count >= 2, "and still lists what changes");
-        var cpu = TunePlan("cpu-trial", Tuned(), new Recovery.PlanArgs { CpuUv = 8 });
-        Check(cpu.PlainNotes.Count == 1 && PlainPlan.Describe(cpu).Notes.Contains(cpu.PlainNotes[0]),
-            "a processor trial says its own risk");
-        var cores = TunePlan("core-mask", Tuned(), new Recovery.PlanArgs { Cores = 8 });
-        Check(cores.PlainNotes.Count == 1, "eight cores say what they cost");
-        Check(!PlainWords.Findings(trial.PlainNotes.Concat(cpu.PlainNotes).Concat(cores.PlainNotes).ToList()).Any(),
-            "G-NOINT: the risk sentences");
+    // A change of a clock, a voltage, the cores, the cooler or the fan runs from the button of its card, with no second
+    // question. The list is written out here, so a new action asks first until somebody decides otherwise.
+    static void TunerAsksOnce(string root)
+    {
+        var direct = new[] { "set-clocks", "tune-trial", "tune-keep", "tune-stop", "tune-reset", "cpu-enable", "cpu-disable", "cpu-readback",
+            "cpu-trial", "cpu-keep", "cpu-stop", "cpu-reset", "core-mask", "cpu-clock", "fan-auto", "fan-curve", "fan-test", "fan-boost-on", "fan-boost-off", "oc-tier" };
+        foreach (var a in Recovery.Actions)
+            Equal(!direct.Contains(a), PlainPlan.AsksFirst(new ActionPlan { Action = a }), a + ": asks before the change");
+        Check(direct.All(a => Recovery.Actions.Contains(a) && PlainPlan.AsksFirst(new ActionPlan { Action = a, LowersSaved = true })),
+            "each of them asks when it lowers saved values");
+        // WU-042 asks for the risk before the change. The card says it, next to the button.
+        var cards = File.ReadAllLines(Path.Combine(root, @"tools\win\amdgpu_wddm_control\src\MainForm.Tuner.cs")).Where(l => !l.TrimStart().StartsWith("//", StringComparison.Ordinal)).ToList();
+        foreach (var id in new[] { "tuner.note.curve-risk", "tuner.note.cpu-risk", "tuner.note.cores-risk" })
+            Check(cards.Any(l => l.Contains("card.Add(Ui.Dim(Strings.T(\"" + id + "\"), card.Inner));")), "a card shows " + id);
     }
 
     // CpuTune is in the release's table (1 from 0.7.216, tools/release/installer/registry-defaults.json), so

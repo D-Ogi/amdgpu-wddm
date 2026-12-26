@@ -401,6 +401,10 @@ trial with a countdown and a Stop button, a Keep button that is enabled only whi
 with the three CPU controls, and a processor-cores card. Driver internals, firmware status codes and message
 numbers appear only in the support report.
 
+A button of these cards has no confirmation dialog of the app after it (`PlainPlan.AsksFirst`). The card shows the
+values and the risk above the button, Windows asks for the administrator, and a trial goes back by itself. The app asks
+only when the plan of a cooler profile also lowers stored values.
+
 Two states of the driver reach the page as a sentence and not as a number. A trial whose candidate the governor
 has not applied yet leaves Keep off and says so. An owed way back (`BC250_CPU_FLAG_REVERT_OWED`: a revert the
 firmware refused, which the driver repeats every second) is said at the top of the processor card, because the
@@ -429,7 +433,7 @@ Its one button shows the next step:
 
 | Step | When | What the button does |
 |---|---|---|
-| Prepare | the profile or `CpuTune` is not stored | asks for the cooler and the three risks, stores both, offers a restart |
+| Prepare | the profile or `CpuTune` is not stored | asks for the cooler and tells the risks once, stores both, offers a restart |
 | Restart | both are stored, and this start does not run them | offers the restart |
 | Test | this start admits the speed | sends the readback if it is missing, then a trial of the clock with its undervolt |
 | Standard | the standard speed is picked, and another one is in force | `cpu reset`: clock, undervolt and temperature cap go back |
