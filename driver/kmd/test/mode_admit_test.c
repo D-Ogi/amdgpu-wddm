@@ -191,6 +191,26 @@ int main(void)
         // On the Lenovo's HBR x4 only the 60 Hz timing has a rate.
         for(i=0;i<4;++i)CHECK(Bc250DpFirstRate(lenovo,kg271u[i].PixelClockKhz)==(i?0u:DP_LINK_BW_2_7));
     }
+    // Ultrawide & high-resolution single-pipe linear RGB 4:4:4 modes on DCN 2.01 (HBR3 x4 caps):
+    // 5120x2160@60 CTA VIC 126 (742.5 MHz, HBR3), 5120x2160@60 CVT-RB2 (688.272 MHz, HBR2),
+    // 5120x1440@120 CVT-RB2 (937.248 MHz, HBR3), 5120x2880@60 CVT-RB2 (918.840 MHz, HBR3),
+    // and 7680x2160@60 CVT-RB2 (1027.114 MHz, HBR3).
+    {
+        static const BC250_TARGET_TIMING ultrawide[5]={
+            {742500,5120,380,164,88,2160,90,8,10,0x1e},
+            {688272,5120,80,8,32,2160,46,3,8,0x1a},
+            {937248,5120,80,8,32,1440,62,3,8,0x1a},
+            {918840,5120,80,8,32,2880,65,3,8,0x1a},
+            {1027114,7680,80,8,32,2160,46,3,8,0x1a}};
+        static const unsigned rate[5]={DP_LINK_BW_8_1,DP_LINK_BW_5_4,DP_LINK_BW_8_1,DP_LINK_BW_8_1,DP_LINK_BW_8_1};
+        static const unsigned char hbr3[16]={0x14,DP_LINK_BW_8_1,0xc4,0x01};
+        printf("Ultrawide single-pipe RGB 4:4:4 (model HBR3 x4 caps)\n");
+        for(i=0;i<5;++i) {
+            r=admit(&ultrawide[i],hbr3,1);
+            CHECK(r.Rate==rate[i] && admitted(&r));
+            CHECK(r.Plan.VStartup<ultrawide[i].VBlank && r.Plan.DispClockKhz>=ultrawide[i].PixelClockKhz);
+        }
+    }
     free(workspace);
     printf("mode_admit_test: %u checks, %u failures\n",checks,failures);
     return failures?1:0;

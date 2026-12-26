@@ -738,12 +738,28 @@ static void TestPortraitDisplayId(void)
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(info.Blocks == 2 && info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
 
-    // Negative control 3: unsupported DisplayID version (2.0 = 0x20, 1.1 = 0x11).
+    // Negative control 3: unsupported DisplayID versions (1.1 = 0x11, 3.0 = 0x30) and cross-version tag isolation.
     BuildSyntheticPortraitDisplayId(edid);
-    ext[1] = 0x20u;
+    ext[1] = 0x11u;
     FixDisplayIdChecksum(ext);
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     CHECK(info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[1] = 0x30u;
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+    // DisplayID 2.0 section ignores Type I (0x03) blocks; DisplayID 1.2 section ignores Type VII (0x22) blocks.
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[1] = 0x20u;                                 // v2.0 header, but block tag is still 0x03 (Type I)
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
+    BuildSyntheticPortraitDisplayId(edid);
+    ext[5] = 0x22u;                                 // v1.2 header, but block tag is 0x22 (Type VII)
+    FixDisplayIdChecksum(ext);
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
 
     // Negative control 4: truncated DisplayID block (declared payload runs past section end).
     BuildSyntheticPortraitDisplayId(edid);
@@ -769,7 +785,7 @@ static void TestPortraitDisplayId(void)
     CHECK(info.Targets[1].VBlank == 3896ul && FindMode(&info, 1600ul, 2560ul, 144ul) == 0);
 
     // Negative control 7: Bc250TargetTimingEqual rejects mutated sync width, offset, or polarity with identical totals
-    // and pixel clock; Bc250TargetTimingValid enforces 4096 portrait height/vblank ceilings.
+    // and pixel clock; Bc250TargetTimingValid enforces 8192 active and blanking ceilings.
     BuildSyntheticPortraitDisplayId(edid);
     CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
     a = info.Targets[1];
@@ -782,10 +798,138 @@ static void TestPortraitDisplayId(void)
     b = a; b.Flags ^= 0x01u; CHECK(Bc250TargetTimingEqual(&a, &b));  // a stereo bit: no register takes it
     b = a; b.Flags ^= 0x02u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // HSync polarity flipped
     b = a; b.Flags ^= 0x04u; CHECK(!Bc250TargetTimingEqual(&a, &b)); // VSync polarity flipped
-    b = a; b.VActive = 4096ul; CHECK(Bc250TargetTimingValid(&b));
-    b = a; b.VActive = 4097ul; CHECK(!Bc250TargetTimingValid(&b));
-    b = a; b.VBlank = 4096ul; CHECK(Bc250TargetTimingValid(&b));
-    b = a; b.VBlank = 4097ul; CHECK(!Bc250TargetTimingValid(&b));
+    b = a; b.HActive = 8192ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.HActive = 8193ul; CHECK(!Bc250TargetTimingValid(&b));
+    b = a; b.VActive = 8192ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.VActive = 8193ul; CHECK(!Bc250TargetTimingValid(&b));
+    b = a; b.HBlank = 8192ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.HBlank = 8193ul; CHECK(!Bc250TargetTimingValid(&b));
+    b = a; b.VBlank = 8192ul; CHECK(Bc250TargetTimingValid(&b));
+    b = a; b.VBlank = 8193ul; CHECK(!Bc250TargetTimingValid(&b));
+}
+
+static void TestUltrawideDisplayIdAndCta(void)
+{
+    static unsigned char edid[384];
+    static BC250_EDID_INFO info;
+    static BC250_TARGET_TIMING targets[BC250_EDID_MAX_MODES];
+    unsigned char* cta = edid + 128;
+    unsigned char* did = edid + 256;
+    const BC250_EDID_MODE* m;
+    unsigned long i, n, seen5k2kRb2 = 0, seen5k2kCta = 0, seenDci4k = 0, seen5k1440 = 0;
+
+    // Base block (1920x1200 lab base) + CTA extension (VIC 102 = 4096x2160@60, VIC 126 = 5120x2160@60,
+    // VIC 121 = 5120x2160@24) + DisplayID 2.0 extension (Type VII 1 kHz pclk: 5120x2160@60 CVT-RB2 and
+    // 5120x1440@120 CVT-RB2).
+    memcpy(edid, g_LabEdid, 128);
+    edid[126] = 2;
+    FixChecksum(edid);
+
+    memset(cta, 0, 128);
+    cta[0] = 0x02u; cta[1] = 0x03u; cta[2] = 8u; cta[3] = 0x00u;
+    cta[4] = (2u << 5) | 3u;
+    cta[5] = 102u;                                  // 4096x2160 @ 60 Hz (594000 kHz)
+    cta[6] = 121u;                                  // 5120x2160 @ 24 Hz (396000 kHz)
+    cta[7] = 126u;                                  // 5120x2160 @ 60 Hz (742500 kHz)
+    FixChecksum(cta);
+
+    memset(did, 0, 128);
+    did[0] = 0x70u;
+    did[1] = 0x20u;                                 // DisplayID 2.0
+    did[2] = 43u;                                   // 3-byte block header + 40-byte Type VII payload
+    did[3] = 0x04u;                                 // desktop productivity primary use case
+    did[4] = 0x00u;                                 // extension count
+    did[5] = 0x22u;                                 // Type VII Detailed Timing Data Block
+    did[6] = 0x00u;                                 // revision
+    did[7] = 40u;                                   // 2 descriptors * 20 bytes
+    // 5120x2160 @ 60.00 Hz CVT-RB2: 688272 kHz (1 kHz unit: non-multiple of 10 kHz proves Type VII scaling!),
+    // htotal=5200 (hblank=80), vtotal=2206 (vblank=46), +H -V.
+    EncodeDisplayIdType1(did + 8, 688272ul, 0x80u, 5120ul, 80ul, 8ul, 1, 32ul, 2160ul, 46ul, 3ul, 0, 8ul);
+    // 5120x1440 @ 120.00 Hz CVT-RB2: 937248 kHz, htotal=5200 (hblank=80), vtotal=1502 (vblank=62), +H -V.
+    EncodeDisplayIdType1(did + 28, 937248ul, 0x00u, 5120ul, 80ul, 8ul, 1, 32ul, 1440ul, 62ul, 3ul, 0, 8ul);
+    FixDisplayIdChecksum(did);
+
+    CHECK(Bc250EdidParse(edid, sizeof(edid), &info) == BC250_EDID_OK);
+    CHECK(info.Blocks == 3 && info.CtaBlocks == 1 && info.DisplayIdBlocks == 1);
+    for (i = 0; i < info.TargetCount; ++i) {
+        const BC250_TARGET_TIMING* t = &info.Targets[i];
+        if (t->HActive == 4096ul && t->VActive == 2160ul && t->PixelClockKhz == 594000ul && t->HBlank == 304ul)
+            ++seenDci4k;
+        if (t->HActive == 5120ul && t->VActive == 2160ul && t->PixelClockKhz == 742500ul && t->HBlank == 380ul)
+            ++seen5k2kCta;
+        if (t->HActive == 5120ul && t->VActive == 2160ul && t->PixelClockKhz == 688272ul && t->HBlank == 80ul &&
+            t->VBlank == 46ul && t->Flags == 0x1Au)
+            ++seen5k2kRb2;
+        if (t->HActive == 5120ul && t->VActive == 1440ul && t->PixelClockKhz == 937248ul && t->HBlank == 80ul &&
+            t->VBlank == 62ul && t->Flags == 0x1Au)
+            ++seen5k1440;
+    }
+    CHECK(seenDci4k == 1 && seen5k2kCta == 1 && seen5k2kRb2 == 1 && seen5k1440 == 1);
+    m = FindMode(&info, 5120ul, 2160ul, 60ul);
+    CHECK(m != 0 && (m->Source & BC250_MODE_SRC_VIC) && (m->Source & BC250_MODE_SRC_DTD));
+    m = FindMode(&info, 5120ul, 2160ul, 24ul);
+    CHECK(m != 0 && (m->Source & BC250_MODE_SRC_VIC));
+    m = FindMode(&info, 5120ul, 1440ul, 120ul);
+    CHECK(m != 0 && (m->Source & BC250_MODE_SRC_DTD));
+    // Per-IP 7680x4320 target query admits all ultrawide targets; legacy 4096x2160 caller filters 5120-wide modes out.
+    n = Bc250EdidTargetList(&info, BC250_TARGET_MAX_PIXEL_KHZ, 7680ul, 4320ul, targets, BC250_EDID_MAX_MODES);
+    CHECK(n == info.TargetCount);
+    n = Bc250EdidTargetList(&info, BC250_TARGET_MAX_PIXEL_KHZ, 4096ul, 2160ul, targets, BC250_EDID_MAX_MODES);
+    CHECK(n > 0 && n < info.TargetCount);
+    for (i = 0; i < n; ++i) CHECK(targets[i].HActive <= 4096ul && targets[i].VActive <= 2160ul);
+
+    // DisplayID 1.2 Type I (10 kHz pixel clock) carrying 5120x2160 @ 60 Hz (74250 * 10 = 742500 kHz).
+    memset(edid, 0, 256);
+    memcpy(edid, g_LabEdid, 128);
+    edid[126] = 1;
+    FixChecksum(edid);
+    did = edid + 128;
+    did[0] = 0x70u; did[1] = 0x12u; did[2] = 23u; did[3] = 0x03u; did[4] = 0x00u;
+    did[5] = 0x03u; did[6] = 0x00u; did[7] = 20u;
+    EncodeDisplayIdType1(did + 8, 74250ul, 0x80u, 5120ul, 380ul, 164ul, 1, 88ul, 2160ul, 90ul, 8ul, 1, 10ul);
+    FixDisplayIdChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 2ul);
+    CHECK(info.Targets[1].HActive == 5120ul && info.Targets[1].VActive == 2160ul &&
+          info.Targets[1].PixelClockKhz == 742500ul && info.Targets[1].Flags == 0x1Eu);
+
+    // Malformed DisplayID 2.0 negative controls:
+    // 1. Bad DisplayID 2.0 section checksum (valid EDID block checksum).
+    did[0] = 0x70u; did[1] = 0x20u; did[2] = 23u; did[3] = 0x04u; did[4] = 0x00u;
+    did[5] = 0x22u; did[6] = 0x00u; did[7] = 20u;
+    EncodeDisplayIdType1(did + 8, 688272ul, 0x80u, 5120ul, 80ul, 8ul, 1, 32ul, 2160ul, 46ul, 3ul, 0, 8ul);
+    FixDisplayIdChecksum(did);
+    did[5 + did[2]] ^= 0x01u;
+    FixChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+
+    // 2. DisplayID 2.0 section length > 121.
+    did[2] = 122u;
+    FixChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 0 && info.TargetCount == 1ul);
+
+    // 3. Truncated Type VII block (len runs past section end) and non-multiple-of-20 length (21 bytes).
+    memset(did, 0, 128);
+    did[0] = 0x70u; did[1] = 0x20u; did[2] = 18u; did[5] = 0x22u; did[7] = 20u;
+    FixDisplayIdChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
+    did[2] = 24u; did[7] = 21u;
+    FixDisplayIdChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
+
+    // 4. Interlaced Type VII timing, >8192 width, and >BC250_TARGET_MAX_PIXEL_KHZ are rejected.
+    memset(did, 0, 128);
+    did[0] = 0x70u; did[1] = 0x20u; did[2] = 63u; did[5] = 0x22u; did[7] = 60u;
+    EncodeDisplayIdType1(did + 8, 688272ul, 0x10u, 5120ul, 80ul, 8ul, 1, 32ul, 2160ul, 46ul, 3ul, 0, 8ul);
+    EncodeDisplayIdType1(did + 28, 688272ul, 0x00u, 8193ul, 80ul, 8ul, 1, 32ul, 2160ul, 46ul, 3ul, 0, 8ul);
+    EncodeDisplayIdType1(did + 48, BC250_TARGET_MAX_PIXEL_KHZ + 1ul, 0x00u, 5120ul, 80ul, 8ul, 1, 32ul, 2160ul, 46ul, 3ul, 0, 8ul);
+    FixDisplayIdChecksum(did);
+    CHECK(Bc250EdidParse(edid, 256, &info) == BC250_EDID_OK);
+    CHECK(info.DisplayIdBlocks == 1 && info.TargetCount == 1ul);
 }
 
 int main(void)
@@ -797,6 +941,7 @@ int main(void)
     TestTargetTimings();
     TestExtendedCapabilities();
     TestPortraitDisplayId();
+    TestUltrawideDisplayIdAndCta();
     printf("edid_test: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

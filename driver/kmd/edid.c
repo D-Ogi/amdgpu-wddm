@@ -3,7 +3,7 @@
 // The monitor's EDID and the desktop source modes: see edid.h. Plain C, no WDK header, no CRT call, so that the
 // miniport and driver\kmd\test\edid_test.c compile the same file.
 //
-// The byte layout follows the published VESA E-EDID 1.4, CTA-861, and VESA DisplayID 1.2 standards. No AMD code is
+// The byte layout follows the published VESA E-EDID 1.4, CTA-861, and VESA DisplayID 1.2/2.0 standards. No AMD code is
 // involved: amdgpu hands the EDID to the DRM core, and this parser is our own, checked against the lab monitor's EDID
 // that amdgpu read in the E03 trace (evidence/linux/2026-09-21-E03-init-trace/amdgpu-events.txt) and against
 // hand-built samples.
@@ -81,12 +81,12 @@ static void DecodeDtd(const unsigned char* d, BC250_EDID_TIMING* t)
 
 int Bc250TargetTimingValid(const BC250_TARGET_TIMING* t)
 {
-    // Progressive RGB8 scope up to 4096x4096 (covers portrait panels such as 1600x2560; callers pass maxWidth and
-    // maxHeight to Bc250EdidTargetList* to enforce per-IP ceilings). Restrict totals before every addition;
-    // EDID is external input, including when a host client supplies a fixture.
+    // Progressive RGB8 scope up to 8192x8192 (matching OPTC and DML active/blanking bounds; callers pass
+    // maxWidth and maxHeight to Bc250EdidTargetList* to enforce per-IP ceilings). Restrict components before
+    // every addition so totals never overflow; EDID is external input, including when a host client supplies a fixture.
     return t && t->PixelClockKhz >= 25000 && t->PixelClockKhz <= BC250_TARGET_MAX_PIXEL_KHZ &&
-        t->HActive >= 640 && t->HActive <= 4096 && t->VActive >= 480 && t->VActive <= 4096 &&
-        t->HBlank && t->HBlank <= 4096 && t->VBlank && t->VBlank <= 4096 &&
+        t->HActive >= 640 && t->HActive <= 8192 && t->VActive >= 480 && t->VActive <= 8192 &&
+        t->HBlank && t->HBlank <= 8192 && t->VBlank && t->VBlank <= 8192 &&
         t->HSyncOffset && t->HSyncOffset < t->HBlank &&
         t->HSyncWidth && t->HSyncWidth <= t->HBlank-t->HSyncOffset &&
         t->VSyncOffset && t->VSyncOffset < t->VBlank &&
@@ -253,7 +253,9 @@ static const unsigned short g_Vic[][4] = {
     { 32, 1920, 1080, 24 }, { 33, 1920, 1080, 25 }, { 34, 1920, 1080, 30 }, { 60, 1280, 720, 24 },
     { 61, 1280, 720, 25 }, { 62, 1280, 720, 30 }, { 63, 1920, 1080, 120 }, { 64, 1920, 1080, 100 },
     { 93, 3840, 2160, 24 }, { 94, 3840, 2160, 25 }, { 95, 3840, 2160, 30 }, { 96, 3840, 2160, 50 },
-    { 97, 3840, 2160, 60 } };
+    { 97, 3840, 2160, 60 }, { 98, 4096, 2160, 24 }, { 99, 4096, 2160, 25 }, { 100, 4096, 2160, 30 },
+    { 101, 4096, 2160, 50 }, { 102, 4096, 2160, 60 }, { 121, 5120, 2160, 24 }, { 122, 5120, 2160, 25 },
+    { 123, 5120, 2160, 30 }, { 124, 5120, 2160, 48 }, { 125, 5120, 2160, 50 }, { 126, 5120, 2160, 60 } };
 
 static const struct { unsigned long Vic; BC250_TARGET_TIMING Timing; } g_CtaTargetModes[] = {
 #include "../shim/cta_target_modes.inc"
@@ -464,15 +466,17 @@ static void ParseCta(BC250_EDID_INFO* Info, const unsigned char* b)
         }
 }
 
-// A 20-byte VESA DisplayID 1.2 Type I Detailed Timing Descriptor (data block tag 0x03).
-static void AddDisplayIdType1(BC250_EDID_INFO* Info, const unsigned char* d)
+// A 20-byte VESA DisplayID Detailed Timing Descriptor:
+// DisplayID 1.2/1.3 Type I (tag 0x03, Type7 == 0) encodes pixel clock in 10 kHz units.
+// DisplayID 2.0 Type VII (tag 0x22, Type7 != 0) encodes pixel clock in 1 kHz units with the same 20-byte geometry.
+static void AddDisplayIdDetailed(BC250_EDID_INFO* Info, const unsigned char* d, int Type7)
 {
     BC250_TARGET_TIMING target;
-    unsigned long pclk10, hSyncPos, vSyncPos, milli;
+    unsigned long pclkRaw, hSyncPos, vSyncPos, milli;
 
     if ((d[3] & 0x10u) != 0u) return;               // interlaced: skipped, matching AddDtd
-    pclk10 = ((unsigned long)d[0] | ((unsigned long)d[1] << 8) | ((unsigned long)d[2] << 16)) + 1ul;
-    target.PixelClockKhz = pclk10 * 10ul;
+    pclkRaw = ((unsigned long)d[0] | ((unsigned long)d[1] << 8) | ((unsigned long)d[2] << 16)) + 1ul;
+    target.PixelClockKhz = Type7 ? pclkRaw : (pclkRaw * 10ul);
     target.HActive = ((unsigned long)d[4] | ((unsigned long)d[5] << 8)) + 1ul;
     target.HBlank = ((unsigned long)d[6] | ((unsigned long)d[7] << 8)) + 1ul;
     target.HSyncOffset = ((unsigned long)d[8] | (((unsigned long)d[9] & 0x7Fu) << 8)) + 1ul;
@@ -490,16 +494,34 @@ static void AddDisplayIdType1(BC250_EDID_INFO* Info, const unsigned char* d)
     AddMode(Info, target.HActive, target.VActive, (milli + 500ul) / 1000ul, BC250_MODE_SRC_DTD);
 }
 
-// VESA DisplayID 1.2/1.3 inside an E-EDID extension block (extension tag 0x70).
-// Byte layout: b[0]=0x70, b[1]=version (0x12..0x13), b[2]=section byte count (<=121),
-// b[3]=product type, b[4]=extension count, b[5..5+sectionLen-1]=data blocks,
+// Returns the Detailed Timing block tag for a supported DisplayID version (0x03 for 1.2/1.3, 0x22 for 2.0), or 0.
+static unsigned char DisplayIdTimingTag(unsigned char Version)
+{
+    if (Version >= 0x12u && Version <= 0x13u) return 0x03u;
+    if (Version == 0x20u) return 0x22u;
+    return 0u;
+}
+
+static void AddDisplayIdTimingBlock(BC250_EDID_INFO* Info, const unsigned char* Payload, unsigned long Length,
+                                    int Type7)
+{
+    unsigned long k;
+    if (Length < 20ul || (Length % 20ul) != 0ul) return;
+    for (k = 0ul; k + 20ul <= Length; k += 20ul)
+        AddDisplayIdDetailed(Info, Payload + k, Type7);
+}
+
+// VESA DisplayID 1.2/1.3 and 2.0 inside an E-EDID extension block (extension tag 0x70).
+// Byte layout: b[0]=0x70, b[1]=version (0x12..0x13 or 0x20), b[2]=section byte count (<=121),
+// b[3]=product type / primary use case, b[4]=extension count, b[5..5+sectionLen-1]=data blocks,
 // b[5+sectionLen]=DisplayID section checksum, b[127]=EDID block checksum.
 static void ParseDisplayId(BC250_EDID_INFO* Info, const unsigned char* b)
 {
-    unsigned long sectionLen, end, pos, i, k;
+    const unsigned char timingTag = DisplayIdTimingTag(b[1]);
+    unsigned long sectionLen, end, pos, i;
     unsigned char sum = 0;
 
-    if (b[1] < 0x12u || b[1] > 0x13u) return;
+    if (!timingTag) return;
     sectionLen = b[2];
     if (sectionLen > 121ul) return;
     end = 5ul + sectionLen;
@@ -510,13 +532,10 @@ static void ParseDisplayId(BC250_EDID_INFO* Info, const unsigned char* b)
     for (pos = 5ul; pos + 3ul <= end; ) {
         unsigned char tag = b[pos];
         unsigned long len = b[pos + 2ul];
-        const unsigned char* p = b + pos + 3ul;
         if (tag == 0u && len == 0ul) break;
         if (pos + 3ul + len > end) break;
-        if (tag == 0x03u && len >= 20ul && (len % 20ul) == 0ul) {
-            for (k = 0ul; k + 20ul <= len; k += 20ul)
-                AddDisplayIdType1(Info, p + k);
-        }
+        if (tag == timingTag)
+            AddDisplayIdTimingBlock(Info, b + pos + 3ul, len, timingTag == 0x22u);
         pos += 3ul + len;
     }
 }

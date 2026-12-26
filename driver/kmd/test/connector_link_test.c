@@ -489,7 +489,7 @@ int Bc250Dml201Plan(const BC250_DML201_INPUT* in,void* w,size_t size,BC250_DML20
     /* BD-407: the source format is one of the two plan classes, and the pitch is that of the surface of the
      * class: the 4-byte pitch of the kernel driver, or the pitch of a primary of 8 bytes a pixel. The two are
      * the width at 1920, 2560 and 3840 pixels. At 1366 pixels they are 1408 and 1376 pixels. */
-    CHECK((in->HActive==1920 || in->HActive==2560 || in->HActive==3840 || in->HActive==1366) &&
+    CHECK((in->HActive==1920 || in->HActive==2560 || in->HActive==3840 || in->HActive==5120 || in->HActive==1366) &&
           (wide || in->SourceFormat==BC250_DML201_SOURCE_RGB32) &&
           in->PitchPixels==(wide?bc250_scanout_primary_pitch(in->HActive,8)/8u:((in->HActive+63u)&~63u)) &&
           (in->HActive==1366 || in->PitchPixels==in->HActive));
@@ -1600,8 +1600,9 @@ static void plan_refusal_named(void)
     static const struct { unsigned long clock; unsigned long width, height; unsigned check; } cases[]={
         {24999,1920,1080,LINK_PLAN_TIMING},     // the descriptor check has the same floor and comes first
         {250000,1920,1080,LINK_PLAN_CLOCK_SINK},
-        {150000,4097,1080,LINK_PLAN_TIMING},    // as above: no descriptor is wider than 4096
-        {150000,1920,2161,LINK_PLAN_EXTENT}
+        {150000,8193,1080,LINK_PLAN_TIMING},    // descriptor active limit is 8192
+        {150000,7681,1080,LINK_PLAN_EXTENT},    // exceeds DCN 2.01 MaxTargetWidth (7680)
+        {150000,1920,4321,LINK_PLAN_EXTENT}     // exceeds DCN 2.01 MaxTargetHeight (4320)
     };
     reset(BC250_SINK_HDMI);snapshot.Sink.MaxPixelClockKhz=240000;
     Begin(&link,snapshot.Generation,FALSE);
@@ -1611,6 +1612,15 @@ static void plan_refusal_named(void)
         CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
         CHECK(refusal.Check==cases[i].check && !mode.Valid && !plan_calls);
     }
+    // NULL DcnCaps falls back to conservative 4096x2160 target extent limits.
+    device.DcnCaps=NULL;
+    timing=snapshot.Sink.Targets[0];timing.PixelClockKhz=150000;timing.HActive=4097;timing.VActive=1080;
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(refusal.Check==LINK_PLAN_EXTENT && !mode.Valid && !plan_calls);
+    timing.HActive=1920;timing.VActive=2161;
+    CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
+    CHECK(refusal.Check==LINK_PLAN_EXTENT && !mode.Valid && !plan_calls);
+    device.DcnCaps=Bc250DcnCapsForPciId(device.PciId);
     // A descriptor the EDID gate itself refuses, before any clock term.
     timing=snapshot.Sink.Targets[0];timing.VSyncWidth=0;
     CHECK(Plan(&link,&snapshot.Sink,&timing,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_NOT_SUPPORTED);
@@ -1651,6 +1661,24 @@ static void plan_refusal_named(void)
     CHECK(strlen(log_ring[(log_next-1)%64])<BC250_LOG_TEXT);
     optc_reason=BC250_OPTC_REASON_OK;
     End(&link);balanced();
+    // Ultrawide 5120x2160 @ 60 Hz (742.5 MHz, HBR3 x4) admits under DCN 2.01 7680x4320 extent and 64 MiB handoff,
+    // and refuses with LINK_PLAN_PITCH when RuntimeFramebufferLength is smaller than 5120*2160*4.
+    {
+        BC250_TARGET_TIMING uw={742500ul,5120ul,380ul,164ul,88ul,2160ul,90ul,8ul,10ul,0x1Eu};
+        reset(BC250_SINK_DP);
+        snapshot.Sink.MaxPixelClockKhz=BC250_DP_MAX_PIXEL_KHZ;
+        snapshot.Sink.Dpcd[DP_DPCD_REV]=0x14u;
+        snapshot.Sink.Dpcd[DP_MAX_LINK_RATE]=DP_LINK_BW_8_1;
+        snapshot.Sink.Dpcd[DP_MAX_LANE_COUNT]=0xC4u;
+        Begin(&link,snapshot.Generation,FALSE);
+        device.RuntimeFramebufferLength=4096ull*2160ull*4ull;
+        CHECK(Plan(&link,&snapshot.Sink,&uw,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_GRAPHICS_INVALID_STRIDE);
+        CHECK(refusal.Check==LINK_PLAN_PITCH && !mode.Valid);
+        device.RuntimeFramebufferLength=64ull<<20;
+        CHECK(Plan(&link,&snapshot.Sink,&uw,BC250_SOURCE_PLAN_32,&mode,&refusal)==STATUS_SUCCESS);
+        CHECK(refusal.Check==LINK_PLAN_OK && mode.Valid && mode.Pitch==5120ul*4ul);
+        End(&link);balanced();
+    }
 }
 // BD-169 review: a cold prepare that fails releases its own context, and that
 // release is the only one that meets a failed AUX restore: the caller's release

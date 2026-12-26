@@ -59,6 +59,21 @@ static CONNECTOR_DISABLE_NEXT ConnectorDisableNext(BC250_CONNECTOR* c, ULONG Gen
 // A discovery that found no answer yet is tried again: an AUX or DDC timeout, a NACK, a spent stall budget. Not a
 // failed pad cleanup (no second protocol after it), a refused register, a stale generation or a sink that answered
 // with something this driver does not drive.
+static NTSTATUS ConnectorApplyDiscoveredPcon(const BC250_DEVICE* Device, BC250_SINK* Sink, NTSTATUS Status)
+{
+    const ULONG maxW = Bc250DcnCapsMaxTargetWidth(Device->DcnCaps);
+    const ULONG maxH = Bc250DcnCapsMaxTargetHeight(Device->DcnCaps);
+    if (!Bc250DcnCapsPcon(Device->DcnCaps)) return Status;
+    if (Status == BC250_DISP_STATUS_NOT_SUPPORTED && Sink->Phase == BC250_SINK_PHASE_PARSE &&
+        Bc250SinkApplyPconLimit(Sink, BC250_DP_MAX_PIXEL_KHZ, maxW, maxH)) {
+        Sink->Phase = BC250_SINK_PHASE_READY;
+        Sink->Status = STATUS_SUCCESS;
+        return STATUS_SUCCESS;
+    }
+    if (NT_SUCCESS(Status)) (void)Bc250SinkApplyPconLimit(Sink, BC250_DP_MAX_PIXEL_KHZ, maxW, maxH);
+    return Status;
+}
+
 static BOOLEAN ConnectorDiscoveryRetryable(long Status, long CleanupStatus)
 {
     return !CleanupStatus && (Status == BC250_DISP_STATUS_TIMEOUT || Status == BC250_DISP_STATUS_DEVICE ||
@@ -772,7 +787,8 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
             c->DiscoveryIo.StalledUs = 0;
             InterlockedIncrement(&c->Discoveries);
             WorkerKeep("discovery", generation, sense);
-            status = Bc250SinkDiscover(&c->DiscoveryIo, &guard, BC250_DP_MAX_PIXEL_KHZ, 300000ul, 4096ul, 2160ul,
+            status = Bc250SinkDiscover(&c->DiscoveryIo, &guard, BC250_DP_MAX_PIXEL_KHZ, 300000ul,
+                Bc250DcnCapsMaxTargetWidth(device->DcnCaps), Bc250DcnCapsMaxTargetHeight(device->DcnCaps),
                 &next->Sink);
             tries++;
             GuardLog("connector: discovery generation %lu kind %u phase %u edid %lu targets %lu status %08lX cleanup %08lX",
@@ -797,16 +813,7 @@ static void ConnectorWorker(PDEVICE_OBJECT Object, PVOID Context)
                 goto done;
             }
         }
-        if (status == BC250_DISP_STATUS_NOT_SUPPORTED &&
-            next->Sink.Phase == BC250_SINK_PHASE_PARSE &&
-            Bc250DcnCapsPcon(device->DcnCaps) &&
-            Bc250SinkApplyPconLimit(&next->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul)) {
-            next->Sink.Phase = BC250_SINK_PHASE_READY;
-            next->Sink.Status = STATUS_SUCCESS;
-            status = STATUS_SUCCESS;
-        } else if (NT_SUCCESS(status) && Bc250DcnCapsPcon(device->DcnCaps)) {
-            (void)Bc250SinkApplyPconLimit(&next->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul);
-        }
+        status = ConnectorApplyDiscoveredPcon(device, &next->Sink, status);
         if (!NT_SUCCESS(status)) goto done;
         WorkerKeep("prepare", generation, sense);
         status = ConnectorLinkPrepare(device, &next->Sink, generation);
@@ -1053,11 +1060,12 @@ NTSTATUS ConnectorStart(BC250_DEVICE* Device)
         snapshot->Sink.DownstreamKhz = converter;
         if (limit < snapshot->Sink.MaxPixelClockKhz) snapshot->Sink.MaxPixelClockKhz = limit;
     }
-    snapshot->Sink.TargetCount = Bc250EdidTargetList(&snapshot->Sink.Info,
-        snapshot->Sink.MaxPixelClockKhz, 4096ul, 2160ul, snapshot->Sink.Targets, BC250_EDID_MAX_MODES);
-    if (Bc250DcnCapsPcon(Device->DcnCaps)) {
-        (void)Bc250SinkApplyPconLimit(&snapshot->Sink, BC250_DP_MAX_PIXEL_KHZ, 4096ul, 2160ul);
-    }
+    snapshot->Sink.TargetCount = Bc250EdidTargetList(&snapshot->Sink.Info, snapshot->Sink.MaxPixelClockKhz,
+        Bc250DcnCapsMaxTargetWidth(Device->DcnCaps), Bc250DcnCapsMaxTargetHeight(Device->DcnCaps),
+        snapshot->Sink.Targets, BC250_EDID_MAX_MODES);
+    if (Bc250DcnCapsPcon(Device->DcnCaps))
+        (void)Bc250SinkApplyPconLimit(&snapshot->Sink, BC250_DP_MAX_PIXEL_KHZ,
+            Bc250DcnCapsMaxTargetWidth(Device->DcnCaps), Bc250DcnCapsMaxTargetHeight(Device->DcnCaps));
     c->StartKind=(ULONG)snapshot->Sink.Kind;c->StartAdapter=(ULONG)snapshot->Sink.Adapter.type;
     c->StartLimit=snapshot->Sink.MaxPixelClockKhz;c->StartTargets=snapshot->Sink.TargetCount;
     InterlockedExchange(&c->Running, 1);
@@ -1190,7 +1198,8 @@ NTSTATUS ConnectorResumeDisplay(BC250_DEVICE* Device)
     next=AllocateSnapshot(generation);
     if (!next) {status=STATUS_INSUFFICIENT_RESOURCES;goto fallback;}
     c->DiscoveryIo.StalledUs=0;
-    status=Bc250SinkDiscover(&c->DiscoveryIo,&guard,BC250_DP_MAX_PIXEL_KHZ,300000ul,4096ul,2160ul,&next->Sink);
+    status=Bc250SinkDiscover(&c->DiscoveryIo,&guard,BC250_DP_MAX_PIXEL_KHZ,300000ul,
+        Bc250DcnCapsMaxTargetWidth(Device->DcnCaps),Bc250DcnCapsMaxTargetHeight(Device->DcnCaps),&next->Sink);
     same=NT_SUCCESS(status) && old && old->Sink.Kind!=BC250_SINK_NONE &&
         old->Sink.Kind==next->Sink.Kind && old->Sink.EdidLength==next->Sink.EdidLength &&
         old->Sink.Adapter.type==next->Sink.Adapter.type &&

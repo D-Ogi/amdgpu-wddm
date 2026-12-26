@@ -26,6 +26,13 @@ int main(void)
     // 4 pipes, 2 timing generators, 0 DSC engines, no HPO FRL/DP2.0, DCN2 color, OPTC2 DRR, 10bpc wire.
     CHECK(c->Version == BC250_DCN_2_01);
     CHECK(c->Pipes == 4u && c->TimingGenerators == 2u);
+    CHECK(c->MaxTargetWidth == 7680u && c->MaxTargetHeight == 4320u);
+    CHECK(Bc250DcnCapsMaxTargetWidth(c) == 7680ul && Bc250DcnCapsMaxTargetHeight(c) == 4320ul);
+    CHECK(Bc250DcnCapsMaxTargetWidth(0) == 4096ul && Bc250DcnCapsMaxTargetHeight(0) == 2160ul);
+    synth = *c;
+    synth.MaxTargetWidth = 0u;
+    synth.MaxTargetHeight = 0u;
+    CHECK(Bc250DcnCapsMaxTargetWidth(&synth) == 4096ul && Bc250DcnCapsMaxTargetHeight(&synth) == 2160ul);
     CHECK(c->DscCount == 0u && c->HpoFrlCount == 0u && c->HpoDpLinkCount == 0u);
     CHECK(c->DscMaxSliceWidth == 0u && c->DscLineBufBitDepth == 0u &&
           c->DscMaxThroughputMps == 0u && c->DscSlicesPerEngineMask == 0u);

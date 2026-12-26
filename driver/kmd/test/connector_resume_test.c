@@ -7,6 +7,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "power_phase.h"
+#include "dcn_caps.h"
 typedef int NTSTATUS,BOOLEAN;
 typedef long LONG;
 typedef unsigned long ULONG;
@@ -29,13 +30,14 @@ typedef struct {volatile LONG References;ULONG Generation;BC250_SINK Sink;} BC25
 typedef struct {ULONG StalledUs;} BC250_DISCOVERY_IO;
 typedef struct {volatile LONG Suspended,Running,Pending,Restoring,Generation,Enabled;ULONG OperationGeneration;int Lock;
     BC250_CONNECTOR_SNAPSHOT* Snapshot;BC250_DISCOVERY_IO DiscoveryIo;} BC250_CONNECTOR;
-typedef struct {BC250_CONNECTOR Connector;volatile LONG RetainedPowerPhase;BOOLEAN ModeActive;} BC250_DEVICE;
+typedef struct {BC250_CONNECTOR Connector;const BC250_DCN_CAPS* DcnCaps;volatile LONG RetainedPowerPhase;BOOLEAN ModeActive;} BC250_DEVICE;
 typedef struct {BC250_DEVICE* Device;int (*Current)(void*);} BC250_SINK_GUARD;
 static unsigned checks,failures;
 #define CHECK(x) do{checks++;if(!(x)){failures++;printf("FAIL line %u: %s\n",__LINE__,#x);}}while(0)
 #define GuardLog(...) ((void)0)
 static BC250_DEVICE device;static BC250_CONNECTOR_SNAPSHOT oldSnap;static BC250_SINK found;
 static int allocFail,discoverStatus,linkStatus,publishFail,locks,linkResumes,linkChanged,published,allocated,released;
+static ULONG lastMaxWidth,lastMaxHeight;
 static int DiscoveryCurrent(void*c){(void)c;return 1;}
 static LONG ReadAtomic(volatile LONG*p){return *p;}
 static LONG InterlockedIncrement(volatile LONG*p){return ++*p;}
@@ -51,7 +53,7 @@ static BC250_CONNECTOR_SNAPSHOT* AllocateSnapshot(ULONG g)
 static void ConnectorSnapshotRelease(BC250_CONNECTOR_SNAPSHOT*s)
 {if(!s)return;CHECK(s->References>0);if(--s->References==0 && s!=&oldSnap){free(s);released++;}}
 static NTSTATUS Bc250SinkDiscover(BC250_DISCOVERY_IO*io,BC250_SINK_GUARD*g,ULONG a,ULONG b,ULONG c,ULONG d,BC250_SINK*out)
-{(void)io;(void)a;(void)b;(void)c;(void)d;CHECK(g->Device==&device&&locks==1);*out=found;return discoverStatus;}
+{(void)io;(void)a;(void)b;lastMaxWidth=c;lastMaxHeight=d;CHECK(g->Device==&device&&locks==1);*out=found;return discoverStatus;}
 static NTSTATUS ConnectorLinkResume(BC250_DEVICE*d,ULONG g){(void)d;CHECK(g==d->Connector.OperationGeneration);linkResumes++;return linkStatus;}
 static void ConnectorLinkResumeChanged(BC250_DEVICE*d){(void)d;CHECK(locks==1);linkChanged++;}
 static BOOLEAN Publish(BC250_DEVICE*d,BC250_CONNECTOR_SNAPSHOT*s)
@@ -61,6 +63,7 @@ static void reset(void)
 {
     if(device.Connector.Snapshot&&device.Connector.Snapshot!=&oldSnap)ConnectorSnapshotRelease(device.Connector.Snapshot);
     memset(&device,0,sizeof(device));memset(&oldSnap,0,sizeof(oldSnap));
+    device.DcnCaps=&Bc250DcnCaps201;
     device.Connector.Enabled=1;device.Connector.Suspended=1;device.RetainedPowerPhase=3;device.ModeActive=TRUE;
     device.Connector.Generation=14;
     oldSnap.References=1;oldSnap.Sink.Kind=BC250_SINK_DP;oldSnap.Sink.EdidLength=128;oldSnap.Sink.Edid[0]=0x00;
@@ -68,7 +71,7 @@ static void reset(void)
     device.Connector.Snapshot=&oldSnap;
     found=oldSnap.Sink;found.Plans=0;       /* a fresh reparse carries no admitted plans */
     allocFail=publishFail=0;discoverStatus=linkStatus=STATUS_SUCCESS;
-    locks=linkResumes=linkChanged=published=allocated=released=0;
+    locks=linkResumes=linkChanged=published=allocated=released=0;lastMaxWidth=lastMaxHeight=0;
 }
 static void restored(void)
 {
@@ -84,9 +87,13 @@ static void common(void)
 }
 int main(void)
 {
-    /* The same sink: the link resumes and the admitted plans are kept. */
+    /* The same sink: the link resumes and the admitted plans are kept, using per-IP DCN 2.01 extent caps. */
     reset();CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);restored();common();
+    CHECK(lastMaxWidth==7680ul && lastMaxHeight==4320ul);
     CHECK(device.Connector.Snapshot!=&oldSnap && device.Connector.Snapshot->Sink.Plans==7);
+    /* NULL DcnCaps falls back to conservative 4096x2160 discovery extent. */
+    reset();device.DcnCaps=NULL;CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);restored();common();
+    CHECK(lastMaxWidth==4096ul && lastMaxHeight==2160ul);
     /* A changed sink (lab 2026-10-20, "same 0"): no replay, the link leaves its suspended state. */
     reset();found.Edid[1]=0xFE;CHECK(ConnectorResumeDisplay(&device)==STATUS_SUCCESS);foundAgain();common();
     CHECK(!linkResumes);

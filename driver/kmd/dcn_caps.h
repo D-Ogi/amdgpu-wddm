@@ -103,6 +103,7 @@ typedef struct BC250_DCN_CAPS {
     unsigned MaxSlavePlanes, MaxSlaveRgbPlanes, MaxSlaveYuvPlanes;  // dc->caps
     unsigned MinSurfaceDimension;                   // plane_cap min_width/min_height
     unsigned MaxSurfaceWidth, MaxSurfaceHeight;     // inclusive, pixels
+    unsigned MaxTargetWidth, MaxTargetHeight;       // inclusive single-pipe active target extent, pixels
     unsigned PitchAlignBytes, MaxPitchBytes;        // linear RGB surface
     unsigned MaxUpscaleArgb, MaxUpscaleNv12;        // 1/1000 units, 16000 = 16x
     unsigned MaxDownscaleArgb, MaxDownscaleNv12;    // 1/1000 units, 250 = 4x
@@ -148,9 +149,12 @@ typedef struct BC250_DCN_CAPS {
 // and the legacy WDDM 1.3 bc250d3d_zink fallback is permanently BD-198-compliant and MPO-inert, so
 // single-plane scaled MPO3 (and SupportMultiPlaneOverlayImmediateFlip) enables by default in both
 // flavours from WDDM 2.1+.
+// MaxTargetWidth/MaxTargetHeight: 7680x4320 on single-pipe linear RGB 4:4:4 (DCN 2.01 has 14-bit
+// HUBP/DSCL/OPP and 15-bit OTG with no ODM combine; actual modes stay bounded by HTotal/VTotal <= 8192,
+// DP HBR3x4 1080 MHz, DML 2.01, and RuntimeFramebufferLength).
 static const BC250_DCN_CAPS Bc250DcnCaps201 = {
     BC250_DCN_2_01, 4u, 2u, 1u, 1u, 1u,
-    64u, 16383u, 16383u, 256u, 65536u,
+    64u, 16383u, 16383u, 7680u, 4320u, 256u, 65536u,
     16000u, 16000u, 250u, 250u, 3840u,
     BC250_DCN_NV12_WITNESS,
     BC250_DCN_PRIMARY_PROVEN, BC250_DCN_PRIMARY_NONE,
@@ -221,6 +225,18 @@ static inline int Bc250DcnCapsSetTimingsCap21(const BC250_DCN_CAPS* Caps)
 static inline unsigned Bc250DcnCapsScaledPlane0State(const BC250_DCN_CAPS* Caps)
 {
     return Caps ? Caps->ScaledPlane0 : BC250_DCN_SCALED_PLANE0_NONE;
+}
+
+// Inclusive maximum single-pipe active target width/height for a display IP row.
+// Falls back to the conservative 4096x2160 floor when no row or no target extent is set.
+static inline unsigned long Bc250DcnCapsMaxTargetWidth(const BC250_DCN_CAPS* Caps)
+{
+    return (Caps && Caps->MaxTargetWidth) ? (unsigned long)Caps->MaxTargetWidth : 4096ul;
+}
+
+static inline unsigned long Bc250DcnCapsMaxTargetHeight(const BC250_DCN_CAPS* Caps)
+{
+    return (Caps && Caps->MaxTargetHeight) ? (unsigned long)Caps->MaxTargetHeight : 2160ul;
 }
 
 // Nonzero when a promotion gate state is admitted in the current build flavour.

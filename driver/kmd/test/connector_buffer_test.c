@@ -71,7 +71,8 @@ int main(void)
     CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);
     CHECK(maps==1&&zeros==1&&barriers==1);
     CHECK(mappedPhysical.QuadPart==d.VramPhysical.QuadPart+(LONGLONG)start);
-    CHECK(mappedBytes==4096ull*2160*4&&d.DisplayReservationEnd==start+mappedBytes);
+    CHECK(mappedBytes==CONNECTOR_BUFFER_LARGE_BYTES&&d.DisplayReservationEnd==start+mappedBytes);
+    CHECK(mappedBytes>=7680ull*4320ull*4ull);
     CHECK(d.RuntimeFramebuffer==&dummy&&d.RuntimeFramebufferLength==mappedBytes);
     end=d.DisplayReservationEnd;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_DEVICE_STATE);CHECK(maps==1);
@@ -90,18 +91,41 @@ int main(void)
     init(&d);postOffset=d.VramLength;CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
     init(&d);d.Post.Pitch=UINT32_MAX;d.Post.Height=UINT32_MAX;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
-    init(&d);d.VramLength=start+CONNECTOR_BUFFER_BYTES+BC250_VRAM_TOP_RESERVED;
-    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);ConnectorBufferRelease(&d);
-    init(&d);d.VramLength=start+CONNECTOR_BUFFER_BYTES+BC250_VRAM_TOP_RESERVED-1;
+    /* Tiered sizing: 2 GiB VRAM gets 128 MiB; 512 MiB / 1 GiB carve-out gets 64 MiB (fits 5120x2160, 5120x2880, 7680x2160). */
+    init(&d);d.VramLength=CONNECTOR_BUFFER_LARGE_VRAM_MIN;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_LARGE_BYTES);
+    ConnectorBufferRelease(&d);
+    init(&d);d.VramLength=1ull<<30;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MID_BYTES);
+    CHECK(mappedBytes>=5120ull*2160ull*4ull&&mappedBytes>=5120ull*2880ull*4ull&&mappedBytes>=7680ull*2160ull*4ull);
+    ConnectorBufferRelease(&d);
+    init(&d);d.VramLength=512ull<<20;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MID_BYTES);
+    ConnectorBufferRelease(&d);
+    /* >= 2 GiB VRAM with < 128 MiB free degrades cleanly to 64 MiB. */
+    init(&d);d.VramLength=2ull<<30;d.VramTopReserved=(2ull<<30)-start-(CONNECTOR_BUFFER_LARGE_BYTES-1);
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MID_BYTES);
+    ConnectorBufferRelease(&d);
+    /* Exact 64 MiB boundary vs 64 MiB - 1 degrades cleanly to 4096x2160x4 minimum floor. */
+    init(&d);d.VramLength=start+CONNECTOR_BUFFER_MID_BYTES+BC250_VRAM_TOP_RESERVED;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MID_BYTES);
+    ConnectorBufferRelease(&d);
+    init(&d);d.VramLength=start+CONNECTOR_BUFFER_MID_BYTES+BC250_VRAM_TOP_RESERVED-1;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MIN_BYTES);
+    ConnectorBufferRelease(&d);
+    init(&d);d.VramLength=start+CONNECTOR_BUFFER_MIN_BYTES+BC250_VRAM_TOP_RESERVED;
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MIN_BYTES);
+    ConnectorBufferRelease(&d);
+    init(&d);d.VramLength=start+CONNECTOR_BUFFER_MIN_BYTES+BC250_VRAM_TOP_RESERVED-1;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_NO_MEMORY);CHECK(!maps);empty(&d);
     init(&d);mapFails=1;CHECK(ConnectorBufferPrepare(&d)==STATUS_INSUFFICIENT_RESOURCES);CHECK(maps==1);empty(&d);
     init(&d);d.VramPhysical.QuadPart=-1;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
-    init(&d);d.VramPhysical.QuadPart=MAXLONGLONG-(LONGLONG)start-(LONGLONG)CONNECTOR_BUFFER_BYTES;
+    init(&d);d.VramPhysical.QuadPart=MAXLONGLONG-(LONGLONG)start-(LONGLONG)CONNECTOR_BUFFER_LARGE_BYTES;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);
-    CHECK(mappedPhysical.QuadPart==MAXLONGLONG-(LONGLONG)CONNECTOR_BUFFER_BYTES);
+    CHECK(mappedPhysical.QuadPart==MAXLONGLONG-(LONGLONG)CONNECTOR_BUFFER_LARGE_BYTES);
     ConnectorBufferRelease(&d);
-    init(&d);d.VramPhysical.QuadPart=MAXLONGLONG-(LONGLONG)start-(LONGLONG)CONNECTOR_BUFFER_BYTES+1;
+    init(&d);d.VramPhysical.QuadPart=MAXLONGLONG-(LONGLONG)start-(LONGLONG)CONNECTOR_BUFFER_LARGE_BYTES+1;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
     init(&d);d.VramPhysical.QuadPart=MAXLONGLONG-(LONGLONG)start+1;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
@@ -109,14 +133,14 @@ int main(void)
      * the reservation ends right after it. */
     init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);CHECK(maps==1&&zeros==1);
-    CHECK(mappedPhysical.QuadPart==d.VramPhysical.QuadPart&&d.DisplayReservationEnd==CONNECTOR_BUFFER_BYTES);
+    CHECK(mappedPhysical.QuadPart==d.VramPhysical.QuadPart&&d.DisplayReservationEnd==CONNECTOR_BUFFER_LARGE_BYTES);
     ConnectorBufferRelease(&d);
     /* The VGA allocation (VGA engine on, or a pipe that could not be read): the buffer and its zero fill start above it. */
     init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;
     d.ColdScanoutBytes=BC250_DISPLAY_START_VGA_ALLOCATION;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);CHECK(maps==1&&zeros==1);
     CHECK(mappedPhysical.QuadPart==d.VramPhysical.QuadPart+(LONGLONG)BC250_DISPLAY_START_VGA_ALLOCATION);
-    CHECK(d.DisplayReservationEnd==BC250_DISPLAY_START_VGA_ALLOCATION+CONNECTOR_BUFFER_BYTES);
+    CHECK(d.DisplayReservationEnd==BC250_DISPLAY_START_VGA_ALLOCATION+CONNECTOR_BUFFER_LARGE_BYTES);
     ConnectorBufferRelease(&d);
     /* An off pipe whose HUBP0 still holds 1080 lines of 1920: amdgpu keeps them, so does the layout (64 KiB rounded). */
     init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;d.ColdScanoutBytes=1080ul*1920ul*4ul;
@@ -128,16 +152,16 @@ int main(void)
     d.VramLength=(ULONGLONG)BC250_DISPLAY_START_VGA_ALLOCATION+(8ull<<20)-1;d.ColdScanoutBytes=BC250_DISPLAY_START_VGA_ALLOCATION;
     ULONGLONG o,b;CHECK(VramFramebufferExtent(&d,&o,&b)&&o==0&&b==0);
     init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;
-    d.VramLength=CONNECTOR_BUFFER_BYTES+BC250_VRAM_TOP_RESERVED-1;
+    d.VramLength=CONNECTOR_BUFFER_MIN_BYTES+BC250_VRAM_TOP_RESERVED-1;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_NO_MEMORY);CHECK(!maps);empty(&d);
     init(&d);d.VramLength=UINT64_MAX;postOffset=(ULONGLONG)MAXLONGLONG;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_INVALID_PARAMETER);CHECK(!maps);empty(&d);
     /* Per-adapter VramTopReserved shrinks the usable VRAM ceiling below VramLength. */
     init(&d);d.DisplayStart=BC250_DISPLAY_START_NO_POST;d.Post.Pitch=0;d.Post.Height=0;
-    d.VramLength=CONNECTOR_BUFFER_BYTES+(64ull<<20)-1;d.VramTopReserved=64ull<<20;
+    d.VramLength=CONNECTOR_BUFFER_MIN_BYTES+(64ull<<20)-1;d.VramTopReserved=64ull<<20;
     CHECK(ConnectorBufferPrepare(&d)==STATUS_NO_MEMORY);CHECK(!maps);empty(&d);
-    d.VramLength=CONNECTOR_BUFFER_BYTES+(64ull<<20);
-    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS);CHECK(maps==1&&zeros==1);
+    d.VramLength=CONNECTOR_BUFFER_MIN_BYTES+(64ull<<20);
+    CHECK(ConnectorBufferPrepare(&d)==STATUS_SUCCESS&&mappedBytes==CONNECTOR_BUFFER_MIN_BYTES);CHECK(maps==1&&zeros==1);
     ConnectorBufferRelease(&d);
     printf("connector buffer: %u checks, %u failures\n",checks,failures);return failures?1:0;
 }

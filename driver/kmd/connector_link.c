@@ -48,7 +48,7 @@ enum link_plan_check {
     LINK_PLAN_CLOCK_FLOOR,      // pixel clock under 25 MHz
     LINK_PLAN_CLOCK_SINK,       // above what this sink says it takes
     LINK_PLAN_CLOCK_CEILING,    // above the validated output range of this driver
-    LINK_PLAN_EXTENT,           // active size outside 4096 by 2160
+    LINK_PLAN_EXTENT,           // active size outside the display IP target extent cap
     LINK_PLAN_PITCH,            // no pitch, or the primary would not fit the framebuffer
     LINK_PLAN_CLOCKS,           // the DCN201 clock read failed
     LINK_PLAN_XSTATE,           // the floating-point state could not be saved for DML
@@ -775,7 +775,10 @@ static NTSTATUS PlanWire(CONNECTOR_LINK* c,const BC250_SINK* Sink,const BC250_TA
             Refusal->Check=LINK_PLAN_DTO;return STATUS_NOT_SUPPORTED;
         }
     }
-    if(t->HActive>4096 || t->VActive>2160) {Refusal->Check=LINK_PLAN_EXTENT;return STATUS_NOT_SUPPORTED;}
+    if(t->HActive>Bc250DcnCapsMaxTargetWidth(dcnCaps) ||
+       t->VActive>Bc250DcnCapsMaxTargetHeight(dcnCaps)) {
+        Refusal->Check=LINK_PLAN_EXTENT;return STATUS_NOT_SUPPORTED;
+    }
     m->Timing=*t;m->Pitch=DcnPrimaryPitch(t->HActive);m->Protocol=protocol;
     m->WireBpc=WireBpc;m->Hdr10=Hdr10;
     m->Lanes=m->Protocol==BC250_LINK_DP?(Sink->Dpcd[DP_MAX_LANE_COUNT]&DP_MAX_LANE_COUNT_MASK):4u;
