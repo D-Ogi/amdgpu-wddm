@@ -4315,6 +4315,18 @@ static void test_m5_wave3c_runtime_gfxoff(void)
 
     {
         uint32_t smu_before = h->smu_msg_count;
+        /* H1 negative: if SMU rejects AllowGfxOff, power state MUST roll back to POWER_ON
+         * and gfxoff_refcount MUST stay 1 so caller can retry without underflow! */
+        h->smu_reject_msg = PPSMC_MSG_ALLOW_GFXOFF;
+        EXPECT(nagi_phx_gfx_off_control(a, true) != NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 1u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_ON &&
+               h->trap_calls == 0u,
+               "W3C_H1_ALLOW_GFXOFF_FAIL_RESTORES_POWER_ON_AND_REFCOUNT_1");
+        h->smu_reject_msg = 0u;
+
+        smu_before = h->smu_msg_count;
         EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
                h->smu_msg_count == smu_before + 1u &&
                h->smu_msgs[smu_before] == PPSMC_MSG_ALLOW_GFXOFF &&
@@ -4510,6 +4522,95 @@ static void test_m5_wave3c_runtime_gfxoff(void)
     nagi_phx_adapter_destroy(a);
     EXPECT(host_has_zero_leaks(h), "W3C_ZERO_HOST_LEAKS");
     free(h);
+
+    /* 6. M1 regression: mode2_reset with DisallowGfxOff failure MUST NOT clobber
+     *    POWER_GFXOFF -> POWER_UNKNOWN and MUST NOT issue Mode 2 reset; subsequent
+     *    order_stop MUST fail closed with ZERO GC MMIO and quarantine GC DMA BOs! */
+    {
+        M5Host *hm = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps opsm;
+        NagiPhxInventory invm;
+        NagiPhxAdapter *am = NULL;
+        NagiPhxStatus stm;
+        NagiPhxAcquireJournal jm;
+        uint32_t smu_before = 0u, gc_before = 0u;
+        bool sent_mode2 = false;
+        int m2_rc, stop_rc;
+
+        init_m5_host(hm, &opsm, 141u, 0u);
+        make_m5_inventory(&invm, 0u);
+        EXPECT(nagi_phx_adapter_create(&invm, &opsm, &am) == NAGI_PHX_OK && am != NULL,
+               "W3C_M1_CREATE_OK");
+        hm->self_adapter = am;
+        EXPECT(nagi_phx_order_start(am) == NAGI_PHX_OK &&
+               nagi_phx_gfx_off_control(am, true) == NAGI_PHX_OK &&
+               hm->trap_calls == 0u,
+               "W3C_M1_START_AND_GFXOFF_OK");
+
+        smu_before = hm->smu_msg_count;
+        hm->smu_reject_msg = PPSMC_MSG_DISALLOW_GFXOFF;
+        m2_rc = nagi_phx_order_mode2_reset(am);
+        for (uint32_t i = smu_before; i < hm->smu_msg_count; i++) {
+            if (hm->smu_msgs[i] == PPSMC_MSG_GFX_DRIVER_RESET) {
+                sent_mode2 = true;
+            }
+        }
+        EXPECT(m2_rc != NAGI_PHX_OK &&
+               !sent_mode2 &&
+               nagi_phx_get_status(am, &stm) == NAGI_PHX_OK &&
+               stm.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF &&
+               !stm.started && stm.gfxoff_refcount == 0u,
+               "W3C_M1_MODE2_DISALLOW_FAIL_PRESERVES_GFXOFF_NO_RESET");
+
+        gc_before = hm->gc_mmio_accesses;
+        stop_rc = nagi_phx_order_stop(am);
+        hm->smu_reject_msg = 0u;
+        EXPECT(stop_rc != NAGI_PHX_OK &&
+               hm->gc_mmio_accesses == gc_before &&
+               nagi_phx_get_journal(am, &jm) == NAGI_PHX_OK &&
+               jm.same_boot_rebind_forbidden &&
+               nagi_phx_confirm_gpu_halt(am) == NAGI_PHX_OK,
+               "W3C_M1_POST_FAILED_MODE2_STOP_ZERO_GC_MMIO_AND_QUARANTINE");
+
+        nagi_phx_adapter_destroy(am);
+        EXPECT(host_has_zero_leaks(hm), "W3C_M1_ZERO_HOST_LEAKS");
+        free(hm);
+    }
+
+    /* 7. M1 regression: order_stop when power state is POWER_UNKNOWN (without
+     *    mode2_reset_halted_gc) MUST fail closed with ZERO GC MMIO and quarantine GC BOs! */
+    {
+        M5Host *hu = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps opsu;
+        NagiPhxInventory invu;
+        NagiPhxAdapter *au = NULL;
+        NagiPhxAcquireJournal ju;
+        uint32_t gc_before = 0u;
+        int stop_rc;
+
+        init_m5_host(hu, &opsu, 142u, 0u);
+        make_m5_inventory(&invu, 0u);
+        EXPECT(nagi_phx_adapter_create(&invu, &opsu, &au) == NAGI_PHX_OK && au != NULL,
+               "W3C_M1_UNK_CREATE_OK");
+        hu->self_adapter = au;
+        EXPECT(nagi_phx_order_start(au) == NAGI_PHX_OK &&
+               nagi_phx_gfx_set_power_state(au, NAGI_PHX_GFX_POWER_UNKNOWN) == NAGI_PHX_OK &&
+               hu->trap_calls == 0u,
+               "W3C_M1_UNK_SETUP_OK");
+
+        gc_before = hu->gc_mmio_accesses;
+        stop_rc = nagi_phx_order_stop(au);
+        EXPECT(stop_rc != NAGI_PHX_OK &&
+               hu->gc_mmio_accesses == gc_before &&
+               nagi_phx_get_journal(au, &ju) == NAGI_PHX_OK &&
+               ju.same_boot_rebind_forbidden &&
+               nagi_phx_confirm_gpu_halt(au) == NAGI_PHX_OK,
+               "W3C_M1_UNKNOWN_POWER_STOP_FAILS_CLOSED_ZERO_GC_MMIO");
+
+        nagi_phx_adapter_destroy(au);
+        EXPECT(host_has_zero_leaks(hu), "W3C_M1_UNK_ZERO_HOST_LEAKS");
+        free(hu);
+    }
 }
 
 int main(void)

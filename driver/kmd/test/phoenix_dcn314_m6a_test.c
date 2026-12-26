@@ -2359,6 +2359,10 @@ test_hotswap_60hz_dual_refresh_exposure(void)
     CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 0u, 600000000u, 600000u, &pclkHz) == 0);
     CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 0u, 600000u, &pclkHz) == 0);
     CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 600000u, NULL) == 0);
+    /* L1: Out-of-range NominalDprefclkKhz (< 10 MHz or > 2 GHz, including 0xFFFFFFFF) cleanly rejected. */
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 9999u, &pclkHz) == 0 && pclkHz == 0ULL);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 2000001u, &pclkHz) == 0 && pclkHz == 0ULL);
+    CHECK(Bc250PhxDcn314DecodeDpDtoPixelHz(pixrateDpDto0, 704990000u, 600000000u, 0xFFFFFFFFu, &pclkHz) == 0 && pclkHz == 0ULL);
 
     /* 2. Bc250PhxDcn314ResolveEdidBasePixelHz corroborates inherited 60 Hz OTG0 (1820x6456)
      *    against DisplayID 1.2 EDID under SSC drift, 1/2 or 1/4 divider, or !UsedDto fallback. */

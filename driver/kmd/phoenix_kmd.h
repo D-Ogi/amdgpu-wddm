@@ -167,6 +167,7 @@ typedef struct _PHOENIX_KMD_STATE {
     KMUTEX GfxSubmitMutex;
     KMUTEX ComputeSubmitMutex;
     KMUTEX SdmaSubmitMutex;
+    KMUTEX StablePowerMutex;
     void *PagingState;
     NagiPhxDmaBo DeferredPagingBos[17];
     ULONG DeferredPagingBoCount;

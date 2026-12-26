@@ -137,11 +137,28 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
             return nagi_phx_record_trap(a, "amdgpu_gfx_off_ctrl", NAGI_PHX_ERR_INVALID);
         }
         if (a->gfxoff_refcount == 1u) {
+            bool was_power_on = (nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON);
+            /* 1. Publish POWER_GFXOFF first to block new GFXHUB0 TLB flushes. */
+            if (was_power_on) {
+                nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_GFXOFF);
+                a->adev.gfx.is_poweron = false;
+            }
+            /* 2. Drain any in-flight nagi_phx_addr_flush_gpu_tlb(GFX0) via the leaf
+             *    invalidate_lock (lock order: gfxoff_busy -> invalidate_lock). */
+            if (a->ops.lock_acquire && a->ops.lock_release) {
+                uint64_t tok = a->ops.lock_acquire(a->ops.ctx, &a->adev.gmc.invalidate_lock.lock_word, false);
+                a->ops.lock_release(a->ops.ctx, &a->adev.gmc.invalidate_lock.lock_word, tok, false);
+            }
+            /* 3. Now safe to allow hardware GFXOFF entry via SMU mailbox. */
             rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_AllowGfxOff, NULL);
             if (__atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
                 rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
             }
             if (rc != 0) {
+                if (was_power_on && !nagi_phx_hw_access_lost(a)) {
+                    nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_ON);
+                    a->adev.gfx.is_poweron = true;
+                }
                 a->pci_dev.gfxoff_ctrl_err = rc;
                 __atomic_store_n(&a->last_error, rc, __ATOMIC_RELEASE);
                 __atomic_store_n(&a->gfxoff_busy, 0u, __ATOMIC_RELEASE);
@@ -149,10 +166,6 @@ static int phx_gfx_off_ctrl_impl(NagiPhxAdapter *a, bool enable)
             }
             a->gfxoff_refcount = 0u;
             a->smu_gfxoff_disallowed = false;
-            if (nagi_phx_get_power_state(a) == NAGI_PHX_GFX_POWER_ON) {
-                nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_GFXOFF);
-                a->adev.gfx.is_poweron = false;
-            }
         } else {
             a->gfxoff_refcount--;
         }

@@ -1557,6 +1557,9 @@ Bc250PhxDcn314DecodeDpDtoPixelHz(uint32_t PixelRateCntl,
     refKhz = (NominalDprefclkKhz != 0u)
                  ? NominalDprefclkKhz
                  : BC250_PHX_DCN314_DEFAULT_DPREFCLK_KHZ;
+    if (refKhz < 10000u || refKhz > 2000000u) {
+        return 0;
+    }
     refHz = (uint64_t)refKhz * 1000ULL;
 
     if ((uint64_t)DpDtoModulo >= (refHz - ((refHz * 2ULL) / 100ULL)) &&

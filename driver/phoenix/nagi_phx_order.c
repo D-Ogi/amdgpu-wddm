@@ -590,28 +590,34 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     }
     prev_state = nagi_phx_get_power_state(a);
     was_lost = nagi_phx_hw_access_lost(a);
-    /* Runtime autonomous GFXOFF / S0ix safety: if GC/RLC/MES/SDMA/GFXHUB steps are still
-     * live and GFXOFF is allowed (POWER_GFXOFF or MODERN_S0IX), issue SMU_MSG_DisallowGfxOff
-     * BEFORE unwinding any GC-domain block so no GC MMIO occurs while GC is power-gated! */
-    if (!was_lost && !a->mode2_reset_halted_gc &&
-        (prev_state == NAGI_PHX_GFX_POWER_GFXOFF || prev_state == NAGI_PHX_GFX_POWER_MODERN_S0IX)) {
+    /* Runtime autonomous GFXOFF / S0ix / unknown-power safety: if any GC-domain step
+     * (SDMA/MES/GFX/GFXHUB) is still pending unwind and power state is not POWER_ON:
+     * - In POWER_GFXOFF or MODERN_S0IX, issue SMU_MSG_DisallowGfxOff BEFORE unwinding GC.
+     * - If DisallowGfxOff fails, or if power state is already UNKNOWN/RESETTING/etc.,
+     *   fail closed immediately (gc_wake_failed = true) without touching GC MMIO! */
+    if (!was_lost && !a->mode2_reset_halted_gc) {
         uint32_t pending = j->acquired_mask & ~(j->unwound_mask | j->unwind_failed_mask);
-        if ((pending & gc_steps) != 0u) {
-            uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
-            int wake_rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_DisallowGfxOff, NULL);
-            if (wake_rc == 0 && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
-                wake_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
-            }
-            if (wake_rc == 0) {
-                a->smu_gfxoff_disallowed = true;
-                a->gfxoff_refcount = 1u;
-                a->adev.gfx.is_poweron = true;
-                nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_ON);
-                prev_state = NAGI_PHX_GFX_POWER_ON;
+        if ((pending & gc_steps) != 0u && prev_state != NAGI_PHX_GFX_POWER_ON) {
+            if (prev_state == NAGI_PHX_GFX_POWER_GFXOFF || prev_state == NAGI_PHX_GFX_POWER_MODERN_S0IX) {
+                uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+                int wake_rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_DisallowGfxOff, NULL);
+                if (wake_rc == 0 && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                    wake_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+                }
+                if (wake_rc == 0) {
+                    a->smu_gfxoff_disallowed = true;
+                    a->gfxoff_refcount = 1u;
+                    a->adev.gfx.is_poweron = true;
+                    nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_ON);
+                    prev_state = NAGI_PHX_GFX_POWER_ON;
+                } else {
+                    /* Fail closed: never touch unpowered GC MMIO; quarantine GC DMA BOs in unwind. */
+                    gc_wake_failed = true;
+                    first_err = (wake_rc < 0) ? wake_rc : NAGI_PHX_ERR_IO;
+                }
             } else {
-                /* Fail closed: never touch unpowered GC MMIO; quarantine GC DMA BOs in unwind. */
                 gc_wake_failed = true;
-                first_err = (wake_rc < 0) ? wake_rc : NAGI_PHX_ERR_IO;
+                first_err = NAGI_PHX_ERR_NOT_READY;
             }
         }
     }
@@ -1497,7 +1503,9 @@ int nagi_phx_order_hibernate(NagiPhxAdapter *adapter)
     adapter->smu.smc_fw_state = SMU_FW_INIT;
     /* ADR 0022: graphics Mode 2 reset comes BEFORE MP1 unload, and its failure is recorded on its own. */
     reset_rc = amdgpu_dpm_mode2_reset(&adapter->adev);
-    if (reset_rc != 0) {
+    if (reset_rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+        adapter->mode2_reset_halted_gc = true;
+    } else if (reset_rc != 0) {
         __atomic_store_n(&adapter->last_error, reset_rc, __ATOMIC_RELEASE);
     }
     /* Check if STEP_SMU is still pending unwind (acquired AND neither unwound nor failed-unwind);
@@ -1557,41 +1565,47 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     }
     nagi_phx_clear_trap_state(adapter);
     adapter->smu.smc_fw_state = SMU_FW_INIT;
-    /* Runtime autonomous GFXOFF safety: disallow GFXOFF before Mode 2 reset if GFXOFF is active. */
-    if (adapter->started && !nagi_phx_hw_access_lost(adapter) &&
-        nagi_phx_get_power_state(adapter) == NAGI_PHX_GFX_POWER_GFXOFF) {
-        rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
-        if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-            adapter->smu_gfxoff_disallowed = true;
-            adapter->gfxoff_refcount = 1u;
-            adapter->adev.gfx.is_poweron = true;
-            nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_ON);
+    {
+        bool disallow_failed = false;
+        /* Runtime autonomous GFXOFF safety: disallow GFXOFF before Mode 2 reset if GFXOFF is active. */
+        if (adapter->started && !nagi_phx_hw_access_lost(adapter) &&
+            nagi_phx_get_power_state(adapter) == NAGI_PHX_GFX_POWER_GFXOFF) {
+            rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
+            if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+                adapter->smu_gfxoff_disallowed = true;
+                adapter->gfxoff_refcount = 1u;
+                adapter->adev.gfx.is_poweron = true;
+                nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_ON);
+                rc = amdgpu_dpm_mode2_reset(&adapter->adev);
+            } else {
+                disallow_failed = true;
+                if (rc == 0) {
+                    rc = nagi_phx_first_or_last_error(adapter);
+                }
+            }
+        } else {
             rc = amdgpu_dpm_mode2_reset(&adapter->adev);
-        } else if (rc == 0) {
-            rc = nagi_phx_first_or_last_error(adapter);
         }
-    } else {
-        rc = amdgpu_dpm_mode2_reset(&adapter->adev);
-    }
-    /* clear started & power/GFXOFF ownership so reopening queues requires
-     * fresh block & power checks! */
-    adapter->started = false;
-    adapter->smu_gfxoff_disallowed = false;
-    adapter->smu_table_addr_programmed = false;
-    adapter->gfxoff_refcount = 0u;
-    adapter->sdma_trap_irq_enabled = false;
-    adapter->gfx_eop_irq_enabled = false;
-    adapter->compute_eop_irq_enabled = false;
-    adapter->vm_fault_irq_enabled = false;
-    for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
-        __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
-    }
-    adapter->pci_dev.gfxhub_gart_enabled = false;
-    if (rc == NAGI_PHX_OK && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
-        adapter->mode2_reset_halted_gc = true;
-    }
-    if (!nagi_phx_hw_access_lost(adapter)) {
-        nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_UNKNOWN);
+        /* clear started & power/GFXOFF ownership so reopening queues requires
+         * fresh block & power checks! */
+        adapter->started = false;
+        adapter->smu_gfxoff_disallowed = false;
+        adapter->smu_table_addr_programmed = false;
+        adapter->gfxoff_refcount = 0u;
+        adapter->sdma_trap_irq_enabled = false;
+        adapter->gfx_eop_irq_enabled = false;
+        adapter->compute_eop_irq_enabled = false;
+        adapter->vm_fault_irq_enabled = false;
+        for (uint32_t ridx = 0u; ridx < AMDGPU_MAX_RINGS; ridx++) {
+            __atomic_store_n(&adapter->ring_irq[ridx].eop_irq_enabled, false, __ATOMIC_RELEASE);
+        }
+        adapter->pci_dev.gfxhub_gart_enabled = false;
+        if (rc == NAGI_PHX_OK && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            adapter->mode2_reset_halted_gc = true;
+        }
+        if (!nagi_phx_hw_access_lost(adapter) && !disallow_failed) {
+            nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_UNKNOWN);
+        }
     }
     adapter->adev.gfx.is_poweron = false;
     nagi_phx_scope_leave(adapter);

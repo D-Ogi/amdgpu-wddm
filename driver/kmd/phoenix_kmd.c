@@ -2628,6 +2628,7 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->GfxSubmitMutex, 0u);
     KeInitializeMutex(&state->ComputeSubmitMutex, 0u);
     KeInitializeMutex(&state->SdmaSubmitMutex, 0u);
+    KeInitializeMutex(&state->StablePowerMutex, 0u);
     KeInitializeEvent(&state->WorkDrainedEvent, NotificationEvent, TRUE);
     KeInitializeEvent(&state->SdmaTrapEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&state->CpEopEvent, NotificationEvent, FALSE);
@@ -2934,12 +2935,15 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         }
         /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
          * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
-         * Fail-soft: keep RuntimeGfxOffAllowed = FALSE if SMU refuses AllowGfxOff. */
+         * Serialize under StablePowerMutex so early SetStablePowerState cannot race enablement. */
         {
-            int gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+            int gfxOffRc;
+            (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
+            gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
             if (gfxOffRc == NAGI_PHX_OK) {
                 state->RuntimeGfxOffAllowed = TRUE;
             }
+            KeReleaseMutex(&state->StablePowerMutex, FALSE);
             GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
         }
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
@@ -3017,14 +3021,14 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
-    (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
-    /* Drain any in-flight PASSIVE-level SMU clock sampler before reading telemetry,
-     * stopping SMU/hardware, or destroying state->Adapter. */
+    /* Drain any in-flight PASSIVE-level SMU clock sampler and SetStablePowerState calls
+     * before resetting StablePowerActive, reading telemetry, stopping SMU/HW, or destroying Adapter. */
     if (state->SmuSampleRundownActive) {
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->FlushInvEngAllocated && state->Adapter != NULL) {
         (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
@@ -3611,12 +3615,12 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     state->SmuTableReady = FALSE;
-    (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->SmuSampleRundownActive) {
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->FlushInvEngAllocated) {
         (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
@@ -3765,10 +3769,13 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
     }
 
     {
-        int gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+        int gfxOffRc;
+        (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
+        gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
         if (gfxOffRc == NAGI_PHX_OK) {
             state->RuntimeGfxOffAllowed = TRUE;
         }
+        KeReleaseMutex(&state->StablePowerMutex, FALSE);
         GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
     }
 
@@ -3783,11 +3790,11 @@ fail:
     state->LiveWddmActive = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
-    (void)InterlockedExchange(&state->StablePowerActive, 0L);
     if (state->SmuSampleRundownActive) {
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
     }
+    (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     if (state->FlushInvEngAllocated) {
         (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
@@ -3846,36 +3853,40 @@ void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled
     PHOENIX_KMD_STATE *state;
     int rc;
 
-    if (KeGetCurrentIrql() != PASSIVE_LEVEL || !PhoenixKmdIsLiveWddm(Device)) {
+    if (KeGetCurrentIrql() != PASSIVE_LEVEL || Device == NULL || Device->PhoenixKmd == NULL) {
         return;
     }
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
-    if (state == NULL || state->Adapter == NULL) {
+    if (!ExAcquireRundownProtection(&state->SmuSampleRundown)) {
         return;
     }
 
-    if (Enabled) {
-        if (!state->RuntimeGfxOffAllowed) {
-            return;
-        }
-        if (InterlockedCompareExchange(&state->StablePowerActive, 1L, 0L) != 0L) {
-            return;
-        }
-        rc = nagi_phx_gfx_off_control(state->Adapter, false);
-        if (rc != NAGI_PHX_OK) {
-            (void)InterlockedExchange(&state->StablePowerActive, 0L);
-            GuardLog("phx: SetStablePowerState(1) failed rc=%d", rc);
-        }
-    } else {
-        if (InterlockedCompareExchange(&state->StablePowerActive, 0L, 1L) != 1L) {
-            return;
-        }
-        rc = nagi_phx_gfx_off_control(state->Adapter, true);
-        if (rc != NAGI_PHX_OK) {
-            (void)InterlockedExchange(&state->StablePowerActive, 1L);
-            GuardLog("phx: SetStablePowerState(0) failed rc=%d", rc);
+    /* Serialize Enable/Disable at PASSIVE_LEVEL (KMUTEX preserves PASSIVE IRQL required by
+     * nagi_phx_gfx_off_control) and update StablePowerActive only after SMU RPC succeeds. */
+    (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
+    if (state->LiveWddmActive && state->RuntimeGfxOffAllowed && state->Adapter != NULL) {
+        if (Enabled) {
+            if (InterlockedCompareExchange(&state->StablePowerActive, 0L, 0L) == 0L) {
+                rc = nagi_phx_gfx_off_control(state->Adapter, false);
+                if (rc == NAGI_PHX_OK) {
+                    (void)InterlockedExchange(&state->StablePowerActive, 1L);
+                } else {
+                    GuardLog("phx: SetStablePowerState(1) failed rc=%d", rc);
+                }
+            }
+        } else {
+            if (InterlockedCompareExchange(&state->StablePowerActive, 0L, 0L) != 0L) {
+                rc = nagi_phx_gfx_off_control(state->Adapter, true);
+                if (rc == NAGI_PHX_OK) {
+                    (void)InterlockedExchange(&state->StablePowerActive, 0L);
+                } else {
+                    GuardLog("phx: SetStablePowerState(0) failed rc=%d", rc);
+                }
+            }
         }
     }
+    KeReleaseMutex(&state->StablePowerMutex, FALSE);
+    ExReleaseRundownProtection(&state->SmuSampleRundown);
 }
 
 #endif /* defined(AMDGPU_WDDM_LAB_FLAVOUR) && defined(AMDGPU_WDDM_PHOENIX_KMD) */
