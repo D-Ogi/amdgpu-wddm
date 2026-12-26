@@ -332,6 +332,12 @@ typedef struct M5Host {
     bool      corrupt_rlc_missing_srm;
     bool      gfx_bootload_timeout;
     bool      rlc_safe_mode_timeout;
+    uint32_t  rlc_safe_mode_timeout_after; /* >0: allow N enter_safe_mode handshakes, then timeout */
+    uint32_t  rlc_safe_mode_enter_writes;
+    uint32_t  rlc_safe_mode_exit_writes;
+    uint32_t  rlc_cgcg_ctrl_writes;
+    uint32_t  rlc_pg_cntl_writes;
+    bool      deny_rlc_cgcg_ctrl_write;
     bool      deny_rlc_pg_cntl_write;
     bool      strict_legion_allowlist;
     const NagiPhxInventory *strict_inv;
@@ -975,6 +981,9 @@ static bool m5_allow_mmio(void *ctx, uint32_t dword_off, bool is_write)
             return false;
         }
     }
+    if (is_write && h->deny_rlc_cgcg_ctrl_write && dword_off == (h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL)) {
+        return false;
+    }
     if (is_write && h->deny_rlc_pg_cntl_write && dword_off == (h->gc_base1 + REG_GC_RLC_PG_CNTL)) {
         return false;
     }
@@ -1129,9 +1138,28 @@ static void m5_wreg32(void *ctx, uint32_t dword_off, uint32_t val, uint32_t acc_
     if (dword_off < M5_REG_BANK_DWORDS) {
         h->regs[dword_off] = val;
     }
-    /* RLC safe mode handshake: hardware clears CMD bit 0 once safe mode is entered (unless timeout injected). */
-    if (dword_off == (h->gc_base1 + REG_GC_RLC_SAFE_MODE) && (val & 1u) != 0u && !h->rlc_safe_mode_timeout) {
-        h->regs[dword_off] = val & ~1u;
+    /* RLC safe mode handshake: hardware clears CMD bit 0 once safe mode is entered (unless timeout injected).
+     * Track enter (CMD=1, MESSAGE!=0) vs exit (CMD=1, MESSAGE==0) and CG/PG register write counts. */
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL)) {
+        h->rlc_cgcg_ctrl_writes++;
+    } else if (dword_off == (h->gc_base1 + REG_GC_RLC_PG_CNTL)) {
+        h->rlc_pg_cntl_writes++;
+    }
+    if (dword_off == (h->gc_base1 + REG_GC_RLC_SAFE_MODE) && (val & 1u) != 0u) {
+        if ((val & ~1u) != 0u) {
+            h->rlc_safe_mode_enter_writes++;
+            if (h->rlc_safe_mode_timeout_after > 0u) {
+                h->rlc_safe_mode_timeout_after--;
+                if (h->rlc_safe_mode_timeout_after == 0u) {
+                    h->rlc_safe_mode_timeout = true;
+                }
+            }
+        } else {
+            h->rlc_safe_mode_exit_writes++;
+        }
+        if (!h->rlc_safe_mode_timeout) {
+            h->regs[dword_off] = val & ~1u;
+        }
     }
     /* NBIO doorbell selfring aperture enable/disable tracking. */
     if (dword_off == (h->nbio_base2 + REG_NBIO_SELFRING_CNTL)) {
@@ -5202,8 +5230,12 @@ static void test_m5_phoenix_cg_pg_parity(void)
 
         EXPECT((h->regs[h->gc_base1 + REG_GC_RLC_PG_CNTL] & 0x1u) == 0u &&
                (h->regs[h->gc_base1 + REG_GC_RLC_CGCG_CGLS_CTRL] & 0x3u) == 0u &&
+               (h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] & 0x00000726u) == 0x00000726u &&
                (h->regs[h->mmhub_base1 + REG_MMHUB_ATC_L2_MISC_CG] & 0x000C0000u) == 0u &&
                (h->regs[h->athub_base0 + REG_ATHUB_MISC_CNTL_V3_0_1] & 0x000000C0u) == 0u &&
+               (h->regs[h->oss_base0 + REG_OSS_IH_CLK_CTRL] & 0xF8000000u) == 0xF8000000u &&
+               (h->regs[h->hdp_base0 + REG_HDP_CLK_CNTL] & 0xFC000000u) == 0xFC000000u &&
+               (h->regs[h->hdp_base0 + REG_HDP_MEM_POWER_CTRL] & 0x000F000Fu) == 0u &&
                h->pcie_bif0_cpm_val == 0u &&
                h->pcie_bif0_cntl2_val == 0u &&
                h->pcie_bif0_tx_pwr1_val == 0u,
@@ -5299,6 +5331,92 @@ static void test_m5_phoenix_cg_pg_parity(void)
 
         nagi_phx_adapter_destroy(a);
         EXPECT(host_has_zero_leaks(h), "CGPG_ATHUB_ZERO_BASE_ZERO_LEAKS");
+        free(h);
+    }
+
+    /* 4. [H1] Mid-CG_GFX trap after RLC_SAFE_MODE enter: forward-write barrier suppresses
+     *    unset_safe_mode leaving in_safe_mode[0]==true, and unwind_acquired_once_impl MUST
+     *    explicitly exit RLC safe mode (REG_GC_RLC_SAFE_MODE write, in_safe_mode==false)
+     *    BEFORE hw_fini! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        uint32_t in_safe = 1u;
+        int rc;
+
+        init_m5_host(h, &ops, 153u, 0u);
+        h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] = 0xFFFFFFFFu;
+        h->deny_rlc_cgcg_ctrl_write = true;
+        make_m5_inventory(&inv, 0u);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_H1_CREATE_OK");
+        h->self_adapter = a;
+        rc = nagi_phx_order_start(a);
+        EXPECT(rc == NAGI_PHX_ERR_ALLOWLIST &&
+               h->rlc_safe_mode_enter_writes >= 1u &&
+               h->rlc_safe_mode_exit_writes >= 1u &&
+               nagi_phx_check_m5_runtime(a, "get_rlc_in_safe_mode", 0u, 0u, &in_safe) == NAGI_PHX_OK &&
+               in_safe == 0u,
+               "CGPG_H1_MID_CG_GFX_TRAP_EXITS_RLC_SAFE_MODE_IN_UNWIND");
+
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_H1_ZERO_HOST_LEAKS");
+        free(h);
+    }
+
+    /* 5. [M1] RLC safe-mode timeout during CG_GFX and during PG_GFX: MUST fail with -ETIMEDOUT
+     *    and perform ZERO CG/PG register mutations after failed safe-mode entry! */
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        int rc;
+
+        /* 5a: Safe-mode timeout at CG_GFX -> -ETIMEDOUT, 0 RLC_CGCG_CGLS_CTRL & 0 RLC_PG_CNTL writes. */
+        init_m5_host(h, &ops, 154u, 0u);
+        h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] = 0xFFFFFFFFu;
+        h->rlc_safe_mode_timeout = true;
+        make_m5_inventory(&inv, 0u);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_M1_CG_CREATE_OK");
+        h->self_adapter = a;
+        rc = nagi_phx_order_start(a);
+        EXPECT(rc == NAGI_PHX_ERR_TIMEOUT &&
+               h->rlc_cgcg_ctrl_writes == 0u &&
+               h->rlc_pg_cntl_writes == 0u,
+               "CGPG_M1_CG_SAFE_MODE_TIMEOUT_ZERO_CG_PG_WRITES");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_M1_CG_ZERO_HOST_LEAKS");
+        free(h);
+    }
+    {
+        M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+        NagiPhxHostOps ops;
+        NagiPhxInventory inv;
+        NagiPhxAdapter *a = NULL;
+        int rc;
+
+        /* 5b: CG_GFX succeeds (1st enter_safe_mode OK), 2nd enter_safe_mode (PG_GFX) times out ->
+         *     -ETIMEDOUT, ZERO RLC_PG_CNTL writes! */
+        init_m5_host(h, &ops, 155u, 0u);
+        h->regs[h->gc_base1 + REG_GC_RLC_CGTT_MGCG_OVERRIDE] = 0xFFFFFFFFu;
+        h->rlc_safe_mode_timeout_after = 2u; /* 1st enter (CG) OK, 2nd enter (PG) arms timeout */
+        make_m5_inventory(&inv, 0u);
+
+        EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL,
+               "CGPG_M1_PG_CREATE_OK");
+        h->self_adapter = a;
+        rc = nagi_phx_order_start(a);
+        EXPECT(rc == NAGI_PHX_ERR_TIMEOUT &&
+               h->rlc_pg_cntl_writes == 0u,
+               "CGPG_M1_PG_SAFE_MODE_TIMEOUT_ZERO_PG_WRITES");
+        nagi_phx_adapter_destroy(a);
+        EXPECT(host_has_zero_leaks(h), "CGPG_M1_PG_ZERO_HOST_LEAKS");
         free(h);
     }
 }

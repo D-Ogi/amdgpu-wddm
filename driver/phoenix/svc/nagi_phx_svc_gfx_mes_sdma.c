@@ -505,10 +505,17 @@ void amdgpu_gfx_rlc_enter_safe_mode(struct amdgpu_device *adev, int xcc_id)
 
 void amdgpu_gfx_rlc_exit_safe_mode(struct amdgpu_device *adev, int xcc_id)
 {
+    NagiPhxAdapter *a = nagi_phx_from_adev(adev);
     if (!adev || xcc_id < 0 || xcc_id >= AMDGPU_MAX_GC_INSTANCES) {
         return;
     }
     if (!adev->gfx.rlc.in_safe_mode[xcc_id]) {
+        return;
+    }
+    /* Keep in_safe_mode[xcc_id] == true whenever hardware access is lost or the
+     * forward-write barrier would drop unset_safe_mode, so unwind_acquired_once_impl
+     * exits RLC safe mode cleanly before hw_fini. */
+    if (a && (nagi_phx_hw_access_lost(a) || nagi_phx_forward_op_blocked(a))) {
         return;
     }
     if (adev->gfx.rlc.funcs && adev->gfx.rlc.funcs->is_rlc_enabled &&

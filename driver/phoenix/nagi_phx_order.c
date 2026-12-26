@@ -882,6 +882,13 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     nagi_phx_unwind_enter(a);
+    /* If a forward trap left GC inside RLC safe mode (forward-write barrier suppressed
+     * unset_safe_mode), exit RLC safe mode now under reviewed unwind BEFORE CG/PG ungate
+     * or any IP block hw_fini. */
+    if (!was_lost && !nagi_phx_hw_access_lost(a) && !gc_wake_failed &&
+        !a->mode2_reset_halted_gc && a->adev.gfx.rlc.in_safe_mode[0]) {
+        amdgpu_gfx_rlc_exit_safe_mode(&a->adev, 0);
+    }
     /* Reverse-order PG then CG ungate BEFORE any IP block hw_fini (matching Linux
      * v7.3 amdgpu_device.c:3043-3044), gated strictly by cg_pg_substage_mask. */
     if (a->cg_pg_substage_mask != 0u) {
@@ -947,6 +954,7 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
         }
     }
     a->adev.gfx.is_poweron = false;
+    a->adev.gfx.rlc.in_safe_mode[0] = false;
     a->mode2_reset_halted_gc = false;
     (void)nagi_phx_sdma_reset_copy_boundary(a);
     nagi_phx_sync_journal_quarantine(a);
@@ -2214,7 +2222,7 @@ int nagi_phx_smu_read_metrics(NagiPhxAdapter *adapter, NagiPhxSmuMetrics *out)
     out->apu_power_mw = raw.ApuPower;
     out->metrics_counter = raw.MetricsCounter;
 
-    /* Log read-only Power[0..1] (VDDGFX/VDDSOC mW) and VCN clocks/activity on boot and
+    /* Log read-only Power[0..1] (VDDCR_VDD/VDDCR_SOC mW) and VCN clocks/activity on boot and
      * every 16th metrics transfer without altering NagiPhxSmuMetrics layout. */
     {
         uint32_t cnt = __atomic_fetch_add(&adapter->smu_metrics_log_count, 1u, __ATOMIC_RELAXED);

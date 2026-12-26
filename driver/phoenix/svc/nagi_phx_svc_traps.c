@@ -822,7 +822,7 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
         if (!adapter->adev.mes.funcs || !adapter->adev.mes.funcs->reset_hw_queue) {
             rc = NAGI_PHX_ERR_NOT_READY;
         } else {
-            u32 saved_cg = adapter->adev.cg_flags;
+            u64 saved_cg = adapter->adev.cg_flags;
             u32 saved_to = adapter->adev.usec_timeout;
             struct mes_reset_queue_input inp;
             memset(&inp, 0, sizeof(inp));
@@ -1248,6 +1248,11 @@ int nagi_phx_check_m5_runtime(NagiPhxAdapter *adapter,
             } else {
                 *out_val = (uint32_t)adapter->adev.pg_flags;
             }
+        }
+        rc = NAGI_PHX_OK;
+    } else if (nagi_phx_strcmp(case_name, "get_rlc_in_safe_mode") == 0) {
+        if (out_val) {
+            *out_val = adapter->adev.gfx.rlc.in_safe_mode[0] ? 1u : 0u;
         }
         rc = NAGI_PHX_OK;
     } else if (nagi_phx_strcmp(case_name, "test_ring_reset_zeros_wptr_wb") == 0) {

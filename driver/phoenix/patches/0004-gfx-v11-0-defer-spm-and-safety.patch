@@ -11,7 +11,9 @@
 #    and fail closed on GFXHUB VMID0 TLB flush timeout BEFORE CP start.
 # 6. Propagate KGQ/KCQ unmap failures out of gfx_v11_0_hw_fini() (never swallow to 0).
 # 7. Record -ETIMEDOUT in adev->pdev->rlc_safe_mode_err if gfx_v11_0_set_safe_mode()
-#    exhausts its poll limit without CMD confirmation.
+#    exhausts its poll limit without CMD confirmation, and abort
+#    gfx_v11_0_update_gfx_clock_gating() and gfx_v11_cntl_pg() immediately when
+#    rlc_safe_mode_err != 0 so zero CG/PG registers are mutated on safe-mode failure.
 --- a/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
 +++ b/drivers/gpu/drm/amd/amdgpu/gfx_v11_0.c
 @@ -938,10 +938,6 @@
@@ -151,6 +153,16 @@
  }
  
  static void gfx_v11_0_unset_safe_mode(struct amdgpu_device *adev, int xcc_id)
+@@ -5693,7 +5720,9 @@
+ static int gfx_v11_0_update_gfx_clock_gating(struct amdgpu_device *adev,
+ 					    bool enable)
+ {
+ 	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
++	if (adev->pdev && adev->pdev->rlc_safe_mode_err)
++		return adev->pdev->rlc_safe_mode_err;
+ 
+ 	gfx_v11_0_update_coarse_grain_clock_gating(adev, enable);
+ 
 @@ -5724,6 +5753,9 @@
  	u32 reg, pre_data, data;
  
@@ -161,3 +173,12 @@
  	reg = SOC15_REG_OFFSET(GC, 0, regRLC_SPM_MC_CNTL);
  	if (amdgpu_sriov_is_pp_one_vf(adev) && !amdgpu_sriov_runtime(adev))
  		pre_data = RREG32_NO_KIQ(reg);
+@@ -5799,7 +5831,9 @@
+ static void gfx_v11_cntl_pg(struct amdgpu_device *adev, bool enable)
+ {
+ 	amdgpu_gfx_rlc_enter_safe_mode(adev, 0);
++	if (adev->pdev && adev->pdev->rlc_safe_mode_err)
++		return;
+ 
+ 	gfx_v11_cntl_power_gating(adev, enable);
+ 
