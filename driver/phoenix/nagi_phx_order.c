@@ -573,6 +573,11 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     NagiPhxAcquireJournal *j = &a->journal;
     NagiPhxGfxPowerState prev_state;
     bool was_lost;
+    bool gc_wake_failed = false;
+    const uint32_t gc_steps = (1u << (uint32_t)NAGI_PHX_STEP_SDMA) |
+                              (1u << (uint32_t)NAGI_PHX_STEP_MES) |
+                              (1u << (uint32_t)NAGI_PHX_STEP_GFX) |
+                              (1u << (uint32_t)NAGI_PHX_STEP_GFXHUB);
     int first_err = NAGI_PHX_OK;
     if (!already_locked) {
         /* Drain all pending/running workitems BEFORE acquiring gfxoff_busy or unwinding IRQ/SMU. */
@@ -585,6 +590,31 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     }
     prev_state = nagi_phx_get_power_state(a);
     was_lost = nagi_phx_hw_access_lost(a);
+    /* Runtime autonomous GFXOFF / S0ix safety: if GC/RLC/MES/SDMA/GFXHUB steps are still
+     * live and GFXOFF is allowed (POWER_GFXOFF or MODERN_S0IX), issue SMU_MSG_DisallowGfxOff
+     * BEFORE unwinding any GC-domain block so no GC MMIO occurs while GC is power-gated! */
+    if (!was_lost && !a->mode2_reset_halted_gc &&
+        (prev_state == NAGI_PHX_GFX_POWER_GFXOFF || prev_state == NAGI_PHX_GFX_POWER_MODERN_S0IX)) {
+        uint32_t pending = j->acquired_mask & ~(j->unwound_mask | j->unwind_failed_mask);
+        if ((pending & gc_steps) != 0u) {
+            uint32_t before_traps = __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE);
+            int wake_rc = smu_cmn_send_smc_msg(&a->smu, SMU_MSG_DisallowGfxOff, NULL);
+            if (wake_rc == 0 && __atomic_load_n(&a->trap_count, __ATOMIC_ACQUIRE) != before_traps) {
+                wake_rc = __atomic_load_n(&a->last_error, __ATOMIC_ACQUIRE);
+            }
+            if (wake_rc == 0) {
+                a->smu_gfxoff_disallowed = true;
+                a->gfxoff_refcount = 1u;
+                a->adev.gfx.is_poweron = true;
+                nagi_phx_set_power_state(a, NAGI_PHX_GFX_POWER_ON);
+                prev_state = NAGI_PHX_GFX_POWER_ON;
+            } else {
+                /* Fail closed: never touch unpowered GC MMIO; quarantine GC DMA BOs in unwind. */
+                gc_wake_failed = true;
+                first_err = (wake_rc < 0) ? wake_rc : NAGI_PHX_ERR_IO;
+            }
+        }
+    }
     nagi_phx_unwind_enter(a);
     for (int i = (int)j->acquire_count - 1; i >= 0; i--) {
         NagiPhxStepId step = (NagiPhxStepId)j->acquire_order[i];
@@ -595,7 +625,8 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
             continue;
         }
         /* Re-evaluate hw_access_lost on EVERY step so mid-unwind D3/HIBERNATE stops MMIO immediately. */
-        lost_now = was_lost || nagi_phx_hw_access_lost(a);
+        lost_now = was_lost || nagi_phx_hw_access_lost(a) ||
+                   (gc_wake_failed && ((bit & gc_steps) != 0u));
         step_rc = unwind_single_step(a, step, lost_now);
         if (step_rc != NAGI_PHX_OK) {
             j->unwind_failed_mask |= bit;
@@ -618,6 +649,7 @@ static int unwind_acquired_once_impl(NagiPhxAdapter *a, bool already_locked,
     m5_sw_fini_engines(a);
     a->started = false;
     a->adev.in_s0ix = false;
+    a->smu_gfxoff_disallowed = false;
     a->gfxoff_refcount = 0u;
     a->smu.smc_fw_state = SMU_FW_INIT;
     a->smu_table_addr_programmed = false;
@@ -1360,7 +1392,13 @@ int nagi_phx_order_modern_standby_enter(NagiPhxAdapter *adapter)
     }
     nagi_phx_clear_trap_state(adapter);
     adapter->adev.in_s0ix = true;
-    rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_AllowGfxOff, NULL);
+    /* Avoid sending a duplicate SMU_MSG_AllowGfxOff if runtime autonomous GFXOFF is already active. */
+    if (nagi_phx_get_power_state(adapter) == NAGI_PHX_GFX_POWER_GFXOFF &&
+        adapter->gfxoff_refcount == 0u && !adapter->smu_gfxoff_disallowed) {
+        rc = 0;
+    } else {
+        rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_AllowGfxOff, NULL);
+    }
     nagi_phx_scope_leave(adapter);
     if (rc != 0 || __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
         int err = __atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE) ? nagi_phx_first_or_last_error(adapter) : rc;
@@ -1370,6 +1408,7 @@ int nagi_phx_order_modern_standby_enter(NagiPhxAdapter *adapter)
         return err;
     }
     adapter->gfxoff_refcount = 0u;
+    adapter->smu_gfxoff_disallowed = false;
     nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_MODERN_S0IX);
     adapter->adev.gfx.is_poweron = false;
     gfxoff_unlock(adapter);
@@ -1415,6 +1454,7 @@ int nagi_phx_order_modern_standby_exit(NagiPhxAdapter *adapter)
     /* SMU now holds GFXOFF disallowed: track refcount = 1 so callers can symmetrically re-allow
      * GFXOFF via nagi_phx_gfx_off_control(adapter, true) after re-verifying POWER_ON. */
     adapter->gfxoff_refcount = 1u;
+    adapter->smu_gfxoff_disallowed = true;
     adapter->smu_table_addr_programmed = false;
     gfxoff_unlock(adapter);
     return NAGI_PHX_OK;
@@ -1517,7 +1557,22 @@ int nagi_phx_order_mode2_reset(NagiPhxAdapter *adapter)
     }
     nagi_phx_clear_trap_state(adapter);
     adapter->smu.smc_fw_state = SMU_FW_INIT;
-    rc = amdgpu_dpm_mode2_reset(&adapter->adev);
+    /* Runtime autonomous GFXOFF safety: disallow GFXOFF before Mode 2 reset if GFXOFF is active. */
+    if (adapter->started && !nagi_phx_hw_access_lost(adapter) &&
+        nagi_phx_get_power_state(adapter) == NAGI_PHX_GFX_POWER_GFXOFF) {
+        rc = smu_cmn_send_smc_msg(&adapter->smu, SMU_MSG_DisallowGfxOff, NULL);
+        if (rc == 0 && !__atomic_load_n(&adapter->trapped, __ATOMIC_ACQUIRE)) {
+            adapter->smu_gfxoff_disallowed = true;
+            adapter->gfxoff_refcount = 1u;
+            adapter->adev.gfx.is_poweron = true;
+            nagi_phx_set_power_state(adapter, NAGI_PHX_GFX_POWER_ON);
+            rc = amdgpu_dpm_mode2_reset(&adapter->adev);
+        } else if (rc == 0) {
+            rc = nagi_phx_first_or_last_error(adapter);
+        }
+    } else {
+        rc = amdgpu_dpm_mode2_reset(&adapter->adev);
+    }
     /* clear started & power/GFXOFF ownership so reopening queues requires
      * fresh block & power checks! */
     adapter->started = false;

@@ -116,6 +116,7 @@ typedef struct _PHOENIX_KMD_STATE {
     /* M5 Live WDDM 2.9 runtime state (active only when LabPhoenixWddm == 1). */
     BOOLEAN LiveWddmActive;
     BOOLEAN TdrResetPendingRestart;
+    BOOLEAN RuntimeGfxOffAllowed;
     BOOLEAN SmuWorkload3dActive;
     BOOLEAN SmuTableReady;
     BOOLEAN SmuSampleRundownActive;

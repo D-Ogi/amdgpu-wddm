@@ -2712,6 +2712,7 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
     liveWddm = GuardLabPhoenixWddm();
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
+    state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     state->SmuTableReady = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
@@ -2931,6 +2932,16 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         if (!NT_SUCCESS(status)) {
             goto fail;
         }
+        /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
+         * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
+         * Fail-soft: keep RuntimeGfxOffAllowed = FALSE if SMU refuses AllowGfxOff. */
+        {
+            int gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+            if (gfxOffRc == NAGI_PHX_OK) {
+                state->RuntimeGfxOffAllowed = TRUE;
+            }
+            GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
+        }
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_SUCCESS;
     }
@@ -3005,6 +3016,7 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
 
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
+    state->RuntimeGfxOffAllowed = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
 
     /* Drain any in-flight PASSIVE-level SMU clock sampler before reading telemetry,
@@ -3596,6 +3608,7 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     KeFlushQueuedDpcs();
     state->LiveWddmActive = FALSE;
     state->TdrResetPendingRestart = FALSE;
+    state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     state->SmuTableReady = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
@@ -3751,6 +3764,14 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         goto fail;
     }
 
+    {
+        int gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
+        if (gfxOffRc == NAGI_PHX_OK) {
+            state->RuntimeGfxOffAllowed = TRUE;
+        }
+        GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
+    }
+
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
     return TRUE;
 
@@ -3760,6 +3781,7 @@ fail:
     KeFlushQueuedDpcs();
     KeFlushQueuedDpcs();
     state->LiveWddmActive = FALSE;
+    state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
     if (state->SmuSampleRundownActive) {
@@ -3833,6 +3855,9 @@ void PhoenixKmdSetStablePowerState(_Inout_ BC250_DEVICE *Device, BOOLEAN Enabled
     }
 
     if (Enabled) {
+        if (!state->RuntimeGfxOffAllowed) {
+            return;
+        }
         if (InterlockedCompareExchange(&state->StablePowerActive, 1L, 0L) != 0L) {
             return;
         }

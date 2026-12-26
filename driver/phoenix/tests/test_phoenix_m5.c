@@ -71,6 +71,7 @@
 #define PPSMC_MSG_SET_DRIVER_DRAM_HI    0x0Du
 #define PPSMC_MSG_SET_DRIVER_DRAM_LO    0x0Eu
 #define PPSMC_MSG_TRANSFER_SMU2DRAM     0x0Fu
+#define PPSMC_MSG_GFX_DRIVER_RESET      0x11u
 #define PPSMC_MSG_GET_ENABLED_FEATURES  0x12u
 #define PPSMC_MSG_ENABLE_GFX_IMU        0x16u
 #define PPSMC_MSG_GET_GFXCLK_FREQ       0x17u
@@ -4276,6 +4277,241 @@ static void test_m5_wave1_submit_elision_and_smu_clocks(void)
     free(h);
 }
 
+static void test_m5_wave3c_runtime_gfxoff(void)
+{
+    M5Host *h = (M5Host *)calloc(1u, sizeof(M5Host));
+    NagiPhxHostOps ops;
+    NagiPhxInventory inv;
+    NagiPhxAdapter *a = NULL;
+    NagiPhxStatus st;
+    NagiPhxAcquireJournal j;
+    NagiPhxIbDesc ib = { 0x000000F40D000000ULL, 16u, 0u };
+    uint32_t seq = 0u;
+
+    init_m5_host(h, &ops, 140u, 0u);
+    h->smu_mock_gfxclk_mhz = 1600u;
+    h->smu_mock_fclk_mhz = 1200u;
+    h->smu_mock_dpm_mask = 0x000000000000FFFFULL;
+    h->smu_mock_sock_power_mw = 8500u;
+    h->smu_mock_apu_power_mw = 6200u;
+    h->smu_mock_stapm_opn_w = 30u;
+    h->smu_mock_stapm_cur_w = 28u;
+    h->smu_mock_gfx_temp_centi = 5100u;
+    h->smu_mock_infra_gfx_max_mhz = 2700u;
+    make_m5_inventory(&inv, 0u);
+
+    EXPECT(nagi_phx_adapter_create(&inv, &ops, &a) == NAGI_PHX_OK && a != NULL, "W3C_CREATE_OK");
+    h->self_adapter = a;
+
+    /* 1. order_start -> gfx_off_control(true) (1 -> 0, AllowGfxOff) ->
+     *    queue_submit (0 GC MMIO) -> smu_read_metrics (0 GC MMIO) ->
+     *    queue_reset_legacy (DisallowGfxOff -> reset -> AllowGfxOff) ->
+     *    order_stop (automatically sends DisallowGfxOff BEFORE touching GC/MES/GFXHUB!). */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "W3C_START1_OK");
+    EXPECT(nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+           st.gfxoff_refcount == 1u &&
+           st.gfx_power_state == NAGI_PHX_GFX_POWER_ON,
+           "W3C_BOOT_HOLDS_GFXOFF_REFCOUNT_1");
+
+    {
+        uint32_t smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+               h->smu_msg_count == smu_before + 1u &&
+               h->smu_msgs[smu_before] == PPSMC_MSG_ALLOW_GFXOFF &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF &&
+               h->trap_calls == 0u,
+               "W3C_ENABLE_RUNTIME_GFXOFF_REFCOUNT_1_TO_0_ALLOW_MSG");
+    }
+
+    /* queue_submit (GFX + Compute + SDMA) succeeds with GFXOFF allowed & ZERO GC MMIO! */
+    {
+        uint32_t gc_before = h->gc_mmio_accesses;
+        uint32_t smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_GFX, 1u, 0ULL, &ib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+               nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_COMPUTE, 2u, 0ULL, &ib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+               nagi_phx_queue_submit_ibs_ex(a, NAGI_PHX_QUEUE_SDMA, 0u, 0ULL, &ib, 1u, 0u, &seq) == NAGI_PHX_OK &&
+               h->gc_mmio_accesses == gc_before &&
+               h->smu_msg_count == smu_before &&
+               h->trap_calls == 0u,
+               "W3C_SUBMIT_WITH_GFXOFF_ALLOWED_ZERO_GC_MMIO");
+    }
+
+    /* smu_read_clocks + smu_read_metrics succeed with GFXOFF allowed & ZERO GC MMIO! */
+    {
+        NagiPhxSmuClocks clk;
+        NagiPhxSmuMetrics met;
+        uint32_t gc_before = h->gc_mmio_accesses;
+        EXPECT(nagi_phx_smu_read_clocks_fast(a, &clk) == NAGI_PHX_OK &&
+               clk.gfxclk_mhz == 1600u && clk.fclk_mhz == 1200u &&
+               nagi_phx_smu_read_metrics(a, &met) == NAGI_PHX_OK &&
+               met.current_socket_power_mw == 8500u &&
+               met.apu_power_mw == 6200u &&
+               h->gc_mmio_accesses == gc_before &&
+               h->trap_calls == 0u,
+               "W3C_SMU_METRICS_WITH_GFXOFF_ALLOWED_ZERO_GC_MMIO");
+    }
+
+    /* queue_reset_legacy (KGQ & KCQ) brackets MES/MMIO reset with DisallowGfxOff -> AllowGfxOff! */
+    {
+        uint32_t smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_GFX, 1u) == NAGI_PHX_OK &&
+               h->smu_msg_count == smu_before + 2u &&
+               h->smu_msgs[smu_before] == PPSMC_MSG_DISALLOW_GFXOFF &&
+               h->smu_msgs[smu_before + 1u] == PPSMC_MSG_ALLOW_GFXOFF &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF &&
+               h->trap_calls == 0u,
+               "W3C_QUEUE_RESET_KGQ_BRACKETS_GFXOFF");
+
+        smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_queue_reset_legacy(a, NAGI_PHX_QUEUE_COMPUTE, 2u) == NAGI_PHX_OK &&
+               h->smu_msg_count == smu_before + 2u &&
+               h->smu_msgs[smu_before] == PPSMC_MSG_DISALLOW_GFXOFF &&
+               h->smu_msgs[smu_before + 1u] == PPSMC_MSG_ALLOW_GFXOFF &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF &&
+               h->trap_calls == 0u,
+               "W3C_QUEUE_RESET_KCQ_BRACKETS_GFXOFF");
+    }
+
+    /* order_stop from POWER_GFXOFF MUST send DisallowGfxOff BEFORE PrepareMp1ForUnload & unwind GC cleanly! */
+    {
+        uint32_t smu_before = h->smu_msg_count;
+        int idx_dis = -1, idx_unload = -1;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.unwind_failed_mask == 0u &&
+               !j.same_boot_rebind_forbidden &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               !st.started && st.gfxoff_refcount == 0u &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK,
+               "W3C_ORDER_STOP_FROM_GFXOFF_CLEAN");
+        for (uint32_t i = smu_before; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_DISALLOW_GFXOFF && idx_dis < 0) idx_dis = (int)i;
+            if (h->smu_msgs[i] == PPSMC_MSG_PREPARE_MP1_UNLOAD && idx_unload < 0) idx_unload = (int)i;
+        }
+        EXPECT(idx_dis >= 0 && idx_unload > idx_dis,
+               "W3C_ORDER_STOP_DISALLOW_GFXOFF_BEFORE_MP1_UNLOAD");
+    }
+
+    /* 2. Restart -> gfx_off_control(true) -> mode2_reset:
+     *    MUST send DisallowGfxOff BEFORE GfxDeviceDriverReset, reset refcount to 0 cleanly! */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "W3C_START2_OK");
+    EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+           nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+           st.gfxoff_refcount == 0u && st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF,
+           "W3C_START2_GFXOFF_ALLOWED");
+    {
+        uint32_t smu_before = h->smu_msg_count;
+        int idx_dis = -1, idx_m2 = -1;
+        uint32_t gc_before_stop = 0u;
+        EXPECT(nagi_phx_order_mode2_reset(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               !st.started && !st.trapped &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_UNKNOWN,
+               "W3C_MODE2_RESET_FROM_GFXOFF_OK");
+        for (uint32_t i = smu_before; i < h->smu_msg_count; i++) {
+            if (h->smu_msgs[i] == PPSMC_MSG_DISALLOW_GFXOFF && idx_dis < 0) idx_dis = (int)i;
+            if (h->smu_msgs[i] == PPSMC_MSG_GFX_DRIVER_RESET && idx_m2 < 0) idx_m2 = (int)i;
+        }
+        EXPECT(idx_dis >= 0 && idx_m2 > idx_dis,
+               "W3C_MODE2_RESET_SENDS_DISALLOW_GFXOFF_BEFORE_RESET");
+
+        /* Post-Mode2 order_stop touches ZERO GC MMIO and confirms halt cleanly. */
+        gc_before_stop = h->gc_mmio_accesses;
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               h->gc_mmio_accesses == gc_before_stop &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK,
+               "W3C_POST_MODE2_STOP_ZERO_GC_MMIO");
+    }
+
+    /* 3. Restart -> gfx_off_control(true) -> s0ix_enter -> s0ix_exit:
+     *    ZERO duplicate AllowGfxOff on s0ix_enter, DisallowGfxOff + refcount=1 on s0ix_exit! */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK && h->trap_calls == 0u, "W3C_START3_OK");
+    EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+           nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+           st.gfxoff_refcount == 0u && st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF,
+           "W3C_START3_GFXOFF_ALLOWED");
+    {
+        uint32_t smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_order_modern_standby_enter(a) == NAGI_PHX_OK &&
+               h->smu_msg_count == smu_before &&
+               h->trap_calls == 0u &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_MODERN_S0IX,
+               "W3C_S0IX_ENTER_FROM_GFXOFF_NO_DOUBLE_ALLOW");
+
+        smu_before = h->smu_msg_count;
+        EXPECT(nagi_phx_order_modern_standby_exit(a) == NAGI_PHX_OK &&
+               h->smu_msg_count == smu_before + 1u &&
+               h->smu_msgs[smu_before] == PPSMC_MSG_DISALLOW_GFXOFF &&
+               h->trap_calls == 0u &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 1u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_UNKNOWN,
+               "W3C_S0IX_EXIT_DISALLOWS_AND_SETS_REFCOUNT_1");
+
+        /* Re-verify POWER_ON and symmetrically re-allow GFXOFF without underflow. */
+        EXPECT(nagi_phx_gfx_set_power_state(a, NAGI_PHX_GFX_POWER_ON) == NAGI_PHX_OK &&
+               nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+               nagi_phx_get_status(a, &st) == NAGI_PHX_OK &&
+               st.gfxoff_refcount == 0u &&
+               st.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF &&
+               h->trap_calls == 0u,
+               "W3C_S0IX_EXIT_CLEAN_REALLOW_GFXOFF");
+
+        EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK &&
+               h->trap_calls == 0u,
+               "W3C_START3_CLEAN_STOP");
+    }
+
+    /* 4. Negative underflow guard (separate start epoch so intentional trap never blocks
+     *    earlier positive tests): a second AllowGfxOff at refcount == 0 MUST still trap! */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+           nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+           h->trap_calls == 0u,
+           "W3C_START4_UNDERFLOW_SETUP");
+    EXPECT(nagi_phx_gfx_off_control(a, true) == NAGI_PHX_ERR_INVALID &&
+           h->trap_calls == 1u,
+           "W3C_NEG_GFXOFF_DOUBLE_ALLOW_UNDERFLOW_TRAPS");
+    h->trap_calls = 0u;
+    EXPECT(nagi_phx_order_stop(a) == NAGI_PHX_OK &&
+           nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK,
+           "W3C_START4_CLEAN_STOP");
+
+    /* 5. Negative fail-closed check: if SMU rejects DisallowGfxOff during order_stop from
+     *    POWER_GFXOFF, order_stop MUST touch ZERO GC MMIO and quarantine GC DMA BOs! */
+    EXPECT(nagi_phx_order_start(a) == NAGI_PHX_OK &&
+           nagi_phx_gfx_off_control(a, true) == NAGI_PHX_OK &&
+           h->trap_calls == 0u,
+           "W3C_START5_GFXOFF_ALLOWED");
+    {
+        uint32_t gc_before = h->gc_mmio_accesses;
+        h->smu_reject_msg = PPSMC_MSG_DISALLOW_GFXOFF;
+        int stop_rc = nagi_phx_order_stop(a);
+        h->smu_reject_msg = 0u;
+        EXPECT(stop_rc != NAGI_PHX_OK &&
+               h->gc_mmio_accesses == gc_before &&
+               nagi_phx_get_journal(a, &j) == NAGI_PHX_OK &&
+               j.same_boot_rebind_forbidden &&
+               nagi_phx_confirm_gpu_halt(a) == NAGI_PHX_OK,
+               "W3C_NEG_STOP_DISALLOW_FAIL_ZERO_GC_MMIO_AND_QUARANTINE");
+    }
+
+    nagi_phx_adapter_destroy(a);
+    EXPECT(host_has_zero_leaks(h), "W3C_ZERO_HOST_LEAKS");
+    free(h);
+}
+
 int main(void)
 {
     test_m5_full_bringup_and_runtime();
@@ -4288,6 +4524,7 @@ int main(void)
     test_m5_m4_live_silicon_regressions();
     test_m5r7_silicon_fixes();
     test_m5_wave1_submit_elision_and_smu_clocks();
+    test_m5_wave3c_runtime_gfxoff();
 
     printf("M5_SUMMARY: fails=%d\n", g_m5_fails);
     return (g_m5_fails == 0) ? 0 : 1;

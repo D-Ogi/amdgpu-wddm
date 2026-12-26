@@ -2078,7 +2078,11 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
                                 uint32_t vmid)
 {
     int rc;
-    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || vmid > 7u) {
+    int gfxoff_rc;
+    if (!adapter || adapter->magic != NAGI_PHX_ADAPTER_MAGIC || vmid > 7u ||
+        (queue_type != NAGI_PHX_QUEUE_GFX &&
+         queue_type != NAGI_PHX_QUEUE_COMPUTE &&
+         queue_type != NAGI_PHX_QUEUE_SDMA)) {
         return NAGI_PHX_ERR_INVALID;
     }
     rc = nagi_phx_require_irql(adapter, "nagi_phx_queue_reset_legacy", NAGI_PHX_IRQL_PASSIVE);
@@ -2092,6 +2096,13 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
     if (rc != NAGI_PHX_OK) {
         return rc;
     }
+    /* Runtime autonomous GFXOFF safety: wake/pin GC (refcount 0->1 -> DisallowGfxOff)
+     * before MES/KCQ/SDMA queue reset touches MES rings, HQD MMIO, or test_ring scratch. */
+    gfxoff_rc = phx_gfx_off_ctrl_impl(adapter, false);
+    if (gfxoff_rc != NAGI_PHX_OK) {
+        nagi_phx_scope_leave(adapter);
+        return gfxoff_rc;
+    }
     if (queue_type == NAGI_PHX_QUEUE_GFX) {
         /* KGQ reset: MES MESAPI__RESET (use_mmio = false). */
         rc = amdgpu_gfx_mes_reset_queue(&adapter->adev.gfx.gfx_ring[0], vmid, NULL, false);
@@ -2099,11 +2110,12 @@ int nagi_phx_queue_reset_legacy(NagiPhxAdapter *adapter,
         /* KCQ reset: MMIO + MES suspend/resume (use_mmio_for_reset = true). */
         rc = amdgpu_gfx_reset_mes_compute(&adapter->adev, &adapter->adev.gfx.compute_ring[0],
                                           NULL, NULL, NULL, NULL);
-    } else if (queue_type == NAGI_PHX_QUEUE_SDMA) {
+    } else {
         rc = amdgpu_mes_reset_legacy_queue(&adapter->adev, &adapter->adev.sdma.instance[0].ring,
                                            vmid, false, 0u);
-    } else {
-        rc = NAGI_PHX_ERR_INVALID;
+    }
+    if (!nagi_phx_hw_access_lost(adapter)) {
+        (void)phx_gfx_off_ctrl_impl(adapter, true);
     }
     nagi_phx_scope_leave(adapter);
     return rc;

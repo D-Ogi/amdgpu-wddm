@@ -924,6 +924,18 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
     }
     mmRc = nagi_phx_addr_flush_gpu_tlb(State->Adapter, 0u, NAGI_PHX_HUB_MM0, 17u);
     gfxRc = nagi_phx_addr_flush_gpu_tlb(State->Adapter, 0u, NAGI_PHX_HUB_GFX0, 17u);
+    if (gfxRc == NAGI_PHX_ERR_NOT_READY &&
+        State->RuntimeGfxOffAllowed &&
+        KeGetCurrentIrql() == PASSIVE_LEVEL)
+    {
+        /* Runtime autonomous GFXOFF is enabled: GC may still be awake with stale VMID0
+         * GART TLB entries (SDMA 6.0.1 and WDDM Segment 2 OS aperture use GFXHUB0).
+         * Temporarily disallow GFXOFF, invalidate GFXHUB0 VMID0 ENG17, and release. */
+        if (nagi_phx_gfx_off_control(State->Adapter, false) == NAGI_PHX_OK) {
+            gfxRc = nagi_phx_addr_flush_gpu_tlb(State->Adapter, 0u, NAGI_PHX_HUB_GFX0, 17u);
+            (void)nagi_phx_gfx_off_control(State->Adapter, true);
+        }
+    }
     if (mmRc != NAGI_PHX_OK) {
         return mmRc;
     }
