@@ -103,6 +103,7 @@ wait because each present copies a finished frame. The help text of each of the 
 | | `RenderOnCpu` | DWORD | 1 on, 0 off | Run DirectX 11 on the processor, a last resort. On the Games page. The card for all games displays it only when it is stored |
 | | `FsrUpgrade` | DWORD | 1 on (default), 0 off | Allow FSR 4 in games that include it. Only games that ship FSR 4 files get it. Games with anti-cheat protection never get it (docs/design/fsr4-identity.md) |
 | | `LinearAlgebraEmulation` | DWORD | 0 off (default), 1 on | Linear Algebra emulation (SM 6.10). Opt-in software emulation for DirectX 12 SM 6.10 linear algebra on graphics chips without native matrix hardware. Takes effect on app restart |
+| | `ShaderModelLimit` | DWORD | 0 (the newest), 501, 600-610 | Highest shader model of a DirectX 12 game: 605 is 6.5. On the Games page. The card for all games displays it only when it is stored |
 | `Vulkan` | `WsiRoute` | REG_SZ | `dxgi` (default, BD-197), `gdi` | Vulkan presentation for all games: Fast (flip) or Compatible. The ICD reads no `WsiRoute` of `Vulkan\Applications\<exe>`, so the Games page has no such row |
 | `Vulkan`, `Vulkan\Applications\<exe>` | `MemoryOverflow` | REG_SZ | `allow` (default), `strict` | When the VRAM is full (DirectX 11 and 12 games only): use system memory, or report out of memory (not shown now, see below) |
 
@@ -129,9 +130,10 @@ chooses another value. The reader takes `WsiRoute` `dxgi-composition`, but this 
 with an invalid DWORD is not known here, so the window does not guess. The changes apply the next time a game starts,
 without a restart of Windows.
 
-The highest shader model of a game is two switches of its D3D12 profile. `shader-model-68-off` gives 6.7.
-`shader-model-67-off` gives 6.6 and wins when both are named. 6.8 removes both. Until the shell that reads them is
-merged, `Profiles.AwaitingShell` names them. The ShellTokens test then checks that the shell does not read them yet.
+Earlier releases stored the highest shader model of a game as two switches of its D3D12 profile. `shader-model-68-off`
+gives 6.7. `shader-model-67-off` gives 6.6 and wins when both are named. The driver still obeys them for a game without a
+`ShaderModelLimit` of its own (`OldShaderModel` in `GameGroups.cs`). The window displays such a switch as the game's
+shader model. When the person chooses another one, the app removes both switches and writes the value.
 
 The app offers a switch of the shell only when the shell gives it the class Feature
 (`driver/umd/d3d12/experiment-class.h`, and the table `kD3D12Switches` in `ddi-trace.h`). With a Feature switch set,

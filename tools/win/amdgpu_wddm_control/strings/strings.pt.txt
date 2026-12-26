@@ -974,7 +974,7 @@ search.graphics.vk-present.terms|mt|f2d57cd4|Vulkan|apresentação|present|tela 
 search.graphics.vk-memory|mt|542ed595|Quando a memória de vídeo está cheia
 search.graphics.vk-memory.terms|mt|f744c892|VRAM|memória de vídeo|sem memória|memória cheia|memória do sistema|out of memory|DirectX 11|DirectX 12
 search.games.sm|mt|0dbc5bc7|Modelo de shader máximo
-search.games.sm.terms|mt|ab586346|modelo de shader|shader model|SM 6.8|SM 6.7|SM 6.6|shader|DirectX 12
+search.games.sm.terms|mt|9821f565|modelo de shader|shader model|SM 6.9|SM 6.8|SM 6.7|SM 6.6|SM 6.5|SM 6.0|SM 5.1|shader|DirectX 12
 search.games.cpu-render|mt|bf157885|Rodar DirectX 11 no processador
 search.games.cpu-render.terms|mt|927301e2|renderização na CPU|renderização por software|WARP|processador|CPU|DirectX 11|alternativa|último recurso
 search.display.scaling|mt|22b1cb79|Escala da GPU
@@ -984,7 +984,7 @@ help.setting.fsr4|mt|cf7167d8|Permite que um jogo que inclui FSR 4 o use. Só jo
 help.setting.linalg-emu|mt|e90dd6bb|Ativa a emulação por software para álgebra linear do DirectX 12 Shader Model 6.10 em chips gráficos sem hardware nativo de matrizes. Deixe desligado, a menos que um aplicativo precise; chips gráficos com hardware nativo de matrizes não precisam de emulação. Entra em vigor ao reiniciar o aplicativo.
 help.setting.vk-present|mt|31f80141|Como os jogos Vulkan mostram seus quadros, para todos os jogos de uma vez. Rápido (flip) é o padrão: a placa de vídeo copia cada quadro, e um jogo em tela cheia vai direto para a tela. Compatível copia cada quadro pelo processador. É mais lento, mas funciona onde Rápido (flip) não funciona. Se um jogo Vulkan mostrar uma imagem preta ou congelada, escolha Compatível.
 help.setting.vk-memory|mt|50303e03|O que um jogo DirectX 11 ou DirectX 12 recebe quando a memória de vídeo está cheia, para um jogo ou para todos os jogos. Não se aplica a jogos Vulkan. "Usar memória do sistema" mantém o jogo rodando, porém mais lento. "Informar falta de memória" avisa o jogo, para que ele possa reduzir as configurações.
-help.setting.sm|mt|f3b2ff18|O modelo de shader mais alto que o driver informa a um jogo DirectX 12. 6.8 é o padrão. Alguns jogos falham com um modelo de shader mais novo; para um jogo assim, escolha 6.7 ou 6.6.
+help.setting.sm|mt|fd4602e4|O modelo de shader mais alto que o driver informa a um jogo DirectX 12. O padrão é o mais novo. Um mais baixo também desliga os recursos que precisam de mais, por exemplo ray tracing e mesh shaders abaixo de 6.5. Use-o para um jogo que falha com um modelo mais novo, ou para comparar. Um jogo que precisa de um mais novo que o escolhido não inicia.
 help.setting.cpu-render|mt|7fc912cc|Roda o DirectX 11 deste jogo no processador em vez do chip gráfico. Isso é muito mais lento e oferece apenas o nível de recurso 10_0 do Direct3D, então a maioria dos jogos lançados depois de 2012 (por exemplo, Counter-Strike 2) não inicia com isso. É um limite conhecido do caminho pelo processador. Use apenas como último recurso para um jogo mais antigo que falha no chip gráfico.
 gfx.choice.app|mt|e7f551b6|O aplicativo decide
 gfx.choice.inherit|mt|efd0e1d0|Igual a todos os jogos: {0}
@@ -993,6 +993,7 @@ gfx.choice.invalid|mt|5a02ac31|Valor salvo inválido ({0})
 gfx.choice.invalid-type|mt|28ddf6e4|Valor salvo inválido
 gfx.choice.other|mt|fe8e078f|Definido fora deste aplicativo
 gfx.choice.no-limit|mt|f7fcff0d|Sem limite
+gfx.choice.newest|mt|d15efa17|O mais novo
 gfx.choice.fps|mt-safe|88471b01|{0} fps
 gfx.choice.always-off|mt|4afd2db4|Sempre desligado
 gfx.choice.always-on|mt|044ba8a9|Sempre ligado
@@ -1026,9 +1027,6 @@ gfx.unreadable|mt|ff488b79|Não é possível ler estas configurações agora.
 gfx.section.vulkan|mt|81ede1da|Jogos Vulkan
 games.section.d3d12|mt|3cf6f600|Compatibilidade com DirectX 12
 games.section.graphics|mt|a874fca8|Gráficos
-games.sm.68|mt|6f32da37|6.8 (padrão)
-games.sm.67|mt-safe|01a6025a|6.7
-games.sm.66|mt-safe|66bc4f39|6.6
 plan.title.graphics-defaults|mt|c750f458|Configurações para todos os jogos
 plan.line.gfx-set|mt|71aab4a2|Todos os jogos, {0}: {1}.
 plan.line.gfx-game-set|mt-safe|c54706e6|{0}, {1}: {2}.

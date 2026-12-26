@@ -144,8 +144,7 @@ namespace AmdgpuWddmControl
                 _snap.GfxKeys.AddRange(new[] { all, vk, w3, w3vk });
             }
             _gfxGlobalEdits["MaxFrameLatency"] = "1";
-            _gfxGameEdits["witcher3.exe"] = new Dictionary<string, string> { { "FrameRateLimit", "144" } };
-            _smEdits["witcher3.exe"] = "6.7";
+            _gfxGameEdits["witcher3.exe"] = new Dictionary<string, string> { { "FrameRateLimit", "144" }, { "ShaderModelLimit", "607" } };
             var monitor = DisplayInfo.Current().FirstOrDefault();
             if (monitor != null) _displayEdits[monitor.Device] = new DisplayEdit { Width = monitor.Width, Height = monitor.Height, RefreshHz = monitor.RefreshHz, Scaling = "center" };
             _ceilEdited = true; _ceilEdit = 1800;

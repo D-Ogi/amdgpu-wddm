@@ -611,8 +611,8 @@ if (-not $NoSmoke) {
         'all-unset'  = @(@('graphics-defaults', '--gfx', 'FrameRateLimit=unset'), $tuned, 0, "delete $graphicsKey FrameRateLimit")
         'game-unset' = @(@('game-profile', '--image', 'witcher3.exe', '--gfx', 'VSync=unset'), $tuned, 0, "delete $w3Graphics VSync", "delete key $w3Graphics (empty)",
                          'takes effect: the next time witcher3.exe starts')
-        'game-both'  = @(@('game-profile', '--image', 'witcher3.exe', '--value', 'shader-model-68-off', '--gfx', 'FrameRateLimit=144'), $tuned, 0,
-                         "set $w3Graphics FrameRateLimit = 144 (DWord)", 'shader-model-68-off')
+        'game-both'  = @(@('game-profile', '--image', 'witcher3.exe', '--value', 'raytracing-tier-off', '--gfx', 'FrameRateLimit=144,ShaderModelLimit=605'), $tuned, 0,
+                         "set $w3Graphics FrameRateLimit = 144 (DWord)", "set $w3Graphics ShaderModelLimit = 605 (DWord)", 'raytracing-tier-off')
         'all-vk-gdi' = @(@('graphics-defaults', '--gfx', 'WsiRoute=gdi'), $tuned, 0, "set $vulkanKey WsiRoute = `"gdi`" (String)")
         'unreadable' = @(@('graphics-defaults', '--gfx', 'VSync=1'), $snapshot, 3, 'refused: The graphics settings cannot be read')
     }
@@ -623,14 +623,14 @@ if (-not $NoSmoke) {
             if (-not $r.Text.Contains($want)) { throw "dry run gfx $($e.Key): '$want' missing: $($r.Text)" }
         }
     }
-    foreach ($bad in @(@('graphics-defaults'), @('graphics-defaults', '--gfx', 'VSync=2'), @('graphics-defaults', '--gfx', 'Bogus=1'), @('graphics-defaults', '--gfx', 'VSync=1,VSync=0'),
+    foreach ($bad in @(@('graphics-defaults'), @('graphics-defaults', '--gfx', 'VSync=2'), @('game-profile', '--image', 'witcher3.exe', '--gfx', 'ShaderModelLimit=65'), @('graphics-defaults', '--gfx', 'Bogus=1'), @('graphics-defaults', '--gfx', 'VSync=1,VSync=0'),
             @('graphics-defaults', '--gfx', 'WsiRoute=dxgi-composition'), @('game-profile', '--image', 'witcher3.exe', '--gfx', 'MemoryOverflow=strict'),
             @('graphics-defaults', '--image', 'witcher3.exe', '--gfx', 'VSync=1'), @('reset-defaults', '--gfx', 'VSync=1'),
             @('game-profile', '--image', 'witcher3.exe'), @('game-undo', '--image', 'witcher3.exe', '--gfx', 'VSync=1'))) {
         $u = Invoke-DryRun (@('--action') + $bad + @('--dry-run', '--snapshot', $tuned)) ('usage-gfx-' + ($bad -join '-' -replace '[^a-zA-Z0-9-]', ''))
         if ($u.Code -ne 2) { throw "--action $($bad -join ' ') must be refused as usage (exit $($u.Code))" }
     }
-    Write-Host "  graphics dry runs: $($gfx.Count) plans and refusals, 10 usage errors"
+    Write-Host "  graphics dry runs: $($gfx.Count) plans and refusals, 11 usage errors"
     # How long Windows waits for the graphics (src/TdrSetting.cs, BD-079): the one write, the range, and the
     # waiting time that is in force already. The recorded snapshots have no TdrDelay, which is the state of a
     # machine the installer never touched.

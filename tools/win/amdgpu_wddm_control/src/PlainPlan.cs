@@ -84,8 +84,9 @@ namespace AmdgpuWddmControl
         public static string GroupList(string value)
         {
             var on = GameGroups.All.Where(g => !g.SupportOnly && GameGroups.State(g, value) != GroupState.Off).Select(g => g.Title).ToList();
-            var sm = ShaderModelCeiling.State(value);
-            if (sm != ShaderModelCeiling.Default) on.Add(Strings.T("plan.game.sm", sm));
+            var model = GraphicsSettings.Find("ShaderModelLimit");
+            var sm = OldShaderModel.Limit(model, value);
+            if (sm != null) on.Add(Strings.T("plan.game.sm", GraphicsSettings.Label(model, sm)));
             if (GameGroups.Hidden(value).Count > 0) on.Add(Strings.T("plan.game.other"));
             return on.Count == 0 ? Strings.T("plan.game.none") : string.Join(", ", on);
         }
@@ -151,7 +152,7 @@ namespace AmdgpuWddmControl
             new Regex(@"(?i)\b(fence|escapes?|exit code|error code|dxgkrnl|registry)\b"),
             new Regex(@"0x[0-9A-Fa-f]+"),
             new Regex(@"\b(BC250_\w+|bc250kmd\w*|bc250control|Dpm[A-Z]\w*|Cu(Mode|Disable)\w*|Enable(Gpu|Cdd|ComputeQueue|GdiHwAccel|HardwarePointer)\w*|InteropClosedReason|DwmForceCpu|Cpu(Tune|Lab|MaxMHz|UvSteps|TempC|Trial\w*|Pending|Confirmed|LastReason)|CoreMask\w*|Tdr[A-Z]\w*|OcTier\w*)\b"),
-            new Regex(@"\b(FrameRateLimit|MaxFrameLatency|PerformanceOverlay|RenderOnCpu|FsrUpgrade|LinearAlgebraEmulation|ReportAmdDriverVersion|WsiRoute|MemoryOverflow|shader-model-\d+-off|dxgi-composition)\b"),
+            new Regex(@"\b(FrameRateLimit|MaxFrameLatency|PerformanceOverlay|RenderOnCpu|FsrUpgrade|LinearAlgebraEmulation|ShaderModelLimit|ReportAmdDriverVersion|WsiRoute|MemoryOverflow|shader-model-\d+-off|dxgi-composition)\b"),
             new Regex(@"(?i)\b(bcdedit|BCD|highestmode|graphicsresolution|globalsettings|EDID|GOP)\b"),
             new Regex(@"\b[0-9a-f]{12,}\b"),
         };

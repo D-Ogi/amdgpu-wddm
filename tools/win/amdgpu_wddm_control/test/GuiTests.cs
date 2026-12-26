@@ -674,8 +674,8 @@ static partial class UnitTests
         Equal(ValueOrigin.DriverDefault, GameGroups.Origin(cpu, "raytracing-tier-off", "raytracing-tier-off"), "origin: the group's default state is the driver default");
         Check(GameGroups.Hidden(stored).SequenceEqual(new[] { "replay-log", "x-future" }), "G-PROF: the support-only names: " + string.Join(",", GameGroups.Hidden(stored)));
         foreach (var g in GameGroups.All) foreach (var t in g.Tokens) Check(Profiles.Find(t) != null, "group token " + t + " is a catalog switch");
-        Check(Profiles.Catalog.All(c => GameGroups.All.Count(g => g.Tokens.Contains(c.Token)) + (c.Token == ShaderModelCeiling.Off68 || c.Token == ShaderModelCeiling.Off67 ? 1 : 0) == 1),
-            "every catalog switch is in exactly one group or the shader model choice");
+        Check(Profiles.Catalog.All(c => GameGroups.All.Count(g => g.Tokens.Contains(c.Token)) + (OldShaderModel.Names.Contains(c.Token) ? 1 : 0) == 1),
+            "every catalog switch is in exactly one group or an old name of the shader model limit");
         foreach (var g in GameGroups.All) Check(Strings.Has("game.group." + g.Id) && Strings.Has("game.group." + g.Id + ".cost") && Strings.Has("help.setting." + g.Id), "group " + g.Id + " has its texts");
     }
 
@@ -746,7 +746,7 @@ static partial class UnitTests
         var more = new Dictionary<string, Recovery.PlanArgs>
         {
             { "cu-mode", new Recovery.PlanArgs { Cu = 40 } }, { "reset-defaults", new Recovery.PlanArgs { Games = "reset" } },
-            { "game-profile", new Recovery.PlanArgs { Image = "witcher3.exe", Value = "raytracing-tier-off,deferred-replay-off,shader-model-67-off", Gfx = "VSync=unset,Anisotropy=8,FrameRateLimit=144" } },
+            { "game-profile", new Recovery.PlanArgs { Image = "witcher3.exe", Value = "raytracing-tier-off,deferred-replay-off,shader-model-67-off", Gfx = "VSync=unset,Anisotropy=8,FrameRateLimit=144,ShaderModelLimit=605" } },
             { "tdr-delay", new Recovery.PlanArgs { Tdr = TdrSetting.ReleaseDefault } },
             { "graphics-defaults", new Recovery.PlanArgs { Gfx = "FrameRateLimit=unset,MaxFrameLatency=1,PerformanceOverlay=1,VSync=0,WsiRoute=unset" } },
         };

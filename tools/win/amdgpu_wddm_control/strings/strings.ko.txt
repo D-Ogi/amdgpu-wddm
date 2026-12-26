@@ -957,7 +957,7 @@ search.graphics.vk-present.terms|mt|f2d57cd4|Vulkan|표시|검은 화면|멈춘 
 search.graphics.vk-memory|mt-safe|542ed595|비디오 메모리가 가득 찼을 때
 search.graphics.vk-memory.terms|mt|f744c892|VRAM|비디오 메모리|메모리 부족|시스템 메모리|DirectX 11|DirectX 12
 search.games.sm|mt-safe|0dbc5bc7|최고 셰이더 모델
-search.games.sm.terms|mt|ab586346|셰이더 모델|shader model|SM 6.8|SM 6.7|SM 6.6|셰이더
+search.games.sm.terms|mt|9821f565|셰이더 모델|shader model|SM 6.9|SM 6.8|SM 6.7|SM 6.6|SM 6.5|SM 6.0|SM 5.1|셰이더
 search.games.cpu-render|mt-safe|bf157885|DirectX 11을 프로세서에서 실행
 search.games.cpu-render.terms|mt|927301e2|CPU 렌더링|소프트웨어 렌더링|WARP|프로세서|DirectX 11|최후의 수단
 search.display.scaling|mt-safe|22b1cb79|GPU 스케일링
@@ -967,7 +967,7 @@ help.setting.fsr4|mt|cf7167d8|FSR 4가 포함된 게임이 FSR 4를 사용할 �
 help.setting.linalg-emu|mt|e90dd6bb|네이티브 행렬 하드웨어가 없는 그래픽 칩에서 DirectX 12 Shader Model 6.10 선형 대수 소프트웨어 에뮬레이션을 활성화합니다. 앱에서 필요로 하지 않는 한 꺼 두세요. 네이티브 행렬 하드웨어가 있는 그래픽 칩에는 에뮬레이션이 필요하지 않습니다. 앱을 다시 시작하면 적용됩니다.
 help.setting.vk-present|mt|31f80141|Vulkan 게임이 프레임을 표시하는 방식입니다. 모든 게임에 적용됩니다. 기본값은 빠름 (플립)입니다. 그래픽 카드가 각 프레임을 복사하고, 전체 화면 게임은 화면에 바로 표시됩니다. 호환은 각 프레임을 프로세서로 복사합니다. 더 느리지만 빠름 (플립)이 작동하지 않는 경우에도 작동합니다. Vulkan 게임 화면이 검거나 멈추면 호환을 선택하세요.
 help.setting.vk-memory|mt|50303e03|비디오 메모리가 가득 찼을 때 DirectX 11 또는 DirectX 12 게임에 주는 응답입니다. 게임별로 또는 모든 게임에 설정할 수 있습니다. Vulkan 게임에는 적용되지 않습니다. "시스템 메모리 사용"은 게임을 계속 실행하지만 느려집니다. "메모리 부족 알림"은 게임에 알려 게임이 설정을 낮출 수 있게 합니다.
-help.setting.sm|mt|f3b2ff18|드라이버가 DirectX 12 게임에 보고하는 최고 셰이더 모델입니다. 기본값은 6.8입니다. 일부 게임은 최신 셰이더 모델에서 실패합니다. 그런 게임에는 6.7 또는 6.6을 선택하세요.
+help.setting.sm|mt|fd4602e4|드라이버가 DirectX 12 게임에 보고하는 최고 셰이더 모델입니다. 기본값은 최신 모델입니다. 더 낮은 모델을 선택하면 그 이상이 필요한 기능도 꺼집니다. 예를 들어 6.5 미만에서는 레이 트레이싱과 메시 셰이더를 사용할 수 없습니다. 최신 셰이더 모델에서 실패하는 게임이나 비교를 위해 사용하세요. 선택한 것보다 최신 모델이 필요한 게임은 시작되지 않습니다.
 help.setting.cpu-render|mt|7fc912cc|이 게임의 DirectX 11을 그래픽 칩 대신 프로세서에서 실행합니다. 훨씬 느리고 Direct3D 기능 수준 10_0만 제공하므로, 2012년 이후에 나온 대부분의 게임(예: Counter-Strike 2)은 이 설정으로 시작되지 않습니다. 이는 프로세서 경로의 알려진 제한입니다. 그래픽 칩에서 실패하는 오래된 게임을 위한 최후의 수단으로만 사용하세요.
 gfx.choice.app|mt-safe|e7f551b6|응용 프로그램이 결정
 gfx.choice.inherit|mt-safe|efd0e1d0|모든 게임과 동일: {0}
@@ -976,6 +976,7 @@ gfx.choice.invalid|mt-safe|5a02ac31|저장된 값이 올바르지 않음 ({0})
 gfx.choice.invalid-type|mt-safe|28ddf6e4|저장된 값이 올바르지 않음
 gfx.choice.other|mt-safe|fe8e078f|이 앱 밖에서 설정됨
 gfx.choice.no-limit|mt-safe|f7fcff0d|제한 없음
+gfx.choice.newest|mt|d15efa17|최신
 gfx.choice.fps|mt-safe|88471b01|{0} fps
 gfx.choice.always-off|mt-safe|4afd2db4|항상 끔
 gfx.choice.always-on|mt-safe|044ba8a9|항상 켬
@@ -1009,9 +1010,6 @@ gfx.unreadable|mt|ff488b79|지금은 이 설정을 읽을 수 없습니다.
 gfx.section.vulkan|mt-safe|81ede1da|Vulkan 게임
 games.section.d3d12|mt-safe|3cf6f600|DirectX 12 호환성
 games.section.graphics|mt-safe|a874fca8|그래픽
-games.sm.68|mt-safe|6f32da37|6.8 (기본값)
-games.sm.67|mt-safe|01a6025a|6.7
-games.sm.66|mt-safe|66bc4f39|6.6
 plan.title.graphics-defaults|mt-safe|c750f458|모든 게임 설정
 plan.line.gfx-set|mt-safe|71aab4a2|모든 게임, {0}: {1}.
 plan.line.gfx-game-set|mt-safe|c54706e6|{0}, {1}: {2}.

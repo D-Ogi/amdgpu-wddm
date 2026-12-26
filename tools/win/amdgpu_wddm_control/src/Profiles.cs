@@ -74,11 +74,12 @@ namespace AmdgpuWddmControl
                 "The shell keeps its own entry for the value-only recording calls. The default gives it to the engine, which writes their queue entries itself."),
             new ProfileSwitch("replay-log", "Write a replay log (diagnostic)",
                 "The replay lines also go to a file of their own. This changes no behaviour; it costs the writes."),
-            // The shader model ceiling (GameGroups.cs ShaderModelCeiling): one choice of three, not a check box.
+            // The setting ShaderModelLimit has replaced these two (GameGroups.cs OldShaderModel). They are here for the
+            // values that earlier releases stored.
             new ProfileSwitch("shader-model-68-off", "Highest shader model 6.7",
-                "The adapter reports shader model 6.7 at most. The default is 6.8."),
+                "The adapter reports shader model 6.7 at most."),
             new ProfileSwitch("shader-model-67-off", "Highest shader model 6.6",
-                "The adapter reports shader model 6.6 at most, as every driver before 2026-10-07 did. Wins over shader-model-68-off."),
+                "The adapter reports shader model 6.6 at most. Wins over shader-model-68-off."),
         };
 
         // Catalog switches whose shell is not on main yet. ShellTokens lets such a switch be missing from the shell and

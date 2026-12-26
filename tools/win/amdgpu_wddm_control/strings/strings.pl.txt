@@ -959,7 +959,7 @@ search.graphics.vk-present.terms|mt|f2d57cd4|Vulkan|wyświetlanie|czarny ekran|z
 search.graphics.vk-memory|rev|542ed595|Gdy pamięć wideo jest pełna
 search.graphics.vk-memory.terms|mt|f744c892|VRAM|pamięć wideo|brak pamięci|pełna pamięć|pamięć systemowa|DirectX 11|DirectX 12
 search.games.sm|rev|0dbc5bc7|Najwyższy model shaderów
-search.games.sm.terms|rev|ab586346|model shaderów|shader model|SM 6.8|SM 6.7|SM 6.6|shader
+search.games.sm.terms|mt|9821f565|model shaderów|shader model|SM 6.9|SM 6.8|SM 6.7|SM 6.6|SM 6.5|SM 6.0|SM 5.1|shader
 search.games.cpu-render|rev|bf157885|Uruchamiaj DirectX 11 na procesorze
 search.games.cpu-render.terms|rev|927301e2|renderowanie na CPU|renderowanie programowe|WARP|procesor|DirectX 11|ostateczność
 search.display.scaling|rev|22b1cb79|Skalowanie GPU
@@ -969,7 +969,7 @@ help.setting.fsr4|mt|cf7167d8|Pozwala grze, która zawiera FSR 4, korzystać z n
 help.setting.linalg-emu|mt|e90dd6bb|Włącza programową emulację algebry liniowej DirectX 12 Shader Model 6.10 na układach graficznych bez sprzętowych jednostek macierzowych. Zostaw wyłączone, jeśli aplikacja tego nie wymaga; układy ze sprzętowymi jednostkami macierzowymi nie potrzebują emulacji. Zmiana działa po ponownym uruchomieniu aplikacji.
 help.setting.vk-present|mt|31f80141|Sposób, w jaki gry Vulkan wyświetlają klatki, dla wszystkich gier naraz. Domyślny jest tryb Szybki (flip): karta graficzna kopiuje każdą klatkę, a gra na pełnym ekranie trafia prosto na ekran. Tryb Zgodny kopiuje każdą klatkę przez procesor. Jest wolniejszy, ale działa tam, gdzie Szybki (flip) nie działa. Jeśli gra Vulkan pokazuje czarny lub zamrożony obraz, wybierz Zgodny.
 help.setting.vk-memory|mt|50303e03|Co dostaje gra DirectX 11 lub DirectX 12, gdy pamięć wideo jest pełna, dla jednej gry lub dla wszystkich gier. Nie dotyczy gier Vulkan. „Użyj pamięci systemowej” utrzymuje grę w działaniu, ale wolniej. „Zgłoś brak pamięci” informuje grę, aby mogła obniżyć swoje ustawienia.
-help.setting.sm|rev|f3b2ff18|Najwyższy model shaderów, który sterownik zgłasza grze DirectX 12. Domyślny to 6.8. Niektóre gry nie działają z nowszym modelem shaderów; dla takiej gry wybierz 6.7 lub 6.6.
+help.setting.sm|mt|fd4602e4|Najwyższy model shaderów, który sterownik zgłasza grze DirectX 12. Domyślny jest najnowszy. Niższy wyłącza też funkcje, które potrzebują nowszego, na przykład ray tracing i mesh shadery poniżej 6.5. Użyj go dla gry, która nie działa z nowszym modelem, albo do porównań. Gra, która wymaga nowszego modelu niż wybrany, nie uruchomi się.
 help.setting.cpu-render|mt|7fc912cc|Uruchamia DirectX 11 tej gry na procesorze zamiast na układzie graficznym. To jest znacznie wolniejsze i daje tylko poziom funkcji Direct3D 10_0, więc większość gier wydanych po 2012 roku (na przykład Counter-Strike 2) się z tym nie uruchomi. To znane ograniczenie ścieżki procesora. Używaj tego tylko w ostateczności, dla starszej gry, która nie działa na układzie graficznym.
 gfx.choice.app|rev|e7f551b6|Decyduje aplikacja
 gfx.choice.inherit|rev|efd0e1d0|Jak dla wszystkich gier: {0}
@@ -978,6 +978,7 @@ gfx.choice.invalid|rev|5a02ac31|Zapisana wartość nieprawidłowa ({0})
 gfx.choice.invalid-type|rev|28ddf6e4|Zapisana wartość nieprawidłowa
 gfx.choice.other|rev|fe8e078f|Ustawione poza tą aplikacją
 gfx.choice.no-limit|rev|f7fcff0d|Bez limitu
+gfx.choice.newest|mt|d15efa17|Najnowszy
 gfx.choice.fps|rev|88471b01|{0} kl./s
 gfx.choice.always-off|rev|4afd2db4|Zawsze wyłączone
 gfx.choice.always-on|rev|044ba8a9|Zawsze włączone
@@ -1011,9 +1012,6 @@ gfx.unreadable|rev|ff488b79|Tych ustawień nie można teraz odczytać.
 gfx.section.vulkan|rev|81ede1da|Gry Vulkan
 games.section.d3d12|rev|3cf6f600|Zgodność DirectX 12
 games.section.graphics|rev|a874fca8|Grafika
-games.sm.68|rev|6f32da37|6.8 (domyślny)
-games.sm.67|rev|01a6025a|6.7
-games.sm.66|rev|66bc4f39|6.6
 plan.title.graphics-defaults|rev|c750f458|Ustawienia dla wszystkich gier
 plan.line.gfx-set|rev|71aab4a2|Wszystkie gry, {0}: {1}.
 plan.line.gfx-game-set|rev|c54706e6|{0}, {1}: {2}.

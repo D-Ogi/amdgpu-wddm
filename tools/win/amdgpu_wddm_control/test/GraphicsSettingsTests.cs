@@ -47,7 +47,7 @@ static partial class UnitTests
     // Every value of the contract: what is valid, how it reads and what it is called.
     static void GfxContract()
     {
-        Equal(9, GraphicsSettings.All.Length, "contract: nine settings offered");
+        Equal(10, GraphicsSettings.All.Length, "contract: ten settings offered");
         Equal(1, GraphicsSettings.AwaitingIcd.Length, "contract: one Vulkan setting waits for its ICD");
         Check(GraphicsSettings.AwaitingIcd.All(s => GraphicsSettings.Find(s.Name) == null && s.Root == GraphicsSettings.VulkanPath), "contract: a Vulkan setting that waits is not offered");
         var routeSetting = GraphicsSettings.Find("WsiRoute");
@@ -81,6 +81,7 @@ static partial class UnitTests
             Equal(n >= 1 && n <= 3, valid("MaxFrameLatency", n), "MaxFrameLatency " + n);
             foreach (var b in new[] { "PerformanceOverlay", "RenderOnCpu", "FsrUpgrade", "LinearAlgebraEmulation" }) Equal(n == 0 || n == 1, valid(b, n), b + " " + n);
         }
+        for (long n = 0; n <= 1000; n++) Equal(n == 0 || n == 501 || (n >= 600 && n <= 610), valid("ShaderModelLimit", n), "ShaderModelLimit " + n);
         Check(!valid("FrameRateLimit", 0xFFFFFFFFL) && !valid("FrameRateLimit", -1), "FrameRateLimit: 0xFFFFFFFF and -1 are not valid");
         var fps = GraphicsSettings.Find("FrameRateLimit");
         Equal("58", GraphicsSettings.Normalize(fps, "58"), "FrameRateLimit 58 is in the contract though not a preset");
@@ -110,6 +111,14 @@ static partial class UnitTests
             "Allowed: LinearAlgebraEmulation for all games and one game, under Graphics only");
         Check(SettingsSearch.Index.Any(e => e.Id == "graphics.linalg-emu" && e.Page == "graphics" && !e.ComingLater),
             "search: LinearAlgebraEmulation is searchable on the Graphics page");
+
+        // ShaderModelLimit: the newest one when absent, on the page of a game, under Graphics only.
+        var sm = GraphicsSettings.Find("ShaderModelLimit");
+        Check(!sm.GlobalOnly && sm.GameFirst && sm.SameAsAbsent == "0" && sm.DefaultMeans == "0" && Strings.T(sm.AbsentTextId) == "Newest", "contract: ShaderModelLimit is the newest one when absent, per game");
+        Equal("Highest shader model", sm.Title, "contract: ShaderModelLimit title");
+        Equal("Newest,6.9,6.8,6.7,6.6,6.5,6.0,5.1", string.Join(",", sm.Presets.Select(x => GraphicsSettings.Label(sm, x))), "labels: the shader models, the newest first");
+        Equal("6.10", GraphicsSettings.Label(sm, "610"), "label: 610 is 6.10 and not 6.1");
+        Check(GraphicsSettings.Allowed(W3G, "ShaderModelLimit") && !GraphicsSettings.Allowed(W3V, "ShaderModelLimit"), "Allowed: ShaderModelLimit under Graphics only");
 
         // The Vulkan strings: case does not matter, an empty string is absent, dxgi-composition is valid but not offered.
         var route = AnySetting("WsiRoute");
@@ -499,49 +508,62 @@ static partial class UnitTests
         Check(Recovery.Actions.Contains("graphics-defaults"), "the action list has graphics-defaults");
     }
 
-    // The shader model choice: one of three, stored as two switches of the game's list.
+    // The shader model limit of one game: its list, and the two switches in which earlier releases stored it.
     static void GfxShaderModel()
     {
-        Equal("6.8", ShaderModelCeiling.State(null), "sm: nothing stored is 6.8");
-        Equal("6.8", ShaderModelCeiling.State("raytracing-tier-off"), "sm: other switches are 6.8");
-        Equal("6.7", ShaderModelCeiling.State("shader-model-68-off"), "sm: 68-off is 6.7");
-        Equal("6.6", ShaderModelCeiling.State("shader-model-67-off"), "sm: 67-off is 6.6");
-        Equal("6.6", ShaderModelCeiling.State("shader-model-68-off,shader-model-67-off"), "sm: 67-off wins over 68-off");
-        foreach (var start in new[] { null, "raytracing-tier-off", "shader-model-68-off", "shader-model-67-off,raytracing-tier-off", "shader-model-68-off,shader-model-67-off" })
-            foreach (var c in ShaderModelCeiling.Choices)
-            {
-                var names = GameGroups.NamesOf(start);
-                ShaderModelCeiling.Apply(names, c);
-                Equal(c, ShaderModelCeiling.State(string.Join(",", names)), "sm: " + (start ?? "nothing") + " to " + c);
-                Equal(start != null && start.Contains("raytracing-tier-off"), names.Contains("raytracing-tier-off"), "sm: other switches stay (" + (start ?? "nothing") + " to " + c + ")");
-                Check(names.Count(n => n.StartsWith("shader-model-", StringComparison.Ordinal)) == (c == "6.8" ? 0 : 1), "sm: one switch at most");
-            }
-        Throws<ArgumentException>(() => ShaderModelCeiling.Apply(new List<string>(), "6.5"), "sm: 6.5 is not a choice");
-        Equal(ValueOrigin.DriverDefault, ShaderModelCeiling.Origin(null, null), "sm origin: nothing stored");
-        Equal(ValueOrigin.ThisGame, ShaderModelCeiling.Origin("shader-model-68-off", null), "sm origin: this game");
-        Equal(ValueOrigin.Recommended, ShaderModelCeiling.Origin("shader-model-68-off", "shader-model-68-off"), "sm origin: recommended");
-        Equal(ValueOrigin.DriverDefault, ShaderModelCeiling.Origin("raytracing-tier-off", "raytracing-tier-off"), "sm origin: 6.8 is the default");
-        foreach (var lang in Strings.Languages)
-            foreach (var c in ShaderModelCeiling.Choices)
-            {
-                Strings.Language = lang;
-                Check(!ShaderModelCeiling.Label(c).StartsWith("[", StringComparison.Ordinal), "sm label " + lang + " " + c);
-            }
-        Strings.Language = "en";
-        Equal("6.8 (default)", ShaderModelCeiling.Label("6.8"), "sm label: 6.8 is the default");
+        const string old67 = "shader-model-67-off", old68 = "shader-model-68-off", other = "raytracing-tier-off";
+        var sm = GraphicsSettings.Find("ShaderModelLimit");
+        Func<List<GfxItem>, string> texts = list => string.Join(",", list.Select(i => i.Text));
 
-        // GameGroups.Plan with the choice: the stored list, the groups' changes and the shader model together.
-        var w = GameGroups.Plan("witcher3.exe", "raytracing-tier-off", new Dictionary<string, bool>(), "6.6");
-        Check(w.Kind == ProfileWriteKind.Set && Profiles.Parse(w.Value).Known.Contains("shader-model-67-off") && w.Value.Contains("raytracing-tier-off"), "GameGroups.Plan: 6.6 added to the list: " + w.Value);
-        w = GameGroups.Plan("witcher3.exe", "shader-model-68-off", new Dictionary<string, bool>(), "6.8");
-        Equal(ProfileWriteKind.Delete, w.Kind, "GameGroups.Plan: back to 6.8 removes the last switch");
-        w = GameGroups.Plan("witcher3.exe", "shader-model-68-off", new Dictionary<string, bool>(), "6.7");
-        Equal(ProfileWriteKind.None, w.Kind, "GameGroups.Plan: the stored choice is no change");
-        w = GameGroups.Plan("witcher3.exe", "shader-model-68-off", new Dictionary<string, bool>(), null);
-        Equal(ProfileWriteKind.None, w.Kind, "GameGroups.Plan: no choice keeps the switch");
-        Check(Profiles.IsValidValue("shader-model-68-off,shader-model-67-off"), "the shader model switches are in the catalog");
-        var d = PlainPlan.Describe(Recovery.Plan("game-profile", WithDefaults(), more: new Recovery.PlanArgs { Image = "game.exe", Value = "deferred-replay-off,shader-model-68-off" }));
-        Check(d.Changes.Any(c => c.Contains(Strings.T("plan.game.sm", "6.7"))), "dialog: the shader model is named: " + string.Join(" | ", d.Changes));
+        // The list. "Same as all games" is there only when a value for all games is stored.
+        var none = new List<GfxKey>();
+        var view = GraphicsSettings.View(sm, none, "witcher3.exe");
+        var items = GraphicsSettings.Items(view);
+        Equal("Newest,6.9,6.8,6.7,6.6,6.5,6.0,5.1", texts(items), "sm items: a game with nothing stored");
+        Check(items[0].Absent && GraphicsSettings.Selected(items, view.Here, false, null) == 0, "sm items: the newest one stores nothing and is selected");
+        var all = new List<GfxKey> { GKey(GraphicsSettings.GraphicsPath, 0, "ShaderModelLimit", 605) };
+        view = GraphicsSettings.View(sm, all, "witcher3.exe");
+        Equal("Same as all games: 6.5,Newest,6.9,6.8,6.7,6.6,6.5,6.0,5.1", texts(GraphicsSettings.Items(view)), "sm items: a stored limit for all games, and a game can go back to the newest");
+        // A stored value that the list does not have goes to its place, from the newest down.
+        foreach (var c in new[] { new[] { "610", "Newest,6.10,6.9,6.8,6.7,6.6,6.5,6.0,5.1" }, new[] { "604", "Newest,6.9,6.8,6.7,6.6,6.5,6.4,6.0,5.1" } })
+        {
+            view = GraphicsSettings.View(sm, new List<GfxKey> { GKey(W3G, 0, "ShaderModelLimit", int.Parse(c[0])) }, "witcher3.exe");
+            items = GraphicsSettings.Items(view);
+            Equal(c[1], texts(items), "sm items: a stored " + c[0]);
+            Equal(c[0], items[GraphicsSettings.Selected(items, view.Here, false, null)].Value, "sm items: the stored " + c[0] + " is selected");
+        }
+        // The other setting of the Games page has no "Same as all games" either while nothing is stored for all games.
+        Equal("Off,On", texts(GraphicsSettings.Items(GraphicsSettings.View(GraphicsSettings.Find("RenderOnCpu"), none, "witcher3.exe"))), "items: RenderOnCpu of a game");
+
+        // The switches of earlier releases show as the game's value. The first one wins, as in the driver.
+        foreach (var c in new[] { new string[] { null, null }, new[] { other, null }, new[] { old68, "607" }, new[] { old67, "606" }, new[] { old68 + "," + old67, "606" }, new[] { other + "," + old68, "607" } })
+            Equal(c[1], OldShaderModel.Limit(sm, c[0]), "old names: " + (c[0] ?? "nothing"));
+        Equal(null, OldShaderModel.Limit(GraphicsSettings.Find("VSync"), old67), "old names: no other setting has them");
+        view = GraphicsSettings.View(sm, all, "witcher3.exe", "607");
+        Check(view.Source == "game" && view.Effective == "607", "old names: they win over a value for all games");
+        items = GraphicsSettings.Items(view);
+        int at = GraphicsSettings.Selected(items, view.Here, false, null);
+        Equal("6.7", items[at].Text, "old names: the list has the value selected");
+        var edits = new Dictionary<string, string>();
+        GraphicsSettings.Choose(edits, sm, view.Here, items[at]);
+        Check(edits.Count == 0 && !OldShaderModel.Edited(edits), "old names: the shown value is no change");
+        GraphicsSettings.Choose(edits, sm, view.Here, items[0]);
+        Check(edits.ContainsKey("ShaderModelLimit") && edits["ShaderModelLimit"] == null && OldShaderModel.Edited(edits), "old names: back to the driver's own is a change");
+        view = GraphicsSettings.View(sm, new List<GfxKey> { GKey(W3G, 0, "ShaderModelLimit", 0) }, "witcher3.exe", "606");
+        Check(view.Source == "game" && view.Effective == "0", "old names: the game's own value wins over them");
+        var report = GraphicsSettings.Report(new List<GfxKey> { GKey(W3G, 0, "VSync", 1) }, new Dictionary<string, string> { { "witcher3.exe", old67 } });
+        Check(report.Contains("  ShaderModelLimit = 606 (game)"), "report: the value of an old name: " + report);
+
+        // An edit removes both switches and keeps the others; without an edit they stay.
+        var noChanges = new Dictionary<string, bool>();
+        var w = GameGroups.Plan("witcher3.exe", other + "," + old68 + "," + old67, noChanges, true);
+        Check(w.Kind == ProfileWriteKind.Set && w.Value == other, "GameGroups.Plan: an edit removes the old names: " + w.Value);
+        Equal(ProfileWriteKind.Delete, GameGroups.Plan("witcher3.exe", old68, noChanges, true).Kind, "GameGroups.Plan: a list with nothing left is removed");
+        Equal(ProfileWriteKind.None, GameGroups.Plan("witcher3.exe", other, noChanges, true).Kind, "GameGroups.Plan: no old name, no change of the list");
+        Equal(ProfileWriteKind.None, GameGroups.Plan("witcher3.exe", old68, noChanges).Kind, "GameGroups.Plan: no edit keeps the old name");
+
+        var d = PlainPlan.Describe(Recovery.Plan("game-profile", WithDefaults(), more: new Recovery.PlanArgs { Image = "game.exe", Value = "deferred-replay-off," + old68 }));
+        Check(d.Changes.Any(c => c.Contains(Strings.T("plan.game.sm", "6.7"))), "dialog: a kept old name is told as its value: " + string.Join(" | ", d.Changes));
         Check(!d.Changes.Any(c => PlainWords.Findings(new[] { c }).Any()), "dialog: no switch names");
     }
 

@@ -957,7 +957,7 @@ search.graphics.vk-present.terms|mt|f2d57cd4|Vulkan|表示|黒い画面|画面�
 search.graphics.vk-memory|mt-safe|542ed595|ビデオ メモリが一杯のとき
 search.graphics.vk-memory.terms|mt|f744c892|VRAM|ビデオ メモリ|メモリ不足|システム メモリ|DirectX 11|DirectX 12
 search.games.sm|mt-safe|0dbc5bc7|最高シェーダー モデル
-search.games.sm.terms|mt|ab586346|シェーダー モデル|shader model|SM 6.8|SM 6.7|SM 6.6|シェーダー
+search.games.sm.terms|mt|9821f565|シェーダー モデル|shader model|SM 6.9|SM 6.8|SM 6.7|SM 6.6|SM 6.5|SM 6.0|SM 5.1|シェーダー
 search.games.cpu-render|mt-safe|bf157885|DirectX 11 をプロセッサーで実行
 search.games.cpu-render.terms|mt|927301e2|CPU レンダリング|ソフトウェア レンダリング|WARP|プロセッサー|DirectX 11|最後の手段
 search.display.scaling|mt-safe|22b1cb79|GPU スケーリング
@@ -967,7 +967,7 @@ help.setting.fsr4|mt|cf7167d8|FSR 4 を含むゲームが FSR 4 を使えるよ�
 help.setting.linalg-emu|mt|e90dd6bb|ネイティブ行列ハードウェアのないグラフィックス チップで、DirectX 12 Shader Model 6.10 の線形代数ソフトウェア エミュレーションを有効にします。アプリが必要とする場合以外はオフにしてください。ネイティブ行列ハードウェアのあるグラフィックス チップではエミュレーションは不要です。アプリの再起動後に反映されます。
 help.setting.vk-present|mt|31f80141|Vulkan ゲームがフレームを表示する方法です。すべてのゲームに適用されます。既定は高速 (フリップ) です。グラフィックスカードが各フレームをコピーし、全画面のゲームはそのまま画面に表示されます。互換は各フレームをプロセッサーでコピーします。遅くなりますが、高速 (フリップ) が動かない場合でも動作します。Vulkan ゲームの画面が黒い、または止まったままのときは、互換を選んでください。
 help.setting.vk-memory|mt|50303e03|ビデオ メモリが一杯になったときに DirectX 11 または DirectX 12 のゲームに返す内容です。ゲームごと、またはすべてのゲームに設定できます。Vulkan ゲームには適用されません。「システムメモリを使う」ではゲームは動作を続けますが遅くなります。「メモリ不足を報告する」ではゲームに知らせ、ゲームが設定を下げられるようにします。
-help.setting.sm|mt|f3b2ff18|ドライバーが DirectX 12 ゲームに報告する最高のシェーダー モデルです。既定は 6.8 です。新しいシェーダー モデルで動作しないゲームがあります。そのようなゲームでは 6.7 または 6.6 を選んでください。
+help.setting.sm|mt|fd4602e4|ドライバーが DirectX 12 ゲームに報告する最高のシェーダー モデルです。既定は最新のものです。低いものを選ぶと、それ以上を必要とする機能もオフになります。たとえば 6.5 未満ではレイ トレーシングとメッシュ シェーダーが使えません。新しいシェーダー モデルで動作しないゲーム、または比較のために使ってください。選んだものより新しいモデルを必要とするゲームは起動しません。
 help.setting.cpu-render|mt|7fc912cc|このゲームの DirectX 11 を、グラフィックス チップではなくプロセッサーで実行します。大幅に遅く、Direct3D 機能レベル 10_0 しか使えないため、2012 年以降に発売されたほとんどのゲーム (Counter-Strike 2 など) はこの設定では起動しません。これはプロセッサー経路の既知の制限です。グラフィックス チップで動作しない古いゲームの最後の手段としてだけ使ってください。
 gfx.choice.app|mt-safe|e7f551b6|アプリケーションに任せる
 gfx.choice.inherit|mt-safe|efd0e1d0|すべてのゲームと同じ: {0}
@@ -976,6 +976,7 @@ gfx.choice.invalid|mt-safe|5a02ac31|保存された値が無効 ({0})
 gfx.choice.invalid-type|mt-safe|28ddf6e4|保存された値が無効
 gfx.choice.other|mt-safe|fe8e078f|このアプリの外で設定
 gfx.choice.no-limit|mt-safe|f7fcff0d|制限なし
+gfx.choice.newest|mt|d15efa17|最新
 gfx.choice.fps|mt-safe|88471b01|{0} fps
 gfx.choice.always-off|mt-safe|4afd2db4|常にオフ
 gfx.choice.always-on|mt-safe|044ba8a9|常にオン
@@ -1009,9 +1010,6 @@ gfx.unreadable|mt|ff488b79|現在これらの設定を読み取れません。
 gfx.section.vulkan|mt-safe|81ede1da|Vulkan ゲーム
 games.section.d3d12|mt-safe|3cf6f600|DirectX 12 互換性
 games.section.graphics|mt-safe|a874fca8|グラフィックス
-games.sm.68|mt-safe|6f32da37|6.8 (既定)
-games.sm.67|mt-safe|01a6025a|6.7
-games.sm.66|mt-safe|66bc4f39|6.6
 plan.title.graphics-defaults|mt-safe|c750f458|すべてのゲームの設定
 plan.line.gfx-set|mt-safe|71aab4a2|すべてのゲーム、{0}: {1}。
 plan.line.gfx-game-set|mt-safe|c54706e6|{0}、{1}: {2}。

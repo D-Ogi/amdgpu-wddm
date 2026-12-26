@@ -975,7 +975,7 @@ search.graphics.vk-present.terms|src|-|Vulkan|present|presentation|black screen|
 search.graphics.vk-memory|src|-|When video memory is full
 search.graphics.vk-memory.terms|src|-|VRAM|video memory|out of memory|memory full|system memory|DirectX 11|DirectX 12
 search.games.sm|src|-|Highest shader model
-search.games.sm.terms|src|-|shader model|SM 6.8|SM 6.7|SM 6.6|shader|DirectX 12
+search.games.sm.terms|src|-|shader model|SM 6.9|SM 6.8|SM 6.7|SM 6.6|SM 6.5|SM 6.0|SM 5.1|shader|DirectX 12
 search.games.cpu-render|src|-|Run DirectX 11 on the processor
 search.games.cpu-render.terms|src|-|CPU rendering|software rendering|WARP|processor|DirectX 11|fallback|last resort
 search.display.scaling|src|-|GPU scaling
@@ -985,7 +985,7 @@ help.setting.fsr4|src|-|Lets a game that includes FSR 4 use it. Only games that 
 help.setting.linalg-emu|src|-|Enables software emulation for DirectX 12 Shader Model 6.10 linear algebra on graphics chips without native matrix hardware. Leave off unless an application needs it; graphics chips with native matrix hardware do not need emulation. Takes effect when the application restarts.
 help.setting.vk-present|src|-|How Vulkan games show their frames, for all games at once. Fast (flip) is the default: the graphics card copies each frame, and a game in full screen goes straight to the screen. Compatible copies each frame through the processor. It is slower, but it works where Fast (flip) does not. If a Vulkan game shows a black or frozen picture, choose Compatible.
 help.setting.vk-memory|src|-|What a DirectX 11 or DirectX 12 game gets when the video memory is full, for one game or for all games. It does not apply to Vulkan games. "Use system memory" keeps the game running, but slower. "Report out of memory" tells the game, so that it can lower its settings.
-help.setting.sm|src|-|The highest shader model the driver reports to a DirectX 12 game. 6.8 is the default. Some games fail with a newer shader model; for such a game, choose 6.7 or 6.6.
+help.setting.sm|src|-|The highest shader model the driver reports to a DirectX 12 game. The default is the newest one. A lower one also turns off the features that need more, for example ray tracing and mesh shaders below 6.5. Use it for a game that fails with a newer shader model, or to compare. A game that needs a newer one than you choose does not start.
 help.setting.cpu-render|src|-|Runs this game's DirectX 11 on the processor instead of the graphics chip. This is much slower and gives only Direct3D feature level 10_0, so most games made after 2012 (for example Counter-Strike 2) do not start with it. This is a known limit of the processor path. Use it only as a last resort for an older game that fails on the graphics chip.
 gfx.choice.app|src|-|Application decides
 gfx.choice.inherit|src|-|Same as all games: {0}
@@ -994,6 +994,7 @@ gfx.choice.invalid|src|-|Stored value not valid ({0})
 gfx.choice.invalid-type|src|-|Stored value not valid
 gfx.choice.other|src|-|Set outside this app
 gfx.choice.no-limit|src|-|No limit
+gfx.choice.newest|src|-|Newest
 gfx.choice.fps|src|-|{0} fps
 gfx.choice.always-off|src|-|Always off
 gfx.choice.always-on|src|-|Always on
@@ -1027,9 +1028,6 @@ gfx.unreadable|src|-|These settings cannot be read now.
 gfx.section.vulkan|src|-|Vulkan games
 games.section.d3d12|src|-|DirectX 12 compatibility
 games.section.graphics|src|-|Graphics
-games.sm.68|src|-|6.8 (default)
-games.sm.67|src|-|6.7
-games.sm.66|src|-|6.6
 plan.title.graphics-defaults|src|-|Settings for all games
 plan.line.gfx-set|src|-|All games, {0}: {1}.
 plan.line.gfx-game-set|src|-|{0}, {1}: {2}.

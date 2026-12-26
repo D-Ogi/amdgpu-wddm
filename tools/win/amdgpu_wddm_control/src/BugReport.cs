@@ -299,12 +299,13 @@ namespace AmdgpuWddmControl
                 catch (Exception e) { w.AppendLine("unreadable: " + e.Message); }
             }
             w.AppendLine("[HKLM\\" + Profiles.RegistryPath + "]");
-            try { foreach (var kv in SettingsStore.ReadProfiles()) w.AppendLine(kv.Key + " Experiment = " + kv.Value); }
+            IDictionary<string, string> profiles = null;
+            try { profiles = SettingsStore.ReadProfiles(); foreach (var kv in profiles) w.AppendLine(kv.Key + " Experiment = " + kv.Value); }
             catch (Exception e) { w.AppendLine("unreadable: " + e.Message); }
             // The graphics and Vulkan settings for games: every stored value as it is, then the value in force for all
             // games and for each game with its own key, and where it comes from (GraphicsSettings.Report).
             w.AppendLine();
-            try { w.Append(GraphicsSettings.Report(SettingsStore.ReadGfxKeys())); }
+            try { w.Append(GraphicsSettings.Report(SettingsStore.ReadGfxKeys(), profiles)); }
             catch (Exception e) { w.AppendLine("graphics settings unreadable: " + e.Message); }
             w.AppendLine();
             w.AppendLine(AudioInterrupt());

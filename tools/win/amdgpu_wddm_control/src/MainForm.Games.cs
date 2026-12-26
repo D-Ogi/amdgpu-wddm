@@ -48,9 +48,9 @@ namespace AmdgpuWddmControl
             public Dictionary<string, string> Gfx;      // null: the graphics settings do not change
         }
 
-        bool GameEdited(string image) { return _gameEdits.ContainsKey(image) || _smEdits.ContainsKey(image) || _gfxGameEdits.ContainsKey(image); }
+        bool GameEdited(string image) { return _gameEdits.ContainsKey(image) || _gfxGameEdits.ContainsKey(image); }
 
-        bool AnyGameEdits { get { return _gameEdits.Count > 0 || _smEdits.Count > 0 || _gfxGameEdits.Count > 0; } }
+        bool AnyGameEdits { get { return _gameEdits.Count > 0 || _gfxGameEdits.Count > 0; } }
 
         // One entry per file name: profiles are per file name (B3), so two folders with the same exe share one entry.
         List<GameEntry> GameList()
@@ -73,7 +73,7 @@ namespace AmdgpuWddmControl
             if (_snap.GfxKeys != null)
                 foreach (var image in GraphicsSettings.Games(_snap.GfxKeys)) if (GraphicsSettings.HasOwn(_snap.GfxKeys, image)) get(image).OwnGfx = true;
             foreach (var a in _addedGames) get(a);
-            foreach (var g in _gameEdits.Keys.Concat(_smEdits.Keys).Concat(_gfxGameEdits.Keys)) get(g);
+            foreach (var g in _gameEdits.Keys.Concat(_gfxGameEdits.Keys)) get(g);
             // BD-140: a web browser, a part of Windows or a game store's client is not offered as a game, unless the
             // person asked to see it (ShownGames) or added it by hand. Only the recorded path decides (LaunchKinds).
             var hidden = _prefs.HiddenGames;
@@ -106,17 +106,17 @@ namespace AmdgpuWddmControl
         List<GamePending> GamePendings()
         {
             var list = new List<GamePending>();
-            var images = new HashSet<string>(_gameEdits.Keys.Concat(_smEdits.Keys).Concat(_gfxGameEdits.Keys), StringComparer.OrdinalIgnoreCase);
+            var images = new HashSet<string>(_gameEdits.Keys.Concat(_gfxGameEdits.Keys), StringComparer.OrdinalIgnoreCase);
             foreach (var image in images.OrderBy(i => i, StringComparer.OrdinalIgnoreCase))
             {
                 var g = new GamePending { Image = image };
                 Dictionary<string, bool> changes;
                 _gameEdits.TryGetValue(image, out changes);
-                string sm;
-                _smEdits.TryGetValue(image, out sm);
+                Dictionary<string, string> gfx;
+                _gfxGameEdits.TryGetValue(image, out gfx);
                 try
                 {
-                    var w = GameGroups.Plan(image, StoredOf(image), changes ?? new Dictionary<string, bool>(), sm);
+                    var w = GameGroups.Plan(image, StoredOf(image), changes ?? new Dictionary<string, bool>(), OldShaderModel.Edited(gfx));
                     if (w.Kind != ProfileWriteKind.None) g.Profile = w;
                 }
                 catch (ArgumentException) { }
@@ -135,7 +135,7 @@ namespace AmdgpuWddmControl
                 if (g.Profile != null) more.Value = g.Profile.Kind == ProfileWriteKind.Set ? g.Profile.Value : "";
                 if (g.Gfx != null) more.Gfx = GraphicsSettings.FormatEdits(g.Gfx);
                 bool ok = RunActionAndWait("game-profile", more);
-                if (ok) { _gameEdits.Remove(g.Image); _smEdits.Remove(g.Image); _gfxGameEdits.Remove(g.Image); }
+                if (ok) { _gameEdits.Remove(g.Image); _gfxGameEdits.Remove(g.Image); }
                 else { all = false; break; }
             }
             ShowPage(_page, null, false);
@@ -157,8 +157,6 @@ namespace AmdgpuWddmControl
             string rec = recommended ? RecommendedOf(image) : null;
             foreach (var g in GameGroups.All.Where(x => !x.SupportOnly || _prefs.ShowSupportOptions))
                 EditGroup(image, g, rec != null && GameGroups.State(g, rec) != GroupState.Off);
-            var sm = rec != null ? ShaderModelCeiling.State(rec) : ShaderModelCeiling.Default;
-            if (sm == ShaderModelCeiling.State(StoredOf(image))) _smEdits.Remove(image); else _smEdits[image] = sm;
             if (!recommended) ResetGameGfx(image);
             ShowPage(_page, null, false);
         }
@@ -258,7 +256,6 @@ namespace AmdgpuWddmControl
                 if (other.Count > 0) c.Add(Ui.Dim(Strings.T("games.other-kept", string.Join(", ", other)), c.Inner));
             }
             else if (GameGroups.Hidden(nowValue).Count > 0) c.Add(Ui.Dim(Strings.T("games.hidden-kept"), c.Inner));
-            AddShaderModel(c, game);
             AddGameGfx(c, game);
             c.Add(Ui.Dim(Strings.T("games.when", game.Image), c.Inner));
 

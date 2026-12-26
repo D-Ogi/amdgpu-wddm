@@ -16,6 +16,9 @@
 //                         stay off whatever the value (the KMD's list)
 //     LinearAlgebraEmulation  0 (the default): off; 1 enables SM 6.10 linear algebra software emulation on GPUs without
 //                         native cooperative matrix hardware (takes effect on app restart)
+//     ShaderModelLimit    the highest shader model that DirectX 12 reports to the game: 100 * major + minor (605 is 6.5),
+//                         501 or 600-610; 0 is the newest one. Offered for one game only, because a forgotten limit for
+//                         all games takes features from every new game.
 //   HKLM\SOFTWARE\amdgpu-wddm\Vulkan                           REG_SZ values for all games
 //   HKLM\SOFTWARE\amdgpu-wddm\Vulkan\Applications\<image>      REG_SZ values for one game (MemoryOverflow only)
 //     WsiRoute            for all games only: the system Vulkan ICD reads no WsiRoute of a game's key
@@ -135,6 +138,10 @@ namespace AmdgpuWddmControl
             // Off when absent: opt-in software emulation for DirectX 12 SM 6.10 linear algebra on graphics chips without
             // native matrix hardware. Chips with native hardware ignore this switch.
             new GfxSetting { Name = "LinearAlgebraEmulation", Id = "linalg-emu", Root = GraphicsPath, SameAsAbsent = "0", AbsentTextId = "gfx.choice.off", Presets = new[] { "1", "0" }, Valid = Bool, DefaultMeans = "0" },
+            // The features whose programs need a newer model go with it, for example ray tracing below 6.5
+            // (docs/design/per-app-graphics-settings.md).
+            new GfxSetting { Name = "ShaderModelLimit", Id = "sm", Root = GraphicsPath, GameFirst = true, SameAsAbsent = "0", AbsentTextId = "gfx.choice.newest",
+                Presets = new[] { "0", "609", "608", "607", "606", "605", "600", "501" }, Valid = n => n == 0 || n == 501 || (n >= 600 && n <= 610), DefaultMeans = "0" },
             // How Vulkan games present, for all games at once. The system Vulkan ICD (64-bit, and 32-bit from tester.31)
             // presents through DXGI when the value is absent (BD-197: the decision, back once the
             // route presented on the lab), so "Fast (flip)" is the absent value and "Compatible" (gdi) the rollback a
@@ -234,12 +241,14 @@ namespace AmdgpuWddmControl
         }
 
         // Precedence: a game's own value (valid or not: the readers take the first source that names a value) wins,
-        // then the value for all games, then the driver's default.
-        public static GfxView View(GfxSetting s, IList<GfxKey> keys, string image)
+        // then the value for all games, then the driver's default. earlier: a value that an earlier release stored for this
+        // game in another place (OldShaderModel); the game's own value wins over it.
+        public static GfxView View(GfxSetting s, IList<GfxKey> keys, string image, string earlier = null)
         {
             var v = new GfxView { Setting = s, Image = image };
             v.Global = Read(s, Value(keys, s.Root, s.Name));
             v.Game = image == null || s.GlobalOnly ? new GfxRead { State = GfxState.Absent } : Read(s, Value(keys, AppPath(s.Root, image), s.Name));
+            if (v.Game.State == GfxState.Absent && earlier != null) v.Game = new GfxRead { State = GfxState.Valid, Value = earlier };
             if (v.Game.State == GfxState.Valid || v.Game.State == GfxState.Other) { v.Source = "game"; v.Effective = v.Game.Value; }
             else if (v.Game.State == GfxState.Invalid) { v.Source = "game-invalid"; v.Effective = s.InvalidMeans; }
             else if (v.Global.State == GfxState.Valid || v.Global.State == GfxState.Other) { v.Source = "global"; v.Effective = v.Global.Value; }
@@ -261,6 +270,7 @@ namespace AmdgpuWddmControl
                 case "MaxFrameLatency": return value == "1" ? Strings.T("gfx.choice.latency-1") : Strings.T("gfx.choice.latency", value);
                 case "WsiRoute": return Strings.T(value == "gdi" ? "gfx.choice.compat" : "gfx.choice.flip");
                 case "MemoryOverflow": return Strings.T(value == "strict" ? "gfx.choice.oom" : "gfx.choice.sysmem");
+                case "ShaderModelLimit": { int n = int.Parse(value, CultureInfo.InvariantCulture); return n == 0 ? Strings.T("gfx.choice.newest") : n / 100 + "." + n % 100; }
                 default: return Strings.T(value == "1" ? "gfx.choice.on" : "gfx.choice.off");
             }
         }
@@ -309,13 +319,19 @@ namespace AmdgpuWddmControl
         {
             var s = v.Setting;
             var here = v.Here;
-            var items = new List<GfxItem> { new GfxItem { Absent = true, Text = v.Image == null ? AbsentText(s) : Strings.T("gfx.choice.inherit", GlobalText(v)) } };
-            var values = s.Presets.Where(x => v.Image != null || x != s.SameAsAbsent || (here.State == GfxState.Valid && here.Value == x)).ToList();
+            // "Same as all games" is an entry only where a value for all games can be: a GameFirst setting has none until
+            // one is stored, and its absent value is the driver's default.
+            bool inherits = v.Image != null && !(s.GameFirst && v.Global.State == GfxState.Absent);
+            var items = new List<GfxItem> { new GfxItem { Absent = true, Text = inherits ? Strings.T("gfx.choice.inherit", GlobalText(v)) : AbsentText(s) } };
+            var values = s.Presets.Where(x => inherits || x != s.SameAsAbsent || (here.State == GfxState.Valid && here.Value == x)).ToList();
             if (here.State == GfxState.Valid && !values.Contains(here.Value))
             {
-                // A valid value the presets do not have (58 fps): in its numeric place.
+                // A valid value the presets do not have (58 fps, shader model 6.4): in its numeric place. The presets go
+                // up, or down for the shader models, and 0 is first in both.
                 long n = long.Parse(here.Value, CultureInfo.InvariantCulture);
-                int at = values.FindIndex(x => !s.Text && long.Parse(x, CultureInfo.InvariantCulture) > n);
+                var numbers = values.Select(x => long.Parse(x, CultureInfo.InvariantCulture)).ToList();
+                bool down = numbers[numbers.Count - 1] < numbers[numbers.Count - 2];
+                int at = numbers.FindIndex(x => x != 0 && (down ? x < n : x > n));
                 values.Insert(at < 0 ? values.Count : at, here.Value);
             }
             foreach (var x in values) items.Add(new GfxItem { Value = x, Text = Label(s, x) });
@@ -498,7 +514,8 @@ namespace AmdgpuWddmControl
 
         // ---- the support report ------------------------------------------------------------------------------------
 
-        public static string Report(IList<GfxKey> keys)
+        // profiles: the stored D3D12 switches per game, for the values that OldShaderModel reads.
+        public static string Report(IList<GfxKey> keys, IDictionary<string, string> profiles = null)
         {
             var w = new StringBuilder();
             if (keys == null) { w.AppendLine("graphics settings: unreadable"); return w.ToString(); }
@@ -515,7 +532,7 @@ namespace AmdgpuWddmControl
             foreach (var image in Games(keys))
             {
                 w.AppendLine("effective, " + image + ":");
-                foreach (var s in All.Where(x => !x.GlobalOnly)) w.AppendLine("  " + s.Name + " = " + EffectiveLine(View(s, keys, image)));
+                foreach (var s in All.Where(x => !x.GlobalOnly)) w.AppendLine("  " + s.Name + " = " + EffectiveLine(View(s, keys, image, OldShaderModel.Limit(s, profiles, image))));
             }
             return w.ToString();
         }

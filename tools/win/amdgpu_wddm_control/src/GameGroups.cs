@@ -88,15 +88,14 @@ namespace AmdgpuWddmControl
         }
 
         // The write of an edit, or None when it changes nothing (the settings rule: no names = remove the key).
-        // shaderModel: the chosen ceiling ("6.8", "6.7", "6.6"), null when the person did not change it.
-        public static ProfileWrite Plan(string image, string stored, IDictionary<string, bool> changes, string shaderModel = null)
+        // shaderModelEdited: the person changed the game's shader model limit, so the old switches for it go
+        // (OldShaderModel).
+        public static ProfileWrite Plan(string image, string stored, IDictionary<string, bool> changes, bool shaderModelEdited = false)
         {
             var names = Apply(stored, changes);
-            if (shaderModel != null) ShaderModelCeiling.Apply(names, shaderModel);
+            if (shaderModelEdited) names.RemoveAll(OldShaderModel.Names.Contains);
             return Profiles.PlanWrite(image, stored, names);
         }
-
-        internal static List<string> NamesOf(string value) { return Names(value); }
 
         // The names that only the support view shows: the diagnostic group and names outside the catalog.
         public static List<string> Hidden(string stored)
@@ -106,38 +105,30 @@ namespace AmdgpuWddmControl
         }
     }
 
-    // The highest shader model the adapter reports to one game (driver/umd/d3d12/adapter-caps.cpp of branch
-    // m15/shader-model-68): 6.8 by default, 6.7 with shader-model-68-off, 6.6 with shader-model-67-off, which wins
-    // when both are named. One choice of three, for a game that fails with a newer shader model.
-    public static class ShaderModelCeiling
+    // The two switches with which earlier releases stored the highest shader model of a game. The setting ShaderModelLimit
+    // (GraphicsSettings.cs) has replaced them, and the driver still obeys them for a game without a value of its own. The
+    // window shows a stored switch as the game's value of that setting. It removes both when the person chooses another
+    // value, and it writes neither.
+    public static class OldShaderModel
     {
-        public const string Off68 = "shader-model-68-off", Off67 = "shader-model-67-off", Default = "6.8";
-        public static readonly string[] Choices = { "6.8", "6.7", "6.6" };
+        const string Setting = "ShaderModelLimit";
+        public static readonly string[] Names = { "shader-model-67-off", "shader-model-68-off" };
 
-        public static string State(string value)
+        // The value of the setting that a game's stored switches mean; null for none, and for every other setting. The
+        // first switch wins over the second one, as in the driver (driver/umd/d3d12/shader-model-limit.h).
+        public static string Limit(GfxSetting s, string stored)
         {
-            var names = GameGroups.NamesOf(value);
-            return names.Contains(Off67) ? "6.6" : names.Contains(Off68) ? "6.7" : Default;
+            if (s.Name != Setting) return null;
+            var names = Profiles.Parse(stored).Known;
+            return names.Contains(Names[0]) ? "606" : names.Contains(Names[1]) ? "607" : null;
         }
 
-        // The names with the choice applied: both switches removed, then the one the choice needs added. Every other
-        // name stays as it is.
-        public static void Apply(List<string> names, string choice)
+        public static string Limit(GfxSetting s, IDictionary<string, string> profiles, string image)
         {
-            if (!Choices.Contains(choice)) throw new ArgumentException("not a shader model choice: " + choice);
-            names.RemoveAll(n => n == Off68 || n == Off67);
-            if (choice == "6.7") names.Add(Off68);
-            else if (choice == "6.6") names.Add(Off67);
+            string stored;
+            return profiles != null && profiles.TryGetValue(image, out stored) ? Limit(s, stored) : null;
         }
 
-        public static ValueOrigin Origin(string stored, string recommended)
-        {
-            if (stored == null) return ValueOrigin.DriverDefault;
-            var now = State(stored);
-            if (recommended != null && State(recommended) != Default && now == State(recommended)) return ValueOrigin.Recommended;
-            return now == Default ? ValueOrigin.DriverDefault : ValueOrigin.ThisGame;
-        }
-
-        public static string Label(string choice) { return Strings.T("games.sm." + choice.Replace(".", "")); }
+        public static bool Edited(IDictionary<string, string> edits) { return edits != null && edits.ContainsKey(Setting); }
     }
 }
