@@ -6764,7 +6764,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         // DxgkDdiBegin/EndExclusiveAccess is implemented.
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable, device->WddmLevel,
                                            BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
                                            &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
@@ -6783,7 +6783,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_FRAMEBUFFERSAVESIZE:
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable, device->WddmLevel,
                                            BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
                                            &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
@@ -6801,7 +6801,7 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
     case DXGKQAITYPE_HARDWARERESERVEDRANGES:
         {
             BC250_IOMMU_CAPS_POLICY iommuPolicy;
-            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable ? 1 : 0, device->WddmLevel,
+            WddmResolvePreStartIommuPolicy(device->DmaRemappingCapable, device->WddmLevel,
                                            BC250_WDDM_EXCLUSIVE_ACCESS_IMPLEMENTED, BC250_WDDM_MAP_APERTURE2_IMPLEMENTED,
                                            &iommuPolicy);
             if (!iommuPolicy.IommuIsolationSupported) { status = STATUS_NOT_SUPPORTED; break; }
