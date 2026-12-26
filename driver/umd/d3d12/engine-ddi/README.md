@@ -270,8 +270,10 @@ change. Only the comment on shaders in `engine-ddi.h` did.
 
 ## Gate
 
-`tools/build/build-engine-ddi.ps1 -NativeOnly` is the recipe for what the shell links. It needs no engine DLL
-and no GPU. Without `-NativeOnly` it also builds the harness and runs against the pinned engine DLL.
+`tools/build/build-engine-ddi.ps1` is the recipe for what the shell links. It needs no engine DLL and no GPU.
+With `-Device` it builds the harness and `caps-test.exe` instead, and runs them on a GPU of this PC with the released
+engine DLL. `release-sources.json` names that DLL. The gate `d3d12-device` of `tools/quality/quick.ps1` does this in the
+full profile.
 1. The engine ABI header's SHA-256 must equal the pin in `engine-abi.json`.
 2. `engine-ddi-header-test.cpp`, built with the shell's flags (`/std:c++20 /W4 /WX`, SDK `d3d12.h` with WDK
    `d3d12umddi.h`, the Vulkan headers and the engine ABI header). It checks that the header is self-contained,

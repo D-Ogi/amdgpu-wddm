@@ -12,36 +12,24 @@ That document also states the bytecode ownership and validation limits.
 
 ## Build and dependencies
 
-- Recipe: `tools/build/build-engine-ddi.ps1 -NativeOnly`. It produces `engine-ddi.lib` (static, `/MT`, `/analyze`
+- Recipe: `tools/build/build-engine-ddi.ps1`. It produces `engine-ddi.lib` (static, `/MT`, `/analyze`
   clean under `/WX`, no harness symbol) and runs the host tests. The output is
   `<workspace>\scratch\build\d3d12-engine-ddi\engine-ddi.lib`.
 - Compile the shell's translation units that include `engine-ddi.h` with the same include directories: the WDK
   `um` and `shared` directories, the engine ABI header's directory and the Vulkan headers below.
-- Engine ABI header, included by path and not vendored into this repository:
-  - file `libs/ddi/bc250_vkd3d_engine.h` of the project's vkd3d-proton fork, branch
-    `amdgpu-wddm/ddi-engine-1.3`, commit `66c98e7246c024964e97b05575de0cacdfefdee7`.
-  - revision r5-draft, ABI 1.3, NOT FROZEN in the header's own words. r4 added the instance mode (V12,
-    `CreateInfo.InstanceMode` at offset 40, CreateInfo 48 bytes on x64), r5 adds linear images (V13,
-    `QueryLinearImage` and `CreateLinearPlacedResource`, function table 80 bytes on x64).
-  - SHA-256 `9F77137FA26FBD1BA840BCB25B2B8BA998720E76A893B68327882085A9672AED`.
-  - default checkout `<workspace>\scratch\m15\vkd3d-1.3-src` (`-EngineSource`, `source_checkout` in the pin).
-    The shell's build must include the same header: `tools/build/build-umd-d3d12.ps1` defaults to the r3
-    checkout `scratch\m15\vkd3d-1.2-src` until it moves.
-- Vulkan headers: `khronos/Vulkan-Headers/include` of the same checkout, submodule commit
-  `ee2ec5fd83dafce291024683b50dc89219333076`.
-- Engine DLL: `amdgpu_wddm_vkd3d.dll` built by `tools/build/build-vkd3d.ps1` (config `ddi-engine`) from that
-  commit with no local changes, SHA-256 `D8BB19C34D33C1F4D25E96C56CFD924B533A010A7AD6596B692F08ED8DCA0317`, in
-  `<workspace>\scratch\m15\engine-1.3-r5-66c98e72` (`engine_dll_dir` in the pin). This engine refuses a command
-  signature that changes state on a device without device generated commands (E_NOTIMPL at the create)
+- Engine ABI header: the shell includes it by path from a checkout of the project's vkd3d-proton fork, and this
+  repository has no copy. [engine-abi.json](engine-abi.json) gives the checkout, the commit, the path and the SHA-256
+  of the header, and the path of the Vulkan headers in the same checkout. The build refuses a header with another
+  SHA-256. A new header revision means a new pin, a rebuild of both sides, and a new engine DLL.
+- Engine DLL: `amdgpu_wddm_vkd3d.dll`. `tools/release/release-sources.json` gives the released DLL of each flavour and
+  architecture, with its SHA-256, its commit and its recipe. `build-engine-ddi.ps1 -Device` runs with that DLL.
+- The engine refuses a command signature that changes state on a device without device generated commands (E_NOTIMPL at the create)
   instead of creating one that executes nothing. The runtime removes the device when pfnCreateCommandSignature
   fails with E_NOTIMPL (measured on the lab with a DISPATCH_RAYS argument: DXGI_ERROR_DEVICE_REMOVED, removed
   reason DXGI_ERROR_DRIVER_INTERNAL_ERROR), so engine-ddi translates every argument type of the DDI, mesh
   dispatch and the incrementing constant included, and answers an engine refusal or an unknown type with
   E_OUTOFMEMORY and a log line (commands.cpp). That the D3D12 runtime passes E_OUTOFMEMORY on without removing
   the device is an INFERENCE from the D3D10/11 rule (windows-driver-docs display `handling-errors.md`).
-- [engine-abi.json](engine-abi.json) holds these pins. The build script refuses a header, and before a run an
-  engine DLL, whose SHA-256 differs. A new header revision means a new pin, a rebuild of both sides, and a new
-  engine DLL.
 
 ## Adapter: GetCaps
 
@@ -62,7 +50,7 @@ HRESULT engine_ddi::set_memory_architecture_policy(engine_ddi::AdapterCaps* caps
 
 1. OpenAdapter12, or at the latest the first GetCaps:
    - load the engine DLL and call `Bc250Vkd3dEngineGetFuncs(BC250_VKD3D_ENGINE_ABI_VERSION, &funcs)` with
-     `funcs.Size = sizeof(funcs)`. The argument is `BC250_VKD3D_ENGINE_ABI_VERSION` (1.3): the engine leaves the
+     `funcs.Size = sizeof(funcs)`. The argument is `BC250_VKD3D_ENGINE_ABI_VERSION`: the engine leaves the
      entries of a later minor NULL for a shell that asks for an earlier one, and `query_adapter_caps` and
      `create_device_context` then return E_INVALIDARG.
    - fill the `BC250_VKD3D_DEVICE_CREATE_INFO` that CreateDevice will receive: `Size`

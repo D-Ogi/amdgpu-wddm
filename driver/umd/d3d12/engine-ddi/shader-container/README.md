@@ -116,7 +116,7 @@ dxbc-spirv. Deviations from the D3D11 code:
 ## The offline control
 
 `tools/build/build-generic-signature-test.ps1` is the tracked, GPU-independent generic-program gate. The
-standard `build-engine-ddi.ps1` recipe runs it, including with `-NativeOnly`. It compiles 23 DXC fixtures and
+standard `build-engine-ddi.ps1` recipe runs it, but not with `-Device`. It compiles 23 DXC fixtures and
 compares original signatures and DXIL bytes with reconstruction from both a raw DXIL part and a whole container.
 The cases include signed/unsigned integer and float minimum precision, native 16-bit types, all three tessellation
 domains, geometry streams, clip/cull distances, coverage, and depth outputs. Four compiler controls require DXC to

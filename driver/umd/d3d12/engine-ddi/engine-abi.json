@@ -1,6 +1,6 @@
 {
-  "schema": 2,
-  "description": "The engine ABI engine-ddi builds against. tools/build/build-engine-ddi.ps1 refuses a header whose SHA-256 differs, and an engine DLL that is not the one its -Flavour pins. The release and the lab flavour (BD-167) are two builds of one source line, so each pins its own DLL; tools/build/engine_abi.py selects one, with the semantics of tools/release/release_flavour.py. Each flavour also pins the 32-bit (WoW64) engine DLL of the same commit in its 'x86' object, which build-engine-ddi.ps1 -Arch x86 selects (engine_abi.py --arch).",
+  "schema": 3,
+  "description": "The engine ABI engine-ddi builds against. tools/build/build-engine-ddi.ps1 refuses a header whose SHA-256 differs. tools/release/release-sources.json names the engine DLLs.",
   "abi_version": "1.16",
   "header_revision": "inline submission timeline retirement fusion (r14-draft), ABI 1.16",
   "repository": "vkd3d-proton fork of this project",
@@ -10,28 +10,5 @@
   "header_path": "libs/ddi/bc250_vkd3d_engine.h",
   "header_sha256": "73b321d8d87d4fcffbee6439cbb347b9477f226bc63017a5c8f2acd347b63b40",
   "vulkan_headers_path": "khronos/Vulkan-Headers/include",
-  "vulkan_headers_commit": "ee2ec5fd83dafce291024683b50dc89219333076",
-  "engine_dll": "amdgpu_wddm_vkd3d.dll",
-  "flavours": {
-    "release": {
-      "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/release/engine12-x64-rel",
-      "engine_dll_sha256": "25332dfeb130e20e8244d06834d54d50816b960426b31f79fa3caf1a5a0cfeaf",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
-      "x86": {
-        "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/release/engine12-x86-rel",
-        "engine_dll_sha256": "7fcb738d9c572c8cdca309b335cd5c0b1c1ae531c1c23b9e4646e8011acb013e",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d"
-      }
-    },
-    "lab": {
-      "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/lab/engine12-x64-lab",
-      "engine_dll_sha256": "9a5a959e0623556290d920b74a933aa1e9d203d6c0c5d7a18898cdf0773ca482",
-      "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d",
-      "x86": {
-        "engine_dll_dir": "scratch/t39/release/set-final2/artifacts/lab/engine12-x86-lab",
-        "engine_dll_sha256": "b093f31952468f701e15e919211f49a0638a7e2d2fda23602836846841ac0872",
-        "engine_dll_recipe": "tools/build/build-vkd3d.ps1 -Config ddi-engine-lto -Compiler clang-cl -Flavour lab -Arch x86 -Version 0.7.216.113-tester.39; t39/fork-sync-20261209-dx12u f76dbd779f1f277bbd77b0d9b1ba086572e8318d"
-      }
-    }
-  }
+  "vulkan_headers_commit": "ee2ec5fd83dafce291024683b50dc89219333076"
 }

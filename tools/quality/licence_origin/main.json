@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5800,
+  "ours": 5798,
   "mixed": 79,
   "foreign": 120
  },
@@ -20457,11 +20457,6 @@
    "class": "ours",
    "reason": "no sign of content of another author"
   },
-  "tools/build/engine_abi.py": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
   "tools/build/gen-ddi-ladder.py": {
    "state": "tracked",
    "class": "ours",
@@ -20638,11 +20633,6 @@
    "reason": "no sign of content of another author"
   },
   "tools/build/test-x86-callconv.ps1": {
-   "state": "tracked",
-   "class": "ours",
-   "reason": "no sign of content of another author"
-  },
-  "tools/build/test_engine_abi.py": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"

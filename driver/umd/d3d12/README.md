@@ -12,9 +12,9 @@ It does not establish successful public device creation, rendering or game suppo
 
 Build with `tools/build/build-umd-d3d12.ps1`. The recipe builds
 `amdgpu_wddm_d3d12.dll`, runs its host gates and retains existing DLLs by hash.
-It performs no registration or deployment. The engine ABI and library are pinned
+It performs no registration or deployment. The engine ABI header is pinned
 by [engine-ddi/engine-abi.json](engine-ddi/engine-abi.json). The engine sub-build
-checks those pins and runs under PowerShell 7. Only production engine code is
+checks that pin and runs under PowerShell 7. Only production engine code is
 linked into the UMD.
 
 `-Arch x86` builds the 32-bit shell for WoW64 processes (the fourth entry of

@@ -78,8 +78,6 @@ try {
  # A named early gate makes a regression in link input order fail before builds.
  # quality-controls also discovers the positive and negative package unit controls.
  Check 'x86-callconv' { & pwsh -NoProfile -File "$repo/tools/build/test-x86-callconv.ps1" -OutputDir "$Out/x86-callconv" }
- # The two engine DLLs of one source line (BD-167): each flavour's own pin, and no run against the other's DLL.
- Check 'engine-abi-flavour' { & python -m unittest discover -s "$repo\tools\build" -p 'test_engine_abi.py' }
  # The vkd3d build id: a failed git describe (the fallback 0x12345678) or a dirty tree stops the engine build,
  # and the release refuses an engine record without the id of its commit.
  Check 'vkd3d-build-id' { $env:BC250_TEST_OUT=(New-Item -ItemType Directory -Force "$Out\vkd3d-build-id").FullName; & python -B -m unittest discover -s "$repo\tools\build" -p 'test_vkd3d_build_id.py' }
@@ -952,6 +950,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
  # and the engine front end two times, without optimization, with the headers of the pinned engine and Mesa commits. 43 s with
  # six compilers on 2026-12-26. Full only, as above.
  Check 'd3d12-unreached' { & python -B -m unittest discover -s "$repo\tools\quality" -p 'test_d3d12_unreached.py'; if($LASTEXITCODE -eq 0){ & python -B "$repo\tools\quality\d3d12_unreached.py" --repo $repo --root $Workspace --out "$Out\d3d12-unreached" --jobs 4 } }
+ # d3d12-device plays the D3D12 runtime and the shell against the released engine DLL on a GPU of this PC: the caps test and
+ # the harness, without and with replay workers. Host tests with a fake engine cannot show that the real one accepts the
+ # calls. BC250_D3D12_ADAPTER, a part of the name of a GPU, selects another GPU than the first one. Full only.
+ Check 'd3d12-device' { & pwsh -NoProfile -File "$repo\tools\build\build-engine-ddi.ps1" -Device -OutputDir "$Out\d3d12-device" -Adapter "$env:BC250_D3D12_ADAPTER" }
  # The WDK headers reach the user-mode driver's own build through INCLUDE, not through a -I of its compile command
  # (tools\build\build-mesa.ps1 puts them there). A gate that replays one of those commands needs them there too,
  # or it dies on a missing d3d10umddi.h and says nothing about the code it was to judge, which is what it did in

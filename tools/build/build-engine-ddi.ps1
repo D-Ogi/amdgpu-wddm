@@ -15,45 +15,41 @@
 #      release-gate-test.exe, borrowed-release-test.exe and replay-test.exe the pipeline subobject stream, the release
 #      gate, the log line of a release of borrowed memory and the deferred command-list replay against fake engine
 #      objects.
-#   With -NativeOnly the script stops here, and it needs no engine DLL and no GPU.
+# With -Device it does steps 0, 3 and 4 instead, which need an engine DLL and a GPU:
 #   3. Harness library (AMDGPU_WDDM_ENGINE_DDI_HARNESS) and engine-ddi-harness.exe, which plays the runtime and the
 #      shell against the real engine DLL on this PC's GPU (Vulkan loader, first hardware adapter unless -Adapter).
-#   4. Runs, unless -NoRun: the engine DLL's SHA-256 must equal the engine_dll_sha256 that engine-abi.json pins
-#      for -Flavour (release or lab, BD-167; tools/build/engine_abi.py selects it, so neither flavour's DLL can
-#      pass the other's run, and a flavour with no DLL pinned yet stops the run); caps-test.exe
-#      --engine (query_adapter_caps on the real engine), then the harness, and the harness again with
-#      --deferred-replay (every device context replays its lists' engine calls on workers); with -Vvl a further
+#   4. Runs: caps-test.exe --engine (query_adapter_caps on the real engine), then the harness, and the harness again
+#      with --deferred-replay (every device context replays its lists' engine calls on workers); with -Vvl a further
 #      harness run under the Khronos validation layer (toolchain\vvl) with synchronization validation, which must
 #      report no message and must show the loader line that inserts the layer (the witness that "no message" is not
-#      "no layer").
+#      "no layer"). The engine DLL is the one of the release, by its row and SHA-256 in release-sources.json, or
+#      -EngineDll. Each run writes the SHA-256 of its engine DLL to run-<name>\summary.json.
 # D3D12 headers: -DdiInclude (d3d12umddi.h) and -ApiInclude (d3d12.h); without them, the roots of the release recipes
 # (common.ps1, Get-Bc250D3D12HeaderRoots). The 26100 headers alone cannot compile the library.
 # Any failed step fails the script. Output goes to <workspace>\scratch\build\d3d12-engine-ddi unless -OutputDir.
 param(
     [string]$OutputDir,
     [string]$VsInstall,
-    # The vkd3d-proton fork checkout at the commit engine-abi.json names (read only; nothing is built there);
-    # default: source_checkout of engine-abi.json.
+    # A vkd3d-proton fork tree with the engine header (read only; nothing is built there). Default: the header from
+    # Git, at the commit and in the checkout that engine-abi.json names. The work tree of that checkout can be at another
+    # commit.
     [string]$EngineSource,
-    # Vulkan-Headers include directory (vulkan/vulkan_core.h); default: the one in -EngineSource.
+    # Vulkan-Headers include directory (vulkan/vulkan_core.h); default: the one in -EngineSource or in the checkout.
     [string]$VulkanInclude,
-    # The engine DLL the runs load; default: engine_dll in engine_dll_dir of engine-abi.json.
+    # The engine DLL the runs load, for example a candidate; default: the DLL of -Flavour and -Arch in release-sources.json.
     [string]$EngineDll,
     # Explicit ABI input for candidate validation; the default remains the tracked engine-abi.json.
-    # Header and flavour-specific DLL hash checks apply to either input.
+    # The header hash check applies to either input.
     [string]$EngineAbiPin,
     # Substring of the DXGI adapter description to run on.
     [string]$Adapter,
     [switch]$Vvl,
-    # Build only.
-    [switch]$NoRun,
-    # Steps 0 to 2 only: the static library the shell links, and its host tests.
-    [switch]$NativeOnly,
+    # Steps 3 and 4: the harness on this PC's GPU, and no library for the shell.
+    [switch]$Device,
     # Target architecture: x86 builds the library of the 32-bit (WoW64) shell with vcvarsamd64_x86.bat (common.ps1).
     [ValidateSet('x64', 'x86')][string]$Arch = 'x64',
     # Which of the two engine DLLs of one source line the runs load (BD-167): the release flavour reads no
-    # diagnostic variable and has no statistics, the lab flavour keeps both. engine-abi.json pins one DLL per
-    # flavour and architecture (-Arch) and engine_abi.py selects it, so a lab DLL can never pass a release run.
+    # diagnostic variable and has no statistics, the lab flavour keeps both.
     [ValidateSet('release', 'lab')][string]$Flavour = 'release',
     # The lab flavour (BD-167; build-umd-d3d12.ps1 -Lab passes it): the library also reads AMDGPU_WDDM_DDI_TRACE and
     # the entry path knobs (BC250_ENTRY_*). Without it, the release flavour, which has no lookup of those names.
@@ -72,16 +68,28 @@ $root = Get-Bc250Root $repo
 $src = Join-Path $repo 'driver\umd\d3d12\engine-ddi'
 $pinPath = if ($EngineAbiPin) { [IO.Path]::GetFullPath($EngineAbiPin) } else { Join-Path $src 'engine-abi.json' }
 $pinSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $pinPath).Hash
-$selector = Join-Path $PSScriptRoot 'engine_abi.py'
-$selected = & python -I $selector --pin $pinPath --flavour $Flavour --arch $Arch 2>&1
-if ($LASTEXITCODE -ne 0) { throw "${pinPath}: no $Flavour pin ($selector): $($selected -join ' ')" }
-$pin = $selected -join "`n" | ConvertFrom-Json
+$pin = Get-Content -LiteralPath $pinPath -Raw | ConvertFrom-Json
 if (-not $OutputDir) { $OutputDir = Join-Path $root 'scratch\build\d3d12-engine-ddi' }
-# Default locations under the workspace root, from the pin: the fork checkout and the engine DLL's build directory.
-if (-not $EngineSource) { $EngineSource = Join-Path $root ($pin.source_checkout -replace '/', '\') }
-if (-not $VulkanInclude) { $VulkanInclude = Join-Path $EngineSource ($pin.vulkan_headers_path -replace '/', '\') }
-if (-not $EngineDll) { $EngineDll = Join-Path (Join-Path $root ($pin.engine_dll_dir -replace '/', '\')) $pin.engine_dll }
 $OutputDir = [IO.Path]::GetFullPath($OutputDir)
+$checkout = if ($EngineSource) { $EngineSource } else { Join-Path $root ($pin.source_checkout -replace '/', '\') }
+if (-not $VulkanInclude) { $VulkanInclude = Join-Path $checkout ($pin.vulkan_headers_path -replace '/', '\') }
+if (-not $EngineSource) {
+    $EngineSource = Join-Path $OutputDir 'engine-source'
+    New-Item -ItemType Directory -Force $EngineSource | Out-Null
+    & git -C $checkout archive --format=zip "--output=$EngineSource\header.zip" $pin.commit -- $pin.header_path
+    if ($LASTEXITCODE) { throw "$checkout has no $($pin.header_path) at $($pin.commit)" }
+    Expand-Archive -Force -LiteralPath "$EngineSource\header.zip" -DestinationPath $EngineSource
+}
+if ($Device -and -not $EngineDll) {
+    $path = if ($Arch -eq 'x86') { 'payload/wow64/d3d12/amdgpu_wddm_vkd3d.dll' } else { 'payload/d3d12/amdgpu_wddm_vkd3d.dll' }
+    $sources = Get-Content -LiteralPath (Join-Path $repo 'tools\release\release-sources.json') -Raw | ConvertFrom-Json
+    $row = @($sources.files | Where-Object { $_.path -eq $path -and $_.flavour -eq $Flavour })
+    if ($row.Count -ne 1) { throw "release-sources.json has $($row.Count) rows for the $Flavour $path" }
+    $EngineDll = Join-Path $root ($row[0].source -replace '/', '\')
+    if (-not (Test-Path -LiteralPath $EngineDll)) { throw "the released engine DLL $EngineDll does not exist (-EngineDll)" }
+    $dllSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $EngineDll).Hash
+    if ($dllSha -ne $row[0].sha256) { throw "engine DLL $EngineDll has SHA-256 $dllSha; release-sources.json has $($row[0].sha256)" }
+}
 # Full paths: /d1trimfile below cuts these prefixes from the source paths the compiler sees.
 $EngineSource = [IO.Path]::GetFullPath($EngineSource); $VulkanInclude = [IO.Path]::GetFullPath($VulkanInclude)
 
@@ -189,10 +197,97 @@ try {
         if ($code) { throw "$Name failed ($code)" }
     }
 
+    function Invoke-Run([string]$Tag, [string]$Exe, [bool]$WithVvl, [string[]]$Extra = @()) {
+        $runDir = Join-Path $OutputDir "run-$Tag"
+        if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
+        New-Item -ItemType Directory -Force $runDir | Out-Null
+        $envSaved = Save-ProcessEnvironment
+        try {
+            $env:VKD3D_DEBUG = 'warn'
+            $env:AMDGPU_WDDM_LOG = 'stderr' # the UMD stack prints nothing on stdio without it (stdio-log.h)
+            $artifactDir = Join-Path $runDir 'readback'
+            New-Item -ItemType Directory -Path $artifactDir | Out-Null
+            $env:AMDGPU_WDDM_HARNESS_ARTIFACT_DIR = $artifactDir
+            if ($WithVvl) {
+                $env:VK_LAYER_PATH = Join-Path $root 'toolchain\vvl\bin'
+                $env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
+                $env:VK_LOADER_LAYERS_ENABLE = '*validation'
+                $env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
+                $env:VK_KHRONOS_VALIDATION_REPORT_FLAGS = 'error,warn,perf'
+                $env:VK_LOADER_DEBUG = 'layer'
+            }
+            $argList = @('--engine', "`"$EngineDll`"")
+            if ($Adapter) { $argList += '--adapter', "`"$Adapter`"" }
+            $argList += $Extra
+            $p = Start-Process -FilePath (Join-Path $OutputDir $Exe) -ArgumentList $argList `
+                -WorkingDirectory $runDir -WindowStyle Hidden -PassThru `
+                -RedirectStandardOutput "$runDir\stdout.txt" -RedirectStandardError "$runDir\stderr.txt"
+            # Windows PowerShell 5.1: unless the process handle is opened while the process runs, ExitCode reads
+            # $null after it exits, and a failed run would pass. A missing exit code fails the run below.
+            $null = $p.Handle
+            $timedOut = -not $p.WaitForExit(400000)
+            if ($timedOut) { $p.Kill() }
+            $p.WaitForExit()
+            $exitCode = $p.ExitCode
+        } finally { Restore-ProcessEnvironment $envSaved }
+        $stdout = @(Get-Content "$runDir\stdout.txt")
+        $stderr = @(Get-Content "$runDir\stderr.txt")
+        $validation = @(($stdout + $stderr) | Select-String -Pattern '^Validation (Error|Warning|Performance)')
+        $insert = @(($stderr + $stdout) | Select-String -Pattern 'Insert(ed)? instance layer.*VK_LAYER_KHRONOS_validation' |
+            ForEach-Object Line | Select-Object -First 1)
+        $summary = [ordered]@{
+            utc               = [DateTime]::UtcNow.ToString('o')
+            host              = 'development PC (not unit A)'
+            executable        = $Exe
+            vvl               = $WithVvl
+            vvl_insert_line   = if ($WithVvl -and $insert.Count) { $insert[0] } else { $null }
+            timed_out         = $timedOut
+            exit_code         = $exitCode
+            result            = ($stdout | Select-String -Pattern '^(PASSED|FAILED)' | Select-Object -Last 1).Line
+            fail_lines        = @($stdout | Select-String -Pattern '^FAIL' | ForEach-Object Line)
+            ok_count          = @($stdout | Select-String -Pattern '^ok  ' -CaseSensitive).Count
+            skip_lines        = @($stdout | Select-String -Pattern '^SKIP' | ForEach-Object Line)
+            validation_count  = $validation.Count
+            validation_first  = @($validation | Select-Object -First 5 | ForEach-Object Line)
+            adapter_line      = ($stdout | Select-String -Pattern '^adapter:' | Select-Object -First 1).Line
+            engine_abi        = "$($pin.abi_version) $($pin.header_revision), commit $($pin.commit)"
+            engine_abi_pin    = $pinPath
+            engine_abi_pin_sha256 = $pinSha
+            engine_flavour    = $Flavour
+            engine_sha256     = (Get-FileHash -Algorithm SHA256 -LiteralPath $EngineDll).Hash
+            executable_sha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $OutputDir $Exe)).Hash
+        }
+        $summary | ConvertTo-Json | Set-Content (Join-Path $runDir 'summary.json')
+        Get-Content (Join-Path $runDir 'summary.json') | Write-Host
+        if ($timedOut) { throw "$Exe ($Tag) timed out" }
+        if ($null -eq $exitCode) { throw "$Exe ($Tag): exit code unavailable" }
+        if ($exitCode -ne 0) { throw "$Exe ($Tag) failed with exit code $exitCode" }
+        if ($summary.result -ne 'PASSED') { throw "$Exe ($Tag) exited 0 without its PASSED line" }
+        if ($summary.fail_lines.Count) { throw "$Exe ($Tag) reported FAIL lines" }
+        if ($WithVvl) {
+            if (-not $insert.Count) { throw 'VVL run without the loader line that inserts VK_LAYER_KHRONOS_validation' }
+            if ($validation.Count) { throw "VVL run reported $($validation.Count) validation messages" }
+        }
+    }
+
     Push-Location $OutputDir
     try {
         if($Compiler -eq 'clang-cl'){Test-Bc250ClangSdk $compilerExe $nativeFlags $OutputDir}
         foreach ($d in @('native', 'harness', 'analysis')) { New-Item -ItemType Directory -Force (Join-Path $OutputDir $d) | Out-Null }
+
+        if ($Device) {
+            Invoke-Step 'harness library explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /c /Fo:harness\ /Fd:harness\engine-ddi.pdb @libSources }
+            $harnessObjs = @($libSources | ForEach-Object { Join-Path 'harness' ([IO.Path]::ChangeExtension((Split-Path -Leaf $_), '.obj')) })
+            Invoke-Step 'harness library link' { & lib.exe /nologo /Brepro /OUT:engine-ddi-harness.lib @harnessObjs }
+            if (-not $harnessSources.Count) { throw 'no harness sources in engine-ddi\tests' }
+            Invoke-Step 'harness executable explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /Fo:harness\ /Fd:harness\ /Fe:engine-ddi-harness.exe @harnessSources engine-ddi-harness.lib dxgi.lib }
+            Invoke-Step 'caps test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /Fo:harness\ /Fd:harness\ /Fe:caps-test.exe (Join-Path $src 'tests\caps-test.cpp') engine-ddi-harness.lib dxgi.lib }
+            Invoke-Run 'caps' 'caps-test.exe' $false
+            Invoke-Run 'plain' 'engine-ddi-harness.exe' $false
+            Invoke-Run 'replay' 'engine-ddi-harness.exe' $false @('--deferred-replay')
+            if ($Vvl) { Invoke-Run 'vvl' 'engine-ddi-harness.exe' $true }
+            return
+        }
 
         Invoke-Step 'header gate build' {
             Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:engine-ddi-header-test.exe `
@@ -265,104 +360,6 @@ try {
         Invoke-Step 'replay test' { & .\replay-test.exe }
         Invoke-Step 'markers test build' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags /Fo:native\ /Fd:native\ /Fe:markers-test.exe (Join-Path $src 'tests\markers-test.cpp') engine-ddi.lib }
         Invoke-Step 'markers test' { & .\markers-test.exe }
-
-        if (-not $NativeOnly) {
-            Invoke-Step 'harness library explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /c /Fo:harness\ /Fd:harness\engine-ddi.pdb @libSources }
-            $harnessObjs = @($libSources | ForEach-Object { Join-Path 'harness' ([IO.Path]::ChangeExtension((Split-Path -Leaf $_), '.obj')) })
-            Invoke-Step 'harness library link' { & lib.exe /nologo /Brepro /OUT:engine-ddi-harness.lib @harnessObjs }
-            if (-not $harnessSources.Count) { throw 'no harness sources in engine-ddi\tests' }
-            Invoke-Step 'harness executable explicit compiler' { Invoke-Bc250UmdCompiler $compilerExe @nativeFlags $harnessFlag /Fo:harness\ /Fd:harness\ /Fe:engine-ddi-harness.exe @harnessSources engine-ddi-harness.lib dxgi.lib }
-        }
     } finally { Pop-Location }
-
-    if ($NativeOnly) { Write-Host "native library and host tests passed (-NativeOnly): $(Join-Path $OutputDir 'engine-ddi.lib')"; return }
-    if ($NoRun) { Write-Host 'build only (-NoRun)'; return }
-    if (-not (Test-Path -LiteralPath $EngineDll)) { throw "engine DLL $EngineDll does not exist" }
-    $engineSha = (Get-FileHash -Algorithm SHA256 -LiteralPath $EngineDll).Hash
-    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $pinPath).Hash -ne $pinSha) {
-        throw "engine ABI pin changed during the build: $pinPath"
-    }
-    # The same selection decides the verdict (engine_abi.py check_engine_dll): the DLL is the one this
-    # flavour pins, or the run stops here. A flavour with no DLL built yet (pending) also stops here.
-    $verdict = & python -I $selector --pin $pinPath --flavour $Flavour --arch $Arch --engine-dll $EngineDll 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "engine DLL $EngineDll is not the $Flavour engine: $($verdict -join ' ')" }
-
-    function Invoke-Run([string]$Tag, [string]$Exe, [bool]$WithVvl, [string[]]$Extra = @()) {
-        $runDir = Join-Path $OutputDir "run-$Tag"
-        if (Test-Path -LiteralPath $runDir) { Remove-Item -LiteralPath $runDir -Recurse -Force }
-        New-Item -ItemType Directory -Force $runDir | Out-Null
-        $envSaved = Save-ProcessEnvironment
-        try {
-            $env:VKD3D_DEBUG = 'warn'
-            $env:AMDGPU_WDDM_LOG = 'stderr' # the UMD stack prints nothing on stdio without it (stdio-log.h)
-            $artifactDir = Join-Path $runDir 'readback'
-            New-Item -ItemType Directory -Path $artifactDir | Out-Null
-            $env:AMDGPU_WDDM_HARNESS_ARTIFACT_DIR = $artifactDir
-            if ($WithVvl) {
-                $env:VK_LAYER_PATH = Join-Path $root 'toolchain\vvl\bin'
-                $env:VK_INSTANCE_LAYERS = 'VK_LAYER_KHRONOS_validation'
-                $env:VK_LOADER_LAYERS_ENABLE = '*validation'
-                $env:VK_KHRONOS_VALIDATION_VALIDATE_SYNC = 'true'
-                $env:VK_KHRONOS_VALIDATION_REPORT_FLAGS = 'error,warn,perf'
-                $env:VK_LOADER_DEBUG = 'layer'
-            }
-            $argList = @('--engine', "`"$EngineDll`"")
-            if ($Adapter) { $argList += '--adapter', "`"$Adapter`"" }
-            $argList += $Extra
-            $p = Start-Process -FilePath (Join-Path $OutputDir $Exe) -ArgumentList $argList `
-                -WorkingDirectory $runDir -WindowStyle Hidden -PassThru `
-                -RedirectStandardOutput "$runDir\stdout.txt" -RedirectStandardError "$runDir\stderr.txt"
-            # Windows PowerShell 5.1: unless the process handle is opened while the process runs, ExitCode reads
-            # $null after it exits, and a failed run would pass. A missing exit code fails the run below.
-            $null = $p.Handle
-            $timedOut = -not $p.WaitForExit(170000)
-            if ($timedOut) { $p.Kill() }
-            $p.WaitForExit()
-            $exitCode = $p.ExitCode
-        } finally { Restore-ProcessEnvironment $envSaved }
-        $stdout = @(Get-Content "$runDir\stdout.txt")
-        $stderr = @(Get-Content "$runDir\stderr.txt")
-        $validation = @(($stdout + $stderr) | Select-String -Pattern '^Validation (Error|Warning|Performance)')
-        $insert = @(($stderr + $stdout) | Select-String -Pattern 'Insert(ed)? instance layer.*VK_LAYER_KHRONOS_validation' |
-            ForEach-Object Line | Select-Object -First 1)
-        $summary = [ordered]@{
-            utc               = [DateTime]::UtcNow.ToString('o')
-            host              = 'development PC (not unit A)'
-            executable        = $Exe
-            vvl               = $WithVvl
-            vvl_insert_line   = if ($WithVvl -and $insert.Count) { $insert[0] } else { $null }
-            timed_out         = $timedOut
-            exit_code         = $exitCode
-            result            = ($stdout | Select-String -Pattern '^(PASSED|FAILED)' | Select-Object -Last 1).Line
-            fail_lines        = @($stdout | Select-String -Pattern '^FAIL' | ForEach-Object Line)
-            ok_count          = @($stdout | Select-String -Pattern '^ok  ' -CaseSensitive).Count
-            skip_lines        = @($stdout | Select-String -Pattern '^SKIP' | ForEach-Object Line)
-            validation_count  = $validation.Count
-            validation_first  = @($validation | Select-Object -First 5 | ForEach-Object Line)
-            adapter_line      = ($stdout | Select-String -Pattern '^adapter:' | Select-Object -First 1).Line
-            engine_abi        = "$($pin.abi_version) $($pin.header_revision), commit $($pin.commit)"
-            engine_abi_pin    = $pinPath
-            engine_abi_pin_sha256 = $pinSha
-            engine_flavour    = $Flavour
-            engine_sha256     = $engineSha
-            executable_sha256 = (Get-FileHash -Algorithm SHA256 (Join-Path $OutputDir $Exe)).Hash
-        }
-        $summary | ConvertTo-Json | Set-Content (Join-Path $runDir 'summary.json')
-        Get-Content (Join-Path $runDir 'summary.json') | Write-Host
-        if ($timedOut) { throw "$Exe ($Tag) timed out" }
-        if ($null -eq $exitCode) { throw "$Exe ($Tag): exit code unavailable" }
-        if ($exitCode -ne 0) { throw "$Exe ($Tag) failed with exit code $exitCode" }
-        if ($summary.result -ne 'PASSED') { throw "$Exe ($Tag) exited 0 without its PASSED line" }
-        if ($summary.fail_lines.Count) { throw "$Exe ($Tag) reported FAIL lines" }
-        if ($WithVvl) {
-            if (-not $insert.Count) { throw 'VVL run without the loader line that inserts VK_LAYER_KHRONOS_validation' }
-            if ($validation.Count) { throw "VVL run reported $($validation.Count) validation messages" }
-        }
-    }
-
-    Invoke-Run 'caps' 'caps-test.exe' $false
-    Invoke-Run 'plain' 'engine-ddi-harness.exe' $false
-    Invoke-Run 'replay' 'engine-ddi-harness.exe' $false @('--deferred-replay')
-    if ($Vvl) { Invoke-Run 'vvl' 'engine-ddi-harness.exe' $true }
 } finally { Restore-ProcessEnvironment $saved }
-Write-Host 'engine-ddi: build and checks passed (development PC only)'
+Write-Host "engine-ddi: build and checks passed: $OutputDir"

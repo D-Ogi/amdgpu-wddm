@@ -45,7 +45,7 @@ New-Item -ItemType Directory -Force $OutputDir|Out-Null
 $env:TEMP=$OutputDir;$env:TMP=$OutputDir
 $engineSource=Split-Path -Parent (Split-Path -Parent $EngineInclude)
 $engineBuild=Join-Path $OutputDir 'engine-ddi'
-$engineArgs=@('-NoProfile','-File',"$PSScriptRoot\build-engine-ddi.ps1",'-OutputDir',$engineBuild,'-EngineSource',$engineSource,'-VulkanInclude',$VulkanInclude,'-NativeOnly','-Arch',$Arch)
+$engineArgs=@('-NoProfile','-File',"$PSScriptRoot\build-engine-ddi.ps1",'-OutputDir',$engineBuild,'-EngineSource',$engineSource,'-VulkanInclude',$VulkanInclude,'-Arch',$Arch)
 $engineArgs+=@('-Compiler',$Compiler)
 if($DdiInclude){$engineArgs+=@('-DdiInclude',$DdiInclude)}
 if($ApiInclude){$engineArgs+=@('-ApiInclude',$ApiInclude)}
