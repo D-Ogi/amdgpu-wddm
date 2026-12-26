@@ -1304,10 +1304,6 @@ function Get-TestSigningConfigured {
         return $setting[0].Boolean
     } catch { return $null }
 }
-function Get-SecureBootState {
-    # 'on', 'off', 'legacy-bios' or 'unknown'
-    return (Read-SecureBootState).state
-}
 # Secure Boot from the firmware variable that holds it: SecureBoot in the EFI global variable namespace, one byte,
 # 1 on and 0 off. A firmware without Secure Boot does not define the variable: the stock BC-250 firmware is one
 # (BD-125), where Confirm-SecureBootUEFI throws "Variable is currently undefined" and the SecureBoot\State key is

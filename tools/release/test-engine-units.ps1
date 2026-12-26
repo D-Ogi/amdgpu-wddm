@@ -744,7 +744,8 @@ $s = Read-Sb { [pscustomobject]@{ bytes = $null; error = 87; privilege_error = 0
 Check (($s.state -eq 'unknown') -and ($s.source -eq 'none') -and ($s.detail -match 'Win32 error 87') -and ($s.detail -match 'Confirm-SecureBootUEFI: ') -and ($s.detail -match 'no SecureBoot\\State')) "no source answers: $($s.state), $($s.detail)"
 $live = Read-SecureBootVariable
 Check (($null -ne $live.bytes) -or ($live.error -gt 0)) "the real read compiles and runs on this host: bytes $(if ($null -ne $live.bytes) { [BitConverter]::ToString([byte[]]$live.bytes) } else { 'none' }), Win32 error $($live.error), privilege error $($live.privilege_error)"
-Check ((Get-SecureBootState) -in 'on', 'off', 'legacy-bios', 'unknown') "Get-SecureBootState keeps its four values on this host: $(Get-SecureBootState)"
+$liveSbState = (Read-SecureBootState).state
+Check ($liveSbState -in 'on', 'off', 'legacy-bios', 'unknown') "Read-SecureBootState keeps its four values on this host: $liveSbState"
 
 '[CKS] the kernel trust route: test signing, or custom kernel signers with Secure Boot on'
 # The policy rows as CiTool --list-policies --json gives them (the fields of a run as SYSTEM in the test B VM,

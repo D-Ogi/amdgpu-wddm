@@ -221,10 +221,6 @@ def release_root(directory):
     return None
 
 
-def is_release(directory):
-    return release_root(directory) is not None
-
-
 def read_package(directory, repo, role, build=None):
     """Everything about a package: a build's package directory, or a release package with the build it packages.
 
