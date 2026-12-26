@@ -2812,6 +2812,25 @@ static NTSTATUS DpmResetCurveLocked(BC250_DPM_STATE* S)
     return status;
 }
 
+// Whether this start takes a write operation of the escape below. Under the governor's lock.
+static NTSTATUS DpmAdmitCurveLocked(const BC250_DEVICE* Device, ULONG Op, ULONGLONG Expected)
+{
+    const BC250_DPM_STATE* s = &Device->Dpm;
+
+    if (Expected != s->Generation) return STATUS_RETRY;
+    // The registry values are the board's, not this adapter's: another GPU in the machine must not delete them.
+    if (!Device->Smu.BoardAllowed) return STATUS_NOT_SUPPORTED;
+    // RESET is also the way out of a curve that a start refused, so it does not need a governing start: it deletes
+    // the registry values and leaves the table's own line behind. Every other write acts on a trial, which only a
+    // running governor can carry.
+    if (Op == BC250_DPM_CURVE_OP_RESET) return STATUS_SUCCESS;
+    if (!s->Created || s->Decision.mode != BC250_DPM_MODE_DPM) return STATUS_INVALID_DEVICE_STATE;
+    // CANCEL is admitted after a give-up as well (0.7.211): the governor has stopped ticking, so the window cannot
+    // end by itself, and RESET - the only other way out - also deletes the stored curve.
+    if (s->GaveUp && Op != BC250_DPM_CURVE_OP_CANCEL) return STATUS_INVALID_DEVICE_STATE;
+    return STATUS_SUCCESS;
+}
+
 // BC250_ESCAPE_RUN_DPM_CURVE (0.7.210). Software state only, like RUN_DPM_TUNE, so NoAdapterSynchronization=1 for
 // every operation and no HardwareAccess: a new curve reaches the SMU through the governor's next tick and its
 // checked transaction (DpmApply -> SmuSetPoint), never from this thread. What makes that safe is the argument of
@@ -2865,19 +2884,10 @@ void DpmCurveRequest(BC250_DEVICE* Device, BC250_ESCAPE_DPM_CURVE* Data, ULONG S
     status = STATUS_SUCCESS;
     if (write) {
         DpmLock(s);
-        if (expected != s->Generation) status = STATUS_RETRY;
-        // The registry values are the board's, not this adapter's: another GPU in the machine must not delete them.
-        else if (!Device->Smu.BoardAllowed) status = STATUS_NOT_SUPPORTED;
-        // RESET is also the way out of a curve that a start refused, so it does not need a governing start: it
-        // deletes the registry values and leaves the table's own line behind. Every other write acts on a trial,
-        // which only a running governor can carry.
-        // CANCEL is admitted after a give-up as well (0.7.211): the governor has stopped ticking, so the
-        // window cannot end by itself, and RESET - the only other way out - also deletes the stored curve.
-        else if (op != BC250_DPM_CURVE_OP_RESET &&
-                 (!s->Created || s->Decision.mode != BC250_DPM_MODE_DPM ||
-                  (s->GaveUp && op != BC250_DPM_CURVE_OP_CANCEL)))
-            status = STATUS_INVALID_DEVICE_STATE;
-        else if (op == BC250_DPM_CURVE_OP_SET) {
+        status = DpmAdmitCurveLocked(Device, op, expected);
+        if (!NT_SUCCESS(status)) {
+            // Refused: the line below names it.
+        } else if (op == BC250_DPM_CURVE_OP_SET) {
             ULONG asked = trialIn ? trialIn : s->CurveTrialMs;
             KeAcquireSpinLock(&s->SnapLock, &irql);
             error = bc250_dpm_curve_set_ex(&s->Curve, &candidate, asked, s->WideUv ? 1 : 0, &errorLevel);

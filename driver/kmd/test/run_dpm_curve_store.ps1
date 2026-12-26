@@ -28,7 +28,7 @@ $store=Use-Mutation $store 'errors-ignored' 'i < Count && NT_SUCCESS(status); i+
 $dpm=Use-Mutation $dpm 'mark-blessed' "    S->CurvePending = FALSE;`n    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;" '    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;'
 $dpm=Use-Mutation $dpm 'keep-first' 'bc250_dpm_curve_kept(&S->Curve, NT_SUCCESS(status));' 'bc250_dpm_curve_kept(&S->Curve, 1);'
 $dpm=Use-Mutation $dpm 'not-read-back' '    S->Curve.stored = next;' '    if (NT_SUCCESS(status)) S->Curve.stored = next;'
-$dpm=Use-Mutation $dpm 'any-adapter' 'else if (!Device->Smu.BoardAllowed) status = STATUS_NOT_SUPPORTED;' ''
+$dpm=Use-Mutation $dpm 'any-adapter' 'if (!Device->Smu.BoardAllowed) return STATUS_NOT_SUPPORTED;' ''
 [IO.File]::WriteAllText((Join-Path $Out 'marked_store.h'),$store)
 
 function Get-Part([string]$Start,[string]$End){
@@ -42,7 +42,7 @@ $parts+=Get-Part 'static const PCWSTR g_CurveSetting[BC250_CURVE_POINTS] = {' "`
 $parts+=foreach($f in 'static BOOLEAN QueryPresent(PCWSTR Name','static NTSTATUS StoreLogged(PCWSTR Name','static NTSTATUS DeleteLogged(PCWSTR Name',
                       'static void DpmLogCurve(','static void DpmReadCurve(','static unsigned int DpmCurveSeal(','static NTSTATUS DpmStoreCurve(',
                       'static void DpmInstallCurve(','static void DpmConfigureCurve(','NTSTATUS DpmConfirm(BC250_DEVICE* Device',
-                      'static NTSTATUS DpmKeepCurveLocked(','static NTSTATUS DpmResetCurveLocked(','void DpmCurveRequest(BC250_DEVICE* Device'){Get-Part $f "`n}`n"}
+                      'static NTSTATUS DpmKeepCurveLocked(','static NTSTATUS DpmResetCurveLocked(','static NTSTATUS DpmAdmitCurveLocked(','void DpmCurveRequest(BC250_DEVICE* Device'){Get-Part $f "`n}`n"}
 [IO.File]::WriteAllText((Join-Path $Out 'dpm-curve-store.inc'),($parts -join "`n"))
 
 $vs=& "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
