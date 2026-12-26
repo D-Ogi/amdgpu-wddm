@@ -118,8 +118,11 @@ void make_refused(){
   Make m;f.next();f.prepared=hr;
   assert(m.call(f)==hr && m.no_wait() && f.order=="P");
  }
+ // The list of a batch above the room the call itself has is the one heap block of the slot, and it can fail.
+ std::vector<D3D12DDI_HANDLE_AND_TYPE> many(512,object(5));
  f.next();f.prepared=S_OK;f.status=S_OK;
- {Make m;alloc_fault::fail_after.store(0);assert(m.call(f)==E_OUTOFMEMORY && m.no_wait() && f.order.empty());}
+ {Make m;m.args.NumObjects=512;m.args.pObjects=many.data();
+  alloc_fault::fail_after.store(0);assert(m.call(f)==E_OUTOFMEMORY && m.no_wait() && f.order.empty());}
  assert(f.healthy());
 }
 void make_arguments(){
@@ -172,8 +175,10 @@ void evict_refused(){
  for(HRESULT hr:{E_INVALIDARG,E_UNEXPECTED,E_OUTOFMEMORY}){
   Evict e;f.next();f.prepared=hr;assert(e.call(f)==hr && f.order=="P");
  }
+ std::vector<D3D12DDI_HANDLE_AND_TYPE> many(512,object(5));
  f.next();f.prepared=S_OK;f.status=S_OK;
- {Evict e;alloc_fault::fail_after.store(0);assert(e.call(f)==E_OUTOFMEMORY && f.order.empty());}
+ {Evict e;e.args.NumObjects=512;e.args.pObjects=many.data();
+  alloc_fault::fail_after.store(0);assert(e.call(f)==E_OUTOFMEMORY && f.order.empty());}
  {Evict e;e.args.Flags.Reserved=1;assert(e.call(f)==E_INVALIDARG);}
  {Evict e;e.args.pObjects=nullptr;assert(e.call(f)==E_INVALIDARG);}
  {Evict e;assert(table().pfnEvict({},&e.args)==E_INVALIDARG);}
@@ -187,9 +192,31 @@ void evict_malformed(){                                    // a success code tha
  Fixture f;f.status=S_FALSE;Evict e;
  assert(e.call(f)==E_UNEXPECTED && f.order=="PKF" && f.finished==S_FALSE && f.device.lost && f.errors==1);
 }
+// MakeResident and Evict run many times a second. Neither slot takes a heap block of its own for a batch of the length
+// the runtime usually sends, and a longer batch takes one block, never one per object.
+void no_heap_allocation(){
+ Fixture f;
+ {Make m;assert(m.call(f)==S_OK);}                          // the fixture's own lists grow once, before the count
+ f.next();
+ {Evict e;assert(e.call(f)==S_OK);}
+ f.next();
+ {Make m;alloc_fault::news.store(0);
+  assert(m.call(f)==S_OK && f.order=="PKNF" && !alloc_fault::news.load());}
+ f.next();
+ {Evict e;alloc_fault::news.store(0);
+  assert(e.call(f)==S_OK && f.order=="PKNF" && !alloc_fault::news.load());}
+ std::vector<D3D12DDI_HANDLE_AND_TYPE> many(512,object(5));
+ f.next();
+ {Make m;m.args.NumObjects=512;m.args.pObjects=many.data();alloc_fault::news.store(0);
+  assert(m.call(f)==S_OK && f.count==512 && alloc_fault::news.load()==1);}
+ f.next();
+ {Evict e;e.args.NumObjects=512;e.args.pObjects=many.data();alloc_fault::news.store(0);
+  assert(e.call(f)==S_OK && f.count==512 && alloc_fault::news.load()==1);}
+ assert(f.healthy());
+}
 void run(){
  assert(table().pfnMakeResident==native12::native_make_resident && table().pfnEvict==native12::native_evict);
- make_accepted();make_without_kernel_call();make_refused();make_arguments();
+ make_accepted();make_without_kernel_call();make_refused();make_arguments();no_heap_allocation();
  make_malformed(E_PENDING,0);make_malformed(E_PENDING,UINT64_MAX);make_malformed(S_FALSE,42);
  evict_accepted();evict_without_kernel_call();evict_refused();evict_malformed();
 }
@@ -821,5 +848,5 @@ int main(){
  bd312::run();
  d91::run();
  residency::run();
- puts("PASS native residency DDI: MakeResident and Evict through the table (call order, the runtime's list and flags, pending fence and wait mask, elided and empty lists, refusals, std::bad_alloc, malformed arguments and answers, lost device, NotWrittenTo kept from a shared slab, BD-052 notices to the heap imports), BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
+ puts("PASS native residency DDI: MakeResident and Evict through the table (call order, the runtime's list and flags, pending fence and wait mask, elided and empty lists, refusals, no heap block for an ordinary batch and one for a long one, std::bad_alloc, malformed arguments and answers, lost device, NotWrittenTo kept from a shared slab, BD-052 notices to the heap imports), BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
 }

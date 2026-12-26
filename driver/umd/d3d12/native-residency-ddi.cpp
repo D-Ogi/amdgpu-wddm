@@ -7,11 +7,44 @@
 #include "engine-ddi/engine-ddi.h"
 #include <algorithm>
 #include <atomic>
+#include <memory>
+#include <span>
 #include <vector>
 #include <new>
 
 namespace native12 {
 namespace {
+// The kernel allocations of one MakeResident or Evict. The room for a short batch is in the call itself, so it takes no
+// heap block. A longer batch takes one, where the work per object is already far above the cost of that block.
+constexpr UINT kInlineAllocations=64;
+class AllocationList final {
+    D3DKMT_HANDLE room_[kInlineAllocations]{};
+    std::unique_ptr<D3DKMT_HANDLE[]> block_;
+    D3DKMT_HANDLE* first_=room_;
+    UINT count_=0;
+public:
+    AllocationList()=default;
+    AllocationList(const AllocationList&)=delete;
+    AllocationList& operator=(const AllocationList&)=delete;
+    // Room for count handles, all zero. false: out of memory, and the list stays empty.
+    bool open(UINT count) noexcept {
+        if(count>kInlineAllocations){
+            // A length whose byte count does not fit (possible in a 32-bit build) gives a null pointer here, because
+            // this is the non-throwing form of array new.
+            block_.reset(new(std::nothrow) D3DKMT_HANDLE[count]());
+            if(!block_)return false;
+            first_=block_.get();
+        }
+        count_=count;
+        return true;
+    }
+    // The plan wrote fewer handles than there were objects.
+    void keep(UINT count) noexcept {count_=count;}
+    D3DKMT_HANDLE* data() noexcept {return first_;}
+    UINT count() const noexcept {return count_;}
+    bool empty() const noexcept {return count_==0;}
+    std::span<const D3DKMT_HANDLE> span() const noexcept {return {first_,count_};}
+};
 // BD-312: the allocation of each object, in the order of the objects; 0 for an object without one of its own (S_FALSE:
 // descriptor and query heaps, reserved resources) and for one the resolver refuses. Offer and reclaim are no place to
 // fail on such an object: an object that was not offered is not discarded, and the refusal is noted once.
@@ -204,17 +237,13 @@ HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE handle,D3D12DDIARG_MAKERE
     if(device.lost.load())return D3DDDIERR_DEVICEREMOVED;
     auto* ctx=engine_context(device);
     if(!ctx)return E_UNEXPECTED;
-    std::vector<D3DKMT_HANDLE> allocations;
-    if(args->NumObjects){
-        try{allocations.resize(args->NumObjects);}
-        catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
-        catch(...){return E_UNEXPECTED;}
-    }
+    AllocationList allocations;
+    if(!allocations.open(args->NumObjects))return E_OUTOFMEMORY;
     engine_ddi::ResidencyPlan plan{};
     HRESULT hr=engine_ddi::prepare_residency_make(ctx,args->NumObjects,args->pObjects,args->pRTPagingQueue[0],
-        allocations.data(),static_cast<UINT>(allocations.size()),&plan);
+        allocations.data(),allocations.count(),&plan);
     if(hr!=S_OK)return hr;
-    allocations.resize(plan.kernel_count);
+    allocations.keep(plan.kernel_count);
     if(allocations.empty()){
         engine_ddi::finish_residency_make(ctx,plan.token,S_OK,args->pRTPagingQueue[0],0);
         return S_OK;
@@ -225,10 +254,10 @@ HRESULT APIENTRY native_make_resident(D3D12DDI_HDEVICE handle,D3D12DDIARG_MAKERE
     // own on top: the application's Evict could not drop it. The heap imports hear of each accepted operation
     // (heap-import.h, note_runtime_residency).
     RuntimeResidency runtime(device.runtime,device.callbacks);ResidencyResult result;
-    hr=runtime.make_resident(args->pRTPagingQueue[0],allocations,args->Flags,result);
+    hr=runtime.make_resident(args->pRTPagingQueue[0],allocations.span(),args->Flags,result);
     const uint64_t kernel_fence=(hr==E_PENDING && result.state==ResidencyState::Pending)?result.paging_fence:0;
     if(result.state!=ResidencyState::Unknown && (hr==S_OK || hr==E_PENDING))
-        engine_note_runtime_residency(device,allocations.data(),static_cast<unsigned>(allocations.size()));
+        engine_note_runtime_residency(device,allocations.data(),allocations.count());
     engine_ddi::finish_residency_make(ctx,plan.token,hr,args->pRTPagingQueue[0],kernel_fence);
     if(result.state==ResidencyState::Unknown){device.remove();return FAILED(hr)?hr:E_UNEXPECTED;}
     if(hr==E_PENDING){
@@ -244,17 +273,13 @@ HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE handle,const D3D12DDIARG_EVICT* a
     if(device.lost.load())return D3DDDIERR_DEVICEREMOVED;
     auto* ctx=engine_context(device);
     if(!ctx)return E_UNEXPECTED;
-    std::vector<D3DKMT_HANDLE> allocations;
-    if(args->NumObjects){
-        try{allocations.resize(args->NumObjects);}
-        catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
-        catch(...){return E_UNEXPECTED;}
-    }
+    AllocationList allocations;
+    if(!allocations.open(args->NumObjects))return E_OUTOFMEMORY;
     engine_ddi::ResidencyPlan plan{};
     HRESULT hr=engine_ddi::prepare_residency_evict(ctx,args->NumObjects,args->pObjects,
-        allocations.data(),static_cast<UINT>(allocations.size()),&plan);
+        allocations.data(),allocations.count(),&plan);
     if(hr!=S_OK)return hr;
-    allocations.resize(plan.kernel_count);
+    allocations.keep(plan.kernel_count);
     if(allocations.empty()){
         engine_ddi::finish_residency_evict(ctx,plan.token,S_OK);
         return S_OK;
@@ -265,9 +290,9 @@ HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE handle,const D3D12DDIARG_EVICT* a
     D3DDDI_EVICT_FLAGS flags=args->Flags;
     if(plan.shared_slab)flags.NotWrittenTo=0;
     RuntimeResidency runtime(device.runtime,device.callbacks);
-    hr=runtime.evict_after_gpu_retirement(allocations,flags);
+    hr=runtime.evict_after_gpu_retirement(allocations.span(),flags);
     if(hr==S_OK)
-        engine_note_runtime_eviction(device,allocations.data(),static_cast<unsigned>(allocations.size()));
+        engine_note_runtime_eviction(device,allocations.data(),allocations.count());
     engine_ddi::finish_residency_evict(ctx,plan.token,hr);
     if(SUCCEEDED(hr) && hr!=S_OK){device.remove();return E_UNEXPECTED;}
     return hr;
