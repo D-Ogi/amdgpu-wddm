@@ -54,6 +54,10 @@ Sony or Microsoft.
 
 Details: [DDI coverage](docs/status/README.md), [HLK certification](docs/testing/hlk-certification.md), [facts](docs/facts.md), [reconciliation](docs/m15-reconciliation.md) and [release notes](docs/testing/release-notes/).
 
+### Lenovo Legion Go (AMD Phoenix RDNA 3 APU, lab build)
+
+Our Lenovo Legion Go (AMD Phoenix RDNA 3 APU) lab build drives the internal 1600x2560 eDP panel at 143 Hz with zero TDRs. Across 18 workloads over 3 APIs against stock AMD `32.0.23044.19`, average FPS geomean is **102.5%** (**106.9%** on 12 CPU-limited, **94.2%** on 6 GPU-limited). Steady-state 1% Low consistency is still being measured with longer captures on both drivers and is not yet reported as a final metric. Full medians, software revisions, and test caveats live in [BENCHMARKS.md](BENCHMARKS.md).
+
 ## For developers
 
 - [Architecture](docs/architecture.md): the design, the driver layers and their measured limits.
