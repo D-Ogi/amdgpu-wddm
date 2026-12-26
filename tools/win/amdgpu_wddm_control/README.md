@@ -342,8 +342,8 @@ English words. A word that matches neither is "unknown", and the plan is refused
 back the old value.
 
 The elevated helper plans again from its own reading.
-For a cooler profile or a processor speed it compares its plan with the plan of the window: the card and the saved values
-that are lowered (`--shown`). When they differ, it writes nothing. The helper then saves the old values to
+For a cooler profile or a processor speed it compares its plan with the plan of the window: the card, each value and each
+trial (`--shown`). When they differ, it changes nothing. The helper then saves the old values to
 `%ProgramData%\amdgpu-wddm\control\backup-<utc>.json` (the directory is writable by administrators and SYSTEM only,
 since undo applies these files), writes, logs every step to `control-actions.log` in the same directory, reads every
 value back (a failed write restores the backup at once) and reports the result. Exit codes: 0 done, 1 failed,

@@ -227,6 +227,7 @@ namespace AmdgpuWddmControl
         public bool GameLogFolder;
         // The plan of a cooler profile also lowers values that the person saved before (OcUnlock.NoteLowered).
         public bool LowersSaved;
+        public uint Board;                      // the card that this plan is for: OcUnlock.Board when the plan was made
         public string UndoOf;                  // undo: the backup file it restores
         // The CU setter's steps (section 7 S1-S6), run after Writes, never restored; CuConfirm: the CU CONFIRM escape.
         public CuSetterPlan Cu;
@@ -1418,7 +1419,7 @@ namespace AmdgpuWddmControl
             PlanArgs more = null)
         {
             more = more ?? new PlanArgs();
-            var p = new ActionPlan { Action = action };
+            var p = new ActionPlan { Action = action, Board = OcUnlock.Board };
             uint permission = BoardCapabilities.ActionPermission(action ?? "");
             if (permission != 0 && !BoardCapabilities.Current.Allows(permission))
                 return Refuse(p, Strings.T("board.unsupported"));
@@ -2047,6 +2048,9 @@ namespace AmdgpuWddmControl
             public uint? Tdr;
             // oc-tier and cpu-clock: the cooling type the person chose (OcUnlock.None, Air, Liquid).
             public uint? OcTier;
+            // cpu-clock from the card: the step that its button named. The window plans from a new reading, and a plan with
+            // another step is refused. The helper compares the whole plan (OcUnlock.Shown), so it does not need this.
+            public SpeedStep? Step;
             // game-log-on: how many minutes of game logs to record (GameLog.Choices).
             public uint? Minutes;
             // The fan card: the choice (standard, quiet, performance, custom) and a custom curve as "40:50,60:70,...".

@@ -112,6 +112,27 @@ static partial class UnitTests
         p = SpeedPlan(s, 3900);
         Check(!p.Refused && p.Tune == null && p.TuneSteps.Select(t => t.Kind).SequenceEqual(new[] { "cpu-readback", "cpu-trial" }), "an unread processor is read first: " + p.Refusal);
         Check(p.TuneSteps.Last().UvSteps == 24 && p.TuneSteps.Last().WindowMs == TunerPlan.DefaultWindowMs, "the test after the reading is the same request");
+        // One card and one stored profile, and the next step changes between the button and the plan. The person agreed to
+        // the step of the button: getting ready for a restart is not a test, and a test is not getting ready.
+        var ready = SpeedState(raw, OcUnlock.Air, OcUnlock.Air, Board, CpuFixture(CpuState.FlagValid));
+        ready.Parameters["CpuTune"] = 0;
+        var test = SpeedState(raw, OcUnlock.Air, OcUnlock.Air, Board);
+        var unread = SpeedState(raw, OcUnlock.Air, OcUnlock.Air, Board, CpuFixture(CpuState.FlagValid | CpuState.FlagTuneOn));
+        Func<RecoverySnapshot, string> agreed = x => OcUnlock.Shown(SpeedPlan(x, 3900));
+        Equal("00001234,CpuTune=1", agreed(ready), "the text of getting ready");
+        Equal("00001234,cpu-trial=3900/24", agreed(test), "the text of the test");
+        Equal(agreed(test), agreed(unread), "a reading before the test is the same test");
+        foreach (var x in new[] { test, unread })
+        {
+            Check(OcUnlock.NotAsShown(SpeedPlan(x, 3900), agreed(ready)) != null, "get ready was shown, a test is next: the helper stops");
+            Check(OcUnlock.NotAsShown(SpeedPlan(ready, 3900), agreed(x)) != null, "a test was shown, getting ready is next: the helper stops");
+        }
+        Func<RecoverySnapshot, SpeedStep, ActionPlan> button = (x, step) => TunePlan(CpuSpeed.Action, x,
+            new Recovery.PlanArgs { CpuClock = 3900, Window = TunerPlan.DefaultWindowMs, Step = step });
+        Check(!button(ready, SpeedStep.Prepare).Refused && !button(test, SpeedStep.Test).Refused && !button(unread, SpeedStep.Test).Refused, "the step of the button is the next step");
+        foreach (var wrong in new[] { button(test, SpeedStep.Prepare), button(unread, SpeedStep.Prepare), button(ready, SpeedStep.Test) })
+            Check(wrong.Refused && wrong.Writes.Count == 0 && wrong.Tune == null && wrong.TuneSteps.Count == 0 && PlainPlan.Refusal(wrong) == Strings.T("action.not-as-shown"),
+                "another step than the one of the button: the window stops before it asks for permission");
         // Requests to the driver change no saved value: an empty backup would push the last real one out of "Undo".
         Check(p.OnlySteps, "a reading and a test save no backup");
         Check(!SpeedPlan(SpeedState(raw, OcUnlock.None, null, null), 3900, OcUnlock.Air).OnlySteps, "the profile of a cooler saves the old values");

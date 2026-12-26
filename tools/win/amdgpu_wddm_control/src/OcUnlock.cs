@@ -122,22 +122,26 @@ namespace AmdgpuWddmControl
                 .Select(w => w.Name + "=" + w.Number.ToString(CultureInfo.InvariantCulture)).ToList();
         }
 
-        // What the window showed and the person agreed to: the card, and the saved values that are lowered. The window
-        // sends it to the helper (--shown), which plans again from its own reading. Null: an action without a cooler.
+        // What the person agreed to: the card, and everything that the plan does on it. The window sends it to the helper
+        // (--shown), which plans again from its own reading. A reading before a trial changes nothing, so it does not
+        // count. Null: an action without a cooler.
         public static string Shown(ActionPlan p)
         {
             if (p.Action != Action && p.Action != CpuSpeed.Action) return null;
-            return string.Join(",", new[] { Board.ToString("X8", CultureInfo.InvariantCulture) }.Concat(Lowered(p)));
+            var writes = p.Writes.Select(w => w.Name + (w.Delete ? "-" : "=" + w.Number.ToString(CultureInfo.InvariantCulture)));
+            var requests = p.TuneSteps.Concat(new[] { p.Tune }).Where(t => t != null && t.Kind != "cpu-readback")
+                .Select(t => string.Format(CultureInfo.InvariantCulture, "{0}={1}/{2}", t.Kind, t.MaxMHz, t.UvSteps));
+            return string.Join(",", new[] { p.Board.ToString("X8", CultureInfo.InvariantCulture) }.Concat(writes).Concat(requests));
         }
 
-        public static bool IsShown(string text) { return text != null && Regex.IsMatch(text, @"\A[0-9A-F]{8}(,[A-Za-z]+=[0-9]+)*\z"); }
+        public static bool IsShown(string text) { return text != null && Regex.IsMatch(text, @"\A[0-9A-F]{8}(,([A-Za-z]+(=[0-9]+|-)|cpu-trial=[0-9]+/[0-9]+))*\z"); }
 
         // Why the plan of the helper is not the one that the window showed, or null.
         public static string NotAsShown(ActionPlan p, string shown)
         {
             var now = Shown(p);
             return shown == null || shown == now ? null
-                : "The card or the saved limits changed after the window showed this change (" + shown + ", now " + now + ").";
+                : "This is not the change that the window showed (" + shown + ", now " + now + ").";
         }
 
         // ---- the texts ----------------------------------------------------------------------------------------

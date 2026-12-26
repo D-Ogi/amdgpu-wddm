@@ -23,7 +23,8 @@ namespace AmdgpuWddmControl
             try { snapshot = RecoveryProbe.Read("window"); }
             catch (Exception) { Result(Strings.T("action.cannot-read"), false, resultCard); return; }
             var plan = Recovery.Plan(action, snapshot, mode, ceiling, RecoveryProbe.Backups(), false, more);
-            if (plan.Refused) { Result(PlainPlan.Refusal(plan), false, resultCard); return; }
+            // A refusal can mean that the page is out of date, so the page reads the values again.
+            if (plan.Refused) { RefreshAll(); Result(PlainPlan.Refusal(plan), false, resultCard); return; }
             if (PlainPlan.AsksFirst(plan))
             {
                 var dialog = PlainPlan.Describe(plan);

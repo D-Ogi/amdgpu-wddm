@@ -848,7 +848,7 @@ namespace AmdgpuWddmControl
         // (BD-093: the device is never started in the running session). The window turns this into "Restart now"
         // and "Later"; any other caller may treat it as "done, restart to finish".
         public const int RestartNeeded = 6;
-        // The plan of this reading is not the one that the window showed (OcUnlock.NotAsShown). Nothing was written.
+        // The plan of this reading is not the one that the window showed (OcUnlock.NotAsShown). Nothing was changed.
         public const int NotAsShown = 7;
 
         sealed class Options
@@ -1107,6 +1107,16 @@ namespace AmdgpuWddmControl
             return plan.Refused ? Refused : NotAsShown;
         }
 
+        // The plan from a new reading of the card and of the settings. The run asks two times: before it takes the writer
+        // lock and under it.
+        static ActionPlan PlanNow(Options o, DriverStateBatch batch, out RecoverySnapshot s)
+        {
+            Kmd.RefreshBoardCapabilities();
+            s = RecoveryProbe.Read(o.Action == Recovery.OperatorEscape ? "escape" : "helper", batch);
+            RecoveryProbe.ReadBoot(s, o.Action);
+            return Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);
+        }
+
         static int Execute(Options o)
         {
             if (!Program.IsElevated()) { Fail("--action needs administrator (or --dry-run)"); return NeedsAdministrator; }
@@ -1123,10 +1133,9 @@ namespace AmdgpuWddmControl
                 ", " + Program.ProductName + " " + Program.VersionText);
             try
             {
-                var s = RecoveryProbe.Read(o.Action == Recovery.OperatorEscape ? "escape" : "helper");
-                RecoveryProbe.ReadBoot(s, o.Action);
+                RecoverySnapshot s;
+                var plan = PlanNow(o, null, out s);
                 if (s.Bcd != null) Log("boot settings: " + ScaledStart.StatusText(s.Bcd));
-                var plan = Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);
                 var stop = StopsAt(plan, o);
                 if (stop != null) return stop.Value;
                 if (plan.RestartCompositor) return StopCompositor(s);
@@ -1146,8 +1155,7 @@ namespace AmdgpuWddmControl
                 {
                     if (batch != null)
                     {
-                        s = RecoveryProbe.Read("helper", batch);
-                        plan = Recovery.Plan(o.Action, s, o.Mode, o.Ceiling, RecoveryProbe.Backups(), o.AcceptBd060, o.More);
+                        plan = PlanNow(o, batch, out s);
                         stop = StopsAt(plan, o);
                         if (stop != null) return stop.Value;
                     }

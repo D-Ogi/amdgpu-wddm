@@ -243,7 +243,9 @@ namespace AmdgpuWddmControl
             if (mhz <= CpuSpeed.Standard || !CpuSpeed.Choices().Contains(mhz))
                 return No(p, mhz + " MHz is not a speed of this list.", "tuner.refuse.cpu-bad-clock", CpuSpeed.Standard, OcUnlock.CpuMaxMHz(OcUnlock.Liquid));
             if (s.Cpu == null) return No(p, "The driver did not answer the processor read.", "tuner.refuse.no-read");
-            switch (CpuSpeed.Next(s, mhz))
+            var step = CpuSpeed.Next(s, mhz);
+            if (more.Step != null && step != more.Step) return No(p, "The next step is " + step + ", and the button named " + more.Step + ".", "action.not-as-shown");
+            switch (step)
             {
                 case SpeedStep.InUse:
                     return No(p, "The processor has this speed already.", "speed.next.in-use");

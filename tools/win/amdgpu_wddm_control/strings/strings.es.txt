@@ -427,7 +427,7 @@ action.done|mt|ed251864|Listo.
 action.failed|mt|ee79203d|No se hizo el cambio. No se cambió nada más. Un informe de soporte desde Ayuda muestra por qué.
 action.background-failed|mt|4ec90c79|Un paso en segundo plano no terminó. No se cambió nada del controlador. Un informe de soporte desde Ayuda muestra qué pasó.
 action.not-elevated|mt|d6a4391d|No se concedió el permiso de administrador. No se cambió nada.
-action.not-as-shown|mt|a7ac3f81|Entretanto cambió la tarjeta o un límite guardado, por eso no se cambió nada. Esta página muestra los valores actuales. Revíselos e inténtelo de nuevo.
+action.not-as-shown|mt|3c75f89e|Entretanto cambió la tarjeta gráfica o un ajuste guardado, por eso no se cambió nada. Esta página muestra los valores actuales. Revíselos e inténtelo de nuevo.
 action.cannot-read|mt|4f597aff|No se puede leer la configuración actual, así que no se cambió nada.
 action.restart-failed|mt|0783bdf8|Windows no se reinició. Reinícielo desde el menú Inicio.
 

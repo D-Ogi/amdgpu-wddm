@@ -83,7 +83,7 @@ namespace AmdgpuWddmControl
 
         void RunSpeedStep(CpuSpeedView v)
         {
-            var more = new Recovery.PlanArgs { CpuClock = v.Pick };
+            var more = new Recovery.PlanArgs { CpuClock = v.Pick, Step = v.Step };
             switch (v.Step)
             {
                 case SpeedStep.Standard:
