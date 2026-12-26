@@ -1004,15 +1004,16 @@ static void test_the_core_mask_guard(void)
     CHECK(device.Cpu.CoreMark != BC250_CPU_MARK_PENDING && !device.Cpu.CoreConfirmed);
     CpuStop(&device);
 
-    /* A send that the firmware refuses at the milestone keeps the mark: the mask in force is not the stored one. */
+    /* A send that the firmware refuses at the milestone leaves nothing for the next start. */
     Boot();
     Chip(1200u, 3500u);
     Load();
     device.StartHealth.Ready = TRUE;
     native_firmware.accept_writes = 0;
     CoresEscape(&d, BC250_CPU_MASK_FULL);
-    CHECK(d.Status != BC250_ESCAPE_STATUS_DONE && Setting(L"CoreMaskPending") == BC250_CPU_MASK_FULL);
-    CHECK(device.Cpu.CoreMark == BC250_CPU_MARK_PENDING && device.Cpu.CoreMask == BC250_CPU_MASK_STOCK);
+    CHECK(d.Status != BC250_ESCAPE_STATUS_DONE && Setting(L"CoreMaskPending") == MAXULONG);
+    CHECK(Setting(L"CoreMask") == BC250_CPU_MASK_STOCK && d.CoreMaskStored == BC250_CPU_MASK_STOCK);
+    CHECK(device.Cpu.CoreMark == BC250_CPU_MARK_NONE && device.Cpu.CoreMask == BC250_CPU_MASK_STOCK);
     native_firmware.accept_writes = 1;
 
     /* A milestone of another start is not this surface's: the mark stays for the confirmation tail. */
@@ -1167,7 +1168,8 @@ static void Try(BC250_ESCAPE_CPU *d, int set)
     CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
 }
 
-/* A start that applies the kept set `old` under its pending mark, with the set `new` on trial. `new` past the end: no trial. */
+/* A start that applies the kept set `old` under its pending mark, with the set `new` on trial. A number past the end is
+ * no set: nothing is stored, or nothing is on trial. */
 static struct bc250_cpu_settings Prepare(BC250_ESCAPE_CPU *d, int old, int new)
 {
     struct bc250_cpu_settings kept;
@@ -1175,34 +1177,43 @@ static struct bc250_cpu_settings Prepare(BC250_ESCAPE_CPU *d, int old, int new)
     Boot();
     Chip(1200u, 3500u);
     Load();
-    Try(d, old);
-    CpuEscape(d, BC250_CPU_OP_KEEP, 0u, 0u, 0u);
-    CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
     kept = device.Cpu.Stored;
-    Restart();
-    CHECK(Same(&device.Cpu.Stored, &kept) && device.Cpu.Mark == BC250_CPU_MARK_PENDING);
+    if (old < (int)ARRAYSIZE(sets)) {
+        Try(d, old);
+        CpuEscape(d, BC250_CPU_OP_KEEP, 0u, 0u, 0u);
+        CHECK(d->Status == BC250_ESCAPE_STATUS_DONE);
+        kept = device.Cpu.Stored;
+        Restart();
+        CHECK(Same(&device.Cpu.Stored, &kept) && device.Cpu.Mark == BC250_CPU_MARK_PENDING);
+    }
     if (new < (int)ARRAYSIZE(sets)) Try(d, new);
     return kept;
 }
 
 /* The kept settings are three registry values, and a clock limit of one set with the undervolt of another is a pair
  * that nobody tried. A KEEP or a RESET can stop after each write, so the next start must find the old set, the new set
- * or none. A request that reports an error keeps the trial, and a request that reports success is on the disk. */
+ * or none. A request that reports an error keeps the trial and says what the next start will find, and a request that
+ * reports success is on the disk. */
 static void test_an_interrupted_store_never_mixes_two_sets(void)
 {
     static const struct bc250_cpu_settings none = { 0 };
-    struct bc250_cpu_settings kept, wanted;
+    struct bc250_cpu_settings kept, wanted, said, cancelled = none;
     BC250_ESCAPE_CPU d;
     static const char *const healthy[] = { "never", "before the request", "after the request" };
     int old, new, k, when, cases = 0;
     ULONG n, writes;
     long before = native_failures;
 
-    for (old = 0; old < (int)ARRAYSIZE(sets); old++)
+    for (old = 0; old <= (int)ARRAYSIZE(sets); old++)
         for (new = 0; new <= (int)ARRAYSIZE(sets); new++) {
             const BOOLEAN keep = new < (int)ARRAYSIZE(sets);
             const ULONG op = keep ? BC250_CPU_OP_KEEP : BC250_CPU_OP_RESET;
 
+            if (keep) {
+                Prepare(&d, old, new);
+                CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
+                cancelled = device.Cpu.Applied;
+            }
             Prepare(&d, old, new);
             wanted = keep ? device.Cpu.Applied : none;
             native_fault.Count = 0;
@@ -1222,10 +1233,12 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
                         Break(k, n);
                         CpuEscape(&d, op, 0u, 0u, 0u);
                         done = d.Status == BC250_ESCAPE_STATUS_DONE;
+                        said = device.Cpu.Stored;
+                        if (!done && !faults[k].lasts) CHECK(Setting(L"CpuLastReason") == CPU_REASON_REGISTRY);
                         if (keep && !done) {
                             CHECK(device.Cpu.OnTrial);
                             CpuEscape(&d, BC250_CPU_OP_CANCEL, 0u, 0u, 0u);
-                            CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Same(&device.Cpu.Stored, &kept));
+                            CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Same(&device.Cpu.Applied, &cancelled));
                         }
                         /* A start that becomes healthy after the request must not bless a half-written set. */
                         if (when == 2 && !NT_SUCCESS(faults[k].status)) {
@@ -1234,7 +1247,7 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
                         }
                         Restart();
                         CHECK(Same(now, &kept) || Same(now, &wanted) || Same(now, &none));
-                        if (!NT_SUCCESS(faults[k].status)) CHECK(!done || Same(now, &wanted));
+                        if (!NT_SUCCESS(faults[k].status)) CHECK(Same(now, done ? &wanted : &said));
                         if (native_failures != before) {
                             printf("  first failure: set %d to %d, %s, write %lu of %lu, healthy %s\n", old, new,
                                    faults[k].name, n, writes, healthy[when]);
@@ -1273,10 +1286,107 @@ static void test_a_refused_core_mask_store_sends_nothing(void)
                 if (d.Status != BC250_ESCAPE_STATUS_DONE) CHECK(MaskSends(BC250_CPU_MASK_FULL) == sent);
                 CHECK(device.Cpu.CoreMask == (d.Status == BC250_ESCAPE_STATUS_DONE ? new : old));
                 Restart();
+                CHECK(device.Cpu.CoreMask == d.CoreMaskStored);     /* the reply named what this start runs */
                 if (d.Status == BC250_ESCAPE_STATUS_DONE) CHECK(device.Cpu.CoreMask == new);
             }
     CpuStop(&device);
     printf("  %-31s a mask that is not on the disk is refused and not sent\n", "core_mask_store");
+}
+
+/* A start whose settings and core mask never became healthy drops both. When the disk fails during that drop, the start
+ * after it must not run them unasked either, and a drop that ends leaves no mark behind. */
+static void test_an_interrupted_drop_is_finished_by_the_next_start(void)
+{
+    BC250_ESCAPE_CPU d;
+    int k, cases = 0;
+    ULONG n, writes = 1;
+    long before = native_failures;
+
+    for (k = 0; k < (int)ARRAYSIZE(faults); k++)
+        for (n = 1; n <= writes; n++, cases++) {
+            Boot();
+            Chip(1200u, 3500u);
+            Load();
+            Try(&d, 0);
+            CpuEscape(&d, BC250_CPU_OP_KEEP, 0u, 0u, 0u);
+            CoresEscape(&d, BC250_CPU_MASK_FULL);
+            CpuConfirm(&device, "start-health");
+            Restart();                                              /* runs both, and nothing confirms it */
+            CHECK(device.Cpu.CoreMask == BC250_CPU_MASK_FULL && device.Cpu.Stored.max_given);
+            CpuStop(&device);
+            Chip(1200u, 3500u);
+            Break(k, n);
+            Load();                                                 /* drops both on a disk that fails */
+            writes = max(writes, native_fault.Count);
+            CHECK(device.Cpu.CoreMask == BC250_CPU_MASK_STOCK && !device.Cpu.Stored.max_given);
+            memset(&native_fault, 0, sizeof(native_fault));
+            CpuConfirm(&device, "start-health");                    /* a healthy start after the drop blesses nothing */
+            native_firmware.writes = 0;
+            Restart();
+            CHECK(device.Cpu.CoreMask == BC250_CPU_MASK_STOCK && !device.Cpu.Stored.max_given);
+            CHECK(MaskSends(BC250_CPU_MASK_FULL) == 0u);
+            CHECK(Setting(L"CoreMask") == BC250_CPU_MASK_STOCK && Setting(L"CoreMaskPending") == MAXULONG);
+            CHECK(Setting(L"CpuMaxMHz") == MAXULONG && Setting(L"CpuPending") == MAXULONG);
+            if (native_failures != before) {
+                printf("  first failure: %s, write %lu\n", faults[k].name, n);
+                before = native_failures;
+            }
+        }
+    CpuStop(&device);
+    printf("  %-31s %d cases: the settings and the mask stay dropped\n", "interrupted_drop", cases);
+}
+
+/* The firmware refuses the mask, so the request fails. Neither a healthy start, nor an orderly end, nor a disk that fails
+ * at the same time turns that into eight cores at the next start. */
+static void test_a_mask_that_was_not_sent_never_comes_back(void)
+{
+    static const char *const ends[] = { "none", "healthy", "orderly" };
+    BC250_ESCAPE_CPU d;
+    int k, end;
+    ULONG n;
+    long before = native_failures;
+
+    for (k = 0; k < (int)ARRAYSIZE(faults); k++)
+        for (n = 1; n <= 7; n++)                                    /* 2 writes of the request, 4 of its withdrawal */
+            for (end = 0; end < (int)ARRAYSIZE(ends); end++) {
+                Boot();
+                Chip(1200u, 3500u);
+                Load();
+                native_firmware.accept_writes = 0;
+                Break(k, n);
+                CoresEscape(&d, BC250_CPU_MASK_FULL);
+                CHECK(d.Status != BC250_ESCAPE_STATUS_DONE && device.Cpu.CoreMask == BC250_CPU_MASK_STOCK);
+                memset(&native_fault, 0, sizeof(native_fault));
+                native_firmware.accept_writes = 1;
+                if (end == 1) CpuConfirm(&device, "start-health");
+                if (end == 2) SystemPower(TRUE);
+                native_firmware.writes = 0;
+                Restart();
+                CHECK(device.Cpu.CoreMask == BC250_CPU_MASK_STOCK && MaskSends(BC250_CPU_MASK_FULL) == 0u);
+                CHECK(Setting(L"CoreMaskPending") == MAXULONG);
+                if (native_failures != before) {
+                    printf("  first failure: %s, write %lu, end %s\n", faults[k].name, n, ends[end]);
+                    before = native_failures;
+                }
+            }
+    /* Asked again by a start that runs it already, confirmed or not: the error costs nothing. */
+    for (end = 0; end < 2; end++) {
+        Boot();
+        Chip(1200u, 3500u);
+        Load();
+        CoresEscape(&d, BC250_CPU_MASK_FULL);
+        if (end == 1) CpuConfirm(&device, "start-health");
+        native_firmware.accept_writes = 0;
+        CoresEscape(&d, BC250_CPU_MASK_FULL);
+        CHECK(d.Status != BC250_ESCAPE_STATUS_DONE && d.CoreMaskStored == BC250_CPU_MASK_FULL);
+        CHECK((Setting(L"CoreMaskPending") == MAXULONG) == (end == 1));
+        native_firmware.accept_writes = 1;
+        CpuConfirm(&device, "start-health");
+        Restart();
+        CHECK(device.Cpu.CoreMask == BC250_CPU_MASK_FULL && device.Cpu.CoreConfirmed);
+    }
+    CpuStop(&device);
+    printf("  %-31s a mask that the firmware refused is not on the disk\n", "core_mask_refused");
 }
 
 int main(void)
@@ -1309,6 +1419,8 @@ int main(void)
     test_an_orderly_end_keeps_the_settings();
     test_an_interrupted_store_never_mixes_two_sets();
     test_a_refused_core_mask_store_sends_nothing();
+    test_an_interrupted_drop_is_finished_by_the_next_start();
+    test_a_mask_that_was_not_sent_never_comes_back();
     printf("cpu native (the boost probe's sweep, the default cap, the boot record): %ld checks, %ld failures\n",
            native_checks, native_failures);
     return native_failures != 0 ? 1 : 0;

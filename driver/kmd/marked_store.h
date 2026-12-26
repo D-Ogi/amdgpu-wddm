@@ -30,4 +30,12 @@ static NTSTATUS MarkedStore(PCWSTR Pending, ULONG Mark, const BC250_STORED_VALUE
     return NT_SUCCESS(status) ? GuardDeleteSetting(Pending) : status;
 }
 
+/* After an error: TRUE when the next start will drop the values, FALSE when it will read them. The store stops at the
+ * first error, so without the mark they are still the values of before. A mark that cannot be read counts as there. */
+static BOOLEAN MarkedStoreDropped(PCWSTR Pending)
+{
+    ULONG mark = 0;
+    return GuardQuerySetting(Pending, &mark) != STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
 #endif

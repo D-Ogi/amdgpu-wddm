@@ -26,7 +26,8 @@ param(
     [string]$Kits = 'P:\BC-250\toolchain\nuget',
     [string]$KitVersion = '10.0.26100.0',
     [string]$Source = '',
-    [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored')]
+    [ValidateSet('', 'store-unmarked', 'store-errors-ignored', 'keep-errors-ignored', 'mask-errors-ignored', 'mark-blessed',
+        'not-read-back', 'mask-drop-unmarked', 'refused-mask-stays')]
     [string]$Mutation = ''
 )
 
@@ -90,8 +91,12 @@ $storeSource = Get-Content -LiteralPath (Join-Path $kmd 'marked_store.h') -Raw
 $mutations = @{
     'store-unmarked'       = @('store', 'NTSTATUS status = GuardStoreSetting(Pending, Mark);', 'NTSTATUS status = STATUS_SUCCESS; (void)Mark;')
     'store-errors-ignored' = @('store', 'i < Count && NT_SUCCESS(status); i++', 'i < Count; i++')
-    'keep-errors-ignored'  = @('cpu', 'status = CpuStoreSettings(&s->Applied);', '(void)CpuStoreSettings(&s->Applied); status = STATUS_SUCCESS;')
-    'mask-errors-ignored'  = @('cpu', 'if (NT_SUCCESS(status)) status = GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask);', '(void)GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask); status = STATUS_SUCCESS;')
+    'keep-errors-ignored'  = @('cpu', 'status = CpuStoreSettings(s, &s->Applied);', '(void)CpuStoreSettings(s, &s->Applied); status = STATUS_SUCCESS;')
+    'mask-errors-ignored'  = @('cpu', 'if (!again && NT_SUCCESS(status)) status = GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask);', '(void)GuardStoreSetting(CPU_SETTING_CORE_MASK, Mask); status = STATUS_SUCCESS;')
+    'mark-blessed'         = @('cpu', 'S->Mark = BC250_CPU_MARK_NONE;', '')
+    'not-read-back'        = @('cpu', 'else CpuReadStored(&S->Stored);', '')
+    'mask-drop-unmarked'   = @('cpu', '            (void)CpuStoreStockMask(s);', '            CpuDeleteLogged(CPU_SETTING_CORE_PENDING); CpuStoreLogged(CPU_SETTING_CORE_MASK, BC250_CPU_MASK_STOCK);')
+    'refused-mask-stays'   = @('cpu', 'if (!again) (void)CpuStoreStockMask(s);', '')
 }
 if ($Mutation) {
     $file, $live, $broken = $mutations[$Mutation]

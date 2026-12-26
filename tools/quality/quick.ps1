@@ -1235,6 +1235,10 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='vmid-pool';s='driver\kmd\test\run_vmid_pool.ps1';a=@('-Root',$Workspace)}
   # BD-410: the OPM answers and the DxgkDdiQueryInterface log rule; each control must fail by a FAIL line.
   @{n='opm-policy';s='driver\kmd\test\run_opm_policy.ps1';a=@('-Root',$Workspace)}
+  @{n='cpu-mark-blessed';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mark-blessed');Fails=$true}
+  @{n='cpu-not-read-back';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','not-read-back');Fails=$true}
+  @{n='cpu-mask-drop-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-drop-unmarked');Fails=$true}
+  @{n='cpu-refused-mask-stays';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','refused-mask-stays');Fails=$true}
   @{n='keep-prune';s='driver\kmd\test\run_keep_prune.ps1';a=@('-Root',$Workspace)}
   @{n='keep-prune-ignore-order';s='driver\kmd\test\run_keep_prune.ps1';a=@('-Root',$Workspace,'-IgnoreOrder');Fails=$true}
   @{n='log-rate';s='driver\kmd\test\run_log_rate.ps1';a=@('-Root',$Workspace)}
