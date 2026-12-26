@@ -937,11 +937,16 @@ The slots (`pfnMakeResident_0001`, `pfnEvict2`) are the shell's. engine-ddi reso
 | `D3D12DDI_HT_DESCRIPTOR_HEAP`, `D3D12DDI_HT_QUERY_HEAP` | S_FALSE | 0: engine-internal memory, always resident |
 | anything else, another device's object, a destroyed one | E_INVALIDARG | 0 |
 
-The shell looks up each object, drops duplicates (a placed resource and its heap give the same allocation) and
-issues one `pfnMakeResidentCb` (or `pfnEvictCb`) batch on the runtime's paging queue. An empty batch returns fence 0
-and WaitMask 0. The lookup takes no lock and reads only what is fixed at creation, so it may run concurrently with
-other DDI calls. The runtime keeps the objects of the call alive. The `Handle` of each entry is taken to be the
-object's `pDrvPrivate` (INFERENCE, not logged).
+The shell gives the whole call to `prepare_residency_make` (or `prepare_residency_evict`), which looks up each object
+and drops duplicates (a placed resource and its heap give the same allocation). The shell then issues one
+`pfnMakeResidentCb` (or `pfnEvictCb`) batch on the runtime's paging queue and gives the result to `finish_residency_*`.
+An empty batch returns fence 0 and WaitMask 0. The lookup takes no lock and reads only what is fixed at creation, so
+it may run concurrently with other DDI calls.
+
+Committed resources of up to 2 MiB in GPU-only memory share 16 MiB slabs (`slab-pool.h`). A slab goes into the list
+only with its first resident child and with its last one. An Evict whose list has a slab does not carry
+`NotWrittenTo` to the kernel, because the slab also holds the content of objects that the call does not name
+(`ResidencyPlan::shared_slab`).
 
 Creation does not make anything resident. With these DDIs present, the driver must not create allocations resident
 (DirectX-Specs `d3d/ResourceHeaps.md`, residency section). `allocate_memory` therefore allocates and maps the GPU

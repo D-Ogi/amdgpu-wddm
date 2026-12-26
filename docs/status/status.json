@@ -3886,7 +3886,7 @@
       {
        "name": "pfnCalcPrivateCommandQueueSize",
        "function": "native_queue_size",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:27",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:28",
        "done": true,
        "reason": "returns the answer",
        "applicability": {
@@ -3898,7 +3898,7 @@
       {
        "name": "pfnCreateCommandQueue",
        "function": "native_queue_create",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:30",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:31",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -3910,7 +3910,7 @@
       {
        "name": "pfnDestroyCommandQueue",
        "function": "native_queue_destroy",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:45",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:46",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4320,7 +4320,7 @@
       {
        "name": "pfnMakeResident",
        "function": "native_make_resident",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:262",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:195",
        "done": true,
        "reason": "does work",
        "partial": true,
@@ -4333,7 +4333,7 @@
       {
        "name": "pfnEvict",
        "function": "native_evict",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:302",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:240",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4514,7 +4514,7 @@
       {
        "name": "pfnOfferResources",
        "function": "native_offer_resources",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:332",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:275",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4526,7 +4526,7 @@
       {
        "name": "pfnReclaimResources",
        "function": "native_reclaim_resources",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:337",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:280",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -4671,7 +4671,7 @@
       {
        "name": "pfnGetDebugAllocationInfo",
        "function": "native_get_debug_allocation_info",
-       "source": "driver/umd/d3d12/native-residency-ddi.cpp:342",
+       "source": "driver/umd/d3d12/native-residency-ddi.cpp:285",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6303,7 +6303,7 @@
       {
        "name": "pfnExecuteCommandLists",
        "function": "native_execute",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:59",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:60",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6315,7 +6315,7 @@
       {
        "name": "pfnUpdateTileMappings",
        "function": "native_update_tiles",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:151",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:152",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6327,7 +6327,7 @@
       {
        "name": "pfnCopyTileMappings",
        "function": "native_copy_tiles",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:164",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:165",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6339,7 +6339,7 @@
       {
        "name": "pfnSignalFence",
        "function": "native_signal",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:94",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:95",
        "done": true,
        "reason": "does work",
        "applicability": {
@@ -6351,7 +6351,7 @@
       {
        "name": "pfnWaitForFence",
        "function": "native_wait",
-       "source": "driver/umd/d3d12/native-queue-ddi.cpp:133",
+       "source": "driver/umd/d3d12/native-queue-ddi.cpp:134",
        "done": true,
        "reason": "does work",
        "applicability": {
