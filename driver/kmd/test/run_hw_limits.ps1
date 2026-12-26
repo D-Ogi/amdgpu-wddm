@@ -493,11 +493,11 @@ switch ($Mutation) {
         $pspShim = Edit $pspShim 'default: return -EINVAL;' 'default: min_header = (u32)sizeof(struct rlc_firmware_header_v2_3); break;'
     }
     'staging-overflow' { $pspShim = Edit $pspShim 'if (sz == 0u || sz > 0xFFFFF000u)' 'if (sz == 0u)' }
-    'submit-family' { $guardHdr = Edit $guardHdr 'return gcVersion == BC250_IP_VERSION(10, 1, 3) ? 1 : 0;' 'return gcVersion != 0u ? 1 : 0;' }
+    'submit-family' { $guardHdr = Edit $guardHdr 'if (gcVersion == BC250_IP_VERSION(10, 1, 3)) return 1;' 'if (gcVersion != 0u) return 1;' }
     'wddm-guard' {
         $wddmGuards = Edit $wddmGuards 'if (!Bc250UmdContextAdmitted(gcVersion, 1))' 'if (0)'
         $wddmGuards = Edit $wddmGuards '!Bc250UmdSubmitFamilySupported(Device->Profile->GcVersion)' '0'
-        $wddmGuards = Edit $wddmGuards 'Bc250UmdSubmitFamilySupported(device->Profile->GcVersion)' '1'
+        $wddmGuards = Edit $wddmGuards 'Bc250DeviceProfileHasCyanSkillfishMmio(device->Profile)' '1'
     }
     'vram-cap' { $memLimitsHdr = Edit $memLimitsHdr '#define BC250_VRAM_HW_ADDR_LIMIT  (1ull << 44)' '#define BC250_VRAM_HW_ADDR_LIMIT  (16ull << 30)' }
     'iommu-limit' {
@@ -529,7 +529,7 @@ switch ($Mutation) {
         $gpuClockHdr = Edit $gpuClockHdr 'return ByteOffset <= BarBytes - 4ul ? 1 : 0;' '(void)BarBytes; return 1;'
     }
     'calibrate-clock-valid' {
-        $clockTscProd = Edit $clockTscProd 'if (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0)' 'if (device != NULL && device->Mmio != NULL)'
+        $clockTscProd = Edit $clockTscProd 'canReadTsc = (device != NULL && device->Mmio != NULL && device->ClockTsc.MmioValid != 0);' 'canReadTsc = (device != NULL && device->Mmio != NULL);'
     }
     'mmio-cyan-start-gate' {
         $cyanMmioProd = Edit $cyanMmioProd 'const BOOLEAN cyanMmio = Bc250DeviceProfileHasCyanSkillfishMmio(Device->Profile) ? TRUE : FALSE;' 'const BOOLEAN cyanMmio = TRUE;'
