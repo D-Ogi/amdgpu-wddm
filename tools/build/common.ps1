@@ -452,6 +452,24 @@ function Add-ReproducibleMesonOptions([string[]]$Options, [string]$Source, [stri
         $compile = '/Brepro' + (($prefixes | ForEach-Object { " /clang:-fmacro-prefix-map=$_=" }) -join '')
         $compile += " /clang:-fdebug-prefix-map=$Build=$token"
         if ($relative -ne $Source) { $compile += " /clang:-fdebug-prefix-map=$relative=$Source" }
+        # With /Brepro, clang-cl skips path canonicalization and keeps the forward slash from
+        # #include <vulkan/vulkan_core.h>, while #include <vulkan/vulkan.h> -> #include "vulkan_core.h"
+        # produces a backslash. Even under -gline-tables-only, clang-cl -gcodeview still emits the full
+        # VkStructureType enum when a function signature takes it, so two DIFile spellings stop ThinLTO
+        # from deduplicating VkStructureType and LLVM 23.1.4 writes a self-referencing LF_FIELDLIST
+        # continuation record that hangs lld-link during PDB emission. Normalize vulkan_core.h to one
+        # backslash spelling after the base prefix map (clang evaluates -fdebug-prefix-map last-match-wins).
+        $srcTrim = $Source.TrimEnd('\', '/')
+        $relTrim = $relative.TrimEnd('\', '/')
+        foreach ($vkSub in 'include\vulkan', 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
+            $vkHeader = Join-Path $srcTrim "$vkSub\vulkan_core.h"
+            if (Test-Path -LiteralPath $vkHeader -PathType Leaf) {
+                $compile += " /clang:-fdebug-prefix-map=$srcTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
+                if ($relTrim -ne $srcTrim) {
+                    $compile += " /clang:-fdebug-prefix-map=$relTrim\$vkSub/vulkan_core.h=$srcTrim\$vkSub\vulkan_core.h"
+                }
+            }
+        }
     } else {
         $compile = "/Brepro /FC /d1trimfile:$Source /d1trimfile:$Build"
     }

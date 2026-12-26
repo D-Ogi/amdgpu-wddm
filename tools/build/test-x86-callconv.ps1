@@ -183,6 +183,88 @@ try {
         $asm = Get-Content -Raw clang-pointer-call.asm
         if ($asm -notmatch 'call\s+dword ptr' -or $asm -match 'add\s+esp,\s*4') { throw 'clang-cl did not give a stdcall pointer: clang-pointer-call.asm' }
         $checks++
+        # Add-ReproducibleMesonOptions normalizes vulkan_core.h forward-slash vs backslash DIFile paths under
+        # clang-cl /Brepro so ThinLTO deduplicates VkStructureType and avoids LLVM 23.1.4 self-referencing LF_FIELDLIST.
+        $vkRoot = Join-Path $OutputDir 'vk-slash-repro'
+        if (Test-Path -LiteralPath $vkRoot) { Remove-Item -LiteralPath $vkRoot -Recurse -Force }
+        $vkSrc = Join-Path $vkRoot 'wt'
+        $vkBld = Join-Path $vkRoot 'bld'
+        $null = New-Item -ItemType Directory -Force (Join-Path $vkSrc 'include\vulkan'), $vkBld
+        Set-Content -Encoding ascii (Join-Path $vkSrc 'include\vulkan\vulkan_core.h') 'enum VkStructureType { VK_A = 1, VK_B = 2 }; int vk_h(enum VkStructureType s);'
+        Set-Content -Encoding ascii (Join-Path $vkSrc 'include\vulkan\vulkan.h') '#include "vulkan_core.h"'
+        Set-Content -Encoding ascii (Join-Path $vkSrc 'a.c') "#include <vulkan/vulkan_core.h>`nint vk_h(enum VkStructureType s) { return (int)s; }"
+        Set-Content -Encoding ascii (Join-Path $vkSrc 'b.c') "#include <vulkan/vulkan.h>`nint vk_e(enum VkStructureType s) { return vk_h(s); }"
+        $vkClangOpts = @(Add-ReproducibleMesonOptions @('-Dc_args=/O2', '-Dcpp_args=/O2') $vkSrc $vkBld -Arch x64 -Compiler clang-cl)
+        $wantAbsMap = "/clang:-fdebug-prefix-map=$vkSrc\include\vulkan/vulkan_core.h=$vkSrc\include\vulkan\vulkan_core.h"
+        $wantRelMap = "/clang:-fdebug-prefix-map=..\wt\include\vulkan/vulkan_core.h=$vkSrc\include\vulkan\vulkan_core.h"
+        $baseRelMap = "/clang:-fdebug-prefix-map=..\wt=$vkSrc"
+        foreach ($kind in 'c_args', 'cpp_args') {
+            $optVal = (@($vkClangOpts | Where-Object { $_.StartsWith("-D$kind=") })[0]).Substring($kind.Length + 3)
+            $baseIdx = $optVal.IndexOf($baseRelMap)
+            $absIdx = $optVal.IndexOf($wantAbsMap)
+            $relIdx = $optVal.IndexOf($wantRelMap)
+            if ($baseIdx -lt 0 -or $absIdx -le $baseIdx -or $relIdx -le $baseIdx) {
+                throw "Add-ReproducibleMesonOptions ($kind) missing or misordered vulkan_core.h maps: $optVal"
+            }
+            $checks++
+        }
+        foreach ($vkSub in 'khronos\Vulkan-Headers\include\vulkan', 'include\vulkan\include\vulkan') {
+            $altSrc = Join-Path $vkRoot ($vkSub -replace '[^a-zA-Z0-9]', '_')
+            $null = New-Item -ItemType Directory -Force (Join-Path $altSrc $vkSub)
+            Set-Content -Encoding ascii (Join-Path $altSrc "$vkSub\vulkan_core.h") 'enum VkStructureType { VK_A = 1 };'
+            $altOpts = @(Add-ReproducibleMesonOptions @('-Dc_args=/O2') $altSrc $vkBld -Arch x64 -Compiler clang-cl)
+            $altCArgs = (@($altOpts | Where-Object { $_.StartsWith('-Dc_args=') })[0]).Substring(9)
+            $altWant = "/clang:-fdebug-prefix-map=$altSrc\$vkSub/vulkan_core.h=$altSrc\$vkSub\vulkan_core.h"
+            if (-not $altCArgs.Contains($altWant)) { throw "Add-ReproducibleMesonOptions missed layout ${vkSub}: $altCArgs" }
+            $checks++
+        }
+        $vkEmptySrc = Join-Path $vkRoot 'no-vk'
+        $null = New-Item -ItemType Directory -Force $vkEmptySrc
+        $vkEmptyOpts = @(Add-ReproducibleMesonOptions @('-Dc_args=/O2') $vkEmptySrc $vkBld -Arch x64 -Compiler clang-cl)
+        if ((@($vkEmptyOpts | Where-Object { $_.StartsWith('-Dc_args=') })[0]).Contains('vulkan_core.h')) {
+            throw 'Add-ReproducibleMesonOptions emitted vulkan_core.h map when header is absent'
+        }
+        $checks++
+        $vkMsvcOpts = @(Add-ReproducibleMesonOptions @('-Dc_args=/O2') $vkSrc $vkBld -Arch x64 -Compiler msvc)
+        if ((@($vkMsvcOpts | Where-Object { $_.StartsWith('-Dc_args=') })[0]).Contains('vulkan_core.h')) {
+            throw 'Add-ReproducibleMesonOptions leaked vulkan_core.h map to MSVC'
+        }
+        $checks++
+        $llvmDis = Join-Path $ClangToolchain 'bin\llvm-dis.exe'
+        if (-not (Test-Path -LiteralPath $llvmDis)) { throw "$llvmDis does not exist" }
+        $vkCArgs = (@($vkClangOpts | Where-Object { $_.StartsWith('-Dc_args=') })[0]).Substring(9)
+        $vkTokens = @($vkCArgs -split '\s+' | Where-Object { $_ })
+        $vkControlTokens = @($vkTokens | Where-Object { -not $_.Contains('vulkan_core.h') })
+        function Get-VulkanCoreDiFile([string]$ObjPath) {
+            $ir = & $llvmDis -o - $ObjPath 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "llvm-dis failed on ${ObjPath}: $ir" }
+            $hit = $ir | Select-String -Pattern '!DIFile\(filename:\s*"([^"]*vulkan_core\.h)"' | Select-Object -First 1
+            if (-not $hit -or $hit.Matches.Count -lt 1) { throw "No vulkan_core.h DIFile found in $ObjPath" }
+            return $hit.Matches[0].Groups[1].Value
+        }
+        Push-Location $vkBld
+        try {
+            & $clang /nologo /c /Z7 -gline-tables-only -flto=thin "/I..\wt\include" @vkTokens /Foa.obj ..\wt\a.c *> vk-a.log
+            if ($LASTEXITCODE -ne 0) { throw 'vk-slash a.c compile failed' }
+            & $clang /nologo /c /Z7 -gline-tables-only -flto=thin "/I..\wt\include" @vkTokens /Fob.obj ..\wt\b.c *> vk-b.log
+            if ($LASTEXITCODE -ne 0) { throw 'vk-slash b.c compile failed' }
+            $diA = Get-VulkanCoreDiFile 'a.obj'
+            $diB = Get-VulkanCoreDiFile 'b.obj'
+            if ($diA -ne $diB -or -not $diA.EndsWith('vulkan\\vulkan_core.h') -or $diA.Contains('vulkan/vulkan_core.h')) {
+                throw "Normalized vulkan_core.h DIFile mismatch: A=[$diA] B=[$diB]"
+            }
+            $checks++
+            & $clang /nologo /c /Z7 -gline-tables-only -flto=thin "/I..\wt\include" @vkControlTokens /Foa_ctl.obj ..\wt\a.c *> vk-a-ctl.log
+            if ($LASTEXITCODE -ne 0) { throw 'vk-slash control a.c compile failed' }
+            & $clang /nologo /c /Z7 -gline-tables-only -flto=thin "/I..\wt\include" @vkControlTokens /Fob_ctl.obj ..\wt\b.c *> vk-b-ctl.log
+            if ($LASTEXITCODE -ne 0) { throw 'vk-slash control b.c compile failed' }
+            $ctlA = Get-VulkanCoreDiFile 'a_ctl.obj'
+            $ctlB = Get-VulkanCoreDiFile 'b_ctl.obj'
+            if (-not $ctlA.Contains('vulkan/vulkan_core.h') -or -not $ctlB.EndsWith('vulkan\\vulkan_core.h') -or $ctlA -eq $ctlB) {
+                throw "Positive control failed: expected slash vs backslash DIFile split: A=[$ctlA] B=[$ctlB]"
+            }
+            $checks++
+        } finally { Pop-Location }
     } finally { Pop-Location }
 } finally { Restore-ProcessEnvironment $saved }
 Write-Output "$checks calling-convention checks passed (x86 compiler; no GPU work)"
