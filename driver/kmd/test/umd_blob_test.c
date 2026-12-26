@@ -42,6 +42,12 @@ static void CheckContract(void)
     CHECK(UMD_BLOB_CONTEXT_VERSION_COMPUTE == BC250_UMD_CONTEXT_VERSION_COMPUTE);
     CHECK(UMD_BLOB_CONTEXT_BYTES == BC250_UMD_CONTEXT_SIZE_V3);
     CHECK(UMD_BLOB_CONTEXT_VERSION_COMPUTE > BC250_UMD_CONTEXT_VERSION);
+    CHECK(offsetof(struct bc250_umd_submit_private, flags) == 12);
+    CHECK(UMD_BLOB_S_PREAMBLE_FIRST == BC250_UMD_S_PREAMBLE_FIRST);
+    CHECK(UMD_BLOB_S_NEED_CTX_SWITCH == BC250_UMD_S_NEED_CTX_SWITCH);
+    CHECK(UMD_BLOB_S_NO_MEM_SYNC == BC250_UMD_S_NO_MEM_SYNC);
+    CHECK(BC250_SUBMIT_FLAG_NO_MEM_SYNC == BC250_UMD_S_NO_MEM_SYNC);
+    CHECK(UMD_BLOB_S_KNOWN_MASK == BC250_UMD_S_KNOWN_MASK);
 
     CHECK(offsetof(struct bc250_umd_alloc_private, alloc_size) == 16);
     CHECK(offsetof(struct bc250_umd_alloc_private, phys_alignment) == 24);
@@ -488,6 +494,34 @@ int main(void)
     CHECK(UmdBlobParseSubmit(0, 80, &sv) == UMD_BLOB_TOO_SMALL);
     FillSubmit(&submit, 1);
     CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1) - 1, &sv) == UMD_BLOB_BAD_SIZE);
+
+    // Wave 3 submit flags: BC250_SUBMIT_FLAG_NO_MEM_SYNC (set and clear) and unknown reserved bits refused.
+    FillSubmit(&submit, 1);
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_OK);
+    CHECK(sv.flags == 0u && (sv.flags & BC250_SUBMIT_FLAG_NO_MEM_SYNC) == 0u);
+    submit.flags = BC250_SUBMIT_FLAG_NO_MEM_SYNC;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_OK);
+    CHECK(sv.flags == BC250_SUBMIT_FLAG_NO_MEM_SYNC);
+    submit.flags = BC250_UMD_S_KNOWN_MASK;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_OK);
+    CHECK(sv.flags == BC250_UMD_S_KNOWN_MASK);
+    // COMPUTE submit also carries BC250_SUBMIT_FLAG_NO_MEM_SYNC cleanly.
+    submit.ip_type = AMDGPU_HW_IP_COMPUTE;
+    submit.ib[0].ip_type = AMDGPU_HW_IP_COMPUTE;
+    submit.flags = BC250_SUBMIT_FLAG_NO_MEM_SYNC;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_OK);
+    CHECK(sv.ip_type == UMD_BLOB_IP_COMPUTE && sv.flags == BC250_SUBMIT_FLAG_NO_MEM_SYNC);
+    // Unknown reserved flag bits are strictly rejected and clear *out.
+    FillSubmit(&submit, 1);
+    submit.flags = 0x00000008u;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_BAD_FLAGS);
+    CHECK(sv.flags == 0u && sv.num_ibs == 0u && sv.ib_va == 0ull);
+    submit.flags = BC250_SUBMIT_FLAG_NO_MEM_SYNC | 0x00000008u;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_BAD_FLAGS);
+    CHECK(sv.flags == 0u && sv.num_ibs == 0u);
+    submit.flags = 0x80000000u;
+    CHECK(UmdBlobParseSubmit(&submit, SubmitWire(1), &sv) == UMD_BLOB_BAD_FLAGS);
+    CHECK(sv.flags == 0u && sv.num_ibs == 0u);
 
     // Memory manager stage 1c: the segments a parsed allocation may live in. Segment ids as wddm.c
     // has them: 1 local, 2 aperture; a set has bit (id - 1).

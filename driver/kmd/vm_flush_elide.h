@@ -120,4 +120,24 @@ static __inline void Bc250VmFlushRecord(BC250_VM_FLUSH_RING_STATE* State,
     }
 }
 
+/* GFX11 (Phoenix) opt-in per-submit GL2 MEM_SYNC elision gate:
+ * Elides the per-submit GL2 cache wipe ONLY when all five invariants hold:
+ *   1. EnableVmFlushElide is enabled (GateOn == TRUE).
+ *   2. System/GTT leaf PTEs carry hardware GL2 bypass MTYPE_UC (SystemMtypeUcActive == TRUE).
+ *   3. No VM flush / TLB invalidation / paging barrier is needed (!VmFlushNeeded).
+ *   4. No ring context switch occurred (!CtxSwitchNeeded).
+ *   5. The UMD explicitly opted in via BC250_SUBMIT_FLAG_NO_MEM_SYNC (NoMemSyncOptIn == TRUE),
+ *      guaranteeing all CPU-written IB1s, semaphores, events, and coherent uploads live in
+ *      MTYPE_UC GTT rather than MTYPE_NC VRAM. */
+static __inline BOOLEAN Bc250PhxMemSyncElideAllowed(BOOLEAN GateOn,
+                                                    BOOLEAN SystemMtypeUcActive,
+                                                    BOOLEAN VmFlushNeeded,
+                                                    BOOLEAN CtxSwitchNeeded,
+                                                    BOOLEAN NoMemSyncOptIn)
+{
+    return (GateOn && SystemMtypeUcActive && !VmFlushNeeded && !CtxSwitchNeeded && NoMemSyncOptIn)
+               ? TRUE
+               : FALSE;
+}
+
 #endif // BC250_VM_FLUSH_ELIDE_H

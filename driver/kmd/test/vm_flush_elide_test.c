@@ -134,6 +134,61 @@ int main(void)
         Bc250RingCtxClear(&compute);
         check(Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1) == TRUE, "compute ctx: clear forces pipeline sync");
         check(Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1) == FALSE, "compute ctx: clear does not touch gfx ctx state");
+
+        /* Wave 3 Phoenix opt-in GL2 MEM_SYNC elision (BC250_SUBMIT_FLAG_NO_MEM_SYNC). */
+        {
+            BOOLEAN vmFlush, ctxSw;
+            Bc250VmFlushRingReset(&gfx);
+            Bc250VmFlushRingReset(&compute);
+
+            /* Direct truth-table checks on Bc250PhxMemSyncElideAllowed. */
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  TRUE,  FALSE, FALSE, TRUE)  == TRUE,  "mem_sync: elides when gate+uc+same_vmid+same_ctx+optin");
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  TRUE,  FALSE, FALSE, FALSE) == FALSE, "mem_sync: clear flag keeps MEM_SYNC");
+            check(Bc250PhxMemSyncElideAllowed(FALSE, TRUE,  FALSE, FALSE, TRUE)  == FALSE, "mem_sync: gate off forces MEM_SYNC");
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  FALSE, FALSE, FALSE, TRUE)  == FALSE, "mem_sync: SystemMtypeUcActive off forces MEM_SYNC");
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  TRUE,  TRUE,  FALSE, TRUE)  == FALSE, "mem_sync: vmFlushNeeded forces MEM_SYNC");
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  TRUE,  FALSE, TRUE,  TRUE)  == FALSE, "mem_sync: ctxSwitchNeeded forces MEM_SYNC");
+            check(Bc250PhxMemSyncElideAllowed(TRUE,  TRUE,  TRUE,  TRUE,  TRUE)  == FALSE, "mem_sync: vmFlush+ctxSwitch forces MEM_SYNC");
+
+            /* Integrated ring sequence: first GFX submit forces MEM_SYNC, second same-ctx opt-in elides,
+             * opt-in clear keeps MEM_SYNC, cross-context or cross-VMID forces MEM_SYNC. */
+            vmFlush = Bc250VmFlushNeeded(&gfx, TRUE, TRUE, FALSE, 3, rootA, 1, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&gfx, TRUE, TRUE, ctxA, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == FALSE, "mem_sync gfx: initial VMID claim forces MEM_SYNC");
+            Bc250VmFlushRecord(&gfx, FALSE, FALSE, 3, rootA, 1, 10, 10);
+            Bc250RingCtxRecord(&gfx, ctxA, 3, rootA, 1);
+
+            vmFlush = Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 1, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == TRUE, "mem_sync gfx: consecutive same ctx/vmid with opt-in elides");
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, FALSE) == FALSE, "mem_sync gfx: consecutive same ctx/vmid without opt-in keeps MEM_SYNC");
+
+            /* Cross-context in same VMID forces MEM_SYNC even with opt-in set. */
+            vmFlush = Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 1, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxB, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == FALSE, "mem_sync gfx: cross-context forces MEM_SYNC");
+
+            /* Cross-VMID (different VMID/root) forces MEM_SYNC even with opt-in set. */
+            vmFlush = Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 4, rootB, 2, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 4, rootB, 2);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == FALSE, "mem_sync gfx: cross-VMID forces MEM_SYNC");
+
+            /* PTE generation bump forces MEM_SYNC even with opt-in set. */
+            vmFlush = Bc250VmFlushNeeded(&gfx, TRUE, FALSE, FALSE, 3, rootA, 1, 11);
+            ctxSw = Bc250RingCtxSwitchNeeded(&gfx, TRUE, FALSE, ctxA, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == FALSE, "mem_sync gfx: PteGen bump forces MEM_SYNC");
+
+            /* Compute/ACE gang submit ring follows the exact same opt-in rule independently. */
+            vmFlush = Bc250VmFlushNeeded(&compute, TRUE, FALSE, FALSE, 3, rootA, 1, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == FALSE, "mem_sync compute: first submit forces MEM_SYNC");
+            Bc250VmFlushRecord(&compute, FALSE, FALSE, 3, rootA, 1, 10, 10);
+            Bc250RingCtxRecord(&compute, ctxA, 3, rootA, 1);
+            vmFlush = Bc250VmFlushNeeded(&compute, TRUE, FALSE, FALSE, 3, rootA, 1, 10);
+            ctxSw = Bc250RingCtxSwitchNeeded(&compute, TRUE, FALSE, ctxA, 3, rootA, 1);
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, TRUE) == TRUE, "mem_sync compute: consecutive same ctx/vmid with opt-in elides");
+            check(Bc250PhxMemSyncElideAllowed(TRUE, TRUE, vmFlush, ctxSw, FALSE) == FALSE, "mem_sync compute: consecutive without opt-in keeps MEM_SYNC");
+        }
     }
 
     printf("vm_flush_elide_test: %u checks, %u failures\n", g_checks, g_failures);

@@ -225,6 +225,7 @@ typedef struct _PHOENIX_PAGING_STATE {
     volatile LONG             RingVmFlushes;
     volatile LONG             RingVmFlushesElided;
     volatile LONG             RingCtxSwitchesElided;
+    volatile LONG             RingMemSyncsElided;
 } PHOENIX_PAGING_STATE;
 
 /* ---- Helpers ----------------------------------------------------------------------------------------------- */
@@ -2975,9 +2976,9 @@ PhoenixPagingStop(_Inout_ BC250_DEVICE *Device)
     Bc250VmFlushRingReset(&pg->GfxFlushState);
     Bc250VmFlushRingReset(&pg->ComputeFlushState);
     (void)VidMmBumpPteGen(Device);
-    GuardLog("phx: paging stop ok flushes=%ld elided=%ld ctx_elided=%ld",
+    GuardLog("phx: paging stop ok flushes=%ld elided=%ld ctx_elided=%ld mem_sync_elided=%ld",
              pg->RingVmFlushes, pg->RingVmFlushesElided,
-             pg->RingCtxSwitchesElided);
+             pg->RingCtxSwitchesElided, pg->RingMemSyncsElided);
     ExFreePoolWithTag(pg, PHOENIX_PAGING_TAG);
 }
 
@@ -3570,6 +3571,7 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     LONG64 pteGenBefore = 0LL;
     BOOLEAN vmFlushNeeded = TRUE;
     BOOLEAN ctxSwitchNeeded = TRUE;
+    BOOLEAN memSyncElided = FALSE;
     uint64_t submitPdAddr = 0ULL;
     uint32_t submitFlags = 0u;
     uint32_t hwSeq = 0u;
@@ -3749,13 +3751,15 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                                                RootPhysical,
                                                claimGen);
 
-    /* Keep NAGI_PHX_SUBMIT_MEM_SYNC set on every UMD submit while Segment 1 VRAM remains
-     * MTYPE_NC (GL2-cached): with 3 GiB CPU-visible VRAM unlocked (all_vram_visible = true),
-     * RADV places CS IB1s and upload BOs in Segment 1 VRAM; CP fetches IB1s through GL2 while
-     * CPU WC writes bypass GL2, so GL2 invalidation is required before IB1 fetch. PIPELINE_SYNC,
-     * VM_FLUSH, and CTX_SWITCH remain elided on same-VMID/same-context submits, and GTT/system
-     * leaves carry MTYPE_UC (SystemMtypeUcActive) so GTT coherent/GL2_BYPASS BOs bypass GL2.
-     * Compute cross-context submits emit PIPELINE_SYNC | MEM_SYNC (never CTX_SWITCH). */
+    /* Per-submit barrier and opt-in GL2 preservation policy:
+     *   - VM flush or cross-context switch always emits PIPELINE_SYNC | MEM_SYNC (plus
+     *     CTX_SWITCH on GFX only).
+     *   - Same-VMID, same-context, zero-PTE-change submits elide MEM_SYNC (submitFlags = 0)
+     *     ONLY when EnableVmFlushElide is on, GTT leaf PTEs use MTYPE_UC (SystemMtypeUcActive),
+     *     and the UMD explicitly opted in with BC250_SUBMIT_FLAG_NO_MEM_SYNC (guaranteeing all
+     *     CPU-written IB1s, gang semaphores, events, and coherent uploads reside in MTYPE_UC GTT).
+     *   - Older UMDs, HIP, and any caller omitting BC250_SUBMIT_FLAG_NO_MEM_SYNC keep
+     *     NAGI_PHX_SUBMIT_MEM_SYNC so CPU WC writes into MTYPE_NC VRAM remain coherent. */
     if (vmFlushNeeded) {
         submitPdAddr = scratch->Plan.VmPdAddr;
         submitFlags = NAGI_PHX_SUBMIT_PIPELINE_SYNC | NAGI_PHX_SUBMIT_MEM_SYNC |
@@ -3768,6 +3772,15 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
                       ((NodeOrdinal == BC250_PHX_NODE_GFX)
                            ? NAGI_PHX_SUBMIT_CTX_SWITCH
                            : 0u);
+    } else if (Bc250PhxMemSyncElideAllowed(
+                   pg->RingVmFlushElideGate,
+                   pg->SystemMtypeUcActive,
+                   vmFlushNeeded,
+                   ctxSwitchNeeded,
+                   ((scratch->View.flags & BC250_SUBMIT_FLAG_NO_MEM_SYNC) != 0u) ? TRUE : FALSE)) {
+        submitPdAddr = 0ULL;
+        submitFlags = 0u;
+        memSyncElided = TRUE;
     } else {
         submitPdAddr = 0ULL;
         submitFlags = NAGI_PHX_SUBMIT_MEM_SYNC;
@@ -3834,6 +3847,9 @@ PhoenixWddmSubmitUmd(_Inout_ BC250_DEVICE *Device,
     Bc250RingCtxRecord(flushState, ContextId, vmid, RootPhysical, claimGen);
     if (!ctxSwitchNeeded) {
         (void)InterlockedIncrement(&pg->RingCtxSwitchesElided);
+    }
+    if (memSyncElided) {
+        (void)InterlockedIncrement(&pg->RingMemSyncsElided);
     }
 
     PhoenixPagingRecordLastSubmit(pg, NodeOrdinal, &scratch->Plan, SubmissionFenceId, hwSeq);

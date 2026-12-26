@@ -62,6 +62,13 @@
 // live contexts that carry it; nothing else in the driver changes.
 #define UMD_BLOB_C_COMPUTE      0x00000004u
 
+// bc250_umd_submit_private::flags. Unknown reserved bits are refused by UmdBlobParseSubmit.
+#define UMD_BLOB_S_PREAMBLE_FIRST     0x00000001u
+#define UMD_BLOB_S_NEED_CTX_SWITCH    0x00000002u
+#define UMD_BLOB_S_NO_MEM_SYNC        0x00000004u
+#define UMD_BLOB_S_KNOWN_MASK         (UMD_BLOB_S_PREAMBLE_FIRST | UMD_BLOB_S_NEED_CTX_SWITCH | UMD_BLOB_S_NO_MEM_SYNC)
+#define BC250_SUBMIT_FLAG_NO_MEM_SYNC 0x00000004u
+
 // alloc_size above this does not round up to a page inside 64 bits. Larger is refused, not truncated.
 #define UMD_BLOB_ALLOC_MAX      0xFFFFFFFFFFFFF000ull
 
@@ -129,6 +136,7 @@ struct umd_submit_ib {
 struct umd_submit_view {
     unsigned num_ibs;
     unsigned long ip_type;
+    unsigned long flags;
     unsigned long long ib_va;
     unsigned long ib_bytes;
     int single_ib;

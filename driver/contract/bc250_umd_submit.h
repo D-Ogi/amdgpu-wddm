@@ -276,6 +276,20 @@ struct bc250_umd_context_private {
                                                   * address space ... the driver is responsible
                                                   * for making sure the correct address space is
                                                   * restored" (m7 section 3.5). */
+#define BC250_UMD_S_NO_MEM_SYNC     0x00000004u  /* opt-in per-submit GL2 preservation hint: the
+                                                  * caller guarantees every CPU-written command
+                                                  * buffer, semaphore, event, and host-coherent
+                                                  * buffer read by this submission resides in
+                                                  * GL2-bypass (MTYPE_UC) GTT memory with no
+                                                  * un-flushed MTYPE_NC CPU writes. On GFX11
+                                                  * (Phoenix) when system MTYPE_UC is active and
+                                                  * the ring stays on the same VMID and context
+                                                  * with no PTE change, the KMD elides the
+                                                  * per-submit GL2 MEM_SYNC. Older UMDs and
+                                                  * callers that leave this bit clear still get
+                                                  * MEM_SYNC; GFX1013 (BC-250) ignores it. */
+#define BC250_SUBMIT_FLAG_NO_MEM_SYNC 0x00000004u
+#define BC250_UMD_S_KNOWN_MASK      (BC250_UMD_S_PREAMBLE_FIRST | BC250_UMD_S_NEED_CTX_SWITCH | BC250_UMD_S_NO_MEM_SYNC)
 
 /* One entry of the IB array. drm_amdgpu_cs_chunk_ib, field for field. */
 struct bc250_umd_ib {
@@ -386,6 +400,11 @@ BC250_SUBMIT_CTASSERT(BC250_UMD_CONTEXT_SIZE_V3 == BC250_UMD_CONTEXT_SIZE_V2);
 /* Each context flag is its own bit, or the acceptance test for one of them answers for another. */
 BC250_SUBMIT_CTASSERT((BC250_UMD_C_COMPUTE & (BC250_UMD_C_STABLE_PSTATE | BC250_UMD_C_RESERVE_VMID)) == 0);
 BC250_SUBMIT_CTASSERT((BC250_UMD_C_STABLE_PSTATE & BC250_UMD_C_RESERVE_VMID) == 0);
+/* Submit flags sit at offset 12 and each flag owns a distinct bit. */
+BC250_SUBMIT_CTASSERT(offsetof(struct bc250_umd_submit_private, flags) == 12);
+BC250_SUBMIT_CTASSERT((BC250_UMD_S_NO_MEM_SYNC & (BC250_UMD_S_PREAMBLE_FIRST | BC250_UMD_S_NEED_CTX_SWITCH)) == 0);
+BC250_SUBMIT_CTASSERT((BC250_UMD_S_PREAMBLE_FIRST & BC250_UMD_S_NEED_CTX_SWITCH) == 0);
+BC250_SUBMIT_CTASSERT(BC250_SUBMIT_FLAG_NO_MEM_SYNC == BC250_UMD_S_NO_MEM_SYNC);
 
 /* A submission blob is copied per submit, on the hot path. Keep it small enough that the copy is
  * never the reason a submission is slow.
