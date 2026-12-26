@@ -79,6 +79,25 @@ HRESULT QueueEngineRegistry::release_context(QueueEngineOwner* q) noexcept {
     }
     return hr;
 }
+void QueueEngineRegistry::teardown_failed_create(QueueEngineOwner* q, bool remove_on_close_failure) noexcept {
+    AcquireSRWLockShared(&lock_);
+    AcquireSRWLockExclusive(&q->state_lock);
+    q->state = QueueEngineState::Destroying;
+    ReleaseSRWLockExclusive(&q->state_lock);
+    ReleaseSRWLockShared(&lock_);
+    const HRESULT close_hr = ops_.close(&q->engine);
+    if (close_hr == S_OK && !q->engine) {
+        release_context(q);
+    } else {
+        q->context.invalidate_runtime();
+        AcquireSRWLockShared(&lock_);
+        AcquireSRWLockExclusive(&q->state_lock);
+        q->state = QueueEngineState::Retired;
+        ReleaseSRWLockExclusive(&q->state_lock);
+        ReleaseSRWLockShared(&lock_);
+        if (remove_on_close_failure) device_.remove();
+    }
+}
 HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& args,
     D3D12DDI_HRTCOMMANDQUEUE runtime, QueueEngineSlot& slot) noexcept {
     if (slot.cookie || slot.serial || slot.owner || !engine_ || !ops_.create || !ops_.execute || !ops_.close || !ops_.check_health)
@@ -144,41 +163,12 @@ HRESULT QueueEngineRegistry::create(const D3D12DDIARG_CREATECOMMANDQUEUE_0050& a
     // failed engine create is refused.
     if (!q->context.handle()) {
         ddi_chain_failure("queue-unbound", E_UNEXPECTED);
-        AcquireSRWLockShared(&lock_);
-        AcquireSRWLockExclusive(&q->state_lock);
-        q->state = QueueEngineState::Destroying;
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        const HRESULT close_hr = ops_.close(&q->engine);
-        if (close_hr == S_OK && !q->engine) release_context(q);
-        else {
-            q->context.invalidate_runtime();
-            AcquireSRWLockShared(&lock_);
-            AcquireSRWLockExclusive(&q->state_lock);
-            q->state = QueueEngineState::Retired;
-            ReleaseSRWLockExclusive(&q->state_lock);
-            ReleaseSRWLockShared(&lock_);
-            device_.remove();
-        }
+        teardown_failed_create(q, true);
         return E_UNEXPECTED;
     }
     if (device_.lost.load() || ops_.check_health(ops_.health_cookie) != S_OK) {
         device_.remove();
-        AcquireSRWLockShared(&lock_);
-        AcquireSRWLockExclusive(&q->state_lock);
-        q->state = QueueEngineState::Destroying;
-        ReleaseSRWLockExclusive(&q->state_lock);
-        ReleaseSRWLockShared(&lock_);
-        const HRESULT close_hr = ops_.close(&q->engine);
-        if (close_hr == S_OK && !q->engine) release_context(q);
-        else {
-            q->context.invalidate_runtime();
-            AcquireSRWLockShared(&lock_);
-            AcquireSRWLockExclusive(&q->state_lock);
-            q->state = QueueEngineState::Retired;
-            ReleaseSRWLockExclusive(&q->state_lock);
-            ReleaseSRWLockShared(&lock_);
-        }
+        teardown_failed_create(q, false);
         return D3DDDIERR_DEVICEREMOVED;
     }
     AcquireSRWLockShared(&lock_);

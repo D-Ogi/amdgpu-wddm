@@ -64,6 +64,7 @@ class QueueEngineRegistry final {
     QueueEngineOwner* find(void* cookie, UINT64 serial) noexcept;
     void erase(QueueEngineOwner*) noexcept;
     HRESULT release_context(QueueEngineOwner*) noexcept;
+    void teardown_failed_create(QueueEngineOwner* q, bool remove_on_close_failure) noexcept;
     // One operation of a queue at a time: execute and the tile mappings share this admission.
     // admit: owner, cookie, serial and device health, then Live without pins becomes Executing on
     // this thread. leave: the engine's health after the call, Live again, a failure removes the device.
