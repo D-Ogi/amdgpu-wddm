@@ -176,6 +176,7 @@ typedef struct _PHOENIX_KMD_STATE {
     EX_RUNDOWN_REF GfxOffHysteresisRundown;
     BOOLEAN GfxOffHysteresisRundownActive;
     volatile LONG GfxOffHysteresisWorkQueued;
+    ULONG GfxOffHysteresisRetryCount;
     BC250_PHX_GFXOFF_HYST GfxOffHyst;
     void *PagingState;
     NagiPhxDmaBo DeferredPagingBos[17];

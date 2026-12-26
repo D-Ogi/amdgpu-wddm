@@ -78,7 +78,6 @@ typedef struct _PHOENIX_DCN314_STATE {
     ULONG GopOtgGlobalCtrl1;
     ULONG GopOtgGlobalCtrl2;
     ULONG GopOtgVupdateKeepout;
-    ULONG GopHubpBlankOffset0;
     BOOLEAN OtgTimingModified;
     BOOLEAN OtgLockCtlModified;
     BC250_PHX_DCN314_OTG_TIMING OtgTiming;

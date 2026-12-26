@@ -3776,15 +3776,10 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
 
     ExReInitializeRundownProtection(&state->SmuSampleRundown);
     state->SmuSampleRundownActive = TRUE;
-    KeMemoryBarrier();
-    state->LiveWddmActive = TRUE;
 
-    pgStatus = PhoenixPagingStart(Device);
-    if (!NT_SUCCESS(pgStatus)) {
-        rc = NAGI_PHX_ERR_IO;
-        goto fail;
-    }
-
+    /* Enable runtime autonomous GFXOFF and open hysteresis rundown BEFORE exposing
+     * LiveWddmActive or starting PhoenixPagingStart so no concurrent GART TLB flush
+     * can observe POWER_GFXOFF while RuntimeGfxOffAllowed is still FALSE. */
     {
         int gfxOffRc;
         PhoenixGfxOffHysteresisOpen(state);
@@ -3799,6 +3794,15 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
         }
         GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
                  gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
+    }
+
+    KeMemoryBarrier();
+    state->LiveWddmActive = TRUE;
+
+    pgStatus = PhoenixPagingStart(Device);
+    if (!NT_SUCCESS(pgStatus)) {
+        rc = NAGI_PHX_ERR_IO;
+        goto fail;
     }
 
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");

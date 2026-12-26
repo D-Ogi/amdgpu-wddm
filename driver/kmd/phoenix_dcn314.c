@@ -3233,11 +3233,9 @@ PhoenixDcn314Start(_Inout_ BC250_DEVICE *Device)
     dcn->GopOtgGlobalCtrl1 = 0u;
     dcn->GopOtgGlobalCtrl2 = 0u;
     dcn->GopOtgVupdateKeepout = otgKeepout;
-    dcn->GopHubpBlankOffset0 = 0u;
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, &dcn->GopOtgGlobalCtrl0);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, &dcn->GopOtgGlobalCtrl1);
     (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, &dcn->GopOtgGlobalCtrl2);
-    (void)PhxDcnReadSeg2(kmd, dcn, BC250_PHX_DCN314_HUBPREQ0_BLANK_OFFSET_0, &dcn->GopHubpBlankOffset0);
     dcn->OtgTimingModified = FALSE;
     dcn->OtgLockCtlModified = FALSE;
     {
@@ -4137,7 +4135,7 @@ PhxDcnRestoreCore(_Inout_ BC250_DEVICE *Device,
             dcn->ActiveRefreshIndex = 0u;
         }
     }
-    if (dcn->OtgLockCtlModified) {
+    if (dcn->OtgLockCtlModified && !dcn->OtgTimingModified) {
         (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL0, dcn->GopOtgGlobalCtrl0);
         (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL1, dcn->GopOtgGlobalCtrl1);
         (void)PhxDcnWriteSeg2(kmd, dcn, BC250_PHX_DCN314_OTG0_GLOBAL_CONTROL2, dcn->GopOtgGlobalCtrl2);

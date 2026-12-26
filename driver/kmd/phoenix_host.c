@@ -959,6 +959,8 @@ PhoenixGfxOffHysteresisDpc(_In_ PKDPC Dpc,
                     state);
 }
 
+#define PHOENIX_GFXOFF_HYST_MAX_RETRIES 5u
+
 static void
 PhoenixGfxOffHysteresisWork(_In_ PDEVICE_OBJECT DeviceObject,
                             _In_opt_ PVOID Context)
@@ -966,6 +968,9 @@ PhoenixGfxOffHysteresisWork(_In_ PDEVICE_OBJECT DeviceObject,
     PHOENIX_KMD_STATE *state;
     uint64_t remaining100ns = 0ULL;
     uint32_t action;
+    BOOLEAN logStop = FALSE;
+    int stopRc = NAGI_PHX_OK;
+    ULONG stopRetries = 0u;
 
     UNREFERENCED_PARAMETER(DeviceObject);
 
@@ -987,13 +992,22 @@ PhoenixGfxOffHysteresisWork(_In_ PDEVICE_OBJECT DeviceObject,
             int relRc = nagi_phx_gfx_off_control(state->Adapter, true);
             if (relRc == NAGI_PHX_OK) {
                 Bc250PhxGfxOffHystCommitRelease(&state->GfxOffHyst);
+                state->GfxOffHysteresisRetryCount = 0u;
                 (void)InterlockedExchange(&state->GfxOffHysteresisWorkQueued, 0L);
-            } else if (state->GfxOffHyst.Closing == 0u) {
-                /* Retry after one hysteresis window so a transient SMU busy does not leak the hold. */
+            } else if (state->GfxOffHyst.Closing == 0u &&
+                       (relRc == NAGI_PHX_ERR_BUSY || relRc == NAGI_PHX_ERR_TIMEOUT) &&
+                       state->GfxOffHysteresisRetryCount < PHOENIX_GFXOFF_HYST_MAX_RETRIES) {
+                /* Bounded retry for transient SMU busy/timeout so the hold is released cleanly
+                 * without spinning indefinitely on a permanent failure. */
+                state->GfxOffHysteresisRetryCount++;
                 state->GfxOffHyst.TimerArmed = 1u;
                 (void)InterlockedExchange(&state->GfxOffHysteresisWorkQueued, 0L);
                 PhoenixGfxOffHysteresisArmTimerLocked(state, BC250_PHX_GFXOFF_DELAY_100NS);
             } else {
+                state->GfxOffHyst.TimerArmed = 0u;
+                stopRc = relRc;
+                stopRetries = state->GfxOffHysteresisRetryCount;
+                logStop = (state->GfxOffHyst.Closing == 0u) ? TRUE : FALSE;
                 (void)InterlockedExchange(&state->GfxOffHysteresisWorkQueued, 0L);
             }
         } else if (action == BC250_PHX_HYST_ACTION_REARM) {
@@ -1007,6 +1021,9 @@ PhoenixGfxOffHysteresisWork(_In_ PDEVICE_OBJECT DeviceObject,
         (void)InterlockedExchange(&state->GfxOffHysteresisWorkQueued, 0L);
     }
     KeReleaseMutex(&state->GfxOffHysteresisMutex, FALSE);
+    if (logStop) {
+        GuardLog("phx: gfxoff hysteresis release stopped rc=%d retries=%lu", stopRc, stopRetries);
+    }
     ExReleaseRundownProtection(&state->GfxOffHysteresisRundown);
 }
 
@@ -1023,6 +1040,7 @@ PhoenixGfxOffHysteresisInit(_Inout_ PHOENIX_KMD_STATE *State)
     ExRundownCompleted(&State->GfxOffHysteresisRundown);
     State->GfxOffHysteresisRundownActive = FALSE;
     State->GfxOffHysteresisWorkQueued = 0L;
+    State->GfxOffHysteresisRetryCount = 0u;
     Bc250PhxGfxOffHystInit(&State->GfxOffHyst);
     Bc250PhxGfxOffHystBeginClose(&State->GfxOffHyst);
     State->GfxOffHysteresisWorkItem =
@@ -1051,6 +1069,7 @@ PhoenixGfxOffHysteresisOpen(_Inout_ PHOENIX_KMD_STATE *State)
     }
     (void)KeWaitForSingleObject(&State->GfxOffHysteresisMutex, Executive, KernelMode, FALSE, NULL);
     Bc250PhxGfxOffHystInit(&State->GfxOffHyst);
+    State->GfxOffHysteresisRetryCount = 0u;
     (void)InterlockedExchange(&State->GfxOffHysteresisWorkQueued, 0L);
     ExReInitializeRundownProtection(&State->GfxOffHysteresisRundown);
     State->GfxOffHysteresisRundownActive = TRUE;
@@ -1107,6 +1126,13 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
         if (KeGetCurrentIrql() != PASSIVE_LEVEL) {
             return (mmRc != NAGI_PHX_OK) ? mmRc : NAGI_PHX_ERR_IRQL;
         }
+        if (!ExAcquireRundownProtection(&State->GfxOffHysteresisRundown)) {
+            if (InterlockedCompareExchange(&State->Phase, 0L, 0L) != (LONG)PHOENIX_PHASE_STARTED) {
+                return mmRc;
+            }
+            return (mmRc != NAGI_PHX_OK) ? mmRc : NAGI_PHX_ERR_NOT_READY;
+        }
+
         /* Fast path: 100 ms Linux-style GFXOFF hysteresis (AMD_GFX_OFF_DELAY_MS).
          * Active GART TLB flush bursts acquire DisallowGfxOff once, keep ZERO SMU
          * mailbox traffic while active, and release via deferred workitem after 100 ms quiet. */
@@ -1114,13 +1140,6 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
             uint32_t needAcquire = 0u;
             uint32_t needArmTimer = 0u;
             int hystRc;
-
-            if (!ExAcquireRundownProtection(&State->GfxOffHysteresisRundown)) {
-                if (InterlockedCompareExchange(&State->Phase, 0L, 0L) != (LONG)PHOENIX_PHASE_STARTED) {
-                    return mmRc;
-                }
-                return (mmRc != NAGI_PHX_OK) ? mmRc : NAGI_PHX_ERR_NOT_READY;
-            }
 
             (void)KeWaitForSingleObject(&State->GfxOffHysteresisMutex, Executive, KernelMode, FALSE, NULL);
             if (!State->RuntimeGfxOffAllowed ||
@@ -1151,6 +1170,7 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
                 }
                 Bc250PhxGfxOffHystCommitAcquire(&State->GfxOffHyst);
             }
+            State->GfxOffHysteresisRetryCount = 0u;
             if (needArmTimer != 0u) {
                 PhoenixGfxOffHysteresisArmTimerLocked(State, BC250_PHX_GFXOFF_DELAY_100NS);
             }
@@ -1163,17 +1183,32 @@ PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State)
             return (mmRc != NAGI_PHX_OK) ? mmRc : gfxRc;
         }
 
-        /* Fallback if pre-allocated workitem was unavailable: synchronous bracket. */
+        /* Fallback if pre-allocated workitem was unavailable: rundown-protected synchronous bracket. */
         {
             int disRc;
             int relRc;
 
+            (void)KeWaitForSingleObject(&State->GfxOffHysteresisMutex, Executive, KernelMode, FALSE, NULL);
+            if (!State->RuntimeGfxOffAllowed ||
+                State->Adapter == NULL ||
+                State->GfxOffHyst.Closing != 0u ||
+                InterlockedCompareExchange(&State->Phase, 0L, 0L) != (LONG)PHOENIX_PHASE_STARTED)
+            {
+                KeReleaseMutex(&State->GfxOffHysteresisMutex, FALSE);
+                ExReleaseRundownProtection(&State->GfxOffHysteresisRundown);
+                return mmRc;
+            }
+
             disRc = nagi_phx_gfx_off_control(State->Adapter, false);
             if (disRc != NAGI_PHX_OK) {
+                KeReleaseMutex(&State->GfxOffHysteresisMutex, FALSE);
+                ExReleaseRundownProtection(&State->GfxOffHysteresisRundown);
                 return (mmRc != NAGI_PHX_OK) ? mmRc : disRc;
             }
             gfxRc = nagi_phx_addr_flush_gpu_tlb(State->Adapter, 0u, NAGI_PHX_HUB_GFX0, 17u);
             relRc = nagi_phx_gfx_off_control(State->Adapter, true);
+            KeReleaseMutex(&State->GfxOffHysteresisMutex, FALSE);
+            ExReleaseRundownProtection(&State->GfxOffHysteresisRundown);
             if (mmRc != NAGI_PHX_OK) {
                 return mmRc;
             }
