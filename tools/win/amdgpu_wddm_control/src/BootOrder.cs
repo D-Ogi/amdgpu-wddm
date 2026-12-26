@@ -719,11 +719,6 @@ namespace AmdgpuWddmControl
             return new JavaScriptSerializer().Serialize(clean);
         }
 
-        public static bool TryParseBackup(string json, out BootOrderBackup backup)
-        {
-            return TryParseTrustedBackup(json, true, out backup);
-        }
-
         public static bool TryParseTrustedBackup(string json, bool isTrustedOwner, out BootOrderBackup backup)
         {
             backup = null;

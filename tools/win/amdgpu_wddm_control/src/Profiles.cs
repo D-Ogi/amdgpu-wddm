@@ -176,7 +176,6 @@ namespace AmdgpuWddmControl
         public static uint[] CeilingChoices { get { return BoardCapabilities.Current.GpuClocks.Concat(OcUnlock.GpuClocks(OcUnlock.Effective)).ToArray(); } }
 
         public static bool IsValidCeiling(uint mhz) { return Array.IndexOf(CeilingChoices, mhz) >= 0; }
-        public static bool IsValidMode(uint mode) { return mode == 0 || mode == 1; }
 
         // What the KMD will use for a stored value: absent = default, out of range = fixed clock (INVALID_SETTING).
         // An absent value is the code default (DpmMode 0, the default ceiling): the case of a driver key without the
