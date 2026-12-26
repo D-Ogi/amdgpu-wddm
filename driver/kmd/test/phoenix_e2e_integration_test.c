@@ -102,6 +102,7 @@
 #define E2E_SMU_MSG_PREPARE_MP1_UNLOAD  0x0Cu   /* SMU 13.0.4 PPSMC_MSG_PrepareMp1ForUnload */
 #define E2E_SMU_MSG_GFX_MODE2_RESET     0x11u   /* SMU 13.0.4 PPSMC_MSG_GfxDeviceDriverReset */
 #define E2E_SMU_MSG_ENABLE_GFX_IMU      0x16u   /* SMU 13.0.4 PPSMC_MSG_EnableGfxImu */
+#define E2E_SMU_MSG_ALLOW_GFXOFF        0x19u   /* SMU 13.0.4 PPSMC_MSG_AllowGfxOff */
 #define E2E_SMU_MSG_DISALLOW_GFXOFF     0x1Au   /* SMU 13.0.4 PPSMC_MSG_DisallowGfxOff */
 
 #define E2E_PSP_CMD_LOAD_TOC            0x20u
@@ -2394,6 +2395,167 @@ TestHibernateS4ZeroMmioFence(void)
     free(h);
 }
 
+/* ---- Scenario 5: Runtime GFXOFF 100 ms Hysteresis Burst & Lifecycle ---- */
+static uint32_t
+CountSmuMsgSince(const E2E_HOST *H, uint32_t StartIdx, uint32_t MsgId)
+{
+    uint32_t i;
+    uint32_t n = 0u;
+
+    for (i = StartIdx; i < H->SmuMsgCount; i++) {
+        if (H->SmuMsgs[i] == MsgId) {
+            n++;
+        }
+    }
+    return n;
+}
+
+static void
+TestGfxOffHysteresisBurstAndLifecycle(void)
+{
+    static BC250_IP_TABLE ipTable;
+    BC250_PHX_INV_HOST_INPUT invIn;
+    NagiPhxInventory inv;
+    E2E_HOST *h = (E2E_HOST *)calloc(1u, sizeof(E2E_HOST));
+    NagiPhxHostOps ops;
+    NagiPhxAdapter *adapter = NULL;
+    NagiPhxStatus phxSt;
+    BC250_PHX_GFXOFF_HYST hyst;
+    uint32_t smuMark;
+    uint32_t needAcquire = 0u;
+    uint32_t needArm = 0u;
+    uint32_t wasHeld = 0u;
+    uint64_t rem100ns = 0ULL;
+    uint32_t i;
+
+    CHECK(h != NULL);
+    if (!h) {
+        return;
+    }
+
+    BuildPhoenixV4IpTable(&ipTable, 0u);
+    CHECK(Bc250IpTableCheck(&ipTable) == BC250_IP_GOOD);
+    FillLegionGoInvInput(&invIn, 0x0000000400000000ULL, 0x000000F500000000ULL);
+    CHECK(Bc250PhxInvBuildFromIpTable(&ipTable, &invIn, &inv) == BC250_PHX_INV_OK);
+    InitE2eHost(h, &ops, &inv, 20u, 0u, 0x00000242u);
+
+    CHECK(nagi_phx_adapter_create(&inv, &ops, &adapter) == NAGI_PHX_OK && adapter != NULL);
+    CHECK(nagi_phx_order_start(adapter) == NAGI_PHX_OK);
+
+    /* Enable runtime autonomous GFXOFF (boot hold 1 -> 0 -> AllowGfxOff). */
+    smuMark = h->SmuMsgCount;
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 1u);
+    CHECK(nagi_phx_get_status(adapter, &phxSt) == NAGI_PHX_OK &&
+          phxSt.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF);
+
+    /* 1. Burst of 50 back-to-back GART TLB flushes (1 ms apart):
+     *    SMU_MSG_DisallowGfxOff MUST be sent ONLY ONCE, ZERO AllowGfxOff! */
+    Bc250PhxGfxOffHystInit(&hyst);
+    smuMark = h->SmuMsgCount;
+    for (i = 0u; i < 50u; i++) {
+        uint64_t now100ns = (uint64_t)i * 10000ULL; /* i ms */
+        CHECK(Bc250PhxGfxOffHystBegin(&hyst, now100ns, &needAcquire, &needArm) == BC250_PHX_POWER_OK);
+        if (i == 0u) {
+            CHECK(needAcquire == 1u && needArm == 1u);
+            CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK);
+            Bc250PhxGfxOffHystCommitAcquire(&hyst);
+        } else {
+            CHECK(needAcquire == 0u && needArm == 0u);
+        }
+        CHECK(nagi_phx_addr_flush_gpu_tlb(adapter, 0u, NAGI_PHX_HUB_GFX0, 17u) == NAGI_PHX_OK);
+    }
+    CHECK(hyst.Acquires == 1u && hyst.FastHits == 49u && hyst.Held == 1u);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_DISALLOW_GFXOFF) == 1u);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 0u);
+
+    /* 2. Timer fires at t=80 ms (only 31 ms since last flush at t=49 ms):
+     *    MUST re-arm for remaining 69 ms and send ZERO AllowGfxOff! */
+    CHECK(Bc250PhxGfxOffHystEvalTimer(&hyst, 800000ULL, &rem100ns) == BC250_PHX_HYST_ACTION_REARM);
+    CHECK(rem100ns == 690000ULL && hyst.Rearms == 1u && hyst.Held == 1u && hyst.TimerArmed == 1u);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 0u);
+
+    /* 3. Timer fires at t=149 ms (>= 100 ms quiet since t=49 ms):
+     *    MUST release ONCE via SMU_MSG_AllowGfxOff and return to POWER_GFXOFF! */
+    CHECK(Bc250PhxGfxOffHystEvalTimer(&hyst, 1490000ULL, &rem100ns) == BC250_PHX_HYST_ACTION_RELEASE);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);
+    Bc250PhxGfxOffHystCommitRelease(&hyst);
+    CHECK(hyst.Releases == 1u && hyst.Held == 0u && hyst.TimerArmed == 0u);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 1u);
+    CHECK(nagi_phx_get_status(adapter, &phxSt) == NAGI_PHX_OK &&
+          phxSt.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF);
+
+    /* 4. Independent SetStablePowerState refcounting coexists cleanly with hysteresis! */
+    smuMark = h->SmuMsgCount;
+    CHECK(Bc250PhxGfxOffHystBegin(&hyst, 2000000ULL, &needAcquire, &needArm) == BC250_PHX_POWER_OK);
+    CHECK(needAcquire == 1u && needArm == 1u);
+    CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK); /* refcount 0 -> 1 */
+    Bc250PhxGfxOffHystCommitAcquire(&hyst);
+    CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK); /* SetStablePowerState(1): 1 -> 2 */
+    CHECK(Bc250PhxGfxOffHystEvalTimer(&hyst, 3000000ULL, &rem100ns) == BC250_PHX_HYST_ACTION_RELEASE);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);  /* hyst release: 2 -> 1 (still ON!) */
+    Bc250PhxGfxOffHystCommitRelease(&hyst);
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 0u);
+    CHECK(nagi_phx_get_status(adapter, &phxSt) == NAGI_PHX_OK &&
+          phxSt.gfx_power_state == NAGI_PHX_GFX_POWER_ON);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);  /* SetStablePowerState(0): 1 -> 0 */
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 1u);
+    CHECK(nagi_phx_get_status(adapter, &phxSt) == NAGI_PHX_OK &&
+          phxSt.gfx_power_state == NAGI_PHX_GFX_POWER_GFXOFF);
+
+    /* 5. Teardown with active hold: S0ix (ReleaseHold=TRUE -> exact refcount 0 parity, 0 leak). */
+    CHECK(Bc250PhxGfxOffHystBegin(&hyst, 4000000ULL, &needAcquire, &needArm) == BC250_PHX_POWER_OK);
+    CHECK(needAcquire == 1u);
+    CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK);
+    Bc250PhxGfxOffHystCommitAcquire(&hyst);
+    Bc250PhxGfxOffHystBeginClose(&hyst);
+    CHECK(Bc250PhxGfxOffHystBegin(&hyst, 4010000ULL, &needAcquire, &needArm) == BC250_PHX_POWER_ERR_INVALID_STATE);
+    CHECK(Bc250PhxGfxOffHystEvalTimer(&hyst, 6000000ULL, &rem100ns) == BC250_PHX_HYST_ACTION_NONE);
+    Bc250PhxGfxOffHystFinishClose(&hyst, &wasHeld);
+    CHECK(wasHeld == 1u && hyst.Held == 0u);
+    smuMark = h->SmuMsgCount;
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK); /* ReleaseHold=TRUE: 1 -> 0 */
+    CHECK(CountSmuMsgSince(h, smuMark, E2E_SMU_MSG_ALLOW_GFXOFF) == 1u);
+    CHECK(nagi_phx_order_modern_standby_enter(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_order_modern_standby_exit(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_gfx_set_power_state(adapter, NAGI_PHX_GFX_POWER_ON) == NAGI_PHX_OK);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK); /* back to runtime GFXOFF */
+
+    /* 6. TDR ResetFromTimeout + RestartFromTimeout with active hold (ReleaseHold=FALSE). */
+    Bc250PhxGfxOffHystInit(&hyst);
+    CHECK(Bc250PhxGfxOffHystBegin(&hyst, 7000000ULL, &needAcquire, &needArm) == BC250_PHX_POWER_OK);
+    CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK);
+    Bc250PhxGfxOffHystCommitAcquire(&hyst);
+    Bc250PhxGfxOffHystBeginClose(&hyst);
+    Bc250PhxGfxOffHystFinishClose(&hyst, &wasHeld);
+    CHECK(wasHeld == 1u);
+    CHECK(nagi_phx_order_mode2_reset(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_order_stop(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_confirm_gpu_halt(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_order_start(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);
+
+    /* 7. S4 Hibernate + Stop with active hold (ReleaseHold=TRUE -> clean hibernate & stop). */
+    Bc250PhxGfxOffHystInit(&hyst);
+    CHECK(Bc250PhxGfxOffHystBegin(&hyst, 8000000ULL, &needAcquire, &needArm) == BC250_PHX_POWER_OK);
+    CHECK(nagi_phx_gfx_off_control(adapter, false) == NAGI_PHX_OK);
+    Bc250PhxGfxOffHystCommitAcquire(&hyst);
+    Bc250PhxGfxOffHystBeginClose(&hyst);
+    Bc250PhxGfxOffHystFinishClose(&hyst, &wasHeld);
+    CHECK(wasHeld == 1u);
+    CHECK(nagi_phx_gfx_off_control(adapter, true) == NAGI_PHX_OK);
+    CHECK(nagi_phx_order_hibernate(adapter) == NAGI_PHX_OK);
+    CHECK(nagi_phx_order_stop(adapter) == NAGI_PHX_OK);
+
+    nagi_phx_adapter_destroy(adapter);
+    CHECK(h->AllocCount == h->FreeCount && h->DmaAllocCount == h->DmaFreeCount &&
+          h->FwLoadCount == h->FwReleaseCount && h->BoLedger.LiveCount == 0u &&
+          h->BoLedger.QuarantinedCount == 0u && h->Bar5Violations == 0u &&
+          h->SmnViolations == 0u && h->DoorbellViolations == 0u &&
+          h->FwAllowlistViolations == 0u && h->BoLedgerViolations == 0u && h->TrapCalls == 0u);
+    free(h);
+}
+
 int
 main(void)
 {
@@ -2401,6 +2563,7 @@ main(void)
     TestLostAccessQuarantineAndPoisonRebind();
     TestTwoConcurrentPhoenixAdapters();
     TestHibernateS4ZeroMmioFence();
+    TestGfxOffHysteresisBurstAndLifecycle();
 
     printf("phoenix_e2e_integration_test: %u checks, %u failures\n", g_checks, g_failures);
     return g_failures == 0u ? 0 : 1;

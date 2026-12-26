@@ -18,6 +18,7 @@
 #include "phoenix_inventory_bridge.h"
 #include "phoenix_uma_probe_bridge.h"
 #include "phoenix_irq_bridge.h"
+#include "phoenix_power_bridge.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -168,6 +169,14 @@ typedef struct _PHOENIX_KMD_STATE {
     KMUTEX ComputeSubmitMutex;
     KMUTEX SdmaSubmitMutex;
     KMUTEX StablePowerMutex;
+    KMUTEX GfxOffHysteresisMutex;
+    KTIMER GfxOffHysteresisTimer;
+    KDPC GfxOffHysteresisDpc;
+    PIO_WORKITEM GfxOffHysteresisWorkItem;
+    EX_RUNDOWN_REF GfxOffHysteresisRundown;
+    BOOLEAN GfxOffHysteresisRundownActive;
+    volatile LONG GfxOffHysteresisWorkQueued;
+    BC250_PHX_GFXOFF_HYST GfxOffHyst;
     void *PagingState;
     NagiPhxDmaBo DeferredPagingBos[17];
     ULONG DeferredPagingBoCount;
@@ -222,6 +231,11 @@ NTSTATUS PhoenixHostProgramOsAperturePages(_Inout_ PHOENIX_KMD_STATE *State,
                                            BOOLEAN IsUnmap);
 NTSTATUS PhoenixHostReadClockTsc(_Inout_ BC250_DEVICE *Device,
                                  _Out_ ULONGLONG *OutTsc);
+void PhoenixGfxOffHysteresisInit(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixGfxOffHysteresisFree(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixGfxOffHysteresisOpen(_Inout_ PHOENIX_KMD_STATE *State);
+void PhoenixGfxOffHysteresisFlushAndRelease(_Inout_ PHOENIX_KMD_STATE *State,
+                                            BOOLEAN ReleaseHold);
 int PhoenixHostFlushGartTlb(_Inout_ PHOENIX_KMD_STATE *State);
 
 #define PHOENIX_RETIRE_GFX     0x1u

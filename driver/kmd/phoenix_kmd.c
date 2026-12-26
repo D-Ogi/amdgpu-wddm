@@ -2629,6 +2629,7 @@ NTSTATUS PhoenixKmdCaptureInventory(_Inout_ BC250_DEVICE *Device,
     KeInitializeMutex(&state->ComputeSubmitMutex, 0u);
     KeInitializeMutex(&state->SdmaSubmitMutex, 0u);
     KeInitializeMutex(&state->StablePowerMutex, 0u);
+    PhoenixGfxOffHysteresisInit(state);
     KeInitializeEvent(&state->WorkDrainedEvent, NotificationEvent, TRUE);
     KeInitializeEvent(&state->SdmaTrapEvent, NotificationEvent, FALSE);
     KeInitializeEvent(&state->CpEopEvent, NotificationEvent, FALSE);
@@ -2935,16 +2936,21 @@ NTSTATUS PhoenixKmdStart(_Inout_ BC250_DEVICE *Device)
         }
         /* Release boot's STEP_SMU DisallowGfxOff hold (refcount 1 -> 0 -> SMU_MSG_AllowGfxOff)
          * so GC 11.0.1 enters autonomous hardware GFXOFF at idle instead of draining STAPM.
-         * Serialize under StablePowerMutex so early SetStablePowerState cannot race enablement. */
+         * Open hysteresis rundown before acquiring StablePowerMutex (strict DAG, zero nesting). */
         {
             int gfxOffRc;
+            PhoenixGfxOffHysteresisOpen(state);
             (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
             gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
             if (gfxOffRc == NAGI_PHX_OK) {
                 state->RuntimeGfxOffAllowed = TRUE;
             }
             KeReleaseMutex(&state->StablePowerMutex, FALSE);
-            GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
+            if (gfxOffRc != NAGI_PHX_OK) {
+                PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+            }
+            GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
+                     gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
         }
         ExFreePoolWithTag(scratch, PHOENIX_KMD_TAG);
         return STATUS_SUCCESS;
@@ -3022,6 +3028,10 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
     state->TdrResetPendingRestart = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
 
+    /* Drain GFXOFF hysteresis timer/DPC/workitem before stopping SMU/HW or destroying Adapter.
+     * ReleaseHold=FALSE avoids a redundant AllowGfxOff right before order_stop tears down GC. */
+    PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+
     /* Drain any in-flight PASSIVE-level SMU clock sampler and SetStablePowerState calls
      * before resetting StablePowerActive, reading telemetry, stopping SMU/HW, or destroying Adapter. */
     if (state->SmuSampleRundownActive) {
@@ -3029,6 +3039,10 @@ NTSTATUS PhoenixKmdStop(_Inout_ BC250_DEVICE *Device)
         state->SmuSampleRundownActive = FALSE;
     }
     (void)InterlockedExchange(&state->StablePowerActive, 0L);
+
+    GuardLog("phx: gfxoff hysteresis acq=%u fast=%u rel=%u rearm=%u",
+             state->GfxOffHyst.Acquires, state->GfxOffHyst.FastHits,
+             state->GfxOffHyst.Releases, state->GfxOffHyst.Rearms);
 
     if (state->FlushInvEngAllocated && state->Adapter != NULL) {
         (void)nagi_phx_addr_free_vm_inv_eng(state->Adapter, NAGI_PHX_HUB_GFX0, state->FlushInvEng);
@@ -3226,6 +3240,7 @@ void PhoenixKmdRemove(_Inout_ BC250_DEVICE *Device)
     (void)PhoenixDcn314Stop(Device);
     state = (PHOENIX_KMD_STATE *)Device->PhoenixKmd;
     (void)PhoenixKmdStop(Device);
+    PhoenixGfxOffHysteresisFree(state);
     Device->PhoenixKmd = NULL;
     ExFreePoolWithTag(state, PHOENIX_KMD_TAG);
 }
@@ -3616,6 +3631,8 @@ BOOLEAN PhoenixWddmResetFromTimeout(_Inout_ BC250_DEVICE *Device)
     state->SmuWorkload3dActive = FALSE;
     state->SmuTableReady = FALSE;
 
+    PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+
     if (state->SmuSampleRundownActive) {
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;
@@ -3770,13 +3787,18 @@ BOOLEAN PhoenixWddmRestartFromTimeout(_Inout_ BC250_DEVICE *Device)
 
     {
         int gfxOffRc;
+        PhoenixGfxOffHysteresisOpen(state);
         (void)KeWaitForSingleObject(&state->StablePowerMutex, Executive, KernelMode, FALSE, NULL);
         gfxOffRc = nagi_phx_gfx_off_control(state->Adapter, true);
         if (gfxOffRc == NAGI_PHX_OK) {
             state->RuntimeGfxOffAllowed = TRUE;
         }
         KeReleaseMutex(&state->StablePowerMutex, FALSE);
-        GuardLog("phx: runtime gfxoff enabled rc=%d", gfxOffRc);
+        if (gfxOffRc != NAGI_PHX_OK) {
+            PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
+        }
+        GuardLog("phx: runtime gfxoff enabled rc=%d hyst_wi=%u",
+                 gfxOffRc, (ULONG)(state->GfxOffHysteresisWorkItem != NULL ? 1u : 0u));
     }
 
     GuardLog("phx: RestartFromTimeout succeeded (live recovery)");
@@ -3790,6 +3812,7 @@ fail:
     state->LiveWddmActive = FALSE;
     state->RuntimeGfxOffAllowed = FALSE;
     state->SmuWorkload3dActive = FALSE;
+    PhoenixGfxOffHysteresisFlushAndRelease(state, FALSE);
     if (state->SmuSampleRundownActive) {
         ExWaitForRundownProtectionRelease(&state->SmuSampleRundown);
         state->SmuSampleRundownActive = FALSE;

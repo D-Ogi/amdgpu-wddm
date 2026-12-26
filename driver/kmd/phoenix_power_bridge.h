@@ -1467,6 +1467,162 @@ Bc250PhxPowerConfirmPowerOn(BC250_PHX_POWER_STATE *State, uint64_t ExpectedEpoch
     return BC250_PHX_POWER_OK;
 }
 
+/* ---- Runtime GFXOFF Hysteresis State Machine (AMD_GFX_OFF_DELAY_MS = 100 ms) ----
+ *
+ * Pure-C, WDK-free state machine backing PhoenixHostFlushGartTlb()'s deferred
+ * GFXOFF release (matching Linux amdgpu_gfx_off_ctrl AMD_GFX_OFF_DELAY_MS).
+ * Callers serialize all transitions under a PASSIVE_LEVEL KMUTEX.
+ */
+#define BC250_PHX_GFXOFF_DELAY_MS     100u
+#define BC250_PHX_GFXOFF_DELAY_100NS  1000000ULL
+
+#define BC250_PHX_HYST_ACTION_NONE    0u
+#define BC250_PHX_HYST_ACTION_REARM   1u
+#define BC250_PHX_HYST_ACTION_RELEASE 2u
+
+typedef struct _BC250_PHX_GFXOFF_HYST {
+    uint64_t LastActivity100ns;
+    uint32_t Held;
+    uint32_t TimerArmed;
+    uint32_t Closing;
+    uint32_t Acquires;
+    uint32_t FastHits;
+    uint32_t Releases;
+    uint32_t Rearms;
+} BC250_PHX_GFXOFF_HYST;
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxGfxOffHystInit(BC250_PHX_GFXOFF_HYST *Hyst)
+{
+    if (Hyst == 0) {
+        return;
+    }
+    Hyst->LastActivity100ns = 0ULL;
+    Hyst->Held = 0u;
+    Hyst->TimerArmed = 0u;
+    Hyst->Closing = 0u;
+    Hyst->Acquires = 0u;
+    Hyst->FastHits = 0u;
+    Hyst->Releases = 0u;
+    Hyst->Rearms = 0u;
+}
+
+BC250_PHX_POWER_INLINE int
+Bc250PhxGfxOffHystBegin(BC250_PHX_GFXOFF_HYST *Hyst,
+                        uint64_t Now100ns,
+                        uint32_t *OutNeedAcquire,
+                        uint32_t *OutNeedArmTimer)
+{
+    if (OutNeedAcquire != 0) {
+        *OutNeedAcquire = 0u;
+    }
+    if (OutNeedArmTimer != 0) {
+        *OutNeedArmTimer = 0u;
+    }
+    if (Hyst == 0 || OutNeedAcquire == 0 || OutNeedArmTimer == 0) {
+        return BC250_PHX_POWER_ERR_NULL;
+    }
+    if (Hyst->Closing != 0u) {
+        return BC250_PHX_POWER_ERR_INVALID_STATE;
+    }
+    Hyst->LastActivity100ns = Now100ns;
+    if (Hyst->Held == 0u) {
+        *OutNeedAcquire = 1u;
+        *OutNeedArmTimer = 1u;
+        return BC250_PHX_POWER_OK;
+    }
+    Hyst->FastHits++;
+    *OutNeedAcquire = 0u;
+    if (Hyst->TimerArmed == 0u) {
+        Hyst->TimerArmed = 1u;
+        *OutNeedArmTimer = 1u;
+    } else {
+        *OutNeedArmTimer = 0u;
+    }
+    return BC250_PHX_POWER_OK;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxGfxOffHystCommitAcquire(BC250_PHX_GFXOFF_HYST *Hyst)
+{
+    if (Hyst == 0) {
+        return;
+    }
+    Hyst->Held = 1u;
+    Hyst->TimerArmed = 1u;
+    Hyst->Acquires++;
+}
+
+BC250_PHX_POWER_INLINE uint32_t
+Bc250PhxGfxOffHystEvalTimer(BC250_PHX_GFXOFF_HYST *Hyst,
+                            uint64_t Now100ns,
+                            uint64_t *OutRemaining100ns)
+{
+    uint64_t elapsed;
+
+    if (OutRemaining100ns != 0) {
+        *OutRemaining100ns = 0ULL;
+    }
+    if (Hyst == 0) {
+        return BC250_PHX_HYST_ACTION_NONE;
+    }
+    if (Hyst->Closing != 0u || Hyst->Held == 0u) {
+        Hyst->TimerArmed = 0u;
+        return BC250_PHX_HYST_ACTION_NONE;
+    }
+    elapsed = (Now100ns >= Hyst->LastActivity100ns)
+                  ? (Now100ns - Hyst->LastActivity100ns)
+                  : 0ULL;
+    if (elapsed >= BC250_PHX_GFXOFF_DELAY_100NS) {
+        Hyst->TimerArmed = 0u;
+        return BC250_PHX_HYST_ACTION_RELEASE;
+    }
+    if (OutRemaining100ns != 0) {
+        *OutRemaining100ns = BC250_PHX_GFXOFF_DELAY_100NS - elapsed;
+    }
+    Hyst->TimerArmed = 1u;
+    Hyst->Rearms++;
+    return BC250_PHX_HYST_ACTION_REARM;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxGfxOffHystCommitRelease(BC250_PHX_GFXOFF_HYST *Hyst)
+{
+    if (Hyst == 0) {
+        return;
+    }
+    Hyst->Held = 0u;
+    Hyst->TimerArmed = 0u;
+    Hyst->Releases++;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxGfxOffHystBeginClose(BC250_PHX_GFXOFF_HYST *Hyst)
+{
+    if (Hyst == 0) {
+        return;
+    }
+    Hyst->Closing = 1u;
+    Hyst->TimerArmed = 0u;
+}
+
+BC250_PHX_POWER_INLINE void
+Bc250PhxGfxOffHystFinishClose(BC250_PHX_GFXOFF_HYST *Hyst, uint32_t *OutWasHeld)
+{
+    if (OutWasHeld != 0) {
+        *OutWasHeld = 0u;
+    }
+    if (Hyst == 0) {
+        return;
+    }
+    if (OutWasHeld != 0) {
+        *OutWasHeld = Hyst->Held;
+    }
+    Hyst->Held = 0u;
+    Hyst->TimerArmed = 0u;
+    Hyst->Closing = 1u;
+}
+
 #if defined(__cplusplus)
 }
 #endif
