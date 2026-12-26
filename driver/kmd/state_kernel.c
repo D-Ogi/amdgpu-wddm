@@ -800,6 +800,10 @@ NTSTATUS DriverStateAdapterQuery(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWS
     Release();return status;
 }
 
+// How to ask for what is stored for this value itself. A setting then answers without its default.
+static ULONG StoredMode(const AMDGPU_STATE_SPEC *spec)
+{ return spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_OVERRIDE:AMDGPU_STATE_READ_RECORD; }
+
 NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 {
     char path[128],item[128];const AMDGPU_STATE_SPEC *spec;AMDGPU_STATE_VALUE value;ULONG mode;NTSTATUS status;
@@ -810,8 +814,7 @@ NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCW
     if(adapter!=&PrimaryAdapter && !DriverStateAdapterReady(adapter)){Release();return STATUS_INVALID_DEVICE_STATE;}
     if(spec->kind==AMDGPU_STATE_SETTING && !DriverStateAdapterGroupEnabled(adapter,spec->group))status=STATUS_DEVICE_CONFIGURATION_ERROR;
     else {
-        mode=spec->kind==AMDGPU_STATE_SETTING?
-             (effective?AMDGPU_STATE_QUERY_EFFECTIVE:AMDGPU_STATE_QUERY_OVERRIDE):AMDGPU_STATE_READ_RECORD;
+        mode=effective && spec->kind==AMDGPU_STATE_SETTING?AMDGPU_STATE_QUERY_EFFECTIVE:StoredMode(spec);
         status=QueryAdapterUnlocked(adapter,spec,mode,&value,out,4);
         if(!NT_SUCCESS(status) && status!=STATUS_OBJECT_NAME_NOT_FOUND && spec->group!=AMDGPU_STATE_GROUP_NONE)
             InterlockedOr(&adapter->InvalidGroups,1u<<spec->group);
@@ -825,8 +828,9 @@ NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out
 { return DriverStateAdapterNumber(&PrimaryAdapter,child,name,effective,out); }
 BOOLEAN DriverStateAbsent(PCWSTR name)
 {
-    AMDGPU_STATE_VALUE value;ULONG data;
-    return DriverStateAdapterQuery(&PrimaryAdapter,L"",name,AMDGPU_STATE_READ_RECORD,&value,&data,sizeof(data))==STATUS_OBJECT_NAME_NOT_FOUND;
+    char item[128];const AMDGPU_STATE_SPEC *spec=NULL;AMDGPU_STATE_VALUE value;ULONG data;
+    if(Narrow(name,item,128))spec=AmdgpuStateFind("",item);
+    return spec && DriverStateAdapterQuery(&PrimaryAdapter,L"",name,StoredMode(spec),&value,&data,sizeof(data))==STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
 static NTSTATUS ChangeAdapter(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,ULONG type,

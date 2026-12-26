@@ -265,9 +265,29 @@ static AMDGPU_TRANSFER_HEADER TestHandoff(unsigned origin)
     memcpy(h.catalog,AmdgpuStateCatalogId(),64);strcpy_s(h.destination_version,32,"0.7.216.102");
     CHECK(!AmdgpuTransferCapture(&h,TestEmpty,NULL,Handoff,sizeof(Handoff),&bytes));HandoffBytes=bytes;return h;
 }
+// DriverStateAbsent for every number of the catalog at the root, settings and records: only an empty place is absent.
+// A stored, a damaged and an unreadable value are not, and no answer closes a group. The host tests of the clock and of
+// the processor rely on this.
+static void TestAbsent(void)
+{
+    unsigned i,j,data,numbers=0;WCHAR name[128];
+    data=TestKey(L"S\\StateV2\\Generations\\01000000000000000000000000000000\\Data",FALSE);CHECK(data!=0);
+    for(i=0;i<AmdgpuStateCount();i++) {
+        const AMDGPU_STATE_SPEC *s=AmdgpuStateAt(i);
+        if(s->path[0] || s->type!=AMDGPU_STATE_DWORD)continue;
+        for(j=0;s->name[j];j++)name[j]=(BYTE)s->name[j];name[j]=0;numbers++;
+        (void)DriverStateClear(L"",name);CHECK(DriverStateAbsent(name));
+        TestNumber(data,name,s->allowed_count?s->allowed[0]:s->min);CHECK(!DriverStateAbsent(name));
+        TestString(data,name,L"x");CHECK(!DriverStateAbsent(name));
+        CHECK(DriverStateClear(L"",name)==0 && DriverStateAbsent(name));
+        readDenied=name;CHECK(!DriverStateAbsent(name));readDenied=NULL;
+    }
+    CHECK(numbers>100 && !DriverStateAbsent(L"NoSuchName"));
+    CHECK(!PrimaryAdapter.InvalidGroups);
+}
 int main(void)
 {
-    BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0,one=1;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
+    BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);
     CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && !DriverStateReady() && !commits);
     CHECK(DriverStateNumber(L"",L"EnableFullWddm",TRUE,&number)==0);
@@ -280,9 +300,7 @@ int main(void)
     // without a factory fallback or treating a pending marker as absent.
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0);CHECK(DriverStateActivate(good)==0);
     // The question after a failed write closes nothing, and only a sure answer is "absent".
-    CHECK(DriverStateAbsent(L"CpuPending"));CHECK(DriverStateSet(L"",L"CpuPending",REG_DWORD,&one,4)==0 && !DriverStateAbsent(L"CpuPending"));
-    CHECK(DriverStateClear(L"",L"CpuPending")==0 && DriverStateAbsent(L"CpuPending"));
-    readDenied=L"CpuPending";CHECK(!DriverStateAbsent(L"CpuPending"));readDenied=NULL;
+    TestAbsent();
     CHECK(DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU));readDenied=L"CpuPending";
     CHECK(DriverStateNumber(L"",L"CpuPending",FALSE,&number)==STATUS_ACCESS_DENIED && !number);
     readDenied=NULL;CHECK(!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU));
