@@ -259,8 +259,13 @@ HRESULT APIENTRY native_evict(D3D12DDI_HDEVICE handle,const D3D12DDIARG_EVICT* a
         engine_ddi::finish_residency_evict(ctx,plan.token,S_OK);
         return S_OK;
     }
+    // NotWrittenTo lets the kernel drop the content of the whole allocation at once (D3DDDI_EVICT_FLAGS). The runtime
+    // says it about the objects of this call. A slab also holds objects whose own Evict was elided, and they can have
+    // new content, so the flag does not go on with a slab in the list. The cost is a copy that was not necessary.
+    D3DDDI_EVICT_FLAGS flags=args->Flags;
+    if(plan.shared_slab)flags.NotWrittenTo=0;
     RuntimeResidency runtime(device.runtime,device.callbacks);
-    hr=runtime.evict_after_gpu_retirement(allocations,args->Flags);
+    hr=runtime.evict_after_gpu_retirement(allocations,flags);
     if(hr==S_OK)
         engine_note_runtime_eviction(device,allocations.data(),static_cast<unsigned>(allocations.size()));
     engine_ddi::finish_residency_evict(ctx,plan.token,hr);

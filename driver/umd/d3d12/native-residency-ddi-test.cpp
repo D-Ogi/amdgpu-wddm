@@ -38,7 +38,7 @@ const D3D12DDI_HRTPAGINGQUEUE kQueue{reinterpret_cast<HANDLE>(UINT64_C(0x1000098
 struct Fixture {
  native12::Device device;
  std::string order;                                        // P prepare, K kernel callback, N notice, F finish
- HRESULT prepared{S_OK};V plan{7,9};int token{};       // the answer of prepare
+ HRESULT prepared{S_OK};V plan{7,9};bool shared_slab{};int token{};       // the answer of prepare
  UINT count{},capacity{};const D3D12DDI_HANDLE_AND_TYPE* objects{};       // what prepare got
  HRESULT status{S_OK};UINT64 fence{42};                    // the answer of the kernel callback
  V kernel;UINT flags{};                                    // what the kernel callback got
@@ -151,6 +151,12 @@ void evict_accepted(){
   assert(e.call(f)==S_OK && f.order=="PKNF" && f.objects==e.objects && f.count==5 && f.capacity==5);
   assert(f.kernel==V({7,9}) && f.flags==e.args.Flags.Value && f.noted==f.kernel);
   assert(f.finished==S_OK && f.finish_token==&f.token);}
+ f.next();f.shared_slab=true;
+ {Evict e;
+  // NotWrittenTo lets the kernel drop the content of a whole allocation (D3DDDI_EVICT_FLAGS). A slab also holds the
+  // content of objects that this call does not name, so the flag stops here. The other flag goes on.
+  D3DDDI_EVICT_FLAGS kept{};kept.EvictOnlyIfNecessary=1;
+  assert(e.call(f)==S_OK && f.order=="PKNF" && f.kernel==V({7,9}) && f.flags==kept.Value);}
  assert(f.healthy());
 }
 void evict_without_kernel_call(){
@@ -789,7 +795,7 @@ HRESULT prepare(DeviceContext* c,UINT count,const D3D12DDI_HANDLE_AND_TYPE* obje
  f.order+='P';f.count=count;f.capacity=out_capacity;f.objects=objects;*out_plan={};
  if(f.prepared!=S_OK)return f.prepared;
  assert(f.plan.size()<=out_capacity);std::copy(f.plan.begin(),f.plan.end(),out_allocations);
- out_plan->kernel_count=static_cast<uint32_t>(f.plan.size());
+ out_plan->kernel_count=static_cast<uint32_t>(f.plan.size());out_plan->shared_slab=f.shared_slab;
  out_plan->token=f.plan.empty()?nullptr:&f.token;
  return S_OK;}
 void finish(DeviceContext* c,void* token,HRESULT hr,UINT64 fence) noexcept{
@@ -815,5 +821,5 @@ int main(){
  bd312::run();
  d91::run();
  residency::run();
- puts("PASS native residency DDI: MakeResident and Evict through the table (call order, the runtime's list and flags, pending fence and wait mask, elided and empty lists, refusals, std::bad_alloc, malformed arguments and answers, lost device, BD-052 notices to the heap imports), BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
+ puts("PASS native residency DDI: MakeResident and Evict through the table (call order, the runtime's list and flags, pending fence and wait mask, elided and empty lists, refusals, std::bad_alloc, malformed arguments and answers, lost device, NotWrittenTo kept from a shared slab, BD-052 notices to the heap imports), BD-312 offer/reclaim (batch, per-allocation retry of a locked heap, discarded map, pending fence, OOM keeps the offer, removal on any other failure or a pending fence 0/UINT64_MAX, removal in the middle of the retry, std::bad_alloc at each allocation of both slots, no allocation after the first kernel callback, missing callbacks, malformed arguments, released allocations), D91 GetDebugAllocationInfo (two-pass counts, capacity 0 vs >= 1, VA-only/KMT-only, null pointers, non-S_OK/lost/null device without device loss, zero heap allocations)");
 }

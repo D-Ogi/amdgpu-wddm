@@ -27,10 +27,12 @@
 //      - 4-thread concurrent stress over shared slabs (create/MakeResident/Evict/destroy) with zero leaks or races.
 #include "slab-pool.h"
 #include "replay.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <thread>
 #include <vector>
 
@@ -1095,6 +1097,107 @@ void test_end_to_end_and_residency() {
           "0 leaked fake COM heaps/resources (%u/%u)", env.dev.live_heaps.load(), env.dev.live_resources.load());
 }
 
+// What prepare_residency_* gives for a whole batch: which objects count, how often, and what a refusal leaves behind.
+void test_residency_batches() {
+    TestEnv env;
+    env.init(256 * 1024, 65536, 0, false);
+    HeapRecord h1{}, h2{}, hd1{}, hd2{};
+    ResourceRecord r1{}, r2{}, rd1{}, rd2{};
+    const auto dedicated = [&](HeapRecord* h, ResourceRecord* r) {
+        return env.create_tex(h, r, DXGI_FORMAT_BC7_UNORM, 1, D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE, 0, 131072,
+                              65536) == S_OK && r->slab_alloc == nullptr;
+    };
+    check(env.create_tex(&h1, &r1) == S_OK && env.create_tex(&h2, &r2) == S_OK && r1.slab_alloc && r2.slab_alloc &&
+              r1.slab_alloc->slab == r2.slab_alloc->slab && dedicated(&hd1, &rd1) && dedicated(&hd2, &rd2),
+          "batch: two slab children and two dedicated textures");
+    if (!r1.slab_alloc || !r2.slab_alloc || !rd1.backing || !rd2.backing) return;
+    Slab* const slab = r1.slab_alloc->slab;
+    const D3DKMT_HANDLE slab_kmt = slab->backing->memory.allocation;
+    const D3DKMT_HANDLE kmt1 = rd1.backing->memory.allocation, kmt2 = rd2.backing->memory.allocation;
+    DescriptorHeapRecord descriptors{};
+    descriptors.h.tag = Tag::DescriptorHeap;
+    descriptors.h.device = env.ctx;
+
+    const D3D12DDI_HANDLE_AND_TYPE o1{&h1, D3D12DDI_HT_HEAP}, o1r{&r1, D3D12DDI_HT_0012_RESOURCE};
+    const D3D12DDI_HANDLE_AND_TYPE o2{&h2, D3D12DDI_HT_HEAP}, od1{&hd1, D3D12DDI_HT_HEAP};
+    const D3D12DDI_HANDLE_AND_TYPE od2{&hd2, D3D12DDI_HT_HEAP}, od2r{&rd2, D3D12DDI_HT_0012_RESOURCE};
+    const D3D12DDI_HANDLE_AND_TYPE odh{&descriptors, D3D12DDI_HT_DESCRIPTOR_HEAP};
+    const D3D12DDI_HANDLE_AND_TYPE unknown{&r1, D3D12DDI_HT_HEAP};      // the record of a resource, named as a heap
+    const D3D12DDI_HRTPAGINGQUEUE pq{reinterpret_cast<HANDLE>(uintptr_t{0x9010})};
+    std::vector<D3DKMT_HANDLE> out(8);
+    ResidencyPlan plan{};
+    const auto make = [&](const std::vector<D3D12DDI_HANDLE_AND_TYPE>& objects) {
+        return prepare_residency_make(env.ctx, static_cast<UINT>(objects.size()), objects.data(), pq, out.data(),
+                                      static_cast<UINT>(out.size()), &plan);
+    };
+    const auto evict = [&](const std::vector<D3D12DDI_HANDLE_AND_TYPE>& objects) {
+        return prepare_residency_evict(env.ctx, static_cast<UINT>(objects.size()), objects.data(), out.data(),
+                                       static_cast<UINT>(out.size()), &plan);
+    };
+    const auto untouched = [&] {
+        return !plan.kernel_count && !plan.token && !plan.shared_slab && !slab->residency_in_flight &&
+            !slab->resident_children && !slab->kernel_residency_refs && !r1.slab_alloc->residency_count;
+    };
+
+    // No slab child in the batch: each allocation once, in order, no memory for a transaction.
+    check(make({od2, od1, od2r, odh, od2}) == S_OK && plan.kernel_count == 2 && out[0] == std::min(kmt1, kmt2) &&
+              out[1] == std::max(kmt1, kmt2) && !plan.token && !plan.shared_slab,
+          "batch: dedicated objects are sorted and unique, a descriptor heap has no allocation");
+    check(evict({od2, od1, od2r, odh, od2}) == S_OK && plan.kernel_count == 2 && !plan.token && !plan.shared_slab,
+          "batch: Evict of dedicated objects gives the same list");
+    check(make({odh}) == S_OK && !plan.kernel_count && make({}) == S_OK && untouched(),
+          "batch: nothing to make resident");
+
+    // A refusal comes before any state change, also when a slab child stands before the refused object.
+    check(make({o1, unknown}) == E_INVALIDARG && untouched() && evict({o1, unknown}) == E_INVALIDARG && untouched(),
+          "batch: an unknown object refuses the whole batch");
+    const D3D12DDI_HANDLE_AND_TYPE two[2]{o1, od1};
+    check(prepare_residency_make(env.ctx, 2, nullptr, pq, out.data(), 8, &plan) == E_INVALIDARG &&
+              prepare_residency_evict(env.ctx, 2, two, nullptr, 8, &plan) == E_INVALIDARG &&
+              prepare_residency_make(nullptr, 0, nullptr, pq, nullptr, 0, &plan) == E_INVALIDARG && untouched(),
+          "batch: missing lists and a missing context are refused");
+
+    // One large batch that names the same objects again and again counts each of them once.
+    std::vector<D3D12DDI_HANDLE_AND_TYPE> many;
+    for (int i = 0; i < 4096; ++i) {
+        const D3D12DDI_HANDLE_AND_TYPE each[]{o1, od1, o1r, odh, o2, od2r};
+        many.insert(many.end(), std::begin(each), std::end(each));
+    }
+    out.resize(many.size());
+    check(make(many) == S_OK && plan.kernel_count == 3 && plan.token && plan.shared_slab &&
+              std::is_sorted(out.begin(), out.begin() + 3) &&
+              std::binary_search(out.begin(), out.begin() + 3, slab_kmt) && r1.slab_alloc->residency_count == 1 &&
+              r2.slab_alloc->residency_count == 1 && slab->resident_children == 2 && slab->residency_in_flight == 1,
+          "batch: %zu objects are 2 slab children and 2 dedicated allocations", many.size());
+    finish_residency_make(env.ctx, plan.token, S_OK, pq, 0);
+    check(slab->kernel_residency_refs == 1 && !slab->residency_in_flight, "batch: one kernel reference of the slab");
+
+    // shared_slab says whether a slab is in the kernel list. The Evict of the first child is elided: its content must
+    // survive the Evict of the second one, whatever that call says about its own object (NotWrittenTo).
+    check(evict({o1, od1}) == S_OK && plan.kernel_count == 1 && out[0] == kmt1 && plan.token && !plan.shared_slab &&
+              slab->residency_in_flight == 1,
+          "batch: an elided slab beside a dedicated allocation is locked, but not in the list");
+    finish_residency_evict(env.ctx, plan.token, S_OK);
+    check(evict({o2}) == S_OK && plan.kernel_count == 1 && out[0] == slab_kmt && plan.token && plan.shared_slab,
+          "batch: the Evict of the last resident child names the slab as shared");
+    finish_residency_evict(env.ctx, plan.token, E_FAIL);
+    check(slab->kernel_residency_refs == 1 && slab->resident_children == 1 && r2.slab_alloc->residency_count == 1 &&
+              !r1.slab_alloc->residency_count && slab->acquire_ready.load() == 1,
+          "batch: a kernel failure gives the last child its residency back");
+    check(evict(many) == S_OK && plan.kernel_count == 3 && plan.shared_slab && !slab->resident_children,
+          "batch: the large list evicts the slab and both dedicated allocations");
+    finish_residency_evict(env.ctx, plan.token, S_OK);
+    check(!slab->kernel_residency_refs && slab->ever_evicted && !r1.slab_alloc->residency_count,
+          "batch: the slab is evicted");
+
+    g_core.pfnDestroyHeapAndResource({env.ctx}, {&hd1}, {&rd1});
+    g_core.pfnDestroyHeapAndResource({env.ctx}, {&hd2}, {&rd2});
+    g_core.pfnDestroyHeapAndResource({env.ctx}, {&h1}, {&r1});
+    g_core.pfnDestroyHeapAndResource({env.ctx}, {&h2}, {&r2});
+    uint32_t live = 99;
+    check(destroy_device_context(env.ctx, &live) == S_OK && live == 0, "batch: teardown live==0");
+}
+
 void test_compute_only_dirty_zero() {
     TestEnv env;
     env.init(65536, 65536, 1, false);
@@ -1496,6 +1599,7 @@ int main() {
     test_freelist();
     test_policy_and_eligibility();
     test_end_to_end_and_residency();
+    test_residency_batches();
     test_compute_only_dirty_zero();
     test_concurrent_stress();
     test_audit_regressions();

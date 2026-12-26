@@ -1096,6 +1096,7 @@ HRESULT prepare_residency_make(DeviceContext* c, UINT count, const D3D12DDI_HAND
     if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
     out_plan->kernel_count = out_n;
     out_plan->token = tx;
+    out_plan->shared_slab = !tx->kernel_slabs.empty();
     return S_OK;
 }
 
@@ -1267,6 +1268,7 @@ HRESULT prepare_residency_evict(DeviceContext* c, UINT count, const D3D12DDI_HAN
     if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
     out_plan->kernel_count = out_n;
     out_plan->token = tx;
+    out_plan->shared_slab = !tx->kernel_slabs.empty();
     return S_OK;
 }
 

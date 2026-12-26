@@ -985,6 +985,8 @@ HRESULT object_offer_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE
 struct ResidencyPlan {
     uint32_t kernel_count;                      // unique D3DKMT_HANDLE entries written to out_allocations
     void* token;                                // opaque transaction token (null if no kernel call needed); pass to finish_*
+    bool shared_slab;                           // a slab is among the entries: it also holds content of objects that the
+                                                // batch does not name, so NotWrittenTo must not reach the kernel
 };
 HRESULT prepare_residency_make(DeviceContext* context, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
                                D3D12DDI_HRTPAGINGQUEUE queue, D3DKMT_HANDLE* out_allocations,
