@@ -1,6 +1,6 @@
 {
  "base": "",
- "head": "df7d3562d558696c21400ffbdcfa546164fb9677",
+ "head": "38be434ff5a30396352478444ea25b4c7116a1c3",
  "scope": "tracked",
  "exclude": [
   "evidence/",
@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5798,
+  "ours": 5799,
   "mixed": 79,
   "foreign": 120
  },
@@ -5113,6 +5113,11 @@
    "reason": "no sign of content of another author"
   },
   "driver/kmd/test/phoenix_caps_bridge_test.c": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "driver/kmd/test/phoenix_dcn314_handover_test.c": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
