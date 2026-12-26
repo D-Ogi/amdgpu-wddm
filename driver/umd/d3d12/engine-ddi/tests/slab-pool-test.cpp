@@ -739,6 +739,38 @@ struct TestEnv {
     }
 };
 
+}  // namespace
+
+#include <cstdlib>
+#include <new>
+#include <random>
+
+// Heap allocations of this program. The residency cases count the blocks that one MakeResident or Evict takes, and
+// make one of them fail: a failure in the middle of a transaction must leave every residency count as it was.
+namespace alloc_probe {
+std::atomic<bool> counting{false};
+std::atomic<unsigned long long> news{0};
+std::atomic<long> fail_after{-1};          // not negative: the allocation after this many more throws, once
+}
+_Ret_notnull_ _Post_writable_byte_size_(size) void* operator new(std::size_t size) {
+    if (alloc_probe::counting.load(std::memory_order_relaxed)) alloc_probe::news.fetch_add(1);
+    const long left = alloc_probe::fail_after.load();
+    if (left == 0) {
+        alloc_probe::fail_after.store(-1);
+        throw std::bad_alloc();
+    }
+    if (left > 0) alloc_probe::fail_after.store(left - 1);
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+_Ret_notnull_ _Post_writable_byte_size_(size) void* operator new[](std::size_t size) { return operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+namespace {
+
 void test_freelist() {
     std::vector<SlabFreeRange> ranges{{0, uint64_t{16} << 20, false}};
     uint64_t off0 = 0, off1 = 0, off2 = 0, off3 = 0;
@@ -1601,13 +1633,190 @@ void test_audit_regressions() {
     }
 }
 
+// ---- residency transactions: heap blocks, allocation failures, and a model of the counts ------------------------
+// One environment with slab children and dedicated textures, for the three cases below. A 256 KiB slab with a 64 KiB
+// item holds four children, so a batch can span several slabs.
+struct ResidencyEnv {
+    static constexpr unsigned kChildren = 12;
+    static constexpr unsigned kDedicated = 2;
+    TestEnv env;
+    HeapRecord h[kChildren + kDedicated]{};
+    ResourceRecord r[kChildren + kDedicated]{};
+    D3D12DDI_HANDLE_AND_TYPE object[kChildren + kDedicated]{};
+    const D3D12DDI_HRTPAGINGQUEUE pq{reinterpret_cast<HANDLE>(uintptr_t{0x9030})};
+    bool ok = false;
+
+    explicit ResidencyEnv(const char* who) {
+        env.init(256 * 1024, 65536, 1, true);
+        ok = true;
+        for (unsigned i = 0; i < kChildren + kDedicated; ++i) {
+            const bool child = i < kChildren;
+            const uint64_t bytes = child ? 65536u : 131072u;
+            if (env.create_tex(&h[i], &r[i], DXGI_FORMAT_BC7_UNORM, 1,
+                               D3D12DDI_RESOURCE_FLAG_0003_SHADER_RESOURCE, 0, bytes, 65536) != S_OK ||
+                child != (r[i].slab_alloc != nullptr)) {
+                check(false, "%s: object %u is not the wanted kind", who, i);
+                ok = false;
+                return;
+            }
+            object[i] = {&h[i], D3D12DDI_HT_HEAP};
+        }
+    }
+    ~ResidencyEnv() {
+        for (unsigned i = 0; i < kChildren + kDedicated; ++i)
+            g_core.pfnDestroyHeapAndResource({env.ctx}, {&h[i]}, {&r[i]});
+        uint32_t live = 99;
+        destroy_device_context(env.ctx, &live);
+    }
+    ResidencyEnv(const ResidencyEnv&) = delete;
+    ResidencyEnv& operator=(const ResidencyEnv&) = delete;
+
+    HRESULT make(const D3D12DDI_HANDLE_AND_TYPE* objects, UINT n, D3DKMT_HANDLE* out, UINT cap, ResidencyPlan* plan) {
+        return prepare_residency_make(env.ctx, n, objects, pq, out, cap, plan);
+    }
+    HRESULT evict(const D3D12DDI_HANDLE_AND_TYPE* objects, UINT n, D3DKMT_HANDLE* out, UINT cap, ResidencyPlan* plan) {
+        return prepare_residency_evict(env.ctx, n, objects, out, cap, plan);
+    }
+};
+
+// Whichever allocation of a transaction fails, the call fails before any residency count has changed. Each round runs
+// on a pool of its own, so the first transaction of that pool meets the fault.
+void test_residency_allocation_faults() {
+    for (int make = 1; make >= 0; --make) {
+        for (long k = 0; k < 10; ++k) {
+            ResidencyEnv e("faults");
+            if (!e.ok) return;
+            D3DKMT_HANDLE out[ResidencyEnv::kChildren + ResidencyEnv::kDedicated]{};
+            ResidencyPlan plan{};
+            const UINT n = ResidencyEnv::kChildren + ResidencyEnv::kDedicated;
+            const UINT cap = n;
+            if (!make) {                                     // an Evict needs something to give back
+                check(e.make(e.object, n, out, cap, &plan) == S_OK, "faults: priming MakeResident");
+                finish_residency_make(e.env.ctx, plan.token, S_OK, e.pq, 0);
+            }
+            uint32_t before[ResidencyEnv::kChildren]{};
+            for (unsigned i = 0; i < ResidencyEnv::kChildren; ++i) before[i] = e.r[i].slab_alloc->residency_count;
+            plan = {};
+            alloc_probe::fail_after.store(k);
+            const HRESULT hr = make ? e.make(e.object, n, out, cap, &plan) : e.evict(e.object, n, out, cap, &plan);
+            alloc_probe::fail_after.store(-1);
+            if (hr == S_OK) {
+                if (make) finish_residency_make(e.env.ctx, plan.token, S_OK, e.pq, 0);
+                else finish_residency_evict(e.env.ctx, plan.token, S_OK);
+                continue;                                    // the transaction had fewer allocations than k
+            }
+            bool kept = hr == E_OUTOFMEMORY && !plan.kernel_count && !plan.token && !plan.shared_slab;
+            for (unsigned i = 0; i < ResidencyEnv::kChildren; ++i) {
+                if (e.r[i].slab_alloc->residency_count != before[i]) kept = false;
+                if (e.r[i].slab_alloc->slab->residency_in_flight) kept = false;
+            }
+            check(kept, "faults: %s out of memory at allocation %ld changes nothing",
+                  make ? "MakeResident" : "Evict", k);
+        }
+    }
+}
+
+// A random sequence of MakeResident and Evict against a plain model of the counts: one count per slab child, and a
+// slab's resident children are the children of that slab whose count is not zero. Injected kernel answers decide
+// whether a transaction holds or rolls back.
+void test_residency_model(uint32_t seed) {
+    std::printf("ok    model: seed %u (pass it as the first argument to repeat this run)\n", seed);
+    ResidencyEnv e("model");
+    if (!e.ok) return;
+    constexpr unsigned kAll = ResidencyEnv::kChildren + ResidencyEnv::kDedicated;
+    uint32_t model[ResidencyEnv::kChildren]{};
+    D3DKMT_HANDLE out[kAll]{};
+    ResidencyPlan plan{};
+    std::mt19937 rng(seed);
+    const HRESULT codes[6]{S_OK, S_OK, S_OK, E_PENDING, E_OUTOFMEMORY, E_FAIL};
+    unsigned mismatches = 0, tokens = 0, elided = 0;
+
+    const auto verify = [&](int step) {
+        for (unsigned i = 0; i < ResidencyEnv::kChildren && mismatches < 4; ++i) {
+            if (e.r[i].slab_alloc->residency_count != model[i]) {
+                check(false, "model: step %d, child %u has count %u, the model says %u", step, i,
+                      e.r[i].slab_alloc->residency_count, model[i]);
+                ++mismatches;
+            }
+        }
+        for (unsigned i = 0; i < ResidencyEnv::kChildren && mismatches < 4; ++i) {
+            Slab* const s = e.r[i].slab_alloc->slab;
+            uint32_t want = 0;
+            for (unsigned j = 0; j < ResidencyEnv::kChildren; ++j)
+                if (e.r[j].slab_alloc->slab == s && model[j]) ++want;
+            if (s->resident_children != want) {
+                check(false, "model: step %d, a slab holds %u resident children, the model says %u", step,
+                      s->resident_children, want);
+                ++mismatches;
+            }
+        }
+    };
+
+    for (int step = 0; step < 3000 && mismatches < 4; ++step) {
+        const unsigned n = 1 + rng() % 6;
+        D3D12DDI_HANDLE_AND_TYPE objects[6]{};
+        unsigned pick[6]{};
+        for (unsigned i = 0; i < n; ++i) {
+            pick[i] = rng() % kAll;
+            objects[i] = e.object[pick[i]];
+        }
+        const bool make = (rng() & 1u) != 0;
+        const HRESULT answer = codes[rng() % 6];
+        const HRESULT hr = make ? e.make(objects, n, out, kAll, &plan) : e.evict(objects, n, out, kAll, &plan);
+        if (hr != S_OK) {
+            check(false, "model: step %d, prepare returned %08lx", step, static_cast<unsigned long>(hr));
+            ++mismatches;
+            break;
+        }
+        bool held = true;
+        if (plan.token) {
+            ++tokens;
+            held = make ? (answer == S_OK || answer == E_PENDING) : (answer == S_OK);
+            if (make) finish_residency_make(e.env.ctx, plan.token, answer, e.pq, answer == E_PENDING ? 7 : 0);
+            else finish_residency_evict(e.env.ctx, plan.token, answer);
+        } else {
+            ++elided;                                        // no kernel call: the transaction is complete already
+        }
+        if (held) {
+            bool seen[kAll]{};
+            for (unsigned i = 0; i < n; ++i) {
+                if (seen[pick[i]] || pick[i] >= ResidencyEnv::kChildren) continue;
+                seen[pick[i]] = true;
+                if (make) ++model[pick[i]];
+                else if (model[pick[i]]) --model[pick[i]];
+            }
+        }
+        verify(step);
+    }
+    check(mismatches == 0, "model: 3000 steps hold the counts (%u with a kernel call, %u elided)", tokens, elided);
+
+    // Give everything back: no slab may keep a reference of the kernel.
+    D3D12DDI_HANDLE_AND_TYPE all[kAll]{};
+    for (unsigned i = 0; i < kAll; ++i) all[i] = e.object[i];
+    uint32_t most = 0;
+    for (unsigned i = 0; i < ResidencyEnv::kChildren; ++i) most = std::max(most, model[i]);
+    for (uint32_t round = 0; round <= most; ++round) {
+        if (e.evict(all, kAll, out, kAll, &plan) != S_OK) break;
+        finish_residency_evict(e.env.ctx, plan.token, S_OK);
+    }
+    bool clean = true;
+    for (unsigned i = 0; i < ResidencyEnv::kChildren; ++i) {
+        if (e.r[i].slab_alloc->residency_count) clean = false;
+        if (e.r[i].slab_alloc->slab->kernel_residency_refs || e.r[i].slab_alloc->slab->resident_children) clean = false;
+    }
+    check(clean, "model: every count and kernel reference is back at zero");
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     test_freelist();
     test_policy_and_eligibility();
     test_end_to_end_and_residency();
     test_residency_batches();
+    test_residency_allocation_faults();
+    test_residency_model(argc > 1 ? static_cast<uint32_t>(std::strtoul(argv[1], nullptr, 10))
+                                  : static_cast<uint32_t>(GetTickCount64()));
     test_compute_only_dirty_zero();
     test_concurrent_stress();
     test_audit_regressions();
