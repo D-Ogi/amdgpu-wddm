@@ -168,13 +168,14 @@ static void DeleteLogged(PCWSTR Name)
 // The record goes first, before the 24 it describes. A start that dies between the two writes leaves a record
 // beside a CuMode that still asks for 40, and the next start deletes that record by itself (clear_closed). The
 // other order leaves the 24 without its record, which is the state BD-069 is about. The 24 is written whatever
-// the record's status, because a start that tries 40 again unasked is the worse failure.
+// the record's status, because a start that tries 40 again unasked is the worse failure. For the same reason the
+// pending mark stays when the 24 is not on the disk: the next start then falls back again.
 static void PersistFallback(ULONG Reason)
 {
     NTSTATUS record = StoreLogged(CU_SETTING_CLOSED, Reason);
-    (void)StoreLogged(CU_SETTING_MODE, BC250_CU_MODE_STOCK);
+    NTSTATUS mode = StoreLogged(CU_SETTING_MODE, BC250_CU_MODE_STOCK);
     DeleteLogged(CU_SETTING_CONFIRMED);
-    DeleteLogged(CU_SETTING_PENDING);
+    if (NT_SUCCESS(mode)) DeleteLogged(CU_SETTING_PENDING);
     (void)StoreLogged(CU_SETTING_LAST_REASON, Reason);
     if (NT_SUCCESS(record))
         GuardLog("cumode: CuModeClosedReason %lu written next to CuMode 24: this fallback is the driver's own, "

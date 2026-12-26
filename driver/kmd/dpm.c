@@ -465,14 +465,17 @@ static NTSTATUS DpmStoreCurve(const struct bc250_clock_curve* Curve)
 // The record goes first, before the 0 it describes. Both writes are flushed, so a start that dies between them
 // leaves a record beside a DpmMode that still asks for the clock, and the next start deletes that record by itself
 // (clear_closed). The other order leaves the 0 without its record, which is the state BD-069 is about. The 0 is
-// written whatever the record's status, because a start that tries DPM again is the worse failure.
+// written whatever the record's status, because a start that tries DPM again is the worse failure. For the same reason
+// the pending mark and the session stay when the 0 is not on the disk: the next start then falls back again.
 static void PersistFallback(ULONG Reason)
 {
     NTSTATUS record = StoreLogged(DPM_SETTING_CLOSED, Reason);
-    (void)StoreLogged(DPM_SETTING_MODE, BC250_DPM_MODE_FIXED);
+    NTSTATUS mode = StoreLogged(DPM_SETTING_MODE, BC250_DPM_MODE_FIXED);
     (void)DeleteLogged(DPM_SETTING_CONFIRMED);
-    (void)DeleteLogged(DPM_SETTING_PENDING);
-    (void)DeleteLogged(DPM_SETTING_SESSION);
+    if (NT_SUCCESS(mode)) {
+        (void)DeleteLogged(DPM_SETTING_PENDING);
+        (void)DeleteLogged(DPM_SETTING_SESSION);
+    }
     (void)StoreLogged(DPM_SETTING_LAST_REASON, Reason);
     if (NT_SUCCESS(record))
         GuardLog("dpm: DpmClosedReason %lu written next to DpmMode 0: this fallback is the driver's own, "

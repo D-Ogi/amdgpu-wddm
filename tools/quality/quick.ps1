@@ -1218,6 +1218,9 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
 @{n='dpm-curve-mark';s='driver\kmd\test\run_dpm_curve_mark.ps1';a=@('-Root',$Workspace)}
 @{n='dpm-curve-mark-clear-any-pending';s='driver\kmd\test\run_dpm_curve_mark.ps1';a=@('-Root',$Workspace,'-ClearAnyPending');Fails=$true}
 @{n='dpm-curve-mark-sum-seal';s='driver\kmd\test\run_dpm_curve_mark.ps1';a=@('-Root',$Workspace,'-SumSeal');Fails=$true}
+  # A fallback whose safe mode does not reach the disk keeps the mark, so the next start does not try the mode again.
+  @{n='guard-fallback';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace)}
+  @{n='guard-fallback-mark-always-removed';s='driver\kmd\test\run_guard_fallback.ps1';a=@('-Root',$Workspace,'-MarkAlwaysRemoved');Fails=$true}
   # A store of the curve or of the CPU settings that stops in the middle never gives the next start a mix of two sets.
   @{n='dpm-curve-store';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace)}
   @{n='dpm-curve-store-no-mark';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','no-mark');Fails=$true}
