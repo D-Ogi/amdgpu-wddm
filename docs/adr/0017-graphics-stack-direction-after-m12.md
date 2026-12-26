@@ -2,7 +2,7 @@
 <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
 # ADR 0017: graphics stack direction after M12 (hosted ICD for M13, system D3D11 on DXVK, native D3D12 on vkd3d-proton)
 
-Date: 2026-09-26. Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
+Date: 2026-09-26 (amended 2026-12-26: point 5 adds a partially native Direct3D 12 engine over Mesa core). Status: accepted direction. Amends ADR 0009 point 2 (candidate routes) and point 3 (how the
 route is recorded). M13's acceptance criteria in the [main roadmap](../archive/00-goal-and-roadmap.md) and the
 [M13.1-M13.7 gates](../archive/m13-accelerated-desktop-roadmap.md) are unchanged. Nothing in this ADR is a measured
 result unless it cites a `facts.md` row.
@@ -54,13 +54,20 @@ The same notes settled what comes after M13
    the boundary sits at DXVK's `DxvkContext`/`DxvkDevice` layer or at its COM `ID3D11Device` objects is a
    design point of the bounded port, decided by measurement. Per-application DXVK and vkd3d-proton remain the
    M12 path and the performance reference.
-5. **Native Direct3D 12 (proposed M15): vkd3d-proton through the public Vulkan API** is the default engine
+5. **Native Direct3D 12 (proposed M15): vkd3d-proton through the public Vulkan API** is the initial default engine
    behind a native D3D12 DDI (project decision). Feature level 12_0 is Must, 12_1 is Should, 12_2 is not a target
    (its features need RDNA2-class hardware). A bounded spike on the hosted contract confirms the engine before
    any broad DDI work: a native D3D12 device, the runtime's monitored fence imported into vkd3d-proton as a
-   timeline semaphore, descriptor-heap handles passed through, residency through the runtime callbacks. If it
-   fails, the written reason decides whether the DDI goes directly onto RADV internals. An own PAL-like hardware
-   layer is not pursued.
+   timeline semaphore, descriptor-heap handles passed through, residency through the runtime callbacks.
+   **Amendment (2026-12-26):** vkd3d-proton over the public Vulkan API is no longer the only planned D3D12 engine.
+   The project adds a partially native Direct3D 12 engine built over Mesa core (`dxil-spirv`, `spirv_to_nir`,
+   `ACO`, `ac_surface`, `ac_descriptors`, `ac_pm4`, `ac_barrier`, and a `VkDevice`-free WDDM2 winsys) for the
+   main graphics, compute, and copy paths, while vkd3d-proton remains intact for features that the native engine
+   does not implement yet (such as ray tracing, work graphs, and video). Selection occurs once per process at
+   `OpenAdapter12` from an explicit application profile, with a separate honest capability snapshot for each
+   engine and no mixed command lists on a device. The native engine builds as a separate LGPL-2.1-or-later DLL
+   outside the PolyForm Noncommercial D3D12 shell. Making the native engine the release default stays a separate
+   project decision after feature parity and full HLK and game verification.
 6. **Licensing.** No relicensing for this plan. vkd3d-proton (LGPL) is loaded as a separate DLL. The AGPL
    virtio-d3d11 prototype stays read-only prior art. Any reuse of its code is a new, specific decision. The
    project's Mesa-side changes are offered under Mesa's MIT terms in the public fork so that upstream can take
@@ -99,7 +106,8 @@ The same notes settled what comes after M13
 
 - Facts M531-M536 and M539-M541 with their evidence directories (`evidence/windows/2026-09-26-E34-*`).
 - Project decisions of 2026-09-26 on DXVK, the D3D12 feature levels, vkd3d-proton, licensing, the 5 % bound and
-  the integration of these notes, recorded in the project's working notes.
+  the integration of these notes, recorded in the project's working notes, and the 2026-12-26 project decision
+  on a partially native Direct3D 12 engine over Mesa core.
 - Upstream Mesa merge request "remove d3d10umd frontend" (acknowledged 2026-09-26), local copy in the
   workspace reference catalog. The project's RFC to Mesa, gitlab.freedesktop.org/mesa/mesa issue 16424.
 - WDK 10.0.26100 D3D runtime callback contracts (`ref/ddi-display` in the workspace).
