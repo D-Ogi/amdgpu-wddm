@@ -300,7 +300,8 @@ bool valid_vrs_tile_size(UINT s) noexcept { return s == 8u || s == 16u || s == 3
 // M922-guarded VRS tier derivation (zero PCI-ID checks). Accepts contract revision 1 (ABI 1.13 native engines) or
 // revision 2 (native HW or software Tier 1). Fails closed on older ABI 1.12 engines (zeroed vrs_contract),
 // EmulatedVrs != 0, or revision 2 NOOP_STUB. When NativePipelineShadingRate == 0, admits TIER_1 only if revision 2
-// SOFTWARE_TIER1 is set and OPTIONS6 >= TIER_1 (never Tier 2 and never FL 12_2).
+// SOFTWARE_TIER1 is set and OPTIONS6 >= TIER_1 (never Tier 2 and never FL 12_2). Tier 2 needs shader model 6_4: without
+// it the runtime refuses the device. Tier 1 has no such rule.
 D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noexcept {
     if (!c.report_vrs) return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     const uint32_t rev = c.vrs_contract.Revision;
@@ -315,7 +316,8 @@ D3D12DDI_VARIABLE_SHADING_RATE_TIER effective_vrs_tier(const AdapterCaps& c) noe
             return D3D12DDI_VARIABLE_SHADING_RATE_TIER_1;
         return D3D12DDI_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
     }
-    if (c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
+    if (has_model(c, D3D_SHADER_MODEL_6_4) &&
+        c.options6.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 &&
         c.vrs_contract.NativePrimitiveShadingRate != 0u &&
         c.vrs_contract.NativeAttachmentShadingRate != 0u &&
         c.vrs_contract.NonTrivialCombinerOps != 0u &&
@@ -565,7 +567,9 @@ void fill_options(const AdapterCaps& c, uint32_t ddi_version, D3D12DDI_D3D12_OPT
     // Older engines report a tier despite rejecting valid repeated-layer PSOs.
     // Require the optional full-domain contract as well as this adapter's OPTIONS3.
     // The draw fallback implements Tier 2; it does not promise Tier 3's work sharing.
-    o.ViewInstancingTier = c.view_contract.Revision == BC250_VKD3D_VIEW_INSTANCING_CONTRACT_REVISION &&
+    // Each tier needs shader model 6_1: without it the runtime refuses the device.
+    o.ViewInstancingTier = has_model(c, D3D_SHADER_MODEL_6_1) &&
+        c.view_contract.Revision == BC250_VKD3D_VIEW_INSTANCING_CONTRACT_REVISION &&
         c.view_contract.ViewInstancingTier == D3D12_VIEW_INSTANCING_TIER_2 &&
         c.options3.ViewInstancingTier >= D3D12_VIEW_INSTANCING_TIER_2 &&
         c.options3.ViewInstancingTier <= D3D12_VIEW_INSTANCING_TIER_3

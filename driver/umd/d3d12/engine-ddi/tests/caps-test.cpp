@@ -1463,6 +1463,11 @@ void test_features_need_their_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) 
     a.options21.SampleCmpGradientAndBiasSupported = TRUE;
     a.options21.ExtendedCommandInfoSupported = TRUE;
     a.options21.WorkGraphsTier = D3D12_WORK_GRAPHS_TIER_1_0;
+    a.options3.ViewInstancingTier = D3D12_VIEW_INSTANCING_TIER_2;
+    a.view_contract = {BC250_VKD3D_VIEW_INSTANCING_CONTRACT_REVISION, D3D12_VIEW_INSTANCING_TIER_2};
+    a.options6.VariableShadingRateTier = D3D12_VARIABLE_SHADING_RATE_TIER_2;
+    a.options6.ShadingRateImageTileSize = 8;
+    a.vrs_contract = {BC250_VKD3D_VRS_CONTRACT_REVISION, 1, 1, 1, 1, 8, 0, 0};
     engine_ddi::AdapterCaps* caps = query_stub(a, info, "engine with every shader model feature");
     if (!caps) return;
 
@@ -1479,7 +1484,14 @@ void test_features_need_their_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) 
         {"wave operations", D3D_SHADER_MODEL_6_0, [](const All& r) { return r.s.WaveOps != FALSE; }},
         {"64-bit integers", D3D_SHADER_MODEL_6_0, [](const All& r) { return r.s.Int64Ops != FALSE; }},
         {"barycentrics", D3D_SHADER_MODEL_6_1, [](const All& r) { return r.o.BarycentricsSupported != FALSE; }},
+        {"view instancing", D3D_SHADER_MODEL_6_1,
+         [](const All& r) { return r.o.ViewInstancingTier != D3D12DDI_VIEW_INSTANCING_TIER_NOT_SUPPORTED; }},
         {"native 16-bit operations", D3D_SHADER_MODEL_6_2, [](const All& r) { return r.s.Native16BitOps != FALSE; }},
+        {"variable shading rate tier 2", D3D_SHADER_MODEL_6_4,
+         [](const All& r) {
+             return r.o.VariableShadingRateTier == D3D12DDI_VARIABLE_SHADING_RATE_TIER_2 &&
+                    r.o.ShadingRateImageTileSize == 8;
+         }},
         {"raytracing tier 1.1", D3D_SHADER_MODEL_6_5,
          [](const All& r) { return r.o.RaytracingTier == D3D12DDI_RAYTRACING_TIER_1_1; }},
         {"mesh shaders", D3D_SHADER_MODEL_6_5,
@@ -1518,8 +1530,8 @@ void test_features_need_their_model(const BC250_VKD3D_DEVICE_CREATE_INFO& info) 
         for (const Feature& f : features)
             check(f.reported(r) == (ceiling >= f.model), "ceiling %x: %s %s", static_cast<unsigned>(ceiling), f.name,
                   ceiling >= f.model ? "reported" : "not reported");
-        // What no shader model carries stays the engine's answer.
-        check(r.s.DoubleOps && r.s.TypedUAVLoadAdditionalFormats && r.s.ShaderSpecifiedStencilRef &&
+        // What no shader model carries stays the engine's answer. Tier 1 of the shading rate is one of these.
+        check(r.o.VariableShadingRateTier >= D3D12DDI_VARIABLE_SHADING_RATE_TIER_1 && r.s.DoubleOps && r.s.TypedUAVLoadAdditionalFormats && r.s.ShaderSpecifiedStencilRef &&
                   r.o.EnhancedBarriersSupported && r.o.ResourceBindingTier == D3D12DDI_RESOURCE_BINDING_TIER_3,
               "ceiling %x: the answers without a shader model stay", static_cast<unsigned>(ceiling));
     }

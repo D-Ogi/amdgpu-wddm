@@ -263,19 +263,21 @@ answer. E_INVALIDARG for NULL caps or a model outside 5_1 to 6_10. The shell cal
 `ShaderModelLimit` and for its two older names (`shader-model-limit.h`).
 
 No application can make a program above the reported model. Thus a feature whose programs need more is not reported
-below its model, also when the engine has it:
+below its model, also when the engine has it. The runtime demands most of these rows itself: `D3D12Core.dll` refuses the
+device when a feature is reported below its model.
 
 | Feature | From model |
 |---|---|
 | Wave operations, 64-bit integer operations | 6_0 |
-| Barycentrics | 6_1 |
+| Barycentrics, view instancing | 6_1 |
 | Native 16-bit operations | 6_2 |
+| Variable shading rate tier 2 | 6_4 |
 | Raytracing tier 1.1, mesh shaders, sampler feedback, feature level 12_2 | 6_5 |
 | 64-bit atomics, derivatives in mesh and amplification programs | 6_6 |
 | Work graphs, `SampleCmpGradient` and `SampleCmpBias`, extended command information | 6_8 |
 | Raytracing tier 1.2 | 6_9 |
 
-Variable rate shading and view instancing stay: a pipeline state uses them without a newer shader model.
+Variable shading rate tier 1 stays at each model. A command list sets it, and no program takes part.
 
 ### Raytracing tier 1.2
 

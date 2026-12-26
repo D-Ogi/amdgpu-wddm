@@ -529,7 +529,8 @@ namespace AmdgpuWddmControl
             if (keys.Count == 0) w.AppendLine("no Graphics or Vulkan settings keys");
             w.AppendLine("effective, all games:");
             foreach (var s in All) w.AppendLine("  " + s.Name + " = " + EffectiveLine(View(s, keys, null)));
-            foreach (var image in Games(keys))
+            var old = (profiles ?? new Dictionary<string, string>()).Where(p => All.Any(s => OldShaderModel.Limit(s, p.Value) != null)).Select(p => p.Key);
+            foreach (var image in Games(keys).Union(old, StringComparer.OrdinalIgnoreCase))
             {
                 w.AppendLine("effective, " + image + ":");
                 foreach (var s in All.Where(x => !x.GlobalOnly)) w.AppendLine("  " + s.Name + " = " + EffectiveLine(View(s, keys, image, OldShaderModel.Limit(s, profiles, image))));

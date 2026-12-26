@@ -553,6 +553,10 @@ static partial class UnitTests
         Check(view.Source == "game" && view.Effective == "0", "old names: the game's own value wins over them");
         var report = GraphicsSettings.Report(new List<GfxKey> { GKey(W3G, 0, "VSync", 1) }, new Dictionary<string, string> { { "witcher3.exe", old67 } });
         Check(report.Contains("  ShaderModelLimit = 606 (game)"), "report: the value of an old name: " + report);
+        // A game that has only an old name has no key of its own under Graphics, and the report still tells its value.
+        report = GraphicsSettings.Report(none, new Dictionary<string, string> { { "witcher3.exe", old68 }, { "other.exe", other } });
+        Check(report.Contains("effective, witcher3.exe:") && report.Contains("  ShaderModelLimit = 607 (game)"), "report: a game with an old name only: " + report);
+        Check(!report.Contains("other.exe"), "report: a game with other switches only has no section");
 
         // An edit removes both switches and keeps the others; without an edit they stay.
         var noChanges = new Dictionary<string, bool>();
