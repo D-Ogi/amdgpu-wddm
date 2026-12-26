@@ -1,0 +1,25 @@
+# Function cognitive complexity and size checks for the kernel-mode driver
+# (driver/kmd and driver/shim): tools/quality/kmd_complexity.py.
+# Kept separate from driver/kmd/.clang-tidy because complexity metrics need a
+# metric-aware ratchet (simplifying a function from 40 to 30 must pass and
+# allow pruning, never fail as an unseen message hash) and run without the
+# slow static-analyzer symbolic engine.
+Checks: >
+  -*,
+  readability-function-cognitive-complexity,
+  readability-function-size
+CheckOptions:
+  - key: readability-function-cognitive-complexity.Threshold
+    value: 25
+  - key: readability-function-cognitive-complexity.IgnoreMacros
+    value: true
+  - key: readability-function-size.LineThreshold
+    value: 150
+  - key: readability-function-size.ParameterThreshold
+    value: 8
+  # Note: clang-tidy reports the first block crossing NestingThreshold (level 5) rather than max depth,
+  # so function-nesting acts as a threshold trigger (value 5) in the ratchet baseline.
+  - key: readability-function-size.NestingThreshold
+    value: 4
+WarningsAsErrors: ''
+HeaderFilterRegex: '.*[\\/]driver[\\/](kmd|shim)[\\/].*'
