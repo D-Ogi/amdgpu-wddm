@@ -240,9 +240,9 @@ namespace AmdgpuWddmControl
             return s.Valid(v.Number) ? new GfxRead { State = GfxState.Valid, Value = raw } : new GfxRead { State = GfxState.Invalid, Raw = raw };
         }
 
-        // Precedence: a game's own value (valid or not: the readers take the first source that names a value) wins,
-        // then the value for all games, then the driver's default. earlier: a value that an earlier release stored for this
-        // game in another place (OldShaderModel); the game's own value wins over it.
+        // The DWORD reader skips a rejected game value (app-settings-core.h). An older shader switch still
+        // precedes the global value (shader-model-limit.h). Keep the rejected input for the list and the report.
+        // The Vulkan reader gives invalid text a meaning of its own.
         public static GfxView View(GfxSetting s, IList<GfxKey> keys, string image, string earlier = null)
         {
             var v = new GfxView { Setting = s, Image = image };
@@ -250,8 +250,10 @@ namespace AmdgpuWddmControl
             v.Game = image == null || s.GlobalOnly ? new GfxRead { State = GfxState.Absent } : Read(s, Value(keys, AppPath(s.Root, image), s.Name));
             if (v.Game.State == GfxState.Absent && earlier != null) v.Game = new GfxRead { State = GfxState.Valid, Value = earlier };
             if (v.Game.State == GfxState.Valid || v.Game.State == GfxState.Other) { v.Source = "game"; v.Effective = v.Game.Value; }
-            else if (v.Game.State == GfxState.Invalid) { v.Source = "game-invalid"; v.Effective = s.InvalidMeans; }
+            else if (v.Game.State == GfxState.Invalid && s.Text) { v.Source = "game-invalid"; v.Effective = s.InvalidMeans; }
+            else if (earlier != null) { v.Source = "game"; v.Effective = earlier; }
             else if (v.Global.State == GfxState.Valid || v.Global.State == GfxState.Other) { v.Source = "global"; v.Effective = v.Global.Value; }
+            else if (v.Game.State == GfxState.Invalid) v.Source = "game-invalid";
             else if (v.Global.State == GfxState.Invalid) { v.Source = "global-invalid"; v.Effective = s.InvalidMeans; }
             else v.Source = "default";
             return v;
@@ -303,10 +305,16 @@ namespace AmdgpuWddmControl
                 if (v.Global.State == GfxState.Absent) return Strings.T("gfx.origin.default", AbsentText(s));
                 return Strings.T("gfx.origin.stored");
             }
+            if (v.Game.State == GfxState.Invalid)
+            {
+                string warning = Strings.T("gfx.origin.invalid-game");
+                if (v.Source == "global") return warning + " " + Strings.T("gfx.origin.global", GlobalText(v));
+                if (v.Source == "game") return warning + " " + Strings.T("gfx.origin.means", Label(s, v.Effective));
+                return warning + means;
+            }
             switch (v.Source)
             {
                 case "game": return Strings.T("game.origin.game");
-                case "game-invalid": return Strings.T("gfx.origin.invalid-game") + means;
                 case "global": return Strings.T("gfx.origin.global", GlobalText(v));
                 case "global-invalid": return Strings.T("gfx.origin.invalid-global") + means;
                 default: return Strings.T("gfx.origin.default", AbsentText(s));
@@ -541,7 +549,12 @@ namespace AmdgpuWddmControl
         static string EffectiveLine(GfxView v)
         {
             string value = v.Effective ?? (v.Source.EndsWith("-invalid", StringComparison.Ordinal) ? "not known" : v.Setting.DefaultMeans ?? "application decides");
-            var here = v.Image == null ? v.Global : v.Game;
+            if (v.Game.State == GfxState.Invalid && (v.Source == "global" || v.Source == "game"))
+            {
+                string from = v.Source == "game" ? "game, earlier shader switch" : "global";
+                return value + " (" + from + ", stored game value not valid (" + (v.Game.Raw ?? "wrong type") + "))";
+            }
+            var here = v.Here;
             string invalid = v.Source.EndsWith("-invalid", StringComparison.Ordinal) ? ", stored value not valid" + (here.Raw != null ? " (" + here.Raw + ")" : "") : "";
             if (v.Source == "global-invalid" && v.Global.Raw != null) invalid = ", stored value for all games not valid (" + v.Global.Raw + ")";
             return value + " (" + v.Source + invalid + ")";

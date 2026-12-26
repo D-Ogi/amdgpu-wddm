@@ -7,6 +7,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.Linq;
 using AmdgpuWddmControl;
 
@@ -36,6 +37,7 @@ static partial class UnitTests
         Strings.Language = "en";
         GfxContract();
         GfxPrecedence();
+        GfxRejectedGameValue();
         GfxChoices();
         GfxPlanning();
         GfxArguments();
@@ -193,7 +195,7 @@ static partial class UnitTests
         Equal("Not set: Application decides.", GraphicsSettings.OriginText(v, false), "origin: not set");
         Equal("Changed, not applied yet", GraphicsSettings.OriginText(v, true), "origin: an edit");
         Check(GraphicsSettings.Find("ReportAmdDriverVersion") == null, "version belongs to the installed package");
-        // A game's invalid value wins even over a valid one for all games (the readers stop at the first source).
+        // The Vulkan reader gives invalid text a meaning of its own.
         var k2 = new List<GfxKey> { GKey(GraphicsSettings.VulkanPath, 1, "MemoryOverflow", "strict"), GKey(W3V, 0, "MemoryOverflow", "bogus") };
         v = GraphicsSettings.View(AnySetting("MemoryOverflow"), k2, "witcher3.exe");
         Check(v.Source == "game-invalid" && v.Effective == "allow", "precedence: the game's invalid MemoryOverflow wins and means allow");
@@ -225,6 +227,66 @@ static partial class UnitTests
     static void CollectionEqual(IEnumerable<string> expected, IEnumerable<string> actual, string what)
     {
         Equal(string.Join(",", expected), string.Join(",", actual), what);
+    }
+
+    // Keep an invalid game entry visible while the next valid source supplies the effective value.
+    static void GfxRejectedGameValue()
+    {
+        const string image = "witcher3.exe";
+        foreach (var s in GraphicsSettings.All.Where(x => !x.Text))
+        {
+            string value = s.Name == "FrameRateLimit" ? "75" : s.Presets[0];
+            long bad = s.Name == "FrameRateLimit" ? 400 : uint.MaxValue;
+            foreach (var raw in new[] { GfxValue.Dword(bad), GfxValue.Str(value) })
+            {
+                var keys = new List<GfxKey> { GKey(s.Root, 1, s.Name, int.Parse(value, CultureInfo.InvariantCulture)), GKey(W3G, 0, s.Name, raw) };
+                var v = GraphicsSettings.View(s, keys, image);
+                string what = s.Name + " rejected " + raw.Type;
+                string number = raw.Type == "DWord" ? bad.ToString(CultureInfo.InvariantCulture) : null;
+                Check(v.Source == "global" && v.Effective == value, what + " inherits the global value");
+                Check(v.Here.State == GfxState.Invalid && v.Here.Raw == number, what + " keeps the stored input");
+                var items = GraphicsSettings.Items(v);
+                var selected = items[GraphicsSettings.Selected(items, v.Here, false, null)];
+                Check(selected.Kept, what + " stays selected");
+                var edits = new Dictionary<string, string>();
+                GraphicsSettings.Choose(edits, s, v.Here, selected);
+                Check(edits.Count == 0 && GraphicsSettings.PlanWrites(keys, image, edits).Count == 0, what + " adds no write");
+                string why = number ?? "wrong type";
+                Check(GraphicsSettings.Report(keys).Contains(s.Name + " = " + value + " (global, stored game value not valid (" + why + "))"),
+                    what + " report shows the source and the rejected input");
+                foreach (var language in Strings.Languages)
+                {
+                    Strings.Language = language;
+                    Equal(Strings.T("gfx.origin.invalid-game") + " " + Strings.T("gfx.origin.global", GraphicsSettings.Label(s, value)),
+                        GraphicsSettings.OriginText(v, false), what + " notice in " + language);
+                    Equal(Strings.T("games.changed"), GraphicsSettings.OriginText(v, true), what + " edited in " + language);
+                }
+                Strings.Language = "en";
+            }
+        }
+
+        var fps = GraphicsSettings.Find("FrameRateLimit");
+        var both = new List<GfxKey> { GKey(fps.Root, 1, fps.Name, 400), GKey(W3G, 0, fps.Name, 401) };
+        var view = GraphicsSettings.View(fps, both, image);
+        Check(view.Source == "game-invalid" && view.Effective == null, "two rejected values give no known limit");
+        both[0].Values[fps.Name] = GfxValue.Dword(0);
+        view = GraphicsSettings.View(fps, both, image);
+        Check(view.Source == "global" && view.Effective == "0", "a global zero is a value");
+        both[0].Values[fps.Name] = GfxValue.Dword(75);
+        both[1].Values[fps.Name] = GfxValue.Dword(0);
+        view = GraphicsSettings.View(fps, both, image);
+        Check(view.Source == "game" && view.Effective == "0", "explicit zero still overrides 75");
+
+        // The older per-game switch wins over the global limit after the numeric value is rejected.
+        var sm = GraphicsSettings.Find("ShaderModelLimit");
+        var limits = new List<GfxKey> { GKey(sm.Root, 1, sm.Name, 605), GKey(W3G, 0, sm.Name, 611) };
+        view = GraphicsSettings.View(sm, limits, image, "606");
+        Check(view.Source == "game" && view.Effective == "606" && view.Here.Raw == "611", "old switch beats global after a rejected game limit");
+        Equal(Strings.T("gfx.origin.invalid-game") + " " + Strings.T("gfx.origin.means", "6.6"),
+            GraphicsSettings.OriginText(view, false), "show the old switch without hiding the rejected limit");
+        var profiles = new Dictionary<string, string> { { image, "shader-model-67-off" } };
+        Check(GraphicsSettings.Report(limits, profiles).Contains("ShaderModelLimit = 606 (game, earlier shader switch, stored game value not valid (611))"),
+            "report keeps the bad limit and gives the effective older switch");
     }
 
     // The choice list and the selection: a stored value is shown as it is and never rewritten by looking at it.
