@@ -44,9 +44,9 @@ GOOD_WDDM = r"""
 
 static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)Query->pOutputData;
+    DXGK_DRIVERCAPS* caps = (DXGK_DRIVERCAPS*)QueryOutput(Query, sizeof(*caps));
 
-    if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     RtlZeroMemory(caps, Query->OutputDataSize);
     caps->WDDMVersion = DXGKDDI_WDDMv2;
     caps->HighestAcceptableAddress.QuadPart = -1;
@@ -71,10 +71,10 @@ static NTSTATUS WddmDriverCaps(_In_ const BC250_DEVICE* Device, _In_ const DXGKA
 
 static NTSTATUS WddmQuerySegment4(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_QUERYSEGMENTOUT4* out = (DXGK_QUERYSEGMENTOUT4*)Query->pOutputData;
+    DXGK_QUERYSEGMENTOUT4* out = (DXGK_QUERYSEGMENTOUT4*)QueryOutput(Query, sizeof(*out));
     DXGK_SEGMENTDESCRIPTOR4* descriptor;
 
-    if (Query->OutputDataSize < sizeof(*out) || out == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (out == NULL) return STATUS_BUFFER_TOO_SMALL;
     if (out->NbSegment < count || out->pSegmentDescriptor == NULL) return STATUS_INVALID_PARAMETER;
     descriptor = (DXGK_SEGMENTDESCRIPTOR4*)out->pSegmentDescriptor;
     descriptor->Flags.CpuVisible = 1;
@@ -90,9 +90,9 @@ static NTSTATUS WddmQuerySegment4(_In_ const BC250_DEVICE* Device, _In_ const DX
 
 static NTSTATUS WddmGpuMmuCaps(_In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_GPUMMUCAPS* caps = (DXGK_GPUMMUCAPS*)Query->pOutputData;
+    DXGK_GPUMMUCAPS* caps = (DXGK_GPUMMUCAPS*)QueryOutput(Query, sizeof(*caps));
 
-    if (Query->OutputDataSize < sizeof(*caps) || caps == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (caps == NULL) return STATUS_BUFFER_TOO_SMALL;
     caps->PageTableUpdateMode = DXGK_PAGETABLEUPDATE_GPU_PHYSICAL;
     caps->VirtualAddressBitCount = BC250_WDDM_VA_BITS;
     caps->PageTableLevelCount = BC250_WDDM_LEVEL_COUNT;
@@ -101,9 +101,9 @@ static NTSTATUS WddmGpuMmuCaps(_In_ const DXGKARG_QUERYADAPTERINFO* Query)
 
 static NTSTATUS WddmPageTableLevelDesc(_In_ const BC250_DEVICE* Device, _In_ const DXGKARG_QUERYADAPTERINFO* Query)
 {
-    DXGK_PAGE_TABLE_LEVEL_DESC* desc = (DXGK_PAGE_TABLE_LEVEL_DESC*)Query->pOutputData;
+    DXGK_PAGE_TABLE_LEVEL_DESC* desc = (DXGK_PAGE_TABLE_LEVEL_DESC*)QueryOutput(Query, sizeof(*desc));
 
-    if (Query->OutputDataSize < sizeof(*desc) || desc == NULL) return STATUS_BUFFER_TOO_SMALL;
+    if (desc == NULL) return STATUS_BUFFER_TOO_SMALL;
     desc->PageTableIndexBitCount = BC250_WDDM_LEVEL_BITS;
     desc->PageTableSizeInBytes = BC250_WDDM_PAGE_TABLE_BYTES;
     desc->PageTableSegmentId = BC250_WDDM_SEGMENT_VRAM;
@@ -148,11 +148,11 @@ static NTSTATUS Bc250WddmQueryAdapterInfo(_In_ const HANDLE hAdapter, _In_ const
         status = WddmPhysicalAdapterCaps(device, QueryAdapterInfo);
         break;
     case DXGKQAITYPE_64BITONLYCAPS:
-        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);
+        if (QueryOutput(QueryAdapterInfo, sizeof(UINT)) == NULL) { status = STATUS_BUFFER_TOO_SMALL; break; }
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_NUMPOWERCOMPONENTS:
-        *(UINT*)QueryAdapterInfo->pOutputData = 0;
+        count = (UINT*)QueryOutput(QueryAdapterInfo, sizeof(*count));
         status = STATUS_SUCCESS;
         break;
     case DXGKQAITYPE_HISTORYBUFFERPRECISION:
@@ -625,7 +625,7 @@ static NTSTATUS Bc250WddmSetVidPnSourceAddressWithMultiPlaneOverlay3(_In_ const 
         if answer_type16:
             wddm = wddm.replace("    case DXGKQAITYPE_NUMPOWERCOMPONENTS:",
                                 "    case DXGKQAITYPE_DISPLAY_DRIVERCAPS_EXTENSION:\n"
-                                "        RtlZeroMemory(QueryAdapterInfo->pOutputData, QueryAdapterInfo->OutputDataSize);\n"
+                                "        ext = QueryOutput(QueryAdapterInfo, sizeof(DXGK_DISPLAY_DRIVERCAPS_EXTENSION));\n"
                                 "        status = STATUS_SUCCESS;\n"
                                 "        break;\n"
                                 "    case DXGKQAITYPE_NUMPOWERCOMPONENTS:")
@@ -1021,6 +1021,48 @@ class WarningAndUnknown(unittest.TestCase):
         self.assertEqual(check.UNKNOWN, self.status({0x2000: [False], 0x2900: [None]}))
         self.assertEqual(check.UNKNOWN, self.status({0x2000: [None], 0x2900: [False]}))
         self.assertEqual(check.UNKNOWN, self.status({0x2000: [False, None]}))
+
+
+class OutputBuffer(unittest.TestCase):
+    """R58: one function reads pOutputData, in all driver code."""
+
+    HELPER = ("static __inline PVOID QueryOutput(const DXGKARG_QUERYADAPTERINFO* Query, SIZE_T Bytes)\n{\n"
+              "    return (Query->OutputDataSize >= Bytes) ? Query->pOutputData : NULL;\n}\n")
+
+    def judge(self, files, helper=HELPER):
+        with tempfile.TemporaryDirectory() as driver:
+            files = dict(files, **{"kmd/wddm.c": files.get("kmd/wddm.c", GOOD_WDDM)})
+            if helper is not None:
+                files["kmd/query_output.h"] = helper
+            for name, text in files.items():
+                path = os.path.join(driver, *name.split("/"))
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(text)
+            facts = check.read_facts(os.path.join(driver, "kmd", "wddm.c"), None, None, None)
+            return check.predicate(facts, {"output_buffer_owned": True})
+
+    def test_the_helper_alone(self):
+        self.assertEqual(True, self.judge({})[0])
+
+    def test_a_name_in_any_driver_file(self):
+        use = "/* pOutputData */\nvoid f(void) { g(q->pOutputData); }\n"
+        for name in ("kmd/other.c", "kmd/other.h", "kmd/table.inc", "shim/a.c", "common/board/b.c"):
+            verdict, why = self.judge({name: use})
+            self.assertEqual((False, True), (verdict, name.split("/")[-1] + ":2" in why), name + ": " + why)
+        verdict, why = self.judge({"kmd/wddm.c": GOOD_WDDM + "\nstatic void* p = Query->pOutputData;\n"})
+        self.assertEqual((False, True), (verdict, "wddm.c:" in why), why)
+
+    def test_text_that_is_not_driver_code(self):
+        verdict, why = self.judge({"kmd/a.c": "// pOutputData\n", "kmd/test/t.c": "q.pOutputData = out;\n",
+                                   "umd/d3d12/c.h": "arg.pOutputData = 0;\n", "kmd/b.c": "int pOutputDataSize;\n"})
+        self.assertEqual(True, verdict, why)
+
+    def test_a_helper_that_does_not_compare(self):
+        for wrong in ("Query->OutputDataSize > 0) ?", "Query->OutputDataSize <= Bytes) ?"):
+            self.assertEqual(False, self.judge({}, self.HELPER.replace("Query->OutputDataSize >= Bytes) ?", wrong))[0])
+        self.assertEqual(False, self.judge({}, "// " + check.OUTPUT_HELPER + "\n")[0])
+        self.assertEqual(None, self.judge({}, None)[0])
 
 
 class RealTree(unittest.TestCase):

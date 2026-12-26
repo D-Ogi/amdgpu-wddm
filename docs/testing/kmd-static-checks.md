@@ -7,7 +7,7 @@ compile database that the `kmd-compile` gate writes (`<out>/kmd/compile_commands
 read `driver/kmd` and `driver/shim` with clang: they replay the cl.exe commands of `driver/kmd/build.ps1` with
 clang-cl (`tools/quality/kmd_clang.py`). `kmd-analysis` runs the cl.exe commands of `umd_blob.c` and `wddm.c` with
 MSVC `/analyze`. `kmd-unreached` builds the driver two times and reads what the linker dropped. `wddm-contract` reads
-`wddm.c`, the INF file and `build.ps1` as text and needs no build.
+`wddm.c`, the INF file and `build.ps1` as text and needs no build. One rule reads all driver code.
 
 | Gate | Tool | What it reports | Baseline |
 |---|---|---|---|
@@ -113,6 +113,11 @@ object file.
 line of the rule and the code. When the driver breaks the rule, fix the driver. When the code changed its form and still
 obeys the source, fix the rule in the same commit and add a test of the new form to `test_check.py`. `UNKNOWN` means
 that the tool cannot read the code of a rule. It also fails, because a rule that nothing checks protects nothing.
+
+`R58-QAI-OUTPUT-BUFFER` is a check of a name. Only `QueryOutput` in `driver/kmd/query_output.h` can name `pOutputData`,
+the output buffer of `QueryAdapterInfo`. An answer calls `QueryOutput` with the number of bytes that it writes and gets
+`NULL` when the buffer is smaller. The rule does not compare that number with the structure, so read the argument when
+you review a new answer.
 
 ## Positive controls of kmd-ism
 

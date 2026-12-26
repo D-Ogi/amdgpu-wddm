@@ -596,6 +596,14 @@
                                                 "BC250_WDDM_SCALED_PLANE_CHECK",
                                                 "Level\\s*>=\\s*BC250_WDDM_MPO_CAPS_DDI_LEVEL",
                                                 "BC250_WDDM_SCALED_PLANE_STRETCH_CAPS"]}}]
+    },
+    {
+      "id": "R58-QAI-OUTPUT-BUFFER",
+      "declaration": "QueryAdapterInfo fills a buffer that dxgkrnl owns, with a size that dxgkrnl selects",
+      "requires_text": "only QueryOutput (driver/kmd/query_output.h) reads DXGKARG_QUERYADAPTERINFO.pOutputData. It gives NULL when the buffer is smaller than the number of bytes that the caller asks for",
+      "source": "LEARN ns-d3dkmddi-_dxgkarg_queryadapterinfo (ref/ddi-display/d3dkmddi.md:33922): pOutputData is 'a pointer to an output buffer that the display miniport driver fills', OutputDataSize is 'the size, in bytes, of the output data that pOutputData points to'",
+      "when": [{"always": true}],
+      "require": [{"output_buffer_owned": true}]
     }
   ]
 }
