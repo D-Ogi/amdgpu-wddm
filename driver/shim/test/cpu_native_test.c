@@ -1200,8 +1200,8 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
     struct bc250_cpu_settings kept, wanted, said, cancelled = none;
     BC250_ESCAPE_CPU d;
     static const char *const healthy[] = { "never", "before the request", "after the request" };
-    int old, new, k, when, cases = 0;
-    ULONG n, writes;
+    int old, new, k, when, blind, cases = 0;
+    ULONG n, writes, reads;
     long before = native_failures;
 
     for (old = 0; old <= (int)ARRAYSIZE(sets); old++)
@@ -1224,14 +1224,19 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
             CHECK(Same(&device.Cpu.Stored, &wanted) && !native_log_has("never became healthy"));
             for (k = 0; k < (int)ARRAYSIZE(faults); k++)
                 for (n = 1; n <= writes; n++)
-                    for (when = 0; when < (int)ARRAYSIZE(healthy); when++, cases++) {
+                    for (when = 0; when < 2 * (int)ARRAYSIZE(healthy); when++, cases++) {
                         const struct bc250_cpu_settings *now = &device.Cpu.Stored;
+                        const int health = when % (int)ARRAYSIZE(healthy);
                         BOOLEAN done;
 
+                        blind = when / (int)ARRAYSIZE(healthy);
                         kept = Prepare(&d, old, new);
-                        if (when == 1) CpuConfirm(&device, "start-health");     /* no mark is on the disk now */
+                        if (health == 1) CpuConfirm(&device, "start-health");   /* no mark is on the disk now */
                         Break(k, n);
+                        native_fault.Blind = (BOOLEAN)blind;
+                        reads = native_reads;
                         CpuEscape(&d, op, 0u, 0u, 0u);
+                        CHECK(native_reads == reads);               /* a read can fail like the write before it */
                         done = d.Status == BC250_ESCAPE_STATUS_DONE;
                         said = device.Cpu.Stored;
                         if (!done && !faults[k].lasts) CHECK(Setting(L"CpuLastReason") == CPU_REASON_REGISTRY);
@@ -1241,16 +1246,18 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
                             CHECK(d.Status == BC250_ESCAPE_STATUS_DONE && Same(&device.Cpu.Applied, &cancelled));
                         }
                         /* A start that becomes healthy after the request must not bless a half-written set. */
-                        if (when == 2 && !NT_SUCCESS(faults[k].status)) {
+                        if (health == 2 && !NT_SUCCESS(faults[k].status)) {
                             memset(&native_fault, 0, sizeof(native_fault));
                             CpuConfirm(&device, "start-health");
                         }
                         Restart();
                         CHECK(Same(now, &kept) || Same(now, &wanted) || Same(now, &none));
-                        if (!NT_SUCCESS(faults[k].status)) CHECK(Same(now, done ? &wanted : &said));
+                        /* Without an answer about the mark the state names no set that it is not sure of. */
+                        if (!NT_SUCCESS(faults[k].status))
+                            CHECK(Same(now, done ? &wanted : &said) || (blind && Same(&said, &none)));
                         if (native_failures != before) {
-                            printf("  first failure: set %d to %d, %s, write %lu of %lu, healthy %s\n", old, new,
-                                   faults[k].name, n, writes, healthy[when]);
+                            printf("  first failure: set %d to %d, %s, write %lu of %lu, healthy %s%s\n", old, new,
+                                   faults[k].name, n, writes, healthy[health], blind ? ", blind" : "");
                             before = native_failures;
                         }
                     }
@@ -1259,7 +1266,8 @@ static void test_an_interrupted_store_never_mixes_two_sets(void)
     printf("  %-31s %d cases: the next start has the old set, the new set or none\n", "interrupted_store", cases);
 }
 
-/* The core mask is sent only when its value and its mark are on the disk, and success means that the next start has it. */
+/* The core mask is sent only when its value and its mark are on the disk, and the reply names the mask of the next start.
+ * A mark that is still there makes the next start drop the mask, and the reply says that too. */
 static void test_a_refused_core_mask_store_sends_nothing(void)
 {
     static const ULONG masks[] = { BC250_CPU_MASK_STOCK, BC250_CPU_MASK_FULL };
@@ -1267,10 +1275,10 @@ static void test_a_refused_core_mask_store_sends_nothing(void)
     int from, k;
     ULONG n;
 
-    for (from = 0; from < 2; from++)
+    for (from = 0; from < 4; from++)                                /* the start is healthy already, or not yet */
         for (k = 1; k < (int)ARRAYSIZE(faults); k++)
-            for (n = 1; n <= 2; n++) {
-                const ULONG old = masks[from], new = masks[!from];
+            for (n = 1; n <= 4; n++) {
+                const ULONG old = masks[from & 1], new = masks[!(from & 1)];
                 unsigned int sent;
 
                 Boot();
@@ -1280,14 +1288,17 @@ static void test_a_refused_core_mask_store_sends_nothing(void)
                 CHECK(d.Status == BC250_ESCAPE_STATUS_DONE);
                 CpuConfirm(&device, "start-health");
                 sent = MaskSends(BC250_CPU_MASK_FULL);
+                device.StartHealth.Ready = (BOOLEAN)(from >> 1);
+                device.StartHealth.Generation = device.Cpu.Generation;
                 Break(k, n);
                 CoresEscape(&d, new);
                 if (n == 1) CHECK(d.Status != BC250_ESCAPE_STATUS_DONE);
                 if (d.Status != BC250_ESCAPE_STATUS_DONE) CHECK(MaskSends(BC250_CPU_MASK_FULL) == sent);
                 CHECK(device.Cpu.CoreMask == (d.Status == BC250_ESCAPE_STATUS_DONE ? new : old));
                 Restart();
-                CHECK(device.Cpu.CoreMask == d.CoreMaskStored);     /* the reply named what this start runs */
-                if (d.Status == BC250_ESCAPE_STATUS_DONE) CHECK(device.Cpu.CoreMask == new);
+                CHECK(device.Cpu.CoreMask == d.CoreMaskStored ||
+                      ((d.Flags & BC250_CPU_FLAG_CORE_PENDING) != 0 && device.Cpu.CoreMask == BC250_CPU_MASK_STOCK));
+                if (d.Status == BC250_ESCAPE_STATUS_DONE) CHECK(d.CoreMaskStored == new);
             }
     CpuStop(&device);
     printf("  %-31s a mask that is not on the disk is refused and not sent\n", "core_mask_store");

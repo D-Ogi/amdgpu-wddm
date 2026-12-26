@@ -19,23 +19,40 @@ typedef struct _BC250_STORED_VALUE {
     BOOLEAN Present;        /* FALSE deletes the value */
 } BC250_STORED_VALUE;
 
-/* PASSIVE_LEVEL. Success means that every value is on the disk and the mark is gone. */
-static NTSTATUS MarkedStore(PCWSTR Pending, ULONG Mark, const BC250_STORED_VALUE* Values, ULONG Count)
+/* What the next start finds after a store. */
+typedef enum _BC250_STORE_LEFT {
+    StoreLeftOld,           /* the values of before: the store stopped before it touched them */
+    StoreLeftNothing,       /* the mark is there, or can be there: the start drops whatever the values are */
+    StoreLeftNew            /* all the new values, and no mark */
+} BC250_STORE_LEFT;
+
+/* PASSIVE_LEVEL. Success means that every value is on the disk and the mark is gone. After an error *Left has the
+ * answer, from the step that failed. The values are not read back: a read can fail as well, and a set that has some of
+ * its values is the mix that the mark is there to prevent. */
+static NTSTATUS MarkedStore(PCWSTR Pending, ULONG Mark, const BC250_STORED_VALUE* Values, ULONG Count,
+                            BC250_STORE_LEFT* Left)
 {
     NTSTATUS status = GuardStoreSetting(Pending, Mark);
     ULONG i;
+    if (!NT_SUCCESS(status)) {
+        *Left = DriverStateAbsent(Pending) ? StoreLeftOld : StoreLeftNothing;
+        return status;
+    }
+    *Left = StoreLeftNothing;
     for (i = 0; i < Count && NT_SUCCESS(status); i++)
         status = Values[i].Present ? GuardStoreSetting(Values[i].Name, Values[i].Value)
                                    : GuardDeleteSetting(Values[i].Name);
-    return NT_SUCCESS(status) ? GuardDeleteSetting(Pending) : status;
+    if (!NT_SUCCESS(status)) return status;
+    status = GuardDeleteSetting(Pending);
+    /* A delete that only did not reach the disk: the values are in force, unless a power cut brings the mark back. */
+    if (NT_SUCCESS(status) || DriverStateAbsent(Pending)) *Left = StoreLeftNew;
+    return status;
 }
 
-/* After an error: TRUE when the next start will drop the values, FALSE when it will read them. The store stops at the
- * first error, so without the mark they are still the values of before. A mark that cannot be read counts as there. */
-static BOOLEAN MarkedStoreDropped(PCWSTR Pending)
+static PCSTR StoreLeftName(BC250_STORE_LEFT Left)
 {
-    ULONG mark = 0;
-    return GuardQuerySetting(Pending, &mark) != STATUS_OBJECT_NAME_NOT_FOUND;
+    return Left == StoreLeftOld ? "finds the values of before" : Left == StoreLeftNew ? "finds the new values" :
+                                                                                        "drops them";
 }
 
 #endif

@@ -267,7 +267,7 @@ static AMDGPU_TRANSFER_HEADER TestHandoff(unsigned origin)
 }
 int main(void)
 {
-    BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
+    BYTE good[32]={42},bad[32]={43},zero[32]={0};ULONG number=0,one=1;HANDLE key=NULL;BOOLEAN first=FALSE;unsigned root,data;AMDGPU_TRANSFER_HEADER h;BC250_DEVICE device={0};
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);
     CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0 && !DriverStateReady() && !commits);
     CHECK(DriverStateNumber(L"",L"EnableFullWddm",TRUE,&number)==0);
@@ -279,6 +279,10 @@ int main(void)
     // Reads which fail after initialization must close their whole safety group,
     // without a factory fallback or treating a pending marker as absent.
     TestReset();h=TestHandoff(AMDGPU_TRANSFER_FRESH);CHECK(DriverStateInit((PDRIVER_OBJECT)1)==0);CHECK(DriverStateActivate(good)==0);
+    // The question after a failed write closes nothing, and only a sure answer is "absent".
+    CHECK(DriverStateAbsent(L"CpuPending"));CHECK(DriverStateSet(L"",L"CpuPending",REG_DWORD,&one,4)==0 && !DriverStateAbsent(L"CpuPending"));
+    CHECK(DriverStateClear(L"",L"CpuPending")==0 && DriverStateAbsent(L"CpuPending"));
+    readDenied=L"CpuPending";CHECK(!DriverStateAbsent(L"CpuPending"));readDenied=NULL;
     CHECK(DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU));readDenied=L"CpuPending";
     CHECK(DriverStateNumber(L"",L"CpuPending",FALSE,&number)==STATUS_ACCESS_DENIED && !number);
     readDenied=NULL;CHECK(!DriverStateGroupEnabled(AMDGPU_STATE_GROUP_CPU));

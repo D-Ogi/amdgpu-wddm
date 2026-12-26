@@ -433,15 +433,15 @@ static unsigned int DpmCurveSeal(const struct bc250_clock_curve* Curve)
 
 // Writes the 11 values and the seal, or deletes them all when Curve is NULL. Half of one curve and half of another
 // can pass every rule of DpmReadCurve, so the pending mark covers the writes (marked_store.h). After it the stored curve
-// of the state is what the next start will run, also after an error, and no mark is this start's own: a mark that a
-// failed store left must stay for the next start.
+// of the state is what the store left for the next start, also after an error, and no mark is this start's own: a mark
+// that a failed store left must stay for the next start.
 static NTSTATUS DpmStoreCurve(BC250_DPM_STATE* S, const struct bc250_clock_curve* Curve)
 {
     BC250_STORED_VALUE values[BC250_CURVE_POINTS + 1];
     struct bc250_clock_curve next;
+    BC250_STORE_LEFT left;
     const ULONG mark = Curve != NULL ? bc250_clock_curve_checksum(Curve) : 0;
     const ULONG seal = Curve != NULL ? DpmCurveSeal(Curve) : 0;
-    BOOLEAN any, refused;
     NTSTATUS status;
     KIRQL irql;
     unsigned int i;
@@ -453,22 +453,21 @@ static NTSTATUS DpmStoreCurve(BC250_DPM_STATE* S, const struct bc250_clock_curve
     values[BC250_CURVE_POINTS].Name = DPM_SETTING_CURVE_CONFIRMED;
     values[BC250_CURVE_POINTS].Value = seal;
     values[BC250_CURVE_POINTS].Present = Curve != NULL;
-    status = MarkedStore(DPM_SETTING_CURVE_PENDING, mark, values, ARRAYSIZE(values));
-    bc250_clock_curve_default(&next);
-    if (NT_SUCCESS(status)) {
-        if (Curve != NULL) next = *Curve;
-    } else if (!MarkedStoreDropped(DPM_SETTING_CURVE_PENDING)) DpmReadCurve(S, &next, &any, &refused);
-    KeAcquireSpinLock(&S->SnapLock, &irql);
-    S->Curve.stored = next;
-    KeReleaseSpinLock(&S->SnapLock, irql);
+    status = MarkedStore(DPM_SETTING_CURVE_PENDING, mark, values, ARRAYSIZE(values), &left);
+    if (left != StoreLeftOld) {
+        bc250_clock_curve_default(&next);
+        if (left == StoreLeftNew && Curve != NULL) next = *Curve;
+        KeAcquireSpinLock(&S->SnapLock, &irql);
+        S->Curve.stored = next;
+        KeReleaseSpinLock(&S->SnapLock, irql);
+        S->CurveConfirmed = left == StoreLeftNew && Curve != NULL;
+    }
     S->CurvePending = FALSE;
-    S->CurveConfirmed = NT_SUCCESS(status) && Curve != NULL;
     if (NT_SUCCESS(status))
         GuardLog("dpm: the curve is %s, mark 0x%04X, seal 0x%08X", Curve != NULL ? "on the disk" : "off the disk", mark,
                  seal);
     else
-        GuardLog("dpm: the store of the curve stopped 0x%08X: the next start runs %s", status,
-                 bc250_clock_curve_is_default(&next) ? "the table's own line" : "the curve of before");
+        GuardLog("dpm: the store of the curve stopped 0x%08X: the next start %s", status, StoreLeftName(left));
     return status;
 }
 

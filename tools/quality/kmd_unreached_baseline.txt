@@ -43,7 +43,6 @@ driver/kmd/paging_permutation.c	PagingPermutationPlanBounded
 driver/kmd/paging_private.c	LegacyVisit
 driver/kmd/paging_private.c	PagingPrivateVisit
 driver/kmd/state_kernel.c	DriverStateAdapterClose
-driver/kmd/state_kernel.c	DriverStateAdapterQuery
 driver/kmd/vidmm.c	VidMmSystemMtypeUc	called only in a build with -PhoenixLib
 driver/shim/bc250_atom.c	BatchCheck
 driver/shim/bc250_atom.c	Bc250AtomExecuteBatch

@@ -1229,14 +1229,18 @@ Check 'amd-identity' { & pwsh -NoProfile -File "$repo\driver\kmd\test\run_amd_id
   @{n='dpm-curve-store-errors-ignored';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','errors-ignored');Fails=$true}
   @{n='dpm-curve-store-mark-blessed';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','mark-blessed');Fails=$true}
   @{n='dpm-curve-store-keep-first';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','keep-first');Fails=$true}
-  @{n='dpm-curve-store-not-read-back';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','not-read-back');Fails=$true}
+  @{n='dpm-curve-store-drop-not-said';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','drop-not-said');Fails=$true}
+  @{n='dpm-curve-store-old-not-said';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','old-not-said');Fails=$true}
+  @{n='dpm-curve-store-new-not-said';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','new-not-said');Fails=$true}
+  @{n='dpm-curve-store-pause-ignored';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','pause-ignored');Fails=$true}
   @{n='dpm-curve-store-any-adapter';s='driver\kmd\test\run_dpm_curve_store.ps1';a=@('-Root',$Workspace,'-Mutation','any-adapter');Fails=$true}
   @{n='cpu-store-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-unmarked');Fails=$true}
   @{n='cpu-store-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','store-errors-ignored');Fails=$true}
   @{n='cpu-keep-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','keep-errors-ignored');Fails=$true}
   @{n='cpu-mask-errors-ignored';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-errors-ignored');Fails=$true}
   @{n='cpu-mark-blessed';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mark-blessed');Fails=$true}
-  @{n='cpu-not-read-back';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','not-read-back');Fails=$true}
+  @{n='cpu-drop-not-said';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','drop-not-said');Fails=$true}
+  @{n='cpu-mask-end-not-said';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-end-not-said');Fails=$true}
   @{n='cpu-mask-drop-unmarked';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','mask-drop-unmarked');Fails=$true}
   @{n='cpu-refused-mask-stays';s='driver\shim\test\run_cpu.ps1';a=@('-Kits',$Kits,'-Mutation','refused-mask-stays');Fails=$true}
 @{n='start-health-no-output-releases-requests';s='driver\kmd\test\run_start_health.ps1';a=@('-Root',$Workspace,'-NoOutputReleasesRequests');Fails=$true}

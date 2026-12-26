@@ -823,6 +823,11 @@ NTSTATUS DriverStateAdapterNumber(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCW
 }
 NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *out)
 { return DriverStateAdapterNumber(&PrimaryAdapter,child,name,effective,out); }
+BOOLEAN DriverStateAbsent(PCWSTR name)
+{
+    AMDGPU_STATE_VALUE value;ULONG data;
+    return DriverStateAdapterQuery(&PrimaryAdapter,L"",name,AMDGPU_STATE_READ_RECORD,&value,&data,sizeof(data))==STATUS_OBJECT_NAME_NOT_FOUND;
+}
 
 static NTSTATUS ChangeAdapter(DRIVER_STATE_ADAPTER *adapter,PCWSTR child,PCWSTR name,ULONG type,
     const void *data,ULONG bytes,BOOLEAN clear)

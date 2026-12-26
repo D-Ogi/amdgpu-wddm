@@ -7,7 +7,8 @@
  * The stored curve is eleven registry values and two marks. The first part of one curve and the rest of another is
  * often a curve that passes every rule, so a start would run voltages that nobody chose. The rule under test: after
  * any interruption the next start has the old curve, the new curve or the table's own line. A request that reports
- * success is on the disk, and a request that reports an error says what the next start will run.
+ * success is on the disk, and a request that reports an error says what the next start will run. It never reads the
+ * curve back to say it, because after a failed write a read can fail too.
  */
 #define WIN32_NO_STATUS
 #include <windows.h>
@@ -54,13 +55,23 @@ typedef struct {
     BOOLEAN FullWddm;
 } BC250_DEVICE;
 
+static const struct fault_kind { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
+    { "power cut", STATUS_SUCCESS, FALSE, TRUE },
+    { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
+    { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
+    { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
+    { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
+};
 static unsigned checks, failures;
 #define CHECK(x) do { checks++; if (!(x)) { failures++; printf("FAIL line %d: %s\n", __LINE__, #x); } } while (0)
 
 /* The state store. The writes From..Until fail, counted from 1. Applies: the value changes all the same, as when only
- * the flush to the disk fails. A power cut is a fault that the driver does not see: success, and nothing applies. */
+ * the flush to the disk fails. A power cut is a fault that the driver does not see: success, and nothing applies.
+ * Blind: nobody can say any more whether a mark is there. Pause: a power transition ends the trial during write 1. */
 static struct { const WCHAR *Name; ULONG Value; } disk[32];
-static struct { ULONG Count, From, Until; BOOLEAN Applies; NTSTATUS Status; } fault;
+static struct { ULONG Count, From, Until; BOOLEAN Applies, Blind, Pause; NTSTATUS Status; } fault;
+static ULONG reads;
+static void PauseTrial(void);
 
 static NTSTATUS Write(const WCHAR *name, const ULONG *value)
 {
@@ -68,6 +79,7 @@ static NTSTATUS Write(const WCHAR *name, const ULONG *value)
     const BOOLEAN faulty = n >= fault.From && n <= fault.Until;
     int i;
 
+    if (fault.Pause && n == 1) PauseTrial();
     if (!faulty || fault.Applies) {
         for (i = 0; i < ARRAYSIZE(disk) && (disk[i].Name == NULL || wcscmp(disk[i].Name, name) != 0); i++) ;
         if (i == ARRAYSIZE(disk) && value != NULL)
@@ -87,6 +99,7 @@ static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
 {
     int i;
 
+    reads++;
     for (i = 0; i < ARRAYSIZE(disk); i++)
         if (disk[i].Name != NULL && wcscmp(disk[i].Name, name) == 0) {
             *value = disk[i].Value;
@@ -95,10 +108,19 @@ static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
     return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
+static BOOLEAN DriverStateAbsent(const WCHAR *name)
+{
+    int i;
+
+    for (i = 0; i < ARRAYSIZE(disk) && (disk[i].Name == NULL || wcscmp(disk[i].Name, name) != 0); i++) ;
+    return !fault.Blind && i == ARRAYSIZE(disk);
+}
+
 #include "dpm-curve-store.inc"
 
 static BC250_DEVICE device;
 #define STATE (&device.Dpm)
+static void PauseTrial(void) { CHECK(bc250_dpm_curve_cancel(&STATE->Curve)); }
 
 /* The next start of the driver, with a disk that works again. */
 static void Start(void)
@@ -154,6 +176,35 @@ static void Prepare(const struct bc250_clock_curve *old, BOOLEAN stored)
     CHECK(Runs(old) && STATE->CurvePending == stored);
 }
 
+static void Break(const struct fault_kind *kind, ULONG write)
+{
+    memset(&fault, 0, sizeof(fault));
+    fault.From = write;
+    fault.Until = kind->lasts ? 0xFFFFFFFFul : write;
+    fault.Applies = kind->applies;
+    fault.Status = kind->status;
+}
+
+/* A sleep or a shutdown ends the trial while a KEEP is on its way to the disk. The curve in force is then the one that
+ * the state calls stored, whatever the disk answered. */
+static void TestAPauseDuringTheStore(const struct bc250_clock_curve *old, const struct bc250_clock_curve *new,
+                                     ULONG writes)
+{
+    unsigned int k;
+    ULONG n;
+
+    for (k = 0; k < ARRAYSIZE(faults); k++)
+        for (n = 1; n <= writes; n++) {
+            Prepare(old, TRUE);
+            Try(new);
+            Break(&faults[k], n);
+            fault.Pause = TRUE;
+            (void)Keep();
+            CHECK(!STATE->Curve.trial && Equal(&STATE->Curve.active, &STATE->Curve.stored));
+            CHECK(STATE->Curve.apply && STATE->Curve.applied != STATE->Curve.serial);
+        }
+}
+
 /* The registry values belong to the board. The RESET of another adapter in the same machine leaves them alone. */
 static void TestTheResetOfAnotherAdapter(const struct bc250_clock_curve *curve, const struct bc250_clock_curve *line)
 {
@@ -182,18 +233,11 @@ static void TestTheResetOfAnotherAdapter(const struct bc250_clock_curve *curve, 
 
 int main(void)
 {
-    static const struct { const char *name; NTSTATUS status; BOOLEAN applies, lasts; } faults[] = {
-        { "power cut", STATUS_SUCCESS, FALSE, TRUE },
-        { "one write refused", STATUS_ACCESS_DENIED, FALSE, FALSE },
-        { "one write not flushed", STATUS_ACCESS_DENIED, TRUE, FALSE },
-        { "every write refused", STATUS_ACCESS_DENIED, FALSE, TRUE },
-        { "every write not flushed", STATUS_ACCESS_DENIED, TRUE, TRUE },
-    };
     static const char *const healthy[] = { "never", "before the request", "after the request" };
     enum { CURVES = 4 };
     struct bc250_clock_curve curve[CURVES], line, said;
-    unsigned int a, b, i, k, when, cases = 0, before, first = 0;
-    ULONG n, writes;
+    unsigned int a, b, i, k, when, blind, cases = 0, before, first = 0;
+    ULONG n, writes, asked;
 
     /* Undervolts of 5, 10, 15 and 20 mV, never under the floor of a level: each mix of two of them is a rising curve. */
     bc250_clock_curve_default(&line);
@@ -219,20 +263,19 @@ int main(void)
             CHECK(Runs(new));
             for (k = 0; k < ARRAYSIZE(faults); k++)
                 for (n = 1; n <= writes; n++)
-                    for (when = 0; when < ARRAYSIZE(healthy); when++, cases++) {
+                    for (when = 0; when < 2 * ARRAYSIZE(healthy); when++, cases++) {
                         NTSTATUS status;
 
                         before = failures;
+                        blind = when / ARRAYSIZE(healthy);
                         Prepare(old, a < CURVES);
-                        if (when == 1) DpmConfirm(&device, "test");         /* no mark is on the disk now */
+                        if (when % ARRAYSIZE(healthy) == 1) DpmConfirm(&device, "test");         /* no mark is on the disk now */
                         if (b < CURVES) Try(new);
-                        fault.Count = 0;
-                        fault.From = n;
-                        fault.Until = faults[k].lasts ? 0xFFFFFFFFul : n;
-                        fault.Applies = faults[k].applies;
-                        fault.Status = faults[k].status;
+                        Break(&faults[k], n);
+                        fault.Blind = (BOOLEAN)blind;
+                        asked = reads;
                         status = b < CURVES ? Keep() : DpmResetCurveLocked(STATE);
-                        CHECK(Equal(&STATE->Curve.active, new));
+                        CHECK(reads == asked && Equal(&STATE->Curve.active, new));
                         said = STATE->Curve.stored;
                         if (!NT_SUCCESS(status) && !faults[k].lasts) CHECK(Reason() == DPM_CURVE_REASON_REGISTRY);
                         if (b < CURVES && !NT_SUCCESS(status)) {
@@ -240,16 +283,18 @@ int main(void)
                             CHECK(bc250_dpm_curve_tick(&STATE->Curve, BC250_DPM_CURVE_TRIAL_MS) && Runs(&said));
                         }
                         /* A start that becomes healthy after the request must not bless half a curve. */
-                        if (when == 2 && !NT_SUCCESS(faults[k].status)) {
+                        if (when % ARRAYSIZE(healthy) == 2 && !NT_SUCCESS(faults[k].status)) {
                             memset(&fault, 0, sizeof(fault));
                             DpmConfirm(&device, "test");
                         }
                         Start();
                         CHECK(Runs(old) || Runs(new) || Runs(&line));
-                        if (!NT_SUCCESS(faults[k].status)) CHECK(Runs(NT_SUCCESS(status) ? new : &said));
+                        /* Without an answer about the mark the state names no curve that it is not sure of. */
+                        if (!NT_SUCCESS(faults[k].status))
+                            CHECK(Runs(NT_SUCCESS(status) ? new : &said) || (blind && Equal(&said, &line)));
                         if (failures != before && first++ < 12)
-                            printf("  curve %u to %u, %s, write %lu of %lu, healthy %s\n", a, b, faults[k].name, n,
-                                   writes, healthy[when]);
+                            printf("  curve %u to %u, %s, write %lu of %lu, healthy %s%s\n", a, b, faults[k].name, n,
+                                   writes, healthy[when % ARRAYSIZE(healthy)], blind ? ", blind" : "");
                     }
         }
     /* A start that drops a dead curve on a disk that fails: the start after it does not run it unasked. */
@@ -257,11 +302,7 @@ int main(void)
         for (n = 1; n <= writes + 1; n++, cases++) {
             Prepare(&curve[0], TRUE);
             memset(&device, 0, sizeof(device));
-            fault.Count = 0;
-            fault.From = n;
-            fault.Until = faults[k].lasts ? 0xFFFFFFFFul : n;
-            fault.Applies = faults[k].applies;
-            fault.Status = faults[k].status;
+            Break(&faults[k], n);
             DpmConfigureCurve(&device, STATE, TRUE);
             CHECK(Runs(&line));
             memset(&fault, 0, sizeof(fault));
@@ -269,6 +310,7 @@ int main(void)
             Start();
             CHECK(Runs(&line) && !STATE->CurvePending);
         }
+    TestAPauseDuringTheStore(&curve[0], &curve[1], writes);
     TestTheResetOfAnotherAdapter(&curve[0], &line);
     printf("dpm curve store: %u cases, %u with a failure, %u checks, %u failures\n", cases, first, checks, failures);
     return failures != 0;

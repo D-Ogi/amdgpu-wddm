@@ -429,10 +429,13 @@ static void NativeSetSetting(const WCHAR *name, ULONG value)
 
 static void NativeClearSettings(void) { memset(native_settings, 0, sizeof(native_settings)); }
 
+static ULONG native_reads;
+
 static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
 {
     int i;
 
+    native_reads++;
     for (i = 0; i < NATIVE_SETTINGS; i++)
         if (native_settings[i].Name != NULL && wcscmp(native_settings[i].Name, name) == 0) {
             *value = native_settings[i].Value;
@@ -442,8 +445,17 @@ static NTSTATUS GuardQuerySetting(const WCHAR *name, ULONG *value)
 }
 
 /* The writes From..Until fail, counted from 1. Applies: the value changes all the same, as when only the flush to the
- * disk fails. A power cut is a fault that the driver does not see: the status is success and nothing applies. */
-static struct { ULONG Count, From, Until; BOOLEAN Applies; NTSTATUS Status; } native_fault;
+ * disk fails. A power cut is a fault that the driver does not see: the status is success and nothing applies. Blind:
+ * nobody can say any more whether a mark is there. */
+static struct { ULONG Count, From, Until; BOOLEAN Applies, Blind; NTSTATUS Status; } native_fault;
+
+static BOOLEAN DriverStateAbsent(const WCHAR *name)
+{
+    int i;
+
+    for (i = 0; i < NATIVE_SETTINGS && (native_settings[i].Name == NULL || wcscmp(native_settings[i].Name, name) != 0); i++) ;
+    return !native_fault.Blind && i == NATIVE_SETTINGS;
+}
 
 static NTSTATUS NativeWrite(BOOLEAN *applies)
 {

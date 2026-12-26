@@ -12,6 +12,9 @@ BOOLEAN DriverStateReady(void);
 NTSTATUS DriverStateOpenData(PHANDLE key);
 NTSTATUS DriverStateOpenVolatile(PCWSTR child, BOOLEAN create, PHANDLE key);
 NTSTATUS DriverStateNumber(PCWSTR child,PCWSTR name,BOOLEAN effective,ULONG *value);
+// TRUE only when a record is certainly not there. A read that fails is FALSE and closes no group, unlike above: the
+// caller asks after an error of its own and has a safe answer for "not known" (marked_store.h).
+BOOLEAN DriverStateAbsent(PCWSTR name);
 NTSTATUS DriverStateSet(PCWSTR child, PCWSTR name, ULONG type, const void *data, ULONG bytes);
 NTSTATUS DriverStateClear(PCWSTR child, PCWSTR name);
 // Invalid optional inputs close their whole tuning operation before consumers

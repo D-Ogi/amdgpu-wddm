@@ -190,8 +190,8 @@ static void CpuReadStored(struct bc250_cpu_settings* Set)
     Set->temp_c = value;
 }
 
-// Writes the settings, or deletes them all when Set names none. After it Stored is what the next start will find, also
-// after an error, and no mark is this start's own: a mark that a failed store left must stay for the next start.
+// Writes the settings, or deletes them all when Set names none. After it Stored is what the store left for the next
+// start, also after an error, and no mark is this start's own: a mark that a failed store left must stay for that start.
 static NTSTATUS CpuStoreSettings(BC250_CPU_STATE* S, const struct bc250_cpu_settings* Set)
 {
     const BOOLEAN any = Set->max_given || Set->uv_given || Set->temp_given;
@@ -201,16 +201,14 @@ static NTSTATUS CpuStoreSettings(BC250_CPU_STATE* S, const struct bc250_cpu_sett
         { CPU_SETTING_TEMP, Set->temp_c, Set->temp_given != 0 },
         { CPU_SETTING_CONFIRMED, CpuMark(Set), any },
     };
-    NTSTATUS status = MarkedStore(CPU_SETTING_PENDING, CpuMark(Set), values, ARRAYSIZE(values));
+    BC250_STORE_LEFT left;
+    NTSTATUS status = MarkedStore(CPU_SETTING_PENDING, CpuMark(Set), values, ARRAYSIZE(values), &left);
     S->Mark = BC250_CPU_MARK_NONE;
-    S->Confirmed = NT_SUCCESS(status) && any;
-    if (NT_SUCCESS(status)) S->Stored = *Set;
-    else if (MarkedStoreDropped(CPU_SETTING_PENDING)) RtlZeroMemory(&S->Stored, sizeof(S->Stored));
-    else CpuReadStored(&S->Stored);
+    if (left == StoreLeftNothing) RtlZeroMemory(&S->Stored, sizeof(S->Stored));
+    if (left == StoreLeftNew) S->Stored = *Set;
+    if (left != StoreLeftOld) S->Confirmed = left == StoreLeftNew && any;
     if (!NT_SUCCESS(status))
-        GuardLog("cpu: the store of the settings stopped 0x%08X: the next start %s", status,
-                 S->Stored.max_given || S->Stored.uv_given || S->Stored.temp_given ? "runs those of before"
-                                                                                   : "has none");
+        GuardLog("cpu: the store of the settings stopped 0x%08X: the next start %s", status, StoreLeftName(left));
     return status;
 }
 
@@ -221,9 +219,10 @@ static NTSTATUS CpuStoreStockMask(BC250_CPU_STATE* S)
         { CPU_SETTING_CORE_MASK, BC250_CPU_MASK_STOCK, TRUE },
         { CPU_SETTING_CORE_CONFIRMED, 0, FALSE },
     };
-    NTSTATUS status = MarkedStore(CPU_SETTING_CORE_PENDING, BC250_CPU_MASK_STOCK, values, ARRAYSIZE(values));
+    BC250_STORE_LEFT left;
+    NTSTATUS status = MarkedStore(CPU_SETTING_CORE_PENDING, BC250_CPU_MASK_STOCK, values, ARRAYSIZE(values), &left);
     S->CoreMark = BC250_CPU_MARK_NONE;
-    if (NT_SUCCESS(status) || MarkedStoreDropped(CPU_SETTING_CORE_PENDING)) {
+    if (left != StoreLeftOld) {                 // a start that drops the mask runs the stock one
         S->CoreMaskStored = BC250_CPU_MASK_STOCK;
         S->CoreConfirmed = FALSE;
     }
