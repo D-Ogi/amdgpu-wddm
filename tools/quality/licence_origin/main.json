@@ -9,7 +9,7 @@
   "docs/testing/licenses/"
  ],
  "counts": {
-  "ours": 5799,
+  "ours": 5801,
   "mixed": 79,
   "foreign": 120
  },
@@ -1868,6 +1868,11 @@
    "reason": "no sign of content of another author"
   },
   "docs/research/bc250-llm-reference-numbers.md": {
+   "state": "tracked",
+   "class": "ours",
+   "reason": "no sign of content of another author"
+  },
+  "docs/research/compiler-hint-traps.md": {
    "state": "tracked",
    "class": "ours",
    "reason": "no sign of content of another author"
