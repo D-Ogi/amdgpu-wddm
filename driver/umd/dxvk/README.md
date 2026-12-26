@@ -60,9 +60,9 @@ Image/sharing/lifecycle and the ADR performance comparison still require measure
 & .\bc250-win\tools\build\test-umd-input-layout.ps1 -DxvkSource .\scratch\m14\dxvk
 ```
 
-The build of the D3D11 shell runs this test with `/W4 /WX` against its own `-DxvkSource` (`tools/build/build-umd-dxvk.ps1`). The test calls the entry of the driver with a stand-in for the engine and compares each field that the engine gets. A separate unit compares the limits with the DXVK headers. It covers sparse slot31/register17, instance divisor zero, conflicting bindings, overflow/alignment/packing bounds and preservation of output after failure. No GPU operation is exercised by this test.
+The build of the D3D11 shell runs this test with `/W4 /WX` against its own `-DxvkSource` (`tools/build/build-umd-dxvk.ps1`). The test calls the entry of the driver with a stand-in for the engine and compares each field that the engine receives. A separate unit compares the limits with the DXVK headers. It covers sparse slot31/register17, instance divisor zero, conflicting bindings, overflow/alignment/packing bounds and preservation of output after failure. No GPU operation is exercised by this test.
 
-PROVENANCE: DXVK (github.com/doitsujin/dxvk), zlib. Its existing vertex attribute/binding types are included from the external source checkout, not copied into this repository.
+PROVENANCE: DXVK (github.com/doitsujin/dxvk), zlib. Its vertex limits (`MaxNumVertexAttributes`, `MaxNumVertexBindings`) are read from the external source checkout, not copied into this repository.
 
 ## Hosted runtime bridge
 
@@ -94,7 +94,7 @@ The callback control covers two render queues, exact wait objects/values and fen
 
 ## Engine session lifetime
 
-`EngineSession` creates a Vulkan device from an already-created hosted instance/physical device, using only that instance's `GetInstanceProcAddr`. It queries the engine adapter level and requirements and passes the exact extension/feature chain to vkCreateDevice. Then it gets the requested queue and calls the ABI factory in inline mode. Requirements, service descriptors and device descriptions stay in the session until the engine is released. Instance extension-name storage, hosted bridge and engine DLL remain caller-owned and must outlive it.
+`EngineSession` creates a Vulkan device from an already-created hosted instance/physical device, using only that instance's `GetInstanceProcAddr`. It queries the engine adapter level and requirements and passes the exact extension/feature chain to vkCreateDevice. Then it obtains the requested queue and calls the ABI factory in inline mode. Requirements, service descriptors and device descriptions stay in the session until the engine is released. Instance extension-name storage, hosted bridge and engine DLL remain caller-owned and must outlive it.
 
 Call `open` and `close` inside the runtime domain. This type has explicit teardown and must not be moved/copied. On nonzero final engine Release, `close` sets `must_retain_owner` and leaves Vulkan and requirement storage intact. The owner must retain the session, instance, runtime bridge and DLL too. It must not destroy the containing device memory. This is a leak containment path, not recovery. Integration into DDI creation/destruction is still outstanding.
 
