@@ -29,4 +29,4 @@ Open a private security advisory on the repository hosting service. Please do no
 
 - `tools/diagusb` writes to two GPU registers only (documented in its README) and has a strictly read-only mode.
 - `tools/diagusb/write_usb.ps1` erases a disk. It refuses to run without an explicit disk number, a matching device name, and an acknowledgement switch. Read it before running it.
-- Nothing in this repository flashes firmware or BIOS.
+- `tools/spiflash` can write the BIOS flash chip of a board through an external programmer. It is a tool for developers and not a part of a release. It writes only pinned images and reads the whole chip back. Nothing else in this repository flashes firmware or BIOS.

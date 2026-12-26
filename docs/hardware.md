@@ -36,7 +36,7 @@ Things marked TBD are filled in from the first diagnostic run (E01). Community k
 
 ## Platform setup (community consensus)
 
-- BIOS: modded P3.00 with the chipset menu exposed is the usual recommendation. UMA frame buffer 512 MB (or larger), **IOMMU disabled** (the IOMMU path is reported broken on this board), UEFI boot, clear CMOS after flashing. P4.00 variants are reported as unstable for 3D. Flash only with a programmer-made backup at hand.
+- BIOS: use only an image from ASRock. Many guides recommend a modified P3.00 image with the chipset menu. Nobody here verifies such an image, and it can contain malware. UMA frame buffer 512 MB (or larger), **IOMMU disabled** (the IOMMU path is reported broken on this board), UEFI boot, clear CMOS after flashing. P4.00 variants are reported as unstable for 3D. Flash only with a programmer-made backup at hand.
 - PSU: the board takes 12 V through a PCIe 8-pin connector (NOT EPS: the keying is similar, the pinout is not). Our supply: Metalfish 300 W, adequate for stock settings, no headroom for aggressive overclocking.
 - Storage: M.2 slot is PCIe 2.0 x2. Planned system disk: WD Blue SN570 2 TB (dual boot: a Linux for baselines and `umr`, Windows for driver tests).
 - Kernels: 6.18.18+ LTS or 6.12 LTS are reported good. 6.15.0-6.15.6 and 6.17.8-6.17.10 broken. No `amdgpu.sg_display=0` needed on current kernels. Never pass `amd_iommu=on`.

@@ -114,7 +114,6 @@ These independent community projects use or measure Nagi (`amdgpu-wddm`). They a
 
 | Project | What it does |
 |---|---|
-| [NarYuki/PS4-EDK2](https://github.com/NarYuki/PS4-EDK2) | UEFI (EDK II) firmware for PlayStation 4 with a Liverpool GPU driver port (`windows/ps4gpu`) based on `amdgpu-wddm` |
 | [mr-Native/PSWloader](https://github.com/mr-Native/PSWloader) | Native Windows 11 loader for PlayStation 5 with a kernel and D3D11 driver port (`gpu/`) based on `amdgpu-wddm` |
 | [robertotorino/bc250-windows-suite](https://robertotorino.github.io/bc250-windows-suite/results/benchmark-2026-12.html) | Independent Bazzite Linux versus Windows (Nagi) BC-250 game benchmarks |
 

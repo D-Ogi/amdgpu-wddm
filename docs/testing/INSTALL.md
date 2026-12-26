@@ -59,6 +59,16 @@ and run the latest `setup.exe` directly.
 
 Windows may block an unsigned or newly signed installer before it starts.
 
+**Do the steps below only for a file from the
+[releases of this repository](https://github.com/D-Ogi/amdgpu-wddm/releases/latest).** An unofficial copy of Nagi can
+contain a virus. First compare the SHA-256 of your file with the table on the release page:
+
+```powershell
+Get-FileHash .\setup.exe
+```
+
+Use the name of your file in the command. If the two values are different, do not run the file.
+
 ### Smart App Control
 
 If Windows shows **Smart App Control blocked an app that may be unsafe**, turn Smart App Control off before running
