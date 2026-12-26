@@ -982,6 +982,8 @@ HRESULT object_offer_allocation(DeviceContext* context, D3D12DDI_HANDLE_AND_TYPE
 // Transactional residency resolution for MakeResident / Evict: resolves both regular objects (deduplicated KMT
 // handles) and slab-suballocated children (forwarding MakeResident when a slab is not yet synchronously resident,
 // eliding synchronously resident slabs, forwarding Evict on 1->0 transitions, and rolling back cleanly on failure).
+// out_allocations has room for one handle per object (out_capacity >= count, or E_INVALIDARG): the kernel list is never
+// longer than that. A prepare_* that fails has changed nothing, and it has no finish_*.
 struct ResidencyPlan {
     uint32_t kernel_count;                      // unique D3DKMT_HANDLE entries written to out_allocations
     void* token;                                // opaque transaction token (null if no kernel call needed); pass to finish_*

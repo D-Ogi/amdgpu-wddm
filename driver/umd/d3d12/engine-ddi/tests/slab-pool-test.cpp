@@ -1152,6 +1152,9 @@ void test_residency_batches() {
     check(make({o1, unknown}) == E_INVALIDARG && untouched() && evict({o1, unknown}) == E_INVALIDARG && untouched(),
           "batch: an unknown object refuses the whole batch");
     const D3D12DDI_HANDLE_AND_TYPE two[2]{o1, od1};
+    check(prepare_residency_make(env.ctx, 2, two, pq, out.data(), 1, &plan) == E_INVALIDARG && untouched() &&
+              prepare_residency_evict(env.ctx, 2, two, out.data(), 1, &plan) == E_INVALIDARG && untouched(),
+          "batch: a list with room for fewer handles than objects is refused");
     check(prepare_residency_make(env.ctx, 2, nullptr, pq, out.data(), 8, &plan) == E_INVALIDARG &&
               prepare_residency_evict(env.ctx, 2, two, nullptr, 8, &plan) == E_INVALIDARG &&
               prepare_residency_make(nullptr, 0, nullptr, pq, nullptr, 0, &plan) == E_INVALIDARG && untouched(),
@@ -1461,7 +1464,7 @@ void test_audit_regressions() {
         TestEnv env;
         env.init(512 * 1024, 65536, 0, false);
         D3D12DDI_HRTPAGINGQUEUE pq{reinterpret_cast<HANDLE>(uintptr_t{0x9005})};
-        D3DKMT_HANDLE out_kmt[4]{};
+        D3DKMT_HANDLE out_kmt[8]{};
         ResidencyPlan plan{};
         HeapRecord h[8]{};
         ResourceRecord r[8]{};
@@ -1507,7 +1510,7 @@ void test_audit_regressions() {
             all_objs[idx++] = {&h[i], D3D12DDI_HT_HEAP};
         }
         const uint32_t ev_before = env.shell.evict_slab_calls.load();
-        check(prepare_residency_evict(env.ctx, 7, all_objs, out_kmt, 4, &plan) == S_OK && plan.kernel_count == 1,
+        check(prepare_residency_evict(env.ctx, 7, all_objs, out_kmt, 8, &plan) == S_OK && plan.kernel_count == 1,
               "epending-storm: evict remaining 7 forwards single slab");
         finish_residency_evict(env.ctx, plan.token, S_OK);
         check(s1 && s1->ever_evicted && s1->kernel_residency_refs == 0 && s1->acquire_ready.load() == 0 &&

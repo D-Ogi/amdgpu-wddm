@@ -6,7 +6,10 @@
 #include "tight-alignment.h"
 #include <algorithm>
 #include <cstring>
+#include <functional>
+#include <memory>
 #include <new>
+#include <utility>
 
 #pragma comment(lib, "synchronization.lib")     // WaitOnAddress, WakeByAddressAll
 
@@ -912,7 +915,7 @@ struct ResidencyTx {
     struct Item {
         SlabSuballoc* sa;
         bool changed_child;
-        bool active;
+        bool active;                            // false: an Evict of a child that was not resident
     };
     struct ExtraEvict {
         Slab* slab;
@@ -920,21 +923,11 @@ struct ResidencyTx {
         uint32_t count;
         uint32_t dropped;
     };
-    std::vector<Item> items;
+    std::vector<Item> items;                    // each suballocation of the batch once
     std::vector<Slab*> locked_slabs;            // ALL touched slabs locked for mixed-batch rollback safety
     std::vector<Slab*> kernel_slabs;            // subset forwarded to kernel MakeResidentCb / EvictCb
     std::vector<ExtraEvict> extra_evicts;       // pre-reserved for extra cross-queue E_PENDING refs on 1->0 Evict
 };
-
-HRESULT append_unique_alloc(D3DKMT_HANDLE* out_allocs, UINT capacity, uint32_t& count,
-                            D3DKMT_HANDLE alloc) noexcept {
-    if (!alloc) return E_UNEXPECTED;
-    for (uint32_t i = 0; i < count; ++i)
-        if (out_allocs[i] == alloc) return S_OK;
-    if (count >= capacity) return E_INVALIDARG;
-    out_allocs[count++] = alloc;
-    return S_OK;
-}
 
 void wait_slabs_idle_locked(SlabPool* pool, const std::vector<Slab*>& slabs) noexcept {
     for (;;) {
@@ -953,10 +946,69 @@ void wait_slabs_idle_locked(SlabPool* pool, const std::vector<Slab*>& slabs) noe
     }
 }
 
-bool contains_suballoc(const std::vector<ResidencyTx::Item>& items, const SlabSuballoc* sa) noexcept {
-    for (const auto& it : items)
-        if (it.sa == sa) return true;
-    return false;
+// The part of a transaction that MakeResident and Evict share. It takes no lock and changes no residency state, so
+// every refusal is here, before there is anything to roll back. It writes the kernel allocation of each object with
+// one of its own to out_allocations (publish_residency_plan removes the duplicates), and it gathers the slab children
+// and their slabs in *out_tx. *out_tx stays null for a batch without slab children: that path allocates no memory.
+HRESULT resolve_residency_batch(DeviceContext* c, UINT count, const D3D12DDI_HANDLE_AND_TYPE* objects,
+                                D3DKMT_HANDLE* out_allocations, UINT out_capacity, uint32_t* out_n,
+                                std::unique_ptr<ResidencyTx>* out_tx) noexcept {
+    if (!c || (count && (!objects || !out_allocations)) || out_capacity < count) return E_INVALIDARG;
+    std::unique_ptr<ResidencyTx> tx;
+    uint32_t n = 0;
+    try {
+        for (UINT i = 0; i < count; ++i) {
+            if (SlabSuballoc* sa = c->slab_pool ? slab_suballoc_of(c, objects[i]) : nullptr) {
+                if (!tx) {
+                    tx = std::make_unique<ResidencyTx>();
+                    tx->items.reserve(count - i);
+                }
+                tx->items.push_back({sa, false, true});
+                continue;
+            }
+            D3DKMT_HANDLE alloc = 0;
+            const HRESULT hr = object_allocation(c, objects[i], &alloc);
+            if (hr == S_FALSE && !alloc) continue;
+            if (hr != S_OK || !alloc) return FAILED(hr) ? hr : E_UNEXPECTED;
+            out_allocations[n++] = alloc;
+        }
+        if (tx) {
+            auto& items = tx->items;
+            std::sort(items.begin(), items.end(), [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
+                return std::less<>{}(a.sa, b.sa);
+            });
+            items.erase(std::unique(items.begin(), items.end(),
+                                    [](const ResidencyTx::Item& a, const ResidencyTx::Item& b) {
+                                        return a.sa == b.sa;
+                                    }),
+                        items.end());
+            auto& slabs = tx->locked_slabs;
+            slabs.reserve(items.size());
+            for (const auto& item : items) {
+                Slab* s = item.sa->slab;
+                if (!s->backing || !s->backing->memory.allocation) return E_UNEXPECTED;
+                slabs.push_back(s);
+            }
+            std::sort(slabs.begin(), slabs.end(), std::less<>{});
+            slabs.erase(std::unique(slabs.begin(), slabs.end()), slabs.end());
+            tx->kernel_slabs.reserve(slabs.size());
+        }
+    } catch (...) {
+        return E_OUTOFMEMORY;
+    }
+    *out_n = n;
+    *out_tx = std::move(tx);
+    return S_OK;
+}
+
+// The end of both preparations, after the residency state changed. Each allocation goes to the kernel once. A batch
+// without a kernel call is complete already, so it gives no token.
+void publish_residency_plan(D3DKMT_HANDLE* allocations, uint32_t n, std::unique_ptr<ResidencyTx> tx,
+                            ResidencyPlan* out_plan) noexcept {
+    std::sort(allocations, allocations + n);
+    out_plan->kernel_count = static_cast<uint32_t>(std::unique(allocations, allocations + n) - allocations);
+    out_plan->shared_slab = tx && !tx->kernel_slabs.empty();
+    out_plan->token = n ? tx.release() : nullptr;
 }
 
 } // namespace
@@ -967,136 +1019,41 @@ HRESULT prepare_residency_make(DeviceContext* c, UINT count, const D3D12DDI_HAND
     (void)queue;
     if (!out_plan) return E_INVALIDARG;
     *out_plan = {};
-    if (!c) return E_INVALIDARG;
-    if (count && (!objects || !out_allocations)) return E_INVALIDARG;
+    uint32_t n = 0;
+    std::unique_ptr<ResidencyTx> tx;
+    const HRESULT hr = resolve_residency_batch(c, count, objects, out_allocations, out_capacity, &n, &tx);
+    if (hr != S_OK) return hr;
+    if (tx) {
+        SlabPool* pool = c->slab_pool;
+        AcquireSRWLockExclusive(&pool->residency_lock);
+        wait_slabs_idle_locked(pool, tx->locked_slabs);
 
-    SlabPool* pool = c->slab_pool;
-    bool any_slab = false;
-    uint32_t out_n = 0;
-
-    // Fast path when slab pool is off or no object in this batch is suballocated: zero heap allocation.
-    for (UINT i = 0; i < count; ++i) {
-        if (pool && slab_suballoc_of(c, objects[i])) {
-            any_slab = true;
-            break;
-        }
-    }
-    if (!any_slab) {
-        for (UINT i = 0; i < count; ++i) {
-            D3DKMT_HANDLE alloc = 0;
-            const HRESULT hr = object_allocation(c, objects[i], &alloc);
-            if (hr == S_FALSE) {
-                if (alloc) return E_UNEXPECTED;
-                continue;
+        // Determine which slabs must go to kernel MakeResidentCb BEFORE mutating any child/slab state:
+        //   - kernel_residency_refs == 0 (first runtime MakeResident or previously evicted), OR
+        //   - pending_sync == true (prior MakeResident returned E_PENDING and no S_OK has confirmed completion yet,
+        //     so every subsequent MakeResident on any paging queue gets a valid fence on its own paging queue).
+        for (Slab* s : tx->locked_slabs) {
+            if (s->kernel_residency_refs == 0 || s->pending_sync) {
+                out_allocations[n++] = s->backing->memory.allocation;
+                tx->kernel_slabs.push_back(s);
+            } else {
+                pool->make_resident_elided.fetch_add(1, std::memory_order_relaxed);
             }
-            if (hr != S_OK) return FAILED(hr) ? hr : E_UNEXPECTED;
-            const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-            if (FAILED(app)) return app;
         }
-        if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
-        out_plan->kernel_count = out_n;
-        return S_OK;
-    }
-
-    auto* tx = new (std::nothrow) ResidencyTx();
-    if (!tx) return E_OUTOFMEMORY;
-    try {
-        tx->items.reserve(count);
-        tx->locked_slabs.reserve(count);
-    } catch (...) {
-        delete tx;
-        return E_OUTOFMEMORY;
-    }
-
-    for (UINT i = 0; i < count; ++i) {
-        if (SlabSuballoc* sa = slab_suballoc_of(c, objects[i])) {
-            if (!contains_suballoc(tx->items, sa)) {
-                try {
-                    tx->items.push_back({sa, false, true});
-                    if (std::find(tx->locked_slabs.begin(), tx->locked_slabs.end(), sa->slab) == tx->locked_slabs.end())
-                        tx->locked_slabs.push_back(sa->slab);
-                } catch (...) {
-                    delete tx;
-                    return E_OUTOFMEMORY;
-                }
+        for (auto& item : tx->items) {
+            ++item.sa->residency_count;
+            if (item.sa->residency_count == 1) {
+                item.changed_child = true;
+                ++item.sa->slab->resident_children;
             }
-            continue;
         }
-        D3DKMT_HANDLE alloc = 0;
-        const HRESULT hr = object_allocation(c, objects[i], &alloc);
-        if (hr == S_FALSE) {
-            if (alloc) {
-                delete tx;
-                return E_UNEXPECTED;
-            }
-            continue;
-        }
-        if (hr != S_OK) {
-            delete tx;
-            return FAILED(hr) ? hr : E_UNEXPECTED;
-        }
-        const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-        if (FAILED(app)) {
-            delete tx;
-            return app;
-        }
-    }
-
-    try {
-        tx->kernel_slabs.reserve(tx->locked_slabs.size());
-    } catch (...) {
-        delete tx;
-        return E_OUTOFMEMORY;
-    }
-
-    AcquireSRWLockExclusive(&pool->residency_lock);
-    wait_slabs_idle_locked(pool, tx->locked_slabs);
-
-    // Determine which slabs must go to kernel MakeResidentCb BEFORE mutating any child/slab state:
-    //   - kernel_residency_refs == 0 (first runtime MakeResident or previously evicted), OR
-    //   - pending_sync == true (prior MakeResident returned E_PENDING and no S_OK has confirmed completion yet,
-    //     so every subsequent MakeResident on any paging queue gets a valid fence on its own paging queue).
-    for (Slab* s : tx->locked_slabs) {
-        if (s->kernel_residency_refs == 0 || s->pending_sync) {
-            const D3DKMT_HANDLE alloc = s->backing ? s->backing->memory.allocation : 0;
-            const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-            if (FAILED(app)) {
-                ReleaseSRWLockExclusive(&pool->residency_lock);
-                delete tx;
-                return app;
-            }
-            tx->kernel_slabs.push_back(s);
-        } else {
-            pool->make_resident_elided.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-
-    for (auto& item : tx->items) {
-        ++item.sa->residency_count;
-        if (item.sa->residency_count == 1) {
-            item.changed_child = true;
-            ++item.sa->slab->resident_children;
-        }
-    }
-
-    // Fully elided batch (no slabs and no dedicated objects need a kernel call): commit atomically right now.
-    if (out_n == 0) {
+        // With a kernel call, ALL touched slabs (including elided ones) stay locked until finish_residency_make, so a
+        // kernel failure on any other allocation rolls back every item without racing concurrent calls.
+        if (n)
+            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
         ReleaseSRWLockExclusive(&pool->residency_lock);
-        delete tx;
-        out_plan->kernel_count = 0;
-        out_plan->token = nullptr;
-        return S_OK;
     }
-
-    // Mixed or kernel-backed batch: lock ALL touched slabs (including elided ones) until finish_residency_make
-    // so a kernel failure on any other allocation rolls back every item without racing concurrent calls.
-    for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
-    ReleaseSRWLockExclusive(&pool->residency_lock);
-
-    if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
-    out_plan->kernel_count = out_n;
-    out_plan->token = tx;
-    out_plan->shared_slab = !tx->kernel_slabs.empty();
+    publish_residency_plan(out_allocations, n, std::move(tx), out_plan);
     return S_OK;
 }
 
@@ -1136,139 +1093,46 @@ HRESULT prepare_residency_evict(DeviceContext* c, UINT count, const D3D12DDI_HAN
                                 ResidencyPlan* out_plan) noexcept {
     if (!out_plan) return E_INVALIDARG;
     *out_plan = {};
-    if (!c) return E_INVALIDARG;
-    if (count && (!objects || !out_allocations)) return E_INVALIDARG;
-
-    SlabPool* pool = c->slab_pool;
-    bool any_slab = false;
-    uint32_t out_n = 0;
-
-    for (UINT i = 0; i < count; ++i) {
-        if (pool && slab_suballoc_of(c, objects[i])) {
-            any_slab = true;
-            break;
+    uint32_t n = 0;
+    std::unique_ptr<ResidencyTx> tx;
+    const HRESULT hr = resolve_residency_batch(c, count, objects, out_allocations, out_capacity, &n, &tx);
+    if (hr != S_OK) return hr;
+    if (tx) {
+        try {
+            tx->extra_evicts.reserve(tx->locked_slabs.size());
+        } catch (...) {
+            return E_OUTOFMEMORY;
         }
-    }
-    if (!any_slab) {
-        for (UINT i = 0; i < count; ++i) {
-            D3DKMT_HANDLE alloc = 0;
-            const HRESULT hr = object_allocation(c, objects[i], &alloc);
-            if (hr == S_FALSE) {
-                if (alloc) return E_UNEXPECTED;
-                continue;
-            }
-            if (hr != S_OK) return FAILED(hr) ? hr : E_UNEXPECTED;
-            const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-            if (FAILED(app)) return app;
-        }
-        if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
-        out_plan->kernel_count = out_n;
-        return S_OK;
-    }
+        SlabPool* pool = c->slab_pool;
+        AcquireSRWLockExclusive(&pool->residency_lock);
+        wait_slabs_idle_locked(pool, tx->locked_slabs);
 
-    auto* tx = new (std::nothrow) ResidencyTx();
-    if (!tx) return E_OUTOFMEMORY;
-    try {
-        tx->items.reserve(count);
-        tx->locked_slabs.reserve(count);
-    } catch (...) {
-        delete tx;
-        return E_OUTOFMEMORY;
-    }
-
-    for (UINT i = 0; i < count; ++i) {
-        if (SlabSuballoc* sa = slab_suballoc_of(c, objects[i])) {
-            if (!contains_suballoc(tx->items, sa)) {
-                try {
-                    tx->items.push_back({sa, false, true});
-                    if (std::find(tx->locked_slabs.begin(), tx->locked_slabs.end(), sa->slab) == tx->locked_slabs.end())
-                        tx->locked_slabs.push_back(sa->slab);
-                } catch (...) {
-                    delete tx;
-                    return E_OUTOFMEMORY;
+        for (auto& item : tx->items) {
+            if (item.sa->residency_count > 0) {
+                --item.sa->residency_count;
+                if (item.sa->residency_count == 0) {
+                    item.changed_child = true;
+                    if (item.sa->slab->resident_children > 0) --item.sa->slab->resident_children;
                 }
+            } else {
+                item.active = false;
             }
-            continue;
         }
-        D3DKMT_HANDLE alloc = 0;
-        const HRESULT hr = object_allocation(c, objects[i], &alloc);
-        if (hr == S_FALSE) {
-            if (alloc) {
-                delete tx;
-                return E_UNEXPECTED;
+        for (Slab* s : tx->locked_slabs) {
+            if (s->resident_children == 0 && s->pending_init_children == 0 && s->kernel_residency_refs > 0) {
+                out_allocations[n++] = s->backing->memory.allocation;
+                tx->kernel_slabs.push_back(s);
+                s->acquire_ready.store(0, std::memory_order_release);
+            } else {
+                pool->evict_elided.fetch_add(1, std::memory_order_relaxed);
             }
-            continue;
         }
-        if (hr != S_OK) {
-            delete tx;
-            return FAILED(hr) ? hr : E_UNEXPECTED;
-        }
-        const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-        if (FAILED(app)) {
-            delete tx;
-            return app;
-        }
-    }
-
-    try {
-        tx->kernel_slabs.reserve(tx->locked_slabs.size());
-        tx->extra_evicts.reserve(tx->locked_slabs.size());
-    } catch (...) {
-        delete tx;
-        return E_OUTOFMEMORY;
-    }
-
-    AcquireSRWLockExclusive(&pool->residency_lock);
-    wait_slabs_idle_locked(pool, tx->locked_slabs);
-
-    for (auto& item : tx->items) {
-        if (item.sa->residency_count > 0) {
-            --item.sa->residency_count;
-            if (item.sa->residency_count == 0) {
-                item.changed_child = true;
-                if (item.sa->slab->resident_children > 0) --item.sa->slab->resident_children;
-            }
-        } else {
-            item.active = false;
-        }
-    }
-
-    for (Slab* s : tx->locked_slabs) {
-        if (s->resident_children == 0 && s->pending_init_children == 0 && s->kernel_residency_refs > 0) {
-            const D3DKMT_HANDLE alloc = s->backing ? s->backing->memory.allocation : 0;
-            const HRESULT app = append_unique_alloc(out_allocations, out_capacity, out_n, alloc);
-            if (FAILED(app)) {
-                for (auto& item : tx->items) {
-                    if (!item.active) continue;
-                    if (item.changed_child) ++item.sa->slab->resident_children;
-                    ++item.sa->residency_count;
-                }
-                ReleaseSRWLockExclusive(&pool->residency_lock);
-                delete tx;
-                return app;
-            }
-            tx->kernel_slabs.push_back(s);
-        } else {
-            pool->evict_elided.fetch_add(1, std::memory_order_relaxed);
-        }
-    }
-
-    if (out_n == 0) {
+        // As in prepare_residency_make: with a kernel call, every touched slab stays locked until finish_residency_evict.
+        if (n)
+            for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
         ReleaseSRWLockExclusive(&pool->residency_lock);
-        delete tx;
-        out_plan->kernel_count = 0;
-        out_plan->token = nullptr;
-        return S_OK;
     }
-
-    for (Slab* s : tx->locked_slabs) s->residency_in_flight = 1;
-    for (Slab* s : tx->kernel_slabs) s->acquire_ready.store(0, std::memory_order_release);
-    ReleaseSRWLockExclusive(&pool->residency_lock);
-
-    if (out_n > 1) std::sort(out_allocations, out_allocations + out_n);
-    out_plan->kernel_count = out_n;
-    out_plan->token = tx;
-    out_plan->shared_slab = !tx->kernel_slabs.empty();
+    publish_residency_plan(out_allocations, n, std::move(tx), out_plan);
     return S_OK;
 }
 
