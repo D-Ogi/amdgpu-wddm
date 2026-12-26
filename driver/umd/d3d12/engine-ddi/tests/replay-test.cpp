@@ -9060,7 +9060,7 @@ int main() {
               ull(wakes_before), ull(r0->wakes.load()), ull(entries_before), ull(r0->worker_entries.load()));
         f.close(l);
 
-        // 32 lightweight single-threaded frames (~40 draws each, < 6 KiB/frame, matching nagi_bench scale) with
+        // 32 lightweight single-threaded frames (~40 draws each, < 6 KiB/frame, the scale of a small game scene) with
         // realistic inter-frame idle gaps so the worker sleeps between frames: no early priority lift and 0 asleep waits.
         const int64_t lifts_before = f.early_lifts();
         const uint64_t asleep_before = f.replay()->asleep_waits.load();
